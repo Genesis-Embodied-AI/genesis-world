@@ -201,7 +201,7 @@ def _get_trimesh_visual(mesh, smooth, metallic_factor, roughness_factor, has_mat
     """Return the vertex colors, the texture coordinates and the material that the visual of a trimesh mesh gives.
 
     The vertices of a flat-shaded mesh are split per face, which the colors and the texture coordinates follow. A mesh
-    given a material of its own takes the texture coordinates of its visual alone.
+    given a material of its own takes the colors and texture coordinates of its visual without creating a material.
     """
     colors = None
     texcoords = None
@@ -210,7 +210,7 @@ def _get_trimesh_visual(mesh, smooth, metallic_factor, roughness_factor, has_mat
     if not visual.defined:
         return colors, texcoords, material
 
-    if visual.kind in ("vertex", "face") and not has_material:
+    if visual.kind in ("vertex", "face"):
         if visual.kind == "vertex":
             colors = visual.vertex_colors
             if not smooth and colors.ndim > 1:
@@ -218,11 +218,12 @@ def _get_trimesh_visual(mesh, smooth, metallic_factor, roughness_factor, has_mat
         else:
             assert not smooth
             colors = np.repeat(visual.face_colors, 3, axis=0)
-        material = Material(
-            is_blended=colors.shape[-1] == 4 and bool((colors[..., 3] < 255).any()),
-            metallic_factor=metallic_factor,
-            roughness_factor=roughness_factor,
-        )
+        if not has_material:
+            material = Material(
+                is_blended=colors.shape[-1] == 4 and bool((colors[..., 3] < 255).any()),
+                metallic_factor=metallic_factor,
+                roughness_factor=roughness_factor,
+            )
     elif visual.kind == "texture":
         if isinstance(visual, trimesh.visual.texture.TextureVisuals) and visual.uv is not None:
             texcoords = visual.uv if smooth else visual.uv[mesh.faces].reshape((3 * len(mesh.faces), -1))

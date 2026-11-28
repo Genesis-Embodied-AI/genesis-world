@@ -6,6 +6,7 @@ import pytest
 import torch
 
 import av
+import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -110,6 +111,73 @@ def test_render_api(show_viewer, renderer_type, renderer):
         box.set_pos((-2.0, 0.0, 0.0))
         rgb_moved, *_ = camera.render(rgb=True)
         assert (rgb_moved != rgb_frozen).any()
+
+
+@pytest.mark.required
+def test_shared_material_preserves_submesh_colors(asset_tmp_path, renderer):
+    BOX_SIZE = 0.8
+    BOX_POSITIONS_X = (-0.6, 0.6)
+    CAMERA_HEIGHT = 5.0
+    CAMERA_FOV = 40.0
+    IMAGE_WIDTH, IMAGE_HEIGHT = 240, 180
+    material = trimesh.visual.material.PBRMaterial(
+        baseColorFactor=(255, 0, 0, 255), metallicFactor=0.0, roughnessFactor=1.0
+    )
+    asset = trimesh.Scene()
+    for x in BOX_POSITIONS_X:
+        box = trimesh.creation.box(extents=(BOX_SIZE,) * 3)
+        box.visual = trimesh.visual.TextureVisuals(uv=box.vertices[:, :2] / BOX_SIZE + 0.5, material=material)
+        box.apply_translation((x, 0.0, 0.0))
+        asset.add_geometry(box)
+    asset_path = asset_tmp_path / "shared_color_material.glb"
+    asset.export(asset_path)
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            ambient_light=(0.5, 0.5, 0.5),
+            lights=[],
+        ),
+        renderer=renderer,
+    )
+    for y, surface in (
+        (0.6, gs.surfaces.Default()),
+        (
+            -0.6,
+            gs.surfaces.Default(
+                smooth=False,
+                color=(0.0, 1.0, 0.0),
+            ),
+        ),
+    ):
+        scene.add_entity(
+            morph=gs.morphs.Mesh(
+                file=str(asset_path),
+                pos=(0.0, y, 0.0),
+                fixed=True,
+                collision=False,
+            ),
+            surface=surface,
+        )
+    camera = scene.add_camera(
+        res=(IMAGE_WIDTH, IMAGE_HEIGHT),
+        pos=(0.0, 0.0, CAMERA_HEIGHT),
+        lookat=(0.0, 0.0, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=CAMERA_FOV,
+        env_idx=0,
+    )
+    scene.build(n_envs=2)
+    rgb, *_ = camera.render()
+
+    front_depth = CAMERA_HEIGHT - BOX_SIZE / 2
+    pixels_per_unit = IMAGE_HEIGHT / (2 * front_depth * np.tan(np.deg2rad(CAMERA_FOV / 2)))
+    # Half-intensity ambient light on a saturated color gives an 8-bit sRGB value of 188
+    for y, color in ((0.6, (188, 0, 0)), (-0.6, (0, 188, 0))):
+        row = round(IMAGE_HEIGHT / 2 - y * pixels_per_unit)
+        for x in BOX_POSITIONS_X:
+            col = round(IMAGE_WIDTH / 2 + x * pixels_per_unit)
+            patch = rgb[row - 2 : row + 3, col - 2 : col + 3]
+            assert_allclose(patch, color, atol=2, rtol=0)
 
 
 @pytest.mark.required
