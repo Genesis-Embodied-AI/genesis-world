@@ -1806,7 +1806,7 @@ class MPMScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[MP
                             uid=gs.UID(),
                             surface=gs.surfaces.Default(color=tuple(group_rgb[0].tolist())),
                             is_active=torch.zeros(
-                                (solver.n_envs_, entity.n_particles), dtype=gs.tc_bool, device=gs.device
+                                (solver.n_envs_, entity.n_particles), dtype=torch.bool, device=gs.device
                             ),
                             roles=ShapeRoles.of(entity.idx, is_looks=False, is_debug=True),
                             invalidated_by=points.invalidated_by,
