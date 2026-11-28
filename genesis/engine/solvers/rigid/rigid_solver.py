@@ -336,6 +336,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         self.qpos: qd.Tensor | qd.Field | qd.Ndarray | None = None
 
+        # The quaternion coordinates of the ball joint of each DOF (see 'get_potential_energy'), built at first use
+        self._dofs_spherical_qs_idx: torch.Tensor | None = None
+
     def add_entity(
         self,
         idx: int,
@@ -3106,17 +3109,40 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
         # energy integrates directly against it whatever the neutral configuration. A ball joint holds Euler angles
         # there instead, while its spring pulls along the rotation vector of its orientation (see
-        # func_torque_and_passive_force), which is the deflection its energy integrates against.
-        dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, transpose=True, copy=True)
-        joints_spherical = [joint for joint in self.joints if joint.type == gs.JOINT_TYPE.SPHERICAL]
-        if joints_spherical:
-            qs_idx = torch.tensor([joint.qs_idx for joint in joints_spherical], device=gs.device)
-            dofs_spherical_idx = torch.tensor([joint.dofs_idx for joint in joints_spherical], device=gs.device)
-            quat = qd_to_torch(self.rigid_info.qpos, envs_idx, transpose=True)[..., qs_idx]
-            quat_vec_norm = torch.linalg.vector_norm(quat[..., 1:], dim=-1, keepdim=True)
-            angle = 2.0 * torch.atan2(quat_vec_norm, quat[..., :1].abs())
-            dofs_pos[..., dofs_spherical_idx] = angle / quat_vec_norm.clamp(min=gs.EPS) * quat[..., 1:]
-        dofs_pos = dofs_pos[indices_to_mask(None, dofs_idx)]
+        # func_torque_and_passive_force), which is the deflection its energy integrates against. That rotation vector
+        # is evaluated for the selected DOFs alone, from the quaternion of their joint.
+        dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
+        if self._dofs_spherical_qs_idx is None:
+            # The quaternion coordinates of the ball joint of each DOF, followed by the one along the axis of the DOF
+            dofs_spherical_qs_idx = []
+            for joint in self.joints:
+                if joint.type == gs.JOINT_TYPE.SPHERICAL:
+                    qs_idx = np.arange(joint.q_start, joint.q_start + 4)
+                    dofs_spherical_qs_idx += [(joint.dof_start + i, *qs_idx, qs_idx[1 + i]) for i in range(3)]
+            # It is left empty without any ball joint, which spares reading the quaternions at all
+            dofs_qs_idx = np.full((self.n_dofs if dofs_spherical_qs_idx else 0, 5), -1, dtype=gs.np_int)
+            for i_d, *qs_idx in dofs_spherical_qs_idx:
+                dofs_qs_idx[i_d] = qs_idx
+            self._dofs_spherical_qs_idx = torch.tensor(dofs_qs_idx, device=gs.device)
+        if self._dofs_spherical_qs_idx.shape[0] > 0:
+            dofs_qs_idx = self._dofs_spherical_qs_idx[indices_to_mask(dofs_idx)]
+            quat = qd_to_torch(self.rigid_info.qpos, envs_idx, dofs_qs_idx.clamp(min=0).flatten(), transpose=True)
+            quat = quat.reshape((*quat.shape[:-1], -1, 5))
+            # The ratio of the angle to the norm of the imaginary part follows the Taylor series of atan(y) / y close
+            # to the identity, where the closed form divides zero by zero (see quat_to_rotvec)
+            q_w_abs, q_vec_norm = quat[..., 0].abs(), torch.linalg.vector_norm(quat[..., 1:4], dim=-1)
+            is_series = q_vec_norm < 1e-1 * q_w_abs
+            ratio_sq = (torch.where(is_series, q_vec_norm, 0.0) / torch.where(is_series, q_w_abs, 1.0)).square()
+            inv_sinc_series = torch.zeros_like(ratio_sq)
+            for coef in [(-1) ** n / (2 * n + 1) for n in range(7, -1, -1)]:
+                inv_sinc_series = inv_sinc_series * ratio_sq + coef
+            inv_sinc = torch.where(
+                is_series,
+                2.0 / torch.where(is_series, q_w_abs, 1.0) * inv_sinc_series,
+                2.0 * torch.atan2(q_vec_norm, q_w_abs) / torch.where(is_series, 1.0, q_vec_norm),
+            )
+            # The sign of the quaternion does not matter, the energy being even in the rotation vector
+            dofs_pos = torch.where(dofs_qs_idx[:, 0] >= 0, inv_sinc * quat[..., 4], dofs_pos)
         stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
         spring_energy = 0.5 * torch.sum(stiffness * dofs_pos * dofs_pos, dim=-1)
         if self.n_envs == 0:
