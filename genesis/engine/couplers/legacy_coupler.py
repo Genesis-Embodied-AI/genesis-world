@@ -162,7 +162,10 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     # The largest extent of the segments of each environment over the substep, which bounds the reach of the particles
     # that look for the segments around them through the hash grid of their centroids
     segments_extent_max: qd.Tensor = field(float, shape=(ENVS,))
-    # The boundary each segment belongs to: its rigid geom, or its FEM entity numbered after the rigid geoms
+    # The boundary each segment belongs to. The geoms of a rigid link move together, so their segments form one
+    # boundary: boundary i_l holds the geoms of rigid link i_l, fixed or moving, and each FEM entity forms one boundary
+    # after those of the links. The approach velocity of a particle is bounded toward each boundary separately, so two
+    # fixed links keep two boundaries.
     segments_boundary_idx: qd.Tensor = field(int, shape=(PARTICLES,), kind=DataKind.CONSTANT)
     # The triangles of the fixed rigid geoms other than the planes, in the frame of their geom, which a particle reaches
     # wherever the geom stands through the grid of the frame of the geom, whatever the environment (see
@@ -177,9 +180,10 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     # sorted by geom and by cell, each the index of its triangle times 32 plus the offset of the cell from the lowest
     # cell of the box along the axes in base 3 (see func_boundary_source_window)
     fixed_cells_tri_idx: qd.Tensor = field(int, shape=(FIXED_CELLS_TRIS,), kind=DataKind.CONSTANT, labels=FIXED_SPH)
-    # The index of each fixed geom among the rigid geoms, the lower corner of its grid, the number of cells of the grid
-    # along each axis and the largest extent of its segments
+    # The index of each fixed geom among the rigid geoms, its boundary (see 'segments_boundary_idx'), the lower corner
+    # of its grid, the number of cells of the grid along each axis and the largest extent of its segments
     fixed_geoms_idx: qd.Tensor = field(int, shape=(FIXED_GEOMS,), kind=DataKind.CONSTANT, labels=FIXED_SPH)
+    fixed_geoms_boundary_idx: qd.Tensor = field(int, shape=(FIXED_GEOMS,), kind=DataKind.CONSTANT, labels=FIXED_SPH)
     fixed_geoms_grid_lower: qd.Tensor = field(
         (float, 3), shape=(FIXED_GEOMS,), kind=DataKind.CONSTANT, labels=FIXED_SPH
     )
@@ -842,10 +846,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             np.arange(len(self.fem_solver.entities)),
             [len(entity.surface_triangles) for entity in self.fem_solver.entities],
         )
+        geoms_boundary_idx = np.array([geom.link.idx for geom in self.rigid_solver.geoms], dtype=gs.np_int)
         segments_boundary_idx = np.concatenate(
             [
-                self.rigid_solver.n_geoms + fem_tris_entity_idx[fem_segments_tri_idx],
-                rigid_segments_geom_idx,
+                self.rigid_solver.n_links + fem_tris_entity_idx[fem_segments_tri_idx],
+                geoms_boundary_idx[rigid_segments_geom_idx],
             ]
         )
         # The fixed geoms may bound the liquid alone, their segments lying apart (see 'fixed_tris_corners')
@@ -871,6 +876,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 (self.sph_boundaries.fixed_tris_split, fixed_tris_split),
                 (self.sph_boundaries.fixed_cells_tri_idx, fixed_cells_tri_idx),
                 (self.sph_boundaries.fixed_geoms_idx, fixed_geoms_idx),
+                (self.sph_boundaries.fixed_geoms_boundary_idx, geoms_boundary_idx[fixed_geoms_idx]),
                 (self.sph_boundaries.fixed_geoms_grid_lower, fixed_geoms_grid_lower),
                 (self.sph_boundaries.fixed_geoms_grid_res, fixed_geoms_grid_res),
                 (self.sph_boundaries.fixed_geoms_extent_max, fixed_geoms_extent_max),
@@ -2017,7 +2023,7 @@ def func_boundary_source_segment(
                 tri_edges[0, i_d] = tri_corners[1, i_d] - tri_corners[0, i_d]
                 tri_edges[1, i_d] = tri_corners[2, i_d] - tri_corners[0, i_d]
             i_fg = window[6]
-            i_bd = sph_boundaries.fixed_geoms_idx[i_fg]
+            i_bd = sph_boundaries.fixed_geoms_boundary_idx[i_fg]
             centroid_grid = qd.Vector(
                 [
                     (corners_grid[0, 0] + corners_grid[1, 0] + corners_grid[2, 0]) / 3.0,
