@@ -113,27 +113,27 @@ class SPHSolveLoop(Data, kind=DataKind.SCRATCH, shape=()):
 class SPHBoundaryParticles(Data, kind=DataKind.SCRATCH, shape=(PARTICLES, ENVS)):
     """The moving boundaries around each SPH particle over the current substep, in the order of the particles."""
 
-    # The kernel volume of the solids behind the boundaries around the particle, with its gradient and first moment, in
-    # the units of the walls of the domain (see func_wall_volume and func_segment_volume)
+    # The kernel volume of the solids behind the boundaries around the particle, with its gradient and its first moment
+    # applied to the gravity, in the units of the walls of the domain (see func_wall_volume and func_segment_volume)
     volume: qd.Tensor = field(float)
     volume_grad: qd.Tensor = field((float, 3))
-    moment: qd.Tensor = field((float, (3, 3)))
+    moment_gravity: qd.Tensor = field((float, 3))
     # The velocity of the boundaries dotted with the gradient of their kernel volume, summed over the segments around the
     # particle, which moves the density like the neighbors of the particle
     vel_flux: qd.Tensor = field(float)
     # The distance from the particle to the nearest surface of the moving boundaries, negative inside a body
     surface_dist: qd.Tensor = field(float)
-    # The particle pushes each segment around it by `impulse_coef * grad + impulse_gravity_coef * moment @ gravity` over
-    # the substep, with `grad` and `moment` the volume gradient and the first moment of the segment
+    # The particle pushes each segment around it by `impulse_coef * grad + impulse_gravity_coef * moment_gravity` over
+    # the substep, with `grad` and `moment_gravity` the volume gradient and the first moment applied to the gravity of
+    # the segment
     impulse_coef: qd.Tensor = field(float)
     impulse_gravity_coef: qd.Tensor = field(float)
-    # The particle pushes the segments of each of the boundaries it meets as an equality on top, by its coefficient times
-    # their volume gradient, the boundaries beyond the first 3 near the particle being merged as -2 (see
-    # kernel_sph_boundaries_impulse)
+    # The boundaries around the particle, those of lowest index in ascending order and -1 past the last one, the last
+    # one merging all the others as -2 when there are more of them. The particle pushes the segments of each of the
+    # boundaries it meets as an equality on top, by its coefficient times their volume gradient (see
+    # kernel_sph_boundaries_impulse).
     boundaries_idx: qd.Tensor = field((int, 4))
     boundaries_impulse_coef: qd.Tensor = field((float, 4))
-    # Whether the segments around the particle belong to several boundaries
-    has_several_boundaries: qd.Tensor = field(bool)
 
 
 class SPHState(Data, kind=DataKind.STATE):
@@ -529,6 +529,7 @@ def func_cubic_kernel_radial_integral(dist: float, support_radius: float, kernel
 @qd.func
 def func_segment_volume(
     pos: qd.types.vector(3),
+    gravity: qd.types.vector(3),
     corners: qd.types.matrix(3, 3),
     normal: qd.types.vector(3),
     area: float,
@@ -539,14 +540,39 @@ def func_segment_volume(
     kernel_norm: float,
 ):
     """
-    Return the kernel volume of the solid behind a surface segment around a point, with its gradient and first moment.
+    Return the kernel volume of the solid behind a surface segment around a point, with its gradient and its first
+    moment applied to the gravity.
 
     These are the integrals over the solid of the kernel, of its gradient and of its gradient times the offset to the
-    point, taken to the segment by the divergence theorem and integrated over it by quadrature.
+    point, taken to the segment by the divergence theorem and integrated over it by quadrature. The first moment is
+    returned multiplied by the gravity, the only vector it is ever applied to.
+
+    Parameters
+    ----------
+    pos : qd.types.vector(3)
+        The point, in the frame of the segment.
+    gravity : qd.types.vector(3)
+        The gravity of the liquid, in the frame of the segment.
+    corners : qd.types.matrix(3, 3)
+        The corners of the segment, one per row.
+    normal : qd.types.vector(3)
+        The unit normal of the segment, out of the solid.
+    area : float
+        The area of the segment.
+    extent : float
+        The largest distance from the centroid of the segment to its corners.
+    quad_bary : qd.template()
+        The barycentric coordinates of the quadrature points.
+    quad_weight : qd.template()
+        The weights of the quadrature points.
+    support_radius : float
+        The support radius of the kernel.
+    kernel_norm : float
+        The normalization of the kernel.
     """
     volume = gs.qd_float(0.0)
     volume_grad = qd.Vector.zero(gs.qd_float, 3)
-    moment = qd.Matrix.zero(gs.qd_float, 3, 3)
+    moment_gravity = qd.Vector.zero(gs.qd_float, 3)
     corner_0 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
     corner_1 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
     corner_2 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
@@ -563,7 +589,7 @@ def func_segment_volume(
             ) / dist**3 * offset.dot(normal)
             grad = -weight * func_cubic_kernel(dist, support_radius, kernel_norm) * normal
             volume_grad = volume_grad + grad
-            moment = moment + grad.outer_product(offset)
+            moment_gravity = moment_gravity + offset.dot(gravity) * grad
         offset_0, offset_1, offset_2 = corner_0 - pos, corner_1 - pos, corner_2 - pos
         dist_0, dist_1, dist_2 = offset_0.norm(), offset_1.norm(), offset_2.norm()
         solid_angle = 2.0 * qd.atan2(
@@ -574,8 +600,8 @@ def func_segment_volume(
             + offset_1.dot(offset_2) * dist_0,
         )
         volume = volume - solid_angle / (4.0 * qd.math.pi)
-    moment = moment + volume * qd.Matrix.identity(gs.qd_float, 3)
-    return volume, volume_grad, moment
+    moment_gravity = moment_gravity + volume * gravity
+    return volume, volume_grad, moment_gravity
 
 
 @qd.func
@@ -616,16 +642,18 @@ def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), e
 def func_wall_volume(
     i_lane: int,
     pos: qd.types.vector(3),
+    gravity: qd.types.vector(3),
     sph_info: SPHInfo,
     sph_config: qd.template(),
     log2_n_lanes: qd.template(),
     is_needed: bool,
 ):
     """
-    Return the kernel-weighted volume of the walls of the domain around a point, with its gradient and first moment.
+    Return the kernel-weighted volume of the walls of the domain around a point, with its gradient and its first moment
+    applied to the gravity.
 
     The walls stand for liquid particles at rest beyond the domain, on the lattice of the samplers continued from each
-    wall. The first moment, of the gradient over the offsets to these ghost particles, turns a linear pressure field
+    wall. The first moment, of the gradient over the offsets to these ghost particles, turns the hydrostatic pressure
     over them into a force. The 2**`log2_n_lanes` lanes of a subgroup tile share the nodes of the lattice, lane `i_lane`
     taking every n-th node, and every lane gets the sum. Every lane of the tile calls it, the volume being zero where
     `is_needed` is false.
@@ -642,7 +670,7 @@ def func_wall_volume(
     particle_size, particle_volume = sph_info.particle_size[None], sph_info.particle_volume[None]
     volume = gs.qd_float(0.0)
     volume_grad = qd.Vector.zero(gs.qd_float, 3)
-    moment = qd.Matrix.zero(gs.qd_float, 3, 3)
+    moment_gravity = qd.Vector.zero(gs.qd_float, 3)
     dist_lower = pos - sph_info.boundary.lower[None]
     dist_upper = sph_info.boundary.upper[None] - pos
     if is_needed and qd.min(dist_lower.min(), dist_upper.min()) < support_radius:
@@ -688,14 +716,13 @@ def func_wall_volume(
                 )
                 volume = volume + particle_volume * func_cubic_kernel(offset.norm(), support_radius, kernel_norm)
                 volume_grad = volume_grad + grad
-                moment = moment + grad.outer_product(offset)
+                moment_gravity = moment_gravity + offset.dot(gravity) * grad
     if qd.static(N_LANES > 1):
         volume = qd_block_sum(volume, log2_n_lanes)
         for i_d in qd.static(range(3)):
             volume_grad[i_d] = qd_block_sum(volume_grad[i_d], log2_n_lanes)
-            for j_d in qd.static(range(3)):
-                moment[i_d, j_d] = qd_block_sum(moment[i_d, j_d], log2_n_lanes)
-    return volume, volume_grad, moment
+            moment_gravity[i_d] = qd_block_sum(moment_gravity[i_d], log2_n_lanes)
+    return volume, volume_grad, moment_gravity
 
 
 @qd.func
@@ -711,18 +738,19 @@ def func_boundary_volume(
 ):
     """
     Return the kernel-weighted volume of the walls and the moving boundaries around a sorted particle, with its gradient
-    and first moment (see func_wall_volume and SPHBoundaryParticles).
+    and its first moment applied to the gravity (see func_wall_volume and SPHBoundaryParticles).
     """
     pos = sph_state.particles_reordered.pos[i_p, i_b]
-    volume, volume_grad, moment = func_wall_volume(
-        i_lane, pos, sph_info, sph_config, log2_n_lanes=log2_n_lanes, is_needed=is_needed
+    gravity = sph_info.gravity[i_b]
+    volume, volume_grad, moment_gravity = func_wall_volume(
+        i_lane, pos, gravity, sph_info, sph_config, log2_n_lanes=log2_n_lanes, is_needed=is_needed
     )
     if qd.static(sph_config.has_boundary):
         i_o = sph_state.hash_grid.particles_idx[i_p, i_b]
         volume = volume + sph_state.boundary.volume[i_o, i_b]
         volume_grad = volume_grad + sph_state.boundary.volume_grad[i_o, i_b]
-        moment = moment + sph_state.boundary.moment[i_o, i_b]
-    return volume, volume_grad, moment
+        moment_gravity = moment_gravity + sph_state.boundary.moment_gravity[i_o, i_b]
+    return volume, volume_grad, moment_gravity
 
 
 @qd.func
@@ -975,7 +1003,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             ret.n_neighbors = qd_block_sum(ret.n_neighbors, sph_config.log2_neighbor_lanes)
             for i_d in qd.static(range(3)):
                 ret.normal[i_d] = qd_block_sum(ret.normal[i_d], sph_config.log2_neighbor_lanes)
-        wall_volume, wall_volume_grad, wall_moment = func_boundary_volume(
+        wall_volume, wall_volume_grad, wall_moment_gravity = func_boundary_volume(
             i_p, i_b, i_lane, sph_state, sph_info, sph_config, sph_config.log2_neighbor_lanes, is_active
         )
         if is_active and i_lane == 0:
@@ -1075,7 +1103,7 @@ def func_compute_density_rate(
         if qd.static(N_LANES > 1):
             ret.drho = qd_block_sum(ret.drho, sph_config.log2_neighbor_lanes)
             ret.n_neighbors = qd_block_sum(ret.n_neighbors, sph_config.log2_neighbor_lanes)
-        wall_volume, wall_volume_grad, wall_moment = func_boundary_volume(
+        wall_volume, wall_volume_grad, wall_moment_gravity = func_boundary_volume(
             i_p, i_b, i_lane, sph_state, sph_info, sph_config, sph_config.log2_neighbor_lanes, is_solved
         )
         if is_solved and i_lane == 0:
@@ -1266,7 +1294,7 @@ def func_solver_iteration(
             for i_d in qd.static(range(3)):
                 ret.dv[i_d] = qd_block_sum(ret.dv[i_d], sph_config.log2_neighbor_lanes)
                 ret.pos_sum[i_d] = qd_block_sum(ret.pos_sum[i_d], sph_config.log2_neighbor_lanes)
-        wall_volume, wall_volume_grad, wall_moment = func_boundary_volume(
+        wall_volume, wall_volume_grad, wall_moment_gravity = func_boundary_volume(
             i_p, i_b, i_lane, sph_state, sph_info, sph_config, sph_config.log2_neighbor_lanes, is_solved
         )
         if is_solved and i_lane == 0:
@@ -1285,7 +1313,7 @@ def func_solver_iteration(
             wall_dv = qd.Vector.zero(gs.qd_float, 3)
             if warm_start:
                 k_wall_center = k_wall_center - gravity.dot(pos - ret.pos_sum / ret.weight_sum)
-                wall_dv = -wall_moment @ gravity
+                wall_dv = -wall_moment_gravity
             wall_dv = wall_dv + (k_i + k_wall_center) * wall_volume_grad
             if qd.static(sph_config.has_boundary):
                 # The moving boundaries take the opposite of the impulse they give the particle
