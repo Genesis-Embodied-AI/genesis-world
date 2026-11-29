@@ -613,10 +613,16 @@ def test_mouse_interaction_plugin(
     event_counter = EventCounterHandler()
     expected_count = 0
 
-    def check_event_count():
+    def wait_for_event_handled():
         nonlocal expected_count
         expected_count += 1
-        return lambda: event_counter.count == expected_count
+        wait_for_viewer_events(pyrender_viewer, lambda: event_counter.count == expected_count)
+        # The counter is pushed after the plugins, so a threaded viewer calls it first and counts an event that the
+        # plugins may still be handling. That viewer handles every pending event before drawing its plugins, so the
+        # next draw follows the handlers of the plugins.
+        if pyrender_viewer.run_in_thread:
+            is_drawing.clear()
+            wait_for_viewer_events(pyrender_viewer, is_drawing.is_set)
 
     pyrender_viewer.push_handlers(event_counter)
 
@@ -634,8 +640,7 @@ def test_mouse_interaction_plugin(
 
     # Press mouse to grab the box
     pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
-    # Ensure event is processed
-    wait_for_viewer_events(pyrender_viewer, check_event_count())
+    wait_for_event_handled()
 
     # Confirm the raycaster picked the expected env
     if target_env_idx is not None:
@@ -647,7 +652,7 @@ def test_mouse_interaction_plugin(
     for i in range(STEPS):
         y += DRAG_DY
         pyrender_viewer.dispatch_event("on_mouse_drag", x, y, 0, DRAG_DY, MouseButton.LEFT, 0)
-        wait_for_viewer_events(pyrender_viewer, check_event_count())
+        wait_for_event_handled()
         # A setter called during the drag, as a controller running alongside would, must not release the grab, since a
         # setter is not a step. The kinematic entity is set where it already stands, so the drag is all that moves.
         kinematic.set_pos((0.0, KINEMATIC_LANE_Y, BOX_LENGTH / 2))
@@ -698,7 +703,7 @@ def test_mouse_interaction_plugin(
 
     pyrender_viewer.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
     scene.step()
-    wait_for_viewer_events(pyrender_viewer, check_event_count())
+    wait_for_event_handled()
     rgb_arr, *_ = pyrender_viewer.render_offscreen(
         pyrender_viewer._camera_node, pyrender_viewer._renderer, rgb=True, depth=False, seg=False, normal=False
     )
@@ -795,9 +800,9 @@ def test_mouse_interaction_plugin(
     x, y = viewport_size[0] // 2, viewport_size[1] // 2
     pyrender_viewer.dispatch_event("on_mouse_motion", x, y, 0, 0)
     pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
-    wait_for_viewer_events(pyrender_viewer, check_event_count())
+    wait_for_event_handled()
     pyrender_viewer.dispatch_event("on_mouse_drag", x, y + DRAG_DY, 0, DRAG_DY, MouseButton.LEFT, 0)
-    wait_for_viewer_events(pyrender_viewer, check_event_count())
+    wait_for_event_handled()
     scene.step()
 
     assert pyrender_viewer.is_active
