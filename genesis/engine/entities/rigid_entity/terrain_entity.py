@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import torch
 
@@ -33,8 +35,13 @@ class TerrainEntity(RigidEntity):
 
     @property
     def terrain_step_height(self) -> float:
-        """Height difference within a grid cell in meters beyond which the cell is made of flat columns."""
-        return self._desc.terrain_step_height
+        """Height difference between two neighboring samples in meters beyond which their cell is made of flat columns.
+
+        It is infinite on a terrain without slope threshold, whose cells are all smooth.
+        """
+        if self._morph.slope_threshold is None:
+            return math.inf
+        return self._morph.slope_threshold * self._morph.horizontal_scale
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

@@ -1,6 +1,7 @@
 import math
 import os
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -17,11 +18,25 @@ from .mesh import load_trimesh
 from .misc import tensor_to_array
 
 
-def parse_terrain(morph: Terrain, surface, step_height: float = math.inf):
+class _CellEdges(NamedTuple):
+    """A value for each edge of every cell of a height field, the edges named after their side.
+
+    The south edge of cell (i, j) lies at column j, the west one at row i, the east one at row i + 1 and the north one at
+    column j + 1.
+    """
+
+    south: np.ndarray
+    west: np.ndarray
+    east: np.ndarray
+    north: np.ndarray
+
+
+def parse_terrain(morph: Terrain, surface):
     """
     Generate mesh (and height field) according to configurations passed by morph.
 
-    A cell of the height field whose heights differ by more than 'step_height', in meters, is made of flat columns (see
+    A cell of the height field with two neighboring samples whose heights differ by more than
+    'morph.slope_threshold * morph.horizontal_scale' is made of flat columns (see
     'convert_heightfield_to_watertight_trimesh').
 
     ------------------------------------------------------------------------------------------------------
@@ -40,6 +55,7 @@ def parse_terrain(morph: Terrain, surface, step_height: float = math.inf):
     vmesh        : Mesh | None, None when the morph disables visualization
     mesh         : Mesh
     height_field : np.ndarray
+        The height of every sample in meters, vertical scale applied.
     """
 
     gnd_file_path = None
@@ -175,10 +191,13 @@ def parse_terrain(morph: Terrain, surface, step_height: float = math.inf):
 
     need_uvs = getattr(surface, "diffuse_texture", None) is not None
     heightfield = heightfield.astype(gs.np_float)
+    # The collision detection and the height query read the same array, so that they classify the cells exactly as the
+    # mesh does
+    height_field = heightfield * morph.vertical_scale
+    step_height = math.inf if morph.slope_threshold is None else morph.slope_threshold * morph.horizontal_scale
     tmesh, sdf_tmesh = convert_heightfield_to_watertight_trimesh(
-        heightfield,
+        height_field,
         horizontal_scale=morph.horizontal_scale,
-        vertical_scale=morph.vertical_scale,
         surface=surface,
         step_height=step_height,
         uv_scale=morph.uv_scale if need_uvs else None,
@@ -195,7 +214,7 @@ def parse_terrain(morph: Terrain, surface, step_height: float = math.inf):
             "height_field": heightfield,
         },
     )
-    return vmesh, mesh, heightfield
+    return vmesh, mesh, height_field
 
 
 def fractal_terrain(terrain, levels=8, scale=1.0):
@@ -228,29 +247,27 @@ def fractal_terrain(terrain, levels=8, scale=1.0):
 
 
 def convert_heightfield_to_watertight_trimesh(
-    height_field_raw, horizontal_scale, vertical_scale, surface, step_height=math.inf, uv_scale=None
+    height_field, horizontal_scale, surface, step_height=math.inf, uv_scale=None
 ):
     """
     Convert a height field to the triangle mesh of its surface and to the closed mesh of the solid below it.
 
     The surface cuts every cell of the grid into two triangles along its diagonal from sample (i + 1, j) to sample
-    (i, j + 1), except the cells whose heights differ by more than the step height, which are made of four flat squares,
-    each at the height of its nearest corner, joined by vertical walls. The solid closes the surface with vertical sides
+    (i, j + 1), except the cells with two neighboring samples whose heights differ by more than the step height, which
+    are made of four flat squares, each at the height of its nearest corner, joined by vertical walls. The solid closes the surface with vertical sides
     along the edge of the grid and a flat bottom one meter below its lowest point.
 
     Parameters
     ----------
-    height_field_raw : np.ndarray
-        The height of every sample of the grid, in units of the vertical scale.
+    height_field : np.ndarray
+        The height of every sample of the grid, in meters.
     horizontal_scale : float
         The distance between two neighboring samples, in meters.
-    vertical_scale : float
-        The height of one unit of the height field, in meters.
     surface : gs.surfaces.Surface
         The surface of the terrain, whose double-sidedness selects the first mesh returned.
     step_height : float, optional
-        The difference of height within a cell, in meters, beyond which the cell is made of flat squares. Defaults to
-        infinity, which keeps every cell smooth.
+        The difference of height between two neighboring samples of a cell, in meters, beyond which the cell is made of
+        flat squares. Defaults to infinity, which keeps every cell smooth.
     uv_scale : float, optional
         The scale of the texture coordinates spanning the grid. Defaults to None, which gives no texture coordinates.
 
@@ -261,22 +278,22 @@ def convert_heightfield_to_watertight_trimesh(
     solid_mesh : trimesh.Trimesh
         The solid.
     """
-    num_rows, num_cols = height_field_raw.shape
+    num_rows, num_cols = height_field.shape
     n_verts_grid = num_rows * num_cols
 
     x = np.linspace(0, (num_rows - 1) * horizontal_scale, num_rows)
     y = np.linspace(0, (num_cols - 1) * horizontal_scale, num_cols)
     yy, xx = np.meshgrid(y, x)
-    zz = height_field_raw * vertical_scale
-    verts_grid = np.stack((xx.flat, yy.flat, zz.flat), axis=-1, dtype=np.float32)
+    verts_grid = np.stack((xx.flat, yy.flat, height_field.flat), axis=-1, dtype=np.float32)
     z_bottom = verts_grid[:, 2].min() - 1.0
 
-    # The corners 00, 10, 01, 11 of every cell, then its kind. A step cell whose heights change along the rows alone, or
-    # along the columns alone, is made of two strips across the other axis, and of four columns otherwise (see
-    # func_contact_mpr_terrain in narrowphase.py). The heights are compared in the precision of the height field.
-    z_00, z_10, z_01, z_11 = zz[:-1, :-1], zz[1:, :-1], zz[:-1, 1:], zz[1:, 1:]
+    # The corners 00, 10, 01, 11 of every cell, then its kind, compared in the precision of the height field as in
+    # func_terrain_cell_rise in narrowphase.py. A step cell whose heights change along the rows alone, or along the
+    # columns alone, is made of two strips across the other axis, and of four columns otherwise (see
+    # func_contact_mpr_terrain in narrowphase.py).
+    z_00, z_10, z_01, z_11 = height_field[:-1, :-1], height_field[1:, :-1], height_field[:-1, 1:], height_field[1:, 1:]
     cells_corner_z = np.stack((z_00, z_10, z_01, z_11))
-    is_step = cells_corner_z.max(axis=0) - cells_corner_z.min(axis=0) > zz.dtype.type(step_height)
+    is_step = np.abs((z_00 - z_10, z_01 - z_11, z_00 - z_01, z_10 - z_11)).max(axis=0) > step_height
     is_strips_rows = is_step & (np.abs(z_00 - z_01) <= gs.EPS) & (np.abs(z_10 - z_11) <= gs.EPS)
     is_strips_cols = is_step & ~is_strips_rows & (np.abs(z_00 - z_10) <= gs.EPS) & (np.abs(z_01 - z_11) <= gs.EPS)
     is_columns = is_step & ~is_strips_rows & ~is_strips_cols
@@ -307,36 +324,33 @@ def convert_heightfield_to_watertight_trimesh(
 
     # The points beyond the samples are identified by their coordinates on the grid of half cells and their height, so
     # that the faces sharing a point are welded at the end. A smooth cell splits its triangles at the midpoints of its
-    # edges. The edges of a cell are named after their side, (s)outh at column j, (w)est at row i, (e)ast at row i + 1
-    # and (n)orth at column j + 1, and their midpoints are interpolated once, so that both sides read the same height.
-    zz_mid_rows = 0.5 * (zz[:-1] + zz[1:])
-    zz_mid_cols = 0.5 * (zz[:, :-1] + zz[:, 1:])
+    # edges, whose heights are interpolated once, so that both sides read the same height.
+    zz_mid_rows = 0.5 * (height_field[:-1] + height_field[1:])
+    zz_mid_cols = 0.5 * (height_field[:, :-1] + height_field[:, 1:])
     i_cell, j_cell = np.meshgrid(np.arange(num_rows - 1), np.arange(num_cols - 1), indexing="ij")
-    cells_points = {
-        name: np.stack(point, axis=-1, dtype=np.float64)
-        for name, point in (
-            ("00", (2 * i_cell, 2 * j_cell, z_00)),
-            ("10", (2 * i_cell + 2, 2 * j_cell, z_10)),
-            ("01", (2 * i_cell, 2 * j_cell + 2, z_01)),
-            ("11", (2 * i_cell + 2, 2 * j_cell + 2, z_11)),
-            ("s", (2 * i_cell + 1, 2 * j_cell, zz_mid_rows[:, :-1])),
-            ("w", (2 * i_cell, 2 * j_cell + 1, zz_mid_cols[:-1])),
-            ("e", (2 * i_cell + 2, 2 * j_cell + 1, zz_mid_cols[1:])),
-            ("n", (2 * i_cell + 1, 2 * j_cell + 2, zz_mid_rows[:, 1:])),
+    corner_00, corner_10, corner_01, corner_11, mid_s, mid_w, mid_e, mid_n = (
+        np.stack(point, axis=-1, dtype=np.float64)
+        for point in (
+            (2 * i_cell, 2 * j_cell, z_00),
+            (2 * i_cell + 2, 2 * j_cell, z_10),
+            (2 * i_cell, 2 * j_cell + 2, z_01),
+            (2 * i_cell + 2, 2 * j_cell + 2, z_11),
+            (2 * i_cell + 1, 2 * j_cell, zz_mid_rows[:, :-1]),
+            (2 * i_cell, 2 * j_cell + 1, zz_mid_cols[:-1]),
+            (2 * i_cell + 2, 2 * j_cell + 1, zz_mid_cols[1:]),
+            (2 * i_cell + 1, 2 * j_cell + 2, zz_mid_rows[:, 1:]),
         )
-    }
-    cells_has_mid = {"s": has_mid_rows[:, :-1], "w": has_mid_cols[:-1], "e": has_mid_cols[1:], "n": has_mid_rows[:, 1:]}
+    )
+    cells_mid = _CellEdges(mid_s, mid_w, mid_e, mid_n)
+    cells_has_mid = _CellEdges(has_mid_rows[:, :-1], has_mid_cols[:-1], has_mid_cols[1:], has_mid_rows[:, 1:])
     is_smooth_padded = np.pad(~is_step, 1)
-    cells_has_smooth_nb = {
-        "s": is_smooth_padded[1:-1, :-2],
-        "w": is_smooth_padded[:-2, 1:-1],
-        "e": is_smooth_padded[2:, 1:-1],
-        "n": is_smooth_padded[1:-1, 2:],
-    }
+    cells_has_smooth_nb = _CellEdges(
+        is_smooth_padded[1:-1, :-2], is_smooth_padded[:-2, 1:-1], is_smooth_padded[2:, 1:-1], is_smooth_padded[1:-1, 2:]
+    )
     is_face_plain = np.stack(
         (
-            ~is_step & ~cells_has_mid["s"] & ~cells_has_mid["w"],
-            ~is_step & ~cells_has_mid["e"] & ~cells_has_mid["n"],
+            ~is_step & ~cells_has_mid.south & ~cells_has_mid.west,
+            ~is_step & ~cells_has_mid.east & ~cells_has_mid.north,
         ),
         axis=-1,
     )
@@ -344,20 +358,25 @@ def convert_heightfield_to_watertight_trimesh(
     # Every face of the surface beyond the plain triangles goes with the direction it faces: up for a top face, towards
     # the lower side for a vertical face. The pieces of a split triangle come first, for each combination of split edges.
     faces_points, faces_dir = [], []
-    for is_split_0, is_split_1, faces in (
-        ("s", "w", (("00", "s", "01"), ("s", "10", "01"))),
-        ("w", "s", (("00", "10", "w"), ("w", "10", "01"))),
-        (("s", "w"), None, (("00", "s", "w"), ("s", "10", "01"), ("s", "01", "w"))),
-        ("e", "n", (("01", "10", "e"), ("01", "e", "11"))),
-        ("n", "e", (("01", "10", "n"), ("10", "11", "n"))),
-        (("e", "n"), None, (("01", "10", "e"), ("01", "e", "n"), ("e", "11", "n"))),
+    for edges_split, edges_whole, faces in (
+        ((cells_has_mid.south,), (cells_has_mid.west,), ((corner_00, mid_s, corner_01), (mid_s, corner_10, corner_01))),
+        ((cells_has_mid.west,), (cells_has_mid.south,), ((corner_00, corner_10, mid_w), (mid_w, corner_10, corner_01))),
+        (
+            (cells_has_mid.south, cells_has_mid.west),
+            (),
+            ((corner_00, mid_s, mid_w), (mid_s, corner_10, corner_01), (mid_s, corner_01, mid_w)),
+        ),
+        ((cells_has_mid.east,), (cells_has_mid.north,), ((corner_01, corner_10, mid_e), (corner_01, mid_e, corner_11))),
+        ((cells_has_mid.north,), (cells_has_mid.east,), ((corner_01, corner_10, mid_n), (corner_10, corner_11, mid_n))),
+        (
+            (cells_has_mid.east, cells_has_mid.north),
+            (),
+            ((corner_01, corner_10, mid_e), (corner_01, mid_e, mid_n), (mid_e, corner_11, mid_n)),
+        ),
     ):
-        if is_split_1 is None:
-            is_split = ~is_step & cells_has_mid[is_split_0[0]] & cells_has_mid[is_split_0[1]]
-        else:
-            is_split = ~is_step & cells_has_mid[is_split_0] & ~cells_has_mid[is_split_1]
+        is_split = np.logical_and.reduce((~is_step, *edges_split, *(~has_mid for has_mid in edges_whole)))
         for face in faces:
-            faces_points.append(np.stack([cells_points[name][is_split] for name in face], axis=1))
+            faces_points.append(np.stack([point[is_split] for point in face], axis=1))
             faces_dir.append(np.tile((0.0, 0.0, 1.0), (len(faces_points[-1]), 1)))
 
     # The walls, each between two vertical edges given as chains of four points from bottom to top, a missing point
@@ -382,16 +401,22 @@ def convert_heightfield_to_watertight_trimesh(
         # The wall across axis i_axis between the columns of corners 0 and 1 along it, at corner k along the other axis
         if i_axis == 0:
             corners_wall, corners_other = (2 * k, 2 * k + 1), [2 - 2 * k, 3 - 2 * k]
-            edge, z_mid = "sn"[k], zz_mid_rows[i_col, j_col + k]
+            has_smooth_nb, z_mid = (
+                (cells_has_smooth_nb.south, cells_has_smooth_nb.north)[k],
+                zz_mid_rows[i_col, j_col + k],
+            )
         else:
             corners_wall, corners_other = (k, k + 2), [1 - k, 3 - k]
-            edge, z_mid = "we"[k], zz_mid_cols[i_col + k, j_col]
+            has_smooth_nb, z_mid = (
+                (cells_has_smooth_nb.west, cells_has_smooth_nb.east)[k],
+                zz_mid_cols[i_col + k, j_col],
+            )
         z_0, z_1 = cols_corner_z[corners_wall[0]], cols_corner_z[corners_wall[1]]
         z_lo, z_hi = np.minimum(z_0, z_1), np.maximum(z_0, z_1)
         z_other_lo, z_other_hi = np.sort(cols_corner_z[corners_other], axis=0)
         z_center_1 = np.where((z_lo < z_other_lo) & (z_other_lo < z_hi), z_other_lo, z_lo)
         z_center_2 = np.where((z_lo < z_other_hi) & (z_other_hi < z_hi), z_other_hi, z_center_1)
-        z_edge_1 = np.where(cells_has_smooth_nb[edge][i_col, j_col], z_mid, z_lo)
+        z_edge_1 = np.where(has_smooth_nb[i_col, j_col], z_mid, z_lo)
         u = 2 * (i_col, j_col)[i_axis] + 1
         v_center = 2 * (j_col, i_col)[i_axis] + 1
         v_edge = v_center + 2 * k - 1
@@ -411,8 +436,8 @@ def convert_heightfield_to_watertight_trimesh(
     # a smooth cell meets it. The strips along the columns are those along the rows of the transposed height field.
     for i_axis, (zz_axis, zz_mid_axis, is_strips_axis, has_mid_outer, is_smooth_axis) in enumerate(
         (
-            (zz, zz_mid_rows, is_strips_rows, has_mid_cols, is_smooth_padded),
-            (zz.T, zz_mid_cols.T, is_strips_cols.T, has_mid_rows.T, is_smooth_padded.T),
+            (height_field, zz_mid_rows, is_strips_rows, has_mid_cols, is_smooth_padded),
+            (height_field.T, zz_mid_cols.T, is_strips_cols.T, has_mid_rows.T, is_smooth_padded.T),
         )
     ):
         i_s, j_s = np.nonzero(is_strips_axis)
@@ -457,20 +482,21 @@ def convert_heightfield_to_watertight_trimesh(
 
     # The vertical triangles closing the gap between the flat halves of the edge of a step cell and the midpoint of the
     # edge, where a smooth cell meets it
-    for edge, corners, (di, dj) in (
-        ("s", ("00", "10"), (0, -1)),
-        ("w", ("00", "01"), (-1, 0)),
-        ("e", ("10", "11"), (1, 0)),
-        ("n", ("01", "11"), (0, 1)),
+    for has_mid, has_smooth_nb, mid, corners, (di, dj) in zip(
+        cells_has_mid,
+        cells_has_smooth_nb,
+        cells_mid,
+        ((corner_00, corner_10), (corner_00, corner_01), (corner_10, corner_11), (corner_01, corner_11)),
+        ((0, -1), (-1, 0), (1, 0), (0, 1)),
     ):
-        is_gap = is_step & cells_has_mid[edge] & cells_has_smooth_nb[edge]
-        mid = cells_points[edge][is_gap]
-        for corner_name in corners:
-            corner = cells_points[corner_name][is_gap]
-            mid_flat = np.concatenate((mid[:, :2], corner[:, 2:]), axis=-1)
-            gap_dir = np.zeros((len(corner), 3))
-            gap_dir[:, :2] = np.where(mid[:, 2:] > corner[:, 2:], -1.0, 1.0) * (di, dj)
-            faces_points.append(np.stack((corner, mid_flat, mid), axis=1))
+        is_gap = is_step & has_mid & has_smooth_nb
+        mid_gap = mid[is_gap]
+        for corner in corners:
+            corner_gap = corner[is_gap]
+            mid_flat = np.concatenate((mid_gap[:, :2], corner_gap[:, 2:]), axis=-1)
+            gap_dir = np.zeros((len(corner_gap), 3))
+            gap_dir[:, :2] = np.where(mid_gap[:, 2:] > corner_gap[:, 2:], -1.0, 1.0) * (di, dj)
+            faces_points.append(np.stack((corner_gap, mid_flat, mid_gap), axis=1))
             faces_dir.append(gap_dir)
 
     faces_points = np.concatenate(faces_points)
@@ -488,7 +514,7 @@ def convert_heightfield_to_watertight_trimesh(
         (np.arange(num_rows)[::-1], np.full(num_rows, num_cols - 1), has_mid_rows[::-1, -1]),
         (np.zeros(num_cols, dtype=np.int64), np.arange(num_cols)[::-1], has_mid_cols[0, ::-1]),
     ):
-        z_side = zz[i_side, j_side]
+        z_side = height_field[i_side, j_side]
         i_mid, j_mid = i_side[:-1] + i_side[1:], j_side[:-1] + j_side[1:]
         side_points = np.stack(
             (
@@ -541,19 +567,9 @@ def convert_heightfield_to_watertight_trimesh(
     closure_points = np.concatenate(closure_points)
 
     # Weld the points of the faces: a sample keeps its index on the grid, and every other point of the surface comes
-    # after the grid, before the points of the solid alone. The points are grouped by their coordinates on the grid of
-    # half cells, then by the bits of their height, a negative zero turned positive.
+    # after the grid, before the points of the solid alone. A negative zero height is turned positive.
     points_all = np.concatenate((faces_points, closure_points)).reshape((-1, 3))
-    lattice_key = (points_all[:, 0] * (2 * num_cols) + points_all[:, 1]).astype(np.int64)
-    height_key = (points_all[:, 2] + 0.0).view(np.int64)
-    order = np.lexsort((height_key, lattice_key))
-    is_first = np.ones(len(order), dtype=bool)
-    is_first[1:] = (lattice_key[order[1:]] != lattice_key[order[:-1]]) | (
-        height_key[order[1:]] != height_key[order[:-1]]
-    )
-    points = points_all[order[is_first]]
-    points_idx = np.empty(len(order), dtype=np.int64)
-    points_idx[order] = np.cumsum(is_first) - 1
+    points, points_idx = np.unique(points_all + 0.0, axis=0, return_inverse=True)
     is_sample = (points[:, 0] % 2 == 0) & (points[:, 1] % 2 == 0) & (points[:, 2] > z_bottom)
     is_surface = np.zeros(len(points), dtype=bool)
     is_surface[points_idx[: 3 * len(faces_points)]] = True

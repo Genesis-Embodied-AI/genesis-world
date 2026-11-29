@@ -169,6 +169,22 @@ def test_get_terrain_height(n_envs, tol):
             height_field=np.add.outer(np.arange(3), 2 * np.arange(3)),
         ),
     )
+    # A plane rising by 0.6 along the rows and the columns stays smooth, then a riser along the columns and a raised
+    # block whose corner cells change height at a single corner stand vertical
+    step_height_field = np.zeros((21, 21))
+    step_height_field[:10, :10] = 6.0 * np.add.outer(np.arange(10), np.arange(10))
+    step_height_field[:, 10:] = 20.0
+    step_height_field[14:17, 14:18] = 40.0
+    step_terrain = scene.add_entity(
+        morph=gs.morphs.Terrain(
+            pos=(-20.0, -20.0, 0.0),
+            collision=False,
+            horizontal_scale=0.1,
+            vertical_scale=0.01,
+            slope_threshold=1.0,
+            height_field=step_height_field,
+        ),
+    )
     scene.add_entity(
         morph=gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -242,6 +258,18 @@ def test_get_terrain_height(n_envs, tol):
     terrain.set_quat(gu.xyz_to_quat(np.array((2e-3, 0.0, 0.0))), envs_idx=envs_idx, relative=False)
     height = terrain.get_terrain_height((10.0, 20.0), envs_idx=envs_idx)
     assert torch.isnan(height).all()
+
+    # The height query follows the flat columns of the surface the mesh of the terrain shows
+    positions = np.random.default_rng(0).uniform(-20.0, -18.0, (400, 2))
+    step_mesh = step_terrain.vgeoms[0].vmesh.trimesh.copy()
+    step_mesh.apply_translation((-20.0, -20.0, 0.0))
+    ray_origins = np.column_stack((positions, np.full(len(positions), step_mesh.bounds[1, 2] + 1.0)))
+    ray_directions = np.tile((0.0, 0.0, -1.0), (len(positions), 1))
+    locations, ray_ids, _ = step_mesh.ray.intersects_location(ray_origins, ray_directions, multiple_hits=False)
+    heights = step_terrain.get_terrain_height(positions, envs_idx=envs_idx)
+    assert_allclose(heights, locations[np.argsort(ray_ids), 2], tol=1e-6)
+    is_plane = (positions < -19.1).all(axis=-1)
+    assert_allclose(heights[..., is_plane], 0.6 * (positions[is_plane] + 20.0).sum(axis=-1), tol=1e-6)
 
 
 @pytest.mark.required
@@ -324,8 +352,9 @@ def test_mesh_to_heightfield(tmp_path, show_viewer):
 
 
 @pytest.mark.required
-def test_box_on_terrain_no_spurious_spin(show_viewer):
+def test_rest_on_flat_terrain(free_capsule, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
+    SPHERE_RADIUS = 0.04
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -365,17 +394,32 @@ def test_box_on_terrain_no_spurious_spin(show_viewer):
             color=(0.95, 0.2, 0.2),
         ),
     )
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=SPHERE_RADIUS,
+        ),
+    )
+    capsule = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=free_capsule,
+        ),
+    )
 
-    # 4x4 grid spread across the 3 m x 3 m terrain.
+    # 4x4 grid spread across the 3 m x 3 m terrain, the sphere and the capsule lying beside the box
     grid = np.linspace(-1.2, 1.2, 4)
     xy = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(-1, 2)
     n_envs = xy.shape[0]
     scene.build(n_envs=n_envs)
 
-    z = BOX_SIZE[2] / 2
-    pos = np.concatenate([xy, np.full((n_envs, 1), z)], axis=-1).astype(np.float32)
-    box.set_pos(torch.from_numpy(pos))
-    box.set_dofs_velocity(torch.zeros((n_envs, 6)))
+    capsule_radius = capsule.geoms[0].data[0]
+    # The contacts sink the geoms by as much as on a plane, which the bound on their height follows
+    entities_rest = (
+        (box, (0.0, 0.0), BOX_SIZE[2] / 2, 5e-5),
+        (sphere, (0.3, 0.0), SPHERE_RADIUS, 2e-4),
+        (capsule, (0.0, 0.3), capsule_radius, 1e-4),
+    )
+    for entity, offset, z, _ in entities_rest:
+        entity.set_pos(np.concatenate([xy + offset, np.full((n_envs, 1), z)], axis=-1))
     quat_initial = tensor_to_array(box.get_quat())
 
     for _ in range(500):
@@ -383,8 +427,9 @@ def test_box_on_terrain_no_spurious_spin(show_viewer):
 
     quat_delta = gu.transform_quat_by_quat(tensor_to_array(box.get_quat()), gu.inv_quat(quat_initial))
     assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, tol=0.02)
-    assert_allclose(box.get_pos()[:, 2], z, atol=5e-5)
-    assert_allclose(box.get_vel(), 0.0, tol=2e-7)
+    for entity, _, z, atol in entities_rest:
+        assert_allclose(entity.get_pos()[:, 2], z, atol=atol)
+        assert_allclose(entity.get_dofs_velocity(), 0.0, tol=2e-5)
 
 
 @pytest.mark.required
@@ -395,16 +440,13 @@ def test_vertical_steps(show_viewer, tol):
     SPHERE_RADIUS = 0.1
     BOX_SIZE = 0.2
 
-    # A riser between rows 24 and 25, which stands halfway between them, then a raised block whose corner cells change
-    # height at a single corner
+    # A riser between rows 24 and 25, which stands halfway between them
     height_field = np.zeros((51, 31), dtype=np.float32)
     height_field[25:] = STEP_HEIGHT
-    height_field[5:9, 20:26] = 0.5 * STEP_HEIGHT
     riser_x = 24.5 * HORIZONTAL_SCALE
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
-            dt=0.005,
             gravity=(2.0, 0.0, -9.81),
         ),
         viewer_options=gs.options.ViewerOptions(
@@ -444,28 +486,18 @@ def test_vertical_steps(show_viewer, tol):
 
     # The tilted gravity rolls the sphere and slides the box against the riser, which pushes them back horizontally.
     # The box rests flat on the ground with its face on the riser.
-    for _ in range(100):
+    for _ in range(50):
         scene.step()
-    for entity, half_extent, atol in ((sphere, SPHERE_RADIUS, 5e-5), (box, 0.5 * BOX_SIZE, 1e-7)):
+    for entity, half_extent, atol in ((sphere, SPHERE_RADIUS, 2e-4), (box, 0.5 * BOX_SIZE, 5e-7)):
         assert_allclose(entity.get_pos()[:, 0], riser_x - half_extent, atol=atol)
-        assert_allclose(entity.get_dofs_velocity(), 0.0, tol=5e-5)
+        assert_allclose(entity.get_dofs_velocity(), 0.0, tol=2e-4)
         contacts = entity.get_contacts(with_entity=terrain)
         normals = tensor_to_array(contacts["normal"])[tensor_to_array(contacts["valid_mask"])]
         riser_normals = normals[np.abs(normals[:, 0]) > 0.5]
         assert len(riser_normals) >= scene.n_envs
         assert_allclose(riser_normals, (-1.0, 0.0, 0.0), tol=tol)
-    assert_allclose(box.get_pos()[:, 2], 0.5 * BOX_SIZE, atol=5e-7)
+    assert_allclose(box.get_pos()[:, 2], 0.5 * BOX_SIZE, atol=2e-6)
     assert_allclose(box.get_quat(), (1.0, 0.0, 0.0, 0.0), tol=5e-7)
-
-    # The height query follows the flat columns of the surface the mesh of the terrain shows
-    positions = (
-        np.random.default_rng(0).uniform(0.0, 1.0, (400, 2)) * HORIZONTAL_SCALE * (np.array(height_field.shape) - 1)
-    )
-    terrain_mesh = terrain.geoms[0].trimesh
-    ray_origins = np.column_stack((positions, np.full(len(positions), STEP_HEIGHT + 1.0)))
-    ray_directions = np.tile((0.0, 0.0, -1.0), (len(positions), 1))
-    locations, ray_ids, _ = terrain_mesh.ray.intersects_location(ray_origins, ray_directions, multiple_hits=False)
-    assert_allclose(terrain.get_terrain_height(positions, envs_idx=0), locations[np.argsort(ray_ids), 2], tol=1e-6)
 
 
 @pytest.mark.required

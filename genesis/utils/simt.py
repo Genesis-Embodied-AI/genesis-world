@@ -64,6 +64,16 @@ def qd_block_max(value):
 
 
 @qd.func
+def qd_block_or(value):
+    """Bitwise or of an integer over the 32 lanes of a block, every lane receiving the bits its last lane holds.
+
+    See qd_block_sum for the blocks and the source lane.
+    """
+    value_or = qd.simt.subgroup.inclusive_or_tiled(value, 5)
+    return qd.simt.subgroup.shuffle(value_or, qd.u32(qd.simt.subgroup.invocation_id() | 31))
+
+
+@qd.func
 def qd_block_shuffle(value, i_lane):
     """Read a value from lane i_lane of the 32 lanes of a block, every lane of the block receiving it.
 

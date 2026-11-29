@@ -16,6 +16,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.collider.data import ColliderState
+from genesis.engine.solvers.rigid.collider.narrowphase import func_terrain_cell_rise
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.utils.data import eoa
@@ -961,8 +962,7 @@ def kernel_get_terrain_height(
             h10 = height_field[i_row + 1, i_col]
             h01 = height_field[i_row, i_col + 1]
             h11 = height_field[i_row + 1, i_col + 1]
-            h_range = qd.max(qd.max(h00, h10), qd.max(h01, h11)) - qd.min(qd.min(h00, h10), qd.min(h01, h11))
-            if h_range > step_height:
+            if func_terrain_cell_rise(h00, h10, h01, h11) > step_height:
                 # A step cell is made of flat columns, each at the height of the corner nearest to it
                 i_corner_row = i_row + qd.cast(frac_row >= 0.5, gs.qd_int)
                 i_corner_col = i_col + qd.cast(frac_col >= 0.5, gs.qd_int)

@@ -219,14 +219,20 @@ class ColliderConfig(Config):
     has_nonconvex_nonterrain: bool
     # Whether the link-pair contact pruning pass is compiled in, see its resolution in collider.py
     has_prunable_contacts: bool
-    # Contacts a convex pair, a nonconvex (vertex-versus-SDF) pair and a terrain pair hold at most, the last two at least
-    # the first
+    # Contacts a convex pair and a nonconvex (vertex-versus-SDF) pair hold at most, the second one at least the first
     n_contacts_per_convex_pair: int
     n_contacts_per_nonconvex_pair: int
-    n_contacts_per_terrain_pair: int
     ccd_algorithm: int
     # GPU core count, sizing the split narrow phase launches and scratch states
     gpu_cores: int
+
+    @property
+    def n_contacts_per_terrain_pair(self) -> int:
+        """Contacts a terrain pair holds at most, twice those of a convex pair on a terrain with vertical steps.
+
+        A geom against a riser holds a contact patch on the ground and another one on the riser.
+        """
+        return (2 if self.has_step_terrain else 1) * self.n_contacts_per_convex_pair
 
 
 # Sizes of the scratch of Gilbert-Johnson-Keerthi (GJK) and of the expanding polytope algorithm (EPA): the vertices,
@@ -456,8 +462,8 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     terrain_rc: qd.Tensor = field(int, shape=(2,))
     terrain_scale: qd.Tensor = field(float, shape=(2,))
     terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
-    # Height difference within a cell of the height field beyond which the cell is made of flat columns (see
-    # 'slope_threshold' of the terrain morph)
+    # Height difference between two neighboring samples of the height field beyond which their cell is made of flat
+    # columns (see func_terrain_cell_rise in narrowphase.py)
     terrain_step_height: qd.Tensor = field(float, shape=())
     # Perturbation and tolerance of the multi-contact detection
     mc_perturbation: qd.Tensor = field(float, shape=())

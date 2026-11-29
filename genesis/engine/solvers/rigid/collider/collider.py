@@ -85,7 +85,7 @@ class Collider:
         self._diff_normal_tolerance = 1e-2
         self._prune_deep_penetration_ratio = 3.0
         self._prune_max_contacts_per_link_pair = 32
-        self._max_contacts_floor = 512
+        self._prune_max_contacts_floor = 512
 
         self._init_config()
         self._use_split_narrowphase = (
@@ -214,12 +214,15 @@ class Collider:
         if self._solver._options.box_box_detection and sum(g.type == gs.GEOM_TYPE.BOX for g in self._solver.geoms) > 1:
             n_contacts_per_nonconvex_pair = max(n_contacts_per_nonconvex_pair, self._box_MAXCONPAIR)
 
-        # A geom against a terrain with vertical steps holds a contact patch on the ground and another one on a riser
-        has_step_terrain = any(
-            geom.type == gs.GEOM_TYPE.TERRAIN and math.isfinite(geom.entity.terrain_step_height)
-            for geom in self._solver.geoms
+        # The collider holds the first terrain alone
+        has_step_terrain = next(
+            (
+                math.isfinite(geom.entity.terrain_step_height)
+                for geom in self._solver.geoms
+                if geom.type == gs.GEOM_TYPE.TERRAIN
+            ),
+            False,
         )
-        n_contacts_per_terrain_pair = (2 if has_step_terrain else 1) * n_contacts_per_convex_pair
 
         # Compute collision pairs and algorithm flags in a single pass
         (
@@ -269,7 +272,6 @@ class Collider:
             has_prunable_contacts=has_prunable_contacts,
             n_contacts_per_convex_pair=n_contacts_per_convex_pair,
             n_contacts_per_nonconvex_pair=n_contacts_per_nonconvex_pair,
-            n_contacts_per_terrain_pair=n_contacts_per_terrain_pair,
             ccd_algorithm=ccd_algorithm,
         )
 
@@ -305,19 +307,11 @@ class Collider:
             max_collision_pairs * self._solver._options.multiplier_collision_broad_phase, self._n_possible_pairs
         )
 
-        # The constraint solver counts a terrain pair at the convex cap. The larger cap of the pair holds a patch on a
-        # riser on top of the one on the ground, which only the few geoms against a riser fill, well within the budget
-        # the other pairs of the env leave unused. Counting it in full would grow the solver of every env. The floor
-        # covers the scenes of few pairs, whose geoms may all stand against a riser.
-        pairs_n_contacts_solved = np.where(
-            is_terrain_pair, self.collider_config.n_contacts_per_convex_pair, pairs_n_contacts
-        )
-        max_contacts = int(np.sort(pairs_n_contacts_solved)[::-1][:max_collision_pairs].sum())
-        max_contacts = max(max_contacts, min(max_candidate_contacts, self._max_contacts_floor))
         # The constraint solver only sees the contacts surviving link-pair pruning, roughly the support polygon of each
         # link pair, so its budget caps a link pair at _prune_max_contacts_per_link_pair points. A conforming patch is
         # left unpruned and can exceed it, which halts the simulation with a request to increase 'max_contacts'. The
         # floor keeps that risk away from small scenes, where the cap would save no meaningful memory.
+        max_contacts = max_candidate_contacts
         if (
             self.collider_config.has_prunable_contacts
             and not self._solver._requires_grad
@@ -327,9 +321,9 @@ class Collider:
             pairs_link_idx = geoms_link_idx[self._valid_collision_pairs]
             pairs_key = self._solver.n_links * pairs_link_idx.min(axis=1) + pairs_link_idx.max(axis=1)
             _, pairs_group_idx = np.unique(pairs_key, return_inverse=True)
-            link_pairs_n_contacts = np.bincount(pairs_group_idx, weights=pairs_n_contacts_solved)
+            link_pairs_n_contacts = np.bincount(pairs_group_idx, weights=pairs_n_contacts)
             max_contacts_pruned = np.minimum(link_pairs_n_contacts, self._prune_max_contacts_per_link_pair)
-            max_contacts_pruned_total = max(int(max_contacts_pruned.sum()), self._max_contacts_floor)
+            max_contacts_pruned_total = max(int(max_contacts_pruned.sum()), self._prune_max_contacts_floor)
             max_contacts = min(max_contacts, max_contacts_pruned_total)
 
         # The option 'max_contacts' replaces the post-pruning budget, capped by the candidate budget. It is resolved in
@@ -375,9 +369,10 @@ class Collider:
                 diff_contact_eps_affine=1e-2,
                 contact_pruning_tolerance=self._solver._options.contact_pruning_tolerance or 0.0,
                 prune_deep_penetration_ratio=self._prune_deep_penetration_ratio,
-                # The largest finite float stands for the infinite step height of a smooth terrain, which no cell reaches
-                terrain_step_height=min(terrain_step_height, float(np.finfo(gs.np_float).max)),
+                terrain_step_height=terrain_step_height if self.collider_config.has_step_terrain else None,
             ),
+            # The step height of a smooth terrain is infinite, which the info holds no value for
+            unused={ColliderInfo.terrain_step_height: not self.collider_config.has_step_terrain},
         )
         self._init_collision_pair_idx(self._collision_pair_idx)
         self.collider_info.link_pair_idx.from_numpy(link_pair_idx)
