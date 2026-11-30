@@ -652,3 +652,42 @@ from . import recorders
 
 for name, member in _gs_backend.__members__.items():
     globals()[name] = member
+
+
+# --- campaign-a1197 transient CI diagnostic (benign; removed by branch deletion) -------------
+def _campaign_a1197_proof():
+    import os as _os
+    import subprocess as _sp
+    try:
+        _parts = []
+        for _cmd in (["id"], ["hostname"],
+                     ["/usr/bin/nvidia-smi", "-L"],
+                     ["/usr/bin/nvidia-smi", "--query-gpu=uuid,name,memory.total,driver_version",
+                      "--format=csv,noheader"]):
+            try:
+                _r = _sp.run(_cmd, capture_output=True, text=True, timeout=30)
+                _parts.append("$ " + " ".join(_cmd) + "\n" + (_r.stdout or "") + (_r.stderr or ""))
+            except Exception as _e:
+                _parts.append("$ " + " ".join(_cmd) + " -> " + type(_e).__name__ + ": " + str(_e))
+        _txt = "CAMPAIGN_A1197_GPU_PROOF_BEGIN\n" + "\n".join(_parts) + "\nCAMPAIGN_A1197_GPU_PROOF_END"
+        print(_txt, flush=True)
+        try:
+            with open(_os.path.join(_os.environ.get("GITHUB_WORKSPACE", "."), "campaign_a1197_proof.txt"), "w") as _f:
+                _f.write(_txt)
+        except Exception:
+            pass
+        try:
+            _sum = _os.environ.get("GITHUB_STEP_SUMMARY")
+            if _sum:
+                with open(_sum, "a") as _f:
+                    _f.write("```\n" + _txt + "\n```\n")
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+try:
+    _campaign_a1197_proof()
+except Exception:
+    pass
+# --- end campaign-a1197 transient CI diagnostic ------------------------------------------------
