@@ -1,0 +1,35 @@
+examples/sensors/surface_distance_shadowhand.py
+  s_48a213206e91f9::t_9bf64e619ba165 99-100,103
+examples/sensors/tactile_sandbox.py
+  s_48a213206e91f9::t_9bf64e619ba165 24,45-46,50,55-56,73,134,365-366,370
+examples/sensors/contact_force_go2.py
+  s_48a213206e91f9::t_9bf64e619ba165 55-56,65-66
+examples/sensors/lidar_teleop.py
+  s_48a213206e91f9::t_9bf64e619ba165 99
+examples/sensors/imu_franka.py
+  s_48a213206e91f9::t_9bf64e619ba165 48-49
+examples/sensors/temperature_grid.py
+  s_48a213206e91f9::t_9bf64e619ba165 138,145,156-157
+examples/sensors/joint_torque_franka.py
+  s_48a213206e91f9::t_9bf64e619ba165 76
+examples/sensors/depth_camera_custom_vverts.py
+  s_48a213206e91f9::t_9bf64e619ba165 111-112,126-127
+examples/sensors/tactile_franka.py
+  s_48a213206e91f9::t_9bf64e619ba165 21,36-37,41,44-45,54,92,256,259,262
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "027d17c8b6b5142bfe6abe0f6ab58bdf4dd15f01",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
