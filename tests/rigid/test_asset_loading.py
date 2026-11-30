@@ -114,6 +114,19 @@ def test_ground_plane_preservation(box_plan):
 
 
 @pytest.mark.required
+def test_mjcf_visible_geom_groups(geoms_across_groups):
+    scene = gs.Scene()
+    entity = scene.add_entity(
+        gs.morphs.MJCF(
+            file=geoms_across_groups,
+        )
+    )
+
+    assert {geom.metadata["name"] for geom in entity.geoms} == {"shown_collision", "hidden_collision"}
+    assert {vgeom.metadata["name"] for vgeom in entity.vgeoms} == {"shown_collision", "shown_visual"}
+
+
+@pytest.mark.required
 def test_urdf_parsing(show_viewer, tol):
     POS_OFFSET = 0.8
     WOLRD_QUAT = np.array([1.0, 1.0, -0.3, +0.3])
