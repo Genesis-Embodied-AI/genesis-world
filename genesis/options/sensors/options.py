@@ -117,32 +117,27 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
-    The link and the offsets of the sensor are relative to the entity it is added to (see
-    ``KinematicEntity.add_sensor``), so they attach the same sensor to any identical entity. The links of other
-    entities that some sensors filter or track are global indices of the rigid solver. A sensor added with
-    ``Scene.add_sensor`` is static, its offsets taken in the world frame.
+    The offsets of the sensor are taken in the frame of the link it is added to (see ``RigidLink.add_sensor``), so the
+    same options attach the same sensor to the same link of any identical entity. The links of other entities that
+    some sensors filter or track are global indices of the rigid solver. A sensor added with ``Scene.add_sensor`` is
+    static, its offsets taken in the world frame.
 
     Parameters
     ----------
-    link_idx_local : int, optional
-        The local index of the link of the entity to which this sensor is attached. ``RigidLink.add_sensor`` sets it.
     pos_offset : array-like[float, float, float], optional
         The positional offset of the sensor from the link.
     euler_offset : array-like[float, float, float], optional
         The rotational offset of the sensor from the link in degrees.
     entity_idx : int | None, optional
-        Deprecated. Add the sensor through its entity instead: ``entity.add_sensor(options)``.
+        Deprecated. Add the sensor through its entity or link instead: ``link.add_sensor(options)``.
+    link_idx_local : int | None, optional
+        Deprecated. Add the sensor through its link instead: ``link.add_sensor(options)``.
     """
 
-    link_idx_local: NonNegativeInt = 0
     pos_offset: Vec3FType = (0.0, 0.0, 0.0)
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
     entity_idx: StrictInt | None = None
-
-    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
-        super()._validate(sim, entity)
-        if entity is not None and self.link_idx_local >= entity.n_links:
-            gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity '{entity.name}'.")
+    link_idx_local: NonNegativeInt | None = None
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):

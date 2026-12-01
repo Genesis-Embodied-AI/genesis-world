@@ -512,15 +512,14 @@ class TemperatureGridSensor(
     def __init__(
         self,
         options: TemperatureGridOptions,
-        entity,
+        link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
 
-        self._link: "RigidLink | None" = None
         self._debug_t_min: float = self._options.debug_temperature_range[0]
         self._debug_t_range: float = self._options.debug_temperature_range[1] - self._debug_t_min
         # The vertices of the top face of each cell of the grid in the frame of the link, in the order of the cells

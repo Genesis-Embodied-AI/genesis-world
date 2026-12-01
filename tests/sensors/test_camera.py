@@ -112,7 +112,6 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            link_idx_local=0,
         )
     )
     offset_T = np.eye(4)
@@ -124,7 +123,6 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            link_idx_local=0,
             offset_T=offset_T,
             draw_debug=True,
         )
@@ -136,7 +134,6 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            link_idx_local=0,
         )
     )
 
@@ -414,7 +411,6 @@ def test_batch_renderer(n_envs, png_snapshot):
     camera_2 = sphere.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
             **camera_common_options,
-            link_idx_local=0,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
@@ -538,7 +534,6 @@ def test_raytracer(n_envs, png_snapshot):
     camera_2 = sphere.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
-            link_idx_local=0,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )

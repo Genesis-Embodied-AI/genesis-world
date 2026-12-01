@@ -628,30 +628,32 @@ class KinematicEntity(DynamicTextureMixin, Entity):
     @gs.assert_unbuilt
     def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
         """
-        Attach a sensor to this entity.
-
-        The options describe the sensor relative to the entity, on the link given by their ``link_idx_local``, so the
-        same options attach the same sensor to any identical entity. ``RigidLink.add_sensor`` attaches it to a link.
+        Attach a sensor to the base link of this entity (see ``RigidLink.add_sensor``).
 
         Parameters
         ----------
         sensor_options : SensorOptions
-            The options for the sensor.
+            The options for the sensor, whose offsets are taken in the frame of the base link.
 
         Returns
         -------
         sensor : Sensor
             The sensor, which ``sensors`` lists from then on.
         """
-        if not isinstance(sensor_options, KinematicSensorOptionsMixin):
-            gs.raise_exception(
-                f"{type(sensor_options).__name__} attaches to no entity. Add it with 'scene.add_sensor(...)'."
+        if isinstance(sensor_options, KinematicSensorOptionsMixin) and sensor_options.link_idx_local is not None:
+            gs.logger.warning(
+                "'link_idx_local' is deprecated. Add the sensor through its link: 'link.add_sensor(...)'."
             )
-        if sensor_options.entity_idx is not None:
-            gs.raise_exception("'entity_idx' is deprecated, and a sensor added through its entity takes none.")
-        sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self)
-        self._sensors.append(sensor)
-        return sensor
+            if sensor_options.link_idx_local >= self.n_links:
+                gs.raise_exception(f"Invalid link index {sensor_options.link_idx_local} for entity '{self.name}'.")
+            link = self._links[sensor_options.link_idx_local]
+            return link.add_sensor(sensor_options.model_copy(update={"link_idx_local": None}))
+        return self.base_link.add_sensor(sensor_options)
+
+    @property
+    def sensors(self) -> "gs.List[Sensor]":
+        """List of sensors attached to the links of this entity."""
+        return gs.List(sensor for link in self._links for sensor in link.sensors)
 
     @gs.assert_built
     def get_pos(self, envs_idx=None, *, relative=True):

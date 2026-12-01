@@ -149,11 +149,9 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
     """
 
     def __init__(
-        self, options: ContactSensorOptions, entity, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self, options: ContactSensorOptions, link, idx: int, shared_context, shared_metadata, manager: "SensorManager"
     ):
-        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
-
-        self._link: "RigidLink | None" = None
+        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
 
     @gs.assert_unbuilt
     def build(self):
@@ -162,7 +160,6 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
         if self._shared_metadata.solver is None:
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
-        self._link = self._entity.links[self._options.link_idx_local]
         self._shared_metadata.expanded_links_idx = concat_with_tensor(
             self._shared_metadata.expanded_links_idx, self._link.idx, expand=(1,), dim=0
         )

@@ -60,9 +60,8 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
             pos_offset=(0.6, 0.0, 0.0),
         )
     )
-    imu_on_entity = arm.add_sensor(
+    imu_on_base = arm.add_sensor(
         gs.sensors.IMU(
-            link_idx_local=arm_link.idx_local,
             pos_offset=(0.6, 0.0, 0.0),
         )
     )
@@ -111,7 +110,9 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     assert_allclose(imu_noisy.read().lin_acc, 0.0, tol=1e-1)
     assert_allclose(imu_noisy.read().ang_vel, 0.0, tol=1e-1)
     assert_allclose(imu_noisy.read().mag, MAG_FIELD, tol=1e-1)
-    assert_allclose(imu_on_link.read().lin_acc, imu_on_entity.read().lin_acc, tol=tol)
+    assert_allclose(imu_on_base.read().ang_vel, 0.0, tol=tol)
+    with np.testing.assert_raises(AssertionError):
+        assert_allclose(imu_on_link.read().ang_vel, 0.0, tol=tol)
 
     # shift COM to induce angular velocity
     box.set_links_COM([0.05, 0.05, 0.05])
