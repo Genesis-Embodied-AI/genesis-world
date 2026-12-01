@@ -5,6 +5,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.geom as gu
 
 from ..utils.assertions import assert_allclose
 
@@ -266,6 +267,52 @@ def test_cloth_attach_rigid_link(show_viewer):
     link_disp = link_pos2 - link_pos1
     cloth_disp = cloth_pos2 - cloth_pos1
     assert ((cloth_disp.movedim(0, -2) - link_disp).norm(dim=-1) > 0.2).all()
+
+
+@pytest.mark.required
+def test_cloth_tracks_articulated_link(asset_tmp_path, show_viewer):
+    arm_path = asset_tmp_path / "pbd_tracking_arm.xml"
+    arm_path.write_text(
+        """<mujoco><worldbody>
+  <body name="upper">
+    <joint type="hinge" axis="0 0 1"/>
+    <geom type="box" size="0.25 0.02 0.02" pos="0.25 0 0"/>
+    <body name="lower" pos="0.5 0 0">
+      <joint type="hinge" axis="0 0 1"/>
+      <geom type="box" size="0.25 0.02 0.02" pos="0.25 0 0"/>
+    </body>
+  </body>
+</worldbody></mujoco>"""
+    )
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=0.02, substeps=10, gravity=(0.0, 0.0, 0.0)),
+        pbd_options=gs.options.PBDOptions(particle_size=0.01),
+        show_viewer=show_viewer,
+    )
+    arm = scene.add_entity(gs.morphs.MJCF(file=str(arm_path)))
+    cloth = scene.add_entity(
+        gs.morphs.Mesh(file="meshes/cloth.obj", pos=(1.0, 0.0, 0.5), scale=0.2),
+        material=gs.materials.PBD.Cloth(),
+    )
+    scene.build()
+
+    link = arm.get_link("lower")
+    particles_idx = list(range(8))
+    link_pos0 = link.get_pos()
+    local_pos = gu.inv_transform_by_trans_quat(cloth.get_particles_pos()[particles_idx], link_pos0, link.get_quat())
+    cloth.fix_particles_to_link(link.idx, particles_idx_local=particles_idx)
+
+    # Spin both links about the first hinge. The lower link COM is 0.25 m off the tree COM.
+    arm.set_dofs_velocity([2.0, 0.0])
+    for _ in range(50):
+        scene.step()
+
+    link_pos = link.get_pos()
+    assert (link_pos - link_pos0).norm() > 0.5
+    target_pos = gu.transform_by_trans_quat(local_pos, link_pos, link.get_quat())
+    tracking_error = (cloth.get_particles_pos()[particles_idx] - target_pos).norm(dim=-1).max().item()
+    # Allow for finite-substep integration after the initial attachment transient.
+    assert tracking_error < 2e-4, f"Maximum particle-to-link tracking error: {tracking_error:.3e} m"
 
 
 @pytest.mark.required
