@@ -8,6 +8,7 @@ import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
 from genesis.utils.misc import get_assets_dir, tensor_to_array
 
@@ -276,11 +277,22 @@ def test_subterrain_parameters(show_viewer):
     assert_allclose((height_ref * 2.0), height_test, tol=gs.EPS)
 
 
-def test_mesh_to_heightfield(tmp_path, show_viewer):
+def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     horizontal_scale = 2.0
     path_terrain = os.path.join(get_assets_dir(), "meshes", "terrain_45.obj")
 
     hf_terrain, xs, ys = tu.mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
+
+    # The same terrain authored Y-up must sample to the same height field once its up axis is declared
+    mesh_terrain_yup = trimesh.load(path_terrain, force="mesh")
+    mesh_terrain_yup.apply_transform(mu.Y_UP_TRANSFORM)
+    path_terrain_yup = asset_tmp_path / "terrain_45_yup.obj"
+    mesh_terrain_yup.export(path_terrain_yup)
+    hf_terrain_yup, _, ys_yup = tu.mesh_to_heightfield(
+        path_terrain_yup, spacing=horizontal_scale, oversample=1, up_axis="y"
+    )
+    assert_allclose(hf_terrain_yup, hf_terrain, tol=gs.EPS)
+    assert_allclose(ys_yup, ys, tol=gs.EPS)
 
     # default heightfield starts at 0, 0, 0
     # translate to the center of the mesh
