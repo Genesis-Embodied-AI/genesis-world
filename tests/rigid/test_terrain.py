@@ -137,46 +137,6 @@ def test_discrete_obstacles():
 
 
 @pytest.mark.required
-def test_random_uniform_coarse_downsampling(tol):
-    scene = gs.Scene()
-    terrain = scene.add_entity(
-        gs.morphs.Terrain(
-            n_subterrains=(1, 1),
-            subterrain_size=(2.0, 3.0),
-            horizontal_scale=0.5,
-            vertical_scale=0.5,
-            subterrain_types=[["random_uniform_terrain"]],
-            subterrain_parameters={
-                "random_uniform_terrain": {
-                    "min_height": 1.0,
-                    "max_height": 1.0,
-                    "step": 1.0,
-                    "downsampled_scale": 1.0,
-                }
-            },
-        )
-    )
-    scene.build()
-    height_field = terrain.geoms[0].metadata["height_field"]
-
-    assert height_field.shape == (5, 7)
-    assert_allclose(height_field, 2.0, tol=tol)
-
-    scene_rejected = gs.Scene()
-    with pytest.raises(gs.GenesisException, match="downsampled_scale"):
-        scene_rejected.add_entity(
-            gs.morphs.Terrain(
-                n_subterrains=(1, 1),
-                subterrain_size=(2.0, 3.0),
-                horizontal_scale=0.5,
-                subterrain_types=[["random_uniform_terrain"]],
-                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 5.0}},
-            )
-        )
-        scene_rejected.build()
-
-
-@pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
 def test_get_terrain_height(n_envs, tol):
     height_field = np.array(
@@ -286,34 +246,59 @@ def test_get_terrain_height(n_envs, tol):
 
 @pytest.mark.required
 def test_subterrain_parameters(show_viewer):
+    VERTICAL_SCALE = 0.005
+    HEIGHT = 0.5
+
+    # The random uniform tile draws its heights on a coarse grid of 2 x 3 samples, interpolated by a line and a parabola
+    random_uniform_parameters = {"min_height": HEIGHT, "max_height": HEIGHT, "step": HEIGHT, "downsampled_scale": 5.0}
     scene_ref = gs.Scene(show_viewer=show_viewer)
     terrain_ref = scene_ref.add_entity(
         morph=gs.morphs.Terrain(
-            n_subterrains=(2, 2),
-            subterrain_size=(12.0, 12.0),
+            n_subterrains=(1, 2),
+            subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
-            subterrain_types="wave_terrain",
+            vertical_scale=VERTICAL_SCALE,
+            subterrain_types=[["wave_terrain", "random_uniform_terrain"]],
             name="wave_terrain",
+            subterrain_parameters={"random_uniform_terrain": random_uniform_parameters},
         )
     )
-
     height_ref = terrain_ref.geoms[0].metadata["height_field"]
 
     scene_test = gs.Scene(show_viewer=show_viewer)
     terrain_test = scene_test.add_entity(
         morph=gs.morphs.Terrain(
-            n_subterrains=(2, 2),
-            subterrain_size=(12.0, 12.0),
+            n_subterrains=(1, 2),
+            subterrain_size=(12.0, 18.0),
             horizontal_scale=0.25,
-            subterrain_types="wave_terrain",
+            vertical_scale=VERTICAL_SCALE,
+            subterrain_types=[["wave_terrain", "random_uniform_terrain"]],
             name="wave_terrain",
-            subterrain_parameters={"wave_terrain": {"amplitude": 0.2}},
+            subterrain_parameters={
+                "wave_terrain": {"amplitude": 0.2},
+                "random_uniform_terrain": random_uniform_parameters,
+            },
         )
     )
-
     height_test = terrain_test.geoms[0].metadata["height_field"]
 
-    assert_allclose((height_ref * 2.0), height_test, tol=gs.EPS)
+    n_cols_wave = int(18.0 / 0.25)
+    assert_allclose(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave], tol=gs.EPS)
+    assert_allclose(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE, tol=gs.EPS)
+
+    # A coarse grid holding no sample leaves no height to interpolate
+    scene_rejected = gs.Scene()
+    with pytest.raises(gs.GenesisException, match="downsampled_scale"):
+        scene_rejected.add_entity(
+            gs.morphs.Terrain(
+                n_subterrains=(1, 1),
+                subterrain_size=(2.0, 3.0),
+                horizontal_scale=0.5,
+                subterrain_types=[["random_uniform_terrain"]],
+                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 5.0}},
+            )
+        )
+        scene_rejected.build()
 
 
 def test_mesh_to_heightfield(tmp_path, show_viewer):
