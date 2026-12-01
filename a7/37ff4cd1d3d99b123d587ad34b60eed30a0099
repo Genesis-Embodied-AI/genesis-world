@@ -1,0 +1,40 @@
+genesis/engine/simulator.py
+  s_48a213206e91f9::t_5578ad31438bdd 27,641-648
+genesis/ext/pyrender/overlay/plugin.py
+  s_48a213206e91f9::t_f07eb8df5c078a 309,313,868
+examples/tutorials/entity_name.py
+  s_48a213206e91f9::t_b66820401aed00 6,26
+genesis/utils/uid.py
+  s_48a213206e91f9::t_5578ad31438bdd 99
+  s_48a213206e91f9::t_3d6d833ced9876 96,98,100-101
+genesis/engine/scene.py
+  s_48a213206e91f9::t_b66820401aed00 399-400
+genesis/engine/interactive_scene.py
+  s_48a213206e91f9::t_f07eb8df5c078a 193-195,240,283,285
+genesis/engine/entities/rigid_entity/description.py
+  s_48a213206e91f9::t_b66820401aed00 361
+tests/rendering/test_imgui_overlay.py
+  s_48a213206e91f9::t_f07eb8df5c078a 480,485
+tests/core/test_misc.py
+  s_48a213206e91f9::t_c34ab017389dd4 147,149,155-156,274,282,284,290-291
+genesis/engine/entities/base_entity.py
+  s_48a213206e91f9::t_3b690216b67368 64,72-77,157-158
+tests/rigid/test_asset_loading.py
+  s_48a213206e91f9::t_c34ab017389dd4 874
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a737ff4cd1d3d99b123d587ad34b60eed30a0099",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
