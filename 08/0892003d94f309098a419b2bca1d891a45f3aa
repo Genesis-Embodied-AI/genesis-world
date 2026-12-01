@@ -1,0 +1,51 @@
+tests/sensors/test_imu.py
+  s_48a213206e91f9::t_a9b26ba0a8feca 138-146
+  s_48a213206e91f9::t_a8dcd477085cfe 51-59,67-84,134,148,164-165
+tests/sensors/test_api.py
+  s_48a213206e91f9::t_a9b26ba0a8feca 11
+  s_48a213206e91f9::t_0bc3c3617d7d0c 462-485
+  s_48a213206e91f9::t_d527437435394a 461
+genesis/engine/simulator.py
+  s_48a213206e91f9::t_76819a48841991 27,640
+genesis/options/sensors/options.py
+  s_48a213206e91f9::t_3ddb3f2f0430f8 4,154-155,157-160,196-199,210-212,402-403,803-804
+  s_48a213206e91f9::t_c312ad5aa6d31b 249-259,670,672-673,675
+  s_48a213206e91f9::t_425216fb02d6c9 3,14,24,46
+  s_48a213206e91f9::t_302f97e600cb45 1,239-247
+  s_48a213206e91f9::t_ba0125402667f0 48,140-153,156,161-163,200-209,213-229
+  s_48a213206e91f9::t_50596a3af3307f 248,260
+genesis/utils/uid.py
+  s_48a213206e91f9::t_5733b5340aaa07 129-130,134-145,148-151,153-157,159-161
+  s_48a213206e91f9::t_76819a48841991 5,131-133,146-147,152,158
+genesis/options/sensors/tactile.py
+  s_48a213206e91f9::t_3ddb3f2f0430f8 1,241-242
+  s_48a213206e91f9::t_dcac296bbef592 44
+  s_48a213206e91f9::t_302f97e600cb45 27
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_7aa20bdbcd6399 18
+  s_48a213206e91f9::t_dc155742bca561 542-547
+tests/sensors/conftest.py
+  s_48a213206e91f9::t_8fc543ad17b87a 12,15,20-28
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_76819a48841991 15,93
+  s_48a213206e91f9::t_302f97e600cb45 83
+genesis/engine/interactive_scene.py
+  s_48a213206e91f9::t_aae8f5160488ea 244-247,290-293,296,298-300,302
+  s_48a213206e91f9::t_c312ad5aa6d31b 3,8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "080892003d94f309098a419b2bca1d891a45f3aa",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
