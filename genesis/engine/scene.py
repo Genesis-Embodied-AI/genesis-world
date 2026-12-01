@@ -258,7 +258,7 @@ class Scene(BuildableMixin, RBC):
         # simulator, its components opting in the data of one another within the namespace of the scene (see Namespace)
         self._namespace = Namespace("scene")
         with namespace(self._namespace):
-            self._sim = Simulator(scene=self, options=self.options)
+            self._sim = Simulator(scene=self, options=self.options, namespace=self._namespace)
         # The smoothed step rate the log reports, and the steps and stepping time of the sample being gathered
         self._step_rate_mean = RunningMean(alpha=self.options.profiling.FPS_tracker_alpha)
         self._n_sample_steps = 0

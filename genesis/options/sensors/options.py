@@ -98,8 +98,8 @@ class SensorOptions[SensorT: "Sensor"](Options):
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
 
     def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
-        # Checks needing the simulator or the entity the sensor is attached to, None for a static sensor. The ones on the
-        # values alone belong to model_post_init.
+        # Checks needing the simulator or the entity of the sensor, None for a static sensor.
+        # The ones on the values alone belong to model_post_init.
         if self.delay > 0:
             delay_ratio = self.delay / sim.dt
             delay_ts = round(delay_ratio)
@@ -117,9 +117,10 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
-    The options describe the sensor relative to the entity it is added to (see ``KinematicEntity.add_sensor``), so the
-    same options attach the same sensor to any identical entity. A sensor added with ``Scene.add_sensor`` is static, its
-    offsets taken in the world frame.
+    The link and the offsets of the sensor are relative to the entity it is added to (see
+    ``KinematicEntity.add_sensor``), so they attach the same sensor to any identical entity. The links of other
+    entities that some sensors filter or track are global indices of the rigid solver. A sensor added with
+    ``Scene.add_sensor`` is static, its offsets taken in the world frame.
 
     Parameters
     ----------
@@ -139,14 +140,9 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     entity_idx: StrictInt | None = None
 
     def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
-        from genesis.engine.entities import KinematicEntity
-
         super()._validate(sim, entity)
-        if entity is not None:
-            if not isinstance(entity, KinematicEntity):
-                gs.raise_exception(f"{type(self).__name__} attaches to a KinematicEntity, got {type(entity).__name__}.")
-            if self.link_idx_local >= entity.n_links:
-                gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity '{entity.name}'.")
+        if entity is not None and self.link_idx_local >= entity.n_links:
+            gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity '{entity.name}'.")
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):

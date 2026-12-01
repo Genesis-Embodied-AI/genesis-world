@@ -27,6 +27,16 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
 
+    # A kinematic entity added first, so that the index of each rigid entity in the scene differs from its index in
+    # the rigid solver
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-2.0, 0.0, 0.5),
+            fixed=True,
+        ),
+        material=gs.materials.Kinematic(),
+    )
     floor = scene.add_entity(
         morph=gs.morphs.Plane(),
     )
@@ -79,6 +89,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
 
     bool_sensor_floor = floor.add_sensor(gs.sensors.Contact())
     bool_sensor_box_2 = box_2.add_sensor(gs.sensors.Contact())
+    bool_sensor_box_3 = box_3.add_sensor(gs.sensors.Contact())
     force_sensor = box.add_sensor(gs.sensors.ContactForce())
     force_sensor_box_2 = box_2.add_sensor(gs.sensors.ContactForce())
     force_sensor_noisy = box.add_sensor(
@@ -135,6 +146,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         scene.step()
 
     assert bool_sensor_box_2.read().all(), "ContactSensor for box_2 should detect contact with the ground"
+    assert bool_sensor_box_3.read().all(), "ContactSensor for box_3 should detect contact with box_2"
 
     # Moving force back in world frame because box is not perfectly flat on the ground due to CoM offset
     with np.testing.assert_raises(AssertionError):

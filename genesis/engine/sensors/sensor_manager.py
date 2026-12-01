@@ -10,7 +10,7 @@ import genesis as gs
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import types as _sensor_types_namespace
 from genesis.options.sensors.options import SensorOptions
-from genesis.utils.data import entered_namespace, namespace
+from genesis.utils.data import Namespace, namespace
 from genesis.utils.misc import BatchedMixin, BuildableMixin
 from genesis.utils.ring_buffer import TensorRingBuffer
 
@@ -25,10 +25,10 @@ class SensorManager(BuildableMixin, BatchedMixin):
     # Maps sensor options class -> sensor class for runtime dispatch.
     SENSOR_TYPES_MAP: dict[type[SensorOptions], type["Sensor"]] = {}
 
-    def __init__(self, sim):
+    def __init__(self, sim, namespace: Namespace):
         self._sim = sim
         # The namespace of the scene, which the sensors opt in their data within as they are created (see 'opt_in')
-        self._namespace = entered_namespace()
+        self._namespace: Namespace | None = namespace
         self._sensors_by_type: dict[type["Sensor"], list["Sensor"]] = {}
         self._sensors_metadata: dict[type["Sensor"], SharedSensorMetadata | None] = {}
         # Cross-type shared contexts, keyed by context class so every sensor type declaring the same context resolves
@@ -66,6 +66,9 @@ class SensorManager(BuildableMixin, BatchedMixin):
 
     def create_sensor(self, sensor_options: "SensorOptions", entity: "KinematicEntity | None") -> "Sensor":
         """Create the sensor of the given options, attached to the entity, or static if None."""
+        # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
+        # free to attach the same sensor to another entity
+        sensor_options = sensor_options.model_copy(deep=True)
         sensor_options._validate(self._sim, entity)
         sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
         self._sensors_by_type.setdefault(sensor_cls, [])

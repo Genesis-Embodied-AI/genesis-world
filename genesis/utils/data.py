@@ -356,11 +356,6 @@ class Namespace:
         return self.name if self.parent is None else f"{self.parent!r}.{self.name}"
 
 
-def entered_namespace() -> "Namespace | None":
-    """Return the namespace entered in this thread, None outside every namespace (see 'namespace')."""
-    return _ACTIVE_NAMESPACE.get()
-
-
 @contextlib.contextmanager
 def namespace(name: "str | Namespace", *, root: bool = False):
     """Enter a namespace for the structs built within the block (see Namespace).
