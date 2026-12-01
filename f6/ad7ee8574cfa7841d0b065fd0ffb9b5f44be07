@@ -1,0 +1,56 @@
+genesis/engine/sensors/contact_force.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 152,154
+genesis/engine/entities/base_entity.py
+  s_48a213206e91f9::t_6cab13c61a0339 149
+genesis/options/sensors/camera.py
+  s_48a213206e91f9::t_6cab13c61a0339 52-54
+genesis/engine/sensors/camera.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 253,260,549,555,726,732,892,898
+genesis/engine/sensors/surface_distance_probe.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 254,260
+genesis/engine/sensors/kinematic_tactile.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 985,991
+genesis/engine/sensors/imu.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 130,142
+genesis/options/sensors/options.py
+  s_48a213206e91f9::t_6cab13c61a0339 120-123,132-134,140
+genesis/engine/sensors/joint_torque.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 42,52
+  s_48a213206e91f9::t_b5798c70ea5e76 51,69
+tests/sensors/test_imu.py
+  s_48a213206e91f9::t_b152699596be9a 63,113-115
+genesis/engine/scene.py
+  s_48a213206e91f9::t_2a186af9d6cfc3 673
+genesis/engine/sensors/raycaster.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 121,123
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 515,521
+genesis/engine/sensors/probe.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 94,105,446,452
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_48a213206e91f9::t_6cab13c61a0339 8,48,331,334-337,347,349-353,355,357-364
+genesis/engine/sensors/base_sensor.py
+  s_48a213206e91f9::t_b5798c70ea5e76 28,245,252-253,340,698-699,733
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_b5798c70ea5e76 20,67-68,72,85
+genesis/engine/sensors/point_cloud_tactile.py
+  s_48a213206e91f9::t_6eac1dbb85dd8b 567,569,694,700,1657,1663
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_48a213206e91f9::t_6cab13c61a0339 631,636,643-645,647-656
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f6ad7ee8574cfa7841d0b065fd0ffb9b5f44be07",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
