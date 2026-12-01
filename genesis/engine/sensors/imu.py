@@ -127,6 +127,7 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
     def __init__(
         self,
         options: IMUOptions,
+        entity,
         link,
         idx: int,
         shared_context,
@@ -139,7 +140,7 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         options.random_walk = options.acc_random_walk + options.gyro_random_walk + options.mag_random_walk
         options.noise = options.acc_noise + options.gyro_noise + options.mag_noise
 
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
 
     @gs.assert_built
     def set_acc_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):

@@ -354,7 +354,7 @@ class KinematicLink(BuildableMixin, RBC):
             gs.raise_exception(
                 "'entity_idx' and 'link_idx_local' are deprecated. A sensor added to a link takes neither."
             )
-        sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self)
+        sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self._entity, self)
         self._sensors.append(sensor)
         return sensor
 

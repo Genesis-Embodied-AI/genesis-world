@@ -250,6 +250,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
     def __init__(
         self,
         options: "SensorOptions",
+        entity,
         link,
         idx: int,
         shared_context,
@@ -257,7 +258,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
         manager: "SensorManager",
     ):
         # `uses_ring_pipeline = False` triggers the generic delay / jitter / history rejection in `Sensor.__init__`.
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self._stale: bool = True
 
     # ========================== Cache Integration (shared) ==========================
@@ -385,7 +386,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
                     # The camera follows its link, if any
                     invalidated_by={self: (StateChange.MODEL,)}
                     if self._link is None
-                    else {self._link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    else {self._entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
             )
         pos, quat = markers[0].pos, markers[0].quat
@@ -546,13 +547,14 @@ class RasterizerCameraSensor(
     def __init__(
         self,
         options: RasterizerCameraOptions,
+        entity,
         link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self._options: RasterizerCameraOptions
         # The lens of a fisheye camera, equidistant without calibration, None for a pinhole camera
         self._lens = options.lens
@@ -723,13 +725,14 @@ class RaytracerCameraSensor(
     def __init__(
         self,
         options: RaytracerCameraOptions,
+        entity,
         link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self._options: RaytracerCameraOptions
         self._camera_obj = None
 
@@ -889,13 +892,14 @@ class BatchRendererCameraSensor(
     def __init__(
         self,
         options: BatchRendererCameraOptions,
+        entity,
         link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self._options: BatchRendererCameraOptions
         self._camera_obj = None
 

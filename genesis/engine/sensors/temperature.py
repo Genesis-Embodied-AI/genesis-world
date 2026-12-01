@@ -512,13 +512,14 @@ class TemperatureGridSensor(
     def __init__(
         self,
         options: TemperatureGridOptions,
+        entity,
         link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
 
         self._debug_t_min: float = self._options.debug_temperature_range[0]
         self._debug_t_range: float = self._options.debug_temperature_range[1] - self._debug_t_min
@@ -822,7 +823,7 @@ class TemperatureGridSensor(
             colors = torch.zeros((*verts_shape, 4), dtype=gs.tc_float, device=gs.device)
             # The cells follow the link, and their colors the temperatures
             invalidated_by = {
-                self._link.entity.solver: (StateChange.GEOMETRY,),
+                self._entity.solver: (StateChange.GEOMETRY,),
                 self: (StateChange.MODEL,),
                 self._shared_metadata: (StateChange.DYNAMICS,),
             }

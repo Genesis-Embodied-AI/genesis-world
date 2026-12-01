@@ -91,6 +91,7 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
     def __init__(
         self,
         options: "SensorOptions",
+        entity,
         link,
         idx: int,
         shared_context,
@@ -102,7 +103,7 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
         self._probe_layout_shape = raw_pos.shape[:-1]
         self._n_probes = int(np.prod(self._probe_layout_shape))
         self._probe_local_pos = raw_pos.reshape(self._n_probes, 3).contiguous()
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self._probe_start_idx = -1
         # The bounds between the radii the outer spheres of the probes are drawn with, and whether each radius is drawn
         self._debug_radii_bounds: torch.Tensor | None = None
@@ -443,13 +444,14 @@ class ProbesWithNormalSensorMixin[ProbesWithNormalSensorSharedMetadataT: ProbesW
     def __init__(
         self,
         options: "SensorOptions",
+        entity,
         link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         raw_normal = torch.tensor(self._options.probe_local_normal, dtype=gs.tc_float, device=gs.device)
         if raw_normal.ndim == 1:
             self._probe_local_normal = raw_normal.expand(self._n_probes, 3).contiguous()

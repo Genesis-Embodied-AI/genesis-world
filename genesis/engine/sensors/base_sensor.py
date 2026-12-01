@@ -25,6 +25,7 @@ from genesis.utils.misc import (
 )
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
@@ -242,6 +243,7 @@ class Sensor(
     def __init__(
         self,
         options: "SensorOptions",
+        entity: "Entity | None",
         link: "KinematicLink | None",
         idx: int,
         shared_context: SharedSensorContextT,
@@ -249,7 +251,9 @@ class Sensor(
         manager: "SensorManager",
     ):
         self._options: "SensorOptions" = options
-        # The link the sensor is attached to, None for a static sensor
+        # The entity the sensor is attached to, None for a static sensor
+        self._entity = entity
+        # The link the sensor is attached to, None for a static sensor or one attached to an entity without links
         self._link = link
         self._idx: int = idx
         # The per-type metadata and cross-type context a sensor needs are passed in explicitly so sensors never
@@ -337,7 +341,7 @@ class Sensor(
     @property
     def _entity_idx(self) -> int:
         # The sensors of one entity share a slice of the cache of their class, static sensors under -1
-        return -1 if self._link is None else self._link.entity.idx
+        return -1 if self._entity is None else self._entity.idx
 
     @classmethod
     def reset(cls, shared_metadata: SharedSensorMetadataT, shared_ground_truth_cache: torch.Tensor, envs_idx):
@@ -696,7 +700,7 @@ class _LinkAttachedSensorMixin(BuildableMixin):
 
         batch_size = self._manager.n_envs_
         if self._link is not None:
-            self._register_link(self._link.entity, self._link.idx)
+            self._register_link(self._entity, self._link.idx)
 
         self._shared_metadata.offsets_pos = concat_with_tensor(
             self._shared_metadata.offsets_pos, self._options.pos_offset, expand=(batch_size, 1, 3), dim=1

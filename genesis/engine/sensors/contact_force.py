@@ -149,9 +149,16 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
     """
 
     def __init__(
-        self, options: ContactSensorOptions, link, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: ContactSensorOptions,
+        entity,
+        link,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
 
     @gs.assert_unbuilt
     def build(self):

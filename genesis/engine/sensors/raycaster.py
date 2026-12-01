@@ -118,9 +118,16 @@ class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
     def __init__(
-        self, options: RaycasterOptions, link, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: RaycasterOptions,
+        entity,
+        link,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 
@@ -269,7 +276,7 @@ class RaycasterSensor(
             # starts of the rays being drawn where the link stands.
             solvers = (
                 *(target.scoped_context.owner for target in self._shared_context.targets),
-                self._link.entity.solver,
+                self._entity.solver,
             )
             invalidated_by = {**dict.fromkeys(solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
             markers = (
@@ -278,7 +285,7 @@ class RaycasterSensor(
                     radius,
                     self._options.debug_ray_start_color,
                     is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by={self._link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    invalidated_by={self._entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
                 Points(
                     torch.zeros_like(pos),

@@ -670,7 +670,7 @@ class Scene(BuildableMixin, RBC):
                 if entity_idx >= len(self.entities) or not isinstance(self.entities[entity_idx], KinematicEntity):
                     gs.raise_exception(f"No entity at index {entity_idx} takes sensors.")
                 return self.entities[entity_idx].add_sensor(sensor_options)
-        return self._sim.sensor_manager.create_sensor(sensor_options, link=None)
+        return self._sim.sensor_manager.create_sensor(sensor_options, entity=None, link=None)
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
