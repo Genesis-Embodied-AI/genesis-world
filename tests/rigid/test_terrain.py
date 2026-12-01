@@ -347,8 +347,9 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 
 
 @pytest.mark.required
-def test_box_on_terrain_no_spurious_spin(show_viewer):
+def test_rest_on_flat_terrain(free_capsule, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
+    SPHERE_RADIUS = 0.04
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -365,11 +366,12 @@ def test_box_on_terrain_no_spurious_spin(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
+    # The cells are much smaller than the boxes, so that every box rests on many of them
     scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(-1.5, -1.5, 0.0),
-            height_field=np.zeros((4, 4), dtype=np.float32),
-            horizontal_scale=1.0,
+            height_field=np.zeros((151, 151), dtype=np.float32),
+            horizontal_scale=0.02,
         ),
         surface=gs.surfaces.Default(
             color=(0.4, 0.8, 0.4),
@@ -387,17 +389,32 @@ def test_box_on_terrain_no_spurious_spin(show_viewer):
             color=(0.95, 0.2, 0.2),
         ),
     )
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=SPHERE_RADIUS,
+        ),
+    )
+    capsule = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=free_capsule,
+        ),
+    )
 
-    # 4x4 grid spread across the 3 m x 3 m terrain.
+    # 4x4 grid spread across the 3 m x 3 m terrain, the sphere and the capsule lying beside the box
     grid = np.linspace(-1.2, 1.2, 4)
     xy = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(-1, 2)
     n_envs = xy.shape[0]
     scene.build(n_envs=n_envs)
 
-    z = BOX_SIZE[2] / 2
-    pos = np.concatenate([xy, np.full((n_envs, 1), z)], axis=-1).astype(np.float32)
-    box.set_pos(torch.from_numpy(pos))
-    box.set_dofs_velocity(torch.zeros((n_envs, 6)))
+    capsule_radius = capsule.geoms[0].data[0]
+    # The contacts sink the geoms by as much as on a plane, which the bound on their height follows
+    entities_rest = (
+        (box, (0.0, 0.0), BOX_SIZE[2] / 2, 5e-5),
+        (sphere, (0.3, 0.0), SPHERE_RADIUS, 2e-4),
+        (capsule, (0.0, 0.3), capsule_radius, 1e-4),
+    )
+    for entity, offset, z, _ in entities_rest:
+        entity.set_pos(np.concatenate([xy + offset, np.full((n_envs, 1), z)], axis=-1))
     quat_initial = tensor_to_array(box.get_quat())
 
     for _ in range(500):
@@ -405,6 +422,9 @@ def test_box_on_terrain_no_spurious_spin(show_viewer):
 
     quat_delta = gu.transform_quat_by_quat(tensor_to_array(box.get_quat()), gu.inv_quat(quat_initial))
     assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, tol=0.02)
+    for entity, _, z, atol in entities_rest:
+        assert_allclose(entity.get_pos()[:, 2], z, atol=atol)
+        assert_allclose(entity.get_dofs_velocity(), 0.0, tol=2e-5)
 
 
 @pytest.mark.required

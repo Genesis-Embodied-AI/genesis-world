@@ -543,6 +543,16 @@ def offset_hinge_box():
     return ET.tostring(mjcf, encoding="unicode")
 
 
+@pytest.fixture(scope="session")
+def free_capsule():
+    """Generate an MJCF of a free capsule of radius 0.03 whose 0.2 m long axis lies along x."""
+    mjcf = ET.Element("mujoco", model="free_capsule")
+    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="capsule")
+    ET.SubElement(body, "freejoint")
+    ET.SubElement(body, "geom", type="capsule", fromto="-0.1 0 0 0.1 0 0", size="0.03")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
 def _build_chain_capsule_hinge(asset_tmp_path, enable_mesh):
     if enable_mesh:
         mesh_path = str(asset_tmp_path / "capsule.obj")
