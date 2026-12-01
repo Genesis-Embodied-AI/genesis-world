@@ -1,0 +1,29 @@
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_e255384687ee08 13,28,31,69-71
+tests/sensors/test_contact.py
+  s_48a213206e91f9::t_1c8db2396baa95 30-39
+  s_48a213206e91f9::t_034f000fbe4c7c 92,149
+genesis/engine/scene.py
+  s_48a213206e91f9::t_e255384687ee08 261
+genesis/engine/simulator.py
+  s_48a213206e91f9::t_e255384687ee08 16,79,168
+genesis/options/sensors/options.py
+  s_48a213206e91f9::t_e255384687ee08 144-145
+  s_48a213206e91f9::t_7014ea755d57d7 101-102,120-123
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7698b326d4567e99b8c70e026ab650e5a8b19b0c",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
