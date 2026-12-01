@@ -1,0 +1,39 @@
+genesis/ext/pyrender/viewer.py
+  s_99dc29e26b215f::t_f4a5dd1a2aefd1 353-354,356-359
+genesis/engine/interactive_scene.py
+  s_99dc29e26b215f::t_6d89ae6d6f2435 290,294-299,319-320
+  s_99dc29e26b215f::t_458269ec831c95 229-231,291-293
+  s_99dc29e26b215f::t_9794af2c193ede 181-182
+  s_99dc29e26b215f::t_0b9597acfafb75 244-289,300-311,313-318,321-326
+genesis/ext/pyrender/overlay/plugin.py
+  s_99dc29e26b215f::t_f4a5dd1a2aefd1 165-166,173-176
+genesis/vis/viewer_plugins/raycast.py
+  s_99dc29e26b215f::t_ee981c7d05cdf3 161-162
+tests/rendering/test_imgui_overlay.py
+  s_99dc29e26b215f::t_9a654c63fa329e 12,317-330,361-372,390-392
+genesis/vis/viewer_plugins/plugins/mouse_interaction.py
+  s_99dc29e26b215f::t_ee981c7d05cdf3 97-103
+  s_99dc29e26b215f::t_f47943a6040d11 104
+genesis/vis/viewer_plugins/base.py
+  s_99dc29e26b215f::t_ee981c7d05cdf3 24-37,39-54
+examples/rendering/dynamic_texture.py
+  s_99dc29e26b215f::t_ee981c7d05cdf3 84-86
+genesis/vis/viewer.py
+  s_99dc29e26b215f::t_edcaa1fe0495db 64-65,191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "30a1158b556d44106dcc0eb52e1e2d645af9d818",
+  "prompts": {},
+  "sessions": {
+    "s_99dc29e26b215f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56f7f79a-440c-4aaa-82c9-973a5da05a1c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
