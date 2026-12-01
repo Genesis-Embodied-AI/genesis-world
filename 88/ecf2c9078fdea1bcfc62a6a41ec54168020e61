@@ -1,0 +1,19 @@
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_0636944d4d8edd::t_705471352bd0d5 1508-1647,1726,1777-1778,1828,1909-1931,1960,5168-5184
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "88ecf2c9078fdea1bcfc62a6a41ec54168020e61",
+  "prompts": {},
+  "sessions": {
+    "s_0636944d4d8edd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a0348f1-7ce1-480d-9d0b-0a175d7fcfec",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
