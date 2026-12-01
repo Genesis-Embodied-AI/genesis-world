@@ -253,6 +253,8 @@ class Sensor(
         self._options: "SensorOptions" = options
         # The entity the sensor is attached to, None for a static sensor
         self._entity = entity
+        # The sensors of one entity share a slice of the cache of their class, static sensors under -1
+        self._entity_idx: int = -1 if entity is None else entity.idx
         # The link the sensor is attached to, None for a static sensor or one attached to an entity without links
         self._link = link
         self._idx: int = idx
@@ -337,11 +339,6 @@ class Sensor(
 
     def destroy(self) -> None:
         self._is_built = False
-
-    @property
-    def _entity_idx(self) -> int:
-        # The sensors of one entity share a slice of the cache of their class, static sensors under -1
-        return -1 if self._entity is None else self._entity.idx
 
     @classmethod
     def reset(cls, shared_metadata: SharedSensorMetadataT, shared_ground_truth_cache: torch.Tensor, envs_idx):
