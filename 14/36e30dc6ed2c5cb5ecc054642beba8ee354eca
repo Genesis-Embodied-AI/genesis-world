@@ -1,0 +1,34 @@
+genesis/ext/pyrender/viewer.py
+  s_99dc29e26b215f::t_4fa39c8262f128 328-335,339-340,362-364,380,388-405,718-721,748-750,1218-1222
+genesis/vis/viewer_plugins/plugins/default_controls.py
+  s_99dc29e26b215f::t_11878977eeaae4 17-18,33
+genesis/vis/viewer.py
+  s_99dc29e26b215f::t_17ad92a584f68d 189,478,480
+tests/rendering/test_imgui_overlay.py
+  s_99dc29e26b215f::t_006787f0f50a5d 223-234,323-331,343-345,351-355,386
+  s_99dc29e26b215f::t_39ced964eaf1ed 350
+  s_99dc29e26b215f::t_ac2269beca5bd1 510-515
+  s_99dc29e26b215f::t_09bfe51465794c 516
+genesis/engine/interactive_scene.py
+  s_99dc29e26b215f::t_6e0c818936c6d6 9,221,229,242-246,248-286,294-298,300-301,304-305,307-320,322-323
+  s_99dc29e26b215f::t_8b47bac482bcdf 287-293,302
+genesis/vis/viewer_plugins/base.py
+  s_99dc29e26b215f::t_11878977eeaae4 7,28-29,43-49
+  s_99dc29e26b215f::t_fcd5deff781deb 50
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1436e30dc6ed2c5cb5ecc054642beba8ee354eca",
+  "prompts": {},
+  "sessions": {
+    "s_99dc29e26b215f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56f7f79a-440c-4aaa-82c9-973a5da05a1c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
