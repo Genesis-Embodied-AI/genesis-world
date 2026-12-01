@@ -97,12 +97,19 @@ def parse_terrain(morph: Terrain, surface):
                     scale=params.get("scale", 5.0),
                 )
             elif subterrain_type == "random_uniform_terrain":
+                downsampled_scale = params.get("downsampled_scale", 0.5)
+                subterrain_extent = min(subterrain_rows, subterrain_cols) * morph.horizontal_scale
+                if downsampled_scale > subterrain_extent:
+                    gs.raise_exception(
+                        f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds the extent of the "
+                        f"subterrain ({subterrain_extent}), which leaves no height to interpolate."
+                    )
                 subterrain = isaacgym_terrain_utils.random_uniform_terrain(
                     new_subterrain,
                     min_height=params.get("min_height", -0.1),
                     max_height=params.get("max_height", 0.1),
                     step=params.get("step", 0.1),
-                    downsampled_scale=params.get("downsampled_scale", 0.5),
+                    downsampled_scale=downsampled_scale,
                 )
             elif subterrain_type == "sloped_terrain":
                 subterrain = isaacgym_terrain_utils.sloped_terrain(
