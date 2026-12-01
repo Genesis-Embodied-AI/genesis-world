@@ -39,13 +39,12 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
         ),
     )
     TemperatureProperties = gs.sensors.TemperatureProperties
-    sensor = scene.add_sensor(
+    sensor = platform.add_sensor(
         gs.sensors.TemperatureGrid(
             ambient_temperature=BASE_TEMP,
             convection_coefficient=0.0,
             simulate_all_link_temperatures=False,
             draw_debug=True,
-            entity_idx=platform.idx,
             grid_size=GRID_SIZE,
             properties_dict={
                 platform.base_link_idx: TemperatureProperties(
@@ -73,7 +72,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
             },
         )
     )
-    with pytest.raises(gs.GenesisException, match="requires entity_idx >= 0"):
+    with pytest.raises(gs.GenesisException, match="attaches to an entity"):
         scene.add_sensor(gs.sensors.TemperatureGrid())
     scene.build(n_envs=n_envs)
 
@@ -141,9 +140,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
     )
     hot_link_idx = hot_box.base_link_idx
     cold_link_idx = cold_box.base_link_idx
-    sensor1 = scene.add_sensor(
+    sensor1 = hot_box.add_sensor(
         gs.sensors.TemperatureGrid(
-            entity_idx=hot_box.idx,
             grid_size=(1, 1, 1),
             ambient_temperature=BASE_TEMP,
             properties_dict={
@@ -158,9 +156,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
             simulate_all_link_temperatures=True,
         )
     )
-    sensor2 = scene.add_sensor(
+    sensor2 = cold_box.add_sensor(
         gs.sensors.TemperatureGrid(
-            entity_idx=cold_box.idx,
             grid_size=(1, 1, 1),
             properties_dict={
                 cold_link_idx: gs.sensors.TemperatureProperties(

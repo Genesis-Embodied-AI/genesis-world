@@ -82,11 +82,7 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
             default_armature=0.0,
         ),
     )
-    sensor = scene.add_sensor(
-        gs.sensors.JointTorque(
-            entity_idx=pendulums.idx,
-        ),
-    )
+    sensor = pendulums.add_sensor(gs.sensors.JointTorque())
     scene.build(n_envs=n_envs)
 
     armature = pendulums.get_dofs_armature()
@@ -162,11 +158,7 @@ def test_joint_torque_with_contact(joint_torque_contact_pendulum, show_viewer, t
             fixed=True,
         ),
     )
-    sensor = scene.add_sensor(
-        gs.sensors.JointTorque(
-            entity_idx=pendulum.idx,
-        ),
-    )
+    sensor = pendulum.add_sensor(gs.sensors.JointTorque())
     scene.build(n_envs=n_envs)
 
     # Start at 45 deg already touching the wall; positive torque keeps pressing into it.

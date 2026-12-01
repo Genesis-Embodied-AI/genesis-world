@@ -30,6 +30,14 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     )
 
     scene.add_entity(gs.morphs.Plane())
+    # An articulated entity added first, so that the entity index of the box differs from the index of its link
+    arm = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/simple/two_link_arm.urdf",
+            pos=(2.0, 0.0, 1.0),
+            fixed=True,
+        ),
+    )
 
     box = scene.add_entity(
         morph=gs.morphs.MJCF(
@@ -40,31 +48,40 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
         ),
     )
 
-    imu = scene.add_sensor(
+    imu = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_delayed = scene.add_sensor(
+    # The first arm swings down under gravity, while the base link of the arm is fixed
+    arm_link = arm.get_link("arm1")
+    imu_on_link = arm_link.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
+            pos_offset=(0.6, 0.0, 0.0),
+        )
+    )
+    imu_on_entity = arm.add_sensor(
+        gs.sensors.IMU(
+            link_idx_local=arm_link.idx_local,
+            pos_offset=(0.6, 0.0, 0.0),
+        )
+    )
+    imu_delayed = box.add_sensor(
+        gs.sensors.IMU(
             delay=DT * DELAY_STEPS,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_coupled = scene.add_sensor(
+    imu_coupled = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_cross_axis_coupling=0.1,
             gyro_cross_axis_coupling=0.1,
             mag_cross_axis_coupling=0.1,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_noisy = scene.add_sensor(
+    imu_noisy = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_cross_axis_coupling=0.01,
             gyro_cross_axis_coupling=(0.02, 0.03, 0.04),
             mag_cross_axis_coupling=0.01,
@@ -94,6 +111,7 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     assert_allclose(imu_noisy.read().lin_acc, 0.0, tol=1e-1)
     assert_allclose(imu_noisy.read().ang_vel, 0.0, tol=1e-1)
     assert_allclose(imu_noisy.read().mag, MAG_FIELD, tol=1e-1)
+    assert_allclose(imu_on_link.read().lin_acc, imu_on_entity.read().lin_acc, tol=tol)
 
     # shift COM to induce angular velocity
     box.set_links_COM([0.05, 0.05, 0.05])
@@ -224,9 +242,8 @@ def test_lone_sensor_resolution_and_offset_setter(show_viewer, n_envs):
             pos=(0.0, 0.0, 0.05),
         ),
     )
-    imu = scene.add_sensor(
+    imu = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_resolution=RESOLUTION,
         ),
     )

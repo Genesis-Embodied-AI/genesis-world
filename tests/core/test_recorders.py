@@ -224,17 +224,13 @@ def test_file_writers(tmp_path):
         ),
     )
 
-    contact_sensor = scene.add_sensor(gs.sensors.Contact(entity_idx=box.idx))
+    contact_sensor = box.add_sensor(gs.sensors.Contact())
 
     csv_file = tmp_path / "contact_data.csv"
     csv_writer = gs.recorders.CSVFile(filename=csv_file, header=("in_contact",))
     contact_sensor.start_recording(csv_writer)
 
-    imu = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        ),
-    )
+    imu = box.add_sensor(gs.sensors.IMU())
     imu_file = tmp_path / "imu_data.csv"
     imu.start_recording(gs.recorders.CSVFile(filename=imu_file))
 

@@ -105,40 +105,37 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
             draw_debug=True,
         )
     )
-    raster_cam_attached = scene.add_sensor(
+    raster_cam_attached = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),  # Relative to link when attached
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=sphere.idx,  # Attach to sphere
             link_idx_local=0,
         )
     )
     offset_T = np.eye(4)
     offset_T[2, 3] = 1.0
-    raster_cam_offset_T = scene.add_sensor(
+    raster_cam_offset_T = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=sphere.idx,
             link_idx_local=0,
             offset_T=offset_T,
             draw_debug=True,
         )
     )
-    raster_cam_attached_kin = scene.add_sensor(
+    raster_cam_attached_kin = kin_box.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(320, 240),
             pos=(0.0, 0.0, 1.0),
             lookat=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             fov=70.0,
-            entity_idx=kin_box.idx,  # Mount on a kinematic entity to exercise the cross-solver attach path.
             link_idx_local=0,
         )
     )
@@ -306,14 +303,13 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
     cam_pos = (-0.4, 0.1, 2.0)
     cam_lookat = (-0.6, 0.4, 1.0)
     cam_up = (0.0, 0.0, 1.0)
-    camera = scene.add_sensor(
+    camera = sphere.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(64, 64),
             pos=cam_pos,
             lookat=cam_lookat,
             up=cam_up,
             fov=60.0,
-            entity_idx=sphere.idx,
             draw_debug=show_viewer,
         )
     )
@@ -415,10 +411,9 @@ def test_batch_renderer(n_envs, png_snapshot):
         use_rasterizer=True,
     )
     camera_1 = scene.add_sensor(gs.sensors.BatchRendererCameraOptions(**camera_common_options))
-    camera_2 = scene.add_sensor(
+    camera_2 = sphere.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
             **camera_common_options,
-            entity_idx=sphere.idx,
             link_idx_local=0,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
@@ -540,10 +535,9 @@ def test_raytracer(n_envs, png_snapshot):
             env_radius=20.0,
         )
     )
-    camera_2 = scene.add_sensor(
+    camera_2 = sphere.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
-            entity_idx=sphere.idx,
             link_idx_local=0,
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
@@ -672,11 +666,10 @@ def test_raytracer_attached_without_offset_T():
         spp=64,
         denoise=False,
     )
-    sensor_camera = scene.add_sensor(
+    sensor_camera = sphere.add_sensor(
         gs.sensors.RaytracerCameraOptions(
             **camera_common_options,
             pos=CAM_POS,
-            entity_idx=sphere.idx,
         )
     )
 
@@ -771,15 +764,15 @@ def test_lookat_entity(show_viewer, png_snapshot):
         )
 
     cameras = []
-    for camera_options in (
+    for mount, camera_options in (
         # Attached cameras: same offset position, different lookat targets
-        dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, 1.5, 0.5), fov=70.0, entity_idx=attach_sphere.idx, link_idx_local=0),
-        dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, -1.5, 0.5), fov=70.0, entity_idx=attach_sphere.idx, link_idx_local=0),
+        (attach_sphere, dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, 1.5, 0.5), fov=70.0)),
+        (attach_sphere, dict(pos=(0.0, 0.0, 1.5), lookat=(0.0, -1.5, 0.5), fov=70.0)),
         # Detached cameras: same position, different lookat targets
-        dict(pos=(0.0, 0.0, 2.5), lookat=(0.0, 0.0, 0.5), fov=60.0),
-        dict(pos=(0.0, 0.0, 2.5), lookat=(2.0, 0.0, 0.5), fov=60.0),
+        (scene, dict(pos=(0.0, 0.0, 2.5), lookat=(0.0, 0.0, 0.5), fov=60.0)),
+        (scene, dict(pos=(0.0, 0.0, 2.5), lookat=(2.0, 0.0, 0.5), fov=60.0)),
     ):
-        camera = scene.add_sensor(
+        camera = mount.add_sensor(
             gs.sensors.RasterizerCameraOptions(
                 res=(64, 64),
                 up=(0.0, 0.0, 1.0),

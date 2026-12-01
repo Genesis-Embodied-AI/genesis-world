@@ -302,11 +302,7 @@ def test_export_and_load(
     )
     # A sensor and a recorder observe the scene rather than taking part in it, and a file holds no code to run.
     # All three are written without.
-    scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        ),
-    )
+    box.add_sensor(gs.sensors.IMU())
     scene.add_recorder(
         data_func=box.get_pos,
         rec_options=gs.recorders.CSVFile(

@@ -77,29 +77,12 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         ),
     )
 
-    bool_sensor_floor = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=floor.idx,
-        )
-    )
-    bool_sensor_box_2 = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_2.idx,
-        )
-    )
-    force_sensor = scene.add_sensor(
+    bool_sensor_floor = floor.add_sensor(gs.sensors.Contact())
+    bool_sensor_box_2 = box_2.add_sensor(gs.sensors.Contact())
+    force_sensor = box.add_sensor(gs.sensors.ContactForce())
+    force_sensor_box_2 = box_2.add_sensor(gs.sensors.ContactForce())
+    force_sensor_noisy = box.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=box.idx,
-        )
-    )
-    force_sensor_box_2 = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_2.idx,
-        )
-    )
-    force_sensor_noisy = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box.idx,
             min_force=0.01,
             max_force=(10.0, 20.0, -GRAVITY / 2),
             noise=NOISE,
@@ -110,15 +93,11 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         )
     )
     # Adding extra sensor sharing same dtype to force discontinuous memory layout for ground truth when batched
-    scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        )
-    )
+    box.add_sensor(gs.sensors.IMU())
 
-    with pytest.raises(gs.GenesisException, match="requires entity_idx >= 0"):
+    with pytest.raises(gs.GenesisException, match="attaches to an entity"):
         scene.add_sensor(gs.sensors.Contact())
-    with pytest.raises(gs.GenesisException, match="requires entity_idx >= 0"):
+    with pytest.raises(gs.GenesisException, match="attaches to an entity"):
         scene.add_sensor(gs.sensors.ContactForce())
     scene.build(n_envs=n_envs)
 
@@ -199,25 +178,15 @@ def test_filter_link_idx(show_viewer, tol):
             pos=(0.0, 0.5, 0.1),
         ),
     )
-    sensor = scene.add_sensor(
+    sensor = box_on_floor.add_sensor(gs.sensors.Contact())
+    sensor_filtered = box_on_floor.add_sensor(
         gs.sensors.Contact(
-            entity_idx=box_on_floor.idx,
-        )
-    )
-    sensor_filtered = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_on_floor.idx,
             filter_link_idx=(floor.link_start,),
         )
     )
-    force_sensor = scene.add_sensor(
+    force_sensor = box_on_floor.add_sensor(gs.sensors.ContactForce())
+    force_sensor_filtered = box_on_floor.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=box_on_floor.idx,
-        )
-    )
-    force_sensor_filtered = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_on_floor.idx,
             filter_link_idx=(floor.link_start,),
         )
     )

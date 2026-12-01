@@ -482,10 +482,6 @@ def test_add_and_read_all_registered_sensors():
         sensor_kwargs = {}
         if issubclass(option_cls, gs.sensors.BaseCameraOptions):
             continue  # skip camera options
-        if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):
-            sensor_kwargs.update(
-                entity_idx=box.idx,
-            )
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(
                 pattern=gs.sensors.raycaster.DepthCameraPattern(),
@@ -504,7 +500,10 @@ def test_add_and_read_all_registered_sensors():
                 },
             )
 
-        sensor = scene.add_sensor(option_cls(**sensor_kwargs))
+        if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):
+            sensor = box.add_sensor(option_cls(**sensor_kwargs))
+        else:
+            sensor = scene.add_sensor(option_cls(**sensor_kwargs))
         sensors.append(sensor)
 
     scene.build(n_envs=2)
@@ -540,23 +539,17 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
         ),
     )
 
-    contact_h = scene.add_sensor(
+    contact_h = box.add_sensor(
         gs.sensors.Contact(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_h = scene.add_sensor(
+    imu_h = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_ref = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        )
-    )
+    imu_ref = box.add_sensor(gs.sensors.IMU())
 
     scene.build(n_envs=n_envs)
 
@@ -621,7 +614,7 @@ def test_shared_context(show_viewer):
             pos_offset=(0.0, 0.0, 2.0),
         )
     )
-    imu = scene.add_sensor(gs.sensors.IMU(entity_idx=box.idx))
+    imu = box.add_sensor(gs.sensors.IMU())
     scene.build()
 
     contexts = list(raycaster._manager._shared_contexts.values())
@@ -672,42 +665,14 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     # Diverse sensor set covering multiple dtypes (float for IMU/ContactForce, bool for Contact, uint8 for the static
     # camera) and heterogeneous per-sensor cache sizes within the float dtype (9 cells for IMU vs 3 for ContactForce).
     # Two IMUs on box_a, one IMU on box_b. ContactForce and Contact sensors on both boxes. A static camera not attached
-    # to any entity (entity_idx defaults to -1).
-    imu_a1 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_a2 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_b = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_b.idx,
-        ),
-    )
-    force_a = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_a.idx,
-        ),
-    )
-    force_b = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_b.idx,
-        ),
-    )
-    contact_a = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_a.idx,
-        ),
-    )
-    contact_b = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_b.idx,
-        ),
-    )
+    # to any entity.
+    imu_a1 = box_a.add_sensor(gs.sensors.IMU())
+    imu_a2 = box_a.add_sensor(gs.sensors.IMU())
+    imu_b = box_b.add_sensor(gs.sensors.IMU())
+    force_a = box_a.add_sensor(gs.sensors.ContactForce())
+    force_b = box_b.add_sensor(gs.sensors.ContactForce())
+    contact_a = box_a.add_sensor(gs.sensors.Contact())
+    contact_b = box_b.add_sensor(gs.sensors.Contact())
     static_cam = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(32, 32),
@@ -732,7 +697,7 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     assert set(a_data.keys()) == {gs.sensors.types.IMU, gs.sensors.types.ContactForce, gs.sensors.types.Contact}
     assert set(b_data.keys()) == {gs.sensors.types.IMU, gs.sensors.types.ContactForce, gs.sensors.types.Contact}
 
-    # Sensors within a class are sorted by entity_idx, so per-entity reads must match contiguous slices of the
+    # Sensors within a class are sorted by entity, so per-entity reads must match contiguous slices of the
     # scene-wide read.
     for type_tag, a_slice, b_slice in (
         (gs.sensors.types.IMU, slice(0, 18), slice(18, 27)),
