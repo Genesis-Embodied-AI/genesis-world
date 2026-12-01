@@ -69,13 +69,13 @@ def random_uniform_terrain(
     step = int(step / terrain.vertical_scale)
 
     heights_range = np.arange(min_height, max_height + step, step)
-    height_field_downsampled = np.random.choice(
-        heights_range,
-        (
-            int(scaled_width / downsampled_scale),
-            int(scaled_length / downsampled_scale),
-        ),
-    )
+    downsampled_shape = (int(scaled_width / downsampled_scale), int(scaled_length / downsampled_scale))
+    if min(downsampled_shape) < 1:
+        gs.raise_exception(
+            f"'downsampled_scale' ({downsampled_scale}) exceeds the size of the subterrain ({scaled_width}, "
+            f"{scaled_length}), which leaves no height to interpolate."
+        )
+    height_field_downsampled = np.random.choice(heights_range, downsampled_shape)
 
     x = np.linspace(0, scaled_width, height_field_downsampled.shape[0])
     y = np.linspace(0, scaled_length, height_field_downsampled.shape[1])

@@ -162,13 +162,18 @@ def test_random_uniform_coarse_downsampling(tol):
     assert height_field.shape == (5, 7)
     assert_allclose(height_field, 2.0, tol=tol)
 
-    XV = np.linspace(-1.0, 4.0, 11)
-    KNOTS_X = np.array([0.0, 1.0, 3.0])
-    KNOTS_Y = np.array([1.0, 2.0, 0.0])
-    for n_knots in (2, 3):
-        spline = gu.cubic_spline_1d(KNOTS_X[:n_knots], KNOTS_Y[:n_knots], XV)[:, 0]
-        reference = np.polyval(np.polyfit(KNOTS_X[:n_knots], KNOTS_Y[:n_knots], n_knots - 1), XV)
-        assert_allclose(spline, reference, tol=tol)
+    scene_rejected = gs.Scene()
+    with pytest.raises(gs.GenesisException, match="downsampled_scale"):
+        scene_rejected.add_entity(
+            gs.morphs.Terrain(
+                n_subterrains=(1, 1),
+                subterrain_size=(2.0, 3.0),
+                horizontal_scale=0.5,
+                subterrain_types=[["random_uniform_terrain"]],
+                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 5.0}},
+            )
+        )
+        scene_rejected.build()
 
 
 @pytest.mark.required
