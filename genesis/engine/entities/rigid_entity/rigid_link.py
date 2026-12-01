@@ -13,7 +13,9 @@ from .description import KinematicLinkDescription, RigidGeomDescription, RigidLi
 from .rigid_geom import RigidGeom, RigidVisGeom
 
 if TYPE_CHECKING:
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.rigid import RigidSolver
+    from genesis.options.sensors.options import SensorOptions
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -323,6 +325,26 @@ class KinematicLink(BuildableMixin, RBC):
         The local index of the link in the entity.
         """
         return self._idx - self._entity.link_start
+
+    def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this link, setting the ``link_idx_local`` of its options (see ``KinematicEntity.add_sensor``).
+
+        Parameters
+        ----------
+        sensor_options : SensorOptions
+            The options for the sensor, whose offsets are taken in the frame of the link.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which the ``sensors`` of the entity lists from then on.
+        """
+        if "link_idx_local" in sensor_options.model_fields_set and sensor_options.link_idx_local != self.idx_local:
+            gs.raise_exception(
+                f"The options give link_idx_local={sensor_options.link_idx_local}, while the link is at {self.idx_local}."
+            )
+        return self._entity.add_sensor(sensor_options.model_copy(update={"link_idx_local": self.idx_local}))
 
     @property
     def is_fixed(self):

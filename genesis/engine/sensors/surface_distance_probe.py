@@ -249,9 +249,15 @@ class SurfaceDistanceProbeSensor(
     """Surface distance probe: distance and nearest point from probe positions to tracked mesh surfaces."""
 
     def __init__(
-        self, options: SurfaceDistanceProbeOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: SurfaceDistanceProbeOptions,
+        entity,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
         self._nearest_points_slice: slice | None = None
 
     def _get_return_format(self) -> tuple[int, ...]:

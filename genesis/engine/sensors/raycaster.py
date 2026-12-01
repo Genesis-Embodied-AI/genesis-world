@@ -117,8 +117,10 @@ class RaycasterReturnType(NamedTuple):
 class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
-    def __init__(self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(
+        self, options: RaycasterOptions, entity, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+    ):
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 
@@ -211,8 +213,8 @@ class RaycasterSensor(
         targets = shared_context.targets
 
         # Allocate the link-pose scratch buffers on first cast (B and n_sensors are known here). Identity quat is baked
-        # into the initial allocation so static sensors (entity_idx<0) leave their rows at identity, letting the cast
-        # kernel apply pos_offset / euler_offset in world frame.
+        # into the initial allocation so static sensors leave their rows at identity, letting the cast kernel apply
+        # pos_offset / euler_offset in world frame.
         if shared_metadata.links_pos is None:
             B = raw_data_T.shape[-1]
             shared_metadata.links_pos = torch.zeros(

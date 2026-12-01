@@ -59,6 +59,7 @@ class Entity(BuildableMixin, RBC):
         # An entity built from several morphs, the variants of a heterogeneous entity, holds the primary one here
         self._morph = spec.morphs[0]
         self._surface = desc.surface
+        self._sensors: "gs.List[Sensor]" = gs.List()
 
         names = {entity.name for entity in entities if entity.name is not None}
         if spec.name is not None:
@@ -146,7 +147,7 @@ class Entity(BuildableMixin, RBC):
     @property
     def sensors(self) -> "gs.List[Sensor]":
         """List of sensors attached to this entity."""
-        return self._solver.sim.sensor_manager.get_sensors_by_entity(self._idx)
+        return self._sensors
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":

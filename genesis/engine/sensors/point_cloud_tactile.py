@@ -563,8 +563,10 @@ class PointCloudTactileSharedMetadata(ProbeSensorMetadataMixin, RigidSensorMetad
 class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointCloudTactileSharedMetadata](
     ProbeSensorMixin[PointCloudTactileSensorMetadataMixinT]
 ):
-    def __init__(self, options: "SensorOptions", idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(
+        self, options: "SensorOptions", entity, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+    ):
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
         # in the frame of their link, and whether each environment holds each point.
         self._debug_pc_links_idx: torch.Tensor | None = None
@@ -687,9 +689,15 @@ class ProximityTaxelSensor(
     _taxel_channel_groups: int = 2
 
     def __init__(
-        self, options: ProximityTaxelOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: ProximityTaxelOptions,
+        entity,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 
@@ -1644,9 +1652,15 @@ class ElastomerTaxelSensor(
     SimpleSensor[ElastomerTaxelSensorOptions, RaycastContext, ElastomerTaxelSensorMetadata],
 ):
     def __init__(
-        self, options: ElastomerTaxelSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: ElastomerTaxelSensorOptions,
+        entity,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
         # non-degenerate spacing use the FFT dilation path; strictly irregular grids still take that path with
         # averaged metadata and only emit a warning.

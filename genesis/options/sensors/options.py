@@ -3,7 +3,7 @@ from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
 
 import numpy as np
 
-from pydantic import BeforeValidator, Field, StrictBool, StrictInt, field_validator
+from pydantic import BeforeValidator, Field, StrictBool, StrictInt
 
 import genesis as gs
 from genesis.typing import (
@@ -37,6 +37,7 @@ from ..options import Options
 from .raycaster import DepthCameraPattern, RaycastPattern
 
 if TYPE_CHECKING:
+    from genesis.engine.entities import KinematicEntity
     from genesis.engine.simulator import Simulator
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.sensors.contact_force import ContactForceSensor, ContactSensor
@@ -91,20 +92,14 @@ class SensorOptions[SensorT: "Sensor"](Options):
     delay: NonNegativeFloat = 0.0
     jitter: NonNegativeFloat = 0.0
     draw_debug: StrictBool = False
-    # -1 means not link-attached. None is accepted from users and normalized to -1 so SensorManager can sort uniformly.
-    entity_idx: StrictInt = Field(default=-1, ge=-1)
-
-    @field_validator("entity_idx", mode="before")
-    @classmethod
-    def _normalize_entity_idx(cls, value):
-        return -1 if value is None else value
 
     def model_post_init(self, context: Any) -> None:
         if self.jitter > self.delay:
             gs.raise_exception(f"{type(self).__name__}: Jitter must be less than or equal to read delay.")
 
-    def _validate(self, sim: "Simulator"):
-        # Checks needing the simulator. The ones on the values alone belong to model_post_init.
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        # Checks needing the simulator or the entity the sensor is attached to, None for a static sensor. The ones on the
+        # values alone belong to model_post_init.
         if self.delay > 0:
             delay_ratio = self.delay / sim.dt
             delay_ts = round(delay_ratio)
@@ -122,34 +117,36 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
+    The options describe the sensor relative to the entity it is added to (see ``KinematicEntity.add_sensor``), so the
+    same options attach the same sensor to any identical entity. A sensor added with ``Scene.add_sensor`` is static, its
+    offsets taken in the world frame.
+
     Parameters
     ----------
-    entity_idx : int
-        The global entity index of the entity to which this sensor is attached. -1 or None for static sensors.
     link_idx_local : int, optional
-        The local index of the link of the entity to which this sensor is attached.
+        The local index of the link of the entity to which this sensor is attached. ``RigidLink.add_sensor`` sets it.
     pos_offset : array-like[float, float, float], optional
         The positional offset of the sensor from the link.
     euler_offset : array-like[float, float, float], optional
         The rotational offset of the sensor from the link in degrees.
+    entity_idx : int | None, optional
+        Deprecated. Add the sensor through its entity instead: ``entity.add_sensor(options)``.
     """
 
     link_idx_local: NonNegativeInt = 0
     pos_offset: Vec3FType = (0.0, 0.0, 0.0)
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
+    entity_idx: StrictInt | None = None
 
-    def _validate(self, sim: "Simulator"):
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
         from genesis.engine.entities import KinematicEntity
 
-        super()._validate(sim)
-        if self.entity_idx >= 0:
-            if self.entity_idx >= len(sim.entities):
-                gs.raise_exception(f"Invalid entity index {self.entity_idx}.")
-            entity = sim.entities[self.entity_idx]
+        super()._validate(sim, entity)
+        if entity is not None:
             if not isinstance(entity, KinematicEntity):
-                gs.raise_exception(f"Entity at index {self.entity_idx} is not a KinematicEntity.")
+                gs.raise_exception(f"{type(self).__name__} attaches to a KinematicEntity, got {type(entity).__name__}.")
             if self.link_idx_local >= entity.n_links:
-                gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity {self.entity_idx}.")
+                gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity '{entity.name}'.")
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -160,31 +157,29 @@ class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[Sen
     here.
     """
 
-    def _validate(self, sim: "Simulator"):
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
         from genesis.engine.entities import RigidEntity
 
-        super()._validate(sim)
-        if self.entity_idx >= 0:
-            entity = sim.entities[self.entity_idx]
-            if not isinstance(entity, RigidEntity):
-                gs.raise_exception(f"Entity at index {self.entity_idx} is not a RigidEntity.")
+        super()._validate(sim, entity)
+        if entity is not None and not isinstance(entity, RigidEntity):
+            gs.raise_exception(f"{type(self).__name__} attaches to a RigidEntity, got {type(entity).__name__}.")
 
 
 class RigidEntitySensorOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[SensorT]):
     """
     Options for a sensor that measures nothing without a RigidEntity.
 
-    The attachment is mandatory: entity_idx must refer to an existing RigidEntity, static sensors are not allowed. Such
-    are the joint-space sensors, bound to a whole entity, and the sensors measuring a quantity of their link (contacts,
-    contact force, temperature).
+    The attachment is mandatory: the sensor is added through a RigidEntity, static sensors are not allowed. Such are the
+    joint-space sensors, bound to a whole entity, and the sensors measuring a quantity of their link (contacts, contact
+    force, temperature).
 
     The link offset parameters are inherited from RigidSensorOptionsMixin but ignored by joint-space sensors.
     """
 
-    def _validate(self, sim: "Simulator"):
-        super()._validate(sim)
-        if self.entity_idx < 0:
-            gs.raise_exception(f"{type(self).__name__} requires entity_idx >= 0, got {self.entity_idx}.")
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
+        if entity is None:
+            gs.raise_exception(f"{type(self).__name__} attaches to an entity. Add it with 'entity.add_sensor(...)'.")
 
 
 class ContactFilterOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[SensorT]):
@@ -204,8 +199,8 @@ class ContactFilterOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[Senso
 
     filter_link_idx: OptionalIArrayType = Field(default_factory=tuple)
 
-    def _validate(self, sim: "Simulator"):
-        super()._validate(sim)
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
         if self.filter_link_idx:
             n_links = sim.rigid_solver.n_links
             if np.any(np.array(self.filter_link_idx) < 0) or np.any(np.array(self.filter_link_idx) >= n_links):
@@ -327,19 +322,16 @@ class JointTorque(RigidEntitySensorOptionsMixin["JointTorqueSensor"], SimpleSens
 
     Parameters
     ----------
-    entity_idx : int
-        Scene-level index of the RigidEntity to sense. Must be >= 0.
     dofs_idx_local : array-like[int] | None, optional
         Local DOF indices within the entity. ``None`` (default) selects all DOFs.
     """
 
     dofs_idx_local: OptionalIArrayType | None = None
 
-    def _validate(self, sim: "Simulator"):
-        super()._validate(sim)
-        entity = sim.entities[self.entity_idx]
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
         if entity.n_dofs == 0:
-            gs.raise_exception(f"JointTorque: entity at index {self.entity_idx} has no DOFs.")
+            gs.raise_exception(f"JointTorque: entity '{entity.name}' has no DOFs.")
         if self.dofs_idx_local is not None and any(i < 0 or i >= entity.n_dofs for i in self.dofs_idx_local):
             gs.raise_exception(
                 f"JointTorque: dofs_idx_local contains out-of-range indices for entity with {entity.n_dofs} DOFs."
@@ -605,8 +597,8 @@ class SurfaceDistanceProbe(
     probe_radius: PositiveFArrayType | PositiveFloat = 0.5
     track_link_idx: IArrayType = Field(default_factory=tuple)
 
-    def _validate(self, sim: "Simulator"):
-        super()._validate(sim)
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
         n_links = sim.rigid_solver.n_links
         for i, link_idx in enumerate(self.track_link_idx):
             if not (0 <= link_idx < n_links):

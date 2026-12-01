@@ -149,9 +149,9 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
     """
 
     def __init__(
-        self, options: ContactSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self, options: ContactSensorOptions, entity, idx: int, shared_context, shared_metadata, manager: "SensorManager"
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
 
         self._link: "RigidLink | None" = None
 
@@ -162,12 +162,9 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
         if self._shared_metadata.solver is None:
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
-        entity = self._shared_metadata.solver.entities[self._options.entity_idx]
-        link_idx = self._options.link_idx_local + entity.link_start
-        self._link = entity.links[self._options.link_idx_local]
-
+        self._link = self._entity.links[self._options.link_idx_local]
         self._shared_metadata.expanded_links_idx = concat_with_tensor(
-            self._shared_metadata.expanded_links_idx, link_idx, expand=(1,), dim=0
+            self._shared_metadata.expanded_links_idx, self._link.idx, expand=(1,), dim=0
         )
 
         self._shared_metadata.append_filter(self._options.filter_link_idx)

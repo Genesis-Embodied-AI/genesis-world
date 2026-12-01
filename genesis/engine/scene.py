@@ -58,6 +58,7 @@ from genesis.options.entities import EntityT, get_default_surface, get_entity_sp
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
+from genesis.options.sensors.options import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -649,17 +650,27 @@ class Scene(BuildableMixin, RBC):
     @gs.assert_unbuilt
     def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
         """
-        Add a sensor to the scene.
+        Add a static sensor to the scene, attached to no entity.
 
-        Sensors extract information from the scene without modifying the physics simulation.
+        Sensors extract information from the scene without modifying the physics simulation. A sensor attached to an
+        entity is added through the entity or a link of it (see ``KinematicEntity.add_sensor``).
 
         Parameters
         ----------
         sensor_options : SensorOptions
             The options for the sensor.
         """
-        with namespace(self._namespace):
-            return self._sim.sensor_manager.create_sensor(sensor_options)
+        if isinstance(sensor_options, KinematicSensorOptionsMixin) and sensor_options.entity_idx is not None:
+            gs.logger.warning(
+                "'entity_idx' is deprecated. Add the sensor through its entity: 'entity.add_sensor(...)'."
+            )
+            entity_idx = sensor_options.entity_idx
+            sensor_options = sensor_options.model_copy(update={"entity_idx": None})
+            if entity_idx >= 0:
+                if entity_idx >= len(self.entities) or not isinstance(self.entities[entity_idx], KinematicEntity):
+                    gs.raise_exception(f"No entity at index {entity_idx} takes sensors.")
+                return self.entities[entity_idx].add_sensor(sensor_options)
+        return self._sim.sensor_manager.create_sensor(sensor_options, entity=None)
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":

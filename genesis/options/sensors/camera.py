@@ -48,10 +48,10 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
     offset_T : array-like, shape (4, 4), optional
         4x4 transformation matrix specifying the camera's pose relative to the attached link.
         If provided, this takes priority over pos_offset and euler_offset. Default is None.
-    entity_idx : int
-        The global entity index of the RigidEntity to which this sensor is attached. -1 or None for static sensors.
     link_idx_local : int, optional
-        The local index of the RigidLink of the RigidEntity to which this sensor is attached.
+        The local index of the link of the entity to which this sensor is attached. ``RigidLink.add_sensor`` sets it.
+    entity_idx : int | None, optional
+        Deprecated. Add the sensor through its entity instead: ``entity.add_sensor(options)``.
     """
 
     res: PositiveVec2IType = (512, 512)

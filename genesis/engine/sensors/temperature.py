@@ -510,9 +510,15 @@ class TemperatureGridSensor(
     SimpleSensor[TemperatureGridOptions, None, TemperatureGridSensorMetadata, TemperatureGridSensorMetadata],
 ):
     def __init__(
-        self, options: TemperatureGridOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
+        self,
+        options: TemperatureGridOptions,
+        entity,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, entity, idx, shared_context, shared_metadata, manager)
 
         self._link: "RigidLink | None" = None
         self._debug_t_min: float = self._options.debug_temperature_range[0]

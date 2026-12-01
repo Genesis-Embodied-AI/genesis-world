@@ -8,6 +8,7 @@ import torch
 import genesis as gs
 from genesis.constants import link_ref_frame
 from genesis.engine.render_context import DynamicTextureMixin
+from genesis.options.sensors.options import KinematicSensorOptionsMixin
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -31,8 +32,10 @@ from .rigid_link import KinematicLink, RigidLink
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
+    from genesis.options.sensors.options import SensorOptions
     from genesis.typing import IndexType
 
 
@@ -621,6 +624,34 @@ class KinematicEntity(DynamicTextureMixin, Entity):
 
         else:
             gs.raise_exception("Neither `name` nor `uid` is provided.")
+
+    @gs.assert_unbuilt
+    def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this entity.
+
+        The options describe the sensor relative to the entity, on the link given by their ``link_idx_local``, so the
+        same options attach the same sensor to any identical entity. ``RigidLink.add_sensor`` attaches it to a link.
+
+        Parameters
+        ----------
+        sensor_options : SensorOptions
+            The options for the sensor.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which ``sensors`` lists from then on.
+        """
+        if not isinstance(sensor_options, KinematicSensorOptionsMixin):
+            gs.raise_exception(
+                f"{type(sensor_options).__name__} attaches to no entity. Add it with 'scene.add_sensor(...)'."
+            )
+        if sensor_options.entity_idx is not None:
+            gs.raise_exception("'entity_idx' is deprecated, and a sensor added through its entity takes none.")
+        sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self)
+        self._sensors.append(sensor)
+        return sensor
 
     @gs.assert_built
     def get_pos(self, envs_idx=None, *, relative=True):
