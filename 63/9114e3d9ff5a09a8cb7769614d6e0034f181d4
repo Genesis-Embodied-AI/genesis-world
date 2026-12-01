@@ -1,0 +1,53 @@
+genesis/engine/sensors/imu.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 130,143
+genesis/engine/sensors/point_cloud_tactile.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 576,701,708,1665,1672
+  s_48a213206e91f9::t_3ea02520dbd487 567-574
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_48a213206e91f9::t_60d25f59788931 357
+genesis/engine/sensors/probe.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 94,106,447,454
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_3ea02520dbd487 20
+  s_48a213206e91f9::t_60d25f59788931 68-71,75,88
+genesis/engine/sensors/joint_torque.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 42,52-53,70
+genesis/engine/sensors/contact_force.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 161
+  s_48a213206e91f9::t_3ea02520dbd487 152-159
+genesis/engine/sensors/base_sensor.py
+  s_48a213206e91f9::t_0e2d179a46df00 703
+  s_48a213206e91f9::t_60d25f59788931 28,246,254-256,344
+genesis/engine/sensors/camera.py
+  s_48a213206e91f9::t_0e2d179a46df00 389
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 253,261,550,557,728,735,895,902
+genesis/engine/scene.py
+  s_48a213206e91f9::t_60d25f59788931 673
+genesis/engine/sensors/raycaster.py
+  s_48a213206e91f9::t_3ea02520dbd487 121-128
+  s_48a213206e91f9::t_0e2d179a46df00 279,288
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 130
+genesis/engine/sensors/kinematic_tactile.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 985,992
+genesis/engine/sensors/surface_distance_probe.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 254,261
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_4f5cb7dce6ed4f 515,522
+  s_48a213206e91f9::t_0e2d179a46df00 826
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "639114e3d9ff5a09a8cb7769614d6e0034f181d4",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
