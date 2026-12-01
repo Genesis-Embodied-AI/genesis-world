@@ -294,25 +294,30 @@ def test_cloth_tracks_articulated_link(asset_tmp_path, show_viewer):
         gs.morphs.Mesh(file="meshes/cloth.obj", pos=(1.0, 0.0, 0.5), scale=0.2),
         material=gs.materials.PBD.Cloth(),
     )
-    scene.build()
+    scene.build(n_envs=2)
 
     link = arm.get_link("lower")
     particles_idx = list(range(8))
     link_pos0 = link.get_pos()
-    local_pos = gu.inv_transform_by_trans_quat(cloth.get_particles_pos()[particles_idx], link_pos0, link.get_quat())
+    local_pos = gu.inv_transform_by_trans_quat(
+        cloth.get_particles_pos()[:, particles_idx], link_pos0[:, None, :], link.get_quat()[:, None, :]
+    )
     cloth.fix_particles_to_link(link.idx, particles_idx_local=particles_idx)
 
-    # Spin both links about the first hinge. The lower link COM is 0.25 m off the tree COM.
-    arm.set_dofs_velocity([2.0, 0.0])
+    # Spin the first hinge in opposite directions to exercise independent environment indexing.
+    # The lower link COM is 0.25 m off the tree COM.
+    arm.set_dofs_velocity([[2.0, 0.0], [-2.0, 0.0]])
     for _ in range(50):
         scene.step()
 
     link_pos = link.get_pos()
-    assert (link_pos - link_pos0).norm() > 0.5
-    target_pos = gu.transform_by_trans_quat(local_pos, link_pos, link.get_quat())
-    tracking_error = (cloth.get_particles_pos()[particles_idx] - target_pos).norm(dim=-1).max().item()
+    link_displacement = link_pos - link_pos0
+    assert (link_displacement.norm(dim=-1) > 0.5).all()
+    assert link_displacement[0, 1] > 0.0 > link_displacement[1, 1]
+    target_pos = gu.transform_by_trans_quat(local_pos, link_pos[:, None, :], link.get_quat()[:, None, :])
+    tracking_error = (cloth.get_particles_pos()[:, particles_idx] - target_pos).norm(dim=-1).amax(dim=-1)
     # Allow for finite-substep integration after the initial attachment transient.
-    assert tracking_error < 2e-4, f"Maximum particle-to-link tracking error: {tracking_error:.3e} m"
+    assert (tracking_error < 2e-4).all(), f"Maximum tracking error per environment: {tracking_error.tolist()} m"
 
 
 @pytest.mark.required
