@@ -1,0 +1,54 @@
+tests/sensors/test_imu.py
+  s_48a213206e91f9::t_598da6bf7e7d58 60,94,100,108,273
+  s_48a213206e91f9::t_c0e33d1359dde1 33-40,51-58,65-93,126,140-142
+  s_48a213206e91f9::t_a0d8844e3d7fa1 59
+tests/sensors/test_contact.py
+  s_48a213206e91f9::t_598da6bf7e7d58 84,182,188
+  s_48a213206e91f9::t_362f5ebea3e58c 80-83,96,181,187
+  s_48a213206e91f9::t_746900955e6396 98,100
+tests/rigid/test_serialization.py
+  s_48a213206e91f9::t_362f5ebea3e58c 305
+tests/sensors/conftest.py
+  s_48a213206e91f9::t_9bef0b29fb232c 12,15,20-28
+tests/sensors/test_temperature.py
+  s_48a213206e91f9::t_746900955e6396 75
+  s_48a213206e91f9::t_598da6bf7e7d58 42,143,159
+tests/sensors/test_raycaster.py
+  s_48a213206e91f9::t_598da6bf7e7d58 56,78,92,102,129,331,344,435,518,573,581,589,652,763,770,781,788
+tests/sensors/test_joint_torque.py
+  s_48a213206e91f9::t_362f5ebea3e58c 85,161
+tests/core/test_recorders.py
+  s_48a213206e91f9::t_362f5ebea3e58c 233
+  s_48a213206e91f9::t_598da6bf7e7d58 227
+tests/sensors/test_camera.py
+  s_48a213206e91f9::t_598da6bf7e7d58 108,120,132,306,414,538,669
+  s_48a213206e91f9::t_b64a58e242d4c8 767,769-770,772-773,775
+tests/sensors/test_api.py
+  s_48a213206e91f9::t_b64a58e242d4c8 668,700
+  s_48a213206e91f9::t_29e372ad247a44 503-506
+  s_48a213206e91f9::t_598da6bf7e7d58 542,547,617
+  s_48a213206e91f9::t_362f5ebea3e58c 552,669-675
+tests/sensors/test_tactile.py
+  s_48a213206e91f9::t_23b7186a873ec3 277,282,314,1802,1821
+  s_48a213206e91f9::t_50171906a8292f 823-824,832,839
+  s_48a213206e91f9::t_598da6bf7e7d58 77,84,288,417,424,849,931,1331,1359
+  s_48a213206e91f9::t_be464eaedd311b 246,252,257,264,301,308,483,490,578,585,590,596,721,728,739,746,753,1002,1008,1017,1026,1032,1035,1038,1043,1182,1187,1261,1267,1273,1447,1454,1461,1469,1560,1568,1576,1584,1593,1602,1614,1623,1635,1645,1782,1788,1793,1813
+tests/rendering/test_debug_draw.py
+  s_48a213206e91f9::t_598da6bf7e7d58 162,178,185,191,203
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0bbdbe8357728bfee653484cd58635b3f0b1a03d",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
