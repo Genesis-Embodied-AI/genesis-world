@@ -1545,8 +1545,9 @@ def func_contact_mpr_terrain(
 
     The geom is tested with MPR against the vertical prism under every solid of the height field its bounds overlap (a
     triangle, or the single flat rectangle under bounds over samples of one height), the block_dim lanes of the block
-    sharing the work, lane tid on slot i_scratch of the prism scratch and of mpr_state. The contacts are those of a
-    serial walk over the detections and solids, whatever the number of lanes.
+    sharing the work, lane tid on slot i_scratch of the prism scratch and of mpr_state. Under bounds over samples of one
+    height, a sphere, a capsule or a box gets its contacts in closed form instead. The contacts are those of a serial
+    walk over the detections and solids, whatever the number of lanes.
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
@@ -1631,9 +1632,44 @@ def func_contact_mpr_terrain(
             if is_uneven:
                 is_flat = False
 
+        # Under bounds over samples of a single height, the terrain meets a sphere, a capsule or a box as the half-space
+        # under that height, whose contacts have a closed form at the center of a sphere, the centers of the end caps of
+        # a capsule or the corners of a box, each with the radius around it. The deepest point comes first, and the
+        # others only with multi-contact. The half-space stands for the terrain only where samples lie, so bounds
+        # reaching past the last row or column of samples are left to MPR, which sees the edge of the terrain.
+        geom_type_a = dyn_info.geoms.type[i_ga]
+        geom_data_a = dyn_info.geoms.data[i_ga]
+        is_closed_form = (
+            is_flat
+            and (
+                geom_type_a == gs.GEOM_TYPE.SPHERE
+                or geom_type_a == gs.GEOM_TYPE.CAPSULE
+                or geom_type_a == gs.GEOM_TYPE.BOX
+            )
+            and xyz_max_min[3] >= collider_info.terrain_xyz_maxmin[3]
+            and xyz_max_min[4] >= collider_info.terrain_xyz_maxmin[4]
+            and xyz_max_min[0] <= collider_info.terrain_xyz_maxmin[3] + sh * (collider_info.terrain_rc[0] - 1)
+            and xyz_max_min[1] <= collider_info.terrain_xyz_maxmin[4] + sh * (collider_info.terrain_rc[1] - 1)
+        )
+        n_points = 1
+        i_point_deepest = 0
+        if is_closed_form:
+            # Bit k of the index of a corner of a box gives its side along axis k of the box, and end cap 1 of a capsule
+            # lies on the positive side of its axis
+            up_local = gu.qd_inv_transform_by_quat(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), ga_quat_terrain_frame)
+            if geom_type_a == gs.GEOM_TYPE.CAPSULE:
+                n_points = 2
+                i_point_deepest = qd.cast(up_local[2] < 0.0, gs.qd_int)
+            elif geom_type_a == gs.GEOM_TYPE.BOX:
+                n_points = 8
+                for k in qd.static(range(3)):
+                    i_point_deepest = i_point_deepest | (qd.cast(up_local[k] < 0.0, gs.qd_int) << k)
+
         n_solids = 2 * n_cells
         if is_flat:
             n_solids = 1
+        if is_closed_form:
+            n_solids = n_points
 
         # The perturbed detections rotate geom A by a small angle about an axis orthogonal to the normal of the first
         # contact, which tips a box face onto another corner of the contact patch. They only run when the first contact
@@ -1685,7 +1721,24 @@ def func_contact_mpr_terrain(
                     # The offset along its normal of the plane of the top face of the solid
                     top_offset = gs.qd_float(0.0)
                     corners = qd.Matrix.zero(gs.qd_float, 4, 3)
-                    if i_item < n_items:
+                    if i_item < n_items and is_closed_form:
+                        i_point = (i_point_deepest + i_item) % n_points
+                        point_local = qd.Vector.zero(gs.qd_float, 3)
+                        radius = gs.qd_float(0.0)
+                        if geom_type_a == gs.GEOM_TYPE.BOX:
+                            for k in qd.static(range(3)):
+                                point_local[k] = (((i_point >> k) & 1) - 0.5) * geom_data_a[k]
+                        else:
+                            radius = geom_data_a[0]
+                            if geom_type_a == gs.GEOM_TYPE.CAPSULE:
+                                point_local[2] = (i_point - 0.5) * geom_data_a[1]
+                        point = gu.qd_transform_by_quat(point_local, ga_quat_tf) + ga_pos_tf
+                        penetration = h_corner + margin - (point[2] - radius)
+                        is_col = penetration > 0.0 and (i_item == 0 or multi_contact)
+                        normal = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
+                        # The point midway between the deepest point of the geom and the face
+                        contact_pos = point + qd.Vector([0.0, 0.0, 0.5 * penetration - radius], dt=gs.qd_float)
+                    elif i_item < n_items:
                         # The corners of the cross-section of the solid, in the frame of the height field: the rectangle
                         # under the bounds, or the triangle of the verts i_sub + (0, 1, 2) in the walk (r, c),
                         # (r + 1, c), (r, c + 1), (r + 1, c + 1) of a cell, which repeats its last corner
@@ -1737,6 +1790,24 @@ def func_contact_mpr_terrain(
                             top_normal = -top_normal
                         top_offset = top_normal.dot(corners[0, :])
                         if is_reachable:
+                            # Every corner of the solid lies on or under the plane of its top face, so a sphere, a
+                            # capsule or a box whose lowest point along the face normal stands above that plane cannot
+                            # touch it. Their lowest point has a closed form, cheaper than the detection it saves.
+                            depth_lowest = top_normal.dot(ga_pos_tf)
+                            if geom_type_a == gs.GEOM_TYPE.SPHERE:
+                                depth_lowest = depth_lowest - geom_data_a[0]
+                            elif geom_type_a == gs.GEOM_TYPE.CAPSULE:
+                                axis = gu.qd_transform_by_quat(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), ga_quat_tf)
+                                depth_lowest = depth_lowest - 0.5 * geom_data_a[1] * qd.abs(top_normal.dot(axis))
+                                depth_lowest = depth_lowest - geom_data_a[0]
+                            elif geom_type_a == gs.GEOM_TYPE.BOX:
+                                normal_local = gu.qd_inv_transform_by_quat(top_normal, ga_quat_tf)
+                                for k in qd.static(range(3)):
+                                    depth_lowest = depth_lowest - 0.5 * geom_data_a[k] * qd.abs(normal_local[k])
+                            else:
+                                depth_lowest = -qd.math.inf
+                            is_reachable = depth_lowest <= top_offset
+                        if is_reachable:
                             is_col, normal, penetration, contact_pos = mpr.func_mpr_contact_from_centers(
                                 i_ga,
                                 i_gb,
@@ -1763,7 +1834,8 @@ def func_contact_mpr_terrain(
                         # MPR's polytope-edge radial normal there picks up a small position-dependent bias relative to
                         # the exact face normal. Only snap when the bias is small (dot > 0.95) so that contacts on real
                         # cliff edges, where MPR's normal is genuinely far from any single cell's top face normal, keep
-                        # MPR's result.
+                        # MPR's result. The normal of a closed-form contact is exact, and the top normal of its absent
+                        # solid is zero.
                         if top_normal.dot(normal) > 0.95:
                             normal = top_normal
                             snap_fired = True
