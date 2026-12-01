@@ -1,0 +1,82 @@
+genesis/engine/solvers/fem_solver.py
+  s_48a213206e91f9::t_10ac8c20fea8ea 1,879-889
+  s_48a213206e91f9::t_99cf76477c05ed 890
+genesis/engine/solvers/mpm_solver.py
+  s_48a213206e91f9::t_10ac8c20fea8ea 525-531
+genesis/engine/entities/rigid_entity/rigid_geom.py
+  s_48a213206e91f9::t_3f39578e5e3725 26,91-99,614-618
+  s_48a213206e91f9::t_e41069f7ae3632 619
+genesis/engine/simulator.py
+  s_48a213206e91f9::t_4d6b603c482f2e 221-222
+  s_48a213206e91f9::t_f334e6cc036483 32,213-220,223-224,673-693
+  s_48a213206e91f9::t_5f81ff343f4672 694
+genesis/engine/entities/rigid_entity/rigid_joint.py
+  s_48a213206e91f9::t_d4af84173e8009 1-2,15-16
+  s_48a213206e91f9::t_3f39578e5e3725 51-57
+  s_48a213206e91f9::t_28c915f3e533ab 17
+genesis/engine/solvers/kinematic_solver.py
+  s_48a213206e91f9::t_107b3fa4f90127 14,262-265,274-304
+  s_48a213206e91f9::t_8eb08a7e31d7e1 266-273
+  s_48a213206e91f9::t_f67d83669498d0 305
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_17d818fbc2abca 176-179
+tests/core/test_misc.py
+  s_48a213206e91f9::t_d9d007264e9f9d 15
+  s_48a213206e91f9::t_c507bd07bf577b 196-197,239-241,243-244,246
+tests/rigid/test_serialization.py
+  s_48a213206e91f9::t_c507bd07bf577b 630-632,638,641,647
+  s_48a213206e91f9::t_0e4e357f482c7b 369,374,376-377,379-380,382,385,393,395,399-400,402-404,416-419,423,432,441-442,445-446,448-449,451,455,458,460,465,469,476
+  s_48a213206e91f9::t_3552b9b8e03647 371-373,405-415
+genesis/engine/entities/rigid_entity/drone_entity.py
+  s_48a213206e91f9::t_d4af84173e8009 6,34-38
+  s_48a213206e91f9::t_94783cd2c84445 39
+genesis/engine/solvers/pbd_solver.py
+  s_48a213206e91f9::t_6bbd6dae09dcfb 15
+  s_48a213206e91f9::t_10ac8c20fea8ea 2,421-433
+  s_48a213206e91f9::t_d4c83c0d095857 434
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_48a213206e91f9::t_5bc876ee285a97 3,191-211,246-277,1692-1716
+  s_48a213206e91f9::t_42698acd97fc6e 1717
+genesis/engine/solvers/rigid/rigid_solver.py
+  s_48a213206e91f9::t_107b3fa4f90127 364-382
+  s_48a213206e91f9::t_a7e93347b06d44 19
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_48a213206e91f9::t_8eb08a7e31d7e1 98-100,489-491
+  s_48a213206e91f9::t_5bc876ee285a97 18,85-97,101,480-488
+  s_48a213206e91f9::t_d891fc92d741cd 492
+genesis/engine/solvers/particle_solver.py
+  s_48a213206e91f9::t_59fd835b833633 2,42
+  s_48a213206e91f9::t_6bbd6dae09dcfb 108
+  s_48a213206e91f9::t_10ac8c20fea8ea 109-116
+genesis/engine/scene.py
+  s_48a213206e91f9::t_4d6b603c482f2e 2100-2102,2104
+  s_48a213206e91f9::t_17d818fbc2abca 2109
+genesis/engine/entities/rigid_entity/description.py
+  s_48a213206e91f9::t_157718158d67af 15,1540-1541,1544-1545
+genesis/engine/entities/hybrid_entity.py
+  s_48a213206e91f9::t_fa73d5132c45d5 53-54,148-149,188-189,201,389-394
+genesis/engine/sensors/contact_force.py
+  s_48a213206e91f9::t_1b5c0f59e64cf0 165
+tests/sensors/test_contact.py
+  s_48a213206e91f9::t_1b5c0f59e64cf0 33-42
+genesis/engine/entities/rigid_entity/rigid_equality.py
+  s_48a213206e91f9::t_67b607cfe4df8b 35,38-39
+  s_48a213206e91f9::t_d4af84173e8009 1-2,12-14,32-34,36-37
+  s_48a213206e91f9::t_8c638759c6f91f 40
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e93874115490376655ec9f4a5bd6e5019e5d88ca",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
