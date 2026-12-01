@@ -1,0 +1,19 @@
+tests/rendering/test_imgui_overlay.py
+  s_99dc29e26b215f::t_54e4702cdcdf47 397-404
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "602c402264a61bb1905399393093ee2ec44be077",
+  "prompts": {},
+  "sessions": {
+    "s_99dc29e26b215f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56f7f79a-440c-4aaa-82c9-973a5da05a1c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
