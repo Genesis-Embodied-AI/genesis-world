@@ -29,7 +29,6 @@ from .base_sensor import (
     SimpleSensorMetadata,
     func_sensor_link_motion,
     func_sensor_link_pose,
-    resolve_links_idx,
 )
 from .contact_force import ContactFilterMetadataMixin, _func_link_is_filtered
 from .probe import ProbeSensorMetadataMixin, ProbeSensorMixin, func_noised_probe_radius, get_measured_bufs
@@ -717,7 +716,9 @@ class KinematicTactileSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadat
     def build(self):
         super().build()
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+            filtered_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.filter_link_idx for link in selector.resolve())
+            )
         self._shared_metadata.append_filter(filtered_links_idx)
         # The candidate geoms of each sensor are its contacts, scattered every step (see
         # _kernel_build_sensor_candidate_geom_mask)

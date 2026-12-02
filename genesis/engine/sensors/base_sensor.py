@@ -93,27 +93,6 @@ def sensor_init_args(
         _SENSOR_INIT_ARGS.reset(token)
 
 
-def resolve_links_idx(selectors: "tuple[gs.indices.Entity | gs.indices.Link, ...]") -> tuple[int, ...]:
-    """Return the indices of the links that the union of the link selectors selects, in their order.
-
-    An entity selector stands for all the links of the entities it selects. The caller opens the scopes the selectors
-    resolve in (see ``gs.indices.scope``): the solver whose link indices it reads, and the entity of the sensor for link
-    selectors.
-
-    Parameters
-    ----------
-    selectors : tuple[gs.indices.Entity | gs.indices.Link, ...]
-        The link selectors, such as the ``filter_link_idx`` option of a contact sensor.
-    """
-    links_idx = [
-        link.idx
-        for selector in selectors
-        for item in selector.resolve()
-        for link in (item.links if isinstance(item, Entity) else (item,))
-    ]
-    return tuple(dict.fromkeys(links_idx))
-
-
 # Note: dataclass is used as opposed to pydantic.BaseModel since torch.Tensors are not supported by default
 @dataclass
 class SharedSensorMetadata:

@@ -65,15 +65,32 @@ def _coerce_link_idx(item: Any) -> Any:
             return -1
         msg = (
             "Raw link indices in sensor options are deprecated, since they depend on the order entities are added in. "
-            "Select links with gs.indices.Entity.named(...), gs.indices.KinematicEntity.named(...).select(...) or "
-            "gs.indices.Link.named(...) instead."
+            "Select links with gs.indices.Link.named(...), or all the links of some entities with "
+            "gs.indices.Entity.named(...), instead."
         )
         warn_once(_coerce_link_idx, msg)
         return indices._SolverLink(idx=int(item))
+    # A selector of entities stands for all their links
+    if isinstance(item, indices._Selection) and not isinstance(item, indices._SolverLink):
+        return indices.Link._coerce(item)
     return item
 
 
-LinkIdxType = Annotated[indices.Entity | indices.Link | indices._SolverLink, BeforeValidator(_coerce_link_idx)]
+def _coerce_dofs_idx(value: Any) -> Any:
+    # Raw indices keep the meaning that the name of their option gives them, local DOF indices of the entity, and a
+    # selector of entities or joints stands for all their DOFs
+    if value is None:
+        return value
+    if isinstance(value, indices._Selection):
+        return indices.Dof._coerce(value)
+    msg = (
+        "Raw DOF indices in sensor options are deprecated. Select DOFs with gs.indices.Dof or gs.indices.Joint instead."
+    )
+    warn_once(_coerce_dofs_idx, msg)
+    return indices.Dof.at(value)
+
+
+LinkIdxType = Annotated[indices.Link | indices._SolverLink, BeforeValidator(_coerce_link_idx)]
 LinksIdxType = Annotated[
     tuple[LinkIdxType, ...],
     BeforeValidator(lambda value: value if is_sequence(value) else (value,)),
@@ -312,11 +329,12 @@ class JointTorque(RigidEntitySensorOptionsMixin["JointTorqueSensor"], SimpleSens
 
     Parameters
     ----------
-    dofs_idx_local : array-like[int] | None, optional
-        Local DOF indices within the entity. ``None`` (default) selects all DOFs.
+    dofs_idx_local : gs.indices.Dof | gs.indices.Joint, optional
+        The DOFs of the entity to measure, a joint selector standing for all the DOFs of its joints. Defaults to every
+        DOF of the entity.
     """
 
-    dofs_idx_local: OptionalIArrayType | None = None
+    dofs_idx_local: Annotated[indices.Dof | None, BeforeValidator(_coerce_dofs_idx)] = None
 
 
 class Contact(

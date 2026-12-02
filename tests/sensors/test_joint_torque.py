@@ -87,6 +87,11 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
             entity_idx=pendulums.idx,
         ),
     )
+    damped_sensor = pendulums.add_sensor(
+        gs.sensors.JointTorque(
+            dofs_idx_local=gs.indices.Joint.named("j3", "j4"),
+        )
+    )
     scene.build(n_envs=n_envs)
 
     armature = pendulums.get_dofs_armature()
@@ -113,6 +118,7 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
 
         tau_s = sensor.read()
         tau_ctrl = pendulums.get_dofs_control_force()
+        assert_allclose(damped_sensor.read(), tau_s[..., 3:], tol=gs.EPS)
 
         # Newton ground truth: the sensor reads the physical effort reaching each link.
         tau_phys = effective_inertia * qacc_num + MASS * GRAVITY * LENGTH * torch.sin(theta_before)

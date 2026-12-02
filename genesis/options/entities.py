@@ -431,20 +431,21 @@ class LinkSelection(_GeomSetters[SpecT], _VGeomSetters[SpecT]):
         return self._set(options)
 
     @overload
-    def select(self, selector: indices.Link) -> "LinkSelection[SpecT]": ...
+    def select(self, selector: indices.Link, *, per_item: bool = False) -> "LinkSelection[SpecT]": ...
 
     @overload
-    def select(self, selector: indices.Geom) -> GeomSelection[SpecT]: ...
+    def select(self, selector: indices.Geom, *, per_item: bool = False) -> GeomSelection[SpecT]: ...
 
     @overload
-    def select(self, selector: indices.VGeom) -> VGeomSelection[SpecT]: ...
+    def select(self, selector: indices.VGeom, *, per_item: bool = False) -> VGeomSelection[SpecT]: ...
 
     def select(
-        self, selector: indices.Link | indices.Geom | indices.VGeom
+        self, selector: indices.Link | indices.Geom | indices.VGeom, *, per_item: bool = False
     ) -> "LinkSelection[SpecT] | GeomSelection[SpecT] | VGeomSelection[SpecT]":
         """Return the selection of the links, the geoms or the visual geoms of this selection that the selector holds.
 
-        The selector resolves among these links, and a geom ordinal counts each link apart (see ``gs.indices.Geom.at``).
+        The selector resolves among the parts of these links together, in their order, a geom ordinal counting the geoms
+        of all of them, or among those of each link apart with 'per_item' (see ``gs.indices.Geom.at``).
 
         Two rules decide which value a field of a geom takes:
 
@@ -453,15 +454,19 @@ class LinkSelection(_GeomSetters[SpecT], _VGeomSetters[SpecT]):
            selector, however the selection is written.
         2. Between two selections of one level, the later call applies.
         """
-        if isinstance(selector, indices.Geom):
-            return GeomSelection(self._spec, (*self._selectors, selector))
-        if isinstance(selector, indices.VGeom):
-            return VGeomSelection(self._spec, (*self._selectors, selector))
-        if not isinstance(selector, indices.Link):
+        if not isinstance(selector, (indices.Link, indices.Geom, indices.VGeom)):
             gs.raise_exception(
                 "A link selection selects with gs.indices.Link, gs.indices.Geom or gs.indices.VGeom, got "
                 f"gs.{get_public_name(type(selector))}."
             )
+        if per_item:
+            if isinstance(selector, indices.Link):
+                gs.raise_exception("'per_item' selects the geoms of each link apart, and a link holds no links.")
+            selector = selector.model_copy(update={"is_per_item": True})
+        if isinstance(selector, indices.Geom):
+            return GeomSelection(self._spec, (*self._selectors, selector))
+        if isinstance(selector, indices.VGeom):
+            return VGeomSelection(self._spec, (*self._selectors, selector))
         return LinkSelection(self._spec, (*self._selectors, selector))
 
 
