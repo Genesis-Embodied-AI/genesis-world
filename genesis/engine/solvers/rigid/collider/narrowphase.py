@@ -1834,8 +1834,7 @@ def func_contact_mpr_terrain(
                         # MPR's polytope-edge radial normal there picks up a small position-dependent bias relative to
                         # the exact face normal. Only snap when the bias is small (dot > 0.95) so that contacts on real
                         # cliff edges, where MPR's normal is genuinely far from any single cell's top face normal, keep
-                        # MPR's result. The normal of a closed-form contact is exact, and the top normal of its absent
-                        # solid is zero.
+                        # MPR's result. A closed-form contact has an exact normal and, with no solid, a zero top normal.
                         if top_normal.dot(normal) > 0.95:
                             normal = top_normal
                             snap_fired = True
