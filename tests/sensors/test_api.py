@@ -718,6 +718,9 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     for _ in range(5):
         scene.step()
 
+    assert box_a.sensors == [imu_a1, imu_a2, force_a, contact_a]
+    assert box_b.sensors == [imu_b, force_b, contact_b]
+
     # Scene-wide read returns every sensor class. Per-entity reads restrict to classes present on that entity, so the
     # static camera class is excluded from both box_a and box_b reads. Each call allocates a fresh tensor per class.
     scene_data = scene.read_sensors()
@@ -785,3 +788,62 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
         for env_idx in range(n_envs):
             assert_equal(scene.read_sensors()[gs.sensors.types.IMU][env_idx, 0:3], imu_a1.read().lin_acc[env_idx])
             assert_equal(scene.read_sensors()[gs.sensors.types.Contact][env_idx, 0:1], contact_a.read()[env_idx])
+
+
+@pytest.mark.required
+def test_sensor_options_independent_of_add_order(show_viewer, tol):
+    # The same options, reused across scenes whose identical entities are added in a different order
+    contact_options = gs.sensors.Contact()
+    force_options = gs.sensors.ContactForce()
+    imu_options = gs.sensors.IMU(
+        pos_offset=(0.05, 0.0, 0.0),
+    )
+
+    readings_by_order = []
+    for is_box1_first in (True, False):
+        scene = gs.Scene(
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(1.5, -1.5, 1.0),
+                camera_lookat=(0.0, 0.3, 0.0),
+            ),
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            morph=gs.morphs.Plane(),
+        )
+        boxes = [
+            scene.add_entity(
+                morph=gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                ),
+            )
+            for _ in range(2)
+        ]
+        box1, box2 = boxes if is_box1_first else boxes[::-1]
+        sensors = (
+            box1.add_sensor(
+                contact_options,
+            ),
+            box1.add_sensor(
+                force_options,
+            ),
+            box1.base_link.add_sensor(
+                imu_options,
+            ),
+            scene.add_sensor(
+                box2,
+                imu_options,
+            ),
+        )
+        scene.build(n_envs=2)
+        box1.set_mass(1.0)
+        box1.set_pos((0.0, 0.0, 0.15))
+        box2.set_pos((0.0, 0.6, 0.5))
+        for _ in range(20):
+            scene.step()
+        readings_by_order.append([sensor.read() for sensor in sensors])
+
+    readings_box1_first, readings_box2_first = readings_by_order
+    assert readings_box1_first[0].all()
+    for reading_box1_first, reading_box2_first in zip(readings_box1_first, readings_box2_first):
+        assert_allclose(reading_box1_first, reading_box2_first, tol=tol)

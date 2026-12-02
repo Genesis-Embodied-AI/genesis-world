@@ -29,6 +29,7 @@ from .base_sensor import (
     SimpleSensorMetadata,
     func_sensor_link_motion,
     func_sensor_link_pose,
+    resolve_links_idx,
 )
 from .contact_force import ContactFilterMetadataMixin, _func_link_is_filtered
 from .probe import ProbeSensorMetadataMixin, ProbeSensorMixin, func_noised_probe_radius, get_measured_bufs
@@ -45,8 +46,6 @@ from .tactile_shared import (
 
 if TYPE_CHECKING:
     from genesis.utils.ring_buffer import TensorRingBuffer
-
-    from .sensor_manager import SensorManager
 
 
 @qd.func
@@ -717,7 +716,9 @@ class KinematicTactileSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadat
     @gs.assert_unbuilt
     def build(self):
         super().build()
-        self._shared_metadata.append_filter(self._options.filter_link_idx)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+        self._shared_metadata.append_filter(filtered_links_idx)
         # The candidate geoms of each sensor are its contacts, scattered every step (see
         # _kernel_build_sensor_candidate_geom_mask)
         n_sensors = len(self._manager._sensors_by_type[type(self)])
@@ -979,10 +980,8 @@ class KinematicTaxelSensor(
     # ``ProbeSensorMixin._taxel_channel_groups`` for how this drives dead-taxel cache-col -> probe mapping.
     _taxel_channel_groups: int = 2
 
-    def __init__(
-        self, options: KinematicTaxelOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: KinematicTaxelOptions):
+        super().__init__(options)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 

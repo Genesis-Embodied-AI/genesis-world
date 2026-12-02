@@ -17,8 +17,6 @@ if TYPE_CHECKING:
     from genesis.options.sensors.options import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
 
-    from .sensor_manager import SensorManager
-
 
 @qd.func
 def func_noised_probe_radius(probe_radius: float, probe_radius_noise: float, eps: float) -> float:
@@ -88,20 +86,13 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
     # Number of channel groups per probe in the cache layout. Used by the per-cache-col probe-index builder.
     _taxel_channel_groups: int = 1
 
-    def __init__(
-        self,
-        options: "SensorOptions",
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
+    def __init__(self, options: "SensorOptions"):
         # `_get_return_format` runs inside `super().__init__`, so the probe layout fields must be set first.
         raw_pos = torch.tensor(options.probe_local_pos, dtype=gs.tc_float, device=gs.device)
         self._probe_layout_shape = raw_pos.shape[:-1]
         self._n_probes = int(np.prod(self._probe_layout_shape))
         self._probe_local_pos = raw_pos.reshape(self._n_probes, 3).contiguous()
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options)
         self._probe_start_idx = -1
         # The bounds between the radii the outer spheres of the probes are drawn with, and whether each radius is drawn
         self._debug_radii_bounds: torch.Tensor | None = None
@@ -387,15 +378,15 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
                 for (radius, color), is_active in zip(styles, styles_is_active)
             )
 
-        if self._link is None:
+        if self.link is None:
             # A sensor attached to no entity sits in the world frame, its probes at their local position, with the
             # environments a link pose would hold.
             n_envs = self._manager.n_envs
             envs_shape = (len(envs_idx),) if envs_idx is not None else ((n_envs,) if n_envs > 0 else ())
             probes_pos = self._probe_local_pos.expand((*envs_shape, *self._probe_local_pos.shape))
         else:
-            link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-            link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+            link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+            link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
             probes_pos = gu.transform_by_trans_quat(self._probe_local_pos, link_pos, link_quat)
         if is_contact is None:
             groups_active = torch.ones((1, *probes_pos.shape[:-1]), dtype=gs.tc_bool, device=gs.device)
@@ -439,15 +430,8 @@ class ProbesWithNormalSensorMixin[ProbesWithNormalSensorSharedMetadataT: ProbesW
 ):
     """Probe sensor whose probes carry a per-probe outward normal in link-local frame."""
 
-    def __init__(
-        self,
-        options: "SensorOptions",
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: "SensorOptions"):
+        super().__init__(options)
         raw_normal = torch.tensor(self._options.probe_local_normal, dtype=gs.tc_float, device=gs.device)
         if raw_normal.ndim == 1:
             self._probe_local_normal = raw_normal.expand(self._n_probes, 3).contiguous()

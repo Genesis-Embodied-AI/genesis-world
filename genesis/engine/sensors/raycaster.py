@@ -1,6 +1,6 @@
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import torch
 
@@ -19,9 +19,6 @@ from .base_sensor import (
     SimpleSensor,
     SimpleSensorMetadata,
 )
-
-if TYPE_CHECKING:
-    from .sensor_manager import SensorManager
 
 
 class RaycastContext(SharedSensorContext):
@@ -117,8 +114,8 @@ class RaycasterReturnType(NamedTuple):
 class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
-    def __init__(self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: RaycasterOptions):
+        super().__init__(options)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 
@@ -211,8 +208,8 @@ class RaycasterSensor(
         targets = shared_context.targets
 
         # Allocate the link-pose scratch buffers on first cast (B and n_sensors are known here). Identity quat is baked
-        # into the initial allocation so static sensors (entity_idx<0) leave their rows at identity, letting the cast
-        # kernel apply pos_offset / euler_offset in world frame.
+        # into the initial allocation so static sensors leave their rows at identity, letting the cast kernel apply
+        # pos_offset / euler_offset in world frame.
         if shared_metadata.links_pos is None:
             B = raw_data_T.shape[-1]
             shared_metadata.links_pos = torch.zeros(
@@ -267,7 +264,7 @@ class RaycasterSensor(
             # starts of the rays being drawn where the link stands.
             solvers = (
                 *(target.scoped_context.owner for target in self._shared_context.targets),
-                self._link.entity.solver,
+                self.link.entity.solver,
             )
             invalidated_by = {**dict.fromkeys(solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
             markers = (
@@ -276,7 +273,7 @@ class RaycasterSensor(
                     radius,
                     self._options.debug_ray_start_color,
                     is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by={self._link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    invalidated_by={self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
                 Points(
                     torch.zeros_like(pos),
@@ -287,8 +284,8 @@ class RaycasterSensor(
                 ),
             )
         data = self.read(envs_idx)
-        link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+        link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+        link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
         if self._options.return_points:
             points = data.points.reshape((*link_pos.shape[:-2], -1, 3))
             if not self._options.return_world_frame:

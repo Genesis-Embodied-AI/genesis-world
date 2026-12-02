@@ -571,6 +571,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     is_differentiable: bool = False
     # The entity spec class whose entities the solver simulates, which the simulator dispatches on
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
+    # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
+    entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
 
     def __init__(self, sim: "Simulator", options):
         self._uid = gs.UID()
