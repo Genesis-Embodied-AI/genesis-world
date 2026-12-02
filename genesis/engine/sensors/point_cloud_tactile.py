@@ -571,9 +571,9 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
         # in the frame of their link, and whether each environment holds each point.
         self._debug_pc_links_idx: torch.Tensor | None = None
@@ -702,9 +702,9 @@ class ProximityTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 
@@ -1665,9 +1665,9 @@ class ElastomerTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
         # non-degenerate spacing use the FFT dilation path; strictly irregular grids still take that path with
         # averaged metadata and only emit a warning.
@@ -1696,13 +1696,13 @@ class ElastomerTaxelSensor(
 
         solver = self._shared_metadata.solver
         B = self._manager.n_envs_
-        if self._anchor is None:
+        if self._link is None:
             gs.raise_exception("ElastomerTaxel must be attached to a rigid link with collision geometry.")
         # The class-wide contact_depth_query backend is resolved by ContactDepthQuerySensorMixin.build.
 
         elastomer_geom_start_row = self._shared_metadata.elastomer_geom_idx.shape[0]
         elastomer_geom_idx, elastomer_geom_active_envs_mask = _collect_collision_geom_idx(
-            solver, np.asarray((self._anchor.idx,), dtype=gs.np_int)
+            solver, np.asarray((self._link.idx,), dtype=gs.np_int)
         )
         self._shared_metadata.elastomer_geom_idx = concat_with_tensor(
             self._shared_metadata.elastomer_geom_idx, elastomer_geom_idx, expand=(elastomer_geom_idx.shape[0],)

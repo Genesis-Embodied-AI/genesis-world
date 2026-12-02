@@ -660,18 +660,11 @@ class Scene(BuildableMixin, RBC):
         sensor_options : SensorOptions
             The options for the sensor.
         """
-        if isinstance(sensor_options, KinematicSensorOptionsMixin) and sensor_options.entity_idx is not None:
-            entity_idx = sensor_options.entity_idx
-            sensor_options = sensor_options.model_copy(update={"entity_idx": None})
-            # -1 was the value of a static sensor, which takes no entity
-            if entity_idx >= 0:
-                gs.logger.warning(
-                    "'entity_idx' is deprecated. Add the sensor through its entity: 'entity.add_sensor(...)'."
-                )
-                if entity_idx >= len(self.entities) or not isinstance(self.entities[entity_idx], KinematicEntity):
-                    gs.raise_exception(f"No entity at index {entity_idx} takes sensors.")
-                return self.entities[entity_idx].add_sensor(sensor_options)
-        return self._sim.sensor_manager.create_sensor(sensor_options, anchor=None)
+        if isinstance(sensor_options, KinematicSensorOptionsMixin):
+            sensor_options, link = sensor_options._pop_deprecated_indices(self.entities)
+            if link is not None:
+                return link.add_sensor(sensor_options)
+        return self._sim.sensor_manager.create_sensor(sensor_options, link=None)
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":

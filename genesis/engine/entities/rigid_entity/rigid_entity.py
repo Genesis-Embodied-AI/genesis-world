@@ -640,20 +640,37 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         sensor : Sensor
             The sensor, which ``sensors`` lists from then on.
         """
-        if isinstance(sensor_options, KinematicSensorOptionsMixin) and sensor_options.link_idx_local is not None:
-            gs.logger.warning(
-                "'link_idx_local' is deprecated. Add the sensor through its link: 'link.add_sensor(...)'."
-            )
-            if sensor_options.link_idx_local >= self.n_links:
-                gs.raise_exception(f"Invalid link index {sensor_options.link_idx_local} for entity '{self.name}'.")
-            link = self._links[sensor_options.link_idx_local]
-            return link.add_sensor(sensor_options.model_copy(update={"link_idx_local": None}))
+        if isinstance(sensor_options, KinematicSensorOptionsMixin):
+            sensor_options, link = sensor_options._pop_deprecated_indices((), self)
+            if link is not None:
+                return link.add_sensor(sensor_options)
         return self.base_link.add_sensor(sensor_options)
 
     @property
     def sensors(self) -> "gs.List[Sensor]":
         """List of sensors attached to the links of this entity."""
         return gs.List(sensor for link in self._links for sensor in link.sensors)
+
+    @gs.assert_built
+    def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
+        """
+        Read every sensor attached to this entity as a tensor per sensor class.
+
+        Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
+        result.
+
+        Parameters
+        ----------
+        envs_idx : array-like | int | slice | None
+            Environment selection. Defaults to all environments.
+
+        Returns
+        -------
+        dict[Type[Sensor], torch.Tensor]
+            For each sensor class with at least one sensor on this entity, a tensor of shape
+            (B, [history,] entity_cache_size_for_class).
+        """
+        return self._solver.sim.sensor_manager.read_sensors(entity_idx=self._idx, envs_idx=envs_idx)
 
     @gs.assert_built
     def get_pos(self, envs_idx=None, *, relative=True):

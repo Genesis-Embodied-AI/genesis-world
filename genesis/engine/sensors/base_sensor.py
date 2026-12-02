@@ -246,13 +246,13 @@ class Sensor(
         shared_context: SharedSensorContextT,
         shared_metadata: SharedSensorMetadataT,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
         self._options: "SensorOptions" = options
-        # The link the sensor is anchored to, None for a static sensor
-        self._anchor = anchor
+        # The link the sensor is attached to, None for a static sensor
+        self._link = link
         # The sensors of one entity share a slice of the cache of their class, static sensors under -1
-        self._entity_idx: int = -1 if anchor is None else anchor.entity.idx
+        self._entity_idx: int = -1 if link is None else link.entity.idx
         self._idx: int = idx
         # The per-type metadata and cross-type context a sensor needs are passed in explicitly so sensors never
         # introspect the manager's registries. The manager itself comes last as it is only a backdoor for debug / fast
@@ -323,7 +323,7 @@ class Sensor(
         # Set first, since the builds of the derived sensors call their own guarded accessors
         self._is_built = True
         # The entities the options designate may be added after the sensor, so their links resolve as the scene builds
-        self._options._resolve_links(self._anchor, self._manager.sim.rigid_solver.entities)
+        self._options._resolve_links(self._link, self._manager.sim.rigid_solver.entities)
         # The setters of the sensor change its model, which the readings of the latest step no longer follow
         self.changelog = ChangeLog(self._manager.n_envs_)
         self._shared_metadata.delays_ts = concat_with_tensor(
@@ -683,7 +683,7 @@ class _LinkAttachedSensorMixin(BuildableMixin):
     """
     Common boilerplate for sensors attached to a link.
 
-    Registers the link the sensor is anchored to, concatenates per-sensor pos/euler offsets into shared metadata at build
+    Registers the link the sensor is attached to, concatenates per-sensor pos/euler offsets into shared metadata at build
     time, and exposes ``set_{pos,quat}_offset``. Subclasses implement ``_register_link`` to record the link mapping in
     solver-specific shared-metadata shape (single tensor for ``RigidSensorMixin``, per-solver buckets for
     ``KinematicSensorMixin``).
@@ -694,8 +694,8 @@ class _LinkAttachedSensorMixin(BuildableMixin):
         super().build()
 
         batch_size = self._manager.n_envs_
-        if self._anchor is not None:
-            self._register_link(self._anchor.entity, self._anchor.idx)
+        if self._link is not None:
+            self._register_link(self._link.entity, self._link.idx)
 
         self._shared_metadata.offsets_pos = concat_with_tensor(
             self._shared_metadata.offsets_pos, self._options.pos_offset, expand=(batch_size, 1, 3), dim=1
@@ -729,7 +729,7 @@ class RigidSensorMixin[RigidSensorMetadataMixinT: RigidSensorMetadataMixin](_Lin
         super().build()
         # A sensor attached to no entity takes link -1, which the kernels read as the world frame at rest, see
         # 'func_sensor_link_pose'.
-        if self._anchor is None:
+        if self._link is None:
             self._register_link(entity=None, link_idx=-1)
 
     def _register_link(self, entity, link_idx: int):

@@ -1,5 +1,5 @@
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Annotated, Any, NamedTuple
+from typing import TYPE_CHECKING, Annotated, Any, NamedTuple, Self
 
 import numpy as np
 
@@ -39,6 +39,7 @@ from .raycaster import DepthCameraPattern, RaycastPattern
 
 if TYPE_CHECKING:
     from genesis.engine.entities import KinematicEntity
+    from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.sensors.base_sensor import Sensor
@@ -76,7 +77,7 @@ LinksSelectorType = Annotated[
 
 def _resolve_links_selectors(
     selectors: tuple["indices.Entity | indices.Link", ...],
-    anchor: "KinematicLink | None",
+    sensor_link: "KinematicLink | None",
     entities: "list[KinematicEntity]",
 ) -> tuple[int, ...]:
     """Return the global indices of the links that the union of the selectors selects, in the order they select them.
@@ -86,12 +87,12 @@ def _resolve_links_selectors(
     links_idx = []
     for selector in selectors:
         if isinstance(selector, indices.Link):
-            if anchor is None:
+            if sensor_link is None:
                 gs.raise_exception(
                     "gs.indices.Link selects links of the entity of a sensor, and a static sensor has none. Select the "
                     "links of an entity with gs.indices.Entity.named(...).select(...)."
                 )
-            links_idx.extend(selector._resolve_in(anchor.entity).tolist())
+            links_idx.extend(selector._resolve_in(sensor_link.entity).tolist())
         else:
             links_idx.extend(selector._resolve(entities).tolist())
     return tuple(dict.fromkeys(links_idx))
@@ -148,7 +149,7 @@ class SensorOptions[SensorT: "Sensor"](Options):
                     f"{self.delay} and {sim.dt}. Actual read delay will be {delay_ts * sim.dt}."
                 )
 
-    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
+    def _resolve_links(self, sensor_link: "KinematicLink | None", entities: "list[KinematicEntity]"):
         # Resolve the links of other entities that the options designate into global link indices, as the scene builds
         pass
 
@@ -181,6 +182,39 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
     entity_idx: Annotated[StrictInt, Field(ge=-1)] | None = None
     link_idx_local: NonNegativeInt | None = None
+
+    def _pop_deprecated_indices(
+        self, entities: "Sequence[Entity]", entity: "KinematicEntity | None" = None
+    ) -> "tuple[Self, KinematicLink | None]":
+        """Return a copy of the options without their deprecated indices, and the link these designate, or None.
+
+        The entity is the one the sensor is added through, chosen by 'entity_idx' among 'entities' when None. An entity
+        index of -1 designates no entity, as for a static sensor.
+        """
+        entity_idx = None if self.entity_idx == -1 else self.entity_idx
+        if entity_idx is None and self.link_idx_local is None:
+            return self.model_copy(update={"entity_idx": None}), None
+        names = [
+            name
+            for name, idx in (("entity_idx", entity_idx), ("link_idx_local", self.link_idx_local))
+            if idx is not None
+        ]
+        gs.logger.warning(
+            f"Deprecated options {names}. Add the sensor through its link instead: 'link.add_sensor(...)'."
+        )
+        options = self.model_copy(update={"entity_idx": None, "link_idx_local": None})
+        if entity is None:
+            from genesis.engine.entities import KinematicEntity
+
+            if entity_idx is None:
+                return options, None
+            if entity_idx >= len(entities) or not isinstance(entities[entity_idx], KinematicEntity):
+                gs.raise_exception(f"No entity at index {entity_idx} takes sensors.")
+            entity = entities[entity_idx]
+        link_idx_local = 0 if self.link_idx_local is None else self.link_idx_local
+        if link_idx_local >= entity.n_links:
+            gs.raise_exception(f"Invalid link index {link_idx_local} for entity '{entity.name}'.")
+        return options, entity.links[link_idx_local]
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -249,10 +283,10 @@ class ContactFilterOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[Senso
                     f"{type(self).__name__}: filter_link_idx must be in [0, {n_links}). Got {self.filter_link_idx}."
                 )
 
-    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
-        super()._resolve_links(anchor, entities)
+    def _resolve_links(self, sensor_link: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(sensor_link, entities)
         if self.filtered:
-            self.filter_link_idx = _resolve_links_selectors(self.filtered, anchor, entities)
+            self.filter_link_idx = _resolve_links_selectors(self.filtered, sensor_link, entities)
 
 
 class TrackedLinksOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -280,10 +314,10 @@ class TrackedLinksOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
                 gs.raise_exception(f"{type(self).__name__} takes 'tracked' or the deprecated 'track_link_idx'.")
             gs.logger.warning("'track_link_idx' is deprecated. Use 'tracked' instead.")
 
-    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
-        super()._resolve_links(anchor, entities)
+    def _resolve_links(self, sensor_link: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(sensor_link, entities)
         if self.tracked:
-            self.track_link_idx = _resolve_links_selectors(self.tracked, anchor, entities)
+            self.track_link_idx = _resolve_links_selectors(self.tracked, sensor_link, entities)
 
 
 class SimpleSensorOptions[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -567,12 +601,12 @@ class TemperatureGrid(
                 )
             gs.logger.warning("'properties_dict' is deprecated. Use 'properties' and 'default_properties' instead.")
 
-    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
-        super()._resolve_links(anchor, entities)
+    def _resolve_links(self, sensor_link: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(sensor_link, entities)
         if self.properties or self.default_properties is not None:
             properties_dict = {} if self.default_properties is None else {-1: self.default_properties}
             for selector, props in self.properties.items():
-                for link_idx in _resolve_links_selectors((selector,), anchor, entities):
+                for link_idx in _resolve_links_selectors((selector,), sensor_link, entities):
                     if link_idx in properties_dict:
                         gs.raise_exception(f"Several keys of 'properties' select the link of global index {link_idx}.")
                     properties_dict[link_idx] = props

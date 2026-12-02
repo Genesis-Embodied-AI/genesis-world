@@ -255,10 +255,10 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
         # `uses_ring_pipeline = False` triggers the generic delay / jitter / history rejection in `Sensor.__init__`.
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         self._stale: bool = True
 
     # ========================== Cache Integration (shared) ==========================
@@ -385,8 +385,8 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
                     is_active=torch.ones((n_envs_, len(meshes)), dtype=gs.tc_bool, device=gs.device),
                     # The camera follows its link, if any
                     invalidated_by={self: (StateChange.MODEL,)}
-                    if self._anchor is None
-                    else {self._anchor.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    if self._link is None
+                    else {self._link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
             )
         pos, quat = markers[0].pos, markers[0].quat
@@ -406,20 +406,20 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
         `envs_idx` selects the environments, all of them if None. A camera attached to a link follows it at the offset
         its options state, and a fixed one stands at `pos`.
         """
-        if self._anchor is None:
+        if self._link is None:
             return torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
         if self._options.offset_T is None:
             offset_pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
         else:
             offset_pos = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)[:3, 3]
-        link_pos = self._anchor.get_pos(envs_idx, relative=False)
-        link_quat = self._anchor.get_quat(envs_idx, relative=False)
+        link_pos = self._link.get_pos(envs_idx, relative=False)
+        link_quat = self._link.get_quat(envs_idx, relative=False)
         return transform_by_trans_quat(offset_pos.expand(link_pos.shape), link_pos, link_quat)
 
     @gs.assert_built
     def get_quat(self, envs_idx=None) -> torch.Tensor:
         """Return the orientation of the camera in the world, the camera looking down its -z axis (see 'get_pos')."""
-        if self._anchor is None or self._options.offset_T is None:
+        if self._link is None or self._options.offset_T is None:
             pos, lookat, up = (
                 torch.tensor(value, dtype=gs.tc_float, device=gs.device)
                 for value in (self._options.pos, self._options.lookat, self._options.up)
@@ -427,9 +427,9 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
             offset_quat = T_to_quat(pos_lookat_up_to_T(pos, lookat, up))
         else:
             offset_quat = T_to_quat(torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device))
-        if self._anchor is None:
+        if self._link is None:
             return offset_quat
-        link_quat = self._anchor.get_quat(envs_idx, relative=False)
+        link_quat = self._link.get_quat(envs_idx, relative=False)
         return transform_quat_by_quat(offset_quat.expand(link_quat.shape), link_quat)
 
     # ========================== Attachment handling ==========================
@@ -441,7 +441,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
 
         Uses a shared transform computation and delegates to _apply_camera_transform().
         """
-        if self._anchor is None:
+        if self._link is None:
             gs.raise_exception("Camera not attached to any rigid link.")
         self._apply_camera_transform(trans_quat_to_T(self.get_pos(), self.get_quat()))
 
@@ -479,7 +479,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
             return
 
         # Update camera pose only when attached; detached cameras keep their last world pose
-        if self._anchor is not None:
+        if self._link is not None:
             self.move_to_attach()
 
         # Call subclass-specific render
@@ -551,9 +551,9 @@ class RasterizerCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         self._options: RasterizerCameraOptions
         # The lens of a fisheye camera, equidistant without calibration, None for a pinhole camera
         self._lens = options.lens
@@ -667,10 +667,10 @@ class RasterizerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, pos is relative to link frame
-        if self._anchor is not None:
+        if self._link is not None:
             # Convert pos from link-relative to world coordinates
-            link_pos = self._anchor.get_pos(relative=False)
-            link_quat = self._anchor.get_quat(relative=False)
+            link_pos = self._link.get_pos(relative=False)
+            link_quat = self._link.get_quat(relative=False)
 
             # Apply pos directly as offset from link
             pos_world = transform_by_quat(pos, link_quat) + link_pos
@@ -728,9 +728,9 @@ class RaytracerCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         self._options: RaytracerCameraOptions
         self._camera_obj = None
 
@@ -779,9 +779,9 @@ class RaytracerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, transform pos to world coordinates
-        if self._anchor is not None:
-            link_pos = self._anchor.get_pos(relative=False).squeeze(0)
-            link_quat = self._anchor.get_quat(relative=False).squeeze(0)
+        if self._link is not None:
+            link_pos = self._link.get_pos(relative=False).squeeze(0)
+            link_quat = self._link.get_quat(relative=False).squeeze(0)
 
             # Apply pos directly as offset from link
             pos = transform_by_trans_quat(pos, link_pos, link_quat)
@@ -815,7 +815,7 @@ class RaytracerCameraSensor(
         )
 
         # Attach the visualizer camera to the link if this sensor is attached
-        if self._anchor is not None:
+        if self._link is not None:
             if self._options.offset_T is not None:
                 offset_T = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)
             else:
@@ -823,7 +823,7 @@ class RaytracerCameraSensor(
                 lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
                 up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
                 offset_T = pos_lookat_up_to_T(pos, lookat, up)
-            self._camera_obj.attach(self._anchor, offset_T)
+            self._camera_obj.attach(self._link, offset_T)
 
         w, h = self._options.res
         self._shared_metadata.image_cache[self._idx] = torch.zeros(
@@ -858,7 +858,7 @@ class RaytracerCameraSensor(
 
     def _render_current_state(self):
         """Perform the actual render for the current state."""
-        if self._anchor is not None:
+        if self._link is not None:
             self._camera_obj.move_to_attach()
 
         rgb_arr, _, _, _ = self._camera_obj.render(
@@ -894,9 +894,9 @@ class BatchRendererCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        link: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
         self._options: BatchRendererCameraOptions
         self._camera_obj = None
 
@@ -959,7 +959,7 @@ class BatchRendererCameraSensor(
         sensors = self._shared_metadata.sensors or [self]
 
         for sensor in sensors:
-            if sensor._anchor is not None:
+            if sensor._link is not None:
                 sensor.move_to_attach()
 
         # The sensor renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
