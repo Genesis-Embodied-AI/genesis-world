@@ -9,6 +9,46 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
+def test_mesh_set_group_pose(tol):
+    scene = gs.Scene(show_viewer=False)
+    box = trimesh.creation.box(extents=(0.08, 0.16, 0.12))
+    files = (box, box)
+    poss = ((0.05, 0.0, 0.3), (-0.05, 0.1, 0.4))
+    eulers = ((0.0, 0.0, 0.0), (0.0, 0.0, 90.0))
+    material = gs.materials.MPM.Elastic(sampler="regular")
+    baseline = scene.add_entity(morph=gs.morphs.MeshSet(files=files, poss=poss, eulers=eulers), material=material)
+    posed = scene.add_entity(
+        morph=gs.morphs.MeshSet(
+            files=files,
+            poss=poss,
+            eulers=eulers,
+            pos=(0.2, 0.1, 0.15),
+            euler=(0.0, 0.0, 90.0),
+            offset_pos=(0.1, 0.05, 0.02),
+            offset_euler=(90.0, 0.0, 0.0),
+        ),
+        material=material,
+    )
+
+    # The X offset rotation followed by the Z rotation maps (x, y, z) to (z, x, y).
+    # The local translation rotates with the Z rotation before adding the group position.
+    expected_translation = np.array((0.15, 0.2, 0.17))
+    assert_allclose(posed.init_particles, baseline.init_particles[:, [2, 0, 1]] + expected_translation, tol=tol)
+    expected_verts = baseline.vmesh.verts[:, [2, 0, 1]] + expected_translation
+    # Combining the meshes can reorder vertices.
+    distances = np.linalg.norm(posed.vmesh.verts[:, None] - expected_verts[None, :], axis=-1)
+    assert_allclose(distances.min(axis=0), 0.0, tol=tol)
+    assert_allclose(distances.min(axis=1), 0.0, tol=tol)
+
+    scene.build()
+    # The origin is the mean of the two member positions after applying the group pose.
+    origin = (0.5, 0.2, 0.22)
+    displacement = np.array((0.05, 0.05, 0.1))
+    posed.set_position(origin + displacement)
+    assert_allclose(posed.get_particles_pos(), posed.init_particles + displacement, tol=tol)
+
+
+@pytest.mark.required
 def test_particle_constraints(show_viewer, tol):
     GRAVITY = 9.81
     N_STEPS = 5
