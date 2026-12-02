@@ -1,0 +1,107 @@
+examples/rigid/terrain_from_mesh.py
+  s_171be664603271::t_9a2fd3909bf42c 41
+examples/rigid/terrain_height_field.py
+  s_171be664603271::t_6023da22bdff0a 33-35,39,44-48
+examples/rigid/terrain_subterrain.py
+  s_171be664603271::t_921a2d93d5f3fe 34,36-41,54-56
+examples/sensors/contact_force_go2.py
+  s_99dc29e26b215f::t_094d559615e9c4 55-56,65-66,74
+examples/sensors/depth_camera_custom_vverts.py
+  s_99dc29e26b215f::t_85ffb2458bd563 105,111-112,120,126-127
+examples/sensors/fisheye_camera_franka.py
+  s_99dc29e26b215f::t_a6e77060c83be2 48,59-60
+examples/sensors/imu_franka.py
+  s_99dc29e26b215f::t_3ea83d908acf4b 46,48-49
+examples/sensors/joint_torque_franka.py
+  s_99dc29e26b215f::t_af7b5e19c208f9 74,76-77
+examples/sensors/lidar_teleop.py
+  s_99dc29e26b215f::t_b57c44ee9bdba7 99,107,120
+examples/sensors/surface_distance_shadowhand.py
+  s_99dc29e26b215f::t_6a15f51fbfd6f9 97,99-100,103
+examples/sensors/tactile_franka.py
+  s_99dc29e26b215f::t_f598b9bbfa733e 21,35-37,41,44-45,49,68,76,89,256,258-263
+examples/sensors/tactile_sandbox.py
+  s_99dc29e26b215f::t_1af01a7b0a8572 24,44-46,50,55-56,69,100,107,118,132,364-366,370
+examples/sensors/temperature_grid.py
+  s_99dc29e26b215f::t_d6a2df9e3f783c 131-138,145,154,156-157
+genesis/engine/entities/rigid_entity/description.py
+  s_171be664603271::t_2504e84f104cd0 2013,2015-2017,2020,2024-2025
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_171be664603271::t_da61f89d019113 22-27,31-32,36
+genesis/engine/solvers/kinematic_solver.py
+  s_171be664603271::t_208fc0c9738807 975
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_171be664603271::t_5b198d4e813037 921,941-942,959-962
+genesis/engine/solvers/rigid/collider/collider.py
+  s_171be664603271::t_13056c79dce208 324,327,339-340,829,834,837,842
+genesis/engine/solvers/rigid/collider/data.py
+  s_171be664603271::t_981dfaf1f3f5f9 419,448
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_171be664603271::t_172ac27926ad62 1645
+genesis/options/morphs.py
+  s_171be664603271::t_8354af9a1ebf23 11,44,1309,1311-1313,1315-1321,1323-1325,1335,1342-1347,1349-1351,1353,1356-1361,1365-1366,1369-1376,1378,1380-1441,1444-1451,1453-1454,1456-1469
+genesis/options/terrain.py
+  s_171be664603271::t_269cca61529c8c 1-8,11,14-22,24-26,28-33,35-60,63-67,70-74,77-90,93-121,124-125,127-131,133,135-136,139-140,142-147,149-173,176-198,200-201,203-208,210-226,228-248,250-278,280-308,310-336,338-381
+genesis/utils/terrain.py
+  s_171be664603271::t_f6307bdd9cdc99 2,11,15-45,47-59,61-91,93-104,107-348,350-364,366-384,388,390,405
+tests/core/test_recorders.py
+  s_48a213206e91f9::t_9b918aa3317d0e 227,233-237
+tests/rendering/test_debug_draw.py
+  s_99dc29e26b215f::t_eaedcfad3f2910 162,164,179,181,187,189,194,201,207,213
+tests/rigid/test_collision.py
+  s_171be664603271::t_40ace87c90df36 238
+tests/rigid/test_kinematics.py
+  s_171be664603271::t_08e30ddf9d43c2 1134,1136
+tests/rigid/test_serialization.py
+  s_171be664603271::t_99d074a6b9104f 186,305-309,427
+tests/rigid/test_terrain.py
+  s_171be664603271::t_19ef15244c7782 14,24-38,59,62,105-110,118,121-124,128-129,131-133,155,164-166,245-248,250-251,253-264,266-276,278-304,334,375,441
+tests/sensors/test_api.py
+  s_171be664603271::t_159a0614dc500a 304-309,443,476,485-488,498,502-504,507,543,545,549,551,555-559,624,676-710,824-836
+tests/sensors/test_camera.py
+  s_99dc29e26b215f::t_32e3c3ea880caf 108,115-116,121,128-129,134,141-142,309,316,366-367,417-418,421-422,465-466,543,546-547,675,679,726-727,774,776-777,779-780,804,812
+tests/sensors/test_contact.py
+  s_171be664603271::t_bf3e9771fecdd0 90-110,112-117,128-132,219,221-227,230,232-238
+tests/sensors/test_imu.py
+  s_99dc29e26b215f::t_7a41fca352ed34 43,45,49,51,56,58,65,67,227,229
+tests/sensors/test_joint_torque.py
+  s_171be664603271::t_81300c168320c2 85-89,171-175
+tests/sensors/test_raycaster.py
+  s_48a213206e91f9::t_03ab446bcd38a7 56,61,79,86,94,99,105,110,133,140,336,342-343,350,356-357,442,444,526,528,582,587,591,596,600,605,664,666,776,778,784,786,796,799,804,807
+tests/sensors/test_tactile.py
+  s_99dc29e26b215f::t_6acdc7a42bcfa0 74,77,79,82,85,87,94,189,244,249,255,260,267,280,285,291,293,305,308,312,314,318,320,421,423,429,431,485,490,497,581,586,593,598,604,697,721,723,730,737,745,749,756,763,830,833-834,842,845,849,859,861,866,940,942,944,948,1008,1015,1021,1030,1039,1045-1046,1048-1049,1051,1053,1056,1058,1184,1187,1191,1196,1201,1256,1266,1270,1276,1282,1288,1337,1346,1348,1353,1366,1375,1377,1382,1435,1456,1460,1465,1472,1479,1487,1554,1571,1574,1579,1587,1595,1603,1612,1621,1633,1642,1654,1664,1797,1802,1808,1813,1822,1826,1833,1836,1841,1844
+tests/sensors/test_temperature.py
+  s_171be664603271::t_a1a6be6a495b40 27,33,42,48,51,58,65-72,134,140,142-144,146,150,161,163,166,180-181,189-190,192-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "5b23dc55050f89bc3bae87014c853a66206d8bc7",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_99dc29e26b215f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56f7f79a-440c-4aaa-82c9-973a5da05a1c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
