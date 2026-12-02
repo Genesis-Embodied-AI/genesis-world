@@ -71,7 +71,7 @@ class Entity(BuildableMixin, RBC):
             self._name = f"{self._get_morph_identifier()}_{uid.short()}"
         # Whether the user named the entity, which then designates it in any scene, while a generated name embeds the uid
         self._has_given_name = spec.name is not None
-        # The digest of the spec of an unnamed entity, computed on first use (see 'selector')
+        # The digest of the spec of an unnamed entity, computed on first use (see '_selector')
         self._spec_digest: str | None = None
         self._spec = spec._held_copy(update={"name": self._name})
         # The scene names an entity as it is added, so the description takes the spec recording that name
@@ -122,12 +122,9 @@ class Entity(BuildableMixin, RBC):
         return self._spec
 
     @property
-    def selector(self) -> "gs.indices.Entity":
-        """The selector designating this entity in any scene built alike, whatever the order entities are added in.
-
-        It selects the entity by its name when the user gave one, and by the digest of the fields the user gave in its
-        spec otherwise. Sensors convert an entity passed in place of a selector into it.
-        """
+    def _selector(self) -> "gs.indices.Entity":
+        # The selector designating this entity in any scene built alike, whatever the add order: its name when the user
+        # gave one, the digest of the fields the user gave in its spec otherwise. Sensors convert an entity into it.
         if self._has_given_name:
             # Escaped, since a name may hold the characters of a glob pattern
             return gs.indices.Entity.named(glob.escape(self._name))

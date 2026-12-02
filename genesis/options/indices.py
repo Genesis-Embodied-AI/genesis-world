@@ -153,7 +153,7 @@ class Entity(_Selection):
 
     @classmethod
     def spec(cls, digest: str) -> Self:
-        """Select the unnamed entity whose spec has the given digest (see ``gs.engine.entities.Entity.selector``).
+        """Select the unnamed entity whose spec has the given digest, which an unnamed entity passed to a sensor takes.
 
         The digest covers the fields the user gave in the spec, so it designates the same entity whatever the order
         entities are added in. It raises as the scene builds when no unnamed entity or several of them match, since
@@ -177,7 +177,7 @@ class Entity(_Selection):
                     f"No entity matches {unknown_names}. Existing entities: {[e.name for e in entities]}."
                 )
         else:
-            entities_selected = [e for e in entities if e.selector.spec_digest == self.spec_digest]
+            entities_selected = [e for e in entities if e._selector.spec_digest == self.spec_digest]
             if len(entities_selected) != 1:
                 gs.raise_exception(
                     f"{len(entities_selected)} unnamed entities match the spec digest '{self.spec_digest}', instead of "

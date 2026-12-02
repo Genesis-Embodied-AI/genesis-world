@@ -67,7 +67,7 @@ def _to_links_selectors(value) -> tuple:
     from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
 
     items = value if isinstance(value, (list, tuple)) else (value,)
-    return tuple(item.selector if isinstance(item, (Entity, KinematicLink)) else item for item in items)
+    return tuple(item._selector if isinstance(item, (Entity, KinematicLink)) else item for item in items)
 
 
 LinksSelectorType = Annotated[
@@ -262,8 +262,8 @@ class ContactFilterOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[Senso
         The links whose contacts with the sensor link are ignored, the sensor behaving as if they were not touching.
         Use it to scope a reading to a chosen set of contacts (e.g. force on a foot from the ground, excluding
         self-contact). A ``gs.indices.Link`` selects links of the entity of the sensor, a ``gs.indices.Entity`` links
-        of other entities, and a sequence the union of its items. An entity or a link converts to its ``selector``.
-        Default is empty, so every contact with the sensor link counts.
+        of other entities, and a sequence the union of its items. An entity or a link selects itself, by its name or
+        else by the digest of its spec. Default is empty, so every contact with the sensor link counts.
     filter_link_idx : array-like[int], optional
         Deprecated. Use ``filtered`` instead.
     """
@@ -299,7 +299,7 @@ class TrackedLinksOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     tracked : gs.indices.Entity | gs.indices.Link | Entity | KinematicLink | sequence of them, optional
         The links whose geometry the sensor measures. A ``gs.indices.Link`` selects links of the entity of the sensor,
         a ``gs.indices.Entity`` links of other entities, and a sequence the union of its items, in the order its items
-        select them. An entity or a link converts to its ``selector``.
+        select them. An entity or a link selects itself, by its name or else by the digest of its spec.
     track_link_idx : array-like[int], optional
         Deprecated. Use ``tracked`` instead.
     """
@@ -545,9 +545,9 @@ class TemperatureGrid(
     ----------
     properties: dict[gs.indices.Entity | gs.indices.Link | Entity | KinematicLink, TemperatureProperties]
         The temperature-related material properties of the links each key selects. A ``gs.indices.Link`` selects links
-        of the entity of the sensor, a ``gs.indices.Entity`` links of other entities, and an entity or a link converts
-        to its ``selector``. A link selected by several keys raises as the scene builds. This parameter is shared
-        across all Temperature sensors (dicts will be merged).
+        of the entity of the sensor, a ``gs.indices.Entity`` links of other entities, and an entity or a link selects
+        itself, by its name or else by the digest of its spec. A link selected by several keys raises as the scene
+        builds. This parameter is shared across all Temperature sensors (dicts will be merged).
     default_properties: TemperatureProperties | None
         The properties of the links that no key of ``properties`` selects. If omitted, those links are ignored in
         contacts. This parameter is shared across all Temperature sensors.
