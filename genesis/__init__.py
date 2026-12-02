@@ -405,6 +405,9 @@ def init(
     _qd_outputs.truncate(0)
     _qd_outputs.seek(0)
 
+    # Quadrants' argument matcher reads this flag dynamically to gate ndarray annotation checks.
+    qd.lang._kernel_specialization_mapper_hotpath.__builtins__["__debug__"] = qd_debug
+
     # Redirect Quadrants logging messages to unify logging management (see 'qd_log_levels')
     for qd_name, level in qd_log_levels.items():
         setattr(qd._logging, qd_name, partial(logger.log, level))
