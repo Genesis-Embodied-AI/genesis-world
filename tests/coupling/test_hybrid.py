@@ -1,10 +1,13 @@
 import numpy as np
+import pygltflib
 import pytest
 import torch
 import trimesh
+from pygel3d.graph import Graph
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.entities import hybrid_entity
 from genesis.utils.mesh import load_mesh
 from genesis.utils.misc import tensor_to_array
 
@@ -183,7 +186,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("scale", [0.1, (0.10, 0.12, 0.08)])
-def test_mesh_mpm_build(show_viewer, tmp_path, scale):
+def test_mesh_mpm_build(show_viewer, tmp_path, monkeypatch, scale, tol):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, -0.5),
@@ -196,15 +199,28 @@ def test_mesh_mpm_build(show_viewer, tmp_path, scale):
         material_rigid=gs.materials.Rigid(),
         material_soft=gs.materials.MPM.Muscle(),
     )
-    duck_file = gs.morphs.Mesh(file="meshes/duck.obj").file
+
+    # Use a fixed, bent chain to isolate placement from the mesh fitter's link selection.
+    def skeletonize(mesh):
+        graph = Graph()
+        upper = graph.add_node((0.0, 0.0, 0.8))
+        middle = graph.add_node((0.0, 0.6, 0.0))
+        lower = graph.add_node((0.0, 0.0, -0.8))
+        graph.connect_nodes(upper, middle)
+        graph.connect_nodes(middle, lower)
+        return graph
+
+    monkeypatch.setattr(hybrid_entity, "skeletonization", skeletonize)
+    duck_file = tmp_path / "duck.obj"
     shifted_file = tmp_path / "duck-shifted.obj"
-    mesh = load_mesh(duck_file)
+    mesh = load_mesh(gs.morphs.Mesh(file="meshes/duck.obj").file)
+    mesh.export(duck_file, digits=16)
     mesh.apply_translation((0.6, 0.0, 0.0))
-    mesh.export(shifted_file)
+    mesh.export(shifted_file, digits=16)
     y_up_scale = scale if isinstance(scale, float) else (scale[0], scale[2], scale[1])
 
     duck_z_up = scene.add_entity(
-        morph=gs.morphs.Mesh(file=duck_file, scale=scale, pos=(-0.25, 0.0, 0.0), euler=(180.0, 0.0, 0.0)),
+        morph=gs.morphs.Mesh(file=str(duck_file), scale=scale, pos=(-0.25, 0.0, 0.0), euler=(180.0, 0.0, 0.0)),
         material=material,
     )
     duck_y_up = scene.add_entity(
@@ -225,36 +241,56 @@ def test_mesh_mpm_build(show_viewer, tmp_path, scale):
 
     position_delta = np.array((0.56, 0.0, 0.0))
     assert_allclose(
-        duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, atol=1e-5
+        duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, tol=tol
     )
-    # The skeleton fitter can select different links after an OBJ round trip. Allow small
-    # changes in its approximation while still detecting a dropped 0.06 m asset offset.
-    assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, atol=0.02)
+    assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, tol=tol)
 
 
 @pytest.mark.required
-def test_mesh_mpm_build_multiple_submeshes():
+def test_mesh_mpm_build_multiple_submeshes(tmp_path):
     scene = gs.Scene(show_viewer=False, mpm_options=gs.options.MPMOptions(particle_size=0.01))
     morph = gs.morphs.Mesh(file="meshes/trashbag_rope.glb", fixed=True)
     surface = gs.surfaces.Default()
-    submeshes = gs.Mesh.from_morph_surface(morph, surface)
+    material = gs.materials.Hybrid(
+        material_rigid=gs.materials.Rigid(),
+        material_soft=gs.materials.MPM.Muscle(sampler="regular"),
+    )
+    with pytest.raises(gs.GenesisException, match="submeshes must share one material and textures"):
+        scene.add_entity(morph=morph, material=material, surface=surface)
+
+    glb = pygltflib.GLTF2().load(morph.file)
+    for mesh in glb.meshes:
+        for primitive in mesh.primitives:
+            primitive.material = 0
+    shared_material_file = tmp_path / "rope.glb"
+    glb.save_binary(str(shared_material_file))
+    shared_morph = gs.morphs.Mesh(file=str(shared_material_file), fixed=True)
+    submeshes = gs.Mesh.from_morph_surface(shared_morph, surface)
     assert len(submeshes) > 1
 
-    rope = scene.add_entity(
-        morph=morph,
-        surface=surface,
-        material=gs.materials.Hybrid(
-            material_rigid=gs.materials.Rigid(),
-            material_soft=gs.materials.MPM.Muscle(sampler="regular"),
-        ),
-    )
+    rope = scene.add_entity(morph=shared_morph, material=material, surface=surface)
     scene.build()
 
     assert rope.part_soft.n_particles > 0
     assert rope.part_soft.n_vfaces == sum(len(mesh.faces) for mesh in submeshes)
+    assert rope.part_soft.vmesh.surface.texture.color == submeshes[0].surface.texture.color
     assert np.argmax(rope.part_soft.vmesh.trimesh.extents) == 2
     rigid_bounds = tensor_to_array(rope.part_rigid.get_AABB())
     assert np.argmax(rigid_bounds[1] - rigid_bounds[0]) == 2
+
+
+@pytest.mark.required
+def test_mesh_mpm_build_mesh_set_requires_custom_skeleton():
+    scene = gs.Scene(show_viewer=False)
+    morph = gs.morphs.MeshSet(
+        files=(trimesh.creation.box(extents=(0.1, 0.2, 0.3)),),
+        poss=((0.2, 0.0, 0.0),),
+        eulers=((0.0, 90.0, 0.0),),
+    )
+    material = gs.materials.Hybrid(material_rigid=gs.materials.Rigid(), material_soft=gs.materials.MPM.Muscle())
+    with pytest.raises(gs.GenesisException, match="MeshSet requires a custom skeleton generator"):
+        scene.add_entity(morph=morph, material=material)
+    assert len(scene.entities) == 0
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup

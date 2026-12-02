@@ -16,6 +16,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.materials.base import SAMPLER_PATTERN
 from genesis.options.surfaces import Surface
+from genesis.utils.cache import get_hashkey
 from genesis.utils.misc import broadcast_tensor
 
 from .base_entity import Entity, EntityDescription
@@ -64,7 +65,7 @@ def load_morph_vmesh(
 ) -> tuple["gs.Mesh", np.ndarray, np.ndarray]:
     """Load an unposed visual mesh and return it with the composed pose of the morph.
 
-    With 'merge_submeshes', multiple geometries share the entity's surface, as the particle renderer uses one mesh.
+    With 'merge_submeshes', multiple geometries can share one mesh if they use the same surface.
 
     The returned position and quaternion compose the pose offset of the morph (e.g. an up-axis conversion) onto its
     pose, which the caller applies to the mesh once it no longer needs it unposed.
@@ -74,10 +75,24 @@ def load_morph_vmesh(
     if len(meshes) > 1:
         if not merge_submeshes:
             gs.raise_exception("Mesh file with multiple sub-meshes are not supported.")
+        surface_key = get_hashkey(vmesh.surface, vmesh.asset_textures)
+        if any(get_hashkey(mesh.surface, mesh.asset_textures) != surface_key for mesh in meshes[1:]):
+            gs.raise_exception("Particle mesh submeshes must share one material and textures.")
+        uvs = None
+        if vmesh.surface.requires_uv:
+            if any(mesh.uvs is None for mesh in meshes):
+                gs.raise_exception("Every particle mesh submesh needs UV coordinates for its shared material.")
+            uvs = np.concatenate([mesh.uvs for mesh in meshes])
         verts, faces = trimesh.util.append_faces([mesh.verts for mesh in meshes], [mesh.faces for mesh in meshes])
         normals = np.concatenate([mesh.trimesh.vertex_normals for mesh in meshes])
-        combined = trimesh.Trimesh(vertices=verts, faces=faces, vertex_normals=normals, process=False)
-        vmesh = mu.trimesh_to_mesh(combined, 1, surface)
+        vmesh = gs.Mesh.from_attrs(
+            verts=verts,
+            faces=faces,
+            normals=normals,
+            surface=vmesh.surface,
+            uvs=uvs,
+            asset_textures=vmesh.asset_textures,
+        )
     pos, quat = gu.transform_pos_quat_by_trans_quat(
         np.array(morph.offset_pos, dtype=gs.np_float),
         np.array(morph.offset_quat, dtype=gs.np_float),

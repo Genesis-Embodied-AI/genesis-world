@@ -107,6 +107,9 @@ class HybridEntityDescription(EntityDescription):
             part_soft = add_part(spec=spec_soft)
 
         elif isinstance(morph, gs.morphs.Mesh):
+            if isinstance(morph, gs.morphs.MeshSet) and material.func_instantiate_rigid_from_soft is None:
+                gs.raise_exception("A hybrid MeshSet requires a custom skeleton generator to handle its member poses.")
+
             # instantiate soft part
             part_soft = add_part(spec=gs.entities.MPM(morph=morph, material=material_soft, surface=surface))
 
