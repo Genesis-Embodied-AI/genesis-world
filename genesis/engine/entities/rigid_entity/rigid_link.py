@@ -351,9 +351,10 @@ class KinematicLink(BuildableMixin, RBC):
                 f"{type(sensor_options).__name__} attaches to no link. Add it with 'scene.add_sensor(...)'."
             )
         if sensor_options.entity_idx is not None or sensor_options.link_idx_local is not None:
-            gs.raise_exception(
-                "'entity_idx' and 'link_idx_local' are deprecated. A sensor added to a link takes neither."
+            gs.logger.warning(
+                f"'entity_idx' and 'link_idx_local' are deprecated, and ignored for a sensor added to link '{self.name}'."
             )
+            sensor_options = sensor_options.model_copy(update={"entity_idx": None, "link_idx_local": None})
         sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self)
         self._sensors.append(sensor)
         return sensor
