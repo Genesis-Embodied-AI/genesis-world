@@ -60,6 +60,8 @@ def _apply_deterministic_imgui_overrides(monkeypatch):
         if not self._available:
             return
         style = self._imgui.get_style()
+        # The font renders at the style font size, which the plugin sets to its own 18 px before loading the font
+        style.font_size_base = 13.0
         style.anti_aliased_lines = False
         style.anti_aliased_fill = False
         # Pyglet's backend sets ``display_framebuffer_scale`` from the window's pixel ratio (2.0 on Retina macOS,

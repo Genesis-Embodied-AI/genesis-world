@@ -85,7 +85,7 @@ dev = [
     "pytest-timeout",
     "pytest-print",
     # Note that 'pytest-rerunfailures' is incompatible with 'pytest-forked'
-    # - 16.0 is causing pytest-xdist to crash in case of failure or skipped tests
+    # * 16.0 is causing pytest-xdist to crash in case of failure or skipped tests
     # "pytest-rerunfailures!=16.0",
     # GPU queries for the test infrastructure (tests/gpu_info.py); non-macOS so the CUDA device check runs on
     # Linux and Windows. AMD's 'amdsmi' ships with ROCm, not PyPI, so the AMD backend is import-gated instead.
@@ -95,10 +95,10 @@ dev = [
     "huggingface_hub[hf_xet]<2",
     "wandb",
     "ipython",
-    # * Mujoco 3.3.6 made contact islands an opt-out option instead of opt-in,
+    # * 3.3.6 made contact islands an opt-out option instead of opt-in,
     #   which requires setting the disableflags 'mjDSBL_ISLAND'.
-    # * Mujoco 3.5.0 fixed computation of link invweight when degenerated.
-    # * Mujoco 3.10.0 aligned the primal solvers with Genesis (Hager-Zhang CG update, shifted linesearch costs);
+    # * 3.5.0 fixed computation of link invweight when degenerated.
+    # * 3.10.0 aligned the primal solvers with Genesis (Hager-Zhang CG update, shifted linesearch costs);
     #   the step-by-step solver consistency tests only hold when both engines run the same algorithm.
     "mujoco>=3.10.0,<3.11.0",
     # Used by the locomotion environments to batch observations
@@ -110,14 +110,16 @@ dev = [
     # Used for ground truth validation in unit tests
     "scipy",
     # The ImGui overlay snapshots are rendered with imgui-bundle 1.93.0, which draws tab corners differently from 1.92
-    "imgui-bundle>=1.93.0",
+    # * 1.93.101 changes the way bitmap font are loaded by default.
+    "imgui-bundle>=1.93.101",
     # Used for code formatting during commits
     "pre_commit",
 ]
 render = [
     "pybind11[global]",
     "open3d",
-    "imgui-bundle",
+    # Oldest version the ImGui overlay is validated against
+    "imgui-bundle>=1.6.2",
 ]
 usd = [
     # Used for parsing `.usd` mesh files

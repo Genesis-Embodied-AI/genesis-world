@@ -203,6 +203,7 @@ class ImGuiOverlayPlugin(ViewerPlugin):
         self._init_attempted = True
 
         try:
+            import imgui_bundle
             from imgui_bundle import imgui
             from imgui_bundle.python_backends import pyglet_backend
 
@@ -211,6 +212,10 @@ class ImGuiOverlayPlugin(ViewerPlugin):
             # Load default font at larger size before renderer builds the atlas
             io = imgui.get_io()
             io.fonts.clear()
+            # Since Dear ImGui 1.92, 'add_font_default' picks a bitmap or vector font from the style font size, which the
+            # first frame otherwise sets from the loaded font, and asserts that the pick still holds once frames run.
+            if tuple(map(int, imgui_bundle.__version__.split(".")[:2])) >= (1, 92):
+                imgui.get_style().font_size_base = 18.0
             font_cfg = imgui.ImFontConfig()
             font_cfg.size_pixels = 18.0
             io.fonts.add_font_default(font_cfg)
