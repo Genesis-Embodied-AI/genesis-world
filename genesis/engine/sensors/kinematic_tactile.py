@@ -986,9 +986,9 @@ class KinematicTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        entity,
+        anchor,
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 

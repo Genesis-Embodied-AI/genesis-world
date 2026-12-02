@@ -149,11 +149,9 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
     """
 
     def __init__(
-        self, options: ContactSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", entity
+        self, options: ContactSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", anchor
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
-
-        self._link: "RigidLink | None" = None
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 
     @gs.assert_unbuilt
     def build(self):
@@ -162,9 +160,8 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
         if self._shared_metadata.solver is None:
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
-        self._link = self._entity.links[self._options.link_idx_local]
         self._shared_metadata.expanded_links_idx = concat_with_tensor(
-            self._shared_metadata.expanded_links_idx, self._link.idx, expand=(1,), dim=0
+            self._shared_metadata.expanded_links_idx, self._anchor.idx, expand=(1,), dim=0
         )
 
         self._shared_metadata.append_filter(self._options.filter_link_idx)
@@ -229,7 +226,7 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
                 ),
             )
         pos, is_active = markers[0].pos, markers[0].is_active
-        pos[envs_idx] = self._link.get_pos(envs_idx, relative=False)[..., None, :]
+        pos[envs_idx] = self._anchor.get_pos(envs_idx, relative=False)[..., None, :]
         is_active[envs_idx] = self.read(envs_idx)
         return markers
 
@@ -359,9 +356,9 @@ class ContactForceSensor(
                 ),
             )
         # The force is measured in the frame of the link
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_quat = self._anchor.get_quat(envs_idx, relative=False)
         pos, vec = markers[0].pos, markers[0].vec
-        pos[envs_idx] = self._link.get_pos(envs_idx, relative=False)[..., None, :]
+        pos[envs_idx] = self._anchor.get_pos(envs_idx, relative=False)[..., None, :]
         vec[envs_idx] = transform_by_quat(v=self.read(envs_idx) * self._options.debug_scale, quat=link_quat)[
             ..., None, :
         ]

@@ -50,9 +50,8 @@ class BaseCameraOptions[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT])
         If provided, this takes priority over pos_offset and euler_offset. Default is None.
     entity_idx : int | None, optional
         Deprecated. Add the sensor through its entity or link instead: ``link.add_sensor(options)``.
-    link_idx_local : int, optional
-        The local index of the link of the entity the sensor sits on, which ``link.add_sensor`` sets. Defaults to 0,
-        the base link.
+    link_idx_local : int | None, optional
+        Deprecated. Add the sensor through its link instead: ``link.add_sensor(options)``.
     """
 
     res: PositiveVec2IType = (512, 512)

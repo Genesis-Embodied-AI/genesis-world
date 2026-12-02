@@ -131,7 +131,7 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         shared_context,
         shared_metadata: IMUSharedMetadata,
         manager: "SensorManager",
-        entity,
+        anchor,
     ):
         # FIXME: Resolution should be made private in mixin, so that it cannot be set by the user directly.
         options.resolution = options.acc_resolution + options.gyro_resolution + options.mag_resolution
@@ -139,7 +139,7 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         options.random_walk = options.acc_random_walk + options.gyro_random_walk + options.mag_random_walk
         options.noise = options.acc_noise + options.gyro_noise + options.mag_noise
 
-        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 
     @gs.assert_built
     def set_acc_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
@@ -242,8 +242,8 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
                     (0.005, options.debug_mag_color, (StateChange.GEOMETRY,)),
                 )
             )
-        link_pos = self._link.get_pos(envs_idx, relative=False)
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_pos = self._anchor.get_pos(envs_idx, relative=False)
+        link_quat = self._anchor.get_quat(envs_idx, relative=False)
         # The offsets hold a row in a scene without parallel environments too
         sensor_envs_idx = self._sanitize_envs_idx(envs_idx)
         offset_pos = self._shared_metadata.offsets_pos[sensor_envs_idx, self._idx]

@@ -117,9 +117,8 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
-    The options describe the sensor relative to the entity it is added to: the link it sits on and its offsets in the
-    frame of that link (see ``RigidLink.add_sensor``). The options of an attached sensor thus attach the same sensor to
-    the same link of any identical entity. The links of other entities that
+    The offsets of the sensor are taken in the frame of the link it is added to (see ``RigidLink.add_sensor``), so the
+    same options attach the same sensor to the same link of any identical entity. The links of other entities that
     some sensors filter or track are global indices of the rigid solver. A sensor added with ``Scene.add_sensor`` is
     static, its offsets taken in the world frame.
 
@@ -131,20 +130,14 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
         The rotational offset of the sensor from the link in degrees.
     entity_idx : int | None, optional
         Deprecated. Add the sensor through its entity or link instead: ``link.add_sensor(options)``.
-    link_idx_local : int, optional
-        The local index of the link of the entity the sensor sits on, which ``link.add_sensor`` sets. Defaults to 0,
-        the base link.
+    link_idx_local : int | None, optional
+        Deprecated. Add the sensor through its link instead: ``link.add_sensor(options)``.
     """
 
     pos_offset: Vec3FType = (0.0, 0.0, 0.0)
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
     entity_idx: StrictInt | None = None
-    link_idx_local: NonNegativeInt = 0
-
-    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
-        super()._validate(sim, entity)
-        if entity is not None and self.link_idx_local >= entity.n_links:
-            gs.raise_exception(f"Invalid link index {self.link_idx_local} for entity '{entity.name}'.")
+    link_idx_local: NonNegativeInt | None = None
 
 
 class RigidSensorOptionsMixin[SensorT: "Sensor"](KinematicSensorOptionsMixin[SensorT]):
@@ -328,8 +321,6 @@ class JointTorque(RigidEntitySensorOptionsMixin["JointTorqueSensor"], SimpleSens
 
     def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
         super()._validate(sim, entity)
-        if self.link_idx_local > 0:
-            gs.raise_exception("JointTorque measures the joints of its entity. Add it with 'entity.add_sensor(...)'.")
         if entity.n_dofs == 0:
             gs.raise_exception(f"JointTorque: entity '{entity.name}' has no DOFs.")
         if self.dofs_idx_local is not None and any(i < 0 or i >= entity.n_dofs for i in self.dofs_idx_local):

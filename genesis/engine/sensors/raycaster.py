@@ -118,9 +118,9 @@ class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
     def __init__(
-        self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", entity
+        self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", anchor
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 
@@ -269,7 +269,7 @@ class RaycasterSensor(
             # starts of the rays being drawn where the link stands.
             solvers = (
                 *(target.scoped_context.owner for target in self._shared_context.targets),
-                self._entity.solver,
+                self._anchor.entity.solver,
             )
             invalidated_by = {**dict.fromkeys(solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
             markers = (
@@ -278,7 +278,7 @@ class RaycasterSensor(
                     radius,
                     self._options.debug_ray_start_color,
                     is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by={self._entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                    invalidated_by={self._anchor.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
                 Points(
                     torch.zeros_like(pos),
@@ -289,8 +289,8 @@ class RaycasterSensor(
                 ),
             )
         data = self.read(envs_idx)
-        link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+        link_pos = self._anchor.get_pos(envs_idx, relative=False)[..., None, :]
+        link_quat = self._anchor.get_quat(envs_idx, relative=False)[..., None, :]
         if self._options.return_points:
             points = data.points.reshape((*link_pos.shape[:-2], -1, 3))
             if not self._options.return_world_frame:
