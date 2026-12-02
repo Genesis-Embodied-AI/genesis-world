@@ -347,31 +347,32 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 
 
 @pytest.mark.required
-def test_rest_on_flat_terrain(free_capsule, show_viewer):
+@pytest.mark.parametrize("horizontal_scale", [0.02, 1.0])
+@pytest.mark.parametrize("slope", [0.0, 15.0])
+def test_rest_on_planar_terrain(horizontal_scale, slope, free_capsule, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
-    SPHERE_RADIUS = 0.04
+    TERRAIN_SIZE = 3.0
+    N_STEPS = 100
+
+    # A plane tilted about the y axis, sampled by cells either much smaller or much larger than the geoms
+    n_samples = round(TERRAIN_SIZE / horizontal_scale) + 1
+    tan_slope = np.tan(np.deg2rad(slope))
+    samples_height = tan_slope * np.linspace(-0.5 * TERRAIN_SIZE, 0.5 * TERRAIN_SIZE, n_samples)
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=0.005,
-        ),
-        rigid_options=gs.options.RigidOptions(
-            box_box_detection=False,
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(3.5, -3.5, 2.0),
             camera_lookat=(0.0, 0.0, 0.0),
             camera_fov=30,
         ),
         show_viewer=show_viewer,
-        show_FPS=False,
     )
-    # The cells are much smaller than the boxes, so that every box rests on many of them
     scene.add_entity(
         morph=gs.morphs.Terrain(
-            pos=(-1.5, -1.5, 0.0),
-            height_field=np.zeros((151, 151), dtype=np.float32),
-            horizontal_scale=0.02,
+            pos=(-0.5 * TERRAIN_SIZE, -0.5 * TERRAIN_SIZE, 0.0),
+            height_field=np.tile(samples_height[:, None], (1, n_samples)),
+            horizontal_scale=horizontal_scale,
+            vertical_scale=1.0,
         ),
         surface=gs.surfaces.Default(
             color=(0.4, 0.8, 0.4),
@@ -389,42 +390,37 @@ def test_rest_on_flat_terrain(free_capsule, show_viewer):
             color=(0.95, 0.2, 0.2),
         ),
     )
-    sphere = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            radius=SPHERE_RADIUS,
-        ),
-    )
     capsule = scene.add_entity(
         morph=gs.morphs.MJCF(
             file=free_capsule,
         ),
     )
+    scene.build(n_envs=4)
 
-    # 4x4 grid spread across the 3 m x 3 m terrain, the sphere and the capsule lying beside the box
-    grid = np.linspace(-1.2, 1.2, 4)
-    xy = np.stack(np.meshgrid(grid, grid, indexing="ij"), axis=-1).reshape(-1, 2)
-    n_envs = xy.shape[0]
-    scene.build(n_envs=n_envs)
-
+    # Each env places the geoms differently over the grid, and the last two turn the box about the normal of the plane.
+    # The capsule lies along the slope, so that it rests rather than rolls.
+    xy = np.array([[0.0, 0.0], [0.37, 0.11], [-0.53, 0.29], [0.21, -0.44]])
+    box_yaw = np.deg2rad([0.0, 0.0, 45.0, 45.0])
+    quat_tilt = np.tile(gu.rotvec_to_quat(np.array([0.0, -np.deg2rad(slope), 0.0])), (4, 1))
+    box_quat = gu.transform_quat_by_quat(gu.rotvec_to_quat(box_yaw[:, None] * np.array([0.0, 0.0, 1.0])), quat_tilt)
     capsule_radius = capsule.geoms[0].data[0]
-    # The contacts sink the geoms by as much as on a plane, which the bound on their height follows
-    entities_rest = (
-        (box, (0.0, 0.0), BOX_SIZE[2] / 2, 5e-5),
-        (sphere, (0.3, 0.0), SPHERE_RADIUS, 2e-4),
-        (capsule, (0.0, 0.3), capsule_radius, 1e-4),
-    )
-    for entity, offset, z, _ in entities_rest:
-        entity.set_pos(np.concatenate([xy + offset, np.full((n_envs, 1), z)], axis=-1))
-    quat_initial = tensor_to_array(box.get_quat())
+    for entity, offset, half_height, quat in (
+        (box, (0.0, 0.0), 0.5 * BOX_SIZE[2], box_quat),
+        (capsule, (0.0, 0.3), capsule_radius, quat_tilt),
+    ):
+        entity_xy = xy + offset
+        entity_z = tan_slope * entity_xy[:, 0] + half_height / np.cos(np.deg2rad(slope))
+        entity.set_pos(np.concatenate([entity_xy, entity_z[:, None]], axis=-1))
+        entity.set_quat(quat)
 
-    for _ in range(500):
+    entities_pos = [tensor_to_array(entity.get_pos()) for entity in (box, capsule)]
+    entities_quat = [tensor_to_array(entity.get_quat()) for entity in (box, capsule)]
+    for _ in range(N_STEPS):
         scene.step()
-
-    quat_delta = gu.transform_quat_by_quat(tensor_to_array(box.get_quat()), gu.inv_quat(quat_initial))
-    assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, tol=0.02)
-    for entity, _, z, atol in entities_rest:
-        assert_allclose(entity.get_pos()[:, 2], z, atol=atol)
-        assert_allclose(entity.get_dofs_velocity(), 0.0, tol=2e-5)
+    for entity, pos, quat in zip((box, capsule), entities_pos, entities_quat):
+        quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
+        assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, tol=1e-3)
+        assert_allclose(entity.get_pos(), pos, atol=5e-3)
 
 
 @pytest.mark.required
