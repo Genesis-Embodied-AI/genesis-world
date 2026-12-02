@@ -19,7 +19,7 @@ from genesis.utils.ring_buffer import TensorRingBuffer
 from .base_sensor import RigidSensorMetadataMixin, RigidSensorMixin, SimpleSensor, SimpleSensorMetadata
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
 
     from .sensor_manager import SensorManager
 
@@ -516,7 +516,7 @@ class TemperatureGridSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 

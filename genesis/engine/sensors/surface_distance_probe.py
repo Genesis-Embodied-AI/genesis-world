@@ -34,6 +34,7 @@ from .tactile_shared import (
 )
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
     from genesis.utils.ring_buffer import TensorRingBuffer
 
@@ -255,7 +256,7 @@ class SurfaceDistanceProbeSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self._nearest_points_slice: slice | None = None

@@ -16,7 +16,7 @@ from genesis.utils.misc import concat_with_tensor, make_tensor_field
 from .base_sensor import RigidSensorMetadataMixin, RigidSensorMixin, SimpleSensor, SimpleSensorMetadata
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
     from genesis.engine.solvers import RigidSolver
 
     from .sensor_manager import SensorManager
@@ -149,7 +149,13 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
     """
 
     def __init__(
-        self, options: ContactSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", anchor
+        self,
+        options: ContactSensorOptions,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 

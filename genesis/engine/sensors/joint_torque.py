@@ -10,6 +10,8 @@ from genesis.utils.misc import concat_with_tensor, make_tensor_field
 from .base_sensor import SimpleSensor, SimpleSensorMetadata
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+
     from .sensor_manager import SensorManager
 
 
@@ -43,7 +45,7 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
         shared_context: None,
         shared_metadata: JointTorqueSensorMetadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         # Resolve dofs_idx_local=None to the full DOF range before super().__init__(), because _get_return_format() is
         # called inside the base constructor and needs the final DOF count.

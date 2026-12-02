@@ -14,6 +14,7 @@ from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
 from genesis.utils.misc import BuildableMixin, concat_with_tensor, make_tensor_field, tensor_to_array
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.options.sensors.options import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
 
@@ -95,7 +96,7 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         # `_get_return_format` runs inside `super().__init__`, so the probe layout fields must be set first.
         raw_pos = torch.tensor(options.probe_local_pos, dtype=gs.tc_float, device=gs.device)
@@ -447,7 +448,7 @@ class ProbesWithNormalSensorMixin[ProbesWithNormalSensorSharedMetadataT: ProbesW
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         raw_normal = torch.tensor(self._options.probe_local_normal, dtype=gs.tc_float, device=gs.device)

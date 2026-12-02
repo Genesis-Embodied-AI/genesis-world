@@ -44,6 +44,7 @@ from .tactile_shared import (
 )
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.utils.ring_buffer import TensorRingBuffer
 
     from .sensor_manager import SensorManager
@@ -986,7 +987,7 @@ class KinematicTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).

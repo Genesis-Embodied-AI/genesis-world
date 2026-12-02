@@ -21,6 +21,8 @@ from .base_sensor import (
 )
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+
     from .sensor_manager import SensorManager
 
 
@@ -118,7 +120,13 @@ class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
     def __init__(
-        self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", anchor
+        self,
+        options: RaycasterOptions,
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)

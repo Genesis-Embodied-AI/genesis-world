@@ -39,6 +39,7 @@ from genesis.vis.rasterizer_context import RasterizerContext
 from .base_sensor import KinematicSensorMetadataMixin, KinematicSensorMixin, OptionsT, Sensor, SharedSensorMetadata
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.utils.ring_buffer import TensorRingBuffer
     from genesis.vis.batch_renderer import BatchRenderer
     from genesis.vis.rasterizer import Rasterizer
@@ -254,7 +255,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         # `uses_ring_pipeline = False` triggers the generic delay / jitter / history rejection in `Sensor.__init__`.
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
@@ -550,7 +551,7 @@ class RasterizerCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self._options: RasterizerCameraOptions
@@ -727,7 +728,7 @@ class RaytracerCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self._options: RaytracerCameraOptions
@@ -893,7 +894,7 @@ class BatchRendererCameraSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self._options: BatchRendererCameraOptions

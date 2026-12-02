@@ -65,6 +65,7 @@ from .tactile_shared import (
 _ELASTOMER_RAYCAST_QUERY_DIST = 0.1
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.options.sensors import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
 
@@ -564,7 +565,13 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
     ProbeSensorMixin[PointCloudTactileSensorMetadataMixinT]
 ):
     def __init__(
-        self, options: "SensorOptions", idx: int, shared_context, shared_metadata, manager: "SensorManager", anchor
+        self,
+        options: "SensorOptions",
+        idx: int,
+        shared_context,
+        shared_metadata,
+        manager: "SensorManager",
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
@@ -695,7 +702,7 @@ class ProximityTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
@@ -1658,7 +1665,7 @@ class ElastomerTaxelSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor,
+        anchor: "KinematicLink | None",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
