@@ -324,8 +324,7 @@ class KinematicLink(BuildableMixin, RBC):
 
     @property
     def _selector(self) -> "gs.indices.Entity":
-        # The selector designating this link in any scene built alike, through the one of its entity. The name is
-        # escaped, since a link name may hold the characters of a glob pattern.
+        # The selector designating this link in any scene built alike, through the one of its entity
         return self._entity._selector.select(gs.indices.Link.named(glob.escape(self.name)))
 
     @property
