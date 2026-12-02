@@ -213,7 +213,8 @@ class ImGuiOverlayPlugin(ViewerPlugin):
             io.fonts.clear()
             font_cfg = imgui.ImFontConfig()
             font_cfg.size_pixels = 18.0
-            io.fonts.add_font_default(font_cfg)
+            # Select the bitmap font explicitly because the default-font heuristic changes as the font size initializes.
+            io.fonts.add_font_default_bitmap(font_cfg)
             self._impl = pyglet_backend.create_renderer(self.viewer, attach_callbacks=False)
             # Fix: Set window reference for cursor handling (not set when attach_callbacks=False)
             self._impl._window = self.viewer

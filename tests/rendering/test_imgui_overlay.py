@@ -43,12 +43,11 @@ def _apply_deterministic_imgui_overrides(monkeypatch):
     monkeypatch.setattr(ImGuiOverlayPlugin, "on_draw", _on_draw_deterministic)
 
     # Discard the plugin's 18 px ``ImFontConfig`` and load ProggyClean, the bitmap font, at its native 13 px, so glyph
-    # rasterization is a memcpy on every renderer. It is named explicitly since ``add_font_default`` picks the vector
-    # font. The patch must run before the plugin's lazy ``_init_imgui`` so the renderer uploads the font texture at the
-    # correct size from the start.
+    # rasterization is a memcpy on every renderer. The patch must run before the plugin's lazy ``_init_imgui`` so the
+    # renderer uploads the font texture at the correct size from the start.
     original_add_font_default_bitmap = imgui.ImFontAtlas.add_font_default_bitmap
     monkeypatch.setattr(
-        imgui.ImFontAtlas, "add_font_default", lambda atlas, _=None: original_add_font_default_bitmap(atlas)
+        imgui.ImFontAtlas, "add_font_default_bitmap", lambda atlas, _=None: original_add_font_default_bitmap(atlas)
     )
 
     # Disable shape anti-aliasing (lines and fills) and baked thick-line atlas entries so window borders and button
