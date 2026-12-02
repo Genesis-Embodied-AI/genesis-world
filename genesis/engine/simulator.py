@@ -13,7 +13,7 @@ from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, Rollout
 from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
 from genesis.repr_base import RBC
 from genesis.typing import IndexType
-from genesis.utils.data import ArrayItem, DataItem, DataKind, Namespace, ScalarItem, check_data, iter_data
+from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_data, iter_data
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
@@ -76,7 +76,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         ``sim.scene.options``.
     """
 
-    def __init__(self, scene: "Scene", options: "SceneOptions", namespace: "Namespace"):
+    def __init__(self, scene: "Scene", options: "SceneOptions"):
         self._scene = scene
         self._step_timer = StepTimer()
 
@@ -165,7 +165,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._entities: list["Entity"] = gs.List()
 
         # sensors
-        self._sensor_manager = SensorManager(self, namespace)
+        self._sensor_manager = SensorManager(self, scene._namespace)
 
         # The visual data of the scene, to which the components of the scene add their scoped context as they build
         self._render_context = RenderContext(options.vis.debug)
