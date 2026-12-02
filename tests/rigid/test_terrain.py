@@ -286,7 +286,7 @@ def test_subterrain_parameters(show_viewer):
     assert_allclose(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave], tol=gs.EPS)
     assert_allclose(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE, tol=gs.EPS)
 
-    # A coarse grid holding no sample leaves no height to interpolate
+    # A coarse grid holding a single sample leaves no slope to interpolate
     scene_rejected = gs.Scene()
     with pytest.raises(gs.GenesisException, match="downsampled_scale"):
         scene_rejected.add_entity(
@@ -295,7 +295,7 @@ def test_subterrain_parameters(show_viewer):
                 subterrain_size=(2.0, 3.0),
                 horizontal_scale=0.5,
                 subterrain_types=[["random_uniform_terrain"]],
-                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 5.0}},
+                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 1.5}},
             )
         )
         scene_rejected.build()

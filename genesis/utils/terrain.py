@@ -98,11 +98,12 @@ def parse_terrain(morph: Terrain, surface):
                 )
             elif subterrain_type == "random_uniform_terrain":
                 downsampled_scale = params.get("downsampled_scale", 0.5)
+                # The coarse grid of the generator holds int(extent / downsampled_scale) samples along each axis
                 subterrain_extent = min(subterrain_rows, subterrain_cols) * morph.horizontal_scale
-                if downsampled_scale > subterrain_extent:
+                if int(subterrain_extent / downsampled_scale) < 2:
                     gs.raise_exception(
-                        f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds the extent of the "
-                        f"subterrain ({subterrain_extent}), which leaves no height to interpolate."
+                        f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
+                        f"of the subterrain ({subterrain_extent}), which leaves fewer than two heights to interpolate."
                     )
                 subterrain = isaacgym_terrain_utils.random_uniform_terrain(
                     new_subterrain,
