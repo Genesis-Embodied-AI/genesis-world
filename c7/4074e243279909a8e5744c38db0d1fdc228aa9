@@ -1,0 +1,37 @@
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_d56ea89a7337b1 22,519
+genesis/engine/sensors/joint_torque.py
+  s_48a213206e91f9::t_d56ea89a7337b1 13-14,48
+genesis/engine/sensors/contact_force.py
+  s_48a213206e91f9::t_d56ea89a7337b1 19,152-158
+genesis/engine/sensors/surface_distance_probe.py
+  s_48a213206e91f9::t_d56ea89a7337b1 37,259
+genesis/engine/sensors/kinematic_tactile.py
+  s_48a213206e91f9::t_d56ea89a7337b1 47,990
+genesis/engine/sensors/probe.py
+  s_48a213206e91f9::t_d56ea89a7337b1 17,99,451
+genesis/engine/sensors/point_cloud_tactile.py
+  s_48a213206e91f9::t_d56ea89a7337b1 68,568-574,705,1668
+genesis/engine/sensors/raycaster.py
+  s_48a213206e91f9::t_d56ea89a7337b1 24-25,123-129
+genesis/engine/sensors/camera.py
+  s_48a213206e91f9::t_d56ea89a7337b1 42,258,554,731,897
+genesis/engine/sensors/imu.py
+  s_48a213206e91f9::t_d56ea89a7337b1 26-27,136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c74074e243279909a8e5744c38db0d1fdc228aa9",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
