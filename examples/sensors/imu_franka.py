@@ -43,10 +43,8 @@ def main():
     end_effector = franka.get_link("hand")
     motors_dof = (0, 1, 2, 3, 4, 5, 6)
 
-    imu = scene.add_sensor(
+    imu = franka.links[end_effector.idx_local].add_sensor(
         gs.sensors.IMU(
-            entity_idx=franka.idx,
-            link_idx_local=end_effector.idx_local,
             pos_offset=(0.0, 0.0, 0.15),
             # noise parameters
             acc_cross_axis_coupling=(0.0, 0.01, 0.02),

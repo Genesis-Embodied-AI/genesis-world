@@ -87,6 +87,7 @@ def main():
         material=gs.materials.Rigid(
             friction=0.01,
         ),
+        name="platform",
     )
 
     pusher_pos_init = np.array([0.0, 0.0, PLATFORM_HEIGHT + PUSHER_SIZE / 2], dtype=np.float32)
@@ -102,6 +103,7 @@ def main():
         material=gs.materials.Rigid(
             friction=0.01,
         ),
+        name="pusher",
     )
 
     rect = scene.add_entity(
@@ -127,22 +129,22 @@ def main():
 
     # Build properties_dict: one TemperatureProperties per link (required for contact blending).
     # Platform is room temp; pusher is hot; objects are warm; ground plane is cool.
+    default_properties = gs.sensors.TemperatureProperties(
+        base_temperature=-40.0,
+        conductivity=200.0,
+        density=2000.0,
+        specific_heat=1.0,
+        emissivity=0.85,
+    )
     properties_dict = {
-        -1: gs.sensors.TemperatureProperties(
-            base_temperature=-40.0,
-            conductivity=200.0,
-            density=2000.0,
-            specific_heat=1.0,
-            emissivity=0.85,
-        ),
-        platform.base_link_idx: gs.sensors.TemperatureProperties(
+        gs.indices.Entity.named("platform"): gs.sensors.TemperatureProperties(
             base_temperature=22.0,
             conductivity=100.0,
             density=1000.0,
             specific_heat=0.2,
             emissivity=0.4,
         ),
-        pusher.base_link_idx: gs.sensors.TemperatureProperties(
+        gs.indices.Entity.named("pusher"): gs.sensors.TemperatureProperties(
             base_temperature=200.0,
             conductivity=1000.0,
             density=2000.0,
@@ -151,12 +153,11 @@ def main():
         ),
     }
 
-    temperature_sensor = scene.add_sensor(
+    temperature_sensor = platform.add_sensor(
         gs.sensors.TemperatureGrid(
-            entity_idx=platform.idx,
-            link_idx_local=0,
             grid_size=GRID_SIZE,
             properties_dict=properties_dict,
+            default_properties=default_properties,
             draw_debug=args.vis,
             debug_temperature_range=(0.0, 80.0),
             simulate_all_link_temperatures=args.simulate_all_links,

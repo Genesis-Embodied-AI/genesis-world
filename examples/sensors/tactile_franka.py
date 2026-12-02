@@ -18,7 +18,7 @@ from genesis.recorders.plotters import IS_MATPLOTLIB_AVAILABLE
 from genesis.vis.keybindings import Key, KeyAction, Keybind
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity import RigidEntity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
 
 OBJ_DENSITY = 300
@@ -32,21 +32,17 @@ DROT = 0.02
 
 
 def _add_tactile_sensor(
-    scene: gs.Scene,
-    entity: "RigidEntity",
-    link_idx_local: int,
+    link: "KinematicLink",
     sensor_type: str,
     probe_local_pos: np.ndarray,
     probe_normal: tuple[float, float, float],
-    track_link_idx: tuple[int, ...],
+    track_link_idx: "gs.indices.Entity",
 ) -> "Sensor":
     common = dict(
-        entity_idx=entity.idx,
-        link_idx_local=link_idx_local,
         draw_debug=True,
     )
     if sensor_type == "elastomer":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ElastomerTaxel(
                 probe_local_pos=probe_local_pos,
                 probe_local_normal=probe_normal,
@@ -65,7 +61,7 @@ def _add_tactile_sensor(
         )
     probe_local_pos = probe_local_pos.reshape(-1, 3)  # flatten
     if sensor_type == "depth":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ContactDepthProbe(
                 probe_local_pos=probe_local_pos,
                 probe_radius=0.002,
@@ -73,7 +69,7 @@ def _add_tactile_sensor(
             )
         )
     if sensor_type == "kinematic":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.KinematicTaxel(
                 probe_local_pos=probe_local_pos,
                 probe_radius=0.002,
@@ -86,7 +82,7 @@ def _add_tactile_sensor(
             )
         )
     if sensor_type == "proximity":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ProximityTaxel(
                 probe_local_pos=probe_local_pos,
                 track_link_idx=track_link_idx,
@@ -230,6 +226,7 @@ def main() -> None:
         surface=gs.surfaces.Default(
             color=(0.5, 1.0, 0.5),
         ),
+        name="cube",
     )
 
     sphere = scene.add_entity(
@@ -243,6 +240,7 @@ def main() -> None:
         surface=gs.surfaces.Default(
             color=(1.0, 0.5, 0.5),
         ),
+        name="sphere",
     )
 
     probe_normal = (0.0, -1.0, 0.0)
@@ -253,14 +251,10 @@ def main() -> None:
         nx=8,
         ny=8,
     )
-    track_idx = (int(cube.base_link_idx), int(sphere.base_link_idx))
+    track_idx = gs.indices.Entity.named("cube", "sphere")
 
-    left = _add_tactile_sensor(
-        scene, franka, franka.get_link("left_finger").idx_local, args.sensor, probe_local_pos, probe_normal, track_idx
-    )
-    right = _add_tactile_sensor(
-        scene, franka, franka.get_link("right_finger").idx_local, args.sensor, probe_local_pos, probe_normal, track_idx
-    )
+    left = _add_tactile_sensor(franka.get_link("left_finger"), args.sensor, probe_local_pos, probe_normal, track_idx)
+    right = _add_tactile_sensor(franka.get_link("right_finger"), args.sensor, probe_local_pos, probe_normal, track_idx)
     if args.vis and "PYTEST_VERSION" not in os.environ:
         _plot_tactile_sensor(scene, args.sensor, ("left", "right"), (left, right), plot_normal=probe_normal)
 

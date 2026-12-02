@@ -71,10 +71,9 @@ def main():
     end_effector = franka.get_link("hand")
     motors_dof = (0, 1, 2, 3, 4, 5, 6)
 
-    joint_torque = scene.add_sensor(
+    joint_torque = franka.add_sensor(
         gs.sensors.JointTorque(
-            entity_idx=franka.idx,
-            dofs_idx_local=motors_dof,
+            dofs_idx_local=gs.indices.Joint.between(None, "hand"),
         )
     )
 

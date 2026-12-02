@@ -52,8 +52,6 @@ def main():
     for link_name in foot_link_names:
         if not args.no_force:
             sensor_options = gs.sensors.ContactForce(
-                entity_idx=go2.idx,
-                link_idx_local=go2.get_link(link_name).idx_local,
                 draw_debug=True,
             )
             plot_kwargs = dict(
@@ -62,8 +60,6 @@ def main():
             )
         else:
             sensor_options = gs.sensors.Contact(
-                entity_idx=go2.idx,
-                link_idx_local=go2.get_link(link_name).idx_local,
                 draw_debug=True,
             )
             plot_kwargs = dict(
@@ -71,7 +67,7 @@ def main():
                 labels=["in_contact"],
             )
 
-        sensor = scene.add_sensor(sensor_options)
+        sensor = go2.get_link(link_name).add_sensor(sensor_options)
 
         if IS_PYQTGRAPH_AVAILABLE:
             sensor.start_recording(gs.recorders.PyQtLinePlot(**plot_kwargs))

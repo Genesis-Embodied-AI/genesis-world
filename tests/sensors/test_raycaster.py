@@ -53,12 +53,11 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             fixed=True,
         ),
     )
-    spherical_raycaster = scene.add_sensor(
+    spherical_raycaster = spherical_sensor.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.SphericalPattern(
                 n_points=NUM_RAYS_XY,
             ),
-            entity_idx=spherical_sensor.idx,
             return_world_frame=False,
             draw_debug=show_viewer,
             debug_ray_start_color=(0.0, 0.0, 0.0, 0.0),
@@ -76,14 +75,13 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     )
     grid_res = RAYCAST_GRID_SIZE_X / (NUM_RAYS_XY[0] - 1)
     grid_size_y = grid_res * (NUM_RAYS_XY[1] - 1)
-    grid_raycaster = scene.add_sensor(
+    grid_raycaster = grid_sensor.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(
                 resolution=grid_res,
                 size=(RAYCAST_GRID_SIZE_X, grid_size_y),
                 direction=(0.0, 0.0, -1.0),  # pointing downwards to ground
             ),
-            entity_idx=grid_sensor.idx,
             pos_offset=(0.0, 0.0, -0.5 * RAYCAST_BOX_SIZE),
             return_world_frame=True,
             draw_debug=show_viewer,
@@ -91,23 +89,21 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             debug_ray_hit_color=(0.0, 1.0, 0.0, 1.0),
         )
     )
-    depth_camera = scene.add_sensor(
+    depth_camera = spherical_sensor.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.raycaster.DepthCameraPattern(
                 res=NUM_RAYS_XY[::-1],
             ),
-            entity_idx=spherical_sensor.idx,
             draw_debug=show_viewer,
             debug_ray_start_color=(0.0, 0.0, 0.0, 0.0),
             debug_ray_hit_color=(0.0, 0.0, 1.0, 1.0),
         ),
     )
-    depth_camera_depth_only = scene.add_sensor(
+    depth_camera_depth_only = spherical_sensor.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.raycaster.DepthCameraPattern(
                 res=NUM_RAYS_XY[::-1],
             ),
-            entity_idx=spherical_sensor.idx,
             return_points=False,
         ),
     )
@@ -130,14 +126,13 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
             fixed=True,
         ),
     )
-    graze_raycaster = scene.add_sensor(
+    graze_raycaster = graze_sensor.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(
                 resolution=1.0,
                 size=(0.0, 0.0),
                 direction=(1.0, 0.0, 0.1 * (GRAZE_FACE_Z - graze_origin_z) / GRAZE_RANGE),
             ),
-            entity_idx=graze_sensor.idx,
             max_range=2.0 * GRAZE_RANGE,
             no_hit_value=-1.0,
         )
@@ -333,28 +328,24 @@ def test_against_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
             use_visual_raycasting=True,
         ),
     )
-    cam_kin = scene.add_sensor(
+    cam_kin = plane.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.DepthCameraPattern(
                 res=(40, 30),
                 fov_horizontal=30.0,
             ),
-            entity_idx=plane.idx,
-            link_idx_local=0,
             pos_offset=(-1.0, 0.0, 0.5),
             euler_offset=(0.0, 0.0, 0.0),
             max_range=5.0,
             return_world_frame=True,
         ),
     )
-    cam_rigid = scene.add_sensor(
+    cam_rigid = plane.add_sensor(
         gs.sensors.DepthCamera(
             pattern=gs.sensors.DepthCameraPattern(
                 res=(40, 30),
                 fov_horizontal=30.0,
             ),
-            entity_idx=plane.idx,
-            link_idx_local=0,
             pos_offset=(-1.0, 0.0, 1.5),
             euler_offset=(0.0, 0.0, 0.0),
             max_range=5.0,
@@ -439,9 +430,8 @@ def test_lidar_bvh_parallel_env(show_viewer, tol):
         ),
     )
 
-    lidar = scene.add_sensor(
+    lidar = sensor_mount.add_sensor(
         gs.sensors.Lidar(
-            entity_idx=sensor_mount.idx,
             pattern=gs.options.sensors.SphericalPattern(
                 n_points=(1, 1),
                 fov=(0.0, 0.0),
@@ -523,9 +513,8 @@ def test_cast_per_env_geoms(show_viewer, n_envs):
             pos=(3.0, 2.0, 0.5),
         )
     )
-    lidar = scene.add_sensor(
+    lidar = sensor_mount.add_sensor(
         gs.sensors.Lidar(
-            entity_idx=sensor_mount.idx,
             pattern=gs.options.sensors.SphericalPattern(n_points=(1, 1), fov=(0.0, 0.0)),
             max_range=8.0,
         )
@@ -579,30 +568,27 @@ def test_lidar_cache_offset_parallel_env(show_viewer, tol):
     )
 
     sensors = [
-        scene.add_sensor(
+        cube.add_sensor(
             gs.sensors.Raycaster(
                 pattern=gs.sensors.raycaster.SphericalPattern(
                     n_points=(2, 2),
                 ),
-                entity_idx=cube.idx,
                 return_world_frame=False,
             )
         ),
-        scene.add_sensor(
+        cube.add_sensor(
             gs.sensors.Raycaster(
                 pattern=gs.sensors.raycaster.SphericalPattern(
                     n_points=(2, 2),
                 ),
-                entity_idx=cube.idx,
                 return_world_frame=False,
             )
         ),
-        scene.add_sensor(
+        cube.add_sensor(
             gs.sensors.Raycaster(
                 pattern=gs.sensors.raycaster.SphericalPattern(
                     n_points=(2, 2),
                 ),
-                entity_idx=cube.idx,
                 return_world_frame=False,
             )
         ),
@@ -661,9 +647,8 @@ def test_heterogeneous_object(show_viewer, tol):
             pos=(3.0, 2.0, 0.5),
         )
     )
-    lidar = scene.add_sensor(
+    lidar = sensor_mount.add_sensor(
         gs.sensors.Lidar(
-            entity_idx=sensor_mount.idx,
             pattern=gs.options.sensors.SphericalPattern(n_points=(1, 1), fov=(0.0, 0.0)),
             max_range=5.0,
             draw_debug=show_viewer,
@@ -773,17 +758,15 @@ def test_cast_fixed_and_moving_geoms(show_viewer, n_envs, tol):
             pos=(*TACTILE_POS, TACTILE_BOX_BOTTOM_Z + 0.02),
         )
     )
-    depth_probe = scene.add_sensor(
+    depth_probe = pad.add_sensor(
         gs.sensors.ContactDepthProbe(
-            entity_idx=pad.idx,
             probe_local_pos=((0.0, 0.0, PROBE_1_LOCAL_Z), PROBE_2_LOCAL),
             probe_radius=PROBE_RADIUS,
             contact_depth_query="raycast",
         )
     )
-    taxel = scene.add_sensor(
+    taxel = pad.add_sensor(
         gs.sensors.KinematicTaxel(
-            entity_idx=pad.idx,
             probe_local_pos=((0.0, 0.0, PROBE_1_LOCAL_Z), PROBE_2_LOCAL),
             probe_radius=PROBE_RADIUS,
             normal_stiffness=100.0,
@@ -793,18 +776,16 @@ def test_cast_fixed_and_moving_geoms(show_viewer, n_envs, tol):
             contact_depth_query="raycast",
         )
     )
-    sensor = scene.add_sensor(
+    sensor = mount.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(resolution=1.0, size=(0.0, 0.0), direction=(0.0, 0.0, -1.0)),
-            entity_idx=mount.idx,
             return_world_frame=False,
             no_hit_value=NO_HIT,
         )
     )
-    distances_only_sensor = scene.add_sensor(
+    distances_only_sensor = mount.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(resolution=1.0, size=(0.0, 0.0), direction=(0.0, 0.0, -1.0)),
-            entity_idx=mount.idx,
             return_world_frame=False,
             return_points=False,
             no_hit_value=NO_HIT,

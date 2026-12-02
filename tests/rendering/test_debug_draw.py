@@ -159,9 +159,8 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
             fixed=True,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=floating_box.idx,
             pos_offset=(0.0, 0.0, 0.1),
             draw_debug=True,
         )
@@ -176,41 +175,37 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
             rho=200.0,
         ),
     )
-    contact_sensor = scene.add_sensor(
+    contact_sensor = ground_box.add_sensor(
         gs.sensors.Contact(
-            entity_idx=ground_box.idx,
             draw_debug=True,
             debug_sphere_radius=0.08,
             debug_color=(1.0, 0.5, 1.0, 1.0),
         )
     )
-    scene.add_sensor(
+    ground_box.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=ground_box.idx,
             draw_debug=True,
             debug_scale=0.01,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.GridPattern(
                 resolution=0.2,
                 size=(0.4, 0.4),
                 direction=(0.0, 0.0, -1.0),
             ),
-            entity_idx=floating_box.idx,
             pos_offset=(0.2, 0.0, -0.1),
             return_world_frame=True,
             draw_debug=True,
         )
     )
-    scene.add_sensor(
+    floating_box.add_sensor(
         gs.sensors.Raycaster(
             pattern=gs.sensors.raycaster.SphericalPattern(
                 n_points=(6, 6),
                 fov=(60.0, (-120.0, -60.0)),
             ),
-            entity_idx=floating_box.idx,
             pos_offset=(0.0, 0.5, 0.0),
             return_world_frame=False,
             draw_debug=True,

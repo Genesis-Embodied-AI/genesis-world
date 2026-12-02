@@ -24,13 +24,15 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
             size=(PLATFORM_SIZE, PLATFORM_SIZE, PLATFORM_SIZE),
             pos=(0.0, 0.0, PLATFORM_SIZE / 2),
             fixed=True,
-        )
+        ),
+        name="platform",
     )
     hot_box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, PLATFORM_SIZE + BOX_SIZE / 2),
-        )
+        ),
+        name="hot_box",
     )
     cold_box = scene.add_entity(
         gs.morphs.Box(
@@ -39,38 +41,37 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
         ),
     )
     TemperatureProperties = gs.sensors.TemperatureProperties
-    sensor = scene.add_sensor(
+    sensor = platform.add_sensor(
         gs.sensors.TemperatureGrid(
             ambient_temperature=BASE_TEMP,
             convection_coefficient=0.0,
             simulate_all_link_temperatures=False,
             draw_debug=True,
-            entity_idx=platform.idx,
             grid_size=GRID_SIZE,
             properties_dict={
-                platform.base_link_idx: TemperatureProperties(
+                gs.indices.Entity.named("platform"): TemperatureProperties(
                     base_temperature=BASE_TEMP,
                     conductivity=400.0,
                     density=2000.0,
                     specific_heat=1.0,
                     emissivity=0.95,
                 ),
-                hot_box.base_link_idx: TemperatureProperties(
+                gs.indices.Entity.named("hot_box"): TemperatureProperties(
                     base_temperature=BASE_TEMP + 100.0,
                     conductivity=200.0,
                     density=3000.0,
                     specific_heat=1.0,
                     emissivity=0.1,
                 ),
-                # default properties; should apply to the cold box
-                -1: TemperatureProperties(
-                    base_temperature=BASE_TEMP - 100.0,
-                    conductivity=150.0,
-                    density=8000.0,
-                    specific_heat=1.0,
-                    emissivity=0.2,
-                ),
             },
+            # should apply to the cold box
+            default_properties=TemperatureProperties(
+                base_temperature=BASE_TEMP - 100.0,
+                conductivity=150.0,
+                density=8000.0,
+                specific_heat=1.0,
+                emissivity=0.2,
+            ),
         )
     )
     with pytest.raises(gs.GenesisException, match="is attached to an entity"):
@@ -131,23 +132,22 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, BOX_SIZE),
-        )
+        ),
+        name="hot_box",
     )
     cold_box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, BOX_SIZE * 2 + 0.001),
-        )
+        ),
+        name="cold_box",
     )
-    hot_link_idx = hot_box.base_link_idx
-    cold_link_idx = cold_box.base_link_idx
-    sensor1 = scene.add_sensor(
+    sensor1 = hot_box.add_sensor(
         gs.sensors.TemperatureGrid(
-            entity_idx=hot_box.idx,
             grid_size=(1, 1, 1),
             ambient_temperature=BASE_TEMP,
             properties_dict={
-                hot_link_idx: gs.sensors.TemperatureProperties(
+                gs.indices.Entity.named("hot_box"): gs.sensors.TemperatureProperties(
                     base_temperature=HOT_BASE,
                     conductivity=200.0,
                     density=2000.0,
@@ -158,12 +158,11 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
             simulate_all_link_temperatures=True,
         )
     )
-    sensor2 = scene.add_sensor(
+    sensor2 = cold_box.add_sensor(
         gs.sensors.TemperatureGrid(
-            entity_idx=cold_box.idx,
             grid_size=(1, 1, 1),
             properties_dict={
-                cold_link_idx: gs.sensors.TemperatureProperties(
+                gs.indices.Entity.named("cold_box"): gs.sensors.TemperatureProperties(
                     base_temperature=COLD_BASE,
                     conductivity=200.0,
                     density=2000.0,
@@ -177,8 +176,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
 
     link_temps = sensor1.link_temperatures  # (n_envs, n_links)
 
-    assert_equal(link_temps[..., hot_link_idx], HOT_BASE)
-    assert_equal(link_temps[..., cold_link_idx], COLD_BASE)
+    assert_equal(link_temps[..., hot_box.base_link_idx], HOT_BASE)
+    assert_equal(link_temps[..., cold_box.base_link_idx], COLD_BASE)
 
     cold_box.set_pos((0.0, 0.0, BOX_SIZE / 2))
     for _ in range(100):
@@ -186,8 +185,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
 
     assert_equal(sensor1.link_temperatures, sensor2.link_temperatures)
 
-    assert (link_temps[..., hot_link_idx] < HOT_BASE - 1.0).all(), "Hot box link should have cooled"
-    assert (link_temps[..., cold_link_idx] > COLD_BASE + 1.0).all(), "Cold box link should have heated up"
+    assert (link_temps[..., hot_box.base_link_idx] < HOT_BASE - 1.0).all(), "Hot box link should have cooled"
+    assert (link_temps[..., cold_box.base_link_idx] > COLD_BASE + 1.0).all(), "Cold box link should have heated up"
 
-    assert_allclose(torch.mean(sensor1.read()), link_temps[..., hot_link_idx], tol=2e-2)
-    assert_allclose(torch.mean(sensor2.read()), link_temps[..., cold_link_idx], tol=2e-2)
+    assert_allclose(torch.mean(sensor1.read()), link_temps[..., hot_box.base_link_idx], tol=2e-2)
+    assert_allclose(torch.mean(sensor2.read()), link_temps[..., cold_box.base_link_idx], tol=2e-2)
