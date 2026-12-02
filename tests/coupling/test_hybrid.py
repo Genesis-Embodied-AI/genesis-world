@@ -8,6 +8,7 @@ from pygel3d.graph import Graph
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities import hybrid_entity
+from genesis.engine.entities.particle_entity import load_morph_vmesh
 from genesis.utils.mesh import load_mesh
 from genesis.utils.misc import tensor_to_array
 
@@ -244,6 +245,32 @@ def test_mesh_mpm_build(show_viewer, tmp_path, monkeypatch, scale, tol):
         duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, tol=tol
     )
     assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, tol=tol)
+
+
+@pytest.mark.required
+def test_mesh_mpm_submesh_vertex_colors(tmp_path):
+    mesh_file = tmp_path / "colored.obj"
+    mesh_file.write_text(
+        "o red\n"
+        "v 0 0 0 1 0 0\n"
+        "v 1 0 0 1 0 0\n"
+        "v 0 1 0 1 0 0\n"
+        "f 1 2 3\n"
+        "o blue\n"
+        "v 2 0 0 0 0 1\n"
+        "v 3 0 0 0 0 1\n"
+        "v 2 1 0 0 0 1\n"
+        "f 4 5 6\n"
+    )
+    morph = gs.morphs.Mesh(file=str(mesh_file), group_by_material=False)
+    surface = gs.surfaces.Default()
+    submeshes = gs.Mesh.from_morph_surface(morph, surface)
+    assert len(submeshes) == 2
+
+    merged, _, _ = load_morph_vmesh(morph, surface, merge_submeshes=True)
+    expected = np.concatenate([mesh.trimesh.visual.vertex_colors for mesh in submeshes])
+    assert_equal(merged.trimesh.visual.vertex_colors, expected)
+    assert_equal(np.unique(expected, axis=0), ((0, 0, 255, 255), (255, 0, 0, 255)))
 
 
 @pytest.mark.required

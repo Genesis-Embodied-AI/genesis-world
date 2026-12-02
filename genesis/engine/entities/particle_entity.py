@@ -85,6 +85,12 @@ def load_morph_vmesh(
             uvs = np.concatenate([mesh.uvs for mesh in meshes])
         verts, faces = trimesh.util.append_faces([mesh.verts for mesh in meshes], [mesh.faces for mesh in meshes])
         normals = np.concatenate([mesh.trimesh.vertex_normals for mesh in meshes])
+        visuals = [mesh.trimesh.visual for mesh in meshes]
+        if vmesh.surface.texture is None and any(visual.kind == "face" for visual in visuals):
+            gs.raise_exception("Particle mesh submeshes with face colors cannot be merged.")
+        has_vertex_colors = vmesh.surface.texture is None and any(visual.kind == "vertex" for visual in visuals)
+        if has_vertex_colors and any(visual.kind != "vertex" for visual in visuals):
+            gs.raise_exception("Particle mesh submeshes cannot mix vertex colors with other visual types.")
         vmesh = gs.Mesh.from_attrs(
             verts=verts,
             faces=faces,
@@ -93,6 +99,10 @@ def load_morph_vmesh(
             uvs=uvs,
             asset_textures=vmesh.asset_textures,
         )
+        if has_vertex_colors:
+            vmesh.trimesh.visual = trimesh.visual.ColorVisuals(
+                mesh=vmesh.trimesh, vertex_colors=np.concatenate([visual.vertex_colors for visual in visuals])
+            )
     pos, quat = gu.transform_pos_quat_by_trans_quat(
         np.array(morph.offset_pos, dtype=gs.np_float),
         np.array(morph.offset_quat, dtype=gs.np_float),
