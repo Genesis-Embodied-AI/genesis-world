@@ -45,7 +45,7 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
         shared_context: None,
         shared_metadata: JointTorqueSensorMetadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        anchor: "KinematicLink",
     ):
         # Resolve dofs_idx_local=None to the full DOF range before super().__init__(), because _get_return_format() is
         # called inside the base constructor and needs the final DOF count.

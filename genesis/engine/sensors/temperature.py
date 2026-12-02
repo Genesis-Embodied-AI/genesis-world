@@ -516,7 +516,7 @@ class TemperatureGridSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        anchor: "KinematicLink | None",
+        anchor: "KinematicLink",
     ):
         super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 
