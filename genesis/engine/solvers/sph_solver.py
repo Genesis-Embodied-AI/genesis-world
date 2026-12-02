@@ -37,7 +37,7 @@ from genesis.utils.simt import (
 )
 
 from .base_solver import SimulatorState
-from .particle_solver import ParticleSolver
+from .particle_solver import Particles, ParticleSolver
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -48,7 +48,7 @@ DFSPH_EXACT = "dfsph_exact"
 DFSPH_ATOMIC = "dfsph_atomic"
 
 
-class SPHParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
+class SPHParticles(Particles):
     """
     Runtime state of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
 
@@ -57,8 +57,6 @@ class SPHParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     of change of the density they correct.
     """
 
-    pos: qd.Tensor = field((float, 3), change=StateChange.GEOMETRY)
-    vel: qd.Tensor = field((float, 3), change=StateChange.DYNAMICS)
     # The substep computes them at the positions it starts from, which it moves afterward
     acc: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
     rho: qd.Tensor = field(float, kind=DataKind.SCRATCH)

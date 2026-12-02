@@ -22,7 +22,7 @@ from genesis.engine.solvers.mpm_solver import (
     func_point_vel_after_two_way_collision_with_rigid_geom,
     func_quadratic_bspline_stencil,
 )
-from genesis.engine.solvers.particle_solver import func_add_particles_momentum, func_get_particles_mean_vel
+from genesis.engine.solvers.particle_solver import Particles, func_add_particles_momentum, func_get_particles_mean_vel
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
@@ -1245,8 +1245,7 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     vel: qd.types.vector(3),
     mass: float,
     half_size: float,
-    particles_pos: qd.Tensor,
-    particles_vel: qd.Tensor,
+    particles: Particles,
     particles_is_moved: qd.Tensor,
     particles_mass: qd.Tensor,
     hash_grid: SpatialHashGrid,
@@ -1259,17 +1258,14 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     `pos`, and those that `particles_is_moved` selects take the opposite momentum (see 'func_add_particles_momentum').
     A cell holding no particle keeps its velocity.
     """
-    particles_vel_mean, n_particles = func_get_particles_mean_vel(
-        i_b, pos, particles_pos, particles_vel, hash_grid, half_size, n_cells
-    )
+    particles_vel_mean, n_particles = func_get_particles_mean_vel(i_b, pos, particles, hash_grid, half_size, n_cells)
     if n_particles > 0:
         particles_dmv = mass * (vel - particles_vel_mean)
         func_add_particles_momentum(
             i_b,
             pos,
             particles_dmv,
-            particles_pos,
-            particles_vel,
+            particles,
             particles_is_moved,
             particles_mass,
             hash_grid,
@@ -1354,8 +1350,7 @@ def kernel_mpm_grid_op(
                     vel_mpm,
                     mass_mpm,
                     half_size,
-                    sph_state.particles_reordered.pos,
-                    sph_state.particles_reordered.vel,
+                    sph_state.particles_reordered,
                     sph_state.particles_reordered.is_active,
                     sph_info.particles.mass,
                     sph_state.hash_grid,
@@ -1368,8 +1363,7 @@ def kernel_mpm_grid_op(
                     vel_mpm,
                     mass_mpm,
                     half_size,
-                    pbd_state.particles_reordered.pos,
-                    pbd_state.particles_reordered.vel,
+                    pbd_state.particles_reordered,
                     pbd_state.particles_reordered.is_free,
                     pbd_info.particles.mass,
                     pbd_state.hash_grid,
