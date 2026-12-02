@@ -51,6 +51,11 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
         # called inside the base constructor and needs the final DOF count.
         if options.dofs_idx_local is None:
             options.dofs_idx_local = tuple(range(link.entity.n_dofs))
+        if link is not link.entity.base_link:
+            gs.logger.warning(
+                f"JointTorque measures the joints of the whole entity '{link.entity.name}', whatever link it is added to. "
+                "Add it with 'entity.add_sensor(...)'."
+            )
         super().__init__(options, idx, shared_context, shared_metadata, manager, link)
 
     def _get_return_format(self) -> tuple[int, ...]:
