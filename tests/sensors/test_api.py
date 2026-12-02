@@ -301,12 +301,38 @@ def test_pipeline_contract(tol):
         )
     )
     s_baseline = scene.add_sensor(FakeSimpleOptions())
-    s_history = scene.add_sensor(FakeSimpleOptions(history_length=HISTORY_LEN))
-    s_delay = scene.add_sensor(FakeSimpleOptions(delay=DELAY_STEPS * DT))
-    s_both = scene.add_sensor(FakeSimpleOptions(history_length=HISTORY_LEN, delay=DELAY_STEPS * DT))
-    s_jitter = scene.add_sensor(FakeSimpleOptions(delay=DELAY_STEPS * DT, jitter=DT))
-    s_late_jitter = scene.add_sensor(FakeSimpleOptions(delay=DEEP_DELAY_STEPS * DT))
-    s_substep_delay = scene.add_sensor(FakeSimpleOptions(delay=DT / 4))
+    s_history = scene.add_sensor(
+        FakeSimpleOptions(
+            history_length=HISTORY_LEN,
+        )
+    )
+    s_delay = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DELAY_STEPS * DT,
+        )
+    )
+    s_both = scene.add_sensor(
+        FakeSimpleOptions(
+            history_length=HISTORY_LEN,
+            delay=DELAY_STEPS * DT,
+        )
+    )
+    s_jitter = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DELAY_STEPS * DT,
+            jitter=DT,
+        )
+    )
+    s_late_jitter = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DEEP_DELAY_STEPS * DT,
+        )
+    )
+    s_substep_delay = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DT / 4,
+        )
+    )
     scene.build()
     scene.reset()  # zero the build-warmup counter increment so step 1 sees raw = 1.
     # `set_jitter` enables jitter on a sensor built without it, so the ring reservation keys off the delay.
@@ -440,7 +466,11 @@ def test_pipeline_contract_uint8_delay(tol):
         show_viewer=False,
     )
     scene.add_entity(gs.morphs.Plane())
-    sensor = scene.add_sensor(FakeQuantizedOptions(delay=DELAY_STEPS * DT))
+    sensor = scene.add_sensor(
+        FakeQuantizedOptions(
+            delay=DELAY_STEPS * DT,
+        )
+    )
     scene.build()
     scene.reset()
 
@@ -473,7 +503,8 @@ def test_add_and_read_all_registered_sensors():
         gs.morphs.Sphere(
             radius=0.1,
             pos=(0.2, 0.0, 0.1),
-        )
+        ),
+        name="sphere",
     )
 
     sensors = []
@@ -482,10 +513,7 @@ def test_add_and_read_all_registered_sensors():
         sensor_kwargs = {}
         if issubclass(option_cls, gs.sensors.BaseCameraOptions):
             continue  # skip camera options
-        if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):
-            sensor_kwargs.update(
-                entity_idx=box.idx,
-            )
+        anchor = box if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin) else None
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(
                 pattern=gs.sensors.raycaster.DepthCameraPattern(),
@@ -495,16 +523,14 @@ def test_add_and_read_all_registered_sensors():
             (gs.sensors.SurfaceDistanceProbe, gs.sensors.ProximityTaxel, gs.sensors.ElastomerTaxel),
         ):
             sensor_kwargs.update(
-                track_link_idx=(sphere.base_link_idx,),
+                track_link_idx=gs.indices.Entity.named("sphere"),
             )
         if issubclass(option_cls, gs.sensors.TemperatureGrid):
             sensor_kwargs.update(
-                properties_dict={
-                    -1: gs.sensors.TemperatureProperties(),
-                },
+                default_properties=gs.sensors.TemperatureProperties(),
             )
 
-        sensor = scene.add_sensor(option_cls(**sensor_kwargs))
+        sensor = scene.add_sensor(anchor, option_cls(**sensor_kwargs))
         sensors.append(sensor)
 
     scene.build(n_envs=2)
@@ -540,23 +566,17 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
         ),
     )
 
-    contact_h = scene.add_sensor(
+    contact_h = box.add_sensor(
         gs.sensors.Contact(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_h = scene.add_sensor(
+    imu_h = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_ref = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        )
-    )
+    imu_ref = box.add_sensor(gs.sensors.IMU())
 
     scene.build(n_envs=n_envs)
 
@@ -621,7 +641,7 @@ def test_shared_context(show_viewer):
             pos_offset=(0.0, 0.0, 2.0),
         )
     )
-    imu = scene.add_sensor(gs.sensors.IMU(entity_idx=box.idx))
+    imu = box.add_sensor(gs.sensors.IMU())
     scene.build()
 
     contexts = list(raycaster._manager._shared_contexts.values())
@@ -673,41 +693,13 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     # camera) and heterogeneous per-sensor cache sizes within the float dtype (9 cells for IMU vs 3 for ContactForce).
     # Two IMUs on box_a, one IMU on box_b. ContactForce and Contact sensors on both boxes. A static camera not attached
     # to any entity (entity_idx defaults to -1).
-    imu_a1 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_a2 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_b = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_b.idx,
-        ),
-    )
-    force_a = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_a.idx,
-        ),
-    )
-    force_b = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_b.idx,
-        ),
-    )
-    contact_a = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_a.idx,
-        ),
-    )
-    contact_b = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_b.idx,
-        ),
-    )
+    imu_a1 = box_a.add_sensor(gs.sensors.IMU())
+    imu_a2 = box_a.add_sensor(gs.sensors.IMU())
+    imu_b = box_b.add_sensor(gs.sensors.IMU())
+    force_a = box_a.add_sensor(gs.sensors.ContactForce())
+    force_b = box_b.add_sensor(gs.sensors.ContactForce())
+    contact_a = box_a.add_sensor(gs.sensors.Contact())
+    contact_b = box_b.add_sensor(gs.sensors.Contact())
     static_cam = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(32, 32),
@@ -821,19 +813,10 @@ def test_sensor_options_independent_of_add_order(show_viewer, tol):
         ]
         box1, box2 = boxes if is_box1_first else boxes[::-1]
         sensors = (
-            box1.add_sensor(
-                contact_options,
-            ),
-            box1.add_sensor(
-                force_options,
-            ),
-            box1.base_link.add_sensor(
-                imu_options,
-            ),
-            scene.add_sensor(
-                box2,
-                imu_options,
-            ),
+            box1.add_sensor(contact_options),
+            box1.add_sensor(force_options),
+            box1.base_link.add_sensor(imu_options),
+            scene.add_sensor(box2, imu_options),
         )
         scene.build(n_envs=2)
         box1.set_mass(1.0)

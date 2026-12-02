@@ -42,6 +42,7 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.0),
         ),
+        name="box",
     )
     # Tracked objects
     sphere1 = scene.add_entity(
@@ -49,12 +50,14 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, DISTANCE),
         ),
+        name="sphere1",
     )
     sphere2 = scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, DISTANCE * 2.0),
         ),
+        name="sphere2",
     )
     # Untracked distractor whose surface overlaps the box +y face by DISTRACTOR_PENETRATION (see above); the contact
     # pushes the free box centrally, so it only translates (no torque). It is also closer to the probes than either
@@ -71,27 +74,25 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=((0.0, 0.0, DISTANCE * 2.0 + SPHERE_RADIUS + WORLD_GAP),),
             probe_radius=MAX_RANGE,
-            track_link_idx=(sphere2.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("sphere2"),
         )
     )
-    box_to_spheres_dist_sensor = scene.add_sensor(
+    box_to_spheres_dist_sensor = box.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
-            entity_idx=box.idx,
             probe_local_pos=BOX_PROBE_POS,
             probe_radius=MAX_RANGE,
-            track_link_idx=(sphere1.base_link_idx, sphere2.base_link_idx),
+            track_link_idx=gs.indices.Entity.named("sphere1", "sphere2"),
         )
     )
-    sphere_to_box_dist_sensor = scene.add_sensor(
+    sphere_to_box_dist_sensor = sphere1.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
-            entity_idx=sphere1.idx,
             probe_local_pos=SPHERE_PROBE_POS,
             probe_radius=MAX_RANGE,
             resolution=0.001,
             bias=0.1,
             noise=0.01,
             random_walk=0.01,
-            track_link_idx=(box.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("box"),
         )
     )
     scene.build(n_envs=n_envs)
@@ -186,7 +187,7 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
         ),
         show_viewer=show_viewer,
     )
-    floor = scene.add_entity(gs.morphs.Plane())
+    floor = scene.add_entity(gs.morphs.Plane(), name="floor")
     box = scene.add_entity(
         gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
@@ -241,30 +242,29 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
         )
     )
     common_kwargs = dict(
-        entity_idx=box.idx,
         probe_local_pos=probe_local_pos,
         probe_radius=probe_radii,
         draw_debug=show_viewer,
     )
-    contact_probe = scene.add_sensor(
+    contact_probe = box.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=CONTACT_THRESHOLD,
             **common_kwargs,
         )
     )
-    depth_probe = scene.add_sensor(
+    depth_probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             **common_kwargs,
         ),
     )
-    noisy_radius_depth_probe = scene.add_sensor(
+    noisy_radius_depth_probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             probe_radius_noise=0.25,
             **common_kwargs,
         )
     )
     # probe_gain variants: depth/force should scale by the gain on the measured branch only.
-    gained_depth_probe = scene.add_sensor(
+    gained_depth_probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             probe_gain=GAIN,
             **common_kwargs,
@@ -277,20 +277,19 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
         twist_scalar=0.0,
         **common_kwargs,
     )
-    taxel = scene.add_sensor(
+    taxel = box.add_sensor(
         gs.sensors.KinematicTaxel(
             **taxel_kwargs,
         ),
     )
-    gained_taxel = scene.add_sensor(
+    gained_taxel = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_gain=GAIN,
             **taxel_kwargs,
         ),
     )
-    sphere_taxel = scene.add_sensor(
+    sphere_taxel = sphere.add_sensor(
         gs.sensors.KinematicTaxel(
-            entity_idx=sphere.idx,
             probe_local_pos=((0.0, 0.0, -SPHERE_RADIUS),),
             probe_radius=PROBE_RADIUS,
             normal_stiffness=STIFFNESS,
@@ -302,22 +301,22 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
     )
     # filter_link_idx drops the ground link: only the bottom probe (idx 3) sees the ground, so filtering it must
     # zero that probe while leaving the sphere-facing top probes (idx 0/2) identical to the unfiltered sensors.
-    contact_probe_ground_filtered = scene.add_sensor(
+    contact_probe_ground_filtered = box.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=CONTACT_THRESHOLD,
-            filter_link_idx=(floor.link_start,),
+            filter_link_idx=gs.indices.Entity.named("floor"),
             **common_kwargs,
         )
     )
-    depth_probe_ground_filtered = scene.add_sensor(
+    depth_probe_ground_filtered = box.add_sensor(
         gs.sensors.ContactDepthProbe(
-            filter_link_idx=(floor.link_start,),
+            filter_link_idx=gs.indices.Entity.named("floor"),
             **common_kwargs,
         )
     )
-    taxel_ground_filtered = scene.add_sensor(
+    taxel_ground_filtered = box.add_sensor(
         gs.sensors.KinematicTaxel(
-            filter_link_idx=(floor.link_start,),
+            filter_link_idx=gs.indices.Entity.named("floor"),
             **taxel_kwargs,
         )
     )
@@ -418,17 +417,15 @@ def test_raycast_probe_on_fully_fixed_solver(show_viewer):
             fixed=True,
         )
     )
-    probe = scene.add_sensor(
+    probe = pad.add_sensor(
         gs.sensors.ContactDepthProbe(
-            entity_idx=pad.idx,
             probe_local_pos=((0.0, 0.0, 0.025),),
             probe_radius=0.01,
             contact_depth_query="raycast",
         )
     )
-    lidar = scene.add_sensor(
+    lidar = pad.add_sensor(
         gs.sensors.Lidar(
-            entity_idx=pad.idx,
             pattern=gs.options.sensors.SphericalPattern(
                 n_points=(1, 1),
                 fov=(0.0, 0.0),
@@ -482,19 +479,18 @@ def test_contact_probe_hysteresis(show_viewer):
     )
 
     common = dict(
-        entity_idx=box.idx,
         probe_local_pos=((0.0, 0.0, PROBE_LOCAL_Z),),
         probe_radius=PROBE_RADIUS,
         draw_debug=show_viewer,
     )
-    hyst_probe = scene.add_sensor(
+    hyst_probe = box.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=ENTER,
             release_threshold=RELEASE,
             **common,
         ),
     )
-    plain_probe = scene.add_sensor(
+    plain_probe = box.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=ENTER,
             **common,
@@ -578,30 +574,29 @@ def test_contact_depth_probe_hysteresis_gain_and_dead_resample(show_viewer, tol)
         ),
     )
     common = dict(
-        entity_idx=box.idx,
         probe_local_pos=((0.0, 0.0, PROBE_LOCAL_Z),),
         probe_radius=PROBE_RADIUS,
         draw_debug=show_viewer,
     )
-    hyst_sensor = scene.add_sensor(
+    hyst_sensor = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             hysteresis_strength=STRENGTH,
             hysteresis_tau=TAU,
             **common,
         ),
     )
-    plain_sensor = scene.add_sensor(
+    plain_sensor = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             **common,
         ),
     )
-    gain_sensor = scene.add_sensor(
+    gain_sensor = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             probe_gain_resample_range=(GAIN_LOW, GAIN_HIGH),
             **common,
         ),
     )
-    dead_sensor = scene.add_sensor(
+    dead_sensor = box.add_sensor(
         gs.sensors.ContactDepthProbe(
             dead_taxel_probability=1.0,
             dead_taxel_value_range=(DEAD_LOW, DEAD_HIGH),
@@ -694,7 +689,8 @@ def test_filler_probes_radius_zero(show_viewer, tol, n_envs):
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, SPHERE_RADIUS),
             fixed=True,
-        )
+        ),
+        name="sphere",
     )
     box = scene.add_entity(
         gs.morphs.Box(
@@ -718,23 +714,22 @@ def test_filler_probes_radius_zero(show_viewer, tol, n_envs):
     active_mask = radii > 0.0
 
     elastomer_kwargs = dict(
-        entity_idx=box.idx,
         probe_local_normal=(0.0, 0.0, -1.0),
-        track_link_idx=(sphere.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("sphere"),
         n_sample_points=600,
         lambda_s=0.0,
         shear_scale=0.0,
         dilate_scale=1.0,
         draw_debug=show_viewer,
     )
-    elastomer_grid = scene.add_sensor(
+    elastomer_grid = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=grid_pos,
             probe_radius=radii.tolist(),
             **elastomer_kwargs,
         )
     )
-    elastomer_active = scene.add_sensor(
+    elastomer_active = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=flat_pos[active_mask],
             probe_radius=RADIUS,
@@ -742,25 +737,24 @@ def test_filler_probes_radius_zero(show_viewer, tol, n_envs):
         )
     )
     kinematic_kwargs = dict(
-        entity_idx=box.idx,
         normal_stiffness=500.0,
         draw_debug=show_viewer,
     )
-    kinematic_grid = scene.add_sensor(
+    kinematic_grid = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_pos,
             probe_radius=radii.tolist(),
             **kinematic_kwargs,
         )
     )
-    kinematic_full = scene.add_sensor(
+    kinematic_full = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_pos,
             probe_radius=RADIUS,
             **kinematic_kwargs,
         )
     )
-    kinematic_crosstalk = scene.add_sensor(
+    kinematic_crosstalk = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_pos,
             probe_radius=radii.tolist(),
@@ -827,11 +821,12 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
             gs.morphs.Sphere(
                 radius=BALL_R,
                 pos=(0.0, 0.0, 0.4),
-            )
+            ),
+            name="ball",
         )
 
-        common = dict(entity_idx=pad.idx, probe_local_pos=(CENTER_PROBE,), probe_radius=PROBE_R)
-        depth = scene.add_sensor(
+        common = dict(probe_local_pos=(CENTER_PROBE,), probe_radius=PROBE_R)
+        depth = pad.add_sensor(
             gs.sensors.ContactDepthProbe(
                 contact_depth_query=mode,
                 **common,
@@ -839,14 +834,14 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
         )
         # Filtering the ball (the only counterpart) must zero the depth on both backends: the SDF path drops it from
         # the per-sensor geom list, the raycast path drops it from the candidate-geom mask.
-        depth_filtered = scene.add_sensor(
+        depth_filtered = pad.add_sensor(
             gs.sensors.ContactDepthProbe(
                 contact_depth_query=mode,
-                filter_link_idx=(ball.base_link_idx,),
+                filter_link_idx=gs.indices.Entity.named("ball"),
                 **common,
             )
         )
-        kin = scene.add_sensor(
+        kin = pad.add_sensor(
             gs.sensors.KinematicTaxel(
                 normal_stiffness=100.0,
                 normal_damping=0.0,
@@ -856,14 +851,13 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
                 **common,
             )
         )
-        elast = scene.add_sensor(
+        elast = pad.add_sensor(
             gs.sensors.ElastomerTaxel(
-                entity_idx=pad.idx,
                 probe_local_pos=(CENTER_PROBE,),
                 probe_radius=PROBE_R,
                 probe_local_normal=(0.0, 0.0, 1.0),
                 contact_depth_query=mode,
-                track_link_idx=(ball.base_link_idx,),
+                track_link_idx=gs.indices.Entity.named("ball"),
                 n_sample_points=200,
             )
         )
@@ -937,15 +931,15 @@ def test_filtered_contact_survives_prefilter_cap(show_viewer, monkeypatch, n_env
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, BOX_SIZE + SPHERE_RADIUS - 2 * PENETRATION),
             fixed=True,
-        )
+        ),
+        name="sphere",
     )
-    probe = scene.add_sensor(
+    probe = box.add_sensor(
         gs.sensors.ContactDepthProbe(
-            entity_idx=box.idx,
             probe_local_pos=((0.0, 0.0, BOX_SIZE / 2), (0.0, 0.0, -BOX_SIZE / 2)),
             probe_radius=PROBE_RADIUS,
             contact_depth_query="raycast",
-            filter_link_idx=(sphere.base_link_idx,),
+            filter_link_idx=gs.indices.Entity.named("sphere"),
         )
     )
     scene.build(n_envs=n_envs)
@@ -1005,20 +999,19 @@ def test_kinematic_taxel_crosstalk(show_viewer):
     )
 
     common = dict(
-        entity_idx=box.idx,
         probe_radius=PROBE_RADIUS,
         normal_stiffness=100.0,
         normal_damping=0.0,
         shear_scalar=0.0,
         twist_scalar=0.0,
     )
-    plain = scene.add_sensor(
+    plain = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_positions.tolist(),
             **common,
         )
     )
-    crosstalk = scene.add_sensor(
+    crosstalk = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_positions.tolist(),
             crosstalk_strength=CROSSTALK_STRENGTH,
@@ -1027,7 +1020,7 @@ def test_kinematic_taxel_crosstalk(show_viewer):
         )
     )
     # crosstalk_strength=0 must reproduce the no-crosstalk path exactly, even with a non-zero sigma.
-    crosstalk_off = scene.add_sensor(
+    crosstalk_off = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_positions.tolist(),
             crosstalk_strength=0.0,
@@ -1036,26 +1029,38 @@ def test_kinematic_taxel_crosstalk(show_viewer):
         )
     )
     # Same probes laid out flat: per-probe GT must match the grid layout.
-    flat = scene.add_sensor(
+    flat = box.add_sensor(
         gs.sensors.KinematicTaxel(
             probe_local_pos=grid_positions.reshape(-1, 3).tolist(),
             **common,
         )
     )
-    ck_id = scene.add_sensor(
-        gs.sensors.KinematicTaxel(probe_local_pos=grid_positions.tolist(), crosstalk_kernel=IDENTITY_KERNEL, **common)
-    )
-    ck_blur = scene.add_sensor(
-        gs.sensors.KinematicTaxel(probe_local_pos=grid_positions.tolist(), crosstalk_kernel=BLUR_KERNEL, **common)
-    )
-    ck_normal = scene.add_sensor(
+    ck_id = box.add_sensor(
         gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(), crosstalk_kernel=[BLUR_KERNEL, IDENTITY_KERNEL], **common
+            probe_local_pos=grid_positions.tolist(),
+            crosstalk_kernel=IDENTITY_KERNEL,
+            **common,
         )
     )
-    ck_shear = scene.add_sensor(
+    ck_blur = box.add_sensor(
         gs.sensors.KinematicTaxel(
-            probe_local_pos=grid_positions.tolist(), crosstalk_kernel=[IDENTITY_KERNEL, BLUR_KERNEL], **common
+            probe_local_pos=grid_positions.tolist(),
+            crosstalk_kernel=BLUR_KERNEL,
+            **common,
+        )
+    )
+    ck_normal = box.add_sensor(
+        gs.sensors.KinematicTaxel(
+            probe_local_pos=grid_positions.tolist(),
+            crosstalk_kernel=[BLUR_KERNEL, IDENTITY_KERNEL],
+            **common,
+        )
+    )
+    ck_shear = box.add_sensor(
+        gs.sensors.KinematicTaxel(
+            probe_local_pos=grid_positions.tolist(),
+            crosstalk_kernel=[IDENTITY_KERNEL, BLUR_KERNEL],
+            **common,
         )
     )
 
@@ -1181,24 +1186,24 @@ def test_proximity_taxel_crosstalk(show_viewer):
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, BOX_BOTTOM_Z + BOX_SIZE + SPHERE_RADIUS - 0.012),
             fixed=True,
-        )
+        ),
+        name="sphere",
     )
     common = dict(
-        entity_idx=box.idx,
         probe_local_pos=grid_positions.tolist(),
         probe_local_normal=(0.0, 0.0, 1.0),
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(sphere.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("sphere"),
         n_sample_points=3000,
         stiffness=100.0,
         shear_coupling=0.0,
     )
-    plain = scene.add_sensor(
+    plain = box.add_sensor(
         gs.sensors.ProximityTaxel(
             **common,
         )
     )
-    crosstalk = scene.add_sensor(
+    crosstalk = box.add_sensor(
         gs.sensors.ProximityTaxel(
             crosstalk_kernel=[[0.03, 0.07, 0.03], [0.07, 0.60, 0.07], [0.03, 0.07, 0.03]],
             **common,
@@ -1253,7 +1258,8 @@ def test_proximity_taxel_twist_torque(show_viewer, tol, n_envs):
     obj = scene.add_entity(
         gs.morphs.Box(
             size=(OBJ_SIZE, OBJ_SIZE, OBJ_SIZE),
-        )
+        ),
+        name="obj",
     )
     grid = gu.generate_grid_points_on_plane(
         lo=(-PAD_SIZE / 2, -PAD_SIZE / 2, PAD_SIZE / 2),
@@ -1263,29 +1269,28 @@ def test_proximity_taxel_twist_torque(show_viewer, tol, n_envs):
         ny=8,
     )
     common = dict(
-        entity_idx=pad.idx,
         probe_local_pos=grid,
         probe_local_normal=(0.0, 0.0, 1.0),
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(obj.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("obj"),
         n_sample_points=3000,
         stiffness=100.0,
         shear_coupling=0.0,  # isolate the spin term from shear-field-curl torsion
         draw_debug=show_viewer,
     )
-    twist1 = scene.add_sensor(
+    twist1 = pad.add_sensor(
         gs.sensors.ProximityTaxel(
             twist_scalar=1.0,
             **common,
         )
     )
-    twist2 = scene.add_sensor(
+    twist2 = pad.add_sensor(
         gs.sensors.ProximityTaxel(
             twist_scalar=2.0,
             **common,
         )
     )
-    twist0 = scene.add_sensor(
+    twist0 = pad.add_sensor(
         gs.sensors.ProximityTaxel(
             twist_scalar=0.0,
             **common,
@@ -1334,7 +1339,8 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, BOX_SIZE / 2),
             fixed=True,
-        )
+        ),
+        name="support",
     )
     taxel_box = scene.add_entity(
         gs.morphs.Box(
@@ -1343,14 +1349,13 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             fixed=False,
         )
     )
-    sensor = scene.add_sensor(
+    sensor = taxel_box.add_sensor(
         gs.sensors.ProximityTaxel(
-            entity_idx=taxel_box.idx,
             probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
             probe_radius=0.06,
             probe_radius_noise=0.1,
             probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=(support.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("support"),
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1363,7 +1368,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             probe_local_pos=((0.0, 0.0, BOX_SIZE - PENETRATION),),
             probe_radius=0.06,
             probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=(support.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("support"),
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1372,14 +1377,13 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
     )
     # probe_gain variant (no radius noise so the measured branch is deterministic): force is linear in the summed
     # penetration, so the measured force scales by the gain while GT is untouched.
-    gained_sensor = scene.add_sensor(
+    gained_sensor = taxel_box.add_sensor(
         gs.sensors.ProximityTaxel(
-            entity_idx=taxel_box.idx,
             probe_local_pos=((0.0, 0.0, -BOX_SIZE / 2), (BOX_SIZE / 4, 0.0, -BOX_SIZE / 2)),
             probe_radius=0.06,
             probe_local_normal=(0.0, 0.0, -1.0),
             probe_gain=GAIN,
-            track_link_idx=(support.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("support"),
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1432,7 +1436,8 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
             size=(0.8, 0.8, GROUND_THICKNESS),
             pos=(0.0, 0.0, -GROUND_THICKNESS / 2),
             fixed=True,
-        )
+        ),
+        name="ground",
     )
     # Sphere penetrating the ground (center below z=0 by PENETRATION).
     sphere_init_pos = (0.0, 0.0, SPHERE_RADIUS - PENETRATION)
@@ -1453,30 +1458,29 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
     )
     normals = torch.as_tensor(probe_local_normal, dtype=gs.tc_float, device=gs.device)
     sensor_kwargs = dict(
-        entity_idx=sphere.idx,
         probe_local_pos=probe_local_pos,
         probe_local_normal=probe_local_normal,
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(ground.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("ground"),
         n_sample_points=800,
         lambda_s=0.0,
         draw_debug=show_viewer,
     )
-    dilate_sensor = scene.add_sensor(
+    dilate_sensor = sphere.add_sensor(
         gs.sensors.ElastomerTaxel(
             dilate_scale=1.0,
             shear_scale=0.0,
             **sensor_kwargs,
         )
     )
-    shear_sensor = scene.add_sensor(
+    shear_sensor = sphere.add_sensor(
         gs.sensors.ElastomerTaxel(
             dilate_scale=0.0,
             shear_scale=SHEAR_SCALE,
             **sensor_kwargs,
         )
     )
-    combined_sensor = scene.add_sensor(
+    combined_sensor = sphere.add_sensor(
         gs.sensors.ElastomerTaxel(
             dilate_scale=1.0,
             shear_scale=SHEAR_SCALE,
@@ -1484,7 +1488,7 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
         )
     )
     # probe_gain variant: the measured marker displacement scales by the gain; GT is untouched.
-    gained_sensor = scene.add_sensor(
+    gained_sensor = sphere.add_sensor(
         gs.sensors.ElastomerTaxel(
             dilate_scale=1.0,
             shear_scale=0.0,
@@ -1551,7 +1555,8 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             radius=SPHERE_RADIUS,
             pos=(0.0, 0.0, SPHERE_RADIUS),
             fixed=True,
-        )
+        ),
+        name="sphere",
     )
     box = scene.add_entity(
         gs.morphs.Box(
@@ -1568,15 +1573,14 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
         ny=GRID_SIZE[1],
     )
     sensor_kwargs = dict(
-        entity_idx=box.idx,
         probe_local_normal=(0.0, 0.0, -1.0),
         probe_radius=0.02,
-        track_link_idx=(sphere.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("sphere"),
         n_sample_points=600,
         lambda_s=0.0,
         draw_debug=show_viewer,
     )
-    elastomer_grid_sensor = scene.add_sensor(
+    elastomer_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1584,7 +1588,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    elastomer_sensor = scene.add_sensor(
+    elastomer_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos.reshape(-1, 3),
             dilate_scale=1.0,
@@ -1592,7 +1596,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    shear_sensor = scene.add_sensor(
+    shear_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos.reshape(-1, 3),
             dilate_scale=0.0,
@@ -1600,7 +1604,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    combined_sensor = scene.add_sensor(
+    combined_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos.reshape(-1, 3),
             dilate_scale=1.0,
@@ -1609,7 +1613,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
         )
     )
     # A non-default normal_exponent (cubic instead of the default quadratic normal dilation), one per path.
-    cubic_grid_sensor = scene.add_sensor(
+    cubic_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1618,7 +1622,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    cubic_flat_sensor = scene.add_sensor(
+    cubic_flat_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos.reshape(-1, 3),
             dilate_scale=1.0,
@@ -1630,7 +1634,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
     # compressibility blends the local Gaussian in-plane bulge (1.0, the default) with the global incompressible
     # (volume-conserving) ~1/r stretch (0.0). Add a fully incompressible grid sensor and a 50/50 blend (no
     # thickness: the free-space kernel, regularized internally at the probe spacing).
-    incompressible_grid_sensor = scene.add_sensor(
+    incompressible_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1639,7 +1643,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    half_grid_sensor = scene.add_sensor(
+    half_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1651,7 +1655,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
     # elastomer_thickness replaces the free-space ~1/r global stretch with the exact bonded-incompressible-layer
     # transfer S(|k| h): a thicker gel suppresses in-plane surface motion (it approaches the incompressible
     # half-space, S -> 0), a thin gel recovers the 1/r squeeze flow. Both incompressible (compressibility=0), FFT only.
-    thin_thickness_grid_sensor = scene.add_sensor(
+    thin_thickness_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1661,7 +1665,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
             **sensor_kwargs,
         )
     )
-    thick_thickness_grid_sensor = scene.add_sensor(
+    thick_thickness_grid_sensor = box.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_pos=probe_local_pos,
             dilate_scale=1.0,
@@ -1789,28 +1793,28 @@ def test_heterogeneous_object(show_viewer, tol):
         material=gs.materials.Rigid(
             friction=0.5,
         ),
+        name="obj",
     )
 
     probe_local_pos = (CENTER_PROBE, OUTER_PROBE)
     expected_contact = torch.tensor([[True, True], [True, False]], dtype=gs.tc_bool, device=gs.device)
     common = dict(
-        entity_idx=pad.idx,
         probe_local_pos=probe_local_pos,
         probe_radius=0.025,
         draw_debug=show_viewer,
     )
-    contact_probe = scene.add_sensor(
+    contact_probe = pad.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=0.001,
             **common,
         )
     )
-    depth_probe = scene.add_sensor(
+    depth_probe = pad.add_sensor(
         gs.sensors.ContactDepthProbe(
             **common,
         )
     )
-    kinematic_taxel = scene.add_sensor(
+    kinematic_taxel = pad.add_sensor(
         gs.sensors.KinematicTaxel(
             normal_stiffness=100.0,
             normal_damping=0.0,
@@ -1819,29 +1823,29 @@ def test_heterogeneous_object(show_viewer, tol):
             **common,
         )
     )
-    proximity_taxel = scene.add_sensor(
+    proximity_taxel = pad.add_sensor(
         gs.sensors.ProximityTaxel(
             probe_local_normal=(0.0, 0.0, 1.0),
             probe_radius=0.04,
-            track_link_idx=(obj.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("obj"),
             n_sample_points=800,
             stiffness=100.0,
             shear_coupling=0.0,
             **{k: v for k, v in common.items() if k != "probe_radius"},
         )
     )
-    elastomer_taxel = scene.add_sensor(
+    elastomer_taxel = pad.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_normal=(0.0, 0.0, 1.0),
-            track_link_idx=(obj.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("obj"),
             n_sample_points=800,
             **common,
         )
     )
-    surface_probe = scene.add_sensor(
+    surface_probe = pad.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_radius=1.0,
-            track_link_idx=(obj.base_link_idx,),
+            track_link_idx=gs.indices.Entity.named("obj"),
             **{k: v for k, v in common.items() if k != "probe_radius"},
         )
     )

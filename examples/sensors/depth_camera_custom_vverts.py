@@ -102,14 +102,12 @@ def main():
 
     cams = {
         # Camera 1: mounted on Go2 base link (RigidSolver entity)
-        "robot": scene.add_sensor(
+        "robot": go2.add_sensor(
             gs.sensors.DepthCamera(
                 pattern=gs.sensors.DepthCameraPattern(
                     res=cam_res,
                     fov_horizontal=90.0,
                 ),
-                entity_idx=go2.idx,
-                link_idx_local=0,
                 pos_offset=(0.3, 0.0, 0.1),
                 euler_offset=(0.0, 0.0, 0.0),
                 max_range=max_range,
@@ -117,14 +115,12 @@ def main():
             ),
         ),
         # Camera 2: mounted on the plane (RigidSolver, world-fixed, third-person)
-        "world": scene.add_sensor(
+        "world": plane.add_sensor(
             gs.sensors.DepthCamera(
                 pattern=gs.sensors.DepthCameraPattern(
                     res=cam_res,
                     fov_horizontal=60.0,
                 ),
-                entity_idx=plane.idx,
-                link_idx_local=0,
                 pos_offset=(-1.5, 0.0, 1.5),
                 euler_offset=(0.0, 45.0, 0.0),
                 max_range=max_range,

@@ -45,7 +45,7 @@ def main():
     # The calibration of a fisheye wrist camera, in the Kannala-Brandt model of OpenCV, at half its resolution. The
     # camera looks along the fingers, the -z axis of the camera along the z axis of the hand.
     scale = 0.5
-    wrist_camera = scene.add_sensor(
+    wrist_camera = franka.links[franka.get_link("hand").idx_local].add_sensor(
         RasterizerCameraOptions(
             res=(int(1600 * scale), int(1200 * scale)),
             lens=gs.options.FisheyeLens(
@@ -56,8 +56,6 @@ def main():
                 ),
                 distortion=(0.033033, 0.0017692, 0.0023736, -0.00081624),
             ),
-            entity_idx=franka.idx,
-            link_idx_local=franka.get_link("hand").idx_local,
             offset_T=np.array(
                 (
                     (1.0, 0.0, 0.0, 0.09),
