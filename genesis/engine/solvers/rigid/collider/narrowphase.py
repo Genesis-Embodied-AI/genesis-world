@@ -1604,9 +1604,8 @@ def func_contact_mpr_terrain(
         sh = collider_info.terrain_scale[0]
 
         # A cell stands as two triangles cut along the diagonal of the visual mesh (see genesis/utils/terrain.py).
-        # Bounds over samples of a single height stand on a single flat rectangle, whose contact patch one detection
-        # and its perturbations find whole, where the triangles would each add the contact nearest to them in walk
-        # order.
+        # Bounds over samples of one height stand on one flat rectangle, whose contact patch one detection and its
+        # perturbations find whole, where the triangles would each add the contact nearest to them in walk order.
         n_rows = qd.max(r_max - r_min, 0)
         n_cols = qd.max(c_max - c_min, 0)
         n_cells = n_rows * n_cols
@@ -1803,9 +1802,8 @@ def func_contact_mpr_terrain(
                             rigid_config,
                         )
 
-                        # Perturbed contacts are only kept when they still describe a face-vs-face contact on a top
-                        # face. A perturbed corner that landed against a cliff wall (snap did not fire) is a fictitious
-                        # contact.
+                        # Keep a perturbed contact only when it still describes a face-vs-face contact on a top face.
+                        # A perturbed corner that landed against a cliff wall (snap did not fire) is fictitious.
                         is_contact_candidate = i_detection == 0 or (snap_fired and is_on_patch)
 
                     lanes_candidate = qd.cast(is_contact_candidate, qd.u32)
