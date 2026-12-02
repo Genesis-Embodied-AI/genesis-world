@@ -2810,8 +2810,8 @@ def cubic_spline_1d(x, y, xv):
     n, m = y_2d.shape
     h = np.diff(x)
 
-    # Not-a-knot reduces to a line through two knots and to the unique parabola through three. The banded solve
-    # below needs at least four.
+    # Not-a-knot reduces to a line through two knots and to the unique parabola through three.
+    # The banded solve below needs at least four.
     c = np.zeros((n, m), dtype=gs.np_float)
     if n == 3:
         c[:] = ((y_2d[2] - y_2d[1]) / h[1] - (y_2d[1] - y_2d[0]) / h[0]) / (h[0] + h[1])
