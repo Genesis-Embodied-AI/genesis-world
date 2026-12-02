@@ -405,9 +405,6 @@ def init(
     _qd_outputs.truncate(0)
     _qd_outputs.seek(0)
 
-    # Disable debug checks for quadrants
-    qd.lang._template_mapper.__builtins__["__debug__"] = qd_debug
-
     # Redirect Quadrants logging messages to unify logging management (see 'qd_log_levels')
     for qd_name, level in qd_log_levels.items():
         setattr(qd._logging, qd_name, partial(logger.log, level))
