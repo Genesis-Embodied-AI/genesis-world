@@ -7,6 +7,7 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.mesh as mu
 import genesis.utils.particle as pu
 from genesis.constants import STRUCTURE
 from genesis.engine.render_context import (
@@ -409,6 +410,11 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                 uvs = entity.vmesh.uvs
                 if uvs is not None and len(uvs) != entity.n_vverts:
                     uvs = None
+                visual = entity.vmesh.trimesh.visual
+                colors = None
+                if surface.texture is None and visual.kind == "vertex":
+                    colors = torch.tensor(mu.color_u8_to_f32(visual.vertex_colors), device=gs.device)
+                    colors = colors.unsqueeze(0).expand(solver.n_envs_, -1, -1)
                 is_tearable = entity.material.structure == STRUCTURE.TEARABLE
                 vvert_start = self._entities_vvert_start[entity]
                 shapes.append(
@@ -419,6 +425,7 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                         uvs,
                         seg_keys,
                         particles=points,
+                        colors=colors,
                         is_active=ArrayRef(self._skinned.entities_is_intact, i_t) if is_tearable else None,
                         textures=self.dynamic_textures.get(entity.vmesh),
                         roles=ShapeRoles.of(entity.idx, is_looks=not is_pinned, is_debug=False),

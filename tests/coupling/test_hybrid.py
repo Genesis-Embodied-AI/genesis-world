@@ -274,6 +274,48 @@ def test_mesh_mpm_submesh_vertex_colors(tmp_path):
 
 
 @pytest.mark.required
+def test_mesh_mpm_submesh_vertex_colors_render(tmp_path, monkeypatch):
+    def skeletonize(mesh):
+        graph = Graph()
+        left = graph.add_node((-0.1, 0.0, 0.0))
+        right = graph.add_node((0.1, 0.0, 0.0))
+        graph.connect_nodes(left, right)
+        return graph
+
+    monkeypatch.setattr(hybrid_entity, "skeletonization", skeletonize)
+    mesh_file = tmp_path / "colored.obj"
+    meshes = []
+    for x, color in ((-0.12, (255, 0, 0, 255)), (0.12, (0, 0, 255, 255))):
+        mesh = trimesh.creation.box(extents=(0.16, 0.16, 0.16))
+        mesh.apply_translation((x, 0.0, 0.3))
+        mesh.visual.vertex_colors = color
+        meshes.append(mesh)
+    trimesh.Scene({f"box_{i}": mesh for i, mesh in enumerate(meshes)}).export(str(mesh_file))
+
+    scene = gs.Scene(show_viewer=False)
+    camera = scene.add_camera(
+        res=(160, 120),
+        pos=(0.0, -1.2, 0.3),
+        lookat=(0.0, 0.0, 0.3),
+        fov=40,
+    )
+    entity = scene.add_entity(
+        morph=gs.morphs.Mesh(file=str(mesh_file), fixed=True),
+        material=gs.materials.Hybrid(
+            material_rigid=gs.materials.Rigid(),
+            material_soft=gs.materials.MPM.Muscle(sampler="regular"),
+        ),
+    )
+    scene.build()
+    image = tensor_to_array(camera.render(rgb=True)[0])
+    red_pixels = (image[..., 0] > 60) & (image[..., 0] > 2 * image[..., 2].astype(int))
+    blue_pixels = (image[..., 2] > 60) & (image[..., 2] > 2 * image[..., 0].astype(int))
+    assert red_pixels.sum() > 50
+    assert blue_pixels.sum() > 50
+    assert entity.part_soft.n_vverts == sum(len(mesh.vertices) for mesh in meshes)
+
+
+@pytest.mark.required
 def test_mesh_mpm_build_multiple_submeshes(tmp_path):
     scene = gs.Scene(show_viewer=False, mpm_options=gs.options.MPMOptions(particle_size=0.01))
     morph = gs.morphs.Mesh(file="meshes/trashbag_rope.glb", fixed=True)

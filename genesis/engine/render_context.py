@@ -506,7 +506,7 @@ class DynamicMesh(Shape):
     is_active: "torch.Tensor | ArrayRef | None" = dataclasses.field(default=None, metadata=PER_ENV)
     """Whether each environment shows the mesh, None when every environment does."""
     colors: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
-    """The RGBA color of each vertex of a marker in each environment."""
+    """The RGBA color of each vertex in each environment, None to draw with the surface."""
     tint: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
     """The RGBA tint of the mesh in each environment (see 'StaticMeshBatch.tint')."""
     is_ray_target: bool = dataclasses.field(default=False, kw_only=True)
