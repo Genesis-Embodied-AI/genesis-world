@@ -21,7 +21,9 @@ import dataclasses
 import functools
 import inspect
 import weakref
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, NamedTuple, Protocol
 
 import torch
@@ -208,10 +210,11 @@ class TrackedCache:
 
     def get(self) -> tuple[torch.Tensor, ...] | tuple[Any, ...] | None:
         """Return the views of the arrays, None while one of them is neither fresh nor refreshable."""
-        for array in self._arrays:
-            read = _ARRAY_READERS.get(array)
-            if read is not None and not read():
-                return None
+        if _IS_READ_GUARDED.get():
+            for array in self._arrays:
+                read = _ARRAY_READERS.get(array)
+                if read is not None and not read():
+                    return None
         if not gs.use_zerocopy:
             return self._arrays
         if self._views is None:
@@ -471,6 +474,8 @@ class ChangeLog:
         # entry (see 'register_arrays').
         self._arrays: list[Any] = []
         self._entries_arrays: dict[int, tuple[Any, ...]] = {}
+        # The index of the arrays of each entry selecting their environment, as their fields declare it, None if none
+        self._entries_envs_axis: dict[int, int | None] = {}
         weakref.finalize(self, _untrack_arrays, self._arrays)
 
     # ------------------------------------------------------------------------------------
@@ -529,6 +534,7 @@ class ChangeLog:
                 _TRACKED_ARRAYS[array] = (log_ref, entry)
             self._arrays += arrays
             self._entries_arrays[entry] = arrays
+            self._entries_envs_axis[entry] = item.envs_axis
         self._root_entries = tuple(
             entry for entry, kind in enumerate(self._entries_kind) if kind in (DataKind.INFO, DataKind.STATE)
         )
@@ -596,18 +602,18 @@ class ChangeLog:
                 for array in arrays:
                     _ARRAY_READERS[array] = read
 
-    def _reader(self, entry: int) -> Callable[[], bool]:
+    def _reader(self, entry: int) -> Callable[[IndexType | None], bool]:
         """Return the function a read of a derived or scratch array calls first (see '_ARRAY_READERS').
 
         It refreshes the array if it is not fresh and a refresh of its trackable computes it, and tells whether the read
-        goes on, which it does for a refreshable array alone: fresh, or computed by a refresh. A read within a block
-        whose launches go untracked finds the arrays as the block left them (see 'untracked_launches').
+        goes on, which it does for a refreshable array alone: fresh in the environments read, or computed by a refresh.
+        A read within a block of untracked launches finds the arrays as the block left them (see 'untracked_launches').
         """
-        log_ref, launch_tracker = weakref.ref(self), _LAUNCH_TRACKER
+        log_ref, launch_tracker, array = weakref.ref(self), _LAUNCH_TRACKER, self._entries_arrays[entry][0]
         is_scratch = self._entries_kind[entry] == DataKind.SCRATCH
-        has_refresh, invalidated_by = entry in self._entries_refresh, self._entries_invalidated_by[entry]
+        has_refresh = entry in self._entries_refresh
 
-        def read() -> bool:
+        def read(envs_idx: IndexType | None = None) -> bool:
             if launch_tracker.is_suspended and not launch_tracker.is_refreshing:
                 return True
             log = log_ref()
@@ -618,12 +624,12 @@ class ChangeLog:
                     return True
             elif is_scratch:
                 return True
-            production = log._production_of(entry)
             if has_refresh:
+                production = log._production_of(entry)
                 if production is None or production.check()():
                     log._refresh(log._entries_refresh[entry])
                 return True
-            return production is not None and not production.check((), invalidated_by)()
+            return log.is_fresh(array, envs_idx=envs_idx)
 
         return read
 
@@ -650,8 +656,8 @@ class ChangeLog:
             return self._entries_commit_production.get(entry, self._commit_production)
         return self._entries_owner[entry]
 
-    def is_fresh(self, array: Any, *, excluded: tuple[Any, ...] = ()) -> bool:
-        """Whether a tracked array is fresh in every environment, read on the host.
+    def is_fresh(self, array: Any, *, excluded: tuple[Any, ...] = (), envs_idx: IndexType | None = None) -> bool:
+        """Whether a tracked array is fresh in some environments, read on the host.
 
         A derived array is fresh until a write of a category it is invalidated by (see 'field'), every category by
         default, reaches an array of the state or of the model it was computed from. A derived array that a refresh
@@ -668,7 +674,27 @@ class ChangeLog:
         excluded : tuple[qd.Tensor, ...], optional
             The arrays whose writes do not count, such as the configuration for a quantity of the static links alone.
             Defaults to ().
+        envs_idx : IndexType | None, optional
+            The environments asked about. None for all of them. An answer for some environments alone synchronizes the
+            device once the array is not fresh in every environment. Defaults to None.
         """
+        if envs_idx is not None:
+            if self.is_fresh(array, excluded=excluded):
+                return True
+            tracked = _tracked_entry(array)
+            if tracked is None:
+                return False
+            entry = tracked[1]
+            if self._entries_kind[entry] in _COMPUTED_KINDS:
+                production = self._production_of(entry)
+            else:
+                production = self._commit_production
+            if production is None:
+                return False
+            # The environments to refresh follow every change of the state, a superset of those where a root of the
+            # array changed in the categories it is invalidated by
+            envs_is_changed = production.envs_to_refresh()
+            return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
         if is_array_fresh is not None:
@@ -1069,9 +1095,68 @@ class TrackableMixin:
 _TRACKED_ARRAYS: dict[Any, tuple["weakref.ref[ChangeLog]", int]] = {}
 
 # The function each read of a derived or scratch array calls first, which refreshes it if a refresh of its trackable
-# computes it and tells whether the read goes on, resolved once per array (see 'ChangeLog._reader'). It reaches its
-# change log weakly, as the record above does.
-_ARRAY_READERS: dict[Any, Callable[[], bool]] = {}
+# computes it and tells whether the read of some environments goes on, resolved once per array (see
+# 'ChangeLog._reader'). It reaches its change log weakly, as the record above does.
+_ARRAY_READERS: dict[Any, Callable[[IndexType | None], bool]] = {}
+
+# Whether the reads of the tracked arrays are guarded, which 'no_read_guard' lifts within its block
+_IS_READ_GUARDED: ContextVar[bool] = ContextVar("is_read_guarded", default=True)
+
+
+@contextmanager
+def no_read_guard() -> Iterator[None]:
+    """Lift the read guard within the block, the tracked arrays being read as they stand (see 'qd_to_torch').
+
+    A copy of the data itself, such as a checkpoint or the save of a backward pass, holds what the arrays hold, while a
+    consumer of their values reads them current.
+    """
+    token = _IS_READ_GUARDED.set(False)
+    try:
+        yield
+    finally:
+        _IS_READ_GUARDED.reset(token)
+
+
+def maybe_refresh(
+    value: Any, row_mask: IndexType | None = None, col_mask: IndexType | None = None, transpose: bool = False
+) -> bool:
+    """Refresh a quadrants array where a refresh computes it, and tell whether it is fresh in the environments read.
+
+    An untracked array counts as fresh, and so does every array within a 'no_read_guard' block.
+
+    Parameters
+    ----------
+    value : qd.Tensor | qd.Field | qd.Ndarray
+        The array.
+    row_mask : IndexType | None, optional
+        The rows the read selects, as 'qd_to_torch' takes them. Defaults to None.
+    col_mask : IndexType | None, optional
+        The columns the read selects, as 'qd_to_torch' takes them. Defaults to None.
+    transpose : bool, optional
+        Whether the read moves the last index of the array first, as 'qd_to_torch' does. Defaults to False.
+    """
+    if not _IS_READ_GUARDED.get():
+        return True
+    read = _ARRAY_READERS.get(value)
+    if read is None:
+        return True
+    # The environments read are those the mask on the index of the array selecting them names, every one where no mask
+    # does, a transposed read moving the last index of the array first (see '_maybe_transpose').
+    envs_idx = None
+    if row_mask is not None or col_mask is not None:
+        log_ref, entry = _TRACKED_ARRAYS[value]
+        log = log_ref()
+        envs_axis = None if log is None else log._entries_envs_axis[entry]
+        if envs_axis is not None:
+            n_dims = len(value.shape)
+            if n_dims < 2:
+                envs_idx = row_mask if col_mask is None else col_mask
+            else:
+                if transpose:
+                    envs_axis = 0 if envs_axis == n_dims - 1 else envs_axis + 1
+                if envs_axis < 2:
+                    envs_idx = (row_mask, col_mask)[envs_axis]
+    return read(envs_idx)
 
 
 def _untrack_arrays(arrays: list[Any]) -> None:
@@ -1181,7 +1266,7 @@ class _LaunchEffect(NamedTuple):
     # The arrays of the state and of the model the launch reads, by change log
     roots: dict["weakref.ref[ChangeLog]", tuple[int, ...]]
     # The key of the production of the computed arrays the launch writes (see 'ChangeLog._produce'), and the position
-    # of its argument 'envs_idx'.
+    # of its argument selecting the environments, 'envs_idx' or the mask 'envs_mask'.
     production_key: object | None
     i_envs: int | None
 
@@ -1247,22 +1332,26 @@ class _LaunchTracker:
         if effect is None:
             return
 
-        for log_ref, entry in effect.reads_refreshed:
-            log = log_ref()
-            if log is not None and _effective_kind(log, entry) == DataKind.DERIVED:
-                production = log._production_of(entry)
-                if production is None or production.check()():
-                    log._refresh(log._entries_refresh[entry])
-        # A guarded method returns None in place of a launch reading what no refresh can compute (see 'guard_reads')
-        if _guard_depth > 0 and _refresh_depth == 0:
+        # A launch within a block lifting the read guard reads the arrays as they stand (see 'no_read_guard')
+        is_read_guarded = _IS_READ_GUARDED.get()
+        if is_read_guarded:
+            for log_ref, entry in effect.reads_refreshed:
+                log = log_ref()
+                if log is not None and _effective_kind(log, entry) == DataKind.DERIVED:
+                    production = log._production_of(entry)
+                    if production is None or production.check()():
+                        log._refresh(log._entries_refresh[entry])
+        envs_idx = None if effect.i_envs is None else args[effect.i_envs]
+        # A guarded method returns None in place of a launch reading what no refresh can compute in the environments it
+        # runs over (see 'guard_reads')
+        if _guard_depth > 0 and _refresh_depth == 0 and is_read_guarded:
             for log_ref, entry in effect.reads_computed:
                 log = log_ref()
-                if log is not None and not _ARRAY_READERS[log._entries_arrays[entry][0]]():
+                if log is not None and not _ARRAY_READERS[log._entries_arrays[entry][0]](envs_idx):
                     raise _UnreadableArray
         # The launches of a refresh are tracked whatever the block running it
         if self.is_suspended and _refresh_depth == 0:
             return
-        envs_idx = None if effect.i_envs is None else args[effect.i_envs]
         for write in effect.writes:
             log = write.log()
             if log is not None:
@@ -1336,7 +1425,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
             roots.setdefault(log, []).append(entry)
     roots = {weakref.ref(log): tuple(entries) for log, entries in roots.items()}
     is_producing = any([write.entries_computed for write in writes])
-    i_envs = names.index("envs_idx") if "envs_idx" in names else None
+    i_envs = next((i for i, name in enumerate(names) if name in ("envs_idx", "envs_mask")), None)
     return _LaunchEffect(
         tuple(writes), reads_computed, reads_refreshed, roots, object() if is_producing else None, i_envs
     )
@@ -1352,11 +1441,10 @@ def _install_launch_tracker() -> None:
     # Quadrants autograd tape entered after the build empties, leaving every launch untracked.
     if runtime.target_tape is None:
         runtime.target_tape = _LAUNCH_TRACKER
-        qd_to_torch.register_readers(_ARRAY_READERS)
 
 
 class untracked_launches:
-    """Run a block or a method without recording what its launches write, for a caller recording it through a commit.
+    """Run a block or a method without recording what its launches write, for a caller recording it at once.
 
     A commit records the block as one write, whose results are fresh once it is over, while its launches compute the
     derived arrays the next ones read, which a launch tracked alone would refresh first, the analysis reporting more
@@ -1572,7 +1660,9 @@ def guard_reads(method: Callable[..., Any]) -> Callable[..., Any]:
 
     The launch is skipped, as a copy to the host of such an array returns None (see 'qd_to_torch'), so that a getter
     computing its output with a kernel, such as the accelerations of the links in their own frame, returns None until
-    the next step computes what it reads. The launches of a refresh are never skipped.
+    the next step computes what it reads. A kernel taking the environments it runs over ('envs_idx') reads the arrays in
+    those environments alone. The launches of a refresh are never skipped, nor those within a block lifting the read
+    guard (see 'no_read_guard').
     """
 
     @functools.wraps(method)

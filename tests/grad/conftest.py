@@ -14,8 +14,9 @@ with lazy_imports():
     import quadrants as qd
 
     import genesis as gs
+    from genesis.engine.state_change import no_read_guard
     from genesis.grad.bridge import LaunchRecorder
-    from genesis.utils.misc import no_read_guard, qd_to_torch
+    from genesis.utils.misc import qd_to_torch
 
 
 @pytest.fixture(autouse=True)
