@@ -1,8 +1,12 @@
-"""Selectors of the links, geoms and vertices of an entity, which an entity spec selects parts of it with."""
+"""Selectors of the entities of a scene and of their links, geoms and vertices, which entity specs and sensors take."""
 
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from enum import IntEnum
 from fnmatch import fnmatchcase
 from functools import reduce
-from typing import Annotated, Self
+from typing import TYPE_CHECKING, Annotated, Any, Self
 
 import numpy as np
 
@@ -14,24 +18,109 @@ from genesis.typing import IArrayType, PositiveFloat, StrArrayType, StrictInt, V
 
 from .options import Options
 
+if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.scene import Scene
+    from genesis.engine.solvers.base_solver import Solver
+
+
+# The scenes, solvers and entities that narrow the selectors resolved within the block, outermost first
+_ACTIVE_SCOPES: ContextVar[tuple["Scene | Solver | gs.engine.entities.Entity", ...]] = ContextVar(
+    "indices_scopes", default=()
+)
+
+
+class _ScopeLevel(IntEnum):
+    SCENE = 0
+    SOLVER = 1
+    ENTITY = 2
+
+
+def _get_scope_level(owner: "Scene | Solver | gs.engine.entities.Entity") -> _ScopeLevel:
+    if isinstance(owner, gs.engine.scene.Scene):
+        return _ScopeLevel.SCENE
+    if isinstance(owner, gs.engine.solvers.base_solver.Solver):
+        return _ScopeLevel.SOLVER
+    if isinstance(owner, gs.engine.entities.Entity):
+        return _ScopeLevel.ENTITY
+    gs.raise_exception(f"A scope is a scene, a solver or an entity, got {type(owner).__name__}.")
+
+
+def _get_scope_owner(*levels: _ScopeLevel) -> "Scene | Solver | gs.engine.entities.Entity | None":
+    return next((owner for owner in reversed(_ACTIVE_SCOPES.get()) if _get_scope_level(owner) in levels), None)
+
+
+@contextmanager
+def scope(owner: "Scene | Solver | gs.engine.entities.Entity | None") -> Iterator[None]:
+    """Narrow the selectors resolved within the block to a scene, a solver or an entity.
+
+    A scope narrows the selectors of a lower level than its own and leaves the others: a ``gs.indices.Entity`` selects
+    among the entities of the innermost scene or solver scope, and a ``gs.indices.Link`` among the links of the
+    innermost entity scope. A nested scope narrows the one enclosing it, a solver of its scene or an entity of its
+    solver. A scene gives its scope to the selectors resolved as it builds.
+
+    Parameters
+    ----------
+    owner : Scene | Solver | Entity | None
+        The scene, the solver or the entity to narrow to, None for no scope.
+    """
+    scopes = _ACTIVE_SCOPES.get()
+    if owner is not None:
+        if scopes:
+            parent = scopes[-1]
+            level, parent_level = _get_scope_level(owner), _get_scope_level(parent)
+            if parent_level >= level:
+                gs.raise_exception(
+                    "A nested scope narrows the one enclosing it: a scene, then a solver, then an entity."
+                )
+            if parent_level == _ScopeLevel.SCENE:
+                is_inside = owner in parent.entities if level == _ScopeLevel.ENTITY else owner in parent.sim.solvers
+            else:
+                is_inside = owner.solver is parent
+            if not is_inside:
+                owner_str = f"entity '{owner.name}'" if level == _ScopeLevel.ENTITY else type(owner).__name__
+                gs.raise_exception(f"The {owner_str} lies outside of the {type(parent).__name__} in scope.")
+        scopes = (*scopes, owner)
+    token = _ACTIVE_SCOPES.set(scopes)
+    try:
+        yield
+    finally:
+        _ACTIVE_SCOPES.reset(token)
+
 
 class _Selection(Options):
-    """A selector of the parts of an entity, which an entity spec selects with (see ``gs.entities.Rigid.select``).
+    """A selector of the entities of a scene or of the parts of an entity, which entity specs and sensors take.
 
-    Selectors of one type combine with ``|``, holding the parts either holds, and with ``&``, holding the parts both
-    hold. A combination keeps its members as given and resolves them as the entity is added.
+    Selectors of one type combine with ``|``, holding what either holds, and with ``&``, holding what both hold. A
+    combination keeps its members as given and resolves them as it resolves (see ``gs.entities.Rigid.select``). Given
+    to the constructor of another type of selector, a selector converts into it, such as
+    ``gs.indices.Link(gs.indices.Entity.named("floor"))``: it resolves first, and its result converts one step as the
+    selector holding it resolves.
     """
 
     model_config = ConfigDict(frozen=True)
 
     members: Annotated[tuple[Self, ...], Field(min_length=2, strict=False)] | None = None
     is_intersection: StrictBool = False
+    source: "_Selection | None" = None
+
+    def __init__(self, source: "_Selection | None" = None, /, **data: Any) -> None:
+        if source is not None:
+            data["source"] = source
+        super().__init__(**data)
 
     @model_validator(mode="after")
     def _check_members(self) -> Self:
         if self.is_intersection and self.members is None:
             gs.raise_exception("An intersection of selectors takes members.")
+        if self.source is not None and not isinstance(self.source, self._get_source_types()):
+            gs.raise_exception(f"gs.{get_public_name(type(self))} converts no gs.{get_public_name(type(self.source))}.")
         return self
+
+    @staticmethod
+    def _get_source_types() -> "tuple[type[_Selection], ...]":
+        # The types of selector a selector of this type converts, which it resolves one step further
+        return ()
 
     def __or__(self, other: Self) -> Self:
         return self._combine(other, is_intersection=False)
@@ -42,13 +131,16 @@ class _Selection(Options):
     def _combine(self, other: Self, is_intersection: bool) -> Self:
         if type(other) is not type(self):
             return NotImplemented
-        # A combination of the same operator flattens, so that 'a | b | c' holds three members
+        # A combination of the same operator flattens, so that 'a | b | c' holds three members, unless it converts
+        # another selector that its members resolve in
         members = [
             member
             for selector in (self, other)
             for member in (
                 selector.members
-                if selector.members is not None and selector.is_intersection == is_intersection
+                if selector.members is not None
+                and selector.is_intersection == is_intersection
+                and selector.source is None
                 else (selector,)
             )
         ]
@@ -60,15 +152,23 @@ class _Selection(Options):
 
 
 class Link(_Selection):
-    """Select the links of an entity by name, or the links of the subtrees under some links (see ``named``)."""
+    """Select the links of an entity by name, or the links of the subtrees under some links (see ``named``).
+
+    It resolves among the links of the entity in scope (see ``gs.indices.scope``). Given an entity selector, it selects
+    the link of each of its entities, and raises as it resolves on an entity holding several links or none, while
+    ``gs.indices.KinematicEntity.select`` selects some links of each entity. Combined with an entity selector, it
+    selects links, the entity selector converting into a link selector.
+    """
 
     names: Annotated[StrArrayType, Field(min_length=1)] | None = None
     is_subtree: StrictBool = False
 
     @model_validator(mode="after")
     def _check_single_selection(self) -> Self:
-        if (self.names is None) == (self.members is None):
-            gs.raise_exception("gs.indices.Link takes names, or members combined with '|' or '&'.")
+        if (self.names is None) == (self.members is None) and (self.names is not None or self.source is None):
+            gs.raise_exception(
+                "gs.indices.Link takes names, members combined with '|' or '&', or the selector it converts."
+            )
         return self
 
     @classmethod
@@ -91,7 +191,71 @@ class Link(_Selection):
         """
         return cls(names=names, is_subtree=True)
 
+    @staticmethod
+    def _get_source_types() -> "tuple[type[_Selection], ...]":
+        return (Entity,)
+
+    def _combine(self, other: "_Selection", is_intersection: bool) -> Self:
+        # A combination narrows, an entity selector converting into a link selector
+        return super()._combine(Link(other) if isinstance(other, Entity) else other, is_intersection)
+
+    def __ror__(self, other: "_Selection") -> Self:
+        return Link(other)._combine(self, is_intersection=False) if isinstance(other, Entity) else NotImplemented
+
+    def __rand__(self, other: "_Selection") -> Self:
+        return Link(other)._combine(self, is_intersection=True) if isinstance(other, Entity) else NotImplemented
+
+    def resolve(self) -> "list[KinematicLink]":
+        """Return the links that this selector selects.
+
+        Without a selector to convert, it selects among the links of the entity in scope (see ``gs.indices.scope``), a
+        link name meaning nothing outside of an entity, so resolving with no entity in scope raises.
+
+        Returns
+        -------
+        links : list[KinematicLink]
+            The selected links, entity after entity, each in the order of its links.
+        """
+        if self.source is not None:
+            links = []
+            for item in self.source.resolve():
+                # A link converts into itself
+                if not isinstance(item, gs.engine.entities.Entity):
+                    links.append(item)
+                elif not issubclass(item.solver.entity_selector_cls, KinematicEntity):
+                    gs.raise_exception(f"Entity '{item.name}' holds no links.")
+                elif self.names is not None or self.members is not None:
+                    links.extend(item.links[i_l] for i_l in self._resolve_in(item))
+                elif item.n_links != 1:
+                    gs.raise_exception(
+                        f"Entity '{item.name}' holds {item.n_links} links, so it converts into no single link. Select "
+                        "some with gs.indices.KinematicEntity.named(...).select(...)."
+                    )
+                else:
+                    links.extend(item.links)
+            return links
+        if self.members is not None:
+            members_links = [member.resolve() for member in self.members]
+            links_by_idx = {link.idx: link for member_links in members_links for link in member_links}
+            if self.is_intersection:
+                links_idx = set.intersection(*({link.idx for link in member_links} for member_links in members_links))
+                return [link for i_l, link in links_by_idx.items() if i_l in links_idx]
+            return list(links_by_idx.values())
+        entity = _get_scope_owner(_ScopeLevel.ENTITY)
+        if entity is None:
+            gs.raise_exception(
+                "gs.indices.Link selects links within an entity, and none is in scope. Select the links of an entity "
+                "with gs.indices.KinematicEntity.named(...).select(...)."
+            )
+        return [entity.links[i_l] for i_l in self._resolve_in(entity)]
+
     def _resolve(self, links_path: list[tuple[str, ...]]) -> np.ndarray:
+        # The links of the entity the caller resolves in, which a selector converting another one never selects
+        if self.source is not None:
+            gs.raise_exception("A gs.indices.Link converting another selector selects the links of other entities.")
+        return self._resolve_paths(links_path)
+
+    def _resolve_paths(self, links_path: list[tuple[str, ...]]) -> np.ndarray:
         if self.names is None:
             assert self.members is not None
             return self._resolve_members([member._resolve(links_path) for member in self.members])
@@ -109,6 +273,129 @@ class Link(_Selection):
             for link_names in links_name_checked
         ]
         return np.flatnonzero(is_selected)
+
+    def _resolve_in(self, entity: "gs.engine.entities.rigid_entity.KinematicEntity") -> np.ndarray:
+        # The path of a link holds the names from the root of its tree down to it, parents preceding children. The
+        # parent of the base link of an entity attached to another one lies outside of the entity, which roots the path.
+        links_path: list[tuple[str, ...]] = []
+        for link in entity.links:
+            i_p = link.parent_idx - entity.link_start
+            links_path.append((*(links_path[i_p] if 0 <= i_p < len(links_path) else ()), link.name))
+        return self._resolve_paths(links_path)
+
+
+class Entity(_Selection):
+    """Select the entities of a scene by name.
+
+    It resolves among the entities of the scene or solver in scope (see ``gs.indices.scope``), so the entities it
+    selects may be added after the selector is written. Given a selector of links or of other entities, it selects the
+    entities holding them. A sequence of selectors selects the union of its items, in the order its items select them.
+    """
+
+    names: Annotated[StrArrayType, Field(min_length=1)] | None = None
+
+    @model_validator(mode="after")
+    def _check_single_selection(self) -> Self:
+        if sum(value is not None for value in (self.names, self.members, self.source)) != 1:
+            gs.raise_exception(
+                f"gs.{get_public_name(type(self))} takes names, members combined with '|' or '&', or the selector it "
+                "converts."
+            )
+        return self
+
+    @classmethod
+    def named(cls, *names: str) -> Self:
+        """Select the entities of the given names.
+
+        A name is an exact entity name or a glob pattern such as 'box*', matched case-sensitively. A name matching no
+        entity raises as the selector resolves.
+        """
+        return cls(names=names)
+
+    @staticmethod
+    def _get_source_types() -> "tuple[type[_Selection], ...]":
+        return (Entity, Link)
+
+    def resolve(self) -> "list[gs.engine.entities.Entity]":
+        """Return the entities that this selector selects among those in scope (see ``gs.indices.scope``).
+
+        Returns
+        -------
+        entities : list[Entity]
+            The selected entities, in the order of the entities in scope.
+        """
+        entities = self._get_scope_entities()
+        return [entities[i_e] for i_e in self._resolve(entities)]
+
+    @staticmethod
+    def _get_scope_entities() -> "Sequence[gs.engine.entities.Entity]":
+        owner = _get_scope_owner(_ScopeLevel.SCENE, _ScopeLevel.SOLVER)
+        if owner is None:
+            gs.raise_exception(
+                "gs.indices.Entity selects among the entities of a scene or a solver, and none is in scope."
+            )
+        return owner.entities
+
+    def _get_selected_mask(self, entities: "Sequence[gs.engine.entities.Entity]") -> list[bool]:
+        if self.source is not None:
+            # A selector converting another one selects the entities holding what the other one selects
+            entities_selected = {
+                item if isinstance(item, gs.engine.entities.Entity) else item.entity for item in self.source.resolve()
+            }
+            entities_is_selected = [entity in entities_selected for entity in entities]
+        else:
+            unknown_names = [name for name in self.names if not any(fnmatchcase(e.name, name) for e in entities)]
+            if unknown_names:
+                gs.raise_exception(
+                    f"No entity matches {unknown_names}. Existing entities: {[e.name for e in entities]}."
+                )
+            entities_is_selected = [any(fnmatchcase(e.name, name) for name in self.names) for e in entities]
+        # A selector selects the entities of the solvers declaring it or one of its subclasses (see 'Solver')
+        for entity, is_selected in zip(entities, entities_is_selected):
+            entity_selector_cls = entity.solver.entity_selector_cls
+            if is_selected and not issubclass(entity_selector_cls, type(self)):
+                gs.raise_exception(
+                    f"Entity '{entity.name}' belongs to the {type(entity.solver).__name__}, whose entities "
+                    f"gs.indices.{entity_selector_cls.__name__} selects, and gs.indices.{type(self).__name__} excludes."
+                )
+        return entities_is_selected
+
+    def _resolve(self, entities: "Sequence[gs.engine.entities.Entity]") -> np.ndarray:
+        # The indices of the selected entities among the entities
+        if self.members is not None:
+            return self._resolve_members([member._resolve(entities) for member in self.members])
+        return np.flatnonzero(self._get_selected_mask(entities))
+
+
+class KinematicEntity(Entity):
+    """Select the entities of a kinematic or rigid solver by name, or some of their links (see ``select``)."""
+
+    def select(self, selector: Link) -> Link:
+        """Select the given links of each selected entity, combined with '|' or '&' to select several."""
+        if selector.source is not None:
+            gs.raise_exception("gs.indices.KinematicEntity selects links by name, which select no other entity.")
+        return selector.model_copy(update={"source": self})
+
+
+class RigidEntity(KinematicEntity):
+    """Select the entities of a rigid solver by name, or some of their links (see ``gs.indices.KinematicEntity``).
+
+    Given a selector of other entities, it raises as it resolves on an entity of another solver.
+    """
+
+
+class _SolverLink(_Selection):
+    """The link of a raw index among the links of the solver in scope, which deprecated sensor options take."""
+
+    idx: Annotated[StrictInt, Field(ge=0)]
+
+    def resolve(self) -> "list[KinematicLink]":
+        solver = _get_scope_owner(_ScopeLevel.SOLVER)
+        if solver is None:
+            gs.raise_exception("A raw link index designates a link of a solver, and none is in scope.")
+        if self.idx >= solver.n_links:
+            gs.raise_exception(f"Link index {self.idx} is out of range [0, {solver.n_links}).")
+        return [solver.links[self.idx]]
 
 
 class _OrdinalIndex(_Selection):

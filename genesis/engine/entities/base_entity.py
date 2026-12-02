@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.base_solver import Solver
+    from genesis.options.sensors.options import SensorOptions
 
 
 @dataclass
@@ -59,6 +60,8 @@ class Entity(BuildableMixin, RBC):
         # An entity built from several morphs, the variants of a heterogeneous entity, holds the primary one here
         self._morph = spec.morphs[0]
         self._surface = desc.surface
+        # The sensors attached to the entity or to its links, in the order they were added
+        self._sensors: "gs.List[Sensor]" = gs.List()
 
         names = {entity.name for entity in entities if entity.name is not None}
         if spec.name is not None:
@@ -143,10 +146,27 @@ class Entity(BuildableMixin, RBC):
         """
         return self._name
 
+    @gs.assert_unbuilt
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this entity (see ``Scene.add_sensor``).
+
+        Parameters
+        ----------
+        options : SensorOptions
+            The options for the sensor, describing it relative to this entity.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which ``sensors`` lists from then on.
+        """
+        return self._scene.add_sensor(self, options)
+
     @property
     def sensors(self) -> "gs.List[Sensor]":
-        """List of sensors attached to this entity."""
-        return self._solver.sim.sensor_manager.get_sensors_by_entity(self._idx)
+        """List of sensors attached to this entity, as a copy."""
+        return gs.List(self._sensors)
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
@@ -167,7 +187,7 @@ class Entity(BuildableMixin, RBC):
             For each sensor class with at least one sensor on this entity, a tensor of shape
             (B, [history,] entity_cache_size_for_class).
         """
-        return self._solver.sim.sensor_manager.read_sensors(entity_idx=self._idx, envs_idx=envs_idx)
+        return self._scene.read_sensors(envs_idx, self._idx)
 
     def _get_global_idx(self, idx_local, idx_local_max, idx_global_start=0, *, unsafe=False, batched_idx=False):
         if idx_local is None:

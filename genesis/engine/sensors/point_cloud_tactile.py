@@ -32,6 +32,7 @@ from .base_sensor import (
     SimpleSensorMetadata,
     func_sensor_link_motion,
     func_sensor_link_pose,
+    resolve_links_idx,
 )
 from .probe import (
     ProbeSensorMetadataMixin,
@@ -67,8 +68,6 @@ _ELASTOMER_RAYCAST_QUERY_DIST = 0.1
 if TYPE_CHECKING:
     from genesis.options.sensors import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
-
-    from .sensor_manager import SensorManager
 
 
 def _n_sample_points_per_link(n_sample_points: int | list | tuple, n_links: int) -> list[int]:
@@ -563,8 +562,8 @@ class PointCloudTactileSharedMetadata(ProbeSensorMetadataMixin, RigidSensorMetad
 class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointCloudTactileSharedMetadata](
     ProbeSensorMixin[PointCloudTactileSensorMetadataMixinT]
 ):
-    def __init__(self, options: "SensorOptions", idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: "SensorOptions"):
+        super().__init__(options)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
         # in the frame of their link, and whether each environment holds each point.
         self._debug_pc_links_idx: torch.Tensor | None = None
@@ -577,9 +576,11 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
         super().build()
 
         pc_start_row = self._shared_metadata.pc_pos_link.shape[0]
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            tracked_links_idx = resolve_links_idx(self._options.track_link_idx)
         idx_cat, pos_cat, nrm_cat, active_cat = _sample_track_links_point_cloud_tensors(
             self._shared_metadata.solver,
-            np.asarray(self._options.track_link_idx, dtype=gs.np_int),
+            np.asarray(tracked_links_idx, dtype=gs.np_int),
             self._options.n_sample_points,
             self._options.use_visual_mesh,
         )
@@ -686,10 +687,8 @@ class ProximityTaxelSensor(
     # Two channel groups: force xyz followed by torque xyz (probe-major within each group).
     _taxel_channel_groups: int = 2
 
-    def __init__(
-        self, options: ProximityTaxelOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: ProximityTaxelOptions):
+        super().__init__(options)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 
@@ -1643,10 +1642,8 @@ class ElastomerTaxelSensor(
     RigidSensorMixin[ElastomerTaxelSensorMetadata],
     SimpleSensor[ElastomerTaxelSensorOptions, RaycastContext, ElastomerTaxelSensorMetadata],
 ):
-    def __init__(
-        self, options: ElastomerTaxelSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: ElastomerTaxelSensorOptions):
+        super().__init__(options)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
         # non-degenerate spacing use the FFT dilation path; strictly irregular grids still take that path with
         # averaged metadata and only emit a warning.
@@ -1675,13 +1672,13 @@ class ElastomerTaxelSensor(
 
         solver = self._shared_metadata.solver
         B = self._manager.n_envs_
-        if self._link is None:
+        if self.link is None:
             gs.raise_exception("ElastomerTaxel must be attached to a rigid link with collision geometry.")
         # The class-wide contact_depth_query backend is resolved by ContactDepthQuerySensorMixin.build.
 
         elastomer_geom_start_row = self._shared_metadata.elastomer_geom_idx.shape[0]
         elastomer_geom_idx, elastomer_geom_active_envs_mask = _collect_collision_geom_idx(
-            solver, np.asarray((self._link.idx,), dtype=gs.np_int)
+            solver, np.asarray((self.link_idx,), dtype=gs.np_int)
         )
         self._shared_metadata.elastomer_geom_idx = concat_with_tensor(
             self._shared_metadata.elastomer_geom_idx, elastomer_geom_idx, expand=(elastomer_geom_idx.shape[0],)
@@ -1698,7 +1695,9 @@ class ElastomerTaxelSensor(
             expand=(1,),
         )
 
-        track_link_idx = np.asarray(self._options.track_link_idx, dtype=gs.np_int)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            tracked_links_idx = resolve_links_idx(self._options.track_link_idx)
+        track_link_idx = np.asarray(tracked_links_idx, dtype=gs.np_int)
         geom_start_row = self._shared_metadata.track_geom_idx.shape[0]
         geom_idx, geom_active_envs_mask = _collect_collision_geom_idx(solver, track_link_idx)
         self._shared_metadata.track_geom_idx = concat_with_tensor(

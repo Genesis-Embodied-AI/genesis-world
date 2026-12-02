@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import torch
 
@@ -21,9 +21,6 @@ from .base_sensor import (
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
-
-if TYPE_CHECKING:
-    from .sensor_manager import SensorManager
 
 
 @qd.kernel(fastcache=True)
@@ -124,21 +121,14 @@ class IMUReturnType(NamedTuple):
 
 
 class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, None, IMUSharedMetadata, IMUReturnType]):
-    def __init__(
-        self,
-        options: IMUOptions,
-        idx: int,
-        shared_context,
-        shared_metadata: IMUSharedMetadata,
-        manager: "SensorManager",
-    ):
+    def __init__(self, options: IMUOptions):
         # FIXME: Resolution should be made private in mixin, so that it cannot be set by the user directly.
         options.resolution = options.acc_resolution + options.gyro_resolution + options.mag_resolution
         options.bias = options.acc_bias + options.gyro_bias + options.mag_bias
         options.random_walk = options.acc_random_walk + options.gyro_random_walk + options.mag_random_walk
         options.noise = options.acc_noise + options.gyro_noise + options.mag_noise
 
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options)
 
     @gs.assert_built
     def set_acc_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
@@ -241,8 +231,8 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
                     (0.005, options.debug_mag_color, (StateChange.GEOMETRY,)),
                 )
             )
-        link_pos = self._link.get_pos(envs_idx, relative=False)
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_pos = self.link.get_pos(envs_idx, relative=False)
+        link_quat = self.link.get_quat(envs_idx, relative=False)
         # The offsets hold a row in a scene without parallel environments too
         sensor_envs_idx = self._sanitize_envs_idx(envs_idx)
         offset_pos = self._shared_metadata.offsets_pos[sensor_envs_idx, self._idx]

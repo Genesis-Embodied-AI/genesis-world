@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import IntEnum
-from typing import TYPE_CHECKING
+from typing import ClassVar
 
 import torch
 
@@ -8,6 +8,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import DynamicMesh, Shape
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import DynState
@@ -16,13 +17,13 @@ from genesis.options.sensors import TemperatureGrid as TemperatureGridOptions, T
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
 from genesis.utils.ring_buffer import TensorRingBuffer
 
-from .base_sensor import RigidSensorMetadataMixin, RigidSensorMixin, SimpleSensor, SimpleSensorMetadata
-
-if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
-
-    from .sensor_manager import SensorManager
-
+from .base_sensor import (
+    RigidSensorMetadataMixin,
+    RigidSensorMixin,
+    SimpleSensor,
+    SimpleSensorMetadata,
+    resolve_links_idx,
+)
 
 STEFAN_BOLTZMANN = 5.670374419e-8  # W / (m²·K⁴)
 KELVIN_OFFSET = 273.15
@@ -509,12 +510,11 @@ class TemperatureGridSensor(
     RigidSensorMixin[TemperatureGridSensorMetadata],
     SimpleSensor[TemperatureGridOptions, None, TemperatureGridSensorMetadata, TemperatureGridSensorMetadata],
 ):
-    def __init__(
-        self, options: TemperatureGridOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    _anchor_entity_cls = frozenset({RigidEntity})
 
-        self._link: "RigidLink | None" = None
+    def __init__(self, options: TemperatureGridOptions):
+        super().__init__(options)
+
         self._debug_t_min: float = self._options.debug_temperature_range[0]
         self._debug_t_range: float = self._options.debug_temperature_range[1] - self._debug_t_min
         # The vertices of the top face of each cell of the grid in the frame of the link, in the order of the cells
@@ -538,8 +538,16 @@ class TemperatureGridSensor(
             self._shared_metadata.link_to_material_idx = torch.full(
                 (solver.n_links,), -1, dtype=gs.tc_int, device=gs.device
             )
-        # Rebuild the merged material properties dict.
-        self._shared_metadata.properties_dict.update(self._options.properties_dict)
+        # Rebuild the merged material properties dict, by global link index, the default properties under key -1
+        properties_dict = {} if self._options.default_properties is None else {-1: self._options.default_properties}
+        with gs.indices.scope(solver), gs.indices.scope(self.entity):
+            for selector, props in self._options.properties_dict.items():
+                # The deprecated key -1 holds the default properties
+                for link_idx in (-1,) if selector == -1 else resolve_links_idx((selector,)):
+                    if link_idx in properties_dict:
+                        gs.raise_exception(f"Several keys of 'properties_dict' select the link of index {link_idx}.")
+                    properties_dict[link_idx] = props
+        self._shared_metadata.properties_dict.update(properties_dict)
         self._shared_metadata.link_material_properties = torch.empty(
             (len(_PropIdx), len(self._shared_metadata.properties_dict)), dtype=gs.tc_float, device=gs.device
         )
@@ -557,10 +565,14 @@ class TemperatureGridSensor(
             )
             if prop_idx >= 0:
                 self._shared_metadata.link_to_material_idx[prop_idx] = i
-        assert self._link.idx in self._shared_metadata.properties_dict or -1 in self._shared_metadata.properties_dict, (
-            f"Temperature properties for the attached link index {self._link.idx} should be provided"
-            " in properties_dict, or use key -1 for default properties for all links."
-        )
+        if (
+            self.link_idx not in self._shared_metadata.properties_dict
+            and -1 not in self._shared_metadata.properties_dict
+        ):
+            gs.raise_exception(
+                f"TemperatureGrid takes the properties of the link '{self.link.name}' it is attached to, in "
+                "'properties_dict' or 'default_properties'."
+            )
         if self._options.simulate_all_link_temperatures:
             self._shared_metadata.simulate_all_link_temps = True
             if len(self._shared_metadata.link_temps) == 0:
@@ -591,13 +603,12 @@ class TemperatureGridSensor(
                 self._shared_metadata.link_temps.copy_(base_T_per_link.unsqueeze(0).expand(n_batches, -1))
 
         # Per-sensor properties
-        assert self._link is not None
-        aabb_world = self._link.get_AABB()
+        aabb_world = self.link.get_AABB()
         if aabb_world.ndim == 2:
             aabb_world = aabb_world.unsqueeze(0)  # (1, 2, 3)
         aabb_min_w = aabb_world[0, 0]  # (3,)
         aabb_max_w = aabb_world[0, 1]  # (3,)
-        link_pos, link_quat = self._link.get_pos(relative=False), self._link.get_quat(relative=False)
+        link_pos, link_quat = self.link.get_pos(relative=False), self.link.get_quat(relative=False)
         if link_pos.ndim == 2:
             link_pos, link_quat = link_pos[0], link_quat[0]
         aabb_min_local = gu.inv_transform_by_trans_quat(aabb_min_w, link_pos, link_quat)
@@ -817,7 +828,7 @@ class TemperatureGridSensor(
             colors = torch.zeros((*verts_shape, 4), dtype=gs.tc_float, device=gs.device)
             # The cells follow the link, and their colors the temperatures
             invalidated_by = {
-                self._link.entity.solver: (StateChange.GEOMETRY,),
+                self.link.entity.solver: (StateChange.GEOMETRY,),
                 self: (StateChange.MODEL,),
                 self._shared_metadata: (StateChange.DYNAMICS,),
             }
@@ -827,8 +838,8 @@ class TemperatureGridSensor(
                     faces, surface=None, verts=verts, colors=colors, is_active=is_active, invalidated_by=invalidated_by
                 ),
             )
-        link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+        link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+        link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
         temps = self.read_ground_truth(envs_idx).reshape((*link_pos.shape[:-2], -1))
         t_range = self._debug_t_range if self._debug_t_range > 0.0 else 1.0
         temps_rel = ((temps - self._debug_t_min) / t_range).clamp(0.0, 1.0)

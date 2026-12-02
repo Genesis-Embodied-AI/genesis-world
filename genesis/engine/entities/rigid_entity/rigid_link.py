@@ -13,7 +13,9 @@ from .description import KinematicLinkDescription, RigidGeomDescription, RigidLi
 from .rigid_geom import RigidGeom, RigidVisGeom
 
 if TYPE_CHECKING:
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.rigid import RigidSolver
+    from genesis.options.sensors.options import SensorOptions
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -323,6 +325,26 @@ class KinematicLink(BuildableMixin, RBC):
         The local index of the link in the entity.
         """
         return self._idx - self._entity.link_start
+
+    @gs.assert_unbuilt
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this link.
+
+        The options describe the sensor relative to the link, so the same options attach the same sensor to the same
+        link of any identical entity.
+
+        Parameters
+        ----------
+        options : SensorOptions
+            The options for the sensor, whose offsets are taken in the frame of the link.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which the ``sensors`` of the entity of the link list from then on.
+        """
+        return self._entity.scene.add_sensor(self, options)
 
     @property
     def is_fixed(self):
