@@ -733,6 +733,7 @@ def test_mesh_wall_thickness():
 def test_cubic_spline_1d(tol):
     rng = np.random.default_rng(0)
     xs = np.linspace(-1.0, 12.0, 53)
+    # SciPy's not-a-knot spline reduces to the line through two knots and the parabola through three
     for n_knots in range(2, 9):
         knots_x = np.cumsum(rng.uniform(0.5, 1.5, n_knots))
         knots_y = rng.standard_normal((n_knots, 3))
