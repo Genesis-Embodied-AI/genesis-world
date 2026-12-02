@@ -256,9 +256,9 @@ class SurfaceDistanceProbeSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        link: "KinematicLink | None",
+        anchor: "KinematicLink | None",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
         self._nearest_points_slice: slice | None = None
 
     def _get_return_format(self) -> tuple[int, ...]:

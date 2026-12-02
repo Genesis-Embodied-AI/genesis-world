@@ -45,18 +45,18 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
         shared_context: None,
         shared_metadata: JointTorqueSensorMetadata,
         manager: "SensorManager",
-        link: "KinematicLink",
+        anchor: "KinematicLink",
     ):
         # Resolve dofs_idx_local=None to the full DOF range before super().__init__(), because _get_return_format() is
         # called inside the base constructor and needs the final DOF count.
         if options.dofs_idx_local is None:
-            options.dofs_idx_local = tuple(range(link.entity.n_dofs))
-        if link is not link.entity.base_link:
+            options.dofs_idx_local = tuple(range(anchor.entity.n_dofs))
+        if anchor is not anchor.entity.base_link:
             gs.logger.warning(
-                f"JointTorque measures the joints of the whole entity '{link.entity.name}', whatever link it is added to. "
+                f"JointTorque measures the joints of the whole entity '{anchor.entity.name}', whatever link it is added to. "
                 "Add it with 'entity.add_sensor(...)'."
             )
-        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 
     def _get_return_format(self) -> tuple[int, ...]:
         return (len(self._options.dofs_idx_local),)
@@ -73,7 +73,7 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
         dofs_idx = torch.tensor(
-            [self._link.entity.dof_start + i for i in self._options.dofs_idx_local],
+            [self._anchor.entity.dof_start + i for i in self._options.dofs_idx_local],
             dtype=gs.tc_int,
             device=gs.device,
         )

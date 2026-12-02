@@ -516,9 +516,9 @@ class TemperatureGridSensor(
         shared_context,
         shared_metadata,
         manager: "SensorManager",
-        link: "KinematicLink",
+        anchor: "KinematicLink",
     ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager, link)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, anchor)
 
         self._debug_t_min: float = self._options.debug_temperature_range[0]
         self._debug_t_range: float = self._options.debug_temperature_range[1] - self._debug_t_min
@@ -562,8 +562,10 @@ class TemperatureGridSensor(
             )
             if prop_idx >= 0:
                 self._shared_metadata.link_to_material_idx[prop_idx] = i
-        assert self._link.idx in self._shared_metadata.properties_dict or -1 in self._shared_metadata.properties_dict, (
-            f"Temperature properties for the attached link index {self._link.idx} should be provided"
+        assert (
+            self._anchor.idx in self._shared_metadata.properties_dict or -1 in self._shared_metadata.properties_dict
+        ), (
+            f"Temperature properties for the attached anchor index {self._anchor.idx} should be provided"
             " in properties_dict, or use key -1 for default properties for all links."
         )
         if self._options.simulate_all_link_temperatures:
@@ -596,13 +598,13 @@ class TemperatureGridSensor(
                 self._shared_metadata.link_temps.copy_(base_T_per_link.unsqueeze(0).expand(n_batches, -1))
 
         # Per-sensor properties
-        assert self._link is not None
-        aabb_world = self._link.get_AABB()
+        assert self._anchor is not None
+        aabb_world = self._anchor.get_AABB()
         if aabb_world.ndim == 2:
             aabb_world = aabb_world.unsqueeze(0)  # (1, 2, 3)
         aabb_min_w = aabb_world[0, 0]  # (3,)
         aabb_max_w = aabb_world[0, 1]  # (3,)
-        link_pos, link_quat = self._link.get_pos(relative=False), self._link.get_quat(relative=False)
+        link_pos, link_quat = self._anchor.get_pos(relative=False), self._anchor.get_quat(relative=False)
         if link_pos.ndim == 2:
             link_pos, link_quat = link_pos[0], link_quat[0]
         aabb_min_local = gu.inv_transform_by_trans_quat(aabb_min_w, link_pos, link_quat)
@@ -822,7 +824,7 @@ class TemperatureGridSensor(
             colors = torch.zeros((*verts_shape, 4), dtype=gs.tc_float, device=gs.device)
             # The cells follow the link, and their colors the temperatures
             invalidated_by = {
-                self._link.entity.solver: (StateChange.GEOMETRY,),
+                self._anchor.entity.solver: (StateChange.GEOMETRY,),
                 self: (StateChange.MODEL,),
                 self._shared_metadata: (StateChange.DYNAMICS,),
             }
@@ -832,8 +834,8 @@ class TemperatureGridSensor(
                     faces, surface=None, verts=verts, colors=colors, is_active=is_active, invalidated_by=invalidated_by
                 ),
             )
-        link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+        link_pos = self._anchor.get_pos(envs_idx, relative=False)[..., None, :]
+        link_quat = self._anchor.get_quat(envs_idx, relative=False)[..., None, :]
         temps = self.read_ground_truth(envs_idx).reshape((*link_pos.shape[:-2], -1))
         t_range = self._debug_t_range if self._debug_t_range > 0.0 else 1.0
         temps_rel = ((temps - self._debug_t_min) / t_range).clamp(0.0, 1.0)

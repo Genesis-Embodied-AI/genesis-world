@@ -64,12 +64,12 @@ class SensorManager(BuildableMixin, BatchedMixin):
         self._entity_slice_in_class: dict[type["Sensor"], dict[int, slice]] = {}
         self._max_history_by_class: dict[type["Sensor"], int] = {}
 
-    def create_sensor(self, sensor_options: "SensorOptions", link: "KinematicLink | None") -> "Sensor":
+    def create_sensor(self, sensor_options: "SensorOptions", anchor: "KinematicLink | None") -> "Sensor":
         """Create the sensor of the given options, attached to the link, or static if None."""
         # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
         # free to attach the same sensor to another entity
         sensor_options = sensor_options.model_copy(deep=True)
-        sensor_options._validate(self._sim, None if link is None else link.entity)
+        sensor_options._validate(self._sim, None if anchor is None else anchor.entity)
         sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
         self._sensors_by_type.setdefault(sensor_cls, [])
         if sensor_cls not in self._sensors_metadata:
@@ -86,7 +86,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
                 self._shared_contexts.get(context_cls),
                 self._sensors_metadata[sensor_cls],
                 self,
-                link,
+                anchor,
             )
         self._sensors_by_type[sensor_cls].append(sensor)
         return sensor

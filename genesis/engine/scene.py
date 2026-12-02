@@ -664,7 +664,7 @@ class Scene(BuildableMixin, RBC):
             sensor_options, link = sensor_options._pop_deprecated_indices(self.entities)
             if link is not None:
                 return link.add_sensor(sensor_options)
-        return self._sim.sensor_manager.create_sensor(sensor_options, link=None)
+        return self._sim.sensor_manager.create_sensor(sensor_options, anchor=None)
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
