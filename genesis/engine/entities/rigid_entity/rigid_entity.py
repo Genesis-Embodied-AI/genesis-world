@@ -628,7 +628,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
     @gs.assert_unbuilt
     def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
         """
-        Attach a sensor to the base link of this entity (see ``RigidLink.add_sensor``).
+        Attach a sensor to the base link of this entity (see ``KinematicLink.add_sensor``).
 
         Parameters
         ----------

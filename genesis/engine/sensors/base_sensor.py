@@ -683,7 +683,7 @@ class _LinkAttachedSensorMixin(BuildableMixin):
     """
     Common boilerplate for sensors attached to a link.
 
-    Holds the python-side ``_link`` reference, concatenates per-sensor pos/euler offsets into shared metadata at build
+    Registers the link the sensor is anchored to, concatenates per-sensor pos/euler offsets into shared metadata at build
     time, and exposes ``set_{pos,quat}_offset``. Subclasses implement ``_register_link`` to record the link mapping in
     solver-specific shared-metadata shape (single tensor for ``RigidSensorMixin``, per-solver buckets for
     ``KinematicSensorMixin``).

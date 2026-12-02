@@ -160,7 +160,7 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
-    The offsets of the sensor are taken in the frame of the link it is added to (see ``RigidLink.add_sensor``), so the
+    The offsets of the sensor are taken in the frame of the link it is added to (see ``KinematicLink.add_sensor``), so the
     same options attach the same sensor to the same link of any identical entity. The links of other entities that
     some sensors filter or track are global indices of the rigid solver. A sensor added with ``Scene.add_sensor`` is
     static, its offsets taken in the world frame.
@@ -179,7 +179,7 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
 
     pos_offset: Vec3FType = (0.0, 0.0, 0.0)
     euler_offset: Vec3FType = (0.0, 0.0, 0.0)
-    entity_idx: StrictInt | None = None
+    entity_idx: Annotated[StrictInt, Field(ge=-1)] | None = None
     link_idx_local: NonNegativeInt | None = None
 
 

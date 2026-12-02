@@ -661,12 +661,13 @@ class Scene(BuildableMixin, RBC):
             The options for the sensor.
         """
         if isinstance(sensor_options, KinematicSensorOptionsMixin) and sensor_options.entity_idx is not None:
-            gs.logger.warning(
-                "'entity_idx' is deprecated. Add the sensor through its entity: 'entity.add_sensor(...)'."
-            )
             entity_idx = sensor_options.entity_idx
             sensor_options = sensor_options.model_copy(update={"entity_idx": None})
+            # -1 was the value of a static sensor, which takes no entity
             if entity_idx >= 0:
+                gs.logger.warning(
+                    "'entity_idx' is deprecated. Add the sensor through its entity: 'entity.add_sensor(...)'."
+                )
                 if entity_idx >= len(self.entities) or not isinstance(self.entities[entity_idx], KinematicEntity):
                     gs.raise_exception(f"No entity at index {entity_idx} takes sensors.")
                 return self.entities[entity_idx].add_sensor(sensor_options)
