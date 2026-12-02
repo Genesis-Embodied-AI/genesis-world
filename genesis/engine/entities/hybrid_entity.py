@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING, NamedTuple, Self
 
 import numpy as np
 import torch
-
 import trimesh
 
 import genesis as gs
@@ -23,7 +22,7 @@ from genesis.utils.hybrid import (
     skeletonization,
     trimesh_to_gelmesh,
 )
-from genesis.utils.mesh import load_mesh
+from genesis.utils.mesh import Y_UP_TRANSFORM, load_mesh
 
 from .base_entity import Entity, EntityDescription
 
@@ -110,7 +109,7 @@ class HybridEntityDescription(EntityDescription):
             # instantiate soft part
             part_soft = add_part(spec=gs.entities.MPM(morph=morph, material=material_soft, surface=surface))
 
-            # load mesh in the same way as the soft entity
+            # The skeleton generator works in the mesh file's frame.
             mesh = load_mesh(morph.file)
 
             # instantiate rigid part
@@ -532,8 +531,16 @@ def default_func_instantiate_rigid_from_soft(
     # add rigid entity
     mesh_center = (mesh.vertices.max(0) + mesh.vertices.min(0)) / 2.0
     offset = (graph_pos[src_node] - mesh_center) * morph.scale
-    pos_rigid = morph.pos + offset.astype(gs.np_float, copy=False)
-    quat_rigid = morph.quat
+    pos_rigid, quat_rigid = gu.transform_pos_quat_by_trans_quat(
+        np.array(morph.offset_pos, dtype=gs.np_float),
+        np.array(morph.offset_quat, dtype=gs.np_float),
+        np.array(morph.pos, dtype=gs.np_float),
+        np.array(morph.quat, dtype=gs.np_float),
+    )
+    if not morph.file_meshes_are_zup:
+        # The soft mesh is converted on load, while the skeleton is still in the file frame.
+        quat_rigid = gu.transform_quat_by_quat(gu.R_to_quat(Y_UP_TRANSFORM[:3, :3].T), quat_rigid)
+    pos_rigid += gu.transform_by_quat(offset, quat_rigid)
     scale_rigid = morph.scale
     morph_rigid = gs.morphs.URDF(file=urdf, pos=pos_rigid, quat=quat_rigid, scale=scale_rigid, fixed=morph.fixed)
     return gs.entities.Rigid(morph=morph_rigid, material=material_rigid, surface=surface)

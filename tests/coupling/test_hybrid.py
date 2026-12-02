@@ -1,7 +1,6 @@
 import numpy as np
 import pytest
 import torch
-
 import trimesh
 
 import genesis as gs
@@ -182,7 +181,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
 
 
 @pytest.mark.required
-def test_mesh_mpm_build(show_viewer):
+def test_mesh_mpm_build(show_viewer, tol):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, -0.5),
@@ -195,22 +194,31 @@ def test_mesh_mpm_build(show_viewer):
         material_rigid=gs.materials.Rigid(),
         material_soft=gs.materials.MPM.Muscle(),
     )
-    ducks = [
-        scene.add_entity(
-            morph=gs.morphs.Mesh(
-                file="meshes/duck.obj",
-                scale=0.15,
-                pos=(pos_x, 0.0, 0.0),
-            ),
-            material=material,
-        )
-        for pos_x in (-0.25, 0.25)
-    ]
+    duck_z_up = scene.add_entity(
+        morph=gs.morphs.Mesh(file="meshes/duck.obj", scale=0.1, pos=(-0.25, 0.0, 0.0), euler=(180.0, 0.0, 0.0)),
+        material=material,
+    )
+    duck_y_up = scene.add_entity(
+        morph=gs.morphs.Mesh(
+            file="meshes/duck.obj",
+            file_meshes_are_zup=False,
+            scale=0.1,
+            pos=(0.25, 0.0, 0.0),
+            offset_euler=(90.0, 0.0, 0.0),
+        ),
+        material=material,
+    )
     scene.build()
 
-    for duck in ducks:
+    for duck in (duck_z_up, duck_y_up):
         assert scene.entities[duck.idx] is duck
         assert duck.part_rigid.material.needs_coup
+
+    position_delta = np.array((0.5, 0.0, 0.0))
+    assert_allclose(
+        duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, tol=tol
+    )
+    assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, tol=tol)
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup
