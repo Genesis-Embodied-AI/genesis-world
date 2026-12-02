@@ -161,10 +161,10 @@ class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
     Use this base for sensors whose output is purely kinematic and does not depend on physics-derived quantities like
     contact forces or inertial dynamics.
 
-    The offsets of the sensor are taken in the frame of the link it is added to (see ``KinematicLink.add_sensor``), so the
-    same options attach the same sensor to the same link of any identical entity. The links of other entities that
-    some sensors filter or track are global indices of the rigid solver. A sensor added with ``Scene.add_sensor`` is
-    static, its offsets taken in the world frame.
+    The offsets of the sensor are taken in the frame of the link it is added to (see ``KinematicLink.add_sensor``), so
+    the same options attach the same sensor to the same link of any identical entity. The links of other entities that
+    some sensors filter or track are selectors, which resolve as the scene builds. A sensor added with
+    ``Scene.add_sensor`` is static, its offsets taken in the world frame.
 
     Parameters
     ----------
@@ -722,8 +722,8 @@ class SurfaceDistanceProbe(
     The read() output will provide the distances, and the nearest points can be accessed with `sensor.nearest_points`.
 
     Attached to a rigid entity link. Takes a list of local probe positions and the links to track; for each probe,
-    outputs the distance and nearest point (world frame) to the closest mesh surface among the tracked links. If no mesh is within max_range, reports max_range and the probe
-    position as nearest point.
+    outputs the distance and nearest point (world frame) to the closest mesh surface among the tracked links. If no
+    mesh is within max_range, reports max_range and the probe position as nearest point.
 
     Parameters
     ----------

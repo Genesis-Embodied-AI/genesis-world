@@ -69,7 +69,7 @@ class Entity(BuildableMixin, RBC):
             self._name = spec.name
         else:
             self._name = f"{self._get_morph_identifier()}_{uid.short()}"
-        # Whether the user named the entity, which then designates it in any scene, while a generated name embeds the uid
+        # Whether the user named the entity, which then designates it in any scene. A generated name embeds the uid.
         self._has_given_name = spec.name is not None
         # The digest of the spec of an unnamed entity, computed on first use (see '_selector')
         self._spec_digest: str | None = None
