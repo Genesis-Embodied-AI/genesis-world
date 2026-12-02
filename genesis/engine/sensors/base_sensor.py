@@ -322,6 +322,8 @@ class Sensor(
         """
         # Set first, since the builds of the derived sensors call their own guarded accessors
         self._is_built = True
+        # The entities the options designate may be added after the sensor, so their links resolve as the scene builds
+        self._options._resolve_links(self._anchor, self._manager.sim.rigid_solver.entities)
         # The setters of the sensor change its model, which the readings of the latest step no longer follow
         self.changelog = ChangeLog(self._manager.n_envs_)
         self._shared_metadata.delays_ts = concat_with_tensor(

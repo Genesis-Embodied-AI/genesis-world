@@ -46,30 +46,30 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
             simulate_all_link_temperatures=False,
             draw_debug=True,
             grid_size=GRID_SIZE,
-            properties_dict={
-                platform.base_link_idx: TemperatureProperties(
+            properties={
+                platform: TemperatureProperties(
                     base_temperature=BASE_TEMP,
                     conductivity=400.0,
                     density=2000.0,
                     specific_heat=1.0,
                     emissivity=0.95,
                 ),
-                hot_box.base_link_idx: TemperatureProperties(
+                hot_box: TemperatureProperties(
                     base_temperature=BASE_TEMP + 100.0,
                     conductivity=200.0,
                     density=3000.0,
                     specific_heat=1.0,
                     emissivity=0.1,
                 ),
-                # default properties; should apply to the cold box
-                -1: TemperatureProperties(
-                    base_temperature=BASE_TEMP - 100.0,
-                    conductivity=150.0,
-                    density=8000.0,
-                    specific_heat=1.0,
-                    emissivity=0.2,
-                ),
             },
+            # The properties of the cold box, which no key selects
+            default_properties=TemperatureProperties(
+                base_temperature=BASE_TEMP - 100.0,
+                conductivity=150.0,
+                density=8000.0,
+                specific_heat=1.0,
+                emissivity=0.2,
+            ),
         )
     )
     with pytest.raises(gs.GenesisException, match="attaches to an entity"):
@@ -144,8 +144,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
         gs.sensors.TemperatureGrid(
             grid_size=(1, 1, 1),
             ambient_temperature=BASE_TEMP,
-            properties_dict={
-                hot_link_idx: gs.sensors.TemperatureProperties(
+            properties={
+                hot_box: gs.sensors.TemperatureProperties(
                     base_temperature=HOT_BASE,
                     conductivity=200.0,
                     density=2000.0,
@@ -159,8 +159,8 @@ def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
     sensor2 = cold_box.add_sensor(
         gs.sensors.TemperatureGrid(
             grid_size=(1, 1, 1),
-            properties_dict={
-                cold_link_idx: gs.sensors.TemperatureProperties(
+            properties={
+                cold_box: gs.sensors.TemperatureProperties(
                     base_temperature=COLD_BASE,
                     conductivity=200.0,
                     density=2000.0,

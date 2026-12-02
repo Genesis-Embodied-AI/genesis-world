@@ -1,3 +1,4 @@
+import glob
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, ClassVar
 
@@ -8,6 +9,7 @@ import genesis as gs
 from genesis.engine.materials.base import Material
 from genesis.options.surfaces import Surface
 from genesis.repr_base import RBC
+from genesis.utils import serialization
 from genesis.utils.misc import BuildableMixin
 
 if TYPE_CHECKING:
@@ -67,6 +69,10 @@ class Entity(BuildableMixin, RBC):
             self._name = spec.name
         else:
             self._name = f"{self._get_morph_identifier()}_{uid.short()}"
+        # Whether the user named the entity, which then designates it in any scene, while a generated name embeds the uid
+        self._has_given_name = spec.name is not None
+        # The digest of the spec of an unnamed entity, computed on first use (see 'selector')
+        self._spec_digest: str | None = None
         self._spec = spec._held_copy(update={"name": self._name})
         # The scene names an entity as it is added, so the description takes the spec recording that name
         desc.spec = self._spec
@@ -114,6 +120,20 @@ class Entity(BuildableMixin, RBC):
         They hold the morph and the surface given to the scene, the morph taking the defaults the entity resolves.
         """
         return self._spec
+
+    @property
+    def selector(self) -> "gs.indices.Entity":
+        """The selector designating this entity in any scene built alike, whatever the order entities are added in.
+
+        It selects the entity by its name when the user gave one, and by the digest of the fields the user gave in its
+        spec otherwise. Sensors convert an entity passed in place of a selector into it.
+        """
+        if self._has_given_name:
+            # Escaped, since a name may hold the characters of a glob pattern
+            return gs.indices.Entity.named(glob.escape(self._name))
+        if self._spec_digest is None:
+            self._spec_digest = serialization.digest({"spec": self._spec.model_copy(update={"name": None})})
+        return gs.indices.Entity.spec(self._spec_digest)
 
     @property
     def material(self) -> Material:

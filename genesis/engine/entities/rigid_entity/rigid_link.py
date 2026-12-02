@@ -1,3 +1,4 @@
+import glob
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -320,6 +321,12 @@ class KinematicLink(BuildableMixin, RBC):
         The global index of the link's root link in the RigidSolver.
         """
         return self._root_idx
+
+    @property
+    def selector(self) -> "gs.indices.Entity":
+        """The selector designating this link in any scene built alike, through the selector of its entity."""
+        # Escaped, since a link name may hold the characters of a glob pattern
+        return self._entity.selector.select(gs.indices.Link.named(glob.escape(self.name)))
 
     @property
     def idx_local(self):

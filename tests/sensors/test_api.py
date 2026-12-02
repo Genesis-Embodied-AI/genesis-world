@@ -491,13 +491,11 @@ def test_add_and_read_all_registered_sensors():
             (gs.sensors.SurfaceDistanceProbe, gs.sensors.ProximityTaxel, gs.sensors.ElastomerTaxel),
         ):
             sensor_kwargs.update(
-                track_link_idx=(sphere.base_link_idx,),
+                tracked=sphere,
             )
         if issubclass(option_cls, gs.sensors.TemperatureGrid):
             sensor_kwargs.update(
-                properties_dict={
-                    -1: gs.sensors.TemperatureProperties(),
-                },
+                default_properties=gs.sensors.TemperatureProperties(),
             )
 
         if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):

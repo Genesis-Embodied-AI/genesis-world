@@ -1,8 +1,8 @@
-"""Selectors of the links, geoms and vertices of an entity, which an entity spec selects parts of it with."""
+"""Selectors of the entities of a scene and of their links, geoms and vertices, which entity specs and sensors take."""
 
 from fnmatch import fnmatchcase
 from functools import reduce
-from typing import Annotated, Self
+from typing import TYPE_CHECKING, Annotated, Self
 
 import numpy as np
 
@@ -13,6 +13,9 @@ from genesis.repr_base import get_public_name
 from genesis.typing import IArrayType, PositiveFloat, StrArrayType, StrictInt, Vec3FType
 
 from .options import Options
+
+if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity import KinematicEntity
 
 
 class _Selection(Options):
@@ -109,6 +112,79 @@ class Link(_Selection):
             for link_names in links_name_checked
         ]
         return np.flatnonzero(is_selected)
+
+    def _resolve_in(self, entity: "KinematicEntity") -> np.ndarray:
+        """Return the global indices of the links selected among those of the entity."""
+        # The path of a link holds the names from the root of its tree down to it, parents preceding children
+        links_path: list[tuple[str, ...]] = []
+        for link in entity.links:
+            i_p = link.parent_idx - entity.link_start
+            links_path.append((*(links_path[i_p] if link.parent_idx >= 0 else ()), link.name))
+        return self._resolve(links_path) + entity.link_start
+
+
+class Entity(_Selection):
+    """Select the entities of a scene by name or by spec, and some of their links (see ``select``).
+
+    Sensors take it to designate the links of other entities, such as the links whose contacts a contact sensor
+    ignores. It resolves as the scene builds, so the entities it selects may be added after the sensor.
+    """
+
+    names: Annotated[StrArrayType, Field(min_length=1)] | None = None
+    spec_digest: str | None = None
+    links: Link | None = None
+
+    @model_validator(mode="after")
+    def _check_single_selection(self) -> Self:
+        if sum(selection is not None for selection in (self.names, self.spec_digest, self.members)) != 1:
+            gs.raise_exception("gs.indices.Entity takes names, a spec digest, or members combined with '|' or '&'.")
+        if self.links is not None and self.members is not None:
+            gs.raise_exception("Select links on each member of a combination of gs.indices.Entity.")
+        return self
+
+    @classmethod
+    def named(cls, *names: str) -> Self:
+        """Select the entities of the given names.
+
+        A name is an exact entity name or a glob pattern such as 'box*', matched case-sensitively. A name matching no
+        entity raises as the scene builds.
+        """
+        return cls(names=names)
+
+    @classmethod
+    def spec(cls, digest: str) -> Self:
+        """Select the unnamed entity whose spec has the given digest (see ``gs.engine.entities.Entity.selector``).
+
+        The digest covers the fields the user gave in the spec, so it designates the same entity whatever the order
+        entities are added in. It raises as the scene builds when no unnamed entity or several of them match, since
+        identical entities are told apart by nothing but their add order: name them instead.
+        """
+        return cls(spec_digest=digest)
+
+    def select(self, selector: Link) -> Self:
+        """Select the given links of each selected entity, rather than all of them."""
+        return self.model_copy(update={"links": selector})
+
+    def _resolve(self, entities: "list[KinematicEntity]") -> np.ndarray:
+        """Return the global indices of the links selected among those of the entities."""
+        if self.members is not None:
+            return self._resolve_members([member._resolve(entities) for member in self.members])
+        if self.names is not None:
+            entities_selected = [e for e in entities if any(fnmatchcase(e.name, name) for name in self.names)]
+            unknown_names = [name for name in self.names if not any(fnmatchcase(e.name, name) for e in entities)]
+            if unknown_names:
+                gs.raise_exception(
+                    f"No entity matches {unknown_names}. Existing entities: {[e.name for e in entities]}."
+                )
+        else:
+            entities_selected = [e for e in entities if e.selector.spec_digest == self.spec_digest]
+            if len(entities_selected) != 1:
+                gs.raise_exception(
+                    f"{len(entities_selected)} unnamed entities match the spec digest '{self.spec_digest}', instead of "
+                    "one. Name the entity to select it."
+                )
+        links = Link.named("*") if self.links is None else self.links
+        return np.concatenate([links._resolve_in(entity) for entity in entities_selected])
 
 
 class _OrdinalIndex(_Selection):

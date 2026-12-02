@@ -165,7 +165,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_filter_link_idx(show_viewer, tol):
+def test_filtered_links(show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, -10.0),
@@ -174,9 +174,6 @@ def test_filter_link_idx(show_viewer, tol):
             show_FPS=False,
         ),
         show_viewer=show_viewer,
-    )
-    floor = scene.add_entity(
-        morph=gs.morphs.Plane(),
     )
     box_on_floor = scene.add_entity(
         morph=gs.morphs.Box(
@@ -191,15 +188,20 @@ def test_filter_link_idx(show_viewer, tol):
         ),
     )
     sensor = box_on_floor.add_sensor(gs.sensors.Contact())
-    sensor_filtered = box_on_floor.add_sensor(
-        gs.sensors.Contact(
-            filter_link_idx=(floor.link_start,),
-        )
-    )
     force_sensor = box_on_floor.add_sensor(gs.sensors.ContactForce())
+    # The selector designates the floor before it is added
     force_sensor_filtered = box_on_floor.add_sensor(
         gs.sensors.ContactForce(
-            filter_link_idx=(floor.link_start,),
+            filtered=gs.indices.Entity.named("fl*"),
+        )
+    )
+    floor = scene.add_entity(
+        morph=gs.morphs.Plane(),
+        name="floor",
+    )
+    sensor_filtered = box_on_floor.add_sensor(
+        gs.sensors.Contact(
+            filtered=floor,
         )
     )
     scene.build(n_envs=2)
@@ -214,9 +216,9 @@ def test_filter_link_idx(show_viewer, tol):
     data = sensor.read()
     filtered_data = sensor_filtered.read()
     assert data[0], "Contact sensor should detect contact with the floor"
-    assert not filtered_data[0], "Contact sensor with filter_link_idx should filter out contact with the floor"
+    assert not filtered_data[0], "Contact sensor filtering the floor should ignore contact with it"
     assert data[1], "Contact sensor should detect contact with the box"
-    assert filtered_data[1], "Contact sensor with filter_link_idx should still detect contact with the box"
+    assert filtered_data[1], "Contact sensor filtering the floor should still detect contact with the box"
 
     force = force_sensor.read()
     force_filtered = force_sensor_filtered.read()
@@ -230,3 +232,12 @@ def test_filter_link_idx(show_viewer, tol):
     # filtering the floor must change the result
     with np.testing.assert_raises(AssertionError):
         assert_allclose(force[1], force_filtered[1], tol=tol)
+
+    # Identical unnamed entities are told apart by nothing but their add order, so their spec designates neither
+    scene = gs.Scene()
+    box = scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2)))
+    scene.add_entity(gs.morphs.Box(size=(0.2, 0.2, 0.2)))
+    box_sensed = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)))
+    box_sensed.add_sensor(gs.sensors.Contact(filtered=box))
+    with pytest.raises(gs.GenesisException, match="2 unnamed entities match"):
+        scene.build()

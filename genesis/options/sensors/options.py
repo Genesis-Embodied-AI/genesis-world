@@ -33,11 +33,13 @@ from genesis.typing import (
     is_sequence,
 )
 
+from .. import indices
 from ..options import Options
 from .raycaster import DepthCameraPattern, RaycastPattern
 
 if TYPE_CHECKING:
     from genesis.engine.entities import KinematicEntity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.sensors.contact_force import ContactForceSensor, ContactSensor
@@ -56,6 +58,43 @@ else:
         Field(strict=False),
     ]
 CrossCouplingAxisType = RotationMatrixType | UnitIntervalVec3Type | float
+
+
+def _to_links_selectors(value) -> tuple:
+    # An entity or a link passed in place of a selector converts to its selector, which outlives it
+    from genesis.engine.entities.base_entity import Entity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+
+    items = value if isinstance(value, (list, tuple)) else (value,)
+    return tuple(item.selector if isinstance(item, (Entity, KinematicLink)) else item for item in items)
+
+
+LinksSelectorType = Annotated[
+    tuple[indices.Entity | indices.Link, ...], BeforeValidator(_to_links_selectors), Field(strict=False)
+]
+
+
+def _resolve_links_selectors(
+    selectors: tuple["indices.Entity | indices.Link", ...],
+    anchor: "KinematicLink | None",
+    entities: "list[KinematicEntity]",
+) -> tuple[int, ...]:
+    """Return the global indices of the links that the union of the selectors selects, in the order they select them.
+
+    A link selector selects links of the entity of the sensor, and an entity selector links of the given entities.
+    """
+    links_idx = []
+    for selector in selectors:
+        if isinstance(selector, indices.Link):
+            if anchor is None:
+                gs.raise_exception(
+                    "gs.indices.Link selects links of the entity of a sensor, and a static sensor has none. Select the "
+                    "links of an entity with gs.indices.Entity.named(...).select(...)."
+                )
+            links_idx.extend(selector._resolve_in(anchor.entity).tolist())
+        else:
+            links_idx.extend(selector._resolve(entities).tolist())
+    return tuple(dict.fromkeys(links_idx))
 
 
 def _check_len_match(value, expected_len: int, name: str, ref_name: str):
@@ -108,6 +147,10 @@ class SensorOptions[SensorT: "Sensor"](Options):
                     f"{type(self).__name__}: Read delay should be a multiple of the simulation time step. Got "
                     f"{self.delay} and {sim.dt}. Actual read delay will be {delay_ts * sim.dt}."
                 )
+
+    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        # Resolve the links of other entities that the options designate into global link indices, as the scene builds
+        pass
 
 
 class KinematicSensorOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -181,23 +224,66 @@ class ContactFilterOptionsMixin[SensorT: "Sensor"](RigidSensorOptionsMixin[Senso
 
     Parameters
     ----------
+    filtered : gs.indices.Entity | gs.indices.Link | Entity | KinematicLink | sequence of them, optional
+        The links whose contacts with the sensor link are ignored, the sensor behaving as if they were not touching.
+        Use it to scope a reading to a chosen set of contacts (e.g. force on a foot from the ground, excluding
+        self-contact). A ``gs.indices.Link`` selects links of the entity of the sensor, a ``gs.indices.Entity`` links
+        of other entities, and a sequence the union of its items. An entity or a link converts to its ``selector``.
+        Default is empty, so every contact with the sensor link counts.
     filter_link_idx : array-like[int], optional
-        Global rigid link indices (solver link space). Contacts with the sensor link whose other participant is one
-        of these links are ignored: the sensor behaves as if those counterparts were not touching. Use it to scope a
-        reading to a chosen set of contacts (e.g. force on a foot from the ground, excluding self-contact). Default
-        is empty, so every contact with the sensor link counts.
+        Deprecated. Use ``filtered`` instead.
     """
 
+    filtered: LinksSelectorType = ()
     filter_link_idx: OptionalIArrayType = Field(default_factory=tuple)
 
     def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
         super()._validate(sim, entity)
         if self.filter_link_idx:
+            if self.filtered:
+                gs.raise_exception(f"{type(self).__name__} takes 'filtered' or the deprecated 'filter_link_idx'.")
+            gs.logger.warning("'filter_link_idx' is deprecated. Use 'filtered' instead.")
             n_links = sim.rigid_solver.n_links
             if np.any(np.array(self.filter_link_idx) < 0) or np.any(np.array(self.filter_link_idx) >= n_links):
                 gs.raise_exception(
                     f"{type(self).__name__}: filter_link_idx must be in [0, {n_links}). Got {self.filter_link_idx}."
                 )
+
+    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(anchor, entities)
+        if self.filtered:
+            self.filter_link_idx = _resolve_links_selectors(self.filtered, anchor, entities)
+
+
+class TrackedLinksOptionsMixin[SensorT: "Sensor"](SensorOptions[SensorT]):
+    """
+    Shared options for the sensors that measure the geometry of chosen links -- SurfaceDistanceProbe and the point
+    cloud tactile sensors (ElastomerTaxel, ProximityTaxel).
+
+    Parameters
+    ----------
+    tracked : gs.indices.Entity | gs.indices.Link | Entity | KinematicLink | sequence of them, optional
+        The links whose geometry the sensor measures. A ``gs.indices.Link`` selects links of the entity of the sensor,
+        a ``gs.indices.Entity`` links of other entities, and a sequence the union of its items, in the order its items
+        select them. An entity or a link converts to its ``selector``.
+    track_link_idx : array-like[int], optional
+        Deprecated. Use ``tracked`` instead.
+    """
+
+    tracked: LinksSelectorType = ()
+    track_link_idx: OptionalIArrayType = Field(default_factory=tuple)
+
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
+        if self.track_link_idx:
+            if self.tracked:
+                gs.raise_exception(f"{type(self).__name__} takes 'tracked' or the deprecated 'track_link_idx'.")
+            gs.logger.warning("'track_link_idx' is deprecated. Use 'tracked' instead.")
+
+    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(anchor, entities)
+        if self.tracked:
+            self.track_link_idx = _resolve_links_selectors(self.tracked, anchor, entities)
 
 
 class SimpleSensorOptions[SensorT: "Sensor"](SensorOptions[SensorT]):
@@ -423,10 +509,16 @@ class TemperatureGrid(
 
     Parameters
     ----------
+    properties: dict[gs.indices.Entity | gs.indices.Link | Entity | KinematicLink, TemperatureProperties]
+        The temperature-related material properties of the links each key selects. A ``gs.indices.Link`` selects links
+        of the entity of the sensor, a ``gs.indices.Entity`` links of other entities, and an entity or a link converts
+        to its ``selector``. A link selected by several keys raises as the scene builds. This parameter is shared
+        across all Temperature sensors (dicts will be merged).
+    default_properties: TemperatureProperties | None
+        The properties of the links that no key of ``properties`` selects. If omitted, those links are ignored in
+        contacts. This parameter is shared across all Temperature sensors.
     properties_dict: dict[int, TemperatureProperties]
-        A dictionary which maps link indices to their temperature-related material properties. Key `-1` is
-        used as the default for links not present in the dict; if omitted, unlisted links are ignored in contacts.
-        This parameter is shared across all Temperature sensors (dicts will be merged).
+        Deprecated. Use ``properties`` and ``default_properties`` instead.
     ambient_temperature: float
         The ambient temperature in Celsius. Default is 21 degrees C.
         This parameter is shared across all Temperature sensors (the last one set will be used).
@@ -450,6 +542,11 @@ class TemperatureGrid(
         The range of temperatures to visualize in the debug mode. Defaults to (0.0, 100.0).
     """
 
+    properties: Annotated[
+        dict[indices.Entity | indices.Link, TemperatureProperties],
+        BeforeValidator(lambda v: {_to_links_selectors(key)[0]: props for key, props in v.items()}),
+    ] = Field(default_factory=dict)
+    default_properties: TemperatureProperties | None = None
     properties_dict: dict[int, TemperatureProperties] = Field(default_factory=dict)
     ambient_temperature: float | None = None
     convection_coefficient: float | None = None
@@ -460,6 +557,26 @@ class TemperatureGrid(
     sensor_time_constant: NonNegativeFloat = 0.0
     contact_depth_weight: NonNegativeFloat = 1.0
     debug_temperature_range: Vec2FType = (0.0, 100.0)
+
+    def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
+        super()._validate(sim, entity)
+        if self.properties_dict:
+            if self.properties or self.default_properties is not None:
+                gs.raise_exception(
+                    "TemperatureGrid takes 'properties' and 'default_properties' or the deprecated 'properties_dict'."
+                )
+            gs.logger.warning("'properties_dict' is deprecated. Use 'properties' and 'default_properties' instead.")
+
+    def _resolve_links(self, anchor: "KinematicLink | None", entities: "list[KinematicEntity]"):
+        super()._resolve_links(anchor, entities)
+        if self.properties or self.default_properties is not None:
+            properties_dict = {} if self.default_properties is None else {-1: self.default_properties}
+            for selector, props in self.properties.items():
+                for link_idx in _resolve_links_selectors((selector,), anchor, entities):
+                    if link_idx in properties_dict:
+                        gs.raise_exception(f"Several keys of 'properties' select the link of global index {link_idx}.")
+                    properties_dict[link_idx] = props
+            self.properties_dict = properties_dict
 
 
 class IMU(RigidSensorOptionsMixin["IMUSensor"], SimpleSensorOptions["IMUSensor"]):
@@ -563,15 +680,15 @@ class SurfaceDistanceProbe(
     RigidSensorOptionsMixin["SurfaceDistanceProbeSensor"],
     SimpleSensorOptions["SurfaceDistanceProbeSensor"],
     ProbeSensorOptionsMixin["SurfaceDistanceProbeSensor"],
+    TrackedLinksOptionsMixin["SurfaceDistanceProbeSensor"],
 ):
     """
     Surface distance probe that reports nearest distances from probe positions to tracked mesh surfaces.
 
     The read() output will provide the distances, and the nearest points can be accessed with `sensor.nearest_points`.
 
-    Attached to a rigid entity link. Takes a list of local probe positions and a list of global link indices
-    to track; for each probe, outputs the distance and nearest point (world frame) to the closest mesh
-    surface among the tracked links. If no mesh is within max_range, reports max_range and the probe
+    Attached to a rigid entity link. Takes a list of local probe positions and the links to track; for each probe,
+    outputs the distance and nearest point (world frame) to the closest mesh surface among the tracked links. If no mesh is within max_range, reports max_range and the probe
     position as nearest point.
 
     Parameters
@@ -581,12 +698,11 @@ class SurfaceDistanceProbe(
     probe_radius : float | array-like[float]
         Maximum sensing range in meters. When no mesh is within this distance, distance is clamped to the probe
         radius and nearest points is the probe position. Default: 0.5. Also controls the outer debug sphere.
-    track_link_idx : array-like[int]
-        Global link indices (solver link space) whose mesh geoms are used for distance queries.
+    tracked : gs.indices.Entity | gs.indices.Link | Entity | KinematicLink | sequence of them
+        The links whose mesh geoms are used for distance queries (see ``TrackedLinksOptionsMixin``).
     """
 
     probe_radius: PositiveFArrayType | PositiveFloat = 0.5
-    track_link_idx: IArrayType = Field(default_factory=tuple)
 
     def _validate(self, sim: "Simulator", entity: "KinematicEntity | None"):
         super()._validate(sim, entity)

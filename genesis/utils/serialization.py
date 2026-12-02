@@ -617,6 +617,40 @@ def export(path: str | os.PathLike, values: dict) -> None:
             archive.writestr(entry, content)
 
 
+def digest(values: dict) -> str:
+    """Digest the fields the user gave in what 'export' would write of the values, the sources left out.
+
+    An option object contributes the fields the user gave alone, and the schema of the classes is left out, so that the
+    digest survives a field Genesis adds or a default it changes.
+
+    Parameters
+    ----------
+    values : dict
+        The values to digest, named as 'export' takes them.
+
+    Returns
+    -------
+    str
+        The hexadecimal SHA-256 digest.
+    """
+    exported = Exported(values=[], slots={}, stored=[], classes=set())
+    held = _redact_paths({name: _export_value(value, type(value), exported) for name, value in values.items()})
+    pending = [held]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if "given" in node and "values" in node:
+                node["values"] = {name: node["values"][name] for name in node["given"]}
+            pending.extend(node.values())
+        elif isinstance(node, list):
+            pending.extend(node)
+    hasher = hashlib.sha256(json.dumps(held, sort_keys=True).encode())
+    for i_v, array in enumerate(exported.values):
+        hasher.update(f"{i_v}{array.shape}{array.dtype.str}".encode())
+        hasher.update(array.tobytes())
+    return hasher.hexdigest()
+
+
 def load(path: str | os.PathLike, expect: dict) -> dict:
     """Load back what 'export' wrote, each value as the type the caller says it expects.
 

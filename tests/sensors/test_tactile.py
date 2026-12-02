@@ -58,7 +58,7 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
     )
     # Untracked distractor whose surface overlaps the box +y face by DISTRACTOR_PENETRATION (see above); the contact
     # pushes the free box centrally, so it only translates (no torque). It is also closer to the probes than either
-    # tracked sphere, so a bug that ignored track_link_idx and measured every link would change the reading.
+    # tracked sphere, so a bug that ignored the tracked links and measured every link would change the reading.
     sphere3 = scene.add_entity(
         gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
@@ -71,14 +71,14 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=((0.0, 0.0, DISTANCE * 2.0 + SPHERE_RADIUS + WORLD_GAP),),
             probe_radius=MAX_RANGE,
-            track_link_idx=(sphere2.base_link_idx,),
+            tracked=sphere2,
         )
     )
     box_to_spheres_dist_sensor = box.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_local_pos=BOX_PROBE_POS,
             probe_radius=MAX_RANGE,
-            track_link_idx=(sphere1.base_link_idx, sphere2.base_link_idx),
+            tracked=(sphere1, sphere2),
         )
     )
     sphere_to_box_dist_sensor = sphere1.add_sensor(
@@ -89,7 +89,7 @@ def test_surface_distance_sensor_box_sphere(show_viewer, tol, n_envs):
             bias=0.1,
             noise=0.01,
             random_walk=0.01,
-            track_link_idx=(box.base_link_idx,),
+            tracked=box,
         )
     )
     scene.build(n_envs=n_envs)
@@ -296,24 +296,24 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
             draw_debug=show_viewer,
         )
     )
-    # filter_link_idx drops the ground link: only the bottom probe (idx 3) sees the ground, so filtering it must
+    # Filtering the floor drops the ground link: only the bottom probe (idx 3) sees the ground, so filtering it must
     # zero that probe while leaving the sphere-facing top probes (idx 0/2) identical to the unfiltered sensors.
     contact_probe_ground_filtered = box.add_sensor(
         gs.sensors.ContactProbe(
             contact_threshold=CONTACT_THRESHOLD,
-            filter_link_idx=(floor.link_start,),
+            filtered=floor,
             **common_kwargs,
         )
     )
     depth_probe_ground_filtered = box.add_sensor(
         gs.sensors.ContactDepthProbe(
-            filter_link_idx=(floor.link_start,),
+            filtered=floor,
             **common_kwargs,
         )
     )
     taxel_ground_filtered = box.add_sensor(
         gs.sensors.KinematicTaxel(
-            filter_link_idx=(floor.link_start,),
+            filtered=floor,
             **taxel_kwargs,
         )
     )
@@ -711,7 +711,7 @@ def test_filler_probes_radius_zero(show_viewer, tol, n_envs):
 
     elastomer_kwargs = dict(
         probe_local_normal=(0.0, 0.0, -1.0),
-        track_link_idx=(sphere.base_link_idx,),
+        tracked=sphere,
         n_sample_points=600,
         lambda_s=0.0,
         shear_scale=0.0,
@@ -832,7 +832,7 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
         depth_filtered = pad.add_sensor(
             gs.sensors.ContactDepthProbe(
                 contact_depth_query=mode,
-                filter_link_idx=(ball.base_link_idx,),
+                filtered=ball,
                 **common,
             )
         )
@@ -852,7 +852,7 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
                 probe_radius=PROBE_R,
                 probe_local_normal=(0.0, 0.0, 1.0),
                 contact_depth_query=mode,
-                track_link_idx=(ball.base_link_idx,),
+                tracked=ball,
                 n_sample_points=200,
             )
         )
@@ -933,7 +933,7 @@ def test_filtered_contact_survives_prefilter_cap(show_viewer, monkeypatch, n_env
             probe_local_pos=((0.0, 0.0, BOX_SIZE / 2), (0.0, 0.0, -BOX_SIZE / 2)),
             probe_radius=PROBE_RADIUS,
             contact_depth_query="raycast",
-            filter_link_idx=(sphere.base_link_idx,),
+            filtered=sphere,
         )
     )
     scene.build(n_envs=n_envs)
@@ -1174,7 +1174,7 @@ def test_proximity_taxel_crosstalk(show_viewer):
         probe_local_pos=grid_positions.tolist(),
         probe_local_normal=(0.0, 0.0, 1.0),
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(sphere.base_link_idx,),
+        tracked=sphere,
         n_sample_points=3000,
         stiffness=100.0,
         shear_coupling=0.0,
@@ -1252,7 +1252,7 @@ def test_proximity_taxel_twist_torque(show_viewer, tol, n_envs):
         probe_local_pos=grid,
         probe_local_normal=(0.0, 0.0, 1.0),
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(obj.base_link_idx,),
+        tracked=obj,
         n_sample_points=3000,
         stiffness=100.0,
         shear_coupling=0.0,  # isolate the spin term from shear-field-curl torsion
@@ -1334,7 +1334,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             probe_radius=0.06,
             probe_radius_noise=0.1,
             probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=(support.base_link_idx,),
+            tracked=support,
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1347,7 +1347,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             probe_local_pos=((0.0, 0.0, BOX_SIZE - PENETRATION),),
             probe_radius=0.06,
             probe_local_normal=(0.0, 0.0, -1.0),
-            track_link_idx=(support.base_link_idx,),
+            tracked=support,
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1362,7 +1362,7 @@ def test_proximity_sensor_box_on_box(show_viewer, tol, n_envs):
             probe_radius=0.06,
             probe_local_normal=(0.0, 0.0, -1.0),
             probe_gain=GAIN,
-            track_link_idx=(support.base_link_idx,),
+            tracked=support,
             n_sample_points=600,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1439,7 +1439,7 @@ def test_elastomer_sensor_sphere_ground_dilate_shear(show_viewer, tol, n_envs):
         probe_local_pos=probe_local_pos,
         probe_local_normal=probe_local_normal,
         probe_radius=PROBE_RADIUS,
-        track_link_idx=(ground.base_link_idx,),
+        tracked=ground,
         n_sample_points=800,
         lambda_s=0.0,
         draw_debug=show_viewer,
@@ -1552,7 +1552,7 @@ def test_elastomer_sensor_grid_box_sphere(show_viewer, tol, n_envs):
     sensor_kwargs = dict(
         probe_local_normal=(0.0, 0.0, -1.0),
         probe_radius=0.02,
-        track_link_idx=(sphere.base_link_idx,),
+        tracked=sphere,
         n_sample_points=600,
         lambda_s=0.0,
         draw_debug=show_viewer,
@@ -1803,7 +1803,7 @@ def test_heterogeneous_object(show_viewer, tol):
         gs.sensors.ProximityTaxel(
             probe_local_normal=(0.0, 0.0, 1.0),
             probe_radius=0.04,
-            track_link_idx=(obj.base_link_idx,),
+            tracked=obj,
             n_sample_points=800,
             stiffness=100.0,
             shear_coupling=0.0,
@@ -1813,7 +1813,7 @@ def test_heterogeneous_object(show_viewer, tol):
     elastomer_taxel = pad.add_sensor(
         gs.sensors.ElastomerTaxel(
             probe_local_normal=(0.0, 0.0, 1.0),
-            track_link_idx=(obj.base_link_idx,),
+            tracked=obj,
             n_sample_points=800,
             **common,
         )
@@ -1821,7 +1821,7 @@ def test_heterogeneous_object(show_viewer, tol):
     surface_probe = pad.add_sensor(
         gs.sensors.SurfaceDistanceProbe(
             probe_radius=1.0,
-            track_link_idx=(obj.base_link_idx,),
+            tracked=obj,
             **{k: v for k, v in common.items() if k != "probe_radius"},
         )
     )
