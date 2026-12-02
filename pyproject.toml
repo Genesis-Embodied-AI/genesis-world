@@ -118,7 +118,8 @@ dev = [
 render = [
     "pybind11[global]",
     "open3d",
-    "imgui-bundle",
+    # Oldest version the ImGui overlay is validated against
+    "imgui-bundle>=1.6.2",
 ]
 usd = [
     # Used for parsing `.usd` mesh files
