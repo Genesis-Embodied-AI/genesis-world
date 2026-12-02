@@ -1,11 +1,12 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import torch
 
 import quadrants as qd
 
 import genesis as gs
+from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.engine.render_context import Arrows, Points, Shape
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import Contact as ContactSensorOptions
@@ -13,13 +14,17 @@ from genesis.options.sensors import ContactForce as ContactForceSensorOptions
 from genesis.utils.geom import inv_transform_by_quat, qd_inv_transform_by_quat, transform_by_quat
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
 
-from .base_sensor import RigidSensorMetadataMixin, RigidSensorMixin, SimpleSensor, SimpleSensorMetadata
+from .base_sensor import (
+    LinkAttachedSensorMixin,
+    RigidSensorMetadataMixin,
+    RigidSensorMixin,
+    SimpleSensor,
+    SimpleSensorMetadata,
+    resolve_links_idx,
+)
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
     from genesis.engine.solvers import RigidSolver
-
-    from .sensor_manager import SensorManager
 
 
 @qd.func
@@ -143,17 +148,12 @@ class ContactSensorMetadata(ContactFilterMetadataMixin, SimpleSensorMetadata):
     thresholds: torch.Tensor = make_tensor_field((0,))
 
 
-class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetadata]):
+class ContactSensor(LinkAttachedSensorMixin, SimpleSensor[ContactSensorOptions, None, ContactSensorMetadata]):
     """
     Sensor that returns bool based on whether associated RigidLink is in contact.
     """
 
-    def __init__(
-        self, options: ContactSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
-
-        self._link: "RigidLink | None" = None
+    _anchor_entity_cls = frozenset({RigidEntity})
 
     @gs.assert_unbuilt
     def build(self):
@@ -162,15 +162,13 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
         if self._shared_metadata.solver is None:
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
-        entity = self._shared_metadata.solver.entities[self._options.entity_idx]
-        link_idx = self._options.link_idx_local + entity.link_start
-        self._link = entity.links[self._options.link_idx_local]
-
         self._shared_metadata.expanded_links_idx = concat_with_tensor(
-            self._shared_metadata.expanded_links_idx, link_idx, expand=(1,), dim=0
+            self._shared_metadata.expanded_links_idx, self.link_idx, expand=(1,), dim=0
         )
 
-        self._shared_metadata.append_filter(self._options.filter_link_idx)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+        self._shared_metadata.append_filter(filtered_links_idx)
 
         self._shared_metadata.thresholds = concat_with_tensor(
             self._shared_metadata.thresholds, float(self._options.threshold), expand=(1,)
@@ -232,7 +230,7 @@ class ContactSensor(SimpleSensor[ContactSensorOptions, None, ContactSensorMetada
                 ),
             )
         pos, is_active = markers[0].pos, markers[0].is_active
-        pos[envs_idx] = self._link.get_pos(envs_idx, relative=False)[..., None, :]
+        pos[envs_idx] = self.link.get_pos(envs_idx, relative=False)[..., None, :]
         is_active[envs_idx] = self.read(envs_idx)
         return markers
 
@@ -258,6 +256,8 @@ class ContactForceSensor(
     Sensor that returns the total contact force being applied to the associated RigidLink in its local frame.
     """
 
+    _anchor_entity_cls = frozenset({RigidEntity})
+
     @gs.assert_unbuilt
     def build(self):
         super().build()
@@ -272,7 +272,9 @@ class ContactForceSensor(
             self._shared_metadata.max_force, self._options.max_force, expand=(1, 3)
         )
 
-        self._shared_metadata.append_filter(self._options.filter_link_idx)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+        self._shared_metadata.append_filter(filtered_links_idx)
 
     def _get_return_format(self) -> tuple[int, ...]:
         return (3,)
@@ -362,9 +364,9 @@ class ContactForceSensor(
                 ),
             )
         # The force is measured in the frame of the link
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_quat = self.link.get_quat(envs_idx, relative=False)
         pos, vec = markers[0].pos, markers[0].vec
-        pos[envs_idx] = self._link.get_pos(envs_idx, relative=False)[..., None, :]
+        pos[envs_idx] = self.link.get_pos(envs_idx, relative=False)[..., None, :]
         vec[envs_idx] = transform_by_quat(v=self.read(envs_idx) * self._options.debug_scale, quat=link_quat)[
             ..., None, :
         ]

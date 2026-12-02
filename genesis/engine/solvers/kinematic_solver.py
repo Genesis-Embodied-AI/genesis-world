@@ -180,6 +180,7 @@ class KinematicSolver(Solver):
     """
 
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Kinematic
+    entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.KinematicEntity
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True

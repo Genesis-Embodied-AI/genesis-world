@@ -48,8 +48,11 @@ from .states.solvers import SimState, SimulatorCheckpoint, SolverCheckpoint
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity, EntityDescription
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.scene import Scene
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.options.scene import SceneOptions
+    from genesis.options.sensors.options import SensorOptions
     from genesis.options.surfaces import Surface
 
 
@@ -198,6 +201,22 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._entities.append(entity)
         self.scene._desc.entities.append(entity.desc)
         return entity
+
+    def add_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
+        return self._sensor_manager.create_sensor(sensor_options, anchor)
+
+    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
+        """Read the sensors of an entity, or of the whole scene, as a tensor per sensor type (see gs.sensors.types).
+
+        Parameters
+        ----------
+        envs_idx : array-like | int | slice | None
+            Environment selection. Defaults to all environments.
+        entity_idx : int | None
+            The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
+            sensor of the scene.
+        """
+        return self._sensor_manager.read_sensors(entity_idx=entity_idx, envs_idx=envs_idx)
 
     def add_force_field(self, force_field):
         for solver in self._solvers:
@@ -718,9 +737,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         return self._render_context
 
     @property
-    def sensor_manager(self) -> SensorManager:
-        """The manager of the sensors of the scene."""
-        return self._sensor_manager
+    def sensors(self) -> "gs.List[Sensor]":
+        """All the sensors of the scene."""
+        return self._sensor_manager.sensors
 
     @property
     def steps(self) -> torch.Tensor:

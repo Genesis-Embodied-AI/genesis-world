@@ -1,16 +1,14 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import ClassVar
 
 import torch
 
 import genesis as gs
+from genesis.engine.entities.rigid_entity import RigidEntity
 from genesis.options.sensors import JointTorque as JointTorqueOptions
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
 
 from .base_sensor import SimpleSensor, SimpleSensorMetadata
-
-if TYPE_CHECKING:
-    from .sensor_manager import SensorManager
 
 
 @dataclass
@@ -36,23 +34,23 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
     captured implicitly through the constraint-solved acceleration ``qacc``.
     """
 
-    def __init__(
-        self,
-        options: JointTorqueOptions,
-        idx: int,
-        shared_context: None,
-        shared_metadata: JointTorqueSensorMetadata,
-        manager: "SensorManager",
-    ):
-        # Resolve dofs_idx_local=None to the full DOF range before super().__init__(), because _get_return_format() is
-        # called inside the base constructor and needs the final DOF count.
-        if options.dofs_idx_local is None:
-            entity = manager.sim.entities[options.entity_idx]
-            options.dofs_idx_local = tuple(range(entity.n_dofs))
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    _anchor_entity_cls = frozenset({RigidEntity})
+
+    def __init__(self, options: JointTorqueOptions):
+        super().__init__(options)
+        n_dofs = self.entity.n_dofs
+        if n_dofs == 0:
+            gs.raise_exception(f"JointTorque: entity '{self.entity.name}' has no DOFs.")
+        # Every joint of the entity by default
+        if self._options.dofs_idx_local is None:
+            self._options.dofs_idx_local = tuple(range(n_dofs))
+        elif any(not 0 <= i < n_dofs for i in self._options.dofs_idx_local):
+            gs.raise_exception(f"JointTorque: dofs_idx_local contains out-of-range indices for {n_dofs} DOFs.")
 
     def _get_return_format(self) -> tuple[int, ...]:
-        return (len(self._options.dofs_idx_local),)
+        # The base constructor asks for it before the default joints are set
+        dofs_idx_local = self._options.dofs_idx_local
+        return (self.entity.n_dofs if dofs_idx_local is None else len(dofs_idx_local),)
 
     @classmethod
     def _get_cache_dtype(cls) -> torch.dtype:
@@ -65,9 +63,8 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
         if self._shared_metadata.solver is None:
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
-        entity = self._manager.sim.entities[self._options.entity_idx]
         dofs_idx = torch.tensor(
-            [entity.dof_start + i for i in self._options.dofs_idx_local],
+            [self.entity.dof_start + i for i in self._options.dofs_idx_local],
             dtype=gs.tc_int,
             device=gs.device,
         )

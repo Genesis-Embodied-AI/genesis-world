@@ -58,6 +58,7 @@ from genesis.options.entities import EntityT, get_default_surface, get_entity_sp
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
+from genesis.options.sensors.options import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -75,6 +76,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.emitter import Emitter
     from genesis.engine.entities.rigid_entity import RigidEntity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
     from genesis.options.sensors.options import SensorOptions
@@ -646,8 +648,16 @@ class Scene(BuildableMixin, RBC):
 
         self.visualizer.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)
 
+    @overload
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT: ...
+
+    @overload
+    def add_sensor[SensorT: "Sensor"](
+        self, anchor: "Entity | KinematicLink | None", /, options: "SensorOptions[SensorT]"
+    ) -> SensorT: ...
+
     @gs.assert_unbuilt
-    def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
+    def add_sensor(self, anchor=None, /, options=None):
         """
         Add a sensor to the scene.
 
@@ -655,16 +665,44 @@ class Scene(BuildableMixin, RBC):
 
         Parameters
         ----------
-        sensor_options : SensorOptions
-            The options for the sensor.
+        anchor : Entity | KinematicLink, optional
+            The entity the sensor is attached to, or the link of an entity. Omitted or None for a static sensor.
+        options : SensorOptions
+            The options for the sensor, describing it relative to its anchor, so the same options attach the same sensor
+            to any identical entity.
         """
+        # A single argument is the options of the sensor
+        if options is None:
+            anchor, options = None, anchor
+        if anchor is not None:
+            if (anchor if isinstance(anchor, Entity) else anchor.entity).scene is not self:
+                gs.raise_exception("The anchor of the sensor belongs to another scene.")
+            if options.model_fields_set.intersection(("entity_idx", "link_idx_local")):
+                gs.raise_exception(
+                    "The anchor designates what the sensor is attached to, which the deprecated 'entity_idx' and "
+                    "'link_idx_local' would designate a second time. Leave them unset."
+                )
+        elif isinstance(options, KinematicSensorOptionsMixin) and options.entity_idx >= 0:
+            # FIXME: Legacy path designating the link of the sensor by the deprecated 'entity_idx' and 'link_idx_local',
+            # to remove along with them.
+            if options.entity_idx >= len(self.entities) or not isinstance(
+                self.entities[options.entity_idx], KinematicEntity
+            ):
+                gs.raise_exception(f"No entity at index {options.entity_idx} takes sensors.")
+            entity = self.entities[options.entity_idx]
+            if options.link_idx_local >= entity.n_links:
+                gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
+            anchor = entity.links[options.link_idx_local]
         with namespace(self._namespace):
-            return self._sim.sensor_manager.create_sensor(sensor_options)
+            sensor = self._sim.add_sensor(options, anchor)
+        if sensor.entity is not None:
+            sensor.entity._sensors.append(sensor)
+        return sensor
 
     @gs.assert_built
-    def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
+    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
         """
-        Read every sensor in the scene as a tensor per sensor class.
+        Read every sensor in the scene, or every sensor attached to an entity, as a tensor per sensor class.
 
         Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
         result.
@@ -673,13 +711,16 @@ class Scene(BuildableMixin, RBC):
         ----------
         envs_idx : array-like | int | slice | None
             Environment selection. Defaults to all environments.
+        entity_idx : int | None
+            The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
+            sensor of the scene.
 
         Returns
         -------
         dict[type[Sensor], torch.Tensor]
-            For each sensor class present in the scene, a tensor of shape (B, [history,] class_cache_size).
+            For each sensor class present in the selection, a tensor of shape (B, [history,] cache_size).
         """
-        return self._sim.sensor_manager.read_sensors(entity_idx=None, envs_idx=envs_idx)
+        return self._sim.read_sensors(envs_idx, entity_idx)
 
     @gs.assert_unbuilt
     def add_recorder(self, data_func: Callable, rec_options: "RecorderOptions") -> "Recorder":
@@ -997,7 +1038,8 @@ class Scene(BuildableMixin, RBC):
                 center = (np.max(self.envs_offset, axis=0) + np.min(self.envs_offset, axis=0)) / 2.0
                 self.envs_offset -= center
 
-            with namespace(self._namespace):
+            # The selectors resolved as the scene builds select among its entities
+            with namespace(self._namespace), gs.indices.scope(self):
                 self._sim.build(n_envs)
             self._render_context = self._sim.render_context.register(
                 self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
@@ -2082,7 +2124,7 @@ class Scene(BuildableMixin, RBC):
     @property
     def sensors(self) -> list["Sensor"]:
         """All the sensors in the scene."""
-        return self._sim.sensor_manager.sensors
+        return self._sim.sensors
 
     @property
     def entity_names(self) -> tuple[str, ...]:
