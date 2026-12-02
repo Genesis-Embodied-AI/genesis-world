@@ -1,0 +1,29 @@
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_c6068ca430a956 565-572
+genesis/engine/sensors/point_cloud_tactile.py
+  s_48a213206e91f9::t_c6068ca430a956 82
+genesis/engine/entities/base_entity.py
+  s_48a213206e91f9::t_86f6c23258a526 74-75,133-137
+  s_48a213206e91f9::t_b9016498632490 138
+tests/sensors/test_contact.py
+  s_48a213206e91f9::t_4e61e355fa6881 236-238,245
+  s_48a213206e91f9::t_c6068ca430a956 195
+genesis/options/indices.py
+  s_48a213206e91f9::t_86f6c23258a526 121,123,157,159-161,167,181,184-185
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "1093ebb55c4f3a7838998597b604a324d10dc1ca",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
