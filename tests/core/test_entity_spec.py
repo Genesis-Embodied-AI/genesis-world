@@ -53,6 +53,26 @@ def torus_box_sphere_mjcf(asset_tmp_path):
     return ET.tostring(mjcf, encoding="unicode")
 
 
+@pytest.fixture
+def hand_arm_mjcf():
+    mjcf = ET.Element("mujoco", model="hand_arm")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    base = ET.SubElement(worldbody, "body", name="base")
+    ET.SubElement(base, "freejoint", name="root")
+    ET.SubElement(base, "geom", type="box", size="0.1 0.1 0.1")
+    arm = ET.SubElement(base, "body", name="arm", pos="0 0 0.2")
+    ET.SubElement(arm, "joint", name="shoulder", type="hinge")
+    ET.SubElement(arm, "geom", type="capsule", size="0.02 0.05")
+    hand = ET.SubElement(arm, "body", name="hand", pos="0 0 0.2")
+    ET.SubElement(hand, "joint", name="wrist", type="ball")
+    ET.SubElement(hand, "geom", type="box", size="0.03 0.03 0.03")
+    for side in ("left", "right"):
+        finger = ET.SubElement(hand, "body", name=f"{side}_finger", pos="0 0 0.05")
+        ET.SubElement(finger, "joint", name=f"{side}_slide", type="slide")
+        ET.SubElement(finger, "geom", type="box", size="0.01 0.01 0.02")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
 @pytest.mark.required
 def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_mjcf, torus_box_sphere_mjcf):
     DT = 1e-2
@@ -121,8 +141,9 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     mixed_geoms_spec.select(caps).set(gs.options.Geom(friction_torsional=0.05, friction_rolling=0.002))
     # A nested ordinal counts the geoms of the selection alone, so this selects the second cap
     mixed_geoms_spec.select(caps).select(gs.indices.Geom.at(1)).set_friction_rolling(0.004)
-    # An ordinal under links counts the geoms of each link apart, so this selects the torus and the capsule
-    mixed_geoms_spec.select(gs.indices.Link.subtree("body")).select(gs.indices.Geom.at(0)).set_friction(1.2)
+    # With 'per_item', an ordinal under links counts the geoms of each link apart, here the torus and the capsule
+    body_subtree_selection = mixed_geoms_spec.select(gs.indices.Link.subtree("body"))
+    body_subtree_selection.select(gs.indices.Geom.at(0), per_item=True).set_friction(1.2)
     with mixed_geoms_spec.select(gs.indices.Link.named("body")) as body:
         body.select(gs.indices.Geom.named("tor*")).set_friction(0.7)
         body.select(gs.indices.Geom.at(1)).set_friction(1.5)
@@ -373,3 +394,77 @@ def test_entity_spec(tmp_path, show_viewer, tol, two_box_free_mjcf, sphere_free_
     for vgeom in mixed_geoms_body.get_link("body").vgeoms:
         vgeom_color = (0.0, 1.0, 0.0) if vgeom.metadata["name"] == "top_cap" else (1.0, 0.0, 0.0)
         assert_allclose(vgeom.surface.get_rgba().color[:3], vgeom_color, tol=gs.EPS)
+
+
+@pytest.mark.required
+def test_selector_conversion(torus_box_sphere_mjcf, hand_arm_mjcf):
+    scene = gs.Scene()
+    floor = scene.add_entity(
+        morph=gs.morphs.Plane(),
+        name="floor",
+    )
+    robot = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=torus_box_sphere_mjcf,
+        ),
+        name="robot",
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+        ),
+        material=gs.materials.Kinematic(),
+        name="marker",
+    )
+    hand_arm = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=hand_arm_mjcf,
+        ),
+        name="hand_arm",
+    )
+    scene.build()
+
+    floor_selector = gs.indices.Entity.named("floor")
+    tip_selector = gs.indices.KinematicEntity.named("robot").select(gs.indices.Link.named("tip"))
+    with gs.indices.scope(scene):
+        assert gs.indices.Link(floor_selector).resolve() == floor.links
+        assert tip_selector.resolve() == [robot.get_link("tip")]
+        robot_links = gs.indices.KinematicEntity.named("robot").select(
+            gs.indices.Link.named("body") | gs.indices.Link.named("tip")
+        )
+        assert robot_links.resolve() == robot.links
+        assert gs.indices.Entity(tip_selector).resolve() == [robot]
+        assert isinstance(floor_selector | robot_links, gs.indices.Link)
+        assert (floor_selector | robot_links).resolve() == [*floor.links, *robot.links]
+        assert ((floor_selector | robot_links) & floor_selector).resolve() == floor.links
+        assert gs.indices.RigidEntity(gs.indices.Entity.named("robot")).resolve() == [robot]
+        assert isinstance(floor_selector | gs.indices.RigidEntity.named("robot"), gs.indices.RigidEntity)
+        assert (floor_selector | gs.indices.RigidEntity.named("robot")).resolve() == [floor, robot]
+        with pytest.raises(gs.GenesisException, match="converts into no single link"):
+            gs.indices.Link(gs.indices.Entity.named("robot")).resolve()
+        with pytest.raises(gs.GenesisException, match="gs.indices.RigidEntity excludes"):
+            gs.indices.RigidEntity(gs.indices.Entity.named("marker")).resolve()
+        with gs.indices.scope(robot):
+            assert gs.indices.Link.named("tip").resolve() == [robot.get_link("tip")]
+        with gs.indices.scope(hand_arm):
+            base, arm, hand, left_finger, right_finger = hand_arm.links
+            root, shoulder, wrist, left_slide, right_slide = hand_arm.joints
+            assert gs.indices.Link.at(0).resolve() == [base]
+            assert gs.indices.Link.subtree("hand").resolve() == [hand, left_finger, right_finger]
+            assert gs.indices.Link.leaves(gs.indices.Link.at(0)).resolve() == [left_finger, right_finger]
+            assert gs.indices.Joint.between(None, "hand").resolve() == [root, shoulder, wrist]
+            assert gs.indices.Joint.between("arm", None).resolve() == [wrist, left_slide, right_slide]
+            base_to_leaves = gs.indices.Joint.between(
+                gs.indices.Link.at(0), gs.indices.Link.leaves(gs.indices.Link.at(0))
+            )
+            assert base_to_leaves.resolve() == [shoulder, wrist, left_slide, right_slide]
+            chain_first_dofs = gs.indices.Joint.between(None, "hand").select(gs.indices.Dof.at(slice(0, 2)))
+            assert chain_first_dofs.resolve() == root.dofs_idx[:2]
+            joints_first_dof = gs.indices.Joint.named("shoulder", "wrist").select(gs.indices.Dof.at(0), per_item=True)
+            assert joints_first_dof.resolve() == [shoulder.dof_start, wrist.dof_start]
+            assert gs.indices.Dof(gs.indices.Joint.named("shoulder")).resolve() == [shoulder.dof_start]
+            assert gs.indices.Dof.at([7, 6]).resolve() == [hand_arm.dof_start + 7, hand_arm.dof_start + 6]
+            with pytest.raises(gs.GenesisException, match="converts into no single dof"):
+                gs.indices.Dof(gs.indices.Joint.named("wrist")).resolve()
+            with pytest.raises(gs.GenesisException, match="starts no path"):
+                gs.indices.Joint.between("left_finger", "hand").resolve()

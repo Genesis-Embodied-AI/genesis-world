@@ -32,7 +32,6 @@ from .base_sensor import (
     SimpleSensorMetadata,
     func_sensor_link_motion,
     func_sensor_link_pose,
-    resolve_links_idx,
 )
 from .probe import (
     ProbeSensorMetadataMixin,
@@ -577,7 +576,9 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
 
         pc_start_row = self._shared_metadata.pc_pos_link.shape[0]
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            tracked_links_idx = resolve_links_idx(self._options.track_link_idx)
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
         idx_cat, pos_cat, nrm_cat, active_cat = _sample_track_links_point_cloud_tensors(
             self._shared_metadata.solver,
             np.asarray(tracked_links_idx, dtype=gs.np_int),
@@ -1696,7 +1697,9 @@ class ElastomerTaxelSensor(
         )
 
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            tracked_links_idx = resolve_links_idx(self._options.track_link_idx)
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
         track_link_idx = np.asarray(tracked_links_idx, dtype=gs.np_int)
         geom_start_row = self._shared_metadata.track_geom_idx.shape[0]
         geom_idx, geom_active_envs_mask = _collect_collision_geom_idx(solver, track_link_idx)

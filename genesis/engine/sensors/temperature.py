@@ -22,7 +22,6 @@ from .base_sensor import (
     RigidSensorMixin,
     SimpleSensor,
     SimpleSensorMetadata,
-    resolve_links_idx,
 )
 
 STEFAN_BOLTZMANN = 5.670374419e-8  # W / (m²·K⁴)
@@ -543,7 +542,7 @@ class TemperatureGridSensor(
         with gs.indices.scope(solver), gs.indices.scope(self.entity):
             for selector, props in self._options.properties_dict.items():
                 # The deprecated key -1 holds the default properties
-                for link_idx in (-1,) if selector == -1 else resolve_links_idx((selector,)):
+                for link_idx in (-1,) if selector == -1 else [link.idx for link in selector.resolve()]:
                     if link_idx in properties_dict:
                         gs.raise_exception(f"Several keys of 'properties_dict' select the link of index {link_idx}.")
                     properties_dict[link_idx] = props

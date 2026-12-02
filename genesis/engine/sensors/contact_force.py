@@ -20,7 +20,6 @@ from .base_sensor import (
     RigidSensorMixin,
     SimpleSensor,
     SimpleSensorMetadata,
-    resolve_links_idx,
 )
 
 if TYPE_CHECKING:
@@ -167,7 +166,9 @@ class ContactSensor(LinkAttachedSensorMixin, SimpleSensor[ContactSensorOptions, 
         )
 
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+            filtered_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.filter_link_idx for link in selector.resolve())
+            )
         self._shared_metadata.append_filter(filtered_links_idx)
 
         self._shared_metadata.thresholds = concat_with_tensor(
@@ -273,7 +274,9 @@ class ContactForceSensor(
         )
 
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            filtered_links_idx = resolve_links_idx(self._options.filter_link_idx)
+            filtered_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.filter_link_idx for link in selector.resolve())
+            )
         self._shared_metadata.append_filter(filtered_links_idx)
 
     def _get_return_format(self) -> tuple[int, ...]:

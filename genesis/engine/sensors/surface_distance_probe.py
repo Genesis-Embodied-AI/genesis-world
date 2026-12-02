@@ -24,7 +24,6 @@ from .base_sensor import (
     SimpleSensor,
     SimpleSensorMetadata,
     func_sensor_link_pose,
-    resolve_links_idx,
 )
 from .probe import ProbeSensorMetadataMixin, ProbeSensorMixin, func_noised_probe_radius, get_measured_bufs
 from .tactile_shared import (
@@ -265,7 +264,9 @@ class SurfaceDistanceProbeSensor(
         super().build()
 
         with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
-            tracked_links_idx = resolve_links_idx(self._options.track_link_idx)
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
         track_link_idx = np.asarray(tracked_links_idx, dtype=gs.np_int)
         n_tracked = len(track_link_idx)
         start = (

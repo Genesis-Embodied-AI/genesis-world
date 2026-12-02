@@ -36,21 +36,16 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
 
     _anchor_entity_cls = frozenset({RigidEntity})
 
-    def __init__(self, options: JointTorqueOptions):
-        super().__init__(options)
-        n_dofs = self.entity.n_dofs
-        if n_dofs == 0:
-            gs.raise_exception(f"JointTorque: entity '{self.entity.name}' has no DOFs.")
-        # Every joint of the entity by default
-        if self._options.dofs_idx_local is None:
-            self._options.dofs_idx_local = tuple(range(n_dofs))
-        elif any(not 0 <= i < n_dofs for i in self._options.dofs_idx_local):
-            gs.raise_exception(f"JointTorque: dofs_idx_local contains out-of-range indices for {n_dofs} DOFs.")
-
     def _get_return_format(self) -> tuple[int, ...]:
-        # The base constructor asks for it before the default joints are set
-        dofs_idx_local = self._options.dofs_idx_local
-        return (self.entity.n_dofs if dofs_idx_local is None else len(dofs_idx_local),)
+        # The base constructor asks for the format first, so the DOFs resolve here, every DOF of the entity by default.
+        # They are kept local to the entity, whose first DOF may move until the scene builds.
+        dofs_selector = gs.indices.Dof.all() if self._options.dofs_idx_local is None else self._options.dofs_idx_local
+        with gs.indices.scope(self._manager.sim.rigid_solver), gs.indices.scope(self.entity):
+            dofs_idx = dofs_selector.resolve()
+        if not dofs_idx:
+            gs.raise_exception(f"{type(self).__name__} selects no DOF of entity '{self.entity.name}'.")
+        self._dofs_idx_local: tuple[int, ...] = tuple(i_d - self.entity.dof_start for i_d in dofs_idx)
+        return (len(self._dofs_idx_local),)
 
     @classmethod
     def _get_cache_dtype(cls) -> torch.dtype:
@@ -64,9 +59,7 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
             self._shared_metadata.solver = self._manager.sim.rigid_solver
 
         dofs_idx = torch.tensor(
-            [self.entity.dof_start + i for i in self._options.dofs_idx_local],
-            dtype=gs.tc_int,
-            device=gs.device,
+            [self.entity.dof_start + i_d for i_d in self._dofs_idx_local], dtype=gs.tc_int, device=gs.device
         )
         self._shared_metadata.dofs_idx = concat_with_tensor(self._shared_metadata.dofs_idx, dofs_idx, dim=0)
 
