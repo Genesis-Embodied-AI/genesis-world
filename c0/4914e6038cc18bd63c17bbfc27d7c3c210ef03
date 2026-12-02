@@ -1,0 +1,41 @@
+genesis/engine/entities/rigid_entity/description.py
+  s_0636944d4d8edd::t_f4fd027eabe50a 2016-2017,2025
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_0636944d4d8edd::t_e7d53b52d66e1a 1-2,38-44
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_0636944d4d8edd::t_42609ded25d87a 19,965
+genesis/engine/solvers/rigid/collider/collider.py
+  s_0636944d4d8edd::t_ba4b46c153b985 88,217-224,314,324,326,372,374-375
+genesis/engine/solvers/rigid/collider/data.py
+  s_0636944d4d8edd::t_761a04a0b8aa5e 222,229-236,465-466
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_0636944d4d8edd::t_572a1b0d7d5fbb 18,1489-1490,1492-1517,1528,1535-1543,1592-1594,1601-1607,1658-1661,1667-1669,1677-1683,1686,1688-1699,1701-1705,1708-1751,1756-1760,1767-1768,1772-1774,1793,1798-1800,1804,1806-1813,1830-1832,1834-1950,1952,1954-1974,1976-2029,2033-2034,2040-2043,2047-2062,2076-2079,2103-2104,2162-2163,2165,2167-2173,2175,2186-2194,5278-5281
+genesis/options/morphs.py
+  s_0636944d4d8edd::t_9eea6ff99391c1 1367-1374
+genesis/options/solvers.py
+  s_0636944d4d8edd::t_5dc238f4345a7b 597
+genesis/utils/simt.py
+  s_0636944d4d8edd::t_95972e95ec825b 66-75
+genesis/utils/terrain.py
+  s_0636944d4d8edd::t_237d6de23562d0 4,21-34,38-39,58,194-197,199,217,250,256-257,262-263,269-270,281,287,290-294,296,327-329,331-341,343-345,347-349,352-353,361-375,377,379,404-407,410-413,419,439-440,485-490,492-499,517,570,572
+tests/rigid/conftest.py
+  s_0636944d4d8edd::t_49a91c45566451 546-555
+tests/rigid/test_terrain.py
+  s_0636944d4d8edd::t_7e3907bec6f0a3 172-187,262-273,355,357,397-406,408,414-422,430-432,443,489,491,493,499
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c04914e6038cc18bd63c17bbfc27d7c3c210ef03",
+  "prompts": {},
+  "sessions": {
+    "s_0636944d4d8edd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a0348f1-7ce1-480d-9d0b-0a175d7fcfec",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
