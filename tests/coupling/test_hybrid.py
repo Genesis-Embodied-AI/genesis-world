@@ -5,6 +5,7 @@ import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.utils.mesh import load_mesh
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -181,7 +182,8 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
 
 
 @pytest.mark.required
-def test_mesh_mpm_build(show_viewer, tol):
+@pytest.mark.parametrize("scale", [0.1, (0.10, 0.12, 0.08)])
+def test_mesh_mpm_build(show_viewer, tmp_path, scale):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, -0.5),
@@ -194,15 +196,22 @@ def test_mesh_mpm_build(show_viewer, tol):
         material_rigid=gs.materials.Rigid(),
         material_soft=gs.materials.MPM.Muscle(),
     )
+    duck_file = gs.morphs.Mesh(file="meshes/duck.obj").file
+    shifted_file = tmp_path / "duck-shifted.obj"
+    mesh = load_mesh(duck_file)
+    mesh.apply_translation((0.6, 0.0, 0.0))
+    mesh.export(shifted_file)
+    y_up_scale = scale if isinstance(scale, float) else (scale[0], scale[2], scale[1])
+
     duck_z_up = scene.add_entity(
-        morph=gs.morphs.Mesh(file="meshes/duck.obj", scale=0.1, pos=(-0.25, 0.0, 0.0), euler=(180.0, 0.0, 0.0)),
+        morph=gs.morphs.Mesh(file=duck_file, scale=scale, pos=(-0.25, 0.0, 0.0), euler=(180.0, 0.0, 0.0)),
         material=material,
     )
     duck_y_up = scene.add_entity(
         morph=gs.morphs.Mesh(
-            file="meshes/duck.obj",
+            file=str(shifted_file),
             file_meshes_are_zup=False,
-            scale=0.1,
+            scale=y_up_scale,
             pos=(0.25, 0.0, 0.0),
             offset_euler=(90.0, 0.0, 0.0),
         ),
@@ -214,11 +223,38 @@ def test_mesh_mpm_build(show_viewer, tol):
         assert scene.entities[duck.idx] is duck
         assert duck.part_rigid.material.needs_coup
 
-    position_delta = np.array((0.5, 0.0, 0.0))
+    position_delta = np.array((0.56, 0.0, 0.0))
     assert_allclose(
-        duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, tol=tol
+        duck_y_up.part_soft.vmesh.trimesh.bounds - duck_z_up.part_soft.vmesh.trimesh.bounds, position_delta, atol=1e-5
     )
-    assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, tol=tol)
+    # The skeleton fitter can select different links after an OBJ round trip. Allow small
+    # changes in its approximation while still detecting a dropped 0.06 m asset offset.
+    assert_allclose(duck_y_up.part_rigid.get_AABB() - duck_z_up.part_rigid.get_AABB(), position_delta, atol=0.02)
+
+
+@pytest.mark.required
+def test_mesh_mpm_build_multiple_submeshes():
+    scene = gs.Scene(show_viewer=False, mpm_options=gs.options.MPMOptions(particle_size=0.01))
+    morph = gs.morphs.Mesh(file="meshes/trashbag_rope.glb", fixed=True)
+    surface = gs.surfaces.Default()
+    submeshes = gs.Mesh.from_morph_surface(morph, surface)
+    assert len(submeshes) > 1
+
+    rope = scene.add_entity(
+        morph=morph,
+        surface=surface,
+        material=gs.materials.Hybrid(
+            material_rigid=gs.materials.Rigid(),
+            material_soft=gs.materials.MPM.Muscle(sampler="regular"),
+        ),
+    )
+    scene.build()
+
+    assert rope.part_soft.n_particles > 0
+    assert rope.part_soft.n_vfaces == sum(len(mesh.faces) for mesh in submeshes)
+    assert np.argmax(rope.part_soft.vmesh.trimesh.extents) == 2
+    rigid_bounds = tensor_to_array(rope.part_rigid.get_AABB())
+    assert np.argmax(rigid_bounds[1] - rigid_bounds[0]) == 2
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup

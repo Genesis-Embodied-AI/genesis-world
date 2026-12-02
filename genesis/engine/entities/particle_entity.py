@@ -60,23 +60,31 @@ def resolve_sampler(sampler: str) -> str:
 
 
 def load_morph_vmesh(
-    morph: "gs.morphs.Primitive | gs.morphs.Mesh", surface: Surface
+    morph: "gs.morphs.Primitive | gs.morphs.Mesh", surface: Surface, *, merge_submeshes: bool = False
 ) -> tuple["gs.Mesh", np.ndarray, np.ndarray]:
-    """Load the visual mesh of a morph holding one mesh, and return it unposed with the pose of the morph.
+    """Load an unposed visual mesh and return it with the composed pose of the morph.
+
+    With 'merge_submeshes', multiple geometries share the entity's surface, as the particle renderer uses one mesh.
 
     The returned position and quaternion compose the pose offset of the morph (e.g. an up-axis conversion) onto its
     pose, which the caller applies to the mesh once it no longer needs it unposed.
     """
     meshes = gs.Mesh.from_morph_surface(morph, surface)
+    vmesh = meshes[0]
     if len(meshes) > 1:
-        gs.raise_exception("Mesh file with multiple sub-meshes are not supported.")
+        if not merge_submeshes:
+            gs.raise_exception("Mesh file with multiple sub-meshes are not supported.")
+        verts, faces = trimesh.util.append_faces([mesh.verts for mesh in meshes], [mesh.faces for mesh in meshes])
+        normals = np.concatenate([mesh.trimesh.vertex_normals for mesh in meshes])
+        combined = trimesh.Trimesh(vertices=verts, faces=faces, vertex_normals=normals, process=False)
+        vmesh = mu.trimesh_to_mesh(combined, 1, surface)
     pos, quat = gu.transform_pos_quat_by_trans_quat(
         np.array(morph.offset_pos, dtype=gs.np_float),
         np.array(morph.offset_quat, dtype=gs.np_float),
         np.array(morph.pos, dtype=gs.np_float),
         np.array(morph.quat, dtype=gs.np_float),
     )
-    return meshes[0], pos, quat
+    return vmesh, pos, quat
 
 
 def assert_active(method):
@@ -145,7 +153,7 @@ class ParticleEntityDescription(EntityDescription):
             vmesh = mu.trimesh_to_mesh(combined_tmesh, 1, surface)
             origin = np.mean(morph.poss, axis=0, dtype=gs.np_float)
         elif isinstance(morph, (gs.options.morphs.Primitive, gs.options.morphs.Mesh)):
-            vmesh, pos, quat = load_morph_vmesh(morph, surface)
+            vmesh, pos, quat = load_morph_vmesh(morph, surface, merge_submeshes=isinstance(spec, gs.entities.MPM))
             surface = vmesh.surface
             # Sample before posing the mesh, so the lattice and the sampling cache depend on the shape alone
             # Posed in the simulation precision, which rounds the particles of a primitive as its earlier sampling did

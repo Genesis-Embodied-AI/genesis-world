@@ -25,6 +25,7 @@ from genesis.utils.hybrid import (
 from genesis.utils.mesh import Y_UP_TRANSFORM, load_mesh
 
 from .base_entity import Entity, EntityDescription
+from .particle_entity import load_morph_vmesh
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
@@ -109,20 +110,16 @@ class HybridEntityDescription(EntityDescription):
             # instantiate soft part
             part_soft = add_part(spec=gs.entities.MPM(morph=morph, material=material_soft, surface=surface))
 
-            # The skeleton generator works in the mesh file's frame.
-            mesh = load_mesh(morph.file)
-
-            # instantiate rigid part
-            func_instantiate_rigid_from_soft = (
-                material.func_instantiate_rigid_from_soft or default_func_instantiate_rigid_from_soft
-            )
-            spec_rigid = func_instantiate_rigid_from_soft(
-                mesh=mesh,
-                morph=morph,
-                material_rigid=material_rigid,
-                material_hybrid=material,
-                surface=surface_rigid,
-            )
+            if material.func_instantiate_rigid_from_soft is None:
+                spec_rigid = default_func_instantiate_rigid_from_soft(morph, material_rigid, surface, surface_rigid)
+            else:
+                spec_rigid = material.func_instantiate_rigid_from_soft(
+                    mesh=load_mesh(morph.file),
+                    morph=morph,
+                    material_rigid=material_rigid,
+                    material_hybrid=material,
+                    surface=surface_rigid,
+                )
             part_rigid = add_part(spec=spec_rigid)
 
         else:
@@ -503,13 +500,24 @@ def default_func_instantiate_soft_from_rigid(part_rigid, material_soft, material
 
 
 def default_func_instantiate_rigid_from_soft(
-    mesh: trimesh.Trimesh,
     morph: gs.morphs.Mesh,
     material_rigid: Material,
-    material_hybrid: gs.materials.Hybrid,
-    surface: Surface,
+    surface_soft: Surface,
+    surface_rigid: Surface,
 ) -> "gs.entities.Rigid":
-    # skeletonization
+    vmesh, pos, quat = load_morph_vmesh(morph, surface_soft, merge_submeshes=True)
+    # The mesh loader applies per-axis scaling after the up-axis conversion. Undo only the rotation so
+    # that skeletonization still runs along the file axes with those scaled dimensions.
+    scale = np.min(morph.scale)
+    mesh = trimesh.Trimesh(vertices=vmesh.trimesh.vertices / scale, faces=vmesh.faces, process=False)
+    if not morph.file_meshes_are_zup:
+        mesh.apply_transform(Y_UP_TRANSFORM)
+        quat = gu.transform_quat_by_quat(gu.R_to_quat(Y_UP_TRANSFORM[:3, :3].T), quat)
+    mesh.merge_vertices()
+
+    # Center the input to skeletonization, then restore the file origin when placing the root.
+    mesh_center = mesh.bounds.mean(axis=0)
+    mesh.apply_translation(-mesh_center)
     gelmesh = trimesh_to_gelmesh(mesh)
     graph_gel = skeletonization(gelmesh)
 
@@ -527,23 +535,10 @@ def default_func_instantiate_rigid_from_soft(
     G = graph_nx_reduced
     G, src_node = graph_to_tree(G)
     urdf = URDF.from_nxgraph(G)
-
-    # add rigid entity
-    mesh_center = (mesh.vertices.max(0) + mesh.vertices.min(0)) / 2.0
-    offset = (graph_pos[src_node] - mesh_center) * morph.scale
-    pos_rigid, quat_rigid = gu.transform_pos_quat_by_trans_quat(
-        np.array(morph.offset_pos, dtype=gs.np_float),
-        np.array(morph.offset_quat, dtype=gs.np_float),
-        np.array(morph.pos, dtype=gs.np_float),
-        np.array(morph.quat, dtype=gs.np_float),
-    )
-    if not morph.file_meshes_are_zup:
-        # The soft mesh is converted on load, while the skeleton is still in the file frame.
-        quat_rigid = gu.transform_quat_by_quat(gu.R_to_quat(Y_UP_TRANSFORM[:3, :3].T), quat_rigid)
-    pos_rigid += gu.transform_by_quat(offset, quat_rigid)
-    scale_rigid = morph.scale
-    morph_rigid = gs.morphs.URDF(file=urdf, pos=pos_rigid, quat=quat_rigid, scale=scale_rigid, fixed=morph.fixed)
-    return gs.entities.Rigid(morph=morph_rigid, material=material_rigid, surface=surface)
+    root_offset = (graph_pos[src_node] + mesh_center) * scale
+    pos_rigid = gu.transform_by_trans_quat(root_offset, pos, quat)
+    morph_rigid = gs.morphs.URDF(file=urdf, pos=pos_rigid, quat=quat, scale=scale, fixed=morph.fixed)
+    return gs.entities.Rigid(morph=morph_rigid, material=material_rigid, surface=surface_rigid)
 
 
 def default_func_instantiate_rigid_soft_association_from_rigid(part_rigid, part_soft):
