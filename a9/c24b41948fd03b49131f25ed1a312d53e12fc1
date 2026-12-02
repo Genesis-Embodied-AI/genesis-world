@@ -1,0 +1,54 @@
+genesis/engine/sensors/imu.py
+  s_48a213206e91f9::t_bfa364ff0d33db 134,142,245-246
+genesis/engine/entities/rigid_entity/rigid_link.py
+  s_48a213206e91f9::t_51cd038c60c452 8,48,347-364
+genesis/engine/sensors/camera.py
+  s_48a213206e91f9::t_bfa364ff0d33db 257,260,387-388,408,414-415,421,429,431,443,481,553,555,669,671-672,730,732,781-783,817,825,860,896,898,961
+genesis/engine/sensors/raycaster.py
+  s_48a213206e91f9::t_bfa364ff0d33db 121,123,272,281,292-293
+genesis/options/sensors/camera.py
+  s_48a213206e91f9::t_51cd038c60c452 53-54
+genesis/engine/sensors/point_cloud_tactile.py
+  s_48a213206e91f9::t_bfa364ff0d33db 567,569,698,700,1661,1663,1692,1698
+genesis/engine/sensors/temperature.py
+  s_48a213206e91f9::t_bfa364ff0d33db 519,521,568,601-602,607,827,837-838
+  s_48a213206e91f9::t_51cd038c60c452 565-567
+genesis/engine/sensors/joint_torque.py
+  s_48a213206e91f9::t_bfa364ff0d33db 46,51-52,69
+genesis/engine/sensors/sensor_manager.py
+  s_48a213206e91f9::t_f71231ba517194 20,67-68,72,89
+genesis/engine/entities/base_entity.py
+  s_48a213206e91f9::t_51cd038c60c452 149
+genesis/engine/sensors/base_sensor.py
+  s_48a213206e91f9::t_f71231ba517194 28,249,252-253,255,695-696,730
+genesis/engine/sensors/kinematic_tactile.py
+  s_48a213206e91f9::t_bfa364ff0d33db 989,991
+genesis/engine/entities/rigid_entity/rigid_entity.py
+  s_48a213206e91f9::t_51cd038c60c452 631,636,643-645,647-656
+genesis/engine/sensors/contact_force.py
+  s_48a213206e91f9::t_bfa364ff0d33db 152,154,164,229,359,361
+genesis/engine/scene.py
+  s_48a213206e91f9::t_51cd038c60c452 673
+genesis/engine/sensors/probe.py
+  s_48a213206e91f9::t_bfa364ff0d33db 98,105,391,398-399,450,452
+genesis/options/sensors/options.py
+  s_48a213206e91f9::t_51cd038c60c452 120-121,133-134,140
+genesis/engine/sensors/surface_distance_probe.py
+  s_48a213206e91f9::t_bfa364ff0d33db 258,260
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a9c24b41948fd03b49131f25ed1a312d53e12fc1",
+  "prompts": {},
+  "sessions": {
+    "s_48a213206e91f9": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "88599325-179a-4b95-a0f1-05bac68cb731",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
