@@ -54,6 +54,7 @@ class Entity(BuildableMixin, RBC):
             uid = gs.UID()
         self._uid = uid
         self._idx = idx
+        self._sensors: "gs.List[Sensor]" = gs.List()
         self._scene: "Scene" = scene
         self._solver = solver
         # An entity built from several morphs, the variants of a heterogeneous entity, holds the primary one here
@@ -146,7 +147,7 @@ class Entity(BuildableMixin, RBC):
     @property
     def sensors(self) -> "gs.List[Sensor]":
         """List of sensors attached to this entity."""
-        return gs.List()
+        return self._sensors
 
     @gs.assert_built
     def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":

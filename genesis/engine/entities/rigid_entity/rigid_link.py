@@ -5,7 +5,6 @@ import torch
 
 import genesis as gs
 from genesis.constants import link_ref_frame
-from genesis.options.sensors.options import KinematicSensorOptionsMixin
 from genesis.repr_base import RBC
 from genesis.typing import LaxPositiveFArrayType
 from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch
@@ -45,7 +44,6 @@ class KinematicLink(BuildableMixin, RBC):
         self._entity: "KinematicEntity" = entity
         self._solver: "RigidSolver" = entity.solver
         self._entity_idx_in_solver = entity._idx_in_solver
-        self._sensors: "gs.List[Sensor]" = gs.List()
 
         self._uid = gs.UID()
         self._idx: int = idx
@@ -344,24 +342,9 @@ class KinematicLink(BuildableMixin, RBC):
         Returns
         -------
         sensor : Sensor
-            The sensor, which the ``sensors`` of the link and of its entity list from then on.
+            The sensor, which the ``sensors`` of its entity lists from then on.
         """
-        if not isinstance(sensor_options, KinematicSensorOptionsMixin):
-            gs.raise_exception(
-                f"{type(sensor_options).__name__} attaches to no link. Add it with 'scene.add_sensor(...)'."
-            )
-        if sensor_options.entity_idx is not None or sensor_options.link_idx_local is not None:
-            gs.raise_exception(
-                "'entity_idx' and 'link_idx_local' are deprecated. A sensor added to a link takes neither."
-            )
-        sensor = self._solver.sim.sensor_manager.create_sensor(sensor_options, self._entity, self)
-        self._sensors.append(sensor)
-        return sensor
-
-    @property
-    def sensors(self) -> "gs.List[Sensor]":
-        """List of sensors attached to this link."""
-        return self._sensors
+        return self._entity.add_sensor(sensor_options.model_copy(update={"link_idx_local": self.idx_local}))
 
     @property
     def is_fixed(self):

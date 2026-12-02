@@ -118,16 +118,9 @@ class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
     def __init__(
-        self,
-        options: RaycasterOptions,
-        entity,
-        link,
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
+        self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager", entity
     ):
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 

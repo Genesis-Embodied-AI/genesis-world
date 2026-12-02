@@ -564,16 +564,9 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
     ProbeSensorMixin[PointCloudTactileSensorMetadataMixinT]
 ):
     def __init__(
-        self,
-        options: "SensorOptions",
-        entity,
-        link,
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
+        self, options: "SensorOptions", idx: int, shared_context, shared_metadata, manager: "SensorManager", entity
     ):
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
         # in the frame of their link, and whether each environment holds each point.
         self._debug_pc_links_idx: torch.Tensor | None = None
@@ -698,14 +691,13 @@ class ProximityTaxelSensor(
     def __init__(
         self,
         options: ProximityTaxelOptions,
-        entity,
-        link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
+        entity,
     ):
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 
@@ -1662,14 +1654,13 @@ class ElastomerTaxelSensor(
     def __init__(
         self,
         options: ElastomerTaxelSensorOptions,
-        entity,
-        link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
+        entity,
     ):
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
         # non-degenerate spacing use the FFT dilation path; strictly irregular grids still take that path with
         # averaged metadata and only emit a warning.

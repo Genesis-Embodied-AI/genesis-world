@@ -18,7 +18,6 @@ from .base_sensor import Sensor, SharedSensorContext, SharedSensorMetadata
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity
-    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
 
 
@@ -65,10 +64,8 @@ class SensorManager(BuildableMixin, BatchedMixin):
         self._entity_slice_in_class: dict[type["Sensor"], dict[int, slice]] = {}
         self._max_history_by_class: dict[type["Sensor"], int] = {}
 
-    def create_sensor(
-        self, sensor_options: "SensorOptions", entity: "Entity | None", link: "KinematicLink | None"
-    ) -> "Sensor":
-        """Create the sensor of the given options, attached to the entity and the link, or static if both are None."""
+    def create_sensor(self, sensor_options: "SensorOptions", entity: "Entity | None") -> "Sensor":
+        """Create the sensor of the given options, attached to the entity, or static if None."""
         # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
         # free to attach the same sensor to another entity
         sensor_options = sensor_options.model_copy(deep=True)
@@ -85,12 +82,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
                 self._shared_contexts[context_cls] = context_cls(self._sim)
             sensor = sensor_cls(
                 sensor_options,
-                entity,
-                link,
                 len(self._sensors_by_type[sensor_cls]),
                 self._shared_contexts.get(context_cls),
                 self._sensors_metadata[sensor_cls],
                 self,
+                entity,
             )
         self._sensors_by_type[sensor_cls].append(sensor)
         return sensor

@@ -39,18 +39,17 @@ class JointTorqueSensor(SimpleSensor[JointTorqueOptions, None, JointTorqueSensor
     def __init__(
         self,
         options: JointTorqueOptions,
-        entity,
-        link,
         idx: int,
         shared_context: None,
         shared_metadata: JointTorqueSensorMetadata,
         manager: "SensorManager",
+        entity,
     ):
         # Resolve dofs_idx_local=None to the full DOF range before super().__init__(), because _get_return_format() is
         # called inside the base constructor and needs the final DOF count.
         if options.dofs_idx_local is None:
             options.dofs_idx_local = tuple(range(entity.n_dofs))
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
 
     def _get_return_format(self) -> tuple[int, ...]:
         return (len(self._options.dofs_idx_local),)

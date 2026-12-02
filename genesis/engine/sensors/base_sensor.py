@@ -26,7 +26,7 @@ from genesis.utils.misc import (
 
 if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity
-    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
+    from genesis.engine.entities.rigid_entity.rigid_link import RigidLink
     from genesis.engine.solvers import RigidSolver
     from genesis.engine.solvers.kinematic_solver import KinematicSolver
     from genesis.options.sensors.options import SensorOptions
@@ -243,20 +243,17 @@ class Sensor(
     def __init__(
         self,
         options: "SensorOptions",
-        entity: "Entity | None",
-        link: "KinematicLink | None",
         idx: int,
         shared_context: SharedSensorContextT,
         shared_metadata: SharedSensorMetadataT,
         manager: "SensorManager",
+        entity: "Entity | None",
     ):
         self._options: "SensorOptions" = options
         # The entity the sensor is attached to, None for a static sensor
         self._entity = entity
         # The sensors of one entity share a slice of the cache of their class, static sensors under -1
         self._entity_idx: int = -1 if entity is None else entity.idx
-        # The link the sensor is attached to, None for a static sensor or one attached to an entity without links
-        self._link = link
         self._idx: int = idx
         # The per-type metadata and cross-type context a sensor needs are passed in explicitly so sensors never
         # introspect the manager's registries. The manager itself comes last as it is only a backdoor for debug / fast
@@ -691,12 +688,15 @@ class _LinkAttachedSensorMixin(BuildableMixin):
     ``KinematicSensorMixin``).
     """
 
+    _link: "RigidLink | None" = None
+
     @gs.assert_unbuilt
     def build(self):
         super().build()
 
         batch_size = self._manager.n_envs_
-        if self._link is not None:
+        if self._entity is not None:
+            self._link = self._entity.links[self._options.link_idx_local]
             self._register_link(self._entity, self._link.idx)
 
         self._shared_metadata.offsets_pos = concat_with_tensor(
@@ -731,7 +731,7 @@ class RigidSensorMixin[RigidSensorMetadataMixinT: RigidSensorMetadataMixin](_Lin
         super().build()
         # A sensor attached to no entity takes link -1, which the kernels read as the world frame at rest, see
         # 'func_sensor_link_pose'.
-        if self._link is None:
+        if self._entity is None:
             self._register_link(entity=None, link_idx=-1)
 
     def _register_link(self, entity, link_idx: int):

@@ -512,14 +512,13 @@ class TemperatureGridSensor(
     def __init__(
         self,
         options: TemperatureGridOptions,
-        entity,
-        link,
         idx: int,
         shared_context,
         shared_metadata,
         manager: "SensorManager",
+        entity,
     ):
-        super().__init__(options, entity, link, idx, shared_context, shared_metadata, manager)
+        super().__init__(options, idx, shared_context, shared_metadata, manager, entity)
 
         self._debug_t_min: float = self._options.debug_temperature_range[0]
         self._debug_t_range: float = self._options.debug_temperature_range[1] - self._debug_t_min
