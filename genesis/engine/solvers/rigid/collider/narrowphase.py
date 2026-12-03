@@ -1539,6 +1539,7 @@ def func_contact_mpr_terrain(
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
     n_max = qd.static(collider_config.n_contacts_per_terrain_pair)
     N_PERTURBATIONS = qd.static(4)
+    N_BISECTIONS = qd.static(8)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
     multi_contact = (
@@ -1791,9 +1792,34 @@ def func_contact_mpr_terrain(
                     # the exact face normal. Only snap when the bias is small (dot > 0.95) so that contacts on real
                     # cliff edges, where MPR's normal is genuinely far from any single cell's top face normal, keep
                     # MPR's result.
-                    if top_normal.dot(normal) > collider_info.terrain_face_cos_min[None]:
-                        normal = top_normal
-                        plane_face = qd.Vector([top_normal[0], top_normal[1], top_normal[2], top_offset])
+                    # A contact on an edge between two faces is found by the solids of both, MPR's normal there being
+                    # the one of the face of geom A lying on that edge. It snaps to whichever of the face of the solid
+                    # and the faces across its edges is closest to that normal, the face geom A rests on.
+                    face_normal = top_normal
+                    face_offset = top_offset
+                    n_neighbors = 0 if is_flat else 3
+                    i_cell = i_item // 2
+                    r_item, c_item, i_sub = r_min + i_cell // n_cols, c_min + i_cell % n_cols, i_item % 2
+                    for i_neighbor in range(n_neighbors):
+                        # Across the diagonal, then across the edge along each axis of the cell (see
+                        # func_terrain_triangle)
+                        r_n, c_n = r_item, c_item
+                        if i_neighbor == 1:
+                            r_n = r_item + 2 * i_sub - 1
+                        elif i_neighbor == 2:
+                            c_n = c_item + 2 * i_sub - 1
+                        if (
+                            r_n >= 0
+                            and r_n <= collider_info.terrain_rc[0] - 2
+                            and c_n >= 0
+                            and c_n <= collider_info.terrain_rc[1] - 2
+                        ):
+                            triangle, normal_n, offset_n = func_terrain_triangle(r_n, c_n, 1 - i_sub, collider_info)
+                            if normal_n.dot(normal) > face_normal.dot(normal):
+                                face_normal, face_offset = normal_n, offset_n
+                    if face_normal.dot(normal) > collider_info.terrain_face_cos_min[None]:
+                        normal = face_normal
+                        plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
 
                     normal = gu.qd_transform_by_quat(normal, gb_quat)
                     contact_pos = gu.qd_transform_by_quat(contact_pos, gb_quat) + gb_pos
@@ -1866,12 +1892,20 @@ def func_contact_mpr_terrain(
                 # about it by a small angle, whatever the slope of the face. Such a point is the support of geom A
                 # along the normal of the face turned back by the tilt, which makes it a material point of geom A at
                 # rest whose depth is measured against the solid under it.
+                # A point supports geom A where it stands over a face along the first one, as deep as contact 0 within
+                # noise or deeper than the surface. A point over a face turned far from the first one and under its
+                # surface presses against a wall, which the search over the solids finds with its own normal (see the
+                # snap of the normal above). Any other point overhangs a convex edge, the border of the samples or the
+                # edge of the patch of a tilted geom. The tilts alternate between both axes around the patch, so that
+                # two tilts about different axes give adjacent points of its boundary, and the patch ends on the
+                # segment from an overhanging point to each adjacent supporting point, where a bisection finds the end
+                # of the support. Each tilt takes two lanes, one per adjacent point.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]], dt=gs.qd_float)
-                contact_pos_0, penetration_0 = contact_pos_win, penetration_win
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
+                depth_min = qd.min(0.0, penetration_win - depth_noise)
                 n_tilts = 0
                 if multi_contact and normal_0.norm() > 0.5:
-                    n_tilts = N_PERTURBATIONS
+                    n_tilts = 2 * N_PERTURBATIONS
                 normal_0_world = gu.qd_transform_by_quat(normal_0, gb_quat)
                 axis_0, axis_1 = func_contact_orthogonals(
                     i_ga, i_gb, i_b, normal_0_world, dyn_state, dyn_info, rigid_info, rigid_config
@@ -1884,44 +1918,94 @@ def func_contact_mpr_terrain(
                     penetration = gs.qd_float(0.0)
                     plane_face = qd.Vector.zero(gs.qd_float, 4)
                     if i_tilt < n_tilts:
-                        axis = axis_0 if i_tilt < 2 else axis_1
-                        angle_sign = 2 * (i_tilt % 2) - 1
-                        qrot = gu.qd_rotvec_to_quat(angle_sign * collider_info.mc_perturbation[None] * axis)
-                        direction = gu.qd_inv_transform_by_quat(
-                            gu.qd_inv_transform_by_quat(-normal_0_world, qrot), gb_quat
-                        )
-                        point = mpr.support_driver(
-                            i_ga,
-                            i_scratch,
-                            direction,
-                            ga_pos_terrain_frame,
-                            ga_quat_terrain_frame,
-                            collider_state,
-                            dyn_info,
-                            support_field_info,
-                            rigid_config,
-                            collider_config,
-                        )
-                        # A point within the tolerance of the edge of the samples stands on the cell at the edge, as
-                        # a face of the geom lying along that edge does
-                        u = (point[0] - x_origin) / sh
-                        v = (point[1] - y_origin) / sh
-                        u_tol = tolerance / sh
-                        r = qd.min(qd.max(gs.qd_int(qd.floor(u)), 0), collider_info.terrain_rc[0] - 2)
-                        c = qd.min(qd.max(gs.qd_int(qd.floor(v)), 0), collider_info.terrain_rc[1] - 2)
-                        if (
-                            u >= -u_tol
-                            and u <= collider_info.terrain_rc[0] - 1 + u_tol
-                            and v >= -u_tol
-                            and v <= collider_info.terrain_rc[1] - 1 + u_tol
-                        ):
-                            triangle, face_normal, face_offset = func_terrain_triangle(
+                        i_point = i_tilt % N_PERTURBATIONS
+                        i_side = i_tilt // N_PERTURBATIONS
+                        # The tilts about the other axis
+                        i_neighbor = 2 * (1 - i_point // 2) + i_side
+                        point = qd.Vector.zero(gs.qd_float, 3)
+                        point_neighbor = qd.Vector.zero(gs.qd_float, 3)
+                        face_normal = normal_0
+                        face_offset = plane_win[3]
+                        # The segment from the point to its neighbor is bisected between t_out, overhanging, and t_in,
+                        # supporting
+                        t_in, t_out, t = gs.qd_float(1.0), gs.qd_float(0.0), gs.qd_float(0.0)
+                        is_bisecting = False
+                        for i_iter in range(2 + N_BISECTIONS):
+                            point_t = point + t * (point_neighbor - point)
+                            if i_iter < 2:
+                                i_dir = i_point if i_iter == 0 else i_neighbor
+                                axis = axis_0 if i_dir < 2 else axis_1
+                                angle_sign = 2 * (i_dir % 2) - 1
+                                qrot = gu.qd_rotvec_to_quat(angle_sign * collider_info.mc_perturbation[None] * axis)
+                                direction = gu.qd_inv_transform_by_quat(
+                                    gu.qd_inv_transform_by_quat(-normal_0_world, qrot), gb_quat
+                                )
+                                point_t = mpr.support_driver(
+                                    i_ga,
+                                    i_scratch,
+                                    direction,
+                                    ga_pos_terrain_frame,
+                                    ga_quat_terrain_frame,
+                                    collider_state,
+                                    dyn_info,
+                                    support_field_info,
+                                    rigid_config,
+                                    collider_config,
+                                )
+                                if i_iter == 0:
+                                    point = point_t
+                                else:
+                                    point_neighbor = point_t
+                            # A point within the tolerance of the edge of the samples stands on the cell at the edge,
+                            # as a face of the geom lying along that edge does
+                            u = (point_t[0] - x_origin) / sh
+                            v = (point_t[1] - y_origin) / sh
+                            u_tol = tolerance / sh
+                            r = qd.min(qd.max(gs.qd_int(qd.floor(u)), 0), collider_info.terrain_rc[0] - 2)
+                            c = qd.min(qd.max(gs.qd_int(qd.floor(v)), 0), collider_info.terrain_rc[1] - 2)
+                            is_over = (
+                                u >= -u_tol
+                                and u <= collider_info.terrain_rc[0] - 1 + u_tol
+                                and v >= -u_tol
+                                and v <= collider_info.terrain_rc[1] - 1 + u_tol
+                            )
+                            triangle, face_normal_t, face_offset_t = func_terrain_triangle(
                                 r, c, qd.cast((u - r) + (v - c) > 1.0, gs.qd_int), collider_info
                             )
+                            depth_t = face_offset_t - face_normal_t.dot(point_t)
+                            is_along = face_normal_t.dot(normal_0) > collider_info.terrain_face_cos_min[None]
+                            # The bisection stays on the plane of the first face, so that the patch ends where that
+                            # face does, and not past a crease where the depth across the patch takes a kink
+                            is_in_plane = (
+                                face_normal_t.dot(normal_0) > normal_cos_tol
+                                and qd.abs(face_offset_t - plane_win[3]) < tolerance
+                            )
+                            is_supporting = (
+                                is_over and depth_t >= depth_min and (is_along if i_iter == 0 else is_in_plane)
+                            )
+                            if is_supporting:
+                                face_normal, face_offset = face_normal_t, face_offset_t
+                            if i_iter == 0:
+                                if is_supporting:
+                                    # The point itself, taken by the lane of its first side alone
+                                    is_candidate = i_side == 0
+                                    break
+                                if is_over and not is_along and depth_t >= 0.0:
+                                    break
+                            elif i_iter == 1:
+                                if not is_supporting:
+                                    break
+                                is_bisecting = True
+                            elif is_supporting:
+                                t_in = t
+                            else:
+                                t_out = t
+                            t = 0.5 * (t_in + t_out)
+                        if is_bisecting:
+                            is_candidate = True
+                            point = point + t_in * (point_neighbor - point)
+                        if is_candidate:
                             penetration = face_offset - face_normal.dot(point)
-                            # A point over a face turned far from the first one stands against a wall, which the search
-                            # over the solids finds with its own normal (see the snap of the normal above)
-                            is_candidate = face_normal.dot(normal_0) > collider_info.terrain_face_cos_min[None]
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
                             normal = gu.qd_transform_by_quat(face_normal, gb_quat)
                             contact_pos = point + 0.5 * penetration * face_normal
@@ -1940,9 +2024,6 @@ def func_contact_mpr_terrain(
                                 dyn_state.geoms.quat[i_gb, i_b],
                                 dyn_info,
                                 rigid_config,
-                            )
-                            contact_pos = func_move_contact_onto_patch(
-                                penetration, contact_pos, penetration_0, contact_pos_0, depth_noise
                             )
                             penetration = qd.max(penetration, 0.0)
 
