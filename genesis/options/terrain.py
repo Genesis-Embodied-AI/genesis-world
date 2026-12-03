@@ -86,8 +86,8 @@ class RandomUniform(HeightField):
     step : float, optional
         The step between two drawable heights in meters. Defaults to 0.1.
     downsampled_scale : float, optional
-        The size of a cell of the coarse grid the heights are drawn on, in meters. It is clamped to half the extent of
-        the grid it samples, with a warning, so that at least two heights are drawn along each axis. Defaults to 0.5.
+        The size of a cell of the coarse grid the heights are drawn on, in meters. The grid it samples must span at
+        least three cells along each axis. Defaults to 0.5.
     """
 
     min_height: ValidFloat = -0.1
@@ -100,14 +100,13 @@ class RandomUniform(HeightField):
             gs.raise_exception(f"'min_height' ({self.min_height}) exceeds 'max_height' ({self.max_height}).")
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
+        # The generator draws int(extent / downsampled_scale) heights along each axis, and the not-a-knot spline
+        # interpolating them needs three
         extent = min(grid.x.shape) * grid.horizontal_scale
-        downsampled_scale = self.downsampled_scale
-        if int(extent / downsampled_scale) < 2:
-            downsampled_scale = 0.5 * extent * (1.0 - gs.EPS)
-            gs.logger.warning(
-                f"'downsampled_scale' ({self.downsampled_scale}) of 'RandomUniform' exceeds half the extent of the "
-                f"grid ({extent}). Clamping it to {downsampled_scale}."
+        if int(extent / self.downsampled_scale) < 3:
+            gs.raise_exception(
+                f"'downsampled_scale' ({self.downsampled_scale}) of 'RandomUniform' exceeds a third of the extent of "
+                f"the grid it samples ({extent})."
             )
         return tu.random_uniform_heights(
             grid.x.shape,
@@ -116,7 +115,7 @@ class RandomUniform(HeightField):
             self.min_height,
             self.max_height,
             self.step,
-            downsampled_scale,
+            self.downsampled_scale,
             rng,
         )
 
