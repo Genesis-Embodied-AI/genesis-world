@@ -12,6 +12,21 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
+from genesis.options.terrain import (
+    DiscreteObstacles,
+    Flat,
+    Fractal,
+    HeightField,
+    PyramidSloped,
+    PyramidStairs,
+    RandomUniform,
+    SampledHeightField,
+    Sloped,
+    Stairs,
+    SteppingStones,
+    TiledHeightField,
+    Wave,
+)
 from genesis.utils.misc import get_assets_dir, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -28,23 +43,22 @@ from ..utils.meshes import build_random_convex_mesh, build_random_cylinder_mesh
 )
 @pytest.mark.parametrize("geom_mode", ["primitive", "minimal", "dense"])
 def test_generation(geom_mode, show_viewer):
-    Flat, Stairs = gs.options.terrain.Flat, gs.options.terrain.Stairs
     TERRAIN_PATTERN = (
         (Flat(), Flat(), Flat(), Flat(), Flat()),
-        (Flat(), gs.options.terrain.Fractal(), gs.options.terrain.RandomUniform(), gs.options.terrain.Sloped(), Flat()),
+        (Flat(), Fractal(), RandomUniform(), Sloped(), Flat()),
         (
             Flat(),
-            gs.options.terrain.PyramidSloped(),
-            gs.options.terrain.DiscreteObstacles(),
-            gs.options.terrain.Wave(),
+            PyramidSloped(),
+            DiscreteObstacles(),
+            Wave(),
             Flat(),
         ),
         # A gap narrower than one sample vanishes, so no box falls between the stones
         (
             Flat(),
             Stairs(),
-            gs.options.terrain.PyramidStairs(),
-            gs.options.terrain.SteppingStones(stone_distance=0.1),
+            PyramidStairs(),
+            SteppingStones(stone_distance=0.1),
             Flat(),
         ),
         (Flat(), Flat(), Flat(), Flat(), Flat()),
@@ -74,7 +88,7 @@ def test_generation(geom_mode, show_viewer):
         pos=TERRAIN_OFFSET,
         size=(TERRAIN_SIZE, TERRAIN_SIZE),
         horizontal_scale=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
-        height_field=gs.options.terrain.TiledHeightField(TERRAIN_PATTERN),
+        height_field=TiledHeightField(TERRAIN_PATTERN),
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
     terrain = scene.add_entity(
@@ -144,7 +158,7 @@ def test_discrete_obstacles():
         gs.morphs.Terrain(
             size=(6.0, 6.0),
             horizontal_scale=0.5,
-            height_field=gs.options.terrain.DiscreteObstacles(
+            height_field=DiscreteObstacles(
                 max_height=1.0,
                 platform_size=1.0,
             ),
@@ -179,7 +193,7 @@ def test_get_terrain_height(n_envs, tol):
             quat=quat_yaw,
             batch_fixed_verts=True,
             horizontal_scale=0.5,
-            height_field=gs.options.terrain.SampledHeightField(heights=0.1 * height_field),
+            height_field=SampledHeightField(heights=0.1 * height_field),
         ),
     )
     visual_terrain = scene.add_entity(
@@ -188,9 +202,7 @@ def test_get_terrain_height(n_envs, tol):
             quat=gu.xyz_to_quat(np.array((0.0, 0.0, 37.0)), degrees=True),
             collision=False,
             horizontal_scale=0.25,
-            height_field=gs.options.terrain.SampledHeightField(
-                heights=0.01 * np.add.outer(np.arange(3), 2 * np.arange(3))
-            ),
+            height_field=SampledHeightField(heights=0.01 * np.add.outer(np.arange(3), 2 * np.arange(3))),
         ),
     )
     scene.add_entity(
@@ -270,14 +282,13 @@ def test_get_terrain_height(n_envs, tol):
 
 @pytest.mark.required
 def test_height_fields(show_viewer):
-    class Ridges(gs.options.terrain.HeightField):
+    class Ridges(HeightField):
         spacing: float = 0.5
         height: float = 0.08
 
         def sample(self, grid, rng):
             return self.height * (np.sin(2.0 * np.pi * grid.x / self.spacing) > 0.0)
 
-    Wave, RandomUniform = gs.options.terrain.Wave, gs.options.terrain.RandomUniform
     scene = gs.Scene(
         show_viewer=show_viewer,
     )
@@ -286,17 +297,17 @@ def test_height_fields(show_viewer):
             morph=gs.morphs.Terrain(
                 pos=(30.0 * i_t, 0.0, 0.0),
                 size=(24.0, 12.0),
-                height_field=gs.options.terrain.SampledHeightField(heights=height_field),
+                height_field=SampledHeightField(heights=height_field),
                 seed=seed,
             ),
         )
         for i_t, (height_field, seed) in enumerate(
             (
-                (gs.options.terrain.TiledHeightField(((Wave(),), (Wave(),))), 0),
-                (gs.options.terrain.TiledHeightField(((Wave(amplitude=0.2),), (Ridges(),))), 0),
-                (gs.options.terrain.TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 0),
-                (gs.options.terrain.TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 1),
-                (gs.options.terrain.SteppingStones(), 0),
+                (TiledHeightField(((Wave(),), (Wave(),))), 0),
+                (TiledHeightField(((Wave(amplitude=0.2),), (Ridges(),))), 0),
+                (TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 0),
+                (TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 1),
+                (SteppingStones(), 0),
             )
         )
     ]
@@ -319,24 +330,22 @@ def test_height_fields(show_viewer):
         gs.morphs.Terrain(size=(10.1, 10.0))
     with pytest.raises(gs.GenesisException, match="differs from the extent of the samples"):
         gs.morphs.Terrain(
-            height_field=gs.options.terrain.SampledHeightField(heights=np.zeros((5, 5))),
+            height_field=SampledHeightField(heights=np.zeros((5, 5))),
             size=(2.0, 2.0),
             horizontal_scale=0.25,
         )
     with pytest.raises(gs.GenesisException, match="exceeds 'max_height'"):
         RandomUniform(min_height=0.1, max_height=-0.1)
     with pytest.raises(gs.GenesisException, match="exceeds 'max_size'"):
-        gs.options.terrain.DiscreteObstacles(min_size=2.0, max_size=1.0)
+        DiscreteObstacles(min_size=2.0, max_size=1.0)
     with pytest.raises(gs.GenesisException, match="the same number of tiles"):
-        gs.options.terrain.TiledHeightField(((Wave(), Wave()), (Wave(),)))
+        TiledHeightField(((Wave(), Wave()), (Wave(),)))
     with pytest.raises(gs.GenesisException, match="a quarter of the extent"):
-        gs.morphs.Terrain(size=(4.0, 2.0), height_field=gs.options.terrain.TiledHeightField(((RandomUniform(),) * 2,)))
+        gs.morphs.Terrain(size=(4.0, 2.0), height_field=TiledHeightField(((RandomUniform(),) * 2,)))
     with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
-        gs.morphs.Terrain(height_field=gs.options.terrain.Stairs(step_width=0.1))
+        gs.morphs.Terrain(height_field=Stairs(step_width=0.1))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
-        gs.morphs.Terrain(
-            height_field=gs.options.terrain.TiledHeightField(((Wave(), Wave(), Wave()),)), size=(12.0, 4.0)
-        )
+        gs.morphs.Terrain(height_field=TiledHeightField(((Wave(), Wave(), Wave()),)), size=(12.0, 4.0))
 
 
 def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
@@ -377,7 +386,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     terrain_heightfield = scene.add_entity(
         morph=gs.morphs.Terrain(
             horizontal_scale=horizontal_scale,
-            height_field=gs.options.terrain.SampledHeightField(heights=hf_terrain),
+            height_field=SampledHeightField(heights=hf_terrain),
             pos=translation,
         ),
     )
@@ -473,8 +482,7 @@ def test_geoms_on_face_or_edge_rest(
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
             horizontal_scale=horizontal_scale,
-            vertical_scale=1.0,
-            height_field=gs.options.terrain.SampledHeightField(heights=height_field),
+            height_field=SampledHeightField(heights=height_field),
         ),
     )
     # The box, the cylinders and the buried boxes come as primitives, as meshes with the fewest vertices that describe
@@ -1271,8 +1279,7 @@ def test_slide_and_roll(horizontal_scale, geom_mode, show_viewer):
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], 0.0, 0.0),
             horizontal_scale=horizontal_scale,
-            vertical_scale=1.0,
-            height_field=gs.options.terrain.SampledHeightField(heights=height_field),
+            height_field=SampledHeightField(heights=height_field),
         ),
         material=gs.materials.Rigid(
             friction=1e-2,
@@ -1407,7 +1414,7 @@ def test_multicontact_sphere_vs_terrain(show_viewer, tol):
     scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=terrain_pos,
-            height_field=gs.options.terrain.SampledHeightField(heights=VERTICAL_SCALE * hf),
+            height_field=SampledHeightField(heights=VERTICAL_SCALE * hf),
             horizontal_scale=HORIZONTAL_SCALE,
         ),
         surface=gs.surfaces.Default(
