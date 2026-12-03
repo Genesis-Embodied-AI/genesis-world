@@ -148,6 +148,7 @@ from .abd.misc import (
     kernel_init_geom_fields,
     kernel_init_link_dynamics,
     kernel_init_vert_fields,
+    kernel_masked_reset_hibernation,
     kernel_reset_hibernation,
     kernel_update_heterogeneous_link_info,
     kernel_wakeup_coupled_links,
@@ -1772,17 +1773,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_state(
-        self,
-        state: SolverCheckpoint,
-        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
-        *,
-        partial: bool = False,
+        self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None
     ) -> None:
         """
         Write back the state 'get_state' returned, in some environments.
 
-        A restored state resumes fully awake (see kernel_reset_hibernation), with the warm starts of the collision
-        detection and of the constraint solve as saved.
+        A restored state resumes fully awake (see kernel_reset_hibernation), its contacts and constraints cleared, with
+        the warm starts of the collision detection and of the constraint solve as saved.
 
         Parameters
         ----------
@@ -1790,8 +1787,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             The state 'get_state' returned.
         envs_idx : None | int | array_like, optional
             The indices of the environments. If None, all environments will be considered. Defaults to None.
-        partial : bool, optional
-            Whether to keep the contacts of the bodies the state moves, which are dropped otherwise. Defaults to False.
         """
         super().set_state(state, envs_idx)
         if self._use_hibernation and gs.use_zerocopy:
@@ -1812,21 +1807,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             assign_indexed_tensor(n_awake_dofs, envs_mask, self.n_dofs)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-        if (self._use_hibernation and not gs.use_zerocopy) or not partial:
-            # The kernels that follow take the selection sanitized once for all of them
+        # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
+        if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
-            if self._use_hibernation and not gs.use_zerocopy:
-                kernel_reset_hibernation(
-                    envs_idx,
-                    self.dyn_state,
-                    self.constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                )
-            if not partial:
-                self.collider.clear(envs_idx, reset_warm_start=False)
-                self.constraint_solver.clear(envs_idx)
+        if self._use_hibernation and not gs.use_zerocopy:
+            if envs_idx.dtype == torch.bool:
+                fn = kernel_masked_reset_hibernation
+            else:
+                fn = kernel_reset_hibernation
+            fn(
+                envs_idx,
+                self.dyn_state,
+                self.constraint_solver.constraint_state,
+                self.dyn_info,
+                self.rigid_info,
+                self.rigid_config,
+            )
+        self.collider.clear(envs_idx, reset_warm_start=False)
+        self.constraint_solver.clear(envs_idx)
         self._restart()
 
     @property
