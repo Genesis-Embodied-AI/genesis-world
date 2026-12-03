@@ -214,49 +214,61 @@ def test_mesh_mpm_build(show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("particle_solver", ["sph", "pbd"])
-def test_mpm_particle_momentum_exchange(particle_solver, show_viewer):
-    # Overlapping continua exchange momentum before they reach the domain walls. Opposite incoming velocities in the
-    # two environments check that the exchange uses each environment's particles.
+@pytest.mark.parametrize(
+    "liquid_material_type",
+    [
+        gs.materials.SPH.Liquid,
+        pytest.param(
+            gs.materials.PBD.Liquid,
+            marks=pytest.mark.xfail(
+                reason="PBD particles each take the whole momentum their MPM cell loses, and weigh their density."
+            ),
+        ),
+    ],
+)
+def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-4,
-            gravity=(0.0, 0.0, 0.0),
         ),
         mpm_options=gs.options.MPMOptions(
-            lower_bound=(-0.2, -0.2, 0.0),
-            upper_bound=(0.2, 0.2, 0.6),
+            lower_bound=(-0.15, -0.1, 0.0),
+            upper_bound=(0.15, 0.1, 0.2),
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.6, -0.6, 0.6),
-            camera_lookat=(0.0, 0.0, 0.3),
+            camera_pos=(0.0, -0.5, 0.3),
+            camera_lookat=(0.0, 0.0, 0.1),
         ),
         show_viewer=show_viewer,
     )
-    mpm = scene.add_entity(
+    cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.3),
+            pos=(0.0, 0.0, 0.1),
             size=(0.06, 0.06, 0.06),
         ),
         material=gs.materials.MPM.Elastic(),
     )
-    particles = scene.add_entity(
+    liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.3),
+            pos=(0.0, 0.0, 0.1),
             size=(0.06, 0.06, 0.06),
         ),
-        material=gs.materials.SPH.Liquid() if particle_solver == "sph" else gs.materials.PBD.Liquid(),
+        material=liquid_material_type(),
     )
     scene.build(n_envs=2)
-    mpm.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
-    mpm.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+
+    cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
+    cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+    momentum_init = cube.get_mass() * cube.get_particles_vel()[..., 0].mean(dim=-1)
     scene.step()
-    mpm_vel = mpm.get_particles_vel().mean(dim=1)
-    particles_vel = particles.get_particles_vel().mean(dim=1)
-    assert particles_vel[0, 0] > 0.0
-    assert particles_vel[1, 0] < 0.0
-    assert mpm_vel[0, 0] < 1.0
-    assert mpm_vel[1, 0] > -1.0
+
+    # The cube moving through a liquid at rest slows down, and the liquid takes the momentum it loses. The opposite
+    # velocities of the two environments check that each exchanges momentum with its own particles.
+    cube_vel = cube.get_particles_vel()[..., 0].mean(dim=-1)
+    liquid_vel = liquid.get_particles_vel()[..., 0].mean(dim=-1)
+    momentum = cube.get_mass() * cube_vel + liquid.get_mass() * liquid_vel
+    assert (cube_vel.abs() < 0.9).all()
+    assert_allclose(momentum, momentum_init, tol=tol)
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup

@@ -497,7 +497,10 @@ class GravityMixin(BuildableMixin):
     _gravity: "qd.Tensor | None" = None
 
     def _build_gravity(self, gravity: qd.Tensor) -> None:
-        """Initialize the solver-owned gravity buffer and bind it to the gravity accessors."""
+        """Fill the gravity buffer that the solver declares with the gravity of its options, in every environment.
+
+        A solver holding no entity keeps no buffer, and its accessors then raise.
+        """
         if not self.is_active:
             return
         self._gravity = gravity

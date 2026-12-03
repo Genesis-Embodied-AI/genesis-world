@@ -37,7 +37,7 @@ from genesis.utils.simt import (
 )
 
 from .base_solver import SimulatorState
-from .particle_solver import Particles, ParticleSolver
+from .particle_solver import ParticlesInfo, ParticlesState, ParticleSolver
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -48,7 +48,7 @@ DFSPH_EXACT = "dfsph_exact"
 DFSPH_ATOMIC = "dfsph_atomic"
 
 
-class SPHParticles(Particles):
+class SPHParticles(ParticlesState):
     """
     Runtime state of the smoothed particle hydrodynamics (SPH) particles, one value per particle and environment.
 
@@ -66,7 +66,7 @@ class SPHParticles(Particles):
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
 
 
-class SPHParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
+class SPHParticlesInfo(ParticlesInfo):
     """
     Model parameters of the smoothed particle hydrodynamics (SPH) particles, one value per particle.
 
@@ -74,7 +74,6 @@ class SPHParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
     """
 
     rho: qd.Tensor = field(float)
-    mass: qd.Tensor = field(float)
     mu: qd.Tensor = field(float)
     surface_tension: qd.Tensor = field(float)
 

@@ -1678,12 +1678,8 @@ def _sort_contacts_and_build_islands(
                     i_b,
                     collider_state.n_contacts_hibernated[i_b],
                     collider_state.n_contacts[i_b],
-                    collider_state.contact_sort_idx,
-                    collider_state.contact_data.pos,
-                    collider_state.contact_data.geom_a,
-                    collider_state.contact_data.geom_b,
-                    dyn_state.geoms.pos,
-                    dyn_state.geoms.quat,
+                    dyn_state,
+                    collider_state,
                 )
             if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
                 func_reorder_island_dofs(i_b, collider_state, constraint_state, rigid_info)
@@ -4358,8 +4354,7 @@ def func_cholesky_solve_batch(
     island whose dofs are one ascending run (see dof_range_start in IslandState) solves its block by offset; the others
     go through the dof list, confined to the skyline envelope of their rows on the CPU skyline path. The dense block
     read relies on the direct assembly zeroing the block below the envelope (see func_hessian_direct_batch). The forward
-    solve passes grad and Mgrad, the adjoint solve dL_dqacc and bw_u (see kernel_solve_adjoint_u in backward.py), both
-    by keyword (see the quadrants member-expansion note in func_solve_init).
+    solve passes grad and Mgrad, the adjoint solve dL_dqacc and bw_u (see kernel_solve_adjoint_u in backward.py).
     """
     n = constraint_state.island.dof_slices.n[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
@@ -5469,12 +5464,7 @@ def func_update_gradient_batch(
         for i_island in range(constraint_state.island.n_islands[i_b]):
             if constraint_state.island.improved[i_island, i_b]:
                 func_cholesky_solve_batch(
-                    i_b,
-                    i_island,
-                    rhs=constraint_state.grad,
-                    out=constraint_state.Mgrad,
-                    constraint_state=constraint_state,
-                    rigid_config=rigid_config,
+                    i_b, i_island, constraint_state.grad, constraint_state.Mgrad, constraint_state, rigid_config
                 )
 
 
@@ -5620,30 +5610,27 @@ def func_solve_init(
         # Compute cost for warmstart state (i.e. acceleration at previous timestep)
         initialize_Ma(constraint_state.Ma_ws, constraint_state.qacc_ws, rigid_info, rigid_config)
 
-        # Keyword calls: passing a struct member positionally alongside its parent struct breaks quadrants'
-        # func-argument expansion (the member is duplicated in the flattened call).
-        initialize_Jaref(qacc=constraint_state.qacc_ws, constraint_state=constraint_state, rigid_config=rigid_config)
+        initialize_Jaref(constraint_state.qacc_ws, constraint_state, rigid_config)
         func_update_constraint(
-            qacc=constraint_state.qacc_ws,
-            Ma=constraint_state.Ma_ws,
-            cost=constraint_state.cost_ws,
-            dyn_state=dyn_state,
-            constraint_state=constraint_state,
-            rigid_config=rigid_config,
+            constraint_state.qacc_ws,
+            constraint_state.Ma_ws,
+            constraint_state.cost_ws,
+            dyn_state,
+            constraint_state,
+            rigid_config,
         )
 
         # Compute cost for current state (assuming constraint-free acceleration)
         initialize_Ma(constraint_state.Ma, dyn_state.dofs.acc_smooth, rigid_info, rigid_config)
 
         initialize_Jaref(dyn_state.dofs.acc_smooth, constraint_state, rigid_config)
-        # Keyword call: see the quadrants member-expansion note above.
         func_update_constraint(
-            qacc=dyn_state.dofs.acc_smooth,
-            Ma=constraint_state.Ma,
-            cost=constraint_state.cost,
-            dyn_state=dyn_state,
-            constraint_state=constraint_state,
-            rigid_config=rigid_config,
+            dyn_state.dofs.acc_smooth,
+            constraint_state.Ma,
+            constraint_state.cost,
+            dyn_state,
+            constraint_state,
+            rigid_config,
         )
 
         # Pick the best starting point between current state and warmstart
@@ -5670,15 +5657,10 @@ def func_solve_init(
 
         initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
 
-    # Initialize solver accordingly Keyword calls: see the quadrants member-expansion note in func_solve_init.
-    initialize_Jaref(qacc=constraint_state.qacc, constraint_state=constraint_state, rigid_config=rigid_config)
+    # Initialize solver accordingly
+    initialize_Jaref(constraint_state.qacc, constraint_state, rigid_config)
     func_update_constraint(
-        qacc=constraint_state.qacc,
-        Ma=constraint_state.Ma,
-        cost=constraint_state.cost,
-        dyn_state=dyn_state,
-        constraint_state=constraint_state,
-        rigid_config=rigid_config,
+        constraint_state.qacc, constraint_state.Ma, constraint_state.cost, dyn_state, constraint_state, rigid_config
     )
 
     # The island partition itself (links_island_idx / dof_id) is built earlier, in add_inequality_constraints, before
@@ -5812,15 +5794,14 @@ def func_solve_iter(
     )
 
     if constraint_state.improved[i_b]:
-        # Keyword call: see the quadrants member-expansion note in func_solve_init.
         func_update_constraint_batch(
-            i_b=i_b,
-            qacc=constraint_state.qacc,
-            Ma=constraint_state.Ma,
-            cost=constraint_state.cost,
-            dyn_state=dyn_state,
-            constraint_state=constraint_state,
-            rigid_config=rigid_config,
+            i_b,
+            constraint_state.qacc,
+            constraint_state.Ma,
+            constraint_state.cost,
+            dyn_state,
+            constraint_state,
+            rigid_config,
             skip_settled_islands=True,
         )
 

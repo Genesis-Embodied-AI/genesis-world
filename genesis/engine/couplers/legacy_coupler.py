@@ -22,7 +22,12 @@ from genesis.engine.solvers.mpm_solver import (
     func_point_vel_after_two_way_collision_with_rigid_geom,
     func_quadratic_bspline_stencil,
 )
-from genesis.engine.solvers.particle_solver import Particles, func_add_particles_momentum, func_get_particles_mean_vel
+from genesis.engine.solvers.particle_solver import (
+    ParticlesInfo,
+    ParticlesState,
+    func_add_particles_momentum,
+    func_get_particles_mean_vel,
+)
 from genesis.engine.solvers.pbd_solver import PBDInfo, PBDState
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
@@ -1245,9 +1250,9 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     vel: qd.types.vector(3),
     mass: float,
     particles_is_moved: qd.Tensor,
-    particles_mass: qd.Tensor,
-    particles: Particles,
+    particles: ParticlesState,
     hash_grid: SpatialHashGrid,
+    particles_info: ParticlesInfo,
     half_size: float,
     n_cells: int,
 ):
@@ -1262,15 +1267,7 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     if n_particles > 0:
         particles_dmv = mass * (vel - particles_vel_mean)
         func_add_particles_momentum(
-            i_b,
-            pos,
-            particles_dmv,
-            particles_is_moved,
-            particles_mass,
-            particles,
-            hash_grid,
-            half_size,
-            n_cells,
+            i_b, pos, particles_dmv, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
         )
         vel = particles_vel_mean
     return vel
@@ -1345,29 +1342,29 @@ def kernel_mpm_grid_op(
             half_size = 0.5 * mpm_info.dx[None]
             if qd.static(legacy_coupler_config.has_mpm_sph):
                 vel_mpm = func_mpm_cell_vel_after_exchange_with_particles(
-                    i_b=i_b,
-                    pos=pos,
-                    vel=vel_mpm,
-                    mass=mass_mpm,
-                    particles_is_moved=sph_state.particles_reordered.is_active,
-                    particles_mass=sph_info.particles.mass,
-                    particles=sph_state.particles_reordered,
-                    hash_grid=sph_state.hash_grid,
-                    half_size=half_size,
-                    n_cells=legacy_coupler_info.mpm_sph_stencil_size[None],
+                    i_b,
+                    pos,
+                    vel_mpm,
+                    mass_mpm,
+                    sph_state.particles_reordered.is_active,
+                    sph_state.particles_reordered,
+                    sph_state.hash_grid,
+                    sph_info.particles,
+                    half_size,
+                    legacy_coupler_info.mpm_sph_stencil_size[None],
                 )
             if qd.static(legacy_coupler_config.has_mpm_pbd):
                 vel_mpm = func_mpm_cell_vel_after_exchange_with_particles(
-                    i_b=i_b,
-                    pos=pos,
-                    vel=vel_mpm,
-                    mass=mass_mpm,
-                    particles_is_moved=pbd_state.particles_reordered.is_free,
-                    particles_mass=pbd_info.particles.mass,
-                    particles=pbd_state.particles_reordered,
-                    hash_grid=pbd_state.hash_grid,
-                    half_size=half_size,
-                    n_cells=legacy_coupler_info.mpm_pbd_stencil_size[None],
+                    i_b,
+                    pos,
+                    vel_mpm,
+                    mass_mpm,
+                    pbd_state.particles_reordered.is_free,
+                    pbd_state.particles_reordered,
+                    pbd_state.hash_grid,
+                    pbd_info.particles,
+                    half_size,
+                    legacy_coupler_info.mpm_pbd_stencil_size[None],
                 )
 
             #################### MPM boundary ####################

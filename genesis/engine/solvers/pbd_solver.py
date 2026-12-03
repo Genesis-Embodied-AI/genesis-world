@@ -36,7 +36,7 @@ from genesis.utils.geom import (
 from genesis.utils.misc import qd_to_torch
 
 from .base_solver import SimulatorState
-from .particle_solver import Particles, ParticleScopedRenderContext, ParticleSolver
+from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
@@ -50,7 +50,7 @@ INNER_EDGES = Size("inner_edges")
 ELEMS = Size("elems")
 
 
-class PBDParticles(Particles):
+class PBDParticles(ParticlesState):
     """
     Runtime state of the position-based dynamics (PBD) particles, one value per particle and environment.
 
@@ -67,7 +67,7 @@ class PBDParticles(Particles):
     is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
 
 
-class PBDParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
+class PBDParticlesInfo(ParticlesInfo):
     """
     Model parameters of the position-based dynamics (PBD) particles, one value per particle.
 
@@ -75,7 +75,6 @@ class PBDParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
     kinetic friction coefficients, and the relaxations scale the corrections of the density and viscosity constraints.
     """
 
-    mass: qd.Tensor = field(float)
     pos_rest: qd.Tensor = field((float, 3))
     rho_rest: qd.Tensor = field(float)
     material_type: qd.Tensor = field(int)

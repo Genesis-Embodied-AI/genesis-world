@@ -2550,12 +2550,12 @@ def func_pcg_iter(
     n_threads = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
 
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_pcg_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_pcg_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=True,
         update_loop_flag=True,
     )
@@ -2610,7 +2610,7 @@ def func_pcg_solve_per_env_block(
             for i_item_ in range((n_vertices * n_lanes + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_item = i_item_ * BLOCK_DIM + i_t
                 func_accumulate_vertex(
-                    i_b=i_b,
+                    i_b,
                     i_v=i_item // n_lanes,
                     i_lane=i_item % n_lanes,
                     envs_is_active=fem_state.envs_solve.is_pcg_active,
@@ -2858,12 +2858,12 @@ def func_newton_head(
             fem_state.elements_energy.energy[i_e, i_b] = energy
             fem_state.elements_energy.stress[i_e, i_b] = -fem_info.elements.V[i_e] * gradient
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=False,
         update_loop_flag=False,
     )

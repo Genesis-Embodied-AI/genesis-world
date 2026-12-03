@@ -945,18 +945,8 @@ def func_sort_contacts_coop(
 
 
 @qd.func
-def func_sort_contacts(
-    i_b: int,
-    i_first: int,
-    n: int,
-    contact_idx: qd.Tensor,
-    contacts_pos: qd.Tensor,
-    contacts_geom_a: qd.Tensor,
-    contacts_geom_b: qd.Tensor,
-    geoms_pos: qd.Tensor,
-    geoms_quat: qd.Tensor,
-):
-    """Insertion-sort the contact indices contact_idx[i_first : n] of one env by a deterministic total order.
+def func_sort_contacts(i_b: int, i_first: int, n: int, dyn_state: DynState, collider_state: ColliderState):
+    """Insertion-sort the contact indices contact_sort_idx[i_first : n] of one env by a deterministic total order.
 
     The order is (geom_a, geom_b, then the contact position along one direction in geom_b's own frame), a pure function
     of contact data, so it is independent of the racy atomic_add narrowphase layout. The position is taken in that frame
@@ -965,33 +955,28 @@ def func_sort_contacts(
     plane, whose frame stays put while the scene turns, sorts first. Leading with the geom pair keeps each pair's
     contacts contiguous, so the frame is fixed across every position comparison the sort reaches; the position reduces
     to one scalar there, see func_contact_order_key.
-
-    contact_idx is collider_state.contact_sort_idx; the contact-data tensors are passed as leaves rather than the whole
-    collider_state struct so that it can be sorted in place without the struct-expansion aliasing its own field.
     """
     for i_s in range(i_first + 1, n):
-        i_p = contact_idx[i_s, i_b]
-        geom_a_p = contacts_geom_a[i_p, i_b]
-        geom_b_p = contacts_geom_b[i_p, i_b]
-        pos_p = gu.qd_inv_transform_by_quat(
-            contacts_pos[i_p, i_b] - geoms_pos[geom_b_p, i_b], geoms_quat[geom_b_p, i_b]
-        )
+        i_p = collider_state.contact_sort_idx[i_s, i_b]
+        geom_a_p = collider_state.contact_data.geom_a[i_p, i_b]
+        geom_b_p = collider_state.contact_data.geom_b[i_p, i_b]
+        pos_rel_p = collider_state.contact_data.pos[i_p, i_b] - dyn_state.geoms.pos[geom_b_p, i_b]
+        pos_p = gu.qd_inv_transform_by_quat(pos_rel_p, dyn_state.geoms.quat[geom_b_p, i_b])
         j_s = i_s - 1
         while j_s >= i_first:
-            i_q = contact_idx[j_s, i_b]
-            geom_a_q = contacts_geom_a[i_q, i_b]
-            geom_b_q = contacts_geom_b[i_q, i_b]
+            i_q = collider_state.contact_sort_idx[j_s, i_b]
+            geom_a_q = collider_state.contact_data.geom_a[i_q, i_b]
+            geom_b_q = collider_state.contact_data.geom_b[i_q, i_b]
             precedes = geom_a_q < geom_a_p
             if not precedes and geom_a_q == geom_a_p:
                 if geom_b_q < geom_b_p:
                     precedes = True
                 elif geom_b_q == geom_b_p:
-                    pos_q = gu.qd_inv_transform_by_quat(
-                        contacts_pos[i_q, i_b] - geoms_pos[geom_b_q, i_b], geoms_quat[geom_b_q, i_b]
-                    )
+                    pos_rel_q = collider_state.contact_data.pos[i_q, i_b] - dyn_state.geoms.pos[geom_b_q, i_b]
+                    pos_q = gu.qd_inv_transform_by_quat(pos_rel_q, dyn_state.geoms.quat[geom_b_q, i_b])
                     precedes = func_contact_order_key(pos_q) <= func_contact_order_key(pos_p)
             if precedes:
                 break
-            contact_idx[j_s + 1, i_b] = i_q
+            collider_state.contact_sort_idx[j_s + 1, i_b] = i_q
             j_s = j_s - 1
-        contact_idx[j_s + 1, i_b] = i_p
+        collider_state.contact_sort_idx[j_s + 1, i_b] = i_p

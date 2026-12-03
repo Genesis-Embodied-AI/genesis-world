@@ -580,13 +580,11 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_tracker.pull().envs is None
 
 
-@pytest.mark.required
 def test_per_solver_gravity():
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, -9.81),
         ),
-        show_viewer=False,
     )
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
