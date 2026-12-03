@@ -1463,9 +1463,10 @@ class Terrain(Morph):
             downsampled_scale = self.subterrain_parameters["random_uniform_terrain"]["downsampled_scale"]
             if downsampled_scale is None:
                 downsampled_scale = self.horizontal_scale
-            if downsampled_scale <= 0.0:
+            if not np.isfinite(downsampled_scale) or downsampled_scale <= 0.0:
                 gs.raise_exception(
-                    f"'downsampled_scale' of 'random_uniform_terrain' must be positive, got {downsampled_scale}."
+                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' "
+                    "must be positive and finite."
                 )
             # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
             n_samples = int(min(self.subterrain_size) / self.horizontal_scale + gs.EPS) + 1

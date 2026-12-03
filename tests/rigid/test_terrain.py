@@ -286,7 +286,11 @@ def test_subterrain_parameters(show_viewer):
     assert_allclose(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave], tol=gs.EPS)
     assert_allclose(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE, tol=gs.EPS)
 
-    for downsampled_scale, error in ((-0.5, "must be positive"), (1.5, "exceeds half the extent")):
+    for downsampled_scale, error in (
+        (-0.5, "must be positive"),
+        (float("nan"), "must be positive"),
+        (1.5, "exceeds half"),
+    ):
         with pytest.raises(gs.GenesisException, match=error):
             gs.morphs.Terrain(
                 subterrain_size=(2.0, 3.0),
