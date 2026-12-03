@@ -347,80 +347,120 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("horizontal_scale", [0.02, 1.0])
-@pytest.mark.parametrize("slope", [0.0, 15.0])
-def test_rest_on_planar_terrain(horizontal_scale, slope, free_capsule, show_viewer):
+@pytest.mark.parametrize("horizontal_scale", [0.02, 0.1, 1.0])
+@pytest.mark.parametrize("profile", ["flat", "slope", "groove"])
+def test_planar_terrain_matches_plane(horizontal_scale, profile, free_capsule, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
-    TERRAIN_SIZE = 3.0
+    TERRAIN_SIZE = 6.0
+    ANGLE = 15.0
     N_STEPS = 100
 
-    # A plane tilted about the y axis, sampled by cells either much smaller or much larger than the geoms
+    # The terrain samples one plane tilted about the y axis, or two planes meeting along the y axis in a V-groove, with
+    # cells either much smaller or much larger than the geoms
+    angle = 0.0 if profile == "flat" else np.deg2rad(ANGLE)
+    tan_angle = np.tan(angle)
     n_samples = round(TERRAIN_SIZE / horizontal_scale) + 1
-    tan_slope = np.tan(np.deg2rad(slope))
-    samples_height = tan_slope * np.linspace(-0.5 * TERRAIN_SIZE, 0.5 * TERRAIN_SIZE, n_samples)
+    samples_x = np.linspace(-0.5 * TERRAIN_SIZE, 0.5 * TERRAIN_SIZE, n_samples)
+    samples_height = tan_angle * (np.abs(samples_x) if profile == "groove" else samples_x)
 
-    scene = gs.Scene(
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(3.5, -3.5, 2.0),
-            camera_lookat=(0.0, 0.0, 0.0),
-            camera_fov=30,
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        morph=gs.morphs.Terrain(
-            pos=(-0.5 * TERRAIN_SIZE, -0.5 * TERRAIN_SIZE, 0.0),
-            height_field=np.tile(samples_height[:, None], (1, n_samples)),
-            horizontal_scale=horizontal_scale,
-            vertical_scale=1.0,
-        ),
-        surface=gs.surfaces.Default(
-            color=(0.4, 0.8, 0.4),
-        ),
-    )
-    box = scene.add_entity(
-        morph=(
-            gs.morphs.Box(size=BOX_SIZE),
-            gs.morphs.MeshSet(
+    # Each env places the geoms differently, and the last two turn the box about the normal of the face. The geoms
+    # bridge the groove, the box along its length and the capsule along its axis.
+    xy = np.array([[0.0, 0.0], [0.37, 0.11], [-0.53, 0.29], [0.21, -0.44]])
+    box_yaw = np.deg2rad([0.0, 0.0, 45.0, 45.0])
+    if profile == "groove":
+        xy[:, 0] = 0.0
+        box_yaw[:] = 0.0
+
+    entities_motion = []
+    for ground in ("plane", "terrain"):
+        scene = gs.Scene(
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(2.0, -2.0, 1.5),
+                camera_lookat=(0.0, 0.0, 0.0),
+                camera_fov=30,
+            ),
+            show_viewer=show_viewer,
+        )
+        if ground == "plane":
+            for sign in (1.0, -1.0) if profile == "groove" else (-1.0,):
+                scene.add_entity(
+                    gs.morphs.Plane(
+                        normal=(sign * np.sin(angle), 0.0, np.cos(angle)),
+                    ),
+                )
+        else:
+            scene.add_entity(
+                morph=gs.morphs.Terrain(
+                    pos=(-0.5 * TERRAIN_SIZE, -0.5 * TERRAIN_SIZE, 0.0),
+                    height_field=np.tile(samples_height[:, None], (1, n_samples)),
+                    horizontal_scale=horizontal_scale,
+                    vertical_scale=1.0,
+                ),
+            )
+        box = scene.add_entity(
+            morph=gs.morphs.Box(
+                size=BOX_SIZE,
+            ),
+        )
+        mesh_box = scene.add_entity(
+            morph=gs.morphs.MeshSet(
                 files=(trimesh.creation.box(extents=BOX_SIZE),),
                 decimate=False,
             ),
-        ),
-        surface=gs.surfaces.Default(
-            color=(0.95, 0.2, 0.2),
-        ),
-    )
-    capsule = scene.add_entity(
-        morph=gs.morphs.MJCF(
-            file=free_capsule,
-        ),
-    )
-    scene.build(n_envs=4)
+        )
+        capsule = scene.add_entity(
+            morph=gs.morphs.MJCF(
+                file=free_capsule,
+            ),
+        )
+        scene.build(n_envs=4)
 
-    # Each env places the geoms differently over the grid, and the last two turn the box about the normal of the plane.
-    # The capsule lies along the slope, so that it rests rather than rolls.
-    xy = np.array([[0.0, 0.0], [0.37, 0.11], [-0.53, 0.29], [0.21, -0.44]])
-    box_yaw = np.deg2rad([0.0, 0.0, 45.0, 45.0])
-    quat_tilt = np.tile(gu.rotvec_to_quat(np.array([0.0, -np.deg2rad(slope), 0.0])), (4, 1))
-    box_quat = gu.transform_quat_by_quat(gu.rotvec_to_quat(box_yaw[:, None] * np.array([0.0, 0.0, 1.0])), quat_tilt)
-    capsule_radius = capsule.geoms[0].data[0]
-    for entity, offset, half_height, quat in (
-        (box, (0.0, 0.0), 0.5 * BOX_SIZE[2], box_quat),
-        (capsule, (0.0, 0.3), capsule_radius, quat_tilt),
+        # The geoms lie along the slope, or rest on both faces of the groove by their ends, 0.1 mm deep in the ground
+        # so that every face they rest on catches them on the first step whatever the rounding
+        capsule_radius, capsule_half_length = capsule.geoms[0].data[0], 0.5 * capsule.geoms[0].data[1]
+        if profile == "groove":
+            quat_tilt = np.tile(gu.identity_quat(), (4, 1))
+            box_bottom = tan_angle * 0.5 * BOX_SIZE[0]
+            capsule_bottom = tan_angle * capsule_half_length + capsule_radius / np.cos(angle) - capsule_radius
+            offsets_z = np.zeros(4)
+        else:
+            quat_tilt = np.tile(gu.rotvec_to_quat(np.array([0.0, -angle, 0.0])), (4, 1))
+            box_bottom = capsule_bottom = 0.0
+            offsets_z = tan_angle * xy[:, 0]
+        box_quat = gu.transform_quat_by_quat(gu.rotvec_to_quat(box_yaw[:, None] * np.array([0.0, 0.0, 1.0])), quat_tilt)
+        for entity, offset_y, half_height, bottom, quat in (
+            (box, 0.0, 0.5 * BOX_SIZE[2], box_bottom, box_quat),
+            (mesh_box, 0.6, 0.5 * BOX_SIZE[2], box_bottom, box_quat),
+            (capsule, -0.6, capsule_radius, capsule_bottom, quat_tilt),
+        ):
+            entity_z = offsets_z + bottom + half_height / np.cos(0.0 if profile == "groove" else angle) - 1e-4
+            entity.set_pos(np.stack([xy[:, 0], xy[:, 1] + offset_y, entity_z], axis=-1))
+            entity.set_quat(quat)
+
+        entities = (box, mesh_box, capsule)
+        entities_pos = [tensor_to_array(entity.get_pos()) for entity in entities]
+        entities_quat = [tensor_to_array(entity.get_quat()) for entity in entities]
+        for _ in range(N_STEPS):
+            scene.step()
+        entities_motion.append(
+            [
+                (
+                    tensor_to_array(entity.get_pos()) - pos,
+                    gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat)),
+                )
+                for entity, pos, quat in zip(entities, entities_pos, entities_quat)
+            ]
+        )
+
+    # The box primitive on a plane takes the closed-form contact of a box with a plane, so the mesh box on the plane
+    # serves as reference for both boxes
+    motion_plane, motion_terrain = entities_motion
+    for (pos_delta_ref, quat_delta_ref), (pos_delta, quat_delta) in zip(
+        (motion_plane[1], motion_plane[1], motion_plane[2]), motion_terrain
     ):
-        entity_xy = xy + offset
-        entity_z = tan_slope * entity_xy[:, 0] + half_height / np.cos(np.deg2rad(slope))
-        entity.set_pos(np.concatenate([entity_xy, entity_z[:, None]], axis=-1))
-        entity.set_quat(quat)
-
-    entities_pos = [tensor_to_array(entity.get_pos()) for entity in (box, capsule)]
-    entities_quat = [tensor_to_array(entity.get_quat()) for entity in (box, capsule)]
-    for _ in range(N_STEPS):
-        scene.step()
-    for entity, pos, quat in zip((box, capsule), entities_pos, entities_quat):
-        quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
-        assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, tol=1e-3)
-        assert_allclose(entity.get_pos(), pos, atol=5e-3)
+        rotvec = gu.quat_to_rotvec(gu.transform_quat_by_quat(quat_delta, gu.inv_quat(quat_delta_ref)))
+        assert_allclose(rotvec, 0.0, atol=2e-3)
+        assert_allclose(pos_delta, pos_delta_ref, atol=2e-5)
 
 
 @pytest.mark.required
