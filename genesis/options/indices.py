@@ -511,9 +511,23 @@ class Link(_OrdinalIndex):
             links_path.append((*(links_path[i_p] if 0 <= i_p < len(links_path) else ()), link.name))
         return links_path
 
-    def _resolve(self, links_path: list[tuple[str, ...]]) -> np.ndarray:
-        # Entity specs resolve the links of the entity they build, which a selector converting or selecting parts of
-        # another one never selects
+    def match(self, links_path: list[tuple[str, ...]]) -> np.ndarray:
+        """Return the links this selector selects among parsed links, before an entity is built from them.
+
+        Entity specs resolve their selections this way as an entity is added. Its links have no identity yet, so the
+        result is their positions in the given list, where ``resolve`` returns the links of a built entity.
+
+        Parameters
+        ----------
+        links_path : list[tuple[str, ...]]
+            The names from the root of its tree down to each link, parents preceding children.
+
+        Returns
+        -------
+        links_idx : np.ndarray
+            The positions of the selected links in 'links_path', in their order.
+        """
+        # A selector converting or selecting parts of another one names the links of other entities
         if self.source is not None or self.parent is not None:
             gs.raise_exception(
                 "A gs.indices.Link converting or selecting within another selector selects links of other entities."
@@ -702,16 +716,37 @@ class _NamedOrdinalIndex(_OrdinalIndex):
         """
         return cls(names=names)
 
-    def _resolve(
+    def match(
         self,
         geoms_name: list[str],
         geoms_scope: np.ndarray,
         geoms_link_idx: np.ndarray | None,
         links_path: list[tuple[str, ...]] | None,
     ) -> np.ndarray:
+        """Return the geoms this selector selects among parsed geoms, before an entity is built from them.
+
+        Entity specs resolve their selections this way as an entity is added. Its geoms have no identity yet, so the
+        result is their positions in the given lists.
+
+        Parameters
+        ----------
+        geoms_name : list[str]
+            The name the asset gives each geom, empty for an unnamed one.
+        geoms_scope : np.ndarray
+            The group within which an ordinal counts each geom, such as its link (see ``at``).
+        geoms_link_idx : np.ndarray | None
+            The link of each geom, as its position in 'links_path', None for an entity without links.
+        links_path : list[tuple[str, ...]] | None
+            The names from the root of its tree down to each link, None for an entity without links.
+
+        Returns
+        -------
+        geoms_idx : np.ndarray
+            The positions of the selected geoms in the given lists, in their order.
+        """
         if self.members is not None:
             members_geoms_idx = [
-                member._resolve(geoms_name, geoms_scope, geoms_link_idx, links_path) for member in self.members
+                member.match(geoms_name, geoms_scope, geoms_link_idx, links_path) for member in self.members
             ]
             return self._resolve_members(members_geoms_idx)
         if self.source is not None:
@@ -719,7 +754,7 @@ class _NamedOrdinalIndex(_OrdinalIndex):
             if links_path is None:
                 gs.raise_exception(f"gs.{get_public_name(type(self))} converts links, and the entity holds none.")
             geoms_idx = []
-            for i_l in self.source._resolve(links_path):
+            for i_l in self.source.match(links_path):
                 link_geoms_idx = np.flatnonzero(geoms_link_idx == i_l)
                 if link_geoms_idx.size != 1:
                     gs.raise_exception(
@@ -805,9 +840,24 @@ class Vertex(_OrdinalIndex):
         """Select the vertex closest to a point of the frame of the morph, which must lie within 'max_distance'."""
         return cls(closest_pos=pos, max_distance=max_distance)
 
-    def _resolve(self, verts_pos: np.ndarray) -> np.ndarray:
+    def match(self, verts_pos: np.ndarray) -> np.ndarray:
+        """Return the vertices this selector selects among those of a morph, before an entity is built from them.
+
+        Entity specs resolve their selections this way as an entity is added. Its vertices have no identity yet, so the
+        result is their positions in the given array.
+
+        Parameters
+        ----------
+        verts_pos : np.ndarray
+            The positions of the vertices in the frame of the morph (see ``gs.indices.Vertex``).
+
+        Returns
+        -------
+        verts_idx : np.ndarray
+            The positions of the selected vertices in 'verts_pos'.
+        """
         if self.members is not None:
-            return self._resolve_members([member._resolve(verts_pos) for member in self.members])
+            return self._resolve_members([member.match(verts_pos) for member in self.members])
         if self.box is not None:
             # A vertex on a bound counts as inside, within a rounding error of its position that scales with the mesh
             tol = 1e-6 * max(np.ptp(verts_pos, axis=0).max(), 1.0)

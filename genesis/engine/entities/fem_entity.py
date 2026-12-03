@@ -209,7 +209,7 @@ class FEMEntityDescription(EntityDescription):
             for vertex_index in patch.selectors:
                 if verts_idx.size == 0:
                     break
-                verts_idx = verts_idx[vertex_index._resolve(verts_pos_morph[verts_idx])]
+                verts_idx = verts_idx[vertex_index.match(verts_pos_morph[verts_idx])]
             if verts_idx.size == 0:
                 gs.raise_exception(f"The selection {patch.selection_repr} holds no vertex of the FEM entity {morph}.")
             if "is_fixed" in patch.options.model_fields_set:
