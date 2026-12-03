@@ -12,21 +12,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
-from genesis.options.terrain import (
-    DiscreteObstacles,
-    Flat,
-    Fractal,
-    HeightField,
-    PyramidSloped,
-    PyramidStairs,
-    RandomUniform,
-    SampledHeightField,
-    Sloped,
-    Stairs,
-    SteppingStones,
-    TiledHeightField,
-    Wave,
-)
+from genesis.options import terrain
 from genesis.utils.misc import get_assets_dir, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -44,24 +30,24 @@ from ..utils.meshes import build_random_convex_mesh, build_random_cylinder_mesh
 @pytest.mark.parametrize("geom_mode", ["primitive", "minimal", "dense"])
 def test_generation(geom_mode, show_viewer):
     TERRAIN_PATTERN = (
-        (Flat(), Flat(), Flat(), Flat(), Flat()),
-        (Flat(), Fractal(), RandomUniform(), Sloped(), Flat()),
+        (terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat()),
+        (terrain.Flat(), terrain.Fractal(), terrain.RandomUniform(), terrain.Sloped(), terrain.Flat()),
         (
-            Flat(),
-            PyramidSloped(),
-            DiscreteObstacles(),
-            Wave(),
-            Flat(),
+            terrain.Flat(),
+            terrain.PyramidSloped(),
+            terrain.DiscreteObstacles(),
+            terrain.Wave(),
+            terrain.Flat(),
         ),
         # A gap narrower than one sample vanishes, so no box falls between the stones
         (
-            Flat(),
-            Stairs(),
-            PyramidStairs(),
-            SteppingStones(stone_distance=0.1),
-            Flat(),
+            terrain.Flat(),
+            terrain.Stairs(),
+            terrain.PyramidStairs(),
+            terrain.SteppingStones(stone_distance=0.1),
+            terrain.Flat(),
         ),
-        (Flat(), Flat(), Flat(), Flat(), Flat()),
+        (terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat()),
     )
     TERRAIN_OFFSET = (10.0, -10.0, -1.0)
     TERRAIN_SIZE = 10.0
@@ -88,10 +74,10 @@ def test_generation(geom_mode, show_viewer):
         pos=TERRAIN_OFFSET,
         size=(TERRAIN_SIZE, TERRAIN_SIZE),
         horizontal_scale=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
-        height_field=TiledHeightField(TERRAIN_PATTERN),
+        height_field=terrain.TiledHeightField(TERRAIN_PATTERN),
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
-    terrain = scene.add_entity(
+    terrain_entity = scene.add_entity(
         morph=gs.morphs.Terrain(**terrain_kwargs),
     )
     # The cube comes as a primitive, as the mesh of its corners, or as a mesh with hundreds of vertices at random
@@ -131,14 +117,14 @@ def test_generation(geom_mode, show_viewer):
     assert_allclose(obj.get_vel(), 0.0, tol=0.1)
 
     # Check the the terrain is not entirely flat and has the expected size
-    terrain_min_corner, terrain_max_corner = tensor_to_array(terrain.geoms[0].get_AABB()) - TERRAIN_OFFSET
+    terrain_min_corner, terrain_max_corner = tensor_to_array(terrain_entity.geoms[0].get_AABB()) - TERRAIN_OFFSET
     assert_allclose(terrain_min_corner[:2], 0.0, tol=gs.EPS)
     assert_allclose(terrain_max_corner[:2], TERRAIN_SIZE, tol=gs.EPS)
     assert terrain_max_corner[2] > 0.01  # FIXME: It should not be larger than 'vertical_scale'
 
     # Check that all objects are in contact with the terrain
     obj_pos = tensor_to_array(obj.get_pos()) - TERRAIN_OFFSET
-    terrain_mesh = terrain.geoms[0].mesh
+    terrain_mesh = terrain_entity.geoms[0].mesh
     signed_distance, *_ = igl.signed_distance(obj_pos, terrain_mesh.verts, terrain_mesh.faces)
     assert (signed_distance > 0.0).all()
     assert (signed_distance < 2 * OBJ_SIZE).all()
@@ -148,24 +134,24 @@ def test_generation(geom_mode, show_viewer):
     terrain_2 = scene.add_entity(
         morph=gs.morphs.Terrain(**terrain_kwargs),
     )
-    assert_equal(terrain_2.heights, terrain.heights)
+    assert_equal(terrain_2.heights, terrain_entity.heights)
 
 
 @pytest.mark.required
 def test_discrete_obstacles():
     scene = gs.Scene()
-    terrain = scene.add_entity(
+    terrain_entity = scene.add_entity(
         gs.morphs.Terrain(
             size=(6.0, 6.0),
             horizontal_scale=0.5,
-            height_field=DiscreteObstacles(
+            height_field=terrain.DiscreteObstacles(
                 max_height=1.0,
                 platform_size=1.0,
             ),
         )
     )
     scene.build()
-    heights = terrain.heights
+    heights = terrain_entity.heights
     platform = heights[5:7, 5:7]
 
     # The obstacles rise or sink by 'max_height' or half of it
@@ -187,13 +173,13 @@ def test_get_terrain_height(n_envs, tol):
     quat_yaw = gu.xyz_to_quat(np.array((0.0, 0.0, 90.0)), degrees=True)
 
     scene = gs.Scene(show_viewer=False)
-    terrain = scene.add_entity(
+    terrain_entity = scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(2.0, -1.0, 0.3),
             quat=quat_yaw,
             batch_fixed_verts=True,
             horizontal_scale=0.5,
-            height_field=SampledHeightField(heights=0.1 * height_field),
+            height_field=terrain.SampledHeightField(heights=0.1 * height_field),
         ),
     )
     visual_terrain = scene.add_entity(
@@ -202,7 +188,7 @@ def test_get_terrain_height(n_envs, tol):
             quat=gu.xyz_to_quat(np.array((0.0, 0.0, 37.0)), degrees=True),
             collision=False,
             horizontal_scale=0.25,
-            height_field=SampledHeightField(heights=0.01 * np.add.outer(np.arange(3), 2 * np.arange(3))),
+            height_field=terrain.SampledHeightField(heights=0.01 * np.add.outer(np.arange(3), 2 * np.arange(3))),
         ),
     )
     scene.add_entity(
@@ -212,7 +198,7 @@ def test_get_terrain_height(n_envs, tol):
     )
     scene.build(n_envs=n_envs)
 
-    initial_height = terrain.get_terrain_height((2.0, -0.5))
+    initial_height = terrain_entity.get_terrain_height((2.0, -0.5))
     assert_allclose(initial_height, 1.3, tol=tol)
 
     visual_pose = gu.trans_quat_to_T(np.array(visual_terrain.morph.pos), np.array(visual_terrain.morph.quat))
@@ -221,14 +207,14 @@ def test_get_terrain_height(n_envs, tol):
     assert_allclose(visual_height, 3.04, tol=tol)
 
     if n_envs:
-        shared_positions = terrain.get_terrain_height((((2.0, -1.0), (2.0, -0.5)),))
+        shared_positions = terrain_entity.get_terrain_height((((2.0, -1.0), (2.0, -0.5)),))
         assert_allclose(shared_positions, ((0.3, 1.3), (0.3, 1.3)), tol=tol)
 
-        terrain.set_pos(((10.0, 20.0, 1.0), (-3.0, 4.0, -2.0)), relative=False)
-        terrain.set_quat(np.stack((gu.identity_quat(), quat_yaw)), relative=False)
+        terrain_entity.set_pos(((10.0, 20.0, 1.0), (-3.0, 4.0, -2.0)), relative=False)
+        terrain_entity.set_quat(np.stack((gu.identity_quat(), quat_yaw)), relative=False)
     else:
-        terrain.set_pos((10.0, 20.0, 1.0), relative=False)
-        terrain.set_quat((1.0, 0.0, 0.0, 0.0), relative=False)
+        terrain_entity.set_pos((10.0, 20.0, 1.0), relative=False)
+        terrain_entity.set_quat((1.0, 0.0, 0.0, 0.0), relative=False)
 
     positions = (
         (10.0, 20.0),
@@ -238,7 +224,7 @@ def test_get_terrain_height(n_envs, tol):
         (10.375, 20.25),
         (11.0, 21.5),
     )
-    terrain_mesh = terrain.geoms[0].trimesh.copy()
+    terrain_mesh = terrain_entity.geoms[0].trimesh.copy()
     terrain_mesh.apply_transform(gu.trans_quat_to_T(np.array((10.0, 20.0, 1.0)), gu.identity_quat()))
     ray_origins = np.column_stack((positions, np.full(len(positions), terrain_mesh.bounds[1, 2] + 1.0)))
     ray_directions = np.tile((0.0, 0.0, -1.0), (len(positions), 1))
@@ -247,42 +233,46 @@ def test_get_terrain_height(n_envs, tol):
     )
     expected = locations[np.argsort(ray_ids), 2]
     if n_envs:
-        heights = terrain.get_terrain_height(positions, envs_idx=[0])
+        heights = terrain_entity.get_terrain_height(positions, envs_idx=[0])
 
         positions_per_env = ((positions[3], positions[4]), ((-3.25, 4.125), (-3.25, 4.375)))
-        heights_per_env = terrain.get_terrain_height(positions_per_env)
+        heights_per_env = terrain_entity.get_terrain_height(positions_per_env)
         assert_allclose(heights_per_env, ((1.45, 2.1), (-1.55, -0.9)), tol=tol)
 
-        one_position_per_env = terrain.get_terrain_height(((positions_per_env[0][0],), (positions_per_env[1][0],)))
+        one_position_per_env = terrain_entity.get_terrain_height(
+            ((positions_per_env[0][0],), (positions_per_env[1][0],))
+        )
         assert_allclose(one_position_per_env, ((1.45,), (-1.55,)), tol=tol)
 
-        heights_env_1 = terrain.get_terrain_height(positions_per_env[1], envs_idx=1)
+        heights_env_1 = terrain_entity.get_terrain_height(positions_per_env[1], envs_idx=1)
         assert_allclose(heights_env_1, (-1.55, -0.9), tol=tol)
     else:
-        heights = terrain.get_terrain_height(positions)
+        heights = terrain_entity.get_terrain_height(positions)
 
     assert_allclose(heights, expected, tol=1e-6)
 
     envs_idx = [0] if n_envs else None
-    boundary_heights = terrain.get_terrain_height(((9.5, 20.0), (9.499, 20.0), (np.nan, 20.0)), envs_idx=envs_idx)
+    boundary_heights = terrain_entity.get_terrain_height(
+        ((9.5, 20.0), (9.499, 20.0), (np.nan, 20.0)), envs_idx=envs_idx
+    )
     assert_allclose(boundary_heights[..., 0], 1.0, tol=tol)
     assert torch.isnan(boundary_heights[..., 1:]).all()
 
     with pytest.raises(gs.GenesisException):
-        terrain.get_terrain_height((10.0, 20.0, 1.0), envs_idx=envs_idx)
+        terrain_entity.get_terrain_height((10.0, 20.0, 1.0), envs_idx=envs_idx)
 
-    terrain.set_quat(gu.xyz_to_quat(np.array((5e-4, 0.0, 0.0))), envs_idx=envs_idx, relative=False)
-    height = terrain.get_terrain_height((10.0, 20.0), envs_idx=envs_idx)
+    terrain_entity.set_quat(gu.xyz_to_quat(np.array((5e-4, 0.0, 0.0))), envs_idx=envs_idx, relative=False)
+    height = terrain_entity.get_terrain_height((10.0, 20.0), envs_idx=envs_idx)
     assert_allclose(height, 1.0, tol=tol)
 
-    terrain.set_quat(gu.xyz_to_quat(np.array((2e-3, 0.0, 0.0))), envs_idx=envs_idx, relative=False)
-    height = terrain.get_terrain_height((10.0, 20.0), envs_idx=envs_idx)
+    terrain_entity.set_quat(gu.xyz_to_quat(np.array((2e-3, 0.0, 0.0))), envs_idx=envs_idx, relative=False)
+    height = terrain_entity.get_terrain_height((10.0, 20.0), envs_idx=envs_idx)
     assert torch.isnan(height).all()
 
 
 @pytest.mark.required
 def test_height_fields(show_viewer):
-    class Ridges(HeightField):
+    class Ridges(terrain.HeightField):
         spacing: float = 0.5
         height: float = 0.08
 
@@ -297,22 +287,22 @@ def test_height_fields(show_viewer):
             morph=gs.morphs.Terrain(
                 pos=(30.0 * i_t, 0.0, 0.0),
                 size=(24.0, 12.0),
-                height_field=SampledHeightField(heights=height_field),
+                height_field=terrain.SampledHeightField(heights=height_field),
                 seed=seed,
             ),
         )
         for i_t, (height_field, seed) in enumerate(
             (
-                (TiledHeightField(((Wave(),), (Wave(),))), 0),
-                (TiledHeightField(((Wave(amplitude=0.2),), (Ridges(),))), 0),
-                (TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 0),
-                (TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 1),
-                (SteppingStones(), 0),
+                (terrain.TiledHeightField(((terrain.Wave(),), (terrain.Wave(),))), 0),
+                (terrain.TiledHeightField(((terrain.Wave(amplitude=0.2),), (Ridges(),))), 0),
+                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 0),
+                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 1),
+                (terrain.SteppingStones(), 0),
             )
         )
     ]
     heights_wave, heights_wave_ridges, heights_random_0, heights_random_1, heights_stones = (
-        terrain.heights for terrain in terrains
+        terrain_entity.heights for terrain_entity in terrains
     )
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
     assert_allclose(heights_wave_ridges[:48], 2.0 * heights_wave[:48], tol=gs.EPS)
@@ -330,22 +320,24 @@ def test_height_fields(show_viewer):
         gs.morphs.Terrain(size=(10.1, 10.0))
     with pytest.raises(gs.GenesisException, match="differs from the extent of the samples"):
         gs.morphs.Terrain(
-            height_field=SampledHeightField(heights=np.zeros((5, 5))),
+            height_field=terrain.SampledHeightField(heights=np.zeros((5, 5))),
             size=(2.0, 2.0),
             horizontal_scale=0.25,
         )
     with pytest.raises(gs.GenesisException, match="exceeds 'max_height'"):
-        RandomUniform(min_height=0.1, max_height=-0.1)
+        terrain.RandomUniform(min_height=0.1, max_height=-0.1)
     with pytest.raises(gs.GenesisException, match="exceeds 'max_size'"):
-        DiscreteObstacles(min_size=2.0, max_size=1.0)
+        terrain.DiscreteObstacles(min_size=2.0, max_size=1.0)
     with pytest.raises(gs.GenesisException, match="the same number of tiles"):
-        TiledHeightField(((Wave(), Wave()), (Wave(),)))
+        terrain.TiledHeightField(((terrain.Wave(), terrain.Wave()), (terrain.Wave(),)))
     with pytest.raises(gs.GenesisException, match="a quarter of the extent"):
-        gs.morphs.Terrain(size=(4.0, 2.0), height_field=TiledHeightField(((RandomUniform(),) * 2,)))
+        gs.morphs.Terrain(size=(4.0, 2.0), height_field=terrain.TiledHeightField(((terrain.RandomUniform(),) * 2,)))
     with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
-        gs.morphs.Terrain(height_field=Stairs(step_width=0.1))
+        gs.morphs.Terrain(height_field=terrain.Stairs(step_width=0.1))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
-        gs.morphs.Terrain(height_field=TiledHeightField(((Wave(), Wave(), Wave()),)), size=(12.0, 4.0))
+        gs.morphs.Terrain(
+            height_field=terrain.TiledHeightField(((terrain.Wave(), terrain.Wave(), terrain.Wave()),)), size=(12.0, 4.0)
+        )
 
 
 def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
@@ -386,7 +378,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     terrain_heightfield = scene.add_entity(
         morph=gs.morphs.Terrain(
             horizontal_scale=horizontal_scale,
-            height_field=SampledHeightField(heights=hf_terrain),
+            height_field=terrain.SampledHeightField(heights=hf_terrain),
             pos=translation,
         ),
     )
@@ -482,7 +474,7 @@ def test_geoms_on_face_or_edge_rest(
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
             horizontal_scale=horizontal_scale,
-            height_field=SampledHeightField(heights=height_field),
+            height_field=terrain.SampledHeightField(heights=height_field),
         ),
     )
     # The box, the cylinders and the buried boxes come as primitives, as meshes with the fewest vertices that describe
@@ -1279,7 +1271,7 @@ def test_slide_and_roll(horizontal_scale, geom_mode, show_viewer):
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], 0.0, 0.0),
             horizontal_scale=horizontal_scale,
-            height_field=SampledHeightField(heights=height_field),
+            height_field=terrain.SampledHeightField(heights=height_field),
         ),
         material=gs.materials.Rigid(
             friction=1e-2,
@@ -1414,7 +1406,7 @@ def test_multicontact_sphere_vs_terrain(show_viewer, tol):
     scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=terrain_pos,
-            height_field=SampledHeightField(heights=VERTICAL_SCALE * hf),
+            height_field=terrain.SampledHeightField(heights=VERTICAL_SCALE * hf),
             horizontal_scale=HORIZONTAL_SCALE,
         ),
         surface=gs.surfaces.Default(
