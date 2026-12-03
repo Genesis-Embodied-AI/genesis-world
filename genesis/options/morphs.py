@@ -1476,8 +1476,14 @@ class Terrain(Morph):
             self.size = (36.0, 36.0)
         if not all(mu.is_approx_multiple(size_axis, self.horizontal_scale) for size_axis in self.size):
             gs.raise_exception(f"'size' ({self.size}) is no multiple of 'horizontal_scale' ({self.horizontal_scale}).")
+        self.height_field.check(self.n_samples, self.horizontal_scale)
         if self.seed is None:
             self.seed = int(np.random.randint(2**31))
+
+    @property
+    def n_samples(self) -> tuple[int, int]:
+        """The number of samples of the grid along x and y."""
+        return tuple(int(size_axis / self.horizontal_scale + gs.EPS) + 1 for size_axis in self.size)
 
 
 class USD(FileMorph):

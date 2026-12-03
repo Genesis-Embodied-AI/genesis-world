@@ -245,8 +245,7 @@ def stairs_heights(
     """
     n_rows = shape[0]
     step_samples = int(step_width / horizontal_scale)
-    if step_samples < 1:
-        gs.raise_exception(f"The step width ({step_width}) is less than the horizontal scale ({horizontal_scale}).")
+    assert step_samples >= 1
     i_step = np.arange(n_rows) // step_samples
     heights_x = np.where(i_step < n_rows // step_samples, step_height * (i_step + 1), 0.0)
     return np.broadcast_to(heights_x[:, None], shape).copy()
@@ -276,8 +275,7 @@ def pyramid_stairs_heights(
     """
     n_rows, n_cols = shape
     step_samples = int(step_width / horizontal_scale)
-    if step_samples < 1:
-        gs.raise_exception(f"The step width ({step_width}) is less than the horizontal scale ({horizontal_scale}).")
+    assert step_samples >= 1
     platform_samples = int(platform_size / horizontal_scale)
     # Step k spans the samples at least k steps from every border, and the stairs stop at the first step whose inner
     # side spans no more than the platform
@@ -322,8 +320,7 @@ def stepping_stones_heights(
         The height (m) of the gaps. Defaults to -10.0.
     """
     stone_samples = int(stone_size / horizontal_scale)
-    if stone_samples < 1:
-        gs.raise_exception(f"The stone size ({stone_size}) is less than the horizontal scale ({horizontal_scale}).")
+    assert stone_samples >= 1
     period = stone_samples + int(stone_distance / horizontal_scale)
     # The rows of stones run across the shorter axis, so the samples are laid out with that axis first
     is_transposed = shape[0] > shape[1]
@@ -362,8 +359,7 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     heights : np.ndarray
         The height (m) of every sample of the grid, one row per sample along x.
     """
-    n_samples = [int(size_axis / morph.horizontal_scale + gs.EPS) + 1 for size_axis in morph.size]
-    x, y = np.meshgrid(*(np.arange(n) * morph.horizontal_scale for n in n_samples), indexing="ij")
+    x, y = np.meshgrid(*(np.arange(n) * morph.horizontal_scale for n in morph.n_samples), indexing="ij")
     grid = HeightFieldGrid(x, y, morph.horizontal_scale)
     heights = morph.height_field.sample(grid, np.random.default_rng(morph.seed))
     if heights.shape != x.shape:
