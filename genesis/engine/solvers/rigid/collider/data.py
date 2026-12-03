@@ -477,7 +477,7 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     valid_link_pairs_idx: qd.Tensor = field((int, 2), shape=(VALID_LINK_PAIRS,))
     terrain_heights: qd.Tensor = field(float, shape=(TERRAIN_ROWS, TERRAIN_COLS))
     terrain_shape: qd.Tensor = field(int, shape=(2,))
-    terrain_scale: qd.Tensor = field(float, shape=(2,))
+    terrain_horizontal_scale: qd.Tensor = field(float, shape=())
     # Lower and upper corners of the box of the terrain in its frame, from 1 m below its lowest sample
     terrain_aabb_min: qd.Tensor = field((float, 3), shape=())
     terrain_aabb_max: qd.Tensor = field((float, 3), shape=())

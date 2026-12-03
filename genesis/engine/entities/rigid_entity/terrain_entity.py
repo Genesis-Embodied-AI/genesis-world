@@ -27,9 +27,9 @@ class TerrainEntity(RigidEntity):
         return self._desc.heights
 
     @property
-    def scale(self) -> np.ndarray:
-        """Distance between two samples of the grid in meters, and the height step of the morph in meters."""
-        return self._desc.scale
+    def horizontal_scale(self) -> float:
+        """Distance between two samples of the grid in meters."""
+        return self._desc.horizontal_scale
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

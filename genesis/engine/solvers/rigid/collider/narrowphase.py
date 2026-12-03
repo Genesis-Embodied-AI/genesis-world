@@ -43,7 +43,7 @@ def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: C
     the corners (i_hf_x, i_hf_y), (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1) and triangle 1 the corners
     (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1), (i_hf_x + 1, i_hf_y + 1).
     """
-    xy_scale = collider_info.terrain_scale[0]
+    xy_scale = collider_info.terrain_horizontal_scale[None]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_corner in qd.static(range(3)):
         i_v_x = i_hf_x + (i_sub + i_corner) % 2
@@ -65,7 +65,7 @@ def func_terrain_height(point: qd.types.vector(3), collider_info: ColliderInfo) 
 
     A point past the samples takes the height of the plane of the nearest triangle.
     """
-    xy_scale = collider_info.terrain_scale[0]
+    xy_scale = collider_info.terrain_horizontal_scale[None]
     hf_x = (point[0] - collider_info.terrain_aabb_min[None][0]) / xy_scale
     hf_y = (point[1] - collider_info.terrain_aabb_min[None][1]) / xy_scale
     i_hf_x = qd.max(qd.min(gs.qd_int(qd.floor(hf_x)), collider_info.terrain_shape[0] - 2), 0)
@@ -508,7 +508,7 @@ def func_contact_mpr_terrain(
     if not is_return:
         # The samples under the bounds span height-field indices i_hf_x_start..i_hf_x_last along X and
         # i_hf_y_start..i_hf_y_last along Y, both included, leaving no cell when the bounds lie past the last sample
-        xy_scale = collider_info.terrain_scale[0]
+        xy_scale = collider_info.terrain_horizontal_scale[None]
         i_hf_x_start = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_aabb_min[None][0]) / xy_scale))
         i_hf_x_last = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_aabb_min[None][0]) / xy_scale))
         i_hf_y_start = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_aabb_min[None][1]) / xy_scale))
