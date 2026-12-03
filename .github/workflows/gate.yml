@@ -29,5 +29,15 @@ jobs:
         with:
           python-version: '3.12'
 
+      # The steps of the pre-commit action, which pins a release of actions/cache that runs on a deprecated Node.js.
+      - name: Install pre-commit
+        run: python -m pip install pre-commit
+
+      - name: Cache the environments of the pre-commit hooks
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-3|${{ env.pythonLocation }}|${{ hashFiles('.pre-commit-config.yaml') }}
+
       - name: Run pre-commit hooks
-        uses: pre-commit/action@v3.0.1
+        run: pre-commit run --show-diff-on-failure --color=always --all-files
