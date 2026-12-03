@@ -12,7 +12,7 @@ import genesis.utils.mesh as mu
 import genesis.utils.terrain as tu
 from genesis.utils.misc import get_assets_dir, tensor_to_array
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize(
@@ -291,8 +291,8 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     hf_terrain_yup, _, ys_yup = tu.mesh_to_heightfield(
         path_terrain_yup, spacing=horizontal_scale, oversample=1, up_axis="y"
     )
-    assert_allclose(hf_terrain_yup, hf_terrain, tol=gs.EPS)
-    assert_allclose(ys_yup, ys, tol=gs.EPS)
+    assert_equal(hf_terrain_yup, hf_terrain)
+    assert_equal(ys_yup, ys)
 
     # default heightfield starts at 0, 0, 0
     # translate to the center of the mesh
