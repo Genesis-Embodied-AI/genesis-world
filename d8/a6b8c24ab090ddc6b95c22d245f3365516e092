@@ -1,0 +1,45 @@
+genesis/engine/entities/rigid_entity/description.py
+  s_171be664603271::t_f5ea2bb3c25f9f 2013,2015-2017,2020,2024-2025
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_171be664603271::t_78a9598ba734bc 22-27,31-32,36
+genesis/engine/solvers/kinematic_solver.py
+  s_171be664603271::t_26574b3b5c75e9 975
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_171be664603271::t_d427c298fe7c76 921,941-942,959-962
+genesis/engine/solvers/rigid/collider/collider.py
+  s_171be664603271::t_bcdf02ef8144ac 324,327,339-340,829,834,837,842
+genesis/engine/solvers/rigid/collider/data.py
+  s_171be664603271::t_434bbaf9f24a83 419,448
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_171be664603271::t_b528c96855733e 1645
+genesis/options/morphs.py
+  s_171be664603271::t_afd5eb3e37b2d4 11,44,1309,1311-1313,1315-1321,1323-1325,1335,1342-1347,1349-1351,1353,1356-1361,1365-1366,1369-1376,1378,1380-1441,1444-1451,1453-1454,1456-1469
+genesis/options/terrain.py
+  s_171be664603271::t_dd6c791aa4589b 1-8,11,14-22,24-26,28-33,35-60,63-67,70-74,77-90,93-121,124-125,127-131,133,135-136,139-140,142-147,149-173,176-198,200-201,203-208,210-226,228-248,250-278,280-308,310-336,338-381
+genesis/utils/terrain.py
+  s_171be664603271::t_08c79535047d47 2,11,15-45,47-59,61-91,93-104,107-348,350-364,366-384,388,390,403-404,407
+tests/rigid/test_collision.py
+  s_171be664603271::t_94e71b6fe69958 238
+tests/rigid/test_kinematics.py
+  s_171be664603271::t_4210a0211df198 1134,1136
+tests/rigid/test_serialization.py
+  s_171be664603271::t_e325c4ab05cf11 186,423
+tests/rigid/test_terrain.py
+  s_171be664603271::t_11bddf3642fd20 14,24-38,59,62,105-110,118,121-124,128-129,131-133,155,164-166,245-248,250-251,253-264,266-276,278-304,334,375,441
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8a6b8c24ab090ddc6b95c22d245f3365516e092",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
