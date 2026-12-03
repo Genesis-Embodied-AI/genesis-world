@@ -58,6 +58,8 @@ def test_generation(is_named, show_viewer, tol):
         subterrain_types=TERRAIN_PATTERN,
         randomize=False,
         name="my_terrain" if is_named else None,
+        # A 17 deg ramp, gentle enough for a dropped cube to stop tumbling and rest on it.
+        subterrain_parameters={"sloped_terrain": {"slope": -0.3}},
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
     terrain = scene.add_entity(
