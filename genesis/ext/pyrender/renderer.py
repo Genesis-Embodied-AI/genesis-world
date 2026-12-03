@@ -266,16 +266,17 @@ class Renderer:
         retval_list = None
         for i_e in envs_idx:
             # The shadow texture lives on the light, so one map serves every renderer of the scene (the viewer window
-            # and each camera): it is rendered again once the scene changed or another environment is drawn. The pass
-            # draws every opaque mesh in fill mode whatever the flags, so the key is the scene revision and the
-            # environment alone.
+            # and each camera): it is rendered again once the scene changed, or another environment or kind of view is
+            # drawn. The pass draws the meshes of the kind of view drawn alone, in fill mode whatever the flags, so that
+            # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
+                shadow_map_revision = (scene.revision, i_e, self.jit.view)
                 for light_node in scene.light_nodes:
                     light = light_node.light
-                    if flags & light.shadow_flag and light.shadow_map_revision != (scene.revision, i_e):
+                    if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_e)
                         glBindFramebuffer(GL_FRAMEBUFFER, 0)
-                        light.shadow_map_revision = (scene.revision, i_e)
+                        light.shadow_map_revision = shadow_map_revision
 
             if isinstance(scene.main_camera_node.camera, FisheyeCamera):
                 self._fisheye_pass(scene, flags, seg_node_map, env_idx=i_e)

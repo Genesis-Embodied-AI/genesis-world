@@ -40,8 +40,8 @@ class Light(ABC):
         self.intensity = intensity
         self._shadow_texture = None
         self._transmittance_texture = None
-        # (scene revision, environment index) the shadow texture holds a map for, None until one is rendered. See
-        # Scene.revision.
+        # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
+        # rendered. See Scene.revision and ViewFlags.
         self.shadow_map_revision = None
 
     @property
