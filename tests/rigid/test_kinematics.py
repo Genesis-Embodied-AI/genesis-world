@@ -971,10 +971,9 @@ def test_host_forward_kinematics(
     scene.add_entity(
         gs.morphs.Terrain(
             pos=(-3.0, -3.0, -0.2),
-            n_subterrains=(1, 1),
-            subterrain_size=(2.0, 2.0),
+            size=(2.0, 2.0),
             horizontal_scale=0.25,
-            subterrain_types="pyramid_sloped_terrain",
+            height_field=gs.options.terrain.PyramidSloped(),
         ),
     )
     trees = scene.add_entity(

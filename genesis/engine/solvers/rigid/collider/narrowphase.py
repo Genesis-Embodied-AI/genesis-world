@@ -50,11 +50,11 @@ def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: C
         i_v_y = i_hf_y + (i_sub + i_corner) // 2
         corners[i_corner, 0] = xy_scale * i_v_x + collider_info.terrain_aabb_min[None][0]
         corners[i_corner, 1] = xy_scale * i_v_y + collider_info.terrain_aabb_min[None][1]
-        corners[i_corner, 2] = collider_info.terrain_hf[i_v_x, i_v_y]
+        corners[i_corner, 2] = collider_info.terrain_heights[i_v_x, i_v_y]
     # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
     # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
-    slope_x = collider_info.terrain_hf[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_hf[i_hf_x, i_hf_y + i_sub]
-    slope_y = collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y + 1] - collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y]
+    slope_x = collider_info.terrain_heights[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_heights[i_hf_x, i_hf_y + i_sub]
+    slope_y = collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y + 1] - collider_info.terrain_heights[i_hf_x + i_sub, i_hf_y]
     normal = qd.Vector([-slope_x, -slope_y, xy_scale]).normalized()
     return corners, normal, normal.dot(corners[0, :])
 
@@ -524,12 +524,12 @@ def func_contact_mpr_terrain(
 
         # The samples under the bounds are scanned for a height of their own once their corners share one
         EPS = rigid_info.EPS[None]
-        height_corner = collider_info.terrain_hf[i_hf_x_start, i_hf_y_start]
+        height_corner = collider_info.terrain_heights[i_hf_x_start, i_hf_y_start]
         is_flat = (
             n_cells > 0
-            and qd.abs(collider_info.terrain_hf[i_hf_x_last, i_hf_y_start] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_start, i_hf_y_last] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_last, i_hf_y_last] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[i_hf_x_last, i_hf_y_start] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[i_hf_x_start, i_hf_y_last] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[i_hf_x_last, i_hf_y_last] - height_corner) <= EPS
         )
         n_hf_samples = (n_cells_x + 1) * (n_cells_y + 1)
         n_scanned = n_hf_samples if is_flat else 0
@@ -537,7 +537,7 @@ def func_contact_mpr_terrain(
             i_hf_sample = i_chunk_ * block_dim + tid
             is_uneven = False
             if i_hf_sample < n_hf_samples:
-                height = collider_info.terrain_hf[
+                height = collider_info.terrain_heights[
                     i_hf_x_start + i_hf_sample // (n_cells_y + 1), i_hf_y_start + i_hf_sample % (n_cells_y + 1)
                 ]
                 is_uneven = qd.abs(height - height_corner) > EPS

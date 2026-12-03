@@ -449,7 +449,7 @@ class GJKConfig(Config):
     enable_contact_patch: bool
 
 
-# The samples of the height field of the terrain
+# The samples of the grid of the terrain
 TERRAIN_ROWS = Size("terrain_rows")
 TERRAIN_COLS = Size("terrain_cols")
 
@@ -475,7 +475,7 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     # Link pairs holding at least one valid geom pair, the link carrying most geoms first (see func_broad_phase_geoms)
     n_valid_link_pairs: qd.Tensor = field(int, shape=())
     valid_link_pairs_idx: qd.Tensor = field((int, 2), shape=(VALID_LINK_PAIRS,))
-    terrain_hf: qd.Tensor = field(float, shape=(TERRAIN_ROWS, TERRAIN_COLS))
+    terrain_heights: qd.Tensor = field(float, shape=(TERRAIN_ROWS, TERRAIN_COLS))
     terrain_shape: qd.Tensor = field(int, shape=(2,))
     terrain_scale: qd.Tensor = field(float, shape=(2,))
     # Lower and upper corners of the box of the terrain in its frame, from 1 m below its lowest sample
