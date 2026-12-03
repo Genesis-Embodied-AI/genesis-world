@@ -147,7 +147,7 @@ def resolve_patch_parts(
     parts_scope = np.zeros(len(parts_name), dtype=gs.np_int)
     for selector in patch.selectors:
         if isinstance(selector, indices.Link):
-            is_selected &= np.isin(parts_link_idx, selector._resolve(links_path))
+            is_selected &= np.isin(parts_link_idx, selector.match(links_path))
             parts_scope = parts_link_idx
         else:
             held_parts_idx = np.flatnonzero(is_selected)
@@ -159,9 +159,7 @@ def resolve_patch_parts(
                     parts_scope[held_parts_idx] if selector.is_per_item else np.zeros_like(held_parts_idx)
                 )
                 held_parts_link_idx = None if parts_link_idx is None else parts_link_idx[held_parts_idx]
-                held_parts_ordinal = selector._resolve(
-                    held_parts_name, held_parts_scope, held_parts_link_idx, links_path
-                )
+                held_parts_ordinal = selector.match(held_parts_name, held_parts_scope, held_parts_link_idx, links_path)
                 is_selected[held_parts_idx[held_parts_ordinal]] = True
     return is_selected
 
