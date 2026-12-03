@@ -405,7 +405,6 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     tmesh, sdf_tmesh = convert_heightfield_to_watertight_trimesh(
         heights,
         horizontal_scale=morph.horizontal_scale,
-        vertical_scale=1.0,
         surface=surface,
         uv_scale=morph.uv_scale if need_uvs else None,
     )
@@ -425,65 +424,35 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     return vmesh, mesh, heights
 
 
-def convert_heightfield_to_watertight_trimesh(
-    height_field_raw,
-    horizontal_scale,
-    vertical_scale,
-    surface,
-    slope_threshold=None,
-    uv_scale=None,
-):
-    """
-    Adapted from Issac Gym's `convert_heightfield_to_trimesh` function.
-    Convert a heightfield array to a triangle mesh represented by vertices and triangles.
-    Optionally, corrects vertical surfaces above the provide slope threshold:
+def convert_heightfield_to_watertight_trimesh(heights, horizontal_scale, surface, uv_scale=None):
+    """Build the closed triangle mesh of a height field, with the mesh its signed distance field is computed from.
 
-        If (y2-y1)/(x2-x1) > slope_threshold -> Move A to A' (set x1 = x2). Do this for all directions.
-                   B(x2,y2)
-                  /|
-                 / |
-                /  |
-        (x1,y1)A---A'(x2',y1)
+    Parameters
+    ----------
+    heights : np.ndarray
+        The height (m) of every sample, one row per sample along x.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    surface : gs.surfaces.Surface
+        The surface of the terrain, whose 'double_sided' decides whether the mesh is closed underneath.
+    uv_scale : float or None, optional
+        The scale of the texture coordinates, None for a mesh without them. Defaults to None.
 
-    Parameters:
-        height_field_raw (np.array): input heightfield
-        horizontal_scale (float): horizontal scale of the heightfield [meters]
-        vertical_scale (float): vertical scale of the heightfield [meters]
-        slope_threshold (float): the slope threshold above which surfaces are made vertical. If None no correction is applied (default: None)
-    Returns:
-        vertices (np.array(float)): array of shape (num_vertices, 3). Each row represents the location of each vertex [meters]
-        triangles (np.array(int)): array of shape (num_triangles, 3). Each row represents the indices of the 3 vertices connected by this triangle.
+    Returns
+    -------
+    mesh : trimesh.Trimesh
+        The mesh of the terrain.
+    sdf_mesh : trimesh.Trimesh
+        The mesh its signed distance field is computed from.
     """
-    hf = height_field_raw
-    num_rows, num_cols = hf.shape
+    num_rows, num_cols = heights.shape
 
     x = np.linspace(0, (num_rows - 1) * horizontal_scale, num_rows)
     y = np.linspace(0, (num_cols - 1) * horizontal_scale, num_cols)
     yy, xx = np.meshgrid(y, x)
 
-    if slope_threshold is not None:
-        assert False  # our sdf representation doesn't support steep slopes well
-
-        slope_threshold *= horizontal_scale / vertical_scale
-        move_x = np.zeros((num_rows, num_cols))
-        move_y = np.zeros((num_rows, num_cols))
-        move_corners = np.zeros((num_rows, num_cols))
-        move_x[: num_rows - 1, :] += hf[1:num_rows, :] - hf[: num_rows - 1, :] > slope_threshold
-        move_x[1:num_rows, :] -= hf[: num_rows - 1, :] - hf[1:num_rows, :] > slope_threshold
-        move_y[:, : num_cols - 1] += hf[:, 1:num_cols] - hf[:, : num_cols - 1] > slope_threshold
-        move_y[:, 1:num_cols] -= hf[:, : num_cols - 1] - hf[:, 1:num_cols] > slope_threshold
-        move_corners[: num_rows - 1, : num_cols - 1] += (
-            hf[1:num_rows, 1:num_cols] - hf[: num_rows - 1, : num_cols - 1] > slope_threshold
-        )
-        move_corners[1:num_rows, 1:num_cols] -= (
-            hf[: num_rows - 1, : num_cols - 1] - hf[1:num_rows, 1:num_cols] > slope_threshold
-        )
-        xx += (move_x + move_corners * (move_x == 0)) * horizontal_scale
-        yy += (move_y + move_corners * (move_y == 0)) * horizontal_scale
-
     # create triangle mesh vertices and triangles from the heightfield grid
-    zz = hf * vertical_scale
-    vertices_top = np.stack((xx.flat, yy.flat, zz.flat), axis=-1, dtype=np.float32)
+    vertices_top = np.stack((xx.flat, yy.flat, heights.flat), axis=-1, dtype=np.float32)
     triangles_top = -np.ones((2 * (num_rows - 1) * (num_cols - 1), 3), dtype=np.uint32)
     for i in range(num_rows - 1):
         ind0 = np.arange(0, num_cols - 1) + i * num_cols

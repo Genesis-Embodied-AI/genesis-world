@@ -1320,9 +1320,8 @@ class Terrain(Morph):
             )),
         )
 
-    The random numbers the height field draws come from 'seed', so loading the morph again gives the same surface. A
-    scene export holds the morph rather than the heights, so it gives the same surface back as long as the code of the
-    height fields stays the same.
+    The random numbers the height field draws come from 'seed', so the same morph gives the same surface. A scene export
+    holds the sampled heights, so loading it gives back the surface it was exported with.
 
     Note
     ----
@@ -1388,7 +1387,7 @@ class Terrain(Morph):
                 gs.logger.warning(f"'{name}' is deprecated and has no effect, the terrain being sampled from 'seed'.")
         if data.pop("randomize", False):
             gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
-            data["seed"] = None
+            data.setdefault("seed", None)
         height_field = data.get("height_field")
         if height_field is not None and not isinstance(height_field, terrain.HeightField):
             gs.logger.warning(
@@ -1399,6 +1398,10 @@ class Terrain(Morph):
             heights = terrain.SampledHeightField(heights=height_field).heights
             data["height_field"] = terrain.SampledHeightField(heights=vertical_scale * heights)
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
+        # An array height field overrides the subterrains, as it always did
+        if height_field is not None and not isinstance(height_field, terrain.HeightField):
+            for key in subterrain_keys:
+                data.pop(key, None)
         if any(key in data for key in subterrain_keys):
             gs.logger.warning(
                 f"{list(subterrain_keys)} are deprecated. Use 'size' and "
@@ -1431,11 +1434,21 @@ class Terrain(Morph):
             unknown_types = {name for row in subterrain_types for name in row} - set(height_field_types)
             if unknown_types:
                 gs.raise_exception(f"Unsupported subterrain types {sorted(unknown_types)}.")
-            data["height_field"] = terrain.TiledHeightField(
-                tuple(
-                    tuple(height_field_types[name](**subterrain_parameters.get(name, {})) for name in row)
-                    for row in subterrain_types
+            # The subterrains read the parameters they knew and ignored the others
+            height_fields_by_type = {}
+            for name in {name for row in subterrain_types for name in row}:
+                parameters = subterrain_parameters.get(name, {})
+                height_field_cls = height_field_types[name]
+                unknown_parameters = sorted(set(parameters) - set(height_field_cls.model_fields))
+                if unknown_parameters:
+                    gs.logger.warning(
+                        f"Ignoring the parameters {unknown_parameters} of '{name}', which it does not take."
+                    )
+                height_fields_by_type[name] = height_field_cls(
+                    **{key: value for key, value in parameters.items() if key in height_field_cls.model_fields}
                 )
+            data["height_field"] = terrain.TiledHeightField(
+                tuple(tuple(height_fields_by_type[name] for name in row) for row in subterrain_types)
             )
             data["size"] = (len(subterrain_types) * subterrain_size[0], len(subterrain_types[0]) * subterrain_size[1])
         return data

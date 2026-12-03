@@ -140,6 +140,7 @@ def test_discrete_obstacles():
     platform = heights[5:7, 5:7]
 
     # The obstacles rise or sink by 'max_height' or half of it, rounded to 'vertical_scale'
+    assert (np.abs(heights) > gs.EPS).any()
     assert (np.abs(heights[..., None] - np.array((-1.0, -0.5, 0.0, 0.5, 1.0))) < gs.EPS).any(axis=-1).all()
     assert (np.abs(platform) < gs.EPS).all()
 
@@ -280,10 +281,13 @@ def test_height_fields(show_viewer):
                 (gs.options.terrain.TiledHeightField(((Wave(amplitude=0.2),), (Ridges(),))), 0),
                 (gs.options.terrain.TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 0),
                 (gs.options.terrain.TiledHeightField(((RandomUniform(),), (RandomUniform(),))), 1),
+                (gs.options.terrain.SteppingStones(), 0),
             )
         )
     ]
-    heights_wave, heights_wave_ridges, heights_random_0, heights_random_1 = (terrain.heights for terrain in terrains)
+    heights_wave, heights_wave_ridges, heights_random_0, heights_random_1, heights_stones = (
+        terrain.heights for terrain in terrains
+    )
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
     assert_allclose(heights_wave_ridges[:48], 2.0 * heights_wave[:48], tol=gs.EPS)
     x_ridges = 0.25 * np.arange(49)[:, None]
@@ -291,6 +295,10 @@ def test_height_fields(show_viewer):
     # Each tile draws from its own random stream, which the seed decides
     assert (np.abs(heights_random_0[:48] - heights_random_0[49:]) > gs.EPS).any()
     assert (np.abs(heights_random_0 - heights_random_1) > gs.EPS).any()
+    # The stones rise or sink by up to 'max_height', and the gaps between them sit at the depth of the holes
+    is_gap = np.abs(heights_stones + 10.0) < gs.EPS
+    assert is_gap.any()
+    assert (np.abs(heights_stones[~is_gap]) < 0.2 + 0.005 + gs.EPS).all()
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'horizontal_scale'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
@@ -305,6 +313,16 @@ def test_height_fields(show_viewer):
             height_field=gs.options.terrain.SampledHeightField(heights=np.zeros((5, 5)), horizontal_scale=0.5),
             horizontal_scale=0.25,
         )
+    with pytest.raises(gs.GenesisException, match="exceeds 'max_height'"):
+        RandomUniform(min_height=0.1, max_height=-0.1)
+    with pytest.raises(gs.GenesisException, match="exceeds 'max_size'"):
+        gs.options.terrain.DiscreteObstacles(min_size=2.0, max_size=1.0)
+    with pytest.raises(gs.GenesisException, match="the same number of tiles"):
+        gs.options.terrain.TiledHeightField(((Wave(), Wave()), (Wave(),)))
+    with pytest.raises(gs.GenesisException, match="a third of the extent"):
+        scene.add_entity(morph=gs.morphs.Terrain(size=(1.0, 1.0), height_field=RandomUniform()))
+    with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
+        scene.add_entity(morph=gs.morphs.Terrain(height_field=gs.options.terrain.Stairs(step_width=0.1)))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
         scene.add_entity(
             morph=gs.morphs.Terrain(
