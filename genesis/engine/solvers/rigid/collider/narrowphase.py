@@ -1569,7 +1569,8 @@ def func_contact_mpr_terrain(
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
-    n_max = qd.static(collider_config.n_contacts_per_terrain_pair)
+    # A geom across a crease of the terrain holds a contact patch on each face, as it would against two planes
+    n_max = qd.static(2 * collider_config.n_contacts_per_convex_pair)
     N_PERTURBATIONS = qd.static(4)
     N_BISECTIONS = qd.static(8)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])

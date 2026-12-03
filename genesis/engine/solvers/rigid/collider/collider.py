@@ -279,14 +279,14 @@ class Collider:
         link_pair_idx[valid_link_pairs[:, 1], valid_link_pairs[:, 0]] = np.arange(n_valid_link_pairs, dtype=gs.np_int)
 
         max_collision_pairs = min(self._solver.max_collision_pairs, self._n_possible_pairs)
-        # The worst case fills the pair budget with the pairs of largest cap, nonconvex pairs first, then terrain pairs,
-        # then convex pairs. The two vertex scans of a nonconvex pair share its cap: the second one only displaces the
-        # least-penetrating contact once the pair is full.
+        # The worst case fills the pair budget with the pairs of largest cap, nonconvex pairs first, then terrain pairs
+        # (see n_max in func_contact_mpr_terrain), then convex pairs. The two vertex scans of a nonconvex pair share its
+        # cap: the second one only displaces the least-penetrating contact once the pair is full.
         geoms_type = np.array([geom.type for geom in self._solver.geoms])
         is_terrain_pair = (geoms_type[self._valid_collision_pairs] == gs.GEOM_TYPE.TERRAIN).any(axis=1)
         pairs_n_contacts = np.select(
             (self._large_contact_pair_mask, is_terrain_pair),
-            (self.collider_config.n_contacts_per_nonconvex_pair, self.collider_config.n_contacts_per_terrain_pair),
+            (self.collider_config.n_contacts_per_nonconvex_pair, 2 * self.collider_config.n_contacts_per_convex_pair),
             self.collider_config.n_contacts_per_convex_pair,
         )
         max_candidate_contacts = int(np.sort(pairs_n_contacts)[::-1][:max_collision_pairs].sum())

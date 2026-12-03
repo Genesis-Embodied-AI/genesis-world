@@ -223,14 +223,6 @@ class ColliderConfig(Config):
     # GPU core count, sizing the split narrow phase launches and scratch states
     gpu_cores: int
 
-    @property
-    def n_contacts_per_terrain_pair(self) -> int:
-        """Contacts a terrain pair holds at most, twice those of a convex pair.
-
-        A geom across a crease of the terrain holds a contact patch on each face, as it would against two planes.
-        """
-        return 2 * self.n_contacts_per_convex_pair
-
 
 # Sizes of the scratch of Gilbert-Johnson-Keerthi (GJK) and of the expanding polytope algorithm (EPA): the vertices,
 # faces and horizon edges of the polytope, the contacts of a pair and the vertices of a contact polygon
