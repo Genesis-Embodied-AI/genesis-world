@@ -1435,29 +1435,6 @@ class Terrain(Morph):
             n_subterrains = data.get("n_subterrains", self.model_fields["n_subterrains"].default)
             data["subterrain_types"] = [[subterrain_types] * n_subterrains[1] for _ in range(n_subterrains[0])]
 
-        # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
-        horizontal_scale = data.get("horizontal_scale", self.model_fields["horizontal_scale"].default)
-        subterrain_size = data.get("subterrain_size", self.model_fields["subterrain_size"].default)
-        random_uniform_params = overwritten_params["random_uniform_terrain"]
-        downsampled_scale = random_uniform_params["downsampled_scale"]
-        if downsampled_scale is None:
-            downsampled_scale = horizontal_scale
-        if downsampled_scale <= 0.0:
-            gs.raise_exception(
-                f"'downsampled_scale' of 'random_uniform_terrain' must be positive, got {downsampled_scale}."
-            )
-        subterrain_extent = (int(min(subterrain_size) / horizontal_scale + gs.EPS) + 1) * horizontal_scale
-        if int(subterrain_extent / downsampled_scale) < 2:
-            downsampled_scale_clamped = 0.5 * subterrain_extent * (1.0 - gs.EPS)
-            subterrain_types = data.get("subterrain_types", self.model_fields["subterrain_types"].default)
-            if data.get("height_field") is None and any("random_uniform_terrain" in row for row in subterrain_types):
-                gs.logger.warning(
-                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
-                    f"of the subterrain ({subterrain_extent}). Clamping it to {downsampled_scale_clamped}."
-                )
-            downsampled_scale = downsampled_scale_clamped
-        random_uniform_params["downsampled_scale"] = downsampled_scale
-
         super().__init__(**data)
 
     def model_post_init(self, context: Any) -> None:
@@ -1481,6 +1458,23 @@ class Terrain(Morph):
             self.subterrain_size[1], self.horizontal_scale
         ):
             gs.raise_exception("`subterrain_size` should be divisible by `horizontal_scale`.")
+
+        if any("random_uniform_terrain" in row for row in self.subterrain_types):
+            downsampled_scale = self.subterrain_parameters["random_uniform_terrain"]["downsampled_scale"]
+            if downsampled_scale is None:
+                downsampled_scale = self.horizontal_scale
+            if downsampled_scale <= 0.0:
+                gs.raise_exception(
+                    f"'downsampled_scale' of 'random_uniform_terrain' must be positive, got {downsampled_scale}."
+                )
+            # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
+            n_samples = int(min(self.subterrain_size) / self.horizontal_scale + gs.EPS) + 1
+            subterrain_extent = n_samples * self.horizontal_scale
+            if int(subterrain_extent / downsampled_scale) < 2:
+                gs.raise_exception(
+                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
+                    f"of the subterrain ({subterrain_extent}), which leaves fewer than two heights to interpolate."
+                )
 
     def _identifier(self) -> str:
         return self.name if self.name else super()._identifier()

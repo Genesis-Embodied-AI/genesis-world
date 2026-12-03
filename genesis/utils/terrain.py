@@ -102,7 +102,7 @@ def parse_terrain(morph: Terrain, surface):
                     min_height=params.get("min_height", -0.1),
                     max_height=params.get("max_height", 0.1),
                     step=params.get("step", 0.1),
-                    downsampled_scale=params["downsampled_scale"],
+                    downsampled_scale=params.get("downsampled_scale", 0.5),
                 )
             elif subterrain_type == "sloped_terrain":
                 subterrain = isaacgym_terrain_utils.sloped_terrain(

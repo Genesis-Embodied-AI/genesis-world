@@ -286,23 +286,13 @@ def test_subterrain_parameters(show_viewer):
     assert_allclose(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave], tol=gs.EPS)
     assert_allclose(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE, tol=gs.EPS)
 
-    # A downsampled scale coarser than half the subterrain is clamped to it, so that the heights interpolate linearly
-    scene_coarse = gs.Scene()
-    terrain_coarse = scene_coarse.add_entity(
-        morph=gs.morphs.Terrain(
-            n_subterrains=(1, 1),
-            subterrain_size=(2.0, 3.0),
-            horizontal_scale=0.5,
-            vertical_scale=VERTICAL_SCALE,
-            subterrain_types=[["random_uniform_terrain"]],
-            subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 3.0}},
-        )
-    )
-    height_coarse = terrain_coarse.geoms[0].metadata["height_field"]
-    assert (np.abs(height_coarse) <= 0.1 / VERTICAL_SCALE + gs.EPS).all()
-
-    with pytest.raises(gs.GenesisException, match="must be positive"):
-        gs.morphs.Terrain(subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": -0.5}})
+    for downsampled_scale, error in ((-0.5, "must be positive"), (1.5, "exceeds half the extent")):
+        with pytest.raises(gs.GenesisException, match=error):
+            gs.morphs.Terrain(
+                subterrain_size=(2.0, 3.0),
+                horizontal_scale=0.5,
+                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": downsampled_scale}},
+            )
 
 
 def test_mesh_to_heightfield(tmp_path, show_viewer):
