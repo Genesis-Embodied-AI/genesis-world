@@ -53,7 +53,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y git-lfs
 
       - name: Checkout the revision of Genesis under test
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.event.workflow_run.head_repository.full_name }}
           ref: ${{ github.event.workflow_run.head_sha }}
@@ -87,7 +87,7 @@ jobs:
           echo "commit=${COMMIT}" >> $GITHUB_OUTPUT
       # Git LFS carries every test asset and reference image of the plugin.
       - name: Checkout the Nyx plugin
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: Genesis-Embodied-AI/nyx-genesis-plugin
           ref: ${{ steps.plugin.outputs.commit }}
@@ -97,7 +97,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -147,7 +147,7 @@ jobs:
       - name: Upload test data as artifacts
         id: upload
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nyx-plugin-test-results
           path: "nyx_plugin/tests/results"
@@ -157,7 +157,7 @@ jobs:
       # therefore what allows requiring it before merging.
       - name: Publish PR check
         if: always()
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           CHECK_NAME: Nyx Plugin Unit Tests
           JOB_STATUS: ${{ job.status }}
