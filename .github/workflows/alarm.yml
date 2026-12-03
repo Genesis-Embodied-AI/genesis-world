@@ -20,7 +20,7 @@ on:
       WANDB_API_KEY:
         required: false
       GENESIS_CI_APP_PRIVATE_KEY:
-        required: false
+        required: true
 
 permissions:
   contents: read
