@@ -336,10 +336,13 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_candidate_contacts)
 
-        terrain_heights_shape = (1, 1)
+        terrain_heights_shape, terrain_horizontal_scale = (1, 1), 0.0
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
-                terrain_heights_shape = geom.entity.heights.shape
+                terrain_heights_shape, terrain_horizontal_scale = (
+                    geom.entity.heights.shape,
+                    geom.entity.horizontal_scale,
+                )
                 break
 
         # Initialize [info], which stores every data that must be considered mutable from Quadrants's perspective,
@@ -361,6 +364,7 @@ class Collider:
                 max_collision_pairs_broad=max_collision_pairs_broad,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
+                terrain_horizontal_scale=terrain_horizontal_scale,
                 mc_perturbation=self._mc_perturbation,
                 mc_tolerance=self._mc_tolerance,
                 diff_pos_tolerance=self._diff_pos_tolerance,
@@ -844,8 +848,8 @@ class Collider:
             rc = np.array(entity.heights.shape, dtype=gs.np_int)
             xyz_maxmin = np.array(
                 [
-                    rc[0] * entity.scale[0],
-                    rc[1] * entity.scale[0],
+                    rc[0] * entity.horizontal_scale,
+                    rc[1] * entity.horizontal_scale,
                     entity.heights.max(),
                     0,
                     0,
@@ -856,7 +860,6 @@ class Collider:
 
             self.collider_info.terrain_heights.from_numpy(entity.heights)
             self.collider_info.terrain_rc.from_numpy(rc)
-            self.collider_info.terrain_scale.from_numpy(entity.scale)
             self.collider_info.terrain_xyz_maxmin.from_numpy(xyz_maxmin)
 
     def reset(self, envs_idx=None) -> None:
