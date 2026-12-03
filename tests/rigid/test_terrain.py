@@ -348,24 +348,29 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("horizontal_scale", [0.02, 0.1, 1.0])
-@pytest.mark.parametrize("profile", ["flat", "slope", "groove"])
-def test_planar_terrain_coulomb_friction(horizontal_scale, profile, free_capsule, show_viewer):
+@pytest.mark.parametrize("profile", ["flat", "slope", "groove", "step"])
+def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_capsule, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     TERRAIN_SIZE = 6.0
     ANGLE = 15.0
+    STEP_HEIGHT = 0.05
+    STEP_OVERHANG = 0.01
     FRICTION_SLIDING = 0.1
     SPEED_SLIDING = 0.5
     GRAVITY = 9.81
     DT = 0.01
     N_STEPS = 100
 
-    # The terrain samples one plane tilted about the y axis, or two planes meeting along the y axis in a V-groove, with
-    # cells either much smaller or much larger than the geoms
-    angle = 0.0 if profile == "flat" else np.deg2rad(ANGLE)
+    # The terrain samples one plane tilted about the y axis, two planes meeting along the y axis in a V-groove, or a
+    # tread whose edge along the y axis drops to a lower one, with cells either much smaller or much larger than the
+    # geoms
+    angle = np.deg2rad(ANGLE) if profile in ("slope", "groove") else 0.0
     tan_angle = np.tan(angle)
     n_samples = round(TERRAIN_SIZE / horizontal_scale) + 1
     samples_x = np.linspace(-0.5 * TERRAIN_SIZE, 0.5 * TERRAIN_SIZE, n_samples)
     samples_height = tan_angle * (np.abs(samples_x) if profile == "groove" else samples_x)
+    if profile == "step":
+        samples_height = np.where(samples_x > -0.5 * horizontal_scale, 0.0, -STEP_HEIGHT)
 
     # The elliptic cone is the exact Coulomb cone, which holds a geom on a slope steeper than its friction coefficient
     # without the tangential creep of the pyramidal cone
@@ -423,12 +428,15 @@ def test_planar_terrain_coulomb_friction(horizontal_scale, profile, free_capsule
     scene.build(n_envs=4)
 
     # Each env places the geoms differently, and the last two turn the boxes about the normal of the face. The geoms
-    # bridge the groove, the boxes along their length and the capsule along its axis.
+    # bridge the groove, the boxes along their length and the capsule along its axis. On the step, they overhang the
+    # edge with their center of mass over the tread.
     xy = np.array([[0.0, 0.0], [0.37, 0.11], [-0.53, 0.29], [0.21, -0.44]])
     box_yaw = np.deg2rad([0.0, 0.0, 45.0, 45.0])
     if profile == "groove":
         xy[:, 0] = 0.0
         box_yaw[:] = 0.0
+    elif profile == "step":
+        xy[:, 0] = STEP_OVERHANG
 
     # The geoms lie along the slope, or rest on both faces of the groove by their ends, 0.1 mm deep in the ground so
     # that every face they rest on catches them on the first step whatever the rounding
@@ -457,8 +465,8 @@ def test_planar_terrain_coulomb_friction(horizontal_scale, profile, free_capsule
     entities_pos = [tensor_to_array(entity.get_pos()) for entity in entities]
     entities_quat = [tensor_to_array(entity.get_quat()) for entity in entities]
 
-    # The sliding box slides down the slope from rest, and is launched along the y axis on flat ground and along the
-    # groove, whose faces press it with a normal force of m * g / cos(angle) in total
+    # The sliding box slides down the slope from rest, and is launched along the y axis on flat ground, along the
+    # groove, whose faces press it with a normal force of m * g / cos(angle) in total, and along the edge of the step
     normal = np.array([-np.sin(angle), 0.0, np.cos(angle)]) if profile == "slope" else np.array([0.0, 0.0, 1.0])
     if profile == "slope":
         speed_init = 0.0
@@ -473,20 +481,25 @@ def test_planar_terrain_coulomb_friction(horizontal_scale, profile, free_capsule
     for _ in range(N_STEPS):
         scene.step()
 
-    # Every other geom stays at rest, since the slope is below its friction coefficient or the groove wedges it. The
-    # sliding box moves at the constant acceleration of Coulomb friction until it stops, its speed integrated over the
-    # steps as semi-implicit Euler does. Along the normal, each geom settles to the penetration at which the soft
-    # contact carries its weight. A geom on flat ground stays level to rounding, while the soft contact of a tilted face
-    # deflects under the share of the weight along the face.
+    # Every other geom stays at rest, since the slope is below its friction coefficient, the groove wedges it, or the
+    # tread holds its center of mass. The sliding box moves at the constant acceleration of Coulomb friction until it
+    # stops, its speed integrated over the steps as semi-implicit Euler does, and keeps its heading, since the friction
+    # acts under its center of mass. Along the normal, each geom settles to the penetration at which the soft contact
+    # carries its weight. A geom on flat ground stays level to rounding, while the soft contact deflects under the share
+    # of the weight along a tilted face, and under the weight carried off center by the edge of the step.
     speeds_sliding = np.clip(speed_init + acc_sliding * DT * np.arange(1, N_STEPS + 1), 0.0, None)
     dist_sliding = DT * speeds_sliding.sum()
+    # The tilt of a geom on the step also moves its center of mass, along the tread and into it
+    rotation_tol, tangential_tol, normal_tol = {"flat": (1e-6, 5e-5, 2e-4), "step": (5e-3, 2e-4, 5e-4)}.get(
+        profile, (5e-4, 5e-5, 2e-4)
+    )
     for entity, pos, quat, dist in zip(entities, entities_pos, entities_quat, (0.0, 0.0, 0.0, dist_sliding)):
         quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
-        assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=1e-6 if profile == "flat" else 5e-4)
+        assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=rotation_tol)
         pos_delta = tensor_to_array(entity.get_pos()) - pos
         dist_normal = pos_delta @ normal
-        assert_allclose(pos_delta - dist_normal[:, None] * normal, dist * direction_sliding, atol=5e-5)
-        assert_allclose(dist_normal, 0.0, atol=2e-4)
+        assert_allclose(pos_delta - dist_normal[:, None] * normal, dist * direction_sliding, atol=tangential_tol)
+        assert_allclose(dist_normal, 0.0, atol=normal_tol)
 
 
 @pytest.mark.required
