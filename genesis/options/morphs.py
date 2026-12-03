@@ -1459,6 +1459,12 @@ class Terrain(Morph):
         ):
             gs.raise_exception("`subterrain_size` should be divisible by `horizontal_scale`.")
 
+        downsampled_scale = self.subterrain_parameters["random_uniform_terrain"]["downsampled_scale"]
+        if downsampled_scale is not None and downsampled_scale <= 0.0:
+            gs.raise_exception(
+                f"'downsampled_scale' of 'random_uniform_terrain' must be positive, got {downsampled_scale}."
+            )
+
     def _identifier(self) -> str:
         return self.name if self.name else super()._identifier()
 

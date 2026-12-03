@@ -80,10 +80,6 @@ def parse_terrain(morph: Terrain, surface):
             downsampled_scale = morph.subterrain_params["random_uniform_terrain"]["downsampled_scale"]
             if downsampled_scale is None:
                 downsampled_scale = morph.horizontal_scale
-            if downsampled_scale <= 0.0:
-                gs.raise_exception(
-                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' must be positive."
-                )
             # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
             subterrain_extent = min(subterrain_rows, subterrain_cols) * morph.horizontal_scale
             if int(subterrain_extent / downsampled_scale) < 2:
