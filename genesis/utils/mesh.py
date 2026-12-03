@@ -4,6 +4,7 @@ import math
 import os
 import weakref
 from collections.abc import Sequence
+from dataclasses import dataclass, fields
 from functools import lru_cache, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
@@ -833,8 +834,10 @@ def postprocess_collision_geoms(
 
     cached = _COLLISION_GEOMS_CACHE.get(key)
     if cached is None:
+        # Each geom it returns records in 'sources_idx' the positions of the given geoms it comes from, which hold for
+        # any input sharing the key, unlike the other fields of the given geoms that the cached ones carry
         cached = _postprocess_collision_geoms_impl(
-            g_infos,
+            [{**g_info, "sources_idx": (i_g,)} for i_g, g_info in enumerate(g_infos)],
             decimate,
             decimate_face_num,
             decimate_aggressiveness,
@@ -1039,7 +1042,10 @@ def _postprocess_collision_geoms_impl(
             mesh = gs.Mesh.from_trimesh(
                 mesh=tmesh, surface=gs.surfaces.Collision(), metadata=dict(metadata) | {"merged": True}
             )
-            fused_infos.append({**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh)})
+            sources_idx = tuple(i_s for i in fusion_group for i_s in g_infos[i]["sources_idx"])
+            fused_infos.append(
+                {**first_g_info, **dict(type=gs.GEOM_TYPE.MESH, data=None, mesh=mesh, sources_idx=sources_idx)}
+            )
             geoms_is_fused.append(True)
         g_infos = fused_infos
 
@@ -1174,19 +1180,105 @@ def _load_trimesh_scene_cached(path, group_by_material, mtime) -> "trimesh.Scene
 register_cache_clear(_load_trimesh_scene_cached.cache_clear)
 
 
+class _Asset(serialization.SerializationMixin):
+    # The records travel in the metadata of the meshes, which a file holds as values of any class, so each says how
+    def export(self, exporting: serialization.Exporting) -> dict:
+        return {field.name: exporting.value(getattr(self, field.name), field.type) for field in fields(self)}
+
+    @classmethod
+    def load(cls, raw: dict, loading: serialization.Loading) -> "_Asset":
+        return cls(**{field.name: loading.value(raw[field.name], field.type) for field in fields(cls)})
+
+
+@dataclass(frozen=True)
+class PrimitiveAsset(_Asset):
+    """A geom shaped as a primitive, which a renderer may draw analytically."""
+
+    type: gs.GEOM_TYPE
+    """The primitive shape of the geom."""
+    data: tuple[float, ...]
+    """The parameters of the shape, as the geom states them (see ``RigidGeom.data``): the radius of a sphere, the radius
+    and the height of a cylinder or a capsule, the extents of a box, the normal of a plane."""
+
+
+@dataclass(frozen=True)
+class MeshFileAsset(_Asset):
+    """A geom loaded from a mesh file read as a whole scene of meshes, such as OBJ, STL, PLY or DAE."""
+
+    file: str
+    """The file."""
+    geometry: str | None
+    """The mesh of the file holding the geom, None for the whole file."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file."""
+    is_zup: bool
+    """Whether the file states its vertices with the z axis up, those of a y-up file being turned z-up."""
+
+
+@dataclass(frozen=True)
+class GltfAsset(_Asset):
+    """A geom loaded from a glTF file, whose vertices are those of its nodes, placed as the file places them."""
+
+    file: str
+    """The file."""
+    node: int | None
+    """The node of the file holding the geom, None for every node."""
+    material: int | None
+    """The material of the primitives of the geom, None for every material of the node."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file."""
+    is_zup: bool
+    """Whether the file states its vertices with the z axis up, those of a y-up file being turned z-up."""
+
+
+@dataclass(frozen=True)
+class UsdAsset(_Asset):
+    """A geom loaded from a mesh prim of a USD stage."""
+
+    file: str
+    """The stage."""
+    prim: str
+    """The path of the prim, followed by the name of its geometry subset where the geom is one."""
+    stretch: tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]
+    """The part of the transform of the prim applied to its vertices, the rest placing the geom."""
+
+
+@dataclass(frozen=True)
+class MjcfAsset(_Asset):
+    """A geom loaded from a mesh asset of an MJCF file, whose vertices MuJoCo moves into a frame of its own."""
+
+    file: str
+    """The mesh file, or the MJCF file for a mesh stated in it."""
+    mesh: str
+    """The name of the mesh asset."""
+    scale: tuple[float, float, float]
+    """The scale applied to the vertices of the file, before 'pos' and 'quat' move them."""
+    pos: tuple[float, float, float]
+    """The position of the frame of the geom among the scaled vertices of the file."""
+    quat: tuple[float, float, float, float]
+    """The orientation of the frame of the geom among the scaled vertices of the file, the vertices of the geom being
+    those of the file expressed in it."""
+
+
+# What a renderer may load a geom from, the geom of Genesis being the only source of truth for one computed in memory
+GeomAsset = PrimitiveAsset | MeshFileAsset | GltfAsset | UsdAsset | MjcfAsset
+
+
 # Meshes of a file brought to the z-up frame and scaled, kept as long as any mesh built from them lives
 _FILE_TMESHES_CACHE = OwnedCache()
 
 
-def _load_trimesh_geometries(path, group_by_material, scale, is_mesh_zup, mtime) -> "tuple[trimesh.Trimesh, ...]":
-    """Load the meshes of a file, brought to the z-up frame and scaled.
+def _load_trimesh_geometries(
+    path, group_by_material, scale, is_mesh_zup, mtime
+) -> "tuple[tuple[str | None, trimesh.Trimesh], ...]":
+    """Load the meshes of a file, brought to the z-up frame and scaled, with their names, None for a file of one mesh.
 
     Their arrays are read-only, the meshes built from them sharing them (see 'Mesh.from_trimesh'), so that writing
     into them raises rather than changing every one of those meshes.
     """
     scene = _load_trimesh_scene_cached(path, group_by_material, mtime)
-    tmeshes = []
-    for tmesh in scene.geometry.values():
+    geometries = []
+    for name, tmesh in scene.geometry.items():
         if not isinstance(tmesh, trimesh.Trimesh):
             gs.raise_exception(f"Mesh type not supported: {path}")
         tmesh = tmesh.copy(include_cache=True)
@@ -1203,27 +1295,32 @@ def _load_trimesh_geometries(path, group_by_material, scale, is_mesh_zup, mtime)
         for array in (tmesh.vertices, tmesh.faces, tmesh._cache["face_normals"], tmesh._cache["vertex_normals"]):
             if array is not None:
                 array.flags.writeable = False
-        tmeshes.append(tmesh)
-    return tuple(tmeshes)
+        geometries.append((None if len(scene.geometry) == 1 else name, tmesh))
+    return tuple(geometries)
 
 
 def parse_mesh_trimesh(path, group_by_material, scale, is_mesh_zup, surface) -> "list[gs.Mesh]":
     # The meshes of a file are processed once for all the entities instantiating it at one scale, which share them
     key = (path, group_by_material, scale, is_mesh_zup, os.path.getmtime(path))
-    tmeshes = _FILE_TMESHES_CACHE.find(key)
-    if tmeshes is None:
-        tmeshes = _load_trimesh_geometries(*key)
+    geometries = _FILE_TMESHES_CACHE.find(key)
+    if geometries is None:
+        geometries = _load_trimesh_geometries(*key)
+    scale = tuple(np.broadcast_to(scale, 3).tolist())
     meshes = [
         gs.Mesh.from_trimesh(
             mesh=tmesh,
             surface=surface,
-            metadata={"mesh_path": path, "imported_as_zup": is_mesh_zup},
+            metadata={
+                "mesh_path": path,
+                "imported_as_zup": is_mesh_zup,
+                "asset": MeshFileAsset(path, geometry=name, scale=scale, is_zup=is_mesh_zup),
+            },
             share_arrays=True,
         )
-        for tmesh in tmeshes
+        for name, tmesh in geometries
     ]
     for mesh in meshes:
-        _FILE_TMESHES_CACHE.own(mesh, key, tmeshes)
+        _FILE_TMESHES_CACHE.own(mesh, key, geometries)
     return meshes
 
 

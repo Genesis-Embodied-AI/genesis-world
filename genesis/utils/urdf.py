@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -222,6 +223,15 @@ def parse_urdf(
                     scale *= geometry.scale
 
                 is_mesh_zup = morph.file_meshes_are_zup
+                # The scale and the orientation of the meshes are those the robot description gives the file
+                asset_scale = tuple(np.broadcast_to(scale, 3).tolist())
+                for i_m, metadata in enumerate(metadatas):
+                    if "asset" in metadata:
+                        asset = dataclasses.replace(metadata["asset"], scale=asset_scale, is_zup=is_mesh_zup)
+                    else:
+                        geometry_name = None if len(tmeshes) == 1 else tmeshes[i_m].metadata.get("name")
+                        asset = mu.MeshFileAsset(mesh_path, geometry_name, scale=asset_scale, is_zup=is_mesh_zup)
+                    metadata["asset"] = asset
             else:
                 if isinstance(geometry, urdfpy.Box):
                     tmesh = trimesh.creation.box(extents=geometry.size)

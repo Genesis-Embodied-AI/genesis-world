@@ -18,19 +18,14 @@ from genesis.engine.render_context import (
     ArrayRef,
     DynamicMesh,
     DynamicTextures,
-    EntityAsset,
     Floor,
     Frames,
-    MeshAsset,
     MeshGeometry,
-    MeshSource,
-    PrimitiveAsset,
     RuntimeAppearance,
     ScopedRenderContext,
     Shape,
     ShapeRoles,
     StaticMeshBatch,
-    TexturePaths,
     get_variants_idx,
     select_view_shapes,
 )
@@ -1524,28 +1519,6 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                 dynamic_vverts.batched_pos.from_numpy(
                     np.ascontiguousarray(np.broadcast_to(init_vverts[:, None], (n_batched_vverts, solver.n_envs_, 3)))
                 )
-        # The file each entity drawn as loaded is loaded from, which a visual geom of a surface of its own or showing
-        # DynamicVertices draws apart.
-        entities_asset: dict[int, EntityAsset | None] = {}
-        for entity in solver.entities:
-            morph = entity.main_morph
-            entities_asset[entity.idx] = None
-            is_drawn_apart = any(isinstance(patch.options, gs.options.VGeom) for patch in entity.spec.patches) or any(
-                vgeom.desc.dynamic_vertices is not None for vgeom in entity.vgeoms
-            )
-            if isinstance(morph, gs.morphs.FileMorph) and entity.vgeoms and not is_drawn_apart:
-                is_zup = bool(entity.vgeoms[0].metadata.get("imported_as_zup", False))
-                is_merged = False
-                if isinstance(morph, (gs.morphs.URDF, gs.morphs.Drone)):
-                    is_zup, is_merged = morph.file_meshes_are_zup, morph.merge_fixed_links
-                entities_asset[entity.idx] = EntityAsset(
-                    morph.file,
-                    is_zup,
-                    is_merged,
-                    scale=(morph.scale,) * 3 if isinstance(morph.scale, float) else tuple(morph.scale),
-                    pos=(0.0, 0.0, 0.0) if morph.pos is None else tuple(morph.pos),
-                    quat=(1.0, 0.0, 0.0, 0.0) if morph.quat is None else tuple(morph.quat),
-                )
         shapes: list[Shape] = []
         geometries = []
         for i_s, vgeom in enumerate(self._slots_vgeom):
@@ -1554,46 +1527,6 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
             seg_keys = vgeom.seg_keys
             is_ray_target = entity.spec.use_visual_raycasting
             if i_s < self._n_drawn_vgeoms:
-                # The origin of the vertices of the mesh, None for a mesh computed in memory, such as the meshes an
-                # MJCF parser makes of its geoms or a terrain.
-                metadata = vgeom.metadata
-                textures_path = TexturePaths(
-                    metadata.get("texture_path"),
-                    metadata.get("normal_texture_path"),
-                    metadata.get("emissive_texture_path"),
-                )
-                is_visual_overwritten = bool(metadata.get("is_visual_overwritten", False))
-                primitive = None
-                if isinstance(morph, gs.morphs.Box):
-                    primitive = PrimitiveAsset(gs.GEOM_TYPE.BOX, tuple(morph.size))
-                elif isinstance(morph, gs.morphs.Sphere):
-                    primitive = PrimitiveAsset(gs.GEOM_TYPE.SPHERE, (morph.radius,))
-                elif isinstance(morph, gs.morphs.Cylinder):
-                    primitive = PrimitiveAsset(gs.GEOM_TYPE.CYLINDER, (morph.radius, morph.height))
-                elif isinstance(morph, gs.morphs.Plane):
-                    primitive = PrimitiveAsset(gs.GEOM_TYPE.PLANE, tuple(morph.plane_size))
-                source = None
-                if primitive is not None:
-                    source = MeshSource(
-                        file=None,
-                        is_zup=False,
-                        primitive=primitive,
-                        scale=(1.0, 1.0, 1.0),
-                        is_visual_overwritten=is_visual_overwritten,
-                        textures_path=textures_path,
-                    )
-                elif not isinstance(morph, gs.morphs.MJCF) and "mesh_path" in metadata:
-                    scale = (morph.scale,) * 3 if isinstance(morph.scale, float) else tuple(morph.scale)
-                    is_zup = bool(metadata.get("imported_as_zup", False))
-                    source = MeshSource(
-                        metadata["mesh_path"],
-                        is_zup,
-                        primitive=None,
-                        scale=scale,
-                        is_visual_overwritten=is_visual_overwritten,
-                        textures_path=textures_path,
-                    )
-                entity_asset = entities_asset[entity.idx]
                 vvert_start, vface_start = self._slots_vvert_start[i_s], self._slots_vface_start[i_s]
                 geometries.append(
                     MeshGeometry(
@@ -1601,10 +1534,8 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                         vgeom.uvs,
                         vgeom.trimesh.visual,
                         seg_keys,
-                        source,
-                        asset=None
-                        if entity_asset is None
-                        else MeshAsset(entity_asset, vgeom.link.name, vgeom.link.vgeoms.index(vgeom)),
+                        asset=vgeom.asset,
+                        is_visual_overwritten=bool(vgeom.metadata.get("is_visual_overwritten", False)),
                         floor=Floor(morph.normal, morph.plane_size) if isinstance(morph, gs.morphs.Plane) else None,
                         verts_ref=ArrayRef(data.vverts_info.init_pos, slice(vvert_start, vvert_start + vgeom.n_vverts)),
                         normals_ref=ArrayRef(

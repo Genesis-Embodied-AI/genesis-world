@@ -738,6 +738,27 @@ def non_uniform_node_scale_glb(asset_tmp_path):
 
 
 @pytest.fixture
+def two_tori_mjcfs(asset_tmp_path):
+    torus = trimesh.creation.torus(major_radius=0.1, minor_radius=0.03)
+    mjcfs = []
+    for suffix in ("a", "b"):
+        torus_path = asset_tmp_path / f"torus_{suffix}.obj"
+        torus.export(torus_path)
+        mjcf = ET.Element("mujoco", model=f"two_tori_{suffix}")
+        asset = ET.SubElement(mjcf, "asset")
+        for mesh_name in ("torus_a", "torus_b"):
+            ET.SubElement(asset, "mesh", name=mesh_name, file=str(torus_path))
+        worldbody = ET.SubElement(mjcf, "worldbody")
+        body = ET.SubElement(worldbody, "body", name="body")
+        ET.SubElement(body, "freejoint")
+        ET.SubElement(body, "geom", name="torus_a", type="mesh", mesh="torus_a")
+        ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.1")
+        ET.SubElement(body, "geom", name="cap", type="box", size="0.02 0.02 0.02", pos="0 0 0.2", friction="0.5")
+        mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
+    return tuple(mjcfs)
+
+
+@pytest.fixture
 def material_mjcf(tmp_path):
     """Generate an MJCF model with materials and geom-level colors."""
     mjcf = ET.Element("mujoco", model="materials")

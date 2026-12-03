@@ -337,6 +337,15 @@ class RigidGeom(BuildableMixin, RBC):
         return self._metadata
 
     @property
+    def assets(self) -> tuple[mu.GeomAsset, ...]:
+        """What the geom is loaded from, empty for a geom computed in memory alone.
+
+        Post-processing may merge several geoms of the asset into this one, which then holds what each of them is loaded
+        from, or split one of them into several geoms, each of which then holds it.
+        """
+        return self.desc.assets
+
+    @property
     def link(self) -> "RigidLink":
         """
         Get the link that the geom belongs to.
@@ -780,6 +789,11 @@ class RigidVisGeom(DynamicTextureMixin, RBC):
         Get the metadata of the vgeom.
         """
         return self.desc.vmesh.metadata
+
+    @property
+    def asset(self) -> mu.GeomAsset | None:
+        """What the visual geom is loaded from, None for a geom computed in memory."""
+        return self.desc.asset
 
     @property
     def init_pos(self):

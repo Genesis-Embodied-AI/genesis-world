@@ -7,7 +7,7 @@ from pxr import Usd, UsdGeom, UsdPhysics
 
 import genesis as gs
 from genesis.engine.entities.rigid_entity.description import DEFAULT_FRICTION
-from genesis.utils import geom as gu
+from genesis.utils import geom as gu, mesh as mu
 
 from .usd_context import UsdContext
 from .usd_utils import AXES_T, AXES_VECTOR, usd_attr_array_to_numpy, usd_primvar_array_to_numpy
@@ -260,6 +260,9 @@ def parse_prim_geoms(
                         "mesh_path": context.stage_file,  # unbaked file or cache
                         "name": subset_name,
                         "bake_success": bool(subset_bake_success),
+                        "asset": mu.UsdAsset(
+                            context.stage_file, subset_name, stretch=tuple(map(tuple, geom_S.tolist()))
+                        ),
                     }
                 )
                 meshes.append(mesh)

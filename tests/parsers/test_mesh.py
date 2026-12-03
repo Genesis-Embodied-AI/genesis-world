@@ -17,6 +17,7 @@ import genesis.utils.geom as gu
 import genesis.utils.gltf as gltf_utils
 import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
+from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
@@ -1071,6 +1072,39 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
     monkeypatch.setitem(sys.modules, "trimesh.ray.ray_triangle", None)
     real_convex_decompose(*seen_args[0])
     assert n_coacd_runs == 2
+
+
+@pytest.mark.required
+def test_geom_provenance(two_tori_mjcfs, asset_tmp_path):
+    scene = gs.Scene()
+    tori = [
+        scene.add_entity(
+            morph=gs.morphs.MJCF(
+                file=mjcf,
+            ),
+        )
+        for mjcf in two_tori_mjcfs
+    ]
+    scene.build()
+
+    cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
+    for entity, suffix in zip(tori, ("a", "b")):
+        torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
+        torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
+        # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
+        # which comes from both, while the cap differs in friction and stays apart. The second entity reuses what the
+        # post-processing of the first gives, and its geoms still come from its own file.
+        geoms_assets = [
+            tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
+            for geom in entity.geoms
+        ]
+        assert len(geoms_assets) > 2
+        assert set(geoms_assets) == {(torus_a, torus_b), (cap,)}
+        vgeoms_asset = [
+            (vgeom.asset.file, vgeom.asset.mesh) if isinstance(vgeom.asset, MjcfAsset) else vgeom.asset
+            for vgeom in entity.vgeoms
+        ]
+        assert vgeoms_asset == [torus_a, torus_b, cap]
 
 
 # ==================== Decimation Tests ====================
