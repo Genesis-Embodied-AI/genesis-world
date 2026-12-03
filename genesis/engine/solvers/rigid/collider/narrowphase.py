@@ -1710,7 +1710,7 @@ def func_contact_mpr_terrain(
                         collider_state.prism[i_p + 4, i_scratch] = corners[i_p, :]
                         if corners[i_p, 2] >= xyz_max_min[5]:
                             is_reachable = True
-                    if is_reachable:
+                    if is_reachable and not is_half_space:
                         # Every corner of the solid lies on or under the plane of its top face, so a geom whose lowest
                         # point along the face normal stands above that plane cannot touch it
                         point_lowest = mpr.support_driver(
@@ -1740,10 +1740,22 @@ def func_contact_mpr_terrain(
                 penetration = gs.qd_float(0.0)
                 plane_face = qd.Vector.zero(gs.qd_float, 4)
                 if is_reachable and not is_covered and is_half_space:
-                    is_col = True
                     normal = top_normal
-                    penetration = top_offset - top_normal.dot(point_lowest)
-                    contact_pos = point_lowest + 0.5 * penetration * top_normal
+                    is_col, penetration, contact_pos = func_half_space_contact(
+                        i_ga,
+                        i_scratch,
+                        -top_normal,
+                        top_offset * top_normal,
+                        ga_pos_terrain_frame,
+                        ga_quat_terrain_frame,
+                        geom_pair_scale,
+                        collider_state,
+                        dyn_info,
+                        rigid_info,
+                        support_field_info,
+                        rigid_config,
+                        collider_config,
+                    )
                 elif is_reachable and not is_covered:
                     center_b = qd.Vector.zero(gs.qd_float, 3)
                     for i_p in qd.static(range(4)):
@@ -2937,6 +2949,58 @@ def func_contact_overlap_axes(
 
 
 @qd.func
+def func_half_space_contact(
+    i_g: int,
+    i_scratch: int,
+    normal: qd.types.vector(3),
+    plane_pos: qd.types.vector(3),
+    g_pos: qd.types.vector(3),
+    g_quat: qd.types.vector(4),
+    geom_pair_scale: float,
+    collider_state: ColliderState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    support_field_info: SupportFieldInfo,
+    rigid_config: qd.template(),
+    collider_config: qd.template(),
+):
+    """Detect the contact of a convex geom with a half-space, from the deepest point of the geom along its normal.
+
+    Parameters
+    ----------
+    normal : qd.types.vector(3)
+        The unit normal of the boundary plane, pointing into the half-space.
+    plane_pos : qd.types.vector(3)
+        A point of the boundary plane.
+
+    Returns whether the geom touches the half-space, then the penetration and the position of the contact.
+    """
+    point_deepest = mpr.support_driver(
+        i_g,
+        i_scratch,
+        normal,
+        g_pos,
+        g_quat,
+        collider_state,
+        dyn_info,
+        support_field_info,
+        rigid_config,
+        collider_config,
+    )
+    penetration = normal.dot(point_deepest - plane_pos)
+    contact_pos = point_deepest - 0.5 * penetration * normal
+    is_col = False
+    if qd.static(rigid_config.enable_mujoco_compatibility):
+        is_col = penetration > 0.0
+    else:
+        # A grazing pair's depth sits within rounding of zero, so a bare sign test accepts or rejects on rounding alone:
+        # accept within a band of rounding width and clamp, so the contact carries zero force until pressed.
+        is_col = penetration > -rigid_info.EPS[None] * geom_pair_scale
+        penetration = qd.max(penetration, 0.0)
+    return is_col, penetration, contact_pos
+
+
+@qd.func
 def func_analytic_contact(
     i_ga: int,
     i_gb: int,
@@ -3110,27 +3174,21 @@ def func_convex_convex_contact(
                     )
                     plane_dir = gu.qd_transform_by_quat(plane_dir, ga_quat_current)
                     normal = -plane_dir.normalized()
-
-                    v1 = mpr.support_driver(
+                    is_col, penetration, contact_pos = func_half_space_contact(
                         i_gb,
                         i_b,
                         normal,
+                        ga_pos_current,
                         gb_pos_current,
                         gb_quat_current,
+                        geom_pair_scale,
                         collider_state,
                         dyn_info,
+                        rigid_info,
                         support_field_info,
                         rigid_config,
                         collider_config,
                     )
-                    penetration = normal.dot(v1 - ga_pos_current)
-                    contact_pos = v1 - 0.5 * penetration * normal
-                    if qd.static(rigid_config.enable_mujoco_compatibility):
-                        is_col = penetration > 0.0
-                    else:
-                        # Grazing band and clamp: see the plane branch of _func_multicontact_run_detection.
-                        is_col = penetration > -EPS * geom_pair_scale
-                        penetration = qd.max(penetration, 0.0)
                 else:
                     ### MPR, MJ_MPR
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.MJ_MPR)):
@@ -3539,28 +3597,21 @@ def _func_multicontact_run_detection(
             )
             plane_dir = gu.qd_transform_by_quat(plane_dir, ga_quat)
             normal = -plane_dir.normalized()
-            v1 = mpr.support_driver(
+            is_col, penetration, contact_pos = func_half_space_contact(
                 i_gb,
                 i_b,
                 normal,
+                ga_pos,
                 gb_pos,
                 gb_quat,
+                geom_pair_scale,
                 collider_state,
                 dyn_info,
+                rigid_info,
                 support_field_info,
                 rigid_config,
                 collider_config,
             )
-            penetration = normal.dot(v1 - ga_pos)
-            contact_pos = v1 - 0.5 * penetration * normal
-            if qd.static(rigid_config.enable_mujoco_compatibility):
-                is_col = penetration > 0.0
-            else:
-                # A grazing pair's depth sits within rounding of zero, so a bare sign test accepts or rejects on
-                # rounding alone: accept within a band of rounding width and clamp, so the contact carries zero force
-                # until pressed.
-                is_col = penetration > -EPS * geom_pair_scale
-                penetration = qd.max(penetration, 0.0)
         else:
             if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.MJ_MPR)):
                 if not use_gjk:
