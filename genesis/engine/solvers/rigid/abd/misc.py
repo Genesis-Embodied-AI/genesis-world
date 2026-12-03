@@ -339,10 +339,15 @@ def kernel_init_dof_fields(
 ):
     n_dofs = dyn_state.dofs.ctrl_mode.shape[0]
     _B = dyn_state.dofs.ctrl_mode.shape[1]
+    # FIXME: quadrants#1181 - a static conditional expression compiles both branches, and shape[1] fails on unbatched
+    # info, so the batched size goes through a static if statement over three lines.
+    _B_info = 1
+    if qd.static(rigid_config.batch_dofs_info):
+        _B_info = dyn_info.dofs.invweight.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_d in qd.grouped(dyn_info.dofs.invweight):
-        i_d = I_d[0]  # batching (if any) will be the second dim
+    for i_d, i_b in qd.ndrange(n_dofs, _B_info, axes=qd.static(eoa(dyn_info.dofs.invweight))):
+        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
 
         for j in qd.static(range(3)):
             dyn_info.dofs.motion_ang[I_d][j] = dofs_motion_ang[i_d, j]
@@ -477,10 +482,14 @@ def kernel_init_link_fields(
 ):
     n_links = links_parent_idx.shape[0]
     _B = dyn_state.links.pos.shape[1]
+    # FIXME: quadrants#1181 - see kernel_init_dof_fields.
+    _B_info = 1
+    if qd.static(rigid_config.batch_links_info):
+        _B_info = dyn_info.links.parent_idx.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_l in qd.grouped(dyn_info.links.parent_idx):
-        i_l = I_l[0]
+    for i_l, i_b in qd.ndrange(n_links, _B_info, axes=qd.static(eoa(dyn_info.links.parent_idx))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
         dyn_info.links.parent_idx[I_l] = links_parent_idx[i_l]
         dyn_info.links.root_idx[I_l] = links_root_idx[i_l]
@@ -589,9 +598,15 @@ def kernel_init_joint_fields(
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
+    n_joints = joints_type.shape[0]
+    # FIXME: quadrants#1181 - see kernel_init_dof_fields.
+    _B_info = 1
+    if qd.static(rigid_config.batch_joints_info):
+        _B_info = dyn_info.joints.type.shape[1]
+
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_j in qd.grouped(dyn_info.joints.type):
-        i_j = I_j[0]
+    for i_j, i_b in qd.ndrange(n_joints, _B_info, axes=qd.static(eoa(dyn_info.joints.type))):
+        I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
 
         dyn_info.joints.type[I_j] = joints_type[i_j]
         dyn_info.joints.q_start[I_j] = joints_q_start[i_j]
