@@ -141,12 +141,7 @@ def kernel_solve_adjoint_u(
                 # island where the per-island factor wrote it (see func_cholesky_solve_batch).
                 for i_island in range(constraint_state.island.n_islands[i_b]):
                     solver.func_cholesky_solve_batch(
-                        i_b,
-                        i_island,
-                        rhs=constraint_state.dL_dqacc,
-                        out=constraint_state.bw_u,
-                        constraint_state=constraint_state,
-                        rigid_config=rigid_config,
+                        i_b, i_island, constraint_state.dL_dqacc, constraint_state.bw_u, constraint_state, rigid_config
                     )
     else:
         # CG solver for A * u = g (parallelized over the batch dimension).

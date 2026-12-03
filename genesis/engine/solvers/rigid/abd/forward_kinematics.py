@@ -1088,13 +1088,13 @@ def func_sweep_links_by_level(
                         i_l = groups_levels_links_idx[i_k]
                         if qd.static(sweep_pass == LINK_SWEEP_PASS.FORWARD_KINEMATICS):
                             func_forward_kinematics_link(
-                                i_l=i_l,
-                                i_b=i_b,
-                                qpos=rigid_info.qpos,
-                                dyn_state=dyn_state,
-                                dyn_info=dyn_info,
-                                rigid_info=rigid_info,
-                                rigid_config=rigid_config,
+                                i_l,
+                                i_b,
+                                rigid_info.qpos,
+                                dyn_state,
+                                dyn_info,
+                                rigid_info,
+                                rigid_config,
                                 is_backward=False,
                             )
                         elif qd.static(sweep_pass == LINK_SWEEP_PASS.FORWARD_VELOCITY):

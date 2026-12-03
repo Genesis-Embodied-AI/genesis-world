@@ -1465,10 +1465,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
-        elif isinstance(self.sim.coupler, SAPCoupler) or self._requires_grad:
+        elif isinstance(self.sim.coupler, SAPCoupler):
             # A SAP-coupled substep replaces the constraint solve by the coupler's own, so it keeps its own launches.
-            # FIXME: quadrants#946 - a graph refuses the ndarrays that own a gradient, so a scene tracking gradients
-            # launches the substep kernels one by one.
             kernel_step_1(
                 self.dyn_state,
                 self.constraint_solver.constraint_state,
@@ -1477,11 +1475,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 substep_status,
             )
-            if isinstance(self.sim.coupler, SAPCoupler):
-                update_qvel(self.dyn_state, self.rigid_info, self.rigid_config)
-            else:
-                self._func_constraint_force()
-                kernel_step_2(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno)
+            update_qvel(self.dyn_state, self.rigid_info, self.rigid_config)
         else:
             # The work before the constraint solve is captured as three graphs, since the compile time of a kernel grows
             # faster than its size while one more graph replay costs next to nothing. The collision detection takes a

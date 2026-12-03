@@ -405,8 +405,8 @@ def init(
     _qd_outputs.truncate(0)
     _qd_outputs.seek(0)
 
-    # Disable debug checks for quadrants
-    qd.lang._template_mapper.__builtins__["__debug__"] = qd_debug
+    # Quadrants' argument matcher reads this flag at runtime to gate its ndarray annotation checks
+    qd.lang._kernel_specialization_mapper_hotpath.__builtins__["__debug__"] = qd_debug
 
     # Redirect Quadrants logging messages to unify logging management (see 'qd_log_levels')
     for qd_name, level in qd_log_levels.items():

@@ -420,8 +420,7 @@ def test_implicit_falling_sphere_box(coupler_type, material_model, show_viewer):
 @pytest.mark.parametrize("requires_grad, n_linesearch_iterations", [(False, 0), (True, 4)])
 def test_implicit_newton_dx_threshold(requires_grad, n_linesearch_iterations, show_viewer):
     # A truncated PCG solve leaves the first Newton iteration short of the solution, so that later iterations move the
-    # vertices, unless a threshold above the first displacement ends them. A differentiable scene runs the iterations
-    # from the host when its data are ndarrays.
+    # vertices, unless a threshold above the first displacement ends them.
     N_PCG_ITERATIONS = 5
 
     verts_pos = []

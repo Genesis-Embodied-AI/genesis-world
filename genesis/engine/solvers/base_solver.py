@@ -496,24 +496,13 @@ class GravityMixin(BuildableMixin):
 
     _gravity: "qd.Tensor | None" = None
 
-    def _build_gravity(self, gravity=None):
-        """Allocate the buffer storing this solver's gravity and fill it with the value from the options.
+    def _build_gravity(self, gravity: qd.Tensor) -> None:
+        """Fill the gravity buffer that the solver declares with the gravity of its options, in every environment.
 
-        Called once, at build time, every environment getting the same value. Pass `gravity` to reuse a buffer the
-        solver already declares among its own arrays, as the rigid solver does with `RigidInfo.gravity`, so that
-        `set_gravity` and the kernels read the same memory. Leave it out to have a field allocated here, for a
-        solver whose kernels read gravity as an attribute of the solver object. A solver holding no entity gets no
-        buffer, and its accessors then raise.
+        A solver holding no entity keeps no buffer, and its accessors then raise.
         """
-        # FIXME: a field is what a kernel taking the solver as a template can read, since Quadrants resolves no
-        # ndarray attribute of a @qd.data_oriented class in kernel scope. Two ways out, either of which lets the solver
-        # declare its buffer: adding ndarray support to that resolution, or migrating the solver to a frozen dataclass
-        # so its ndarrays are predeclared. Until then the buffer is only allocated for a solver with an entity, since a
-        # field costs an SNode tree that Quadrants never gives back short of qd.reset().
         if not self.is_active:
             return
-        if gravity is None:
-            gravity = qd.tensor(gs.qd_vec3, (self.n_envs_,), backend=qd.Backend.FIELD)
         self._gravity = gravity
         self._gravity.from_numpy(np.tile(np.array(self._options.gravity, dtype=gs.np_float), (self.n_envs_, 1)))
 

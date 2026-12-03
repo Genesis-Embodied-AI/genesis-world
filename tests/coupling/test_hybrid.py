@@ -213,6 +213,64 @@ def test_mesh_mpm_build(show_viewer):
         assert duck.part_rigid.material.needs_coup
 
 
+@pytest.mark.required
+@pytest.mark.parametrize(
+    "liquid_material_type",
+    [
+        gs.materials.SPH.Liquid,
+        pytest.param(
+            gs.materials.PBD.Liquid,
+            marks=pytest.mark.xfail(
+                reason="PBD particles each take the whole momentum their MPM cell loses, and weigh their density."
+            ),
+        ),
+    ],
+)
+def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-4,
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.15, -0.1, 0.0),
+            upper_bound=(0.15, 0.1, 0.2),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.5, 0.3),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.1),
+            size=(0.06, 0.06, 0.06),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.1),
+            size=(0.06, 0.06, 0.06),
+        ),
+        material=liquid_material_type(),
+    )
+    scene.build(n_envs=2)
+
+    cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
+    cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+    momentum_init = cube.get_mass() * cube.get_particles_vel()[..., 0].mean(dim=-1)
+    scene.step()
+
+    # The cube moving through a liquid at rest slows down, and the liquid takes the momentum it loses. The opposite
+    # velocities of the two environments check that each exchanges momentum with its own particles.
+    cube_vel = cube.get_particles_vel()[..., 0].mean(dim=-1)
+    liquid_vel = liquid.get_particles_vel()[..., 0].mean(dim=-1)
+    momentum = cube.get_mass() * cube_vel + liquid.get_mass() * liquid_vel
+    assert (cube_vel.abs() < 0.9).all()
+    assert_allclose(momentum, momentum_init, tol=tol)
+
+
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.gpu])

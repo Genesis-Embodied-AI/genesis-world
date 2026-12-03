@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from enum import IntEnum, auto
+from enum import auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
@@ -119,20 +119,6 @@ class FEMErrorCode(ErrorCode):
     """The error flags the finite element method (FEM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VERTEX_NAN = auto()
-
-
-class FEMSolveStage(IntEnum):
-    """The stages of the implicit solve that the host launches one by one (see 'FEMSolver._solve_on_host')."""
-
-    INIT_NEWTON = auto()
-    NEWTON_HEAD = auto()
-    PCG_ITER = auto()
-    INIT_LINESEARCH = auto()
-    LINESEARCH_ITER = auto()
-    SKIP_LINESEARCH = auto()
-    END_NEWTON = auto()
-    INIT_ADJOINT = auto()
-    SEED_ADJOINT = auto()
 
 
 VERTICES = Size("vertices")
@@ -934,19 +920,16 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             if not self._is_free_solve_skipped:
                 # The solve is reversed through the adjoint of its root, which spares reversing its iterations
                 with custom_backward(self._implicit_solve_grad):
-                    if self._requires_grad and gs.use_ndarray:
-                        self._solve_on_host(is_adjoint=False)
-                    else:
-                        loops = self.fem_state.solve_loops
-                        kernel_batch_solve(
-                            loops.newton_counter,
-                            loops.pcg_counter,
-                            loops.linesearch_counter,
-                            self.fem_state,
-                            self.fem_info,
-                            self.vertex_constraints,
-                            self.fem_config,
-                        )
+                    loops = self.fem_state.solve_loops
+                    kernel_batch_solve(
+                        loops.newton_counter,
+                        loops.pcg_counter,
+                        loops.linesearch_counter,
+                        self.fem_state,
+                        self.fem_info,
+                        self.vertex_constraints,
+                        self.fem_config,
+                    )
             kernel_setup_pos_vel(self.fem_state, self.fem_info)
         else:
             kernel_init_vel(self.fem_state)
@@ -977,53 +960,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         substep, which autodiff takes as constant and the closed-form reverse of the materials carries to the start
         positions instead. A constrained vertex has no force, so its target takes its adjoint plus the pull of lambda.
         """
-        if gs.use_ndarray:
-            self._solve_on_host(is_adjoint=True)
-        else:
-            args = (self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-            kernel_solve_adjoint(self.fem_state.solve_loops.pcg_counter, *args)
-        kernel_compute_implicit_force.grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-        kernel_material_data_grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-
-    def _solve_on_host(self, is_adjoint: bool) -> None:
-        # FIXME: quadrants#946 - a graph refuses ndarrays owning a gradient, so the loops of 'kernel_batch_solve' run
-        # on the host for such scenes, reading the flag of each loop after every iteration.
-        loops = self.fem_state.solve_loops
-        args = (
-            loops.newton_counter,
-            loops.pcg_counter,
-            loops.linesearch_counter,
+        kernel_solve_adjoint(
+            self.fem_state.solve_loops.pcg_counter,
             self.fem_state,
             self.fem_info,
             self.vertex_constraints,
             self.fem_config,
         )
-        # The stages go as native ints, since a template argument other than a native scalar is weakly referenced
-        if not is_adjoint:
-            kernel_solve_stage(*args, stage=int(FEMSolveStage.INIT_NEWTON))
-        # Each loop runs its body once before testing its flag, as a graph do-while does
-        n_newton_iterations = 1 if is_adjoint else max(self._n_newton_iterations, 1)
-        for i_newton in range(n_newton_iterations):
-            stage = FEMSolveStage.INIT_ADJOINT if is_adjoint else FEMSolveStage.NEWTON_HEAD
-            kernel_solve_stage(*args, stage=int(stage))
-            is_looping = True
-            while is_looping:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.PCG_ITER))
-                is_looping = not self.fem_config.is_pcg_solved_per_env_block and qd_to_numpy(loops.pcg_counter)
-            if is_adjoint:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.SEED_ADJOINT))
-            elif self.fem_config.has_linesearch:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.INIT_LINESEARCH))
-                is_looping = True
-                while is_looping:
-                    kernel_solve_stage(*args, stage=int(FEMSolveStage.LINESEARCH_ITER))
-                    is_looping = qd_to_numpy(loops.linesearch_counter)
-            else:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.SKIP_LINESEARCH))
-            if not is_adjoint:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.END_NEWTON))
-                if i_newton + 1 < n_newton_iterations and not qd_to_numpy(loops.newton_counter):
-                    break
+        kernel_compute_implicit_force.grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
+        kernel_material_data_grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- gradient ---------------------------------------
@@ -2605,12 +2550,12 @@ def func_pcg_iter(
     n_threads = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
 
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_pcg_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_pcg_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=True,
         update_loop_flag=True,
     )
@@ -2665,7 +2610,7 @@ def func_pcg_solve_per_env_block(
             for i_item_ in range((n_vertices * n_lanes + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_item = i_item_ * BLOCK_DIM + i_t
                 func_accumulate_vertex(
-                    i_b=i_b,
+                    i_b,
                     i_v=i_item // n_lanes,
                     i_lane=i_item % n_lanes,
                     envs_is_active=fem_state.envs_solve.is_pcg_active,
@@ -2913,12 +2858,12 @@ def func_newton_head(
             fem_state.elements_energy.energy[i_e, i_b] = energy
             fem_state.elements_energy.stress[i_e, i_b] = -fem_info.elements.V[i_e] * gradient
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=False,
         update_loop_flag=False,
     )
@@ -2979,48 +2924,6 @@ def kernel_solve_adjoint(
     func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
     func_pcg_solve(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
     func_seed_force_adjoint(fem_state)
-
-
-@qd.kernel(fastcache=True)
-def kernel_solve_stage(
-    newton_counter: qd.types.ndarray(qd.i32, ndim=0),
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
-    linesearch_counter: qd.types.ndarray(qd.i32, ndim=0),
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    vertex_constraints: FEMVertexConstraints,
-    fem_config: qd.template(),
-    stage: qd.template(),
-):
-    """
-    Run a stage of the implicit solve of a substep, or of its adjoint solve (see 'FEMSolver._solve_on_host').
-
-    The adjoint solve seeds the adjoint of the forces with its solution (see '_implicit_solve_grad').
-    """
-    if qd.static(stage == FEMSolveStage.INIT_NEWTON):
-        func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-        fem_state.solve_loops.n_newton_left[()] = fem_info.n_newton_iterations[None]
-    if qd.static(stage == FEMSolveStage.END_NEWTON):
-        func_end_newton(newton_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.NEWTON_HEAD):
-        func_newton_head(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-    if qd.static(stage == FEMSolveStage.INIT_ADJOINT):
-        func_activate_envs(fem_state)
-        func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-        func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
-    if qd.static(stage == FEMSolveStage.PCG_ITER):
-        if qd.static(fem_config.is_pcg_solved_per_env_block):
-            func_pcg_solve_per_env_block(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-        else:
-            func_pcg_iter(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-    if qd.static(stage == FEMSolveStage.SEED_ADJOINT):
-        func_seed_force_adjoint(fem_state)
-    if qd.static(stage == FEMSolveStage.INIT_LINESEARCH):
-        func_init_linesearch(linesearch_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.LINESEARCH_ITER):
-        func_linesearch_iter(linesearch_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.SKIP_LINESEARCH):
-        func_skip_linesearch(fem_state, fem_info)
 
 
 @qd.kernel(fastcache=True)

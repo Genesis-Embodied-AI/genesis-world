@@ -899,10 +899,7 @@ class Collider:
 
     def detection(self) -> None:
         # The step launches the same graph (see RigidSolver.substep).
-        # FIXME: quadrants#946 - a graph refuses the ndarrays that own a gradient, so a scene tracking gradients
-        # launches the detection without a graph.
-        kernel = kernel_detection_without_graph if self._solver._requires_grad else kernel_detection
-        kernel(
+        kernel_detection(
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
@@ -1325,62 +1322,6 @@ def kernel_detection(
     errno: qd.Tensor,
 ):
     """Detect the collisions of every environment, captured as one graph."""
-    func_detection(
-        dyn_state=dyn_state,
-        collider_state=collider_state,
-        mpr_state=mpr_state,
-        gjk_state=gjk_state,
-        diff_contact_input=diff_contact_input,
-        contact0_mpr_state=contact0_mpr_state,
-        contact0_gjk_state=contact0_gjk_state,
-        multicontact_mpr_state=multicontact_mpr_state,
-        multicontact_gjk_state=multicontact_gjk_state,
-        constraint_state=constraint_state,
-        dyn_info=dyn_info,
-        rigid_info=rigid_info,
-        collider_info=collider_info,
-        mpr_info=mpr_info,
-        gjk_info=gjk_info,
-        support_field_info=support_field_info,
-        sdf_info=sdf_info,
-        rigid_config=rigid_config,
-        collider_config=collider_config,
-        gjk_config=gjk_config,
-        has_possible_pairs=has_possible_pairs,
-        split_narrowphase=split_narrowphase,
-        coop_dedup=coop_dedup,
-        errno=errno,
-    )
-
-
-@qd.kernel(fastcache=True)
-def kernel_detection_without_graph(
-    dyn_state: DynState,
-    collider_state: ColliderState,
-    mpr_state: MPRState,
-    gjk_state: GJKState,
-    diff_contact_input: DiffContactInput,
-    contact0_mpr_state: MPRState,
-    contact0_gjk_state: GJKState,
-    multicontact_mpr_state: MPRState,
-    multicontact_gjk_state: GJKState,
-    constraint_state: ConstraintState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    collider_info: ColliderInfo,
-    mpr_info: MPRInfo,
-    gjk_info: GJKInfo,
-    support_field_info: SupportFieldInfo,
-    sdf_info: SDFInfo,
-    rigid_config: qd.template(),
-    collider_config: qd.template(),
-    gjk_config: qd.template(),
-    has_possible_pairs: qd.template(),
-    split_narrowphase: qd.template(),
-    coop_dedup: qd.template(),
-    errno: qd.Tensor,
-):
-    """Detect the collisions of every environment without a graph (see Collider.detection)."""
     func_detection(
         dyn_state=dyn_state,
         collider_state=collider_state,

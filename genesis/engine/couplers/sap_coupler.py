@@ -2885,12 +2885,12 @@ def kernel_init_sap_solve(
             fem_state.elements_energy.energy[i_e, i_b] = energy
             fem_state.elements_energy.stress[i_e, i_b] = -fem_info.elements.V[i_e] * gradient
         func_accumulate_vertices(
-            envs_is_active=fem_state.envs_solve.is_active,
-            pcg_counter=pcg_counter,
-            fem_state=fem_state,
-            fem_info=fem_info,
-            vertex_constraints=vertex_constraints,
-            fem_config=fem_config,
+            fem_state.envs_solve.is_active,
+            pcg_counter,
+            fem_state,
+            fem_info,
+            vertex_constraints,
+            fem_config,
             gather_Ap=False,
             update_loop_flag=False,
         )

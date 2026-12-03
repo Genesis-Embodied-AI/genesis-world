@@ -697,6 +697,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         A selection by a slice, a range, an integer or a list of contiguous indices returns a view of the indices of all
         the environments. A scene without parallel environments takes no selection.
         """
+        # FIXME: quadrants#1176 - a func cannot test an optional tensor for None, so the kernels sharing funcs over a
+        # selection of environments take the indices of all of them, where None would spare the n_envs=0 corner cases.
         if envs_idx is None:
             return self._envs_idx
 

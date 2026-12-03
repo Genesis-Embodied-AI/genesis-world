@@ -580,59 +580,47 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_tracker.pull().envs is None
 
 
-@pytest.mark.parametrize("backend", [None])
 def test_per_solver_gravity():
-    # Field-backed storage is what a solver whose kernels reach gravity through the solver itself holds, and the array
-    # mode is forced to fields here so both kinds of solver are on that storage at once.
-    os.environ["GS_ENABLE_NDARRAY"] = "0"
-    try:
-        gs.init(backend=gs.cpu, seed=0)
-
-        scene = gs.Scene(
-            sim_options=gs.options.SimOptions(
-                gravity=(0.0, 0.0, -9.81),
-            ),
-            show_viewer=False,
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, -9.81),
+        ),
+    )
+    scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(0.0, 0.0, 0.5),
         )
-        scene.add_entity(gs.morphs.Plane())
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(0.4, 0.4, 0.4),
-                pos=(0.0, 0.0, 0.5),
-            )
-        )
-        scene.add_entity(
-            gs.morphs.Sphere(
-                pos=(0.0, 0.0, 0.5),
-                radius=0.1,
-            ),
-            material=gs.materials.MPM.Liquid(),
-        )
-        scene.build(n_envs=2)
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(0.0, 0.0, 0.5),
+            radius=0.1,
+        ),
+        material=gs.materials.MPM.Liquid(),
+    )
+    scene.build(n_envs=2)
 
-        new_gravity = [0.0, 0.0, -5.0]
+    new_gravity = [0.0, 0.0, -5.0]
 
-        rigid = scene.rigid_solver
-        rigid.set_gravity(new_gravity)
-        assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
+    rigid = scene.rigid_solver
+    rigid.set_gravity(new_gravity)
+    assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
 
-        mpm = scene.mpm_solver
-        mpm.set_gravity(new_gravity)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    mpm = scene.mpm_solver
+    mpm.set_gravity(new_gravity)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # Gravity is per solver, so setting one leaves the other where it was.
-        rigid.set_gravity(0.0)
-        assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    # Gravity is per solver, so setting one leaves the other where it was.
+    rigid.set_gravity(0.0)
+    assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # It is per environment too, so naming one leaves the others where they were.
-        rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
-        assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
-        assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
-
-    finally:
-        gs.destroy()
-        os.environ.pop("GS_ENABLE_NDARRAY", None)
+    # It is per environment too, so naming one leaves the others where they were.
+    rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
+    assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
+    assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
 
 
 @pytest.mark.required

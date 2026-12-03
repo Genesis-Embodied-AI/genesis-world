@@ -27,6 +27,7 @@ from genesis.options.solvers import MPMOptions, PBDOptions, SPHOptions
 from genesis.typing import UnitIntervalVec4Type
 from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
 from genesis.utils.geom import (
+    PARTICLES,
     SpatialHashGrid,
     func_hash_cell_to_slot,
     func_hash_n_cells,
@@ -64,6 +65,19 @@ SKINNED_EDGES = Size("skinned_edges")
 # The stretch of an edge of a skinned visual mesh, relative to its rest length, past which the particles no longer
 # follow the topology of the mesh, such as an elastic body torn apart.
 SKINNED_EDGE_STRETCH_MAX = 3.0
+
+
+class ParticlesState(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
+    """Position and velocity of the particles of the SPH and PBD solvers, one value per particle and environment."""
+
+    pos: qd.Tensor = field((float, 3), change=StateChange.GEOMETRY)
+    vel: qd.Tensor = field((float, 3), change=StateChange.DYNAMICS)
+
+
+class ParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
+    """Mass of the particles of the SPH and PBD solvers, one value per particle."""
+
+    mass: qd.Tensor = field(float)
 
 
 class SkinnedMeshes(Data):
@@ -629,14 +643,11 @@ def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
             skinned.entities_is_intact[i_e, i_b] = False
 
 
-# FIXME: quadrants#1036 - a func parameter accepts no subclass of its dataclass annotation, so the funcs shared by the
-# solvers take the arrays of their particles one by one.
 @qd.func
 def func_get_particles_mean_vel(
     i_b: int,
     pos: qd.types.vector(3),
-    particles_pos: qd.Tensor,
-    particles_vel: qd.Tensor,
+    particles: ParticlesState,
     hash_grid: SpatialHashGrid,
     half_size: float,
     n_cells: int,
@@ -655,8 +666,8 @@ def func_get_particles_mean_vel(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slot_start[i_s, i_b]
         for i_p in range(i_p_start, i_p_start + hash_grid.slot_size[i_s, i_b]):
-            if qd.abs(pos - particles_pos[i_p, i_b]).max() < half_size:
-                vel_sum += particles_vel[i_p, i_b]
+            if qd.abs(pos - particles.pos[i_p, i_b]).max() < half_size:
+                vel_sum += particles.vel[i_p, i_b]
                 n_particles += 1
     return vel_sum / qd.max(n_particles, 1), n_particles
 
@@ -666,19 +677,17 @@ def func_add_particles_momentum(
     i_b: int,
     pos: qd.types.vector(3),
     momentum: qd.types.vector(3),
-    particles_pos: qd.Tensor,
-    particles_vel: qd.Tensor,
     particles_is_moved: qd.Tensor,
-    particles_mass: qd.Tensor,
+    particles: ParticlesState,
     hash_grid: SpatialHashGrid,
+    particles_info: ParticlesInfo,
     half_size: float,
     n_cells: int,
 ):
     """
     Add a momentum to the sorted particles of a solver in a cube around a position (see func_get_particles_mean_vel).
 
-    Each particle that `particles_is_moved` selects gains the velocity `momentum` over its mass, which `particles_mass`
-    holds by particle index.
+    Each particle that `particles_is_moved` selects gains the velocity `momentum` over its mass.
     """
     base = func_hash_wrap_cell(func_hash_pos_to_grid(pos - half_size, hash_grid), hash_grid)
     n_cells_distinct = func_hash_n_cells(n_cells, hash_grid)
@@ -686,9 +695,9 @@ def func_add_particles_momentum(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slot_start[i_s, i_b]
         for i_p in range(i_p_start, i_p_start + hash_grid.slot_size[i_s, i_b]):
-            if qd.abs(pos - particles_pos[i_p, i_b]).max() < half_size and particles_is_moved[i_p, i_b]:
+            if qd.abs(pos - particles.pos[i_p, i_b]).max() < half_size and particles_is_moved[i_p, i_b]:
                 i_o = hash_grid.particles_idx[i_p, i_b]
-                particles_vel[i_p, i_b] = particles_vel[i_p, i_b] + momentum / particles_mass[i_o]
+                particles.vel[i_p, i_b] = particles.vel[i_p, i_b] + momentum / particles_info.mass[i_o]
 
 
 @qd.kernel(fastcache=True)
