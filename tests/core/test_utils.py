@@ -13,6 +13,7 @@ import torch
 import av
 import igl
 import pytest
+import scipy.interpolate
 import scipy.linalg
 import trimesh
 from PIL import Image
@@ -726,6 +727,18 @@ def test_mesh_wall_thickness():
     wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
     assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+def test_cubic_spline_1d(tol):
+    rng = np.random.default_rng(0)
+    xs = np.linspace(-1.0, 12.0, 53)
+    # SciPy's not-a-knot spline reduces to the line through two knots and the parabola through three
+    for n_knots in range(2, 9):
+        knots_x = np.cumsum(rng.uniform(0.5, 1.5, n_knots))
+        knots_y = rng.standard_normal((n_knots, 3))
+        reference = scipy.interpolate.CubicSpline(knots_x, knots_y, bc_type="not-a-knot")(xs)
+        assert_allclose(gu.cubic_spline_1d(knots_x, knots_y, xs), reference, tol=tol)
 
 
 @pytest.mark.required

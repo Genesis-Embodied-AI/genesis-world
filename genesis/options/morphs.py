@@ -1459,6 +1459,24 @@ class Terrain(Morph):
         ):
             gs.raise_exception("`subterrain_size` should be divisible by `horizontal_scale`.")
 
+        if any("random_uniform_terrain" in row for row in self.subterrain_types):
+            downsampled_scale = self.subterrain_parameters["random_uniform_terrain"]["downsampled_scale"]
+            if downsampled_scale is None:
+                downsampled_scale = self.horizontal_scale
+            if not np.isfinite(downsampled_scale) or downsampled_scale <= 0.0:
+                gs.raise_exception(
+                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' "
+                    "must be positive and finite."
+                )
+            # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
+            n_samples = int(min(self.subterrain_size) / self.horizontal_scale + gs.EPS) + 1
+            subterrain_extent = n_samples * self.horizontal_scale
+            if int(subterrain_extent / downsampled_scale) < 2:
+                gs.raise_exception(
+                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
+                    f"of the subterrain ({subterrain_extent}), which leaves fewer than two heights to interpolate."
+                )
+
     def _identifier(self) -> str:
         return self.name if self.name else super()._identifier()
 
