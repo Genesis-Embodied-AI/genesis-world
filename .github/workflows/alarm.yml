@@ -19,6 +19,8 @@ on:
     secrets:
       WANDB_API_KEY:
         required: false
+      GENESIS_CI_APP_PRIVATE_KEY:
+        required: false
 
 permissions:
   contents: read
@@ -36,7 +38,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # The comparison script beside this very workflow file, whichever repository the run belongs to.
           repository: ${{ job.workflow_repository }}
@@ -44,7 +46,7 @@ jobs:
           fetch-depth: 1
 
       - name: Setup Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -59,7 +61,7 @@ jobs:
       # holds no benchmark.
       - name: Download speed artifacts from triggering run
         id: dl_speed
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: speed-test-*
           run-id: ${{ github.repository == job.workflow_repository && github.event.workflow_run.id || github.run_id }}
@@ -68,7 +70,7 @@ jobs:
 
       - name: Download mem artifacts from triggering run
         id: dl_mem
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: mem-test-*
           run-id: ${{ github.repository == job.workflow_repository && github.event.workflow_run.id || github.run_id }}
@@ -139,7 +141,7 @@ jobs:
           echo "HAS_ALERTS=$([ "$EXIT_CODE" = 43 ] && echo 1 || echo 0)" >> "$GITHUB_ENV"
       - name: Upload benchmark comparisons in CSV
         id: upload
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: benchmark-comparison-tables
           path: |
@@ -148,11 +150,24 @@ jobs:
             /tmp/mem.csv
           if-no-files-found: warn
 
-      - name: Publish report and PR status
+      # The token of the workflow files a check run it creates under an arbitrary workflow run of the tested commit,
+      # whereas a check run of a GitHub App gets its own entry in the Checks tab of the pull request.
+      - name: Create a token of the GitHub App
+        id: token
+        if: ${{ !cancelled() }}
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GENESIS_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.GENESIS_CI_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-checks: write
+
+      - name: Publish report, PR status and check
         id: publish_check
         # GitHub normally skips steps after a failure; !cancelled() lets this reporting step run after a failure.
         if: ${{ !cancelled() }}
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           CHECK_NAME: '_Artifact: Benchmark Comparison'
           CHECK_OUTPUT: ${{ env.CHECK_OUTPUT }}
@@ -161,6 +176,7 @@ jobs:
           HAS_ERRORS: >-
             ${{ (steps.analyze.outcome != 'success' || steps.upload.outcome != 'success') && '1' || env.HAS_ERRORS }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          APP_TOKEN: ${{ steps.token.outputs.token }}
         with:
           script: |
             const artifactUrl = process.env.ARTIFACT_URL || '';
@@ -189,8 +205,8 @@ jobs:
               || context.payload.pull_request?.head.sha
               || context.sha;
 
-            // Write the detailed report to this job's summary and publish a commit status on the tested commit.
-            // Link the status to this workflow run.
+            // Write the detailed report to this job's summary, and publish a commit status and a check run holding it
+            // on the tested commit. Link both to this workflow run.
             await core.summary
               .addHeading(process.env.CHECK_NAME)
               .addRaw(summary, true)
@@ -207,11 +223,25 @@ jobs:
               target_url: reportUrl,
               description: summary,
             });
+            await getOctokit(process.env.APP_TOKEN).rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              head_sha: headSha,
+              name: process.env.CHECK_NAME,
+              details_url: reportUrl,
+              status: 'completed',
+              conclusion: state,
+              output: {
+                title: process.env.CHECK_NAME,
+                summary,
+                text: body || undefined,
+              },
+            });
             core.setOutput("check-url", reportUrl);
 
       - name: Add PR comment
         if: ${{ env.HAS_REGRESSIONS == '1' || env.HAS_ALERTS == '1' }}
-        uses: actions/github-script@v8
+        uses: actions/github-script@v9
         env:
           HAS_REGRESSIONS: ${{ env.HAS_REGRESSIONS }}
           REPORT_URL: ${{ steps.publish_check.outputs.check-url }}
