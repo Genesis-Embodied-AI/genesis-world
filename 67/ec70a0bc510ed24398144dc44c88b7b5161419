@@ -1,0 +1,21 @@
+tests/rigid/test_terrain.py
+  s_0636944d4d8edd::t_8adaeea75cf1a7 289-293
+genesis/options/morphs.py
+  s_0636944d4d8edd::t_8adaeea75cf1a7 1466,1468
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "67ec70a0bc510ed24398144dc44c88b7b5161419",
+  "prompts": {},
+  "sessions": {
+    "s_0636944d4d8edd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a0348f1-7ce1-480d-9d0b-0a175d7fcfec",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
