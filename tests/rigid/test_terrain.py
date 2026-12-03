@@ -11,7 +11,7 @@ import genesis.utils.geom as gu
 import genesis.utils.terrain as tu
 from genesis.utils.misc import get_assets_dir, tensor_to_array
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize(
@@ -283,8 +283,8 @@ def test_subterrain_parameters(show_viewer):
     height_test = terrain_test.geoms[0].metadata["height_field"]
 
     n_cols_wave = int(18.0 / 0.25)
-    assert_allclose(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave], tol=gs.EPS)
-    assert_allclose(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE, tol=gs.EPS)
+    assert_equal(2.0 * height_ref[:, :n_cols_wave], height_test[:, :n_cols_wave])
+    assert_equal(height_test[:, n_cols_wave:], HEIGHT / VERTICAL_SCALE)
 
 
 def test_mesh_to_heightfield(tmp_path, show_viewer):
