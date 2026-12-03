@@ -1075,7 +1075,8 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
 
 
 @pytest.mark.required
-def test_geom_provenance(two_tori_mjcfs, asset_tmp_path):
+@pytest.mark.parametrize("mesh_file", ["urdf/../meshes/axis.obj"])
+def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     scene = gs.Scene()
     tori = [
         scene.add_entity(
@@ -1085,7 +1086,15 @@ def test_geom_provenance(two_tori_mjcfs, asset_tmp_path):
         )
         for mjcf in two_tori_mjcfs
     ]
+    axis = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=mesh_urdf,
+        ),
+    )
     scene.build()
+
+    axis_path = os.path.join(gs.utils.get_assets_dir(), "meshes", "axis.obj")
+    assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
 
     cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
     for entity, suffix in zip(tori, ("a", "b")):

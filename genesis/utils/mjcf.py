@@ -674,10 +674,14 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
         geom_data = None
 
         mesh_path_start = mj.mesh_pathadr[mj_mesh.id]
-        metadata["mesh_path"], *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
+        if mesh_path_start >= 0:
+            # MuJoCo mixes separators in the paths it stores on Windows, so the path is normalized to name the file as
+            # every other asset does.
+            mesh_path, *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
+            metadata["mesh_path"] = os.path.normpath(mesh_path)
         # MuJoCo moves the vertices of a mesh into a frame of its own as it compiles them, which the scale of the morph
         # then scales. A mesh stated in an MJCF given as text has no file.
-        asset_file = metadata["mesh_path"] if mesh_path_start >= 0 else xml_path
+        asset_file = metadata.get("mesh_path", xml_path)
         if os.path.isfile(asset_file):
             metadata["asset"] = mu.MjcfAsset(
                 asset_file,
