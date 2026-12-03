@@ -6,7 +6,7 @@ others, such as ``TiledHeightField``.
 """
 
 from abc import abstractmethod
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
 from pydantic import ConfigDict, field_validator
@@ -14,9 +14,24 @@ from pydantic import ConfigDict, field_validator
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.typing import FGridArrayType, NonNegativeFloat, PositiveFloat, PositiveInt, ValidFloat
-from genesis.utils.terrain import HeightFieldGrid
 
 from .options import Options
+
+
+class HeightFieldGrid(NamedTuple):
+    """The regular grid a height field samples its heights on, its first axis along x and its origin at a corner."""
+
+    x: np.ndarray
+    """The x coordinate (m) of every sample."""
+    y: np.ndarray
+    """The y coordinate (m) of every sample."""
+    horizontal_scale: float
+    """The distance (m) between two neighbouring samples along x or y."""
+
+    @property
+    def size(self) -> tuple[float, float]:
+        """The extent (m) of the grid along x and y."""
+        return self.x[-1, 0], self.y[0, -1]
 
 
 class HeightField(Options):

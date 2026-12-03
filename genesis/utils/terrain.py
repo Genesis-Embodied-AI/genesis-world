@@ -1,5 +1,4 @@
 import math
-from typing import NamedTuple
 
 import numpy as np
 
@@ -7,25 +6,10 @@ import fast_simplification
 import trimesh
 
 import genesis as gs
+from genesis.options.terrain import HeightFieldGrid
 
 from . import geom as gu
 from .mesh import Y_UP_TRANSFORM, load_trimesh
-
-
-class HeightFieldGrid(NamedTuple):
-    """The regular grid a height field samples its heights on, its first axis along x and its origin at a corner."""
-
-    x: np.ndarray
-    """The x coordinate (m) of every sample."""
-    y: np.ndarray
-    """The y coordinate (m) of every sample."""
-    horizontal_scale: float
-    """The distance (m) between two neighbouring samples along x or y."""
-
-    @property
-    def size(self) -> tuple[float, float]:
-        """The extent (m) of the grid along x and y."""
-        return self.x[-1, 0], self.y[0, -1]
 
 
 def parse_terrain(morph: "gs.morphs.Terrain", surface):
