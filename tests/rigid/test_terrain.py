@@ -301,6 +301,18 @@ def test_subterrain_parameters(show_viewer):
     height_coarse = terrain_coarse.geoms[0].metadata["height_field"]
     assert (np.abs(height_coarse) <= 0.1 / VERTICAL_SCALE + gs.EPS).all()
 
+    scene_rejected = gs.Scene()
+    with pytest.raises(gs.GenesisException, match="must be positive"):
+        scene_rejected.add_entity(
+            gs.morphs.Terrain(
+                n_subterrains=(1, 1),
+                subterrain_size=(2.0, 3.0),
+                horizontal_scale=0.5,
+                subterrain_types=[["random_uniform_terrain"]],
+                subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": -0.5}},
+            )
+        )
+
 
 def test_mesh_to_heightfield(tmp_path, show_viewer):
     horizontal_scale = 2.0
