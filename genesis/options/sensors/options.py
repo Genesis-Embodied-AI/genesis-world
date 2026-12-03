@@ -70,10 +70,7 @@ def _coerce_link_idx(item: Any) -> Any:
         )
         warn_once(_coerce_link_idx, msg)
         return indices._SolverLink(idx=int(item))
-    # A selector of entities stands for all their links
-    if isinstance(item, indices._Selection) and not isinstance(item, indices._SolverLink):
-        return indices.Link._coerce(item)
-    return item
+    return indices._coerce_links(item)
 
 
 def _coerce_dofs_idx(value: Any) -> Any:

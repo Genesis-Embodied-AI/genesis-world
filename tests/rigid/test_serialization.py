@@ -18,6 +18,7 @@ from genesis.engine.scene import SCENE_FORMAT, description_digest
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.misc import get_assets_dir
+from genesis.utils.morphs import link_shell
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -477,7 +478,7 @@ def test_export_and_load(
     left_out = " ".join(record.getMessage() for record in caplog.records)
     assert "visual vertices" not in left_out and "dynamic textures" not in left_out
 
-    # Particle, finite element and hybrid entities need substeps far below the time step of the rigid scene, so they
+    # Particle and finite element entities, and the rigid entities they attach to, need substeps far below the time step of the rigid scene, so they
     # stand in a scene of their own
     deformable_scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -534,18 +535,25 @@ def test_export_and_load(
     )
     fem_spec.select(gs.indices.Vertex.at(0)).set_is_fixed(True)
     fem_cube = deformable_scene.add_entity(spec=fem_spec)
-    hybrid_arm = deformable_scene.add_entity(
+    arm = deformable_scene.add_entity(
         morph=gs.morphs.URDF(
             file="urdf/simple/two_link_arm.urdf",
             pos=(0.0, 0.0, 0.3),
             scale=0.2,
             fixed=True,
         ),
-        material=gs.materials.Hybrid(
-            material_rigid=gs.materials.Rigid(
-                gravity_compensation=1.0,
+        material=gs.materials.Rigid(
+            gravity_compensation=1.0,
+        ),
+        name="arm",
+    )
+    arm_skin = deformable_scene.add_entity(
+        spec=gs.entities.MPM(
+            morph=link_shell([arm.get_link(name) for name in ("arm1", "arm2")], thickness=0.05),
+            material=gs.materials.MPM.Elastic(),
+            link_attachment=gs.options.LinkAttachment(
+                links=gs.indices.Entity.named("arm"),
             ),
-            material_soft=gs.materials.MPM.Muscle(),
         ),
     )
     deformable_path = tmp_path / f"deformable{SCENE_FORMAT}"
@@ -558,15 +566,14 @@ def test_export_and_load(
     for _ in range(10):
         deformable_scene.step()
         restored_deformable.step()
-    for entity in (mpm_cube, sph_liquid, pbd_liquid, pbd_cloth, hybrid_arm.part_soft):
+    for entity in (mpm_cube, sph_liquid, pbd_liquid, pbd_cloth, arm_skin):
         assert_equal(restored_deformable.get_entity(entity.name).get_particles_pos(), entity.get_particles_pos())
     # The elements of a PBD elastic entity sum their corrections on the shared vertices atomically, in an order that
     # varies between runs on CPU
     restored_elastic_pos = restored_deformable.get_entity(pbd_elastic.name).get_particles_pos()
     assert_allclose(restored_elastic_pos, pbd_elastic.get_particles_pos(), tol=gs.EPS)
     assert_equal(restored_deformable.get_entity(fem_cube.name).get_verts_pos(), fem_cube.get_verts_pos())
-    restored_arm_rigid = restored_deformable.get_entity(hybrid_arm.part_rigid.name)
-    assert_equal(restored_arm_rigid.get_qpos(), hybrid_arm.part_rigid.get_qpos())
+    assert_equal(restored_deformable.get_entity(arm.name).get_qpos(), arm.get_qpos())
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -737,17 +744,6 @@ def test_load_damaged_file_rejection(checkpoint_scene, tmp_path):
             ),
             material=material,
         )
-    deformable_scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file="meshes/duck.obj",
-            scale=0.1,
-            pos=(-0.3, 0.0, 0.3),
-        ),
-        material=gs.materials.Hybrid(
-            material_rigid=gs.materials.Rigid(),
-            material_soft=gs.materials.MPM.Muscle(),
-        ),
-    )
     exported = tmp_path / f"deformable{SCENE_FORMAT}"
     deformable_scene.export(exported)
     with zipfile.ZipFile(exported) as archive:
@@ -758,7 +754,6 @@ def test_load_damaged_file_rejection(checkpoint_scene, tmp_path):
         ("MPMEntityDescription", "SPHEntityDescription", "MPMEntity cannot be described by SPH"),
         ("PBDEntityDescription", "SPHEntityDescription", "PBDParticleEntity cannot be described by SPH"),
         ("FEMEntityDescription", "RigidEntityDescription", "FEMEntity cannot be described by Rigid"),
-        ("HybridEntityDescription", "RigidEntityDescription", "HybridEntity cannot be described by Rigid"),
     ):
         manifest = deepcopy(original)
         entities = manifest["held"]["scene"]["entities"]

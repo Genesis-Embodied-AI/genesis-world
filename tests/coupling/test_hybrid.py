@@ -2,102 +2,87 @@ import numpy as np
 import pytest
 import torch
 
+import igl
 import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
+from genesis.utils.morphs import link_shell
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
 
 
-@pytest.mark.slow  # ~300s
 @pytest.mark.required
-def test_rigid_mpm_muscle(show_viewer):
-    BALL_POS_INIT = (0.8, 0.6, 0.12)
+def test_link_attachment(show_viewer):
+    THICKNESS = 0.05
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=3e-3,
             substeps=10,
         ),
-        rigid_options=gs.options.RigidOptions(
-            gravity=(0, 0, -9.8),
-            constraint_timeconst=0.02,
-        ),
         mpm_options=gs.options.MPMOptions(
-            gravity=(0.0, 0.0, 0.0),  # mimic gravity compensation
-            enable_CPIC=True,
+            gravity=(0.0, 0.0, 0.0),
             lower_bound=(0.0, 0.0, -0.2),
             upper_bound=(1.0, 1.0, 1.0),
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(1.5, 1.3, 0.5),
-            camera_lookat=(0.0, 0.0, 0.0),
+            camera_lookat=(0.5, 0.5, 0.2),
             camera_fov=40,
         ),
         show_viewer=show_viewer,
-        show_FPS=False,
-    )
-
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
-    cube = scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(0.85, 0.1, 0.1),
-            size=(0.1, 0.1, 0.1),
-        ),
-        material=gs.materials.MPM.Elastic(),
     )
     robot = scene.add_entity(
         morph=gs.morphs.URDF(
             file="urdf/simple/two_link_arm.urdf",
             pos=(0.45, 0.45, 0.2),
-            euler=(0.0, 0.0, 0.0),
             scale=0.2,
             fixed=True,
         ),
-        material=gs.materials.Hybrid(
-            material_rigid=gs.materials.Rigid(
-                gravity_compensation=1.0,
-            ),
-            material_soft=gs.materials.MPM.Muscle(
-                E=1e4,
-                nu=0.45,
-                rho=1000.0,
-                model="neohooken",
-            ),
-            damping=1000.0,
-            thickness=0.05,
-        ),
-    )
-    ball = scene.add_entity(
-        morph=gs.morphs.Sphere(
-            pos=BALL_POS_INIT,
-            radius=0.12,
-        ),
         material=gs.materials.Rigid(
-            rho=1000,
-            friction=0.5,
+            gravity_compensation=1.0,
+        ),
+        name="arm",
+    )
+    arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
+    with pytest.raises(gs.GenesisException, match="thickness"):
+        link_shell(arm_links, thickness=0.0)
+    with pytest.raises(gs.GenesisException, match="non-empty"):
+        link_shell([], thickness=THICKNESS)
+    with pytest.raises(gs.GenesisException, match="no collision geom"):
+        link_shell(robot.links, thickness=THICKNESS)
+    skin = scene.add_entity(
+        spec=gs.entities.MPM(
+            morph=link_shell(arm_links, thickness=THICKNESS),
+            material=gs.materials.MPM.Elastic(),
+            link_attachment=gs.options.LinkAttachment(
+                links=gs.indices.Entity.named("arm"),
+            ),
         ),
     )
     scene.build(n_envs=2)
 
-    scene.reset()
-    # The soft part of the robot follows its links regardless of the activeness of the particles of another entity
-    cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
-    for i in range(150):
-        robot.control_dofs_velocity(np.array([2.0 * np.sin(2 * np.pi * i * 0.006)] * robot.n_dofs))
+    # Each joint turns its own way, so that a particle following the wrong link leaves the skin
+    for _ in range(50):
+        robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0]])
         scene.step()
+    assert (robot.get_qpos().abs() > 0.1).all()
 
-    ball_pos_delta = ball.get_pos() - torch.tensor(BALL_POS_INIT, dtype=gs.tc_float, device=gs.device)
-    assert_allclose(ball_pos_delta[..., 0], 0.0, tol=1e-2)
-    assert ((0.02 < ball_pos_delta[..., 1]) & (ball_pos_delta[..., 1] < 0.05)).all()
-    assert_allclose(ball_pos_delta[..., 2], 0.0, tol=1e-3)
-    soft_pos = robot.part_soft.get_particles_pos()
-    assert_allclose(soft_pos[0], soft_pos[1], tol=gs.EPS)
+    # The skin stands within its thickness of the geoms of the links it follows, and outside of them
+    particles_pos = tensor_to_array(skin.get_particles_pos())
+    geoms_verts = [tensor_to_array(link.geoms[0].get_verts()) for link in arm_links]
+    for i_b in range(scene.n_envs):
+        particles_dist = np.min(
+            [
+                igl.signed_distance(particles_pos[i_b], geom_verts[i_b], link.geoms[0].init_faces)[0]
+                for link, geom_verts in zip(arm_links, geoms_verts)
+            ],
+            axis=0,
+        )
+        assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
 
 
 @pytest.mark.required
@@ -179,38 +164,6 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     for i in range(horizon):
         scene.step()
     assert_allclose(obj_rigid.get_pos()[1], pos[1], tol=tol)
-
-
-@pytest.mark.required
-def test_mesh_mpm_build(show_viewer):
-    scene = gs.Scene(
-        mpm_options=gs.options.MPMOptions(
-            lower_bound=(-0.5, -0.5, -0.5),
-            upper_bound=(0.5, 0.5, 0.5),
-        ),
-        show_viewer=show_viewer,
-        show_FPS=False,
-    )
-    material = gs.materials.Hybrid(
-        material_rigid=gs.materials.Rigid(),
-        material_soft=gs.materials.MPM.Muscle(),
-    )
-    ducks = [
-        scene.add_entity(
-            morph=gs.morphs.Mesh(
-                file="meshes/duck.obj",
-                scale=0.15,
-                pos=(pos_x, 0.0, 0.0),
-            ),
-            material=material,
-        )
-        for pos_x in (-0.25, 0.25)
-    ]
-    scene.build()
-
-    for duck in ducks:
-        assert scene.entities[duck.idx] is duck
-        assert duck.part_rigid.material.needs_coup
 
 
 @pytest.mark.required

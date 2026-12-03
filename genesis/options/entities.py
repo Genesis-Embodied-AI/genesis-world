@@ -13,6 +13,7 @@ from genesis.engine.materials.base import Material
 from genesis.repr_base import get_public_name
 
 from . import indices
+from .misc import LinkAttachment
 from .morphs import Morph
 from .options import Options
 from .patches import Geom, Patch, Vertex, VGeom
@@ -24,7 +25,6 @@ if TYPE_CHECKING:
     from genesis.engine.entities import (
         Entity,
         FEMEntity,
-        HybridEntity,
         KinematicEntity,
         MPMEntity,
         RigidEntity,
@@ -686,11 +686,15 @@ class MPM(Spec["MPMEntity"]):
     ----------
     material : gs.materials.MPM.Base
         One of ``gs.materials.MPM.Elastic``, ``ElastoPlastic``, ``Liquid``, ``Sand``, ``Snow`` or ``Muscle``.
+    link_attachment : gs.options.LinkAttachment | None, optional
+        The rigid links the particles attach to, each particle following the nearest one. Defaults to None, for
+        particles moving freely.
     """
 
     _debug_vis_modes = ("particle",)
 
     material: materials.MPM.Base
+    link_attachment: LinkAttachment | None = None
 
 
 class SPH(Spec["SPHEntity"]):
@@ -721,33 +725,8 @@ class PBD(Spec["PBDBaseEntity"]):
     material: materials.PBD.Base
 
 
-class Hybrid(Spec["HybridEntity"]):
-    """Spec of an entity simulated with a rigid skeleton inside a material point method (MPM) skin.
-
-    Parameters
-    ----------
-    material : gs.materials.Hybrid
-        The material of the skeleton and of the skin, and how they are coupled.
-    """
-
-    _debug_vis_modes = ("particle",)
-
-    material: materials.Hybrid
-
-    def _check_vis(self, vis: EntityVisOptions) -> None:
-        gs.raise_exception(
-            "gs.entities.Hybrid is drawn as its parts, entities of their own kinds, and takes no vis options."
-        )
-
-    @property
-    def structure(self) -> STRUCTURE:
-        """How the shape and the connectivity of the entity change, which the material of its skin decides."""
-        return self.material.material_soft.structure
-
-
 # The entity spec class each material class goes to, the one each spec class declares for its material. A
 # material takes the class of the nearest of its bases (see 'get_entity_spec_cls').
 _SPEC_CLS_BY_MATERIAL_CLS: dict[type[Any] | None, type[Spec]] = {
-    spec_cls.model_fields["material"].annotation: spec_cls
-    for spec_cls in (Rigid, Kinematic, FEM, MPM, SPH, PBD, Hybrid)
+    spec_cls.model_fields["material"].annotation: spec_cls for spec_cls in (Rigid, Kinematic, FEM, MPM, SPH, PBD)
 }
