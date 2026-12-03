@@ -7,6 +7,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -1299,8 +1300,8 @@ def test_reset(
     scene.build(n_envs=4)
 
     # Every position- and velocity-level accessor must read the same in a restored state as it did at capture, starting
-    # before the first step that follows the reset. Acceleration only matches from the first step onwards: a restored
-    # state derives it from the restored velocity, while the capture reflects the refresh the setter left pending.
+    # before the first step that follows the reset. Acceleration and force only match from the first step onwards: a
+    # restored state derives them from itself, while the capture reflects the refresh the setter left pending.
     GETTERS = (
         scene.rigid_solver.get_qpos,
         scene.rigid_solver.get_dofs_velocity,
@@ -1319,6 +1320,7 @@ def test_reset(
     ACC_GETTERS = (
         box.get_links_acc,
         box.get_links_acc_ang,
+        box.get_dofs_force,
     )
 
     init_state = scene.get_state()
@@ -1373,6 +1375,18 @@ def test_reset(
     replayed_acc_getters = tuple(getter() for getter in ACC_GETTERS)
     for actual, fallen_ref in (*zip(replayed_getters, fallen_getters), *zip(replayed_acc_getters, fallen_acc_getters)):
         assert_equal(actual[BOOL_MASK], fallen_ref[BOOL_MASK])
+
+    # A reset of some environments leaves the results of the last step readable in the others, and in every environment
+    # once the read guard is lifted
+    scene.reset(state=init_state, envs_idx=BOOL_MASK)
+    for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+        assert getter(envs_idx=BOOL_MASK) is None
+        assert_equal(getter(envs_idx=~BOOL_MASK), replayed[~BOOL_MASK])
+    with no_read_guard():
+        for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+            assert_equal(getter()[~BOOL_MASK], replayed[~BOOL_MASK])
+        # The reset environments read the forces as the last step left them
+        assert_equal(box.get_dofs_force(), replayed_acc_getters[-1])
 
 
 @pytest.mark.required
