@@ -347,6 +347,13 @@ def _coerce_link(value: Any) -> Any:
     return value
 
 
+def _coerce_links(value: Any) -> Any:
+    # A selector of entities stands for all their links
+    if isinstance(value, _Selection) and not isinstance(value, _SolverLink):
+        return Link._coerce(value)
+    return value
+
+
 def _match_names(names: Sequence[str], keys_name: list[str], domain: str, *, hint: str = "") -> np.ndarray:
     # The indices of the keys whose name matches one of the names, raising on a name matching none
     unknown_names = [name for name in names if not any(fnmatchcase(key_name, name) for key_name in keys_name)]

@@ -1,7 +1,9 @@
 import os
 
 import numpy as np
+
 import genesis as gs
+from genesis.utils.morphs import link_shell
 
 
 gs.init(backend=gs.cpu, precision="32", logging_level="info")
@@ -50,18 +52,26 @@ robot = scene.add_entity(
         scale=0.2,
         fixed=True,
     ),
-    material=gs.materials.Hybrid(
-        material_rigid=gs.materials.Rigid(
-            gravity_compensation=1.0,
-        ),
-        material_soft=gs.materials.MPM.Muscle(  # to allow setting group
+    material=gs.materials.Rigid(
+        gravity_compensation=1.0,
+    ),
+    name="robot",
+)
+
+# A soft skin around the links of the robot, each particle following the link nearest to it
+scene.add_entity(
+    spec=gs.entities.MPM(
+        morph=link_shell([robot.get_link(name) for name in ("arm1", "arm2")], thickness=0.05),
+        material=gs.materials.MPM.Elastic(
             E=1e4,
             nu=0.45,
             rho=1000.0,
             model="neohooken",
         ),
-        damping=1000.0,
-        thickness=0.05,
+        link_attachment=gs.options.LinkAttachment(
+            links=gs.indices.Entity.named("robot"),
+            damping=1000.0,
+        ),
     ),
 )
 

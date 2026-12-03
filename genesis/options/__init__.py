@@ -1,4 +1,4 @@
-from .misc import CoacdOptions, FoamOptions
+from .misc import CoacdOptions, FoamOptions, LinkAttachment
 from .patches import Geom, Vertex, VGeom
 from .profiling import ProfilingOptions
 from .scene import SceneOptions
@@ -35,6 +35,7 @@ __all__ = [
     "KinematicOptions",
     "KinematicVisOptions",
     "LegacyCouplerOptions",
+    "LinkAttachment",
     "MPMOptions",
     "MPMVisOptions",
     "ParticleVisOptions",
