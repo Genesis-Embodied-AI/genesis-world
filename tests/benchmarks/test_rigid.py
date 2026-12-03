@@ -376,7 +376,7 @@ def make_g1_fall(n_envs, solver=None, gjk=None, accessors=False, **scene_kwargs)
         joints_dofs_idx = torch.arange(6, robot.n_dofs, device=gs.device)
         qpos0 = init_qpos[joints_qs_idx]
         vel0 = torch.zeros((len(joints_dofs_idx),), dtype=gs.tc_float, device=gs.device)
-        state_rigid_0 = scene.rigid_solver.get_state()
+        state_0 = scene.get_state()
 
         if n_envs > 0:
             n_reset_envs = max(int(0.02 * n_envs), 1)
@@ -408,8 +408,7 @@ def make_g1_fall(n_envs, solver=None, gjk=None, accessors=False, **scene_kwargs)
             robot.get_links_vel()
             robot.get_contacts(is_padded=True)
 
-            # TODO: Entire scene reset is still slow currently because 'partial=False' by default.
-            scene.rigid_solver.set_state(state_rigid_0, envs_idx=reset_envs_mask, partial=True)
+            scene.reset(state_0, envs_idx=reset_envs_mask)
 
             robot.set_dofs_stiffness(dofs_stiffness)
             robot.set_dofs_damping(dofs_damping)
