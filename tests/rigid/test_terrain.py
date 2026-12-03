@@ -319,7 +319,7 @@ def test_height_fields(show_viewer):
         gs.options.terrain.DiscreteObstacles(min_size=2.0, max_size=1.0)
     with pytest.raises(gs.GenesisException, match="the same number of tiles"):
         gs.options.terrain.TiledHeightField(((Wave(), Wave()), (Wave(),)))
-    with pytest.raises(gs.GenesisException, match="a third of the extent"):
+    with pytest.raises(gs.GenesisException, match="a quarter of the extent"):
         scene.add_entity(morph=gs.morphs.Terrain(size=(1.0, 1.0), height_field=RandomUniform()))
     with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
         scene.add_entity(morph=gs.morphs.Terrain(height_field=gs.options.terrain.Stairs(step_width=0.1)))

@@ -1388,8 +1388,11 @@ class Terrain(Morph):
         if data.pop("randomize", False):
             gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
             data.setdefault("seed", None)
+        if "height_field" in data and data["height_field"] is None:
+            del data["height_field"]
         height_field = data.get("height_field")
-        if height_field is not None and not isinstance(height_field, terrain.HeightField):
+        is_array_height_field = height_field is not None and not isinstance(height_field, terrain.HeightField)
+        if is_array_height_field:
             gs.logger.warning(
                 "An array as 'height_field' is deprecated. Use 'gs.options.terrain.SampledHeightField(heights=...)' "
                 "instead, its heights in meters."
@@ -1398,15 +1401,18 @@ class Terrain(Morph):
             heights = terrain.SampledHeightField(heights=height_field).heights
             data["height_field"] = terrain.SampledHeightField(heights=vertical_scale * heights)
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
-        # An array height field overrides the subterrains, as it always did
-        if height_field is not None and not isinstance(height_field, terrain.HeightField):
-            for key in subterrain_keys:
-                data.pop(key, None)
         if any(key in data for key in subterrain_keys):
             gs.logger.warning(
                 f"{list(subterrain_keys)} are deprecated. Use 'size' and "
                 "'height_field=gs.options.terrain.TiledHeightField(...)' instead."
             )
+            if height_field is not None and not is_array_height_field:
+                gs.raise_exception("A 'HeightField' as 'height_field' replaces the deprecated subterrain arguments.")
+        # An array height field overrides the subterrains, as it always did
+        if is_array_height_field:
+            for key in subterrain_keys:
+                data.pop(key, None)
+        if any(key in data for key in subterrain_keys):
             n_subterrains = data.pop("n_subterrains", (3, 3))
             subterrain_size = data.pop("subterrain_size", (12.0, 12.0))
             subterrain_types = data.pop("subterrain_types", None)
@@ -1419,6 +1425,11 @@ class Terrain(Morph):
                 ]
             elif isinstance(subterrain_types, str):
                 subterrain_types = [[subterrain_types] * n_subterrains[1] for _ in range(n_subterrains[0])]
+            if np.array(subterrain_types).shape != tuple(n_subterrains):
+                gs.raise_exception(
+                    f"'subterrain_types' should be a string or a 2D list of strings of shape 'n_subterrains' "
+                    f"{tuple(n_subterrains)}."
+                )
             height_field_types = {
                 "flat_terrain": terrain.Flat,
                 "fractal_terrain": terrain.Fractal,
