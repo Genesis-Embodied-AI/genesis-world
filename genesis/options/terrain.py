@@ -87,7 +87,7 @@ class RandomUniform(HeightField):
         The step between two drawable heights in meters. Defaults to 0.1.
     downsampled_scale : float, optional
         The size of a cell of the coarse grid the heights are drawn on, in meters. The grid it samples must span at
-        least three cells along each axis. Defaults to 0.5.
+        least four cells along each axis. Defaults to 0.5.
     """
 
     min_height: ValidFloat = -0.1
@@ -101,11 +101,11 @@ class RandomUniform(HeightField):
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         # The generator draws int(extent / downsampled_scale) heights along each axis, and the not-a-knot spline
-        # interpolating them needs three
+        # interpolating them needs four
         extent = min(grid.x.shape) * grid.horizontal_scale
-        if int(extent / self.downsampled_scale) < 3:
+        if int(extent / self.downsampled_scale) < 4:
             gs.raise_exception(
-                f"'downsampled_scale' ({self.downsampled_scale}) of 'RandomUniform' exceeds a third of the extent of "
+                f"'downsampled_scale' ({self.downsampled_scale}) of 'RandomUniform' exceeds a quarter of the extent of "
                 f"the grid it samples ({extent})."
             )
         return tu.random_uniform_heights(
