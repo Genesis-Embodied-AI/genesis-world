@@ -183,7 +183,7 @@ def test_export_and_load(
         morph=gs.morphs.Terrain(
             horizontal_scale=1.0,
             vertical_scale=0.2,
-            height_field=torch.zeros((8, 8)),
+            height_field=gs.options.terrain.SampledHeightField(heights=torch.zeros((8, 8))),
             pos=(10.0, 10.0, 0.0),
         ),
     )
@@ -420,8 +420,8 @@ def test_export_and_load(
     assert_equal(restored.entities[6].get_quat(), anchored_quat)
     assert_allclose(anchored_pos[..., 2], 0.7, tol=gs.EPS)
     # A terrain is a height field, and no link describes it
-    assert_equal(restored.entities[7].terrain_hf, terrain.terrain_hf)
-    assert_equal(restored.entities[7].terrain_scale, terrain.terrain_scale)
+    assert_equal(restored.entities[7].heights, terrain.heights)
+    assert_equal(restored.entities[7].scale, terrain.scale)
     # The thrust and torque coefficients are stated by the asset and read nowhere else
     assert_equal(restored.entities[8].KF, drone.KF)
     assert_equal(restored.entities[8].KM, drone.KM)

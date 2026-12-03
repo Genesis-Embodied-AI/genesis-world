@@ -1,6 +1,5 @@
 import math
-import os
-from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -8,174 +7,405 @@ import fast_simplification
 import trimesh
 
 import genesis as gs
-from genesis.ext.isaacgym import terrain_utils as isaacgym_terrain_utils
-from genesis.options.morphs import Terrain
 
-from . import serialization
-from .cache import get_gnd_path
+from . import geom as gu
 from .mesh import Y_UP_TRANSFORM, load_trimesh
-from .misc import tensor_to_array
 
 
-def parse_terrain(morph: Terrain, surface):
+class HeightFieldGrid(NamedTuple):
+    """The regular grid a height field samples its heights on, its first axis along x and its origin at a corner."""
+
+    x: np.ndarray
+    """The x coordinate (m) of every sample."""
+    y: np.ndarray
+    """The y coordinate (m) of every sample."""
+    horizontal_scale: float
+    """The distance (m) between two neighbouring samples along x or y."""
+    vertical_scale: float
+    """The height step (m) the built-in height fields round their heights to."""
+
+    @property
+    def size(self) -> tuple[float, float]:
+        """The extent (m) of the grid along x and y."""
+        return self.x[-1, 0], self.y[0, -1]
+
+
+def fractal_heights(shape: tuple[int, int], levels: int, scale: float, rng: np.random.Generator) -> np.ndarray:
+    """Sample fractal noise by the diamond-square algorithm, refined octave by octave.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    levels : int
+        The number of octaves of the noise.
+    scale : float
+        The amplitude (m) of the noise.
+    rng : np.random.Generator
+        The generator of every random number drawn.
     """
-    Generate mesh (and height field) according to configurations passed by morph.
+    n_rows, n_cols = shape
+    heights = np.zeros(shape, dtype=gs.np_float)
+    # An octave refines the samples on a grid of spacing 'step' that the coarser grid of spacing '2 * step' lacks. Each
+    # one averages the samples of the coarser grid around it, two along an edge and four at the center of a cell, so the
+    # samples of one octave are refined together.
+    for level in range(1, levels + 1):
+        step = 2 ** (levels - level)
+        i_r, i_c = np.meshgrid(np.arange(0, n_rows, step), np.arange(0, n_cols, step), indexing="ij")
+        offset_r, offset_c = step * (i_r // step % 2), step * (i_c // step % 2)
+        is_refined = (offset_r > 0) | (offset_c > 0)
+        i_r, i_c, offset_r, offset_c = i_r[is_refined], i_c[is_refined], offset_r[is_refined], offset_c[is_refined]
+        heights_sum = np.zeros(i_r.shape, dtype=gs.np_float)
+        n_neighbors = np.zeros(i_r.shape, dtype=gs.np_int)
+        # The neighbors past the far border are left out, and a zero offset names one neighbor rather than two
+        for i_r_nb, is_r_valid in (
+            (i_r - offset_r, True),
+            (i_r + offset_r, (offset_r > 0) & (i_r + offset_r < n_rows)),
+        ):
+            for i_c_nb, is_c_valid in (
+                (i_c - offset_c, True),
+                (i_c + offset_c, (offset_c > 0) & (i_c + offset_c < n_cols)),
+            ):
+                is_valid = is_r_valid & is_c_valid
+                heights_sum += np.where(
+                    is_valid, heights[np.minimum(i_r_nb, n_rows - 1), np.minimum(i_c_nb, n_cols - 1)], 0.0
+                )
+                n_neighbors += is_valid
+        # The samples are drawn in row-major order, as the boolean mask lists them
+        noise = rng.uniform(-1.0, 1.0, i_r.shape)
+        heights[i_r, i_c] = heights_sum / n_neighbors + scale * 2 ** (-level) * noise
+    return heights
 
-    ------------------------------------------------------------------------------------------------------
-    If morph.height_field is not passed, generate the height field by
-        n_subterrains    : Tuple[int, int]     = (3, 3)     # number of subterrains in x and y directions
-        subterrain_types : Any                 = [
-                ['flat_terrain', 'random_uniform_terrain', 'pyramid_sloped_terrain'],
-                ['pyramid_sloped_terrain', 'discrete_obstacles_terrain', 'wave_terrain'],
-                ['random_uniform_terrain', 'pyramid_stairs_terrain', 'pyramid_sloped_terrain'],
-        ]                                                   # types of subterrains in x and y directions
-    If morph.height_field is passed, (n_subterrains, subterrain_size, subterrain_types) will be ignored.
-    ------------------------------------------------------------------------------------------------------
+
+def random_uniform_heights(
+    shape: tuple[int, int],
+    horizontal_scale: float,
+    vertical_scale: float,
+    min_height: float,
+    max_height: float,
+    step: float,
+    downsampled_scale: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw heights uniformly at random on a coarse grid, and interpolate them by cubic splines in between.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the heights are rounded to.
+    min_height : float
+        The lowest height (m) drawn.
+    max_height : float
+        The highest height (m) drawn.
+    step : float
+        The step (m) between two heights that can be drawn.
+    downsampled_scale : float
+        The size (m) of a cell of the coarse grid, at most half the extent of the grid.
+    rng : np.random.Generator
+        The generator of every random number drawn.
+    """
+    extent_x, extent_y = (n * horizontal_scale for n in shape)
+    heights_choice = np.arange(
+        int(min_height / vertical_scale),
+        int(max_height / vertical_scale) + int(step / vertical_scale),
+        int(step / vertical_scale),
+    )
+    heights_coarse = rng.choice(heights_choice, (int(extent_x / downsampled_scale), int(extent_y / downsampled_scale)))
+    x_coarse = np.linspace(0.0, extent_x, heights_coarse.shape[0])
+    y_coarse = np.linspace(0.0, extent_y, heights_coarse.shape[1])
+    x, y = np.linspace(0.0, extent_x, shape[0]), np.linspace(0.0, extent_y, shape[1])
+    heights_y = gu.cubic_spline_1d(y_coarse, heights_coarse.T, y).T
+    return vertical_scale * np.rint(gu.cubic_spline_1d(x_coarse, heights_y, x))
+
+
+def sloped_heights(shape: tuple[int, int], horizontal_scale: float, vertical_scale: float, slope: float) -> np.ndarray:
+    """Sample a plane sloping along x, its rise over the whole grid rounded to the vertical scale.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the rise is rounded to.
+    slope : float
+        The rise over run of the plane.
+    """
+    n_rows = shape[0]
+    rise = vertical_scale * int(slope * horizontal_scale / vertical_scale * n_rows)
+    return np.broadcast_to(rise * np.arange(n_rows)[:, None] / n_rows, shape).copy()
+
+
+def pyramid_sloped_heights(
+    shape: tuple[int, int], horizontal_scale: float, vertical_scale: float, slope: float, platform_size: float
+) -> np.ndarray:
+    """Sample planes sloping from the border towards a flat platform at the center.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the rise is rounded to.
+    slope : float
+        The rise over run of the planes, negative for a pit.
+    platform_size : float
+        The side (m) of the flat platform at the center.
+    """
+    n_rows, n_cols = shape
+    center_x, center_y = n_rows // 2, n_cols // 2
+    ramp_x = (center_x - np.abs(center_x - np.arange(n_rows))) / center_x
+    ramp_y = (center_y - np.abs(center_y - np.arange(n_cols))) / center_y
+    rise = vertical_scale * int(slope * horizontal_scale / vertical_scale * (n_rows / 2))
+    heights = rise * ramp_x[:, None] * ramp_y[None, :]
+    platform_half = int(platform_size / horizontal_scale / 2)
+    height_platform = heights[center_x - platform_half, center_y - platform_half]
+    return np.clip(heights, min(height_platform, 0.0), max(height_platform, 0.0))
+
+
+def discrete_obstacles_heights(
+    shape: tuple[int, int],
+    horizontal_scale: float,
+    vertical_scale: float,
+    max_height: float,
+    min_size: float,
+    max_size: float,
+    num_rects: int,
+    platform_size: float,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Sample rectangular obstacles of random sizes and heights around a flat platform at the center.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the heights are rounded to.
+    max_height : float
+        The highest obstacle (m). Obstacles rise or sink by this height or half of it.
+    min_size : float
+        The smallest side (m) of an obstacle.
+    max_size : float
+        The largest side (m) of an obstacle.
+    num_rects : int
+        The number of obstacles.
+    platform_size : float
+        The side (m) of the flat platform at the center.
+    rng : np.random.Generator
+        The generator of every random number drawn.
+    """
+    n_rows, n_cols = shape
+    max_height_steps = int(max_height / vertical_scale)
+    min_size_samples, max_size_samples = int(min_size / horizontal_scale), int(max_size / horizontal_scale)
+    widths_choice = np.arange(min(min_size_samples, n_rows - 1), min(max_size_samples, n_rows - 1) + 1, 4)
+    lengths_choice = np.arange(min(min_size_samples, n_cols - 1), min(max_size_samples, n_cols - 1) + 1, 4)
+    heights_choice = np.array((-max_height_steps, -max_height_steps // 2, max_height_steps // 2, max_height_steps))
+    heights = np.zeros(shape, dtype=gs.np_float)
+    # A later obstacle overwrites the ones it overlaps, so the obstacles are laid in sequence
+    for _ in range(num_rects):
+        width, length = rng.choice(widths_choice), rng.choice(lengths_choice)
+        height = rng.choice(heights_choice)
+        start_x = rng.choice(np.arange(0, n_rows - width, 4))
+        start_y = rng.choice(np.arange(0, n_cols - length, 4))
+        heights[start_x : start_x + width, start_y : start_y + length] = vertical_scale * height
+    platform_samples = int(platform_size / horizontal_scale)
+    rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
+    cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+    heights[rows, cols] = 0.0
+    return heights
+
+
+def wave_heights(shape: tuple[int, int], num_waves: float, amplitude: float) -> np.ndarray:
+    """Sample the sum of a sine wave along x and a cosine wave along y.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    num_waves : float
+        The number of waves across the samples along y, which also sets their wavelength along x.
+    amplitude : float
+        The amplitude (m) of the sum of the two waves.
+    """
+    n_rows, n_cols = shape
+    if num_waves <= 0.0:
+        return np.zeros(shape, dtype=gs.np_float)
+    wavenumber = 2.0 * np.pi * num_waves / n_cols
+    return 0.5 * amplitude * (np.sin(wavenumber * np.arange(n_rows))[:, None] + np.cos(wavenumber * np.arange(n_cols)))
+
+
+def stairs_heights(
+    shape: tuple[int, int], horizontal_scale: float, vertical_scale: float, step_width: float, step_height: float
+) -> np.ndarray:
+    """Sample straight stairs climbing along x, the samples past the last whole step staying at zero height.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the rise of a step is rounded to.
+    step_width : float
+        The depth (m) of a step, at least the horizontal scale.
+    step_height : float
+        The rise (m) of a step, negative for stairs going down.
+    """
+    n_rows = shape[0]
+    step_samples = int(step_width / horizontal_scale)
+    if step_samples < 1:
+        gs.raise_exception(f"The step width ({step_width}) is less than the horizontal scale ({horizontal_scale}).")
+    i_step = np.arange(n_rows) // step_samples
+    rise = vertical_scale * int(step_height / vertical_scale)
+    heights_x = np.where(i_step < n_rows // step_samples, rise * (i_step + 1), 0.0)
+    return np.broadcast_to(heights_x[:, None], shape).copy()
+
+
+def pyramid_stairs_heights(
+    shape: tuple[int, int],
+    horizontal_scale: float,
+    vertical_scale: float,
+    step_width: float,
+    step_height: float,
+    platform_size: float,
+) -> np.ndarray:
+    """Sample stairs climbing from the border towards a flat platform at the center.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the rise of a step is rounded to.
+    step_width : float
+        The depth (m) of a step, at least the horizontal scale.
+    step_height : float
+        The rise (m) of a step, negative for stairs going down.
+    platform_size : float
+        The side (m) of the platform the stairs stop around.
+    """
+    n_rows, n_cols = shape
+    step_samples = int(step_width / horizontal_scale)
+    if step_samples < 1:
+        gs.raise_exception(f"The step width ({step_width}) is less than the horizontal scale ({horizontal_scale}).")
+    platform_samples = int(platform_size / horizontal_scale)
+    # Step k spans the samples at least k steps from every border, and the stairs stop at the first step whose inner
+    # side spans no more than the platform
+    gap = min(shape) - platform_samples
+    n_steps = (gap - 1) // (2 * step_samples) + 1 if gap > 0 else 0
+    i_x, i_y = np.arange(n_rows), np.arange(n_cols)
+    steps_x = np.minimum(i_x, n_rows - 1 - i_x) // step_samples
+    steps_y = np.minimum(i_y, n_cols - 1 - i_y) // step_samples
+    i_step = np.minimum(np.minimum(steps_x[:, None], steps_y[None, :]), n_steps)
+    return vertical_scale * int(step_height / vertical_scale) * i_step
+
+
+def stepping_stones_heights(
+    shape: tuple[int, int],
+    horizontal_scale: float,
+    vertical_scale: float,
+    stone_size: float,
+    stone_distance: float,
+    max_height: float,
+    platform_size: float,
+    rng: np.random.Generator,
+    depth: float = -10.0,
+) -> np.ndarray:
+    """Sample square stones of random heights separated by gaps, in rows of random offsets along the longer axis.
+
+    Parameters
+    ----------
+    shape : tuple of int
+        The number of samples along x and y.
+    horizontal_scale : float
+        The distance (m) between two neighbouring samples.
+    vertical_scale : float
+        The height step (m) the heights are rounded to.
+    stone_size : float
+        The side (m) of a stone, at least the horizontal scale.
+    stone_distance : float
+        The gap (m) between two stones.
+    max_height : float
+        The highest stone (m), stones rising or sinking by up to this height.
+    platform_size : float
+        The side (m) of the flat platform at the center.
+    rng : np.random.Generator
+        The generator of every random number drawn.
+    depth : float, optional
+        The height (m) of the gaps. Defaults to -10.0.
+    """
+    stone_samples = int(stone_size / horizontal_scale)
+    if stone_samples < 1:
+        gs.raise_exception(f"The stone size ({stone_size}) is less than the horizontal scale ({horizontal_scale}).")
+    period = stone_samples + int(stone_distance / horizontal_scale)
+    max_height_steps = int(max_height / vertical_scale)
+    heights_choice = vertical_scale * np.arange(-max_height_steps - 1, max_height_steps)
+    # The rows of stones run across the shorter axis, so the samples are laid out with that axis first
+    is_transposed = shape[0] > shape[1]
+    n_across, n_along = shape[::-1] if is_transposed else shape
+    heights = np.full((n_across, n_along), vertical_scale * int(depth / vertical_scale), dtype=gs.np_float)
+    i_across = np.arange(n_across)
+    for start_along in range(0, n_along, period):
+        offset = rng.integers(0, stone_samples)
+        # The stone before the offset fills the samples up to one gap before the first whole stone
+        i_stone = np.where(i_across < offset, 0, (i_across - offset) // period + 1)
+        is_stone = (i_across < offset - (period - stone_samples)) | (
+            (i_across >= offset) & ((i_across - offset) % period < stone_samples)
+        )
+        heights_row = rng.choice(heights_choice, i_stone[-1] + 1)[i_stone]
+        along = slice(start_along, start_along + stone_samples)
+        heights[:, along] = np.where(is_stone[:, None], heights_row[:, None], heights[:, along])
+    if is_transposed:
+        heights = heights.T
+    n_rows, n_cols = shape
+    platform_samples = int(platform_size / horizontal_scale)
+    rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
+    cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+    heights[rows, cols] = 0.0
+    return heights
+
+
+def parse_terrain(morph: "gs.morphs.Terrain", surface):
+    """Sample the height field of a terrain morph and build the meshes of its surface.
 
     Returns
-    --------------------------
-    vmesh        : Mesh | None, None when the morph disables visualization
-    mesh         : Mesh
-    height_field : np.ndarray
+    -------
+    vmesh : Mesh | None
+        The visual mesh, None when the morph disables visualization.
+    mesh : Mesh
+        The collision mesh.
+    heights : np.ndarray
+        The height (m) of every sample of the grid, one row per sample along x.
     """
-
-    gnd_file_path = None
-    if morph.name is not None:
-        gnd_file_path = Path(
-            get_gnd_path(
-                morph.name,
-                morph.subterrain_types,
-                morph.subterrain_size,
-                morph.horizontal_scale,
-                morph.vertical_scale,
-                morph.n_subterrains,
-                morph.subterrain_parameters,
-            )
+    n_samples = [int(size_axis / morph.horizontal_scale + gs.EPS) + 1 for size_axis in morph.size]
+    x, y = np.meshgrid(*(np.arange(n) * morph.horizontal_scale for n in n_samples), indexing="ij")
+    grid = HeightFieldGrid(x, y, morph.horizontal_scale, morph.vertical_scale)
+    heights = morph.height_field.sample(grid, np.random.default_rng(morph.seed))
+    if heights.shape != x.shape:
+        gs.raise_exception(
+            f"{type(morph.height_field).__name__} sampled heights of shape {heights.shape} on a grid of shape "
+            f"{x.shape}."
         )
-
-    heightfield = morph.height_field
-    if heightfield is None and (gnd_file_path is not None and gnd_file_path.exists()):
-        gs.logger.debug(f"Pre-genenerated terrain heightmap '{morph.name}' found in cache.")
-        try:
-            with open(gnd_file_path, "rb") as file:
-                heightfield = serialization.load_record(file, np.ndarray)
-        except (ValueError, MemoryError):
-            # Do not ignore error in case of corrupted cache, to make sure the user is aware of it
-            gs.raise_exception(f"Corrupted cache for terrain heightmap: {gnd_file_path}")
-
-    if heightfield is None:
-        subterrain_rows = int(morph.subterrain_size[0] / morph.horizontal_scale + gs.EPS) + 1
-        subterrain_cols = int(morph.subterrain_size[1] / morph.horizontal_scale + gs.EPS) + 1
-        heightfield = np.full(
-            (
-                morph.n_subterrains[0] * (subterrain_rows - 1) + 1,
-                morph.n_subterrains[1] * (subterrain_cols - 1) + 1,
-            ),
-            fill_value=float("-inf"),
-            dtype=gs.np_float,
-        )
-
-        for i, j in zip(*map(np.ravel, np.meshgrid(*map(range, morph.n_subterrains), indexing="ij"))):
-            subterrain_type = morph.subterrain_types[i][j]
-            params = morph.subterrain_params[subterrain_type]
-
-            new_subterrain = isaacgym_terrain_utils.SubTerrain(
-                width=subterrain_rows,
-                length=subterrain_cols,
-                vertical_scale=morph.vertical_scale,
-                horizontal_scale=morph.horizontal_scale,
-            )
-            if not morph.randomize:
-                saved_state = np.random.get_state()
-                np.random.seed(0)
-            if subterrain_type == "flat_terrain":
-                subterrain = None
-            elif subterrain_type == "fractal_terrain":
-                subterrain = fractal_terrain(
-                    new_subterrain,
-                    levels=params.get("levels", 8),
-                    scale=params.get("scale", 5.0),
-                )
-            elif subterrain_type == "random_uniform_terrain":
-                subterrain = isaacgym_terrain_utils.random_uniform_terrain(
-                    new_subterrain,
-                    min_height=params.get("min_height", -0.1),
-                    max_height=params.get("max_height", 0.1),
-                    step=params.get("step", 0.1),
-                    downsampled_scale=params.get("downsampled_scale", 0.5),
-                )
-            elif subterrain_type == "sloped_terrain":
-                subterrain = isaacgym_terrain_utils.sloped_terrain(
-                    new_subterrain,
-                    slope=params.get("slope", -0.5),
-                )
-            elif subterrain_type == "pyramid_sloped_terrain":
-                subterrain = isaacgym_terrain_utils.pyramid_sloped_terrain(
-                    new_subterrain,
-                    slope=params.get("slope", -0.1),
-                )
-            elif subterrain_type == "discrete_obstacles_terrain":
-                subterrain = isaacgym_terrain_utils.discrete_obstacles_terrain(
-                    new_subterrain,
-                    max_height=params.get("max_height", 0.05),
-                    min_size=params.get("min_size", 1.0),
-                    max_size=params.get("max_size", 5.0),
-                    num_rects=params.get("num_rects", 20),
-                )
-            elif subterrain_type == "wave_terrain":
-                subterrain = isaacgym_terrain_utils.wave_terrain(
-                    new_subterrain,
-                    num_waves=params.get("num_waves", 2.0),
-                    amplitude=params.get("amplitude", 0.1),
-                )
-            elif subterrain_type == "stairs_terrain":
-                subterrain = isaacgym_terrain_utils.stairs_terrain(
-                    new_subterrain,
-                    step_width=params.get("step_width", 0.75),
-                    step_height=params.get("step_height", -0.1),
-                )
-            elif subterrain_type == "pyramid_stairs_terrain":
-                subterrain = isaacgym_terrain_utils.pyramid_stairs_terrain(
-                    new_subterrain,
-                    step_width=params.get("step_width", 0.75),
-                    step_height=params.get("step_height", -0.1),
-                )
-            elif subterrain_type == "stepping_stones_terrain":
-                subterrain = isaacgym_terrain_utils.stepping_stones_terrain(
-                    new_subterrain,
-                    stone_size=params.get("stone_size", 1.0),
-                    stone_distance=params.get("stone_distance", 0.25),
-                    max_height=params.get("max_height", 0.2),
-                    platform_size=params.get("platform_size", 0.0),
-                )
-            else:
-                gs.raise_exception(f"Unsupported subterrain type: {subterrain_type}")
-
-            if not morph.randomize:
-                np.random.set_state(saved_state)
-
-            if subterrain is None:
-                data = np.zeros((subterrain_rows, subterrain_cols), dtype=gs.np_float)
-            else:
-                data = subterrain.height_field_raw
-
-            subterrain_heightfield = heightfield[
-                i * (subterrain_rows - 1) : (i + 1) * (subterrain_rows - 1) + 1,
-                j * (subterrain_cols - 1) : (j + 1) * (subterrain_cols - 1) + 1,
-            ]
-            subterrain_heightfield[:] = np.maximum(subterrain_heightfield, data)
-
-        if gnd_file_path is not None:
-            os.makedirs(os.path.dirname(gnd_file_path), exist_ok=True)
-            with open(gnd_file_path, "wb") as file:
-                serialization.export_record(file, heightfield, np.ndarray)
+    heights = heights.astype(gs.np_float, copy=False)
 
     need_uvs = getattr(surface, "diffuse_texture", None) is not None
-    heightfield = heightfield.astype(gs.np_float)
     tmesh, sdf_tmesh = convert_heightfield_to_watertight_trimesh(
-        heightfield,
+        heights,
         horizontal_scale=morph.horizontal_scale,
-        vertical_scale=morph.vertical_scale,
+        vertical_scale=1.0,
         surface=surface,
         uv_scale=morph.uv_scale if need_uvs else None,
     )
@@ -188,39 +418,11 @@ def parse_terrain(morph: Terrain, surface):
         metadata={
             "horizontal_scale": morph.horizontal_scale,
             "sdf_mesh": sdf_tmesh,
-            "height_field": heightfield,
+            # In units of the vertical scale, as read by code written before 'TerrainEntity.heights'
+            "height_field": heights / morph.vertical_scale,
         },
     )
-    return vmesh, mesh, heightfield
-
-
-def fractal_terrain(terrain, levels=8, scale=1.0):
-    """
-    Generates a fractal terrain
-
-    Parameters
-        terrain (SubTerrain): the terrain
-        levels (int, optional): granurarity of the fractal terrain. Defaults to 8.
-        scale (float, optional): scales vertical variation. Defaults to 1.0.
-    """
-    width = terrain.width
-    length = terrain.length
-    height = np.zeros((width, length), dtype=gs.np_float)
-    for level in range(1, levels + 1):
-        step = 2 ** (levels - level)
-        for y in range(0, width, step):
-            y_skip = (1 + y // step) % 2
-            for x in range(step * y_skip, length, step * (1 + y_skip)):
-                x_skip = (1 + x // step) % 2
-                xref = step * (1 - x_skip)
-                yref = step * (1 - y_skip)
-                mean = height[y - yref : y + yref + 1 : 2 * step, x - xref : x + xref + 1 : 2 * step].mean()
-                variation = 2 ** (-level) * np.random.uniform(-1, 1)
-                height[y, x] = mean + scale * variation
-
-    height /= terrain.vertical_scale
-    terrain.height_field_raw = height
-    return terrain
+    return vmesh, mesh, heights
 
 
 def convert_heightfield_to_watertight_trimesh(

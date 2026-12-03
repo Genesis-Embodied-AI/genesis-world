@@ -8,7 +8,7 @@ rigid object / MPM object / FEM object.
 import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Annotated, Any, ClassVar, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 import numpy as np
 
@@ -29,7 +29,6 @@ from genesis.constants import (
     XML_ROOT_TAG_TO_FORMAT,
 )
 from genesis.typing import (
-    FGridArrayType,
     FrozenDictType,
     NonNegativeInt,
     PositiveFloat,
@@ -38,11 +37,11 @@ from genesis.typing import (
     StrArrayType,
     UnitVec3FType,
     UnitVec4FType,
-    Vec2IType,
     Vec3FType,
 )
 from genesis.utils import serialization
 
+from . import terrain
 from .misc import CoacdOptions
 from .options import Options
 
@@ -1307,28 +1306,23 @@ class Drone(FileMorph):
 
 
 class Terrain(Morph):
-    """
+    """A rigid terrain, whose surface is a height field sampled on a regular grid.
 
-    Morph for creating a rigid terrain. This can be instantiated from two choices:
-    1) a grid of subterrains generated using the given configurations
-    2) a terrain generated using the given height field.
+    The grid starts at the position of the morph and extends along +x and +y over 'size'. The surface is made of the
+    height field 'height_field' (see ``gs.options.terrain``) sampled every 'horizontal_scale', and
+    ``gs.options.terrain.TiledHeightField`` lays several of them out in tiles::
 
-    If randomize is True, subterrain type that involves randomness will have random parameters.
-    Otherwise, they will use fixed random seed 0.
+        gs.morphs.Terrain(
+            size=(12.0, 18.0),
+            height_field=gs.options.terrain.TiledHeightField((
+                (Flat(), Wave(amplitude=0.2), SteppingStones(stone_size=0.5)),
+                (Stairs(step_height=-0.05), PyramidStairs(), Fractal(levels=6)),
+            )),
+        )
 
-    Users can easily configure the subterrain types by specifying the `subterrain_types` parameter.
-    If using a single string, it will be repeated for all subterrains. If it's a 2D list, it should have the same shape
-    as `n_subterrains`. The supported subterrain types are:
-
-    - 'flat_terrain': flat terrain
-    - 'random_uniform_terrain': random uniform terrain
-    - 'sloped_terrain': sloped terrain
-    - 'pyramid_sloped_terrain': pyramid sloped terrain
-    - 'discrete_obstacles_terrain': discrete obstacles terrain
-    - 'wave_terrain': wave terrain
-    - 'stairs_terrain': stairs terrain
-    - 'pyramid_stairs_terrain': pyramid stairs terrain
-    - 'stepping_stones_terrain': stepping stones terrain
+    The random numbers the height field draws come from 'seed', so loading the morph again gives the same surface. A
+    scene export holds the morph rather than the heights, so it gives the same surface back as long as the code of the
+    height fields stays the same.
 
     Note
     ----
@@ -1337,198 +1331,142 @@ class Terrain(Morph):
 
     Parameters
     ----------
-    file : str
-        The path to the file.
-    scale : float or tuple, optional
-        The scaling factor for the size of the entity. If a float, it scales uniformly.
-        If a 3-tuple, it scales along each axis. Defaults to 1.0.
-        Note that 3-tuple scaling is only supported for `gs.morphs.Mesh`.
     pos : tuple, shape (3,), optional
-        The position of the entity in meters. Defaults to (0.0, 0.0, 0.0).
+        The position of the corner of the grid in meters. Defaults to (0.0, 0.0, 0.0).
     visualization : bool, optional
         Whether the entity needs to be visualized. Set it to False if you need a invisible object only for collision
         purposes. Defaults to True. `visualization` and `collision` cannot both be False.
     collision : bool, optional
         Whether the entity needs to be considered for collision checking. Defaults to True.
         `visualization` and `collision` cannot both be False.
-    randomize : bool, optional
-        Whether to randomize the subterrains that involve randomness. Defaults to False.
-    n_subterrains : tuple of int, optional
-        The number of subterrains in x and y directions. Defaults to (3, 3).
-    subterrain_size : tuple of float, optional
-        The size of each subterrain in meters. Defaults to (12.0, 12.0).
-    horizontal_scale : float, optional
-        The size of each cell in the subterrain in meters. Defaults to 0.25.
-    vertical_scale : float, optional
-        The height of each step in the subterrain in meters. Defaults to 0.005.
-    uv_scale : float, optional
-        The scale of the UV mapping for the terrain. Defaults to 1.0.
-    subterrain_types : str or 2D list of str, optional
-        The types of subterrains to generate. If a string, it will be repeated for all subterrains.
-        If a 2D list, it should have the same shape as `n_subterrains`.
-    height_field : array-like or torch.Tensor, optional
-        The height field to generate the terrain. If specified, all other configurations will be ignored.
-        Defaults to None.
-    name : str, optional
-        The name of the terrain. If specified, the terrain will only be generated once for a given set of options and
-        later loaded from cache, instead of being re-generated systematically when building the scene. This holds true
-        no matter if `randomize` is True.
-    from_stored : str, optional
-        This parameter is deprecated.
-    subterrain_parameters : dictionary, optional
-        Lets users pick their own subterrain parameters.
     batch_fixed_verts : bool, optional
         Whether to batch fixed vertices. This will allow setting env-specific poses to fixed geometries, at the cost of
         significantly increasing memory usage. Default to false. **This is only used for RigidEntity.**
+    size : tuple of float, optional
+        The extent (m) of the terrain along x and y, each a multiple of 'horizontal_scale'. Defaults to the extent of
+        the samples of a ``SampledHeightField``, and to (36.0, 36.0) otherwise.
+    horizontal_scale : float, optional
+        The distance (m) between two neighbouring samples. A finer grid follows the height field more closely, at the
+        cost of memory and collision checking growing with the number of samples. Defaults to the spacing of the
+        samples of a ``SampledHeightField`` that states one, and to 0.25 otherwise.
+    vertical_scale : float, optional
+        The height step (m) the built-in height fields round their heights to. Defaults to 0.005.
+    uv_scale : float, optional
+        The scale of the UV mapping for the terrain. Defaults to 1.0.
+    height_field : HeightField, optional
+        The height field the surface is made of. ``gs.options.terrain.SampledHeightField`` takes the height of every
+        sample, such as a height map loaded from a file. Defaults to a grid of 3x3 tiles of the built-in height fields.
+    seed : int or None, optional
+        The seed of the random numbers the height field draws. None draws a seed from the global random generator of
+        numpy as the morph is created, and stores it. Defaults to 0.
     """
 
     batch_fixed_verts: StrictBool = False
-    randomize: StrictBool = False
-    n_subterrains: Vec2IType = (3, 3)
-    subterrain_size: tuple[float, float] = (12.0, 12.0)
-    horizontal_scale: PositiveFloat = 0.25
+    size: PositiveVec2FType | None = None
+    horizontal_scale: PositiveFloat | None = None
     vertical_scale: PositiveFloat = 0.005
     uv_scale: PositiveFloat = 1.0
-    subterrain_types: Any = [
-        ["flat_terrain", "random_uniform_terrain", "stepping_stones_terrain"],
-        ["pyramid_sloped_terrain", "discrete_obstacles_terrain", "wave_terrain"],
-        ["random_uniform_terrain", "pyramid_stairs_terrain", "sloped_terrain"],
-    ]
-    height_field: FGridArrayType | None = None
-    name: str | None = None
-    subterrain_parameters: dict[str, dict] | None = None
-
-    _SUPPORTED_SUBTERRAIN_TYPES: ClassVar[tuple[str, ...]] = (
-        "flat_terrain",
-        "fractal_terrain",
-        "random_uniform_terrain",
-        "sloped_terrain",
-        "pyramid_sloped_terrain",
-        "discrete_obstacles_terrain",
-        "wave_terrain",
-        "stairs_terrain",
-        "pyramid_stairs_terrain",
-        "stepping_stones_terrain",
+    height_field: terrain.HeightField = Field(
+        default_factory=lambda: terrain.TiledHeightField(
+            (
+                (terrain.Flat(), terrain.RandomUniform(), terrain.SteppingStones()),
+                (terrain.PyramidSloped(), terrain.DiscreteObstacles(), terrain.Wave()),
+                (terrain.RandomUniform(), terrain.PyramidStairs(), terrain.Sloped()),
+            )
+        )
     )
+    seed: NonNegativeInt | None = 0
 
-    def __init__(self, *, from_stored: str | None = None, **data):
-        if from_stored is not None:
-            gs.logger.warning("'from_stored' is deprecated. Use 'name' instead.")
-            if data.get("name") is None:
-                data["name"] = from_stored
-            elif from_stored != data.get("name"):
-                gs.raise_exception("'from_stored' and 'name' cannot both be set to different values.")
-
-        # Merge subterrain_parameters with defaults
-        custom_params = data.get("subterrain_parameters") or {}
-        terrain_types = set(self.default_params) | set(custom_params)
-        overwritten_params = {}
-        for terrain_type in terrain_types:
-            default_value = self.default_params.get(terrain_type, {})
-            custom_value = custom_params.get(terrain_type, {})
-            overwritten_params[terrain_type] = default_value | custom_value
-        data["subterrain_parameters"] = overwritten_params
-
-        # Expand subterrain_types string to 2D list
-        subterrain_types = data.get("subterrain_types")
-        if isinstance(subterrain_types, str):
-            n_subterrains = data.get("n_subterrains", self.model_fields["n_subterrains"].default)
-            data["subterrain_types"] = [[subterrain_types] * n_subterrains[1] for _ in range(n_subterrains[0])]
-
-        super().__init__(**data)
+    @model_validator(mode="before")
+    @classmethod
+    def _migrate_subterrains(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for name in ("name", "from_stored"):
+            if data.pop(name, None) is not None:
+                gs.logger.warning(f"'{name}' is deprecated and has no effect, the terrain being sampled from 'seed'.")
+        if data.pop("randomize", False):
+            gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
+            data["seed"] = None
+        height_field = data.get("height_field")
+        if height_field is not None and not isinstance(height_field, terrain.HeightField):
+            gs.logger.warning(
+                "An array as 'height_field' is deprecated. Use 'gs.options.terrain.SampledHeightField(heights=...)' "
+                "instead, its heights in meters."
+            )
+            vertical_scale = data.get("vertical_scale", cls.model_fields["vertical_scale"].default)
+            heights = terrain.SampledHeightField(heights=height_field).heights
+            data["height_field"] = terrain.SampledHeightField(heights=vertical_scale * heights)
+        subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
+        if any(key in data for key in subterrain_keys):
+            gs.logger.warning(
+                f"{list(subterrain_keys)} are deprecated. Use 'size' and "
+                "'height_field=gs.options.terrain.TiledHeightField(...)' instead."
+            )
+            n_subterrains = data.pop("n_subterrains", (3, 3))
+            subterrain_size = data.pop("subterrain_size", (12.0, 12.0))
+            subterrain_types = data.pop("subterrain_types", None)
+            subterrain_parameters = data.pop("subterrain_parameters", None) or {}
+            if subterrain_types is None:
+                subterrain_types = [
+                    ["flat_terrain", "random_uniform_terrain", "stepping_stones_terrain"],
+                    ["pyramid_sloped_terrain", "discrete_obstacles_terrain", "wave_terrain"],
+                    ["random_uniform_terrain", "pyramid_stairs_terrain", "sloped_terrain"],
+                ]
+            elif isinstance(subterrain_types, str):
+                subterrain_types = [[subterrain_types] * n_subterrains[1] for _ in range(n_subterrains[0])]
+            height_field_types = {
+                "flat_terrain": terrain.Flat,
+                "fractal_terrain": terrain.Fractal,
+                "random_uniform_terrain": terrain.RandomUniform,
+                "sloped_terrain": terrain.Sloped,
+                "pyramid_sloped_terrain": terrain.PyramidSloped,
+                "discrete_obstacles_terrain": terrain.DiscreteObstacles,
+                "wave_terrain": terrain.Wave,
+                "stairs_terrain": terrain.Stairs,
+                "pyramid_stairs_terrain": terrain.PyramidStairs,
+                "stepping_stones_terrain": terrain.SteppingStones,
+            }
+            unknown_types = {name for row in subterrain_types for name in row} - set(height_field_types)
+            if unknown_types:
+                gs.raise_exception(f"Unsupported subterrain types {sorted(unknown_types)}.")
+            data["height_field"] = terrain.TiledHeightField(
+                tuple(
+                    tuple(height_field_types[name](**subterrain_parameters.get(name, {})) for name in row)
+                    for row in subterrain_types
+                )
+            )
+            data["size"] = (len(subterrain_types) * subterrain_size[0], len(subterrain_types[0]) * subterrain_size[1])
+        return data
 
     def model_post_init(self, context: Any) -> None:
-        if self.height_field is not None:
-            return
-
-        if not isinstance(self.subterrain_types, str):
-            if np.array(self.subterrain_types).shape != (self.n_subterrains[0], self.n_subterrains[1]):
+        super().model_post_init(context)
+        if isinstance(self.height_field, terrain.SampledHeightField):
+            horizontal_scale_samples = self.height_field.horizontal_scale
+            if self.horizontal_scale is None:
+                self.horizontal_scale = 0.25 if horizontal_scale_samples is None else horizontal_scale_samples
+            elif horizontal_scale_samples is not None and not np.isclose(
+                self.horizontal_scale, horizontal_scale_samples, atol=gs.EPS
+            ):
                 gs.raise_exception(
-                    "`subterrain_types` should be either a string or a 2D list of strings with the same shape as `n_subterrains`."
+                    f"'horizontal_scale' ({self.horizontal_scale}) differs from the spacing of the samples "
+                    f"({horizontal_scale_samples})."
                 )
-
-        for row in self.subterrain_types:
-            for subterrain_type in row:
-                if subterrain_type not in self._SUPPORTED_SUBTERRAIN_TYPES:
-                    gs.raise_exception(
-                        f"Unsupported subterrain type: {subterrain_type}, should be one of {list(self._SUPPORTED_SUBTERRAIN_TYPES)}"
-                    )
-
-        if not mu.is_approx_multiple(self.subterrain_size[0], self.horizontal_scale) or not mu.is_approx_multiple(
-            self.subterrain_size[1], self.horizontal_scale
-        ):
-            gs.raise_exception("`subterrain_size` should be divisible by `horizontal_scale`.")
-
-        if any("random_uniform_terrain" in row for row in self.subterrain_types):
-            downsampled_scale = self.subterrain_parameters["random_uniform_terrain"]["downsampled_scale"]
-            if downsampled_scale is None:
-                downsampled_scale = self.horizontal_scale
-            if not np.isfinite(downsampled_scale) or downsampled_scale <= 0.0:
-                gs.raise_exception(
-                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' "
-                    "must be positive and finite."
-                )
-            # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
-            n_samples = int(min(self.subterrain_size) / self.horizontal_scale + gs.EPS) + 1
-            subterrain_extent = n_samples * self.horizontal_scale
-            if int(subterrain_extent / downsampled_scale) < 2:
-                gs.raise_exception(
-                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
-                    f"of the subterrain ({subterrain_extent}), which leaves fewer than two heights to interpolate."
-                )
-
-    def _identifier(self) -> str:
-        return self.name if self.name else super()._identifier()
-
-    @property
-    def default_params(self):
-        return {
-            "flat_terrain": {},
-            "fractal_terrain": {
-                "levels": 8,
-                "scale": 5.0,
-            },
-            "random_uniform_terrain": {
-                "min_height": -0.1,
-                "max_height": 0.1,
-                "step": 0.1,
-                "downsampled_scale": 0.5,
-            },
-            "sloped_terrain": {
-                "slope": -0.5,
-            },
-            "pyramid_sloped_terrain": {
-                "slope": -0.1,
-            },
-            "discrete_obstacles_terrain": {
-                "max_height": 0.05,
-                "min_size": 1.0,
-                "max_size": 5.0,
-                "num_rects": 20,
-            },
-            "wave_terrain": {
-                "num_waves": 2.0,
-                "amplitude": 0.1,
-            },
-            "stairs_terrain": {
-                "step_width": 0.75,
-                "step_height": -0.1,
-            },
-            "pyramid_stairs_terrain": {
-                "step_width": 0.75,
-                "step_height": -0.1,
-            },
-            "stepping_stones_terrain": {
-                "stone_size": 1.0,
-                "stone_distance": 0.25,
-                "max_height": 0.2,
-                "platform_size": 0.0,
-            },
-        }
-
-    @property
-    def subterrain_params(self):
-        return self.subterrain_parameters
+            size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.horizontal_scale).tolist())
+            if self.size is None:
+                self.size = size_samples
+            elif not np.allclose(self.size, size_samples, atol=gs.EPS):
+                gs.raise_exception(f"'size' ({self.size}) differs from the extent of the samples ({size_samples}).")
+        else:
+            if self.horizontal_scale is None:
+                self.horizontal_scale = 0.25
+            if self.size is None:
+                self.size = (36.0, 36.0)
+        if not all(mu.is_approx_multiple(size_axis, self.horizontal_scale) for size_axis in self.size):
+            gs.raise_exception(f"'size' ({self.size}) is no multiple of 'horizontal_scale' ({self.horizontal_scale}).")
+        if self.seed is None:
+            self.seed = int(np.random.randint(2**31))
 
 
 class USD(FileMorph):
