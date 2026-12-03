@@ -265,29 +265,38 @@ def test_height_fields(show_viewer):
     scene = gs.Scene(
         show_viewer=show_viewer,
     )
+    # The coarse grid of the last random uniform terrain holds 2 x 3 heights, interpolated by a line and a parabola
+    random_uniform_coarse = terrain.RandomUniform(min_height=0.5, max_height=0.5, step=0.5, downsampled_scale=5.0)
     terrains = [
         scene.add_entity(
             morph=gs.morphs.Terrain(
                 pos=(30.0 * i_t, 0.0, 0.0),
-                size=(24.0, 12.0),
-                height_field=terrain.SampledHeightField(heights=height_field),
+                size=size,
+                height_field=height_field,
                 seed=seed,
             ),
         )
-        for i_t, (height_field, seed) in enumerate(
+        for i_t, (height_field, size, seed) in enumerate(
             (
-                (terrain.TiledHeightField(((terrain.Wave(),), (terrain.Wave(),))), 0),
-                (terrain.TiledHeightField(((terrain.Wave(amplitude=0.2),), (Ridges(),))), 0),
-                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 0),
-                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 1),
-                (terrain.SteppingStones(), 0),
-                (terrain.PyramidSloped(platform_size=30.0), 0),
+                (terrain.TiledHeightField(((terrain.Wave(),), (terrain.Wave(),))), (24.0, 12.0), 0),
+                (terrain.TiledHeightField(((terrain.Wave(amplitude=0.2),), (Ridges(),))), (24.0, 12.0), 0),
+                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), (24.0, 12.0), 0),
+                (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), (24.0, 12.0), 1),
+                (terrain.SteppingStones(), (24.0, 12.0), 0),
+                (terrain.PyramidSloped(platform_size=30.0), (24.0, 12.0), 0),
+                (random_uniform_coarse, (12.0, 18.0), 0),
             )
         )
     ]
-    heights_wave, heights_wave_ridges, heights_random_0, heights_random_1, heights_stones, heights_platform = (
-        terrain_entity.heights for terrain_entity in terrains
-    )
+    (
+        heights_wave,
+        heights_wave_ridges,
+        heights_random_0,
+        heights_random_1,
+        heights_stones,
+        heights_platform,
+        heights_random_coarse,
+    ) = (terrain_entity.heights for terrain_entity in terrains)
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
     assert_allclose(heights_wave_ridges[:48], 2.0 * heights_wave[:48], tol=gs.EPS)
     x_ridges = 0.25 * np.arange(49)[:, None]
@@ -301,6 +310,7 @@ def test_height_fields(show_viewer):
     assert (np.abs(heights_stones[~is_gap]) < 0.2 + gs.EPS).all()
     # A platform wider than the terrain flattens all of it
     assert_allclose(heights_platform, 0.0, tol=gs.EPS)
+    assert_allclose(heights_random_coarse, 0.5, tol=gs.EPS)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'horizontal_scale'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
@@ -316,8 +326,8 @@ def test_height_fields(show_viewer):
         terrain.DiscreteObstacles(min_size=2.0, max_size=1.0)
     with pytest.raises(gs.GenesisException, match="the same number of tiles"):
         terrain.TiledHeightField(((terrain.Wave(), terrain.Wave()), (terrain.Wave(),)))
-    with pytest.raises(gs.GenesisException, match="a quarter of the extent"):
-        gs.morphs.Terrain(size=(4.0, 2.0), height_field=terrain.TiledHeightField(((terrain.RandomUniform(),) * 2,)))
+    with pytest.raises(gs.GenesisException, match="half the extent"):
+        gs.morphs.Terrain(size=(12.0, 8.0), height_field=terrain.RandomUniform(downsampled_scale=5.0))
     with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
         gs.morphs.Terrain(height_field=terrain.Stairs(step_width=0.1))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
