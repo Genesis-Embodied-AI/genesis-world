@@ -1,0 +1,54 @@
+genesis/utils/terrain.py
+  s_171be664603271::t_08c79535047d47 2,11,15-45,47-59,61-91,93-104,107-348,350-364,366-384,388,390,404,407
+  s_171be664603271::t_e21604d14e763d 403
+tests/rigid/test_serialization.py
+  s_171be664603271::t_e325c4ab05cf11 186
+  s_171be664603271::t_e21604d14e763d 423-424
+tests/rigid/test_terrain.py
+  s_171be664603271::t_f9b7a64d9224bc 275
+  s_171be664603271::t_11bddf3642fd20 14,24-38,59,62,105-109,118,121-124,129,131-133,155,164-166,245-248,250-251,253-274,276-289,292-302,332,373,439
+  s_171be664603271::t_e21604d14e763d 110,128
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_171be664603271::t_d427c298fe7c76 921,941-942,959-962
+genesis/engine/solvers/kinematic_solver.py
+  s_171be664603271::t_f9b7a64d9224bc 975
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_171be664603271::t_b528c96855733e 1645
+genesis/engine/solvers/rigid/collider/collider.py
+  s_171be664603271::t_bcdf02ef8144ac 324,339-340
+  s_171be664603271::t_e21604d14e763d 327,829,832-834,837,844
+  s_171be664603271::t_ac87a4d33f9203 842
+genesis/engine/entities/rigid_entity/description.py
+  s_171be664603271::t_f5ea2bb3c25f9f 2013,2015-2017,2024
+  s_171be664603271::t_e21604d14e763d 2020-2021,2025-2026
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_171be664603271::t_f9b7a64d9224bc 22
+  s_171be664603271::t_e21604d14e763d 25,27,30,32
+  s_171be664603271::t_78a9598ba734bc 26,31
+genesis/options/terrain.py
+  s_171be664603271::t_dd6c791aa4589b 1-8,11,14-22,24-26,28-33,35-60,63-67,70-74,77-90,93-121,124-125,127-131,133,135-136,139-140,142-147,149-173,176-198,200-201,203-208,210-226,228-248,250-278,280-308,310-336,338-381
+genesis/engine/solvers/rigid/collider/data.py
+  s_171be664603271::t_434bbaf9f24a83 419,448
+tests/rigid/test_kinematics.py
+  s_171be664603271::t_4210a0211df198 1134,1136
+genesis/options/morphs.py
+  s_171be664603271::t_afd5eb3e37b2d4 11,44,1309,1311-1313,1315-1321,1323-1325,1335,1342-1347,1349-1351,1353,1356-1361,1365-1366,1369-1376,1378,1380-1441,1444-1451,1453-1454,1456-1469
+tests/rigid/test_collision.py
+  s_171be664603271::t_94e71b6fe69958 238
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "931108966c21ceb75ed3f2c7fdc107ffceefa648",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
