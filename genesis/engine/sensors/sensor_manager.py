@@ -66,8 +66,9 @@ class SensorManager(BuildableMixin, BatchedMixin):
 
     def create_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
         # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
-        # free to attach the same sensor to another entity
-        sensor_options = sensor_options.model_copy(deep=True)
+        # free to attach the same sensor to another entity. The copy is shallow: the sensor assigns whole fields, and
+        # options of plugins may hold native objects that cannot be copied (the assets of a renderer).
+        sensor_options = sensor_options.model_copy()
         sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
         self._sensors_by_type.setdefault(sensor_cls, [])
         shared_metadata = self._sensors_metadata.setdefault(sensor_cls, sensor_cls._metadata_cls())

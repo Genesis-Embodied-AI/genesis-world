@@ -36,10 +36,20 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
     (pkg_dir / "options.py").write_text(
         textwrap.dedent(
             """\
+        from typing import Annotated
+
+        from pydantic import ConfigDict, Field
+
         from genesis.options.sensors.options import SensorOptions
 
+        class FakeAsset:
+            def __reduce_ex__(self, protocol):
+                raise TypeError("cannot pickle 'FakeAsset' object")
+
         class FakeSensorOptions(SensorOptions["FakeSensor"]):
-            pass
+            model_config = ConfigDict(arbitrary_types_allowed=True)
+
+            assets: Annotated[tuple[FakeAsset, ...], Field(strict=False)] = ()
 
         class MissingSensorOptions(SensorOptions["MissingSensor"]):
             pass
@@ -112,10 +122,10 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
         with pytest.raises(gs.GenesisException, match="fake_sensor_plugin.optional"):
             SensorManager._resolve_sensor_cls(options_mod.MissingSensorOptions)
 
-        # Verify it works end-to-end with a scene
+        # Verify it works end-to-end with a scene, the options holding a native object that cannot be copied
         scene = gs.Scene(show_viewer=show_viewer)
         scene.add_entity(gs.morphs.Plane())
-        sensor = scene.add_sensor(FakeSensorOptions())
+        sensor = scene.add_sensor(FakeSensorOptions(assets=(options_mod.FakeAsset(),)))
         scene.build()
         scene.step()
         data = sensor.read()
