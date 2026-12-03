@@ -470,6 +470,7 @@ def test_dynamic_screw(swinging_spindle, show_viewer, tol):
     with pytest.raises(gs.GenesisException, match="max_dynamic_constraints"):
         rigid.add_weld_constraint(post_helix.base_link.idx, nut_helix.base_link.idx, envs_idx=[1])
 
+
 @pytest.mark.required
 def test_dynamic_screw_axial_load(show_viewer):
     DT = 0.01
@@ -526,6 +527,7 @@ def test_dynamic_screw_axial_load(show_viewer):
     inertia = nut.get_links_inertia()[0, 2, 2]
     accel = FORCE / (mass + inertia / pitch_rad**2)
     assert_allclose(travel[1], accel * DT**2 * N_STEPS * (N_STEPS + 1) / 2, rtol=0.1)
+
 
 @pytest.mark.required
 def test_dynamic_weld_scene_reset():
