@@ -323,10 +323,10 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_candidate_contacts)
 
-        terrain_hf_shape = (1, 1)
+        terrain_heights_shape = (1, 1)
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
-                terrain_hf_shape = geom.entity.terrain_hf.shape
+                terrain_heights_shape = geom.entity.heights.shape
                 break
 
         # Initialize [info], which stores every data that must be considered mutable from Quadrants's perspective,
@@ -338,8 +338,8 @@ class Collider:
                 verts=self._solver.n_verts,
                 vert_neighbors=n_vert_neighbors,
                 valid_link_pairs=n_valid_link_pairs,
-                terrain_rows=terrain_hf_shape[0],
-                terrain_cols=terrain_hf_shape[1],
+                terrain_rows=terrain_heights_shape[0],
+                terrain_cols=terrain_heights_shape[1],
             ),
             values=dict(
                 max_possible_pairs=self._n_possible_pairs,
@@ -828,22 +828,22 @@ class Collider:
                 entity_idx = entity_idx[0]
             entity = solver._entities[entity_idx]
 
-            rc = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
+            rc = np.array(entity.heights.shape, dtype=gs.np_int)
             xyz_maxmin = np.array(
                 [
-                    rc[0] * entity.terrain_scale[0],
-                    rc[1] * entity.terrain_scale[0],
-                    entity.terrain_hf.max(),
+                    rc[0] * entity.scale[0],
+                    rc[1] * entity.scale[0],
+                    entity.heights.max(),
                     0,
                     0,
-                    entity.terrain_hf.min() - 1.0,
+                    entity.heights.min() - 1.0,
                 ],
                 dtype=gs.np_float,
             )
 
-            self.collider_info.terrain_hf.from_numpy(entity.terrain_hf)
+            self.collider_info.terrain_heights.from_numpy(entity.heights)
             self.collider_info.terrain_rc.from_numpy(rc)
-            self.collider_info.terrain_scale.from_numpy(entity.terrain_scale)
+            self.collider_info.terrain_scale.from_numpy(entity.scale)
             self.collider_info.terrain_xyz_maxmin.from_numpy(xyz_maxmin)
 
     def reset(self, envs_idx=None, *, cache_only: bool = True) -> None:

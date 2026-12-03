@@ -1490,7 +1490,7 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
         c_v = c + (i_sub + i_p) // 2
         corners[i_p, 0] = sh * r_v + collider_info.terrain_xyz_maxmin[3]
         corners[i_p, 1] = sh * c_v + collider_info.terrain_xyz_maxmin[4]
-        corners[i_p, 2] = collider_info.terrain_hf[r_v, c_v]
+        corners[i_p, 2] = collider_info.terrain_heights[r_v, c_v]
     normal = (corners[1, :] - corners[0, :]).cross(corners[2, :] - corners[0, :]).normalized()
     if normal[2] < 0.0:
         normal = -normal
@@ -1664,12 +1664,12 @@ def func_contact_mpr_terrain(
 
         # The samples under the bounds are scanned for a height of their own once their corners share one
         EPS = rigid_info.EPS[None]
-        h_corner = collider_info.terrain_hf[r_min, c_min]
+        h_corner = collider_info.terrain_heights[r_min, c_min]
         is_flat = (
             n_cells > 0
-            and qd.abs(collider_info.terrain_hf[r_max, c_min] - h_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[r_min, c_max] - h_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[r_max, c_max] - h_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[r_max, c_min] - h_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[r_min, c_max] - h_corner) <= EPS
+            and qd.abs(collider_info.terrain_heights[r_max, c_max] - h_corner) <= EPS
         )
         n_samples = (n_rows + 1) * (n_cols + 1)
         n_scanned = n_samples if is_flat else 0
@@ -1677,7 +1677,7 @@ def func_contact_mpr_terrain(
             i_sample = i_batch_ * block_dim + tid
             is_uneven = False
             if i_sample < n_samples:
-                h = collider_info.terrain_hf[r_min + i_sample // (n_cols + 1), c_min + i_sample % (n_cols + 1)]
+                h = collider_info.terrain_heights[r_min + i_sample // (n_cols + 1), c_min + i_sample % (n_cols + 1)]
                 is_uneven = qd.abs(h - h_corner) > EPS
             if qd.static(block_dim > 1):
                 is_uneven = su.qd_block_any(is_uneven)

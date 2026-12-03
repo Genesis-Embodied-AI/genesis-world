@@ -41,10 +41,6 @@ def get_gsd_cache_dir():
     return os.path.join(get_cache_dir(), "gsd")
 
 
-def get_gnd_cache_dir():
-    return os.path.join(get_cache_dir(), "terrain")
-
-
 def get_cvx_cache_dir():
     return os.path.join(get_cache_dir(), "cvx")
 
@@ -287,22 +283,6 @@ def get_gsd_path(verts, faces, sdf_res, sdf_cell_size):
     schema = "v5-fast-winding"
     hashkey = get_hashkey(verts, faces, sdf_res, sdf_cell_size, schema, CACHE_FORMAT_VERSION)
     return os.path.join(get_gsd_cache_dir(), f"{hashkey}.gsd")
-
-
-def get_gnd_path(
-    name, subterrain_types, subterrain_size, horizontal_scale, vertical_scale, n_subterrains, subterrain_parameters
-):
-    hashkey = get_hashkey(
-        name,
-        subterrain_types,
-        subterrain_size,
-        horizontal_scale,
-        vertical_scale,
-        n_subterrains,
-        subterrain_parameters,
-        CACHE_FORMAT_VERSION,
-    )
-    return os.path.join(get_gnd_cache_dir(), f"{hashkey}.gnd")
 
 
 def get_exr_path(file_path):

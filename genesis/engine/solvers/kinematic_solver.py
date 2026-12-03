@@ -967,7 +967,7 @@ class KinematicSolver(Solver):
             link_idx,
             terrain._morph.horizontal_scale,
             positions.contiguous(),
-            terrain._terrain_height_field,
+            terrain._heights,
             heights,
             self.dyn_state,
             self.rigid_config,
