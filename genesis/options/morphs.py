@@ -1483,7 +1483,7 @@ class Terrain(Morph):
     @property
     def n_samples(self) -> tuple[int, int]:
         """The number of samples of the grid along x and y."""
-        return tuple(int(size_axis / self.horizontal_scale + gs.EPS) + 1 for size_axis in self.size)
+        return tuple(round(size_axis / self.horizontal_scale) + 1 for size_axis in self.size)
 
 
 class USD(FileMorph):
