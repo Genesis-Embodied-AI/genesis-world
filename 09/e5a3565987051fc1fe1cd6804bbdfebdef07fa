@@ -1,0 +1,37 @@
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_0636944d4d8edd::t_96c472c5149030 1-2,36-44
+genesis/engine/solvers/rigid/collider/collider.py
+  s_0636944d4d8edd::t_96c472c5149030 9,217-226,264,337,340,373,375-376
+genesis/engine/solvers/rigid/collider/data.py
+  s_0636944d4d8edd::t_96c472c5149030 211-213,467-469
+genesis/utils/terrain.py
+  s_0636944d4d8edd::t_96c472c5149030 4,21-33,38-41,58,194-197,199,202,217,250,253-279,281-282,287-311,313-341,343-356,358-406,409-621,625,627,630,633,636-637,649
+genesis/engine/entities/rigid_entity/description.py
+  s_0636944d4d8edd::t_96c472c5149030 2070
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_0636944d4d8edd::t_96c472c5149030 19,921,965-970
+genesis/options/morphs.py
+  s_0636944d4d8edd::t_96c472c5149030 1366-1374,1401
+tests/rigid/test_terrain.py
+  s_0636944d4d8edd::t_96c472c5149030 175-190,265-276,535-600
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_0636944d4d8edd::t_96c472c5149030 1488-1501
+genesis/engine/solvers/kinematic_solver.py
+  s_0636944d4d8edd::t_96c472c5149030 969
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "09e5a3565987051fc1fe1cd6804bbdfebdef07fa",
+  "prompts": {},
+  "sessions": {
+    "s_0636944d4d8edd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a0348f1-7ce1-480d-9d0b-0a175d7fcfec",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
