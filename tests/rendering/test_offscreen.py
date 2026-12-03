@@ -2552,6 +2552,93 @@ def test_transparent_surfaces_show_what_lies_behind_and_cast_partial_shadows(
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_debug_view_casts_shadows_of_collision_geoms(renderer, show_viewer):
+    RES = 64
+    CENTRE = slice(RES // 2 - 3, RES // 2 + 3)
+    # Out of view, its shadow off the slab
+    PARKED = (1.5, 0.0, 0.5)
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            lights=[
+                gs.options.vis.DirectionalLight(
+                    dir=(-1.0, 0.0, -1.0),
+                    color=(1.0, 1.0, 1.0),
+                    intensity=5.0,
+                ),
+            ],
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(-0.5, -2.0, 2.0),
+            camera_lookat=(-0.2, 0.0, 0.3),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    # A slab receiving the shadows, wholly in view of the cameras: software rendering backends misrasterize geometry
+    # straddling the edge of the view
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(-0.5, 0.2, -0.01),
+            size=(0.3, 0.3, 0.02),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(0.3, 0.3, 0.3),
+        ),
+    )
+    # A sphere drawn as the scene looks, and a larger box drawn by the debug views, at the same place
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            pos=PARKED,
+            radius=0.1,
+            fixed=True,
+            collision=False,
+        ),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=PARKED,
+            size=(0.6, 0.6, 0.6),
+            fixed=True,
+            visualization=False,
+        ),
+    )
+    # Looking down at a patch of the slab that the shadow of the box covers and that of the sphere leaves out, with the
+    # sphere and the box out of view
+    cam = scene.add_camera(
+        res=(RES, RES),
+        pos=(-0.5, 0.2, 3.0),
+        lookat=(-0.5, 0.2, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=8,
+    )
+    cam_debug = scene.add_camera(
+        res=(RES, RES),
+        pos=(-0.5, 0.2, 3.0),
+        lookat=(-0.5, 0.2, 0.0),
+        up=(0.0, 1.0, 0.0),
+        fov=8,
+        debug=True,
+    )
+    scene.build()
+
+    # The view of the scene as it looks renders first, whose shadow map the debug view must not reuse
+    floors = []
+    for pos in (PARKED, (0.0, 0.0, 0.5)):
+        sphere.set_pos(pos)
+        box.set_pos(pos)
+        scene.step()
+        floors.append([tensor_to_array(c.render()[0])[CENTRE, CENTRE].mean(axis=(0, 1)) for c in (cam, cam_debug)])
+    (floor_lit, floor_debug_lit), (floor, floor_debug) = floors
+    # The shadow of the box darkens the patch in the debug view alone, the sphere leaving it lit in the other one
+    assert_allclose(floor, floor_lit, atol=1.0)
+    assert (floor_debug < 0.5 * floor_debug_lit).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_glass_tints_what_lies_behind_it(renderer, show_viewer):
     TINT = (1.0, 0.6, 0.3)
     IOR = 1.8

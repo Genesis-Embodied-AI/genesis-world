@@ -1773,7 +1773,7 @@ class JITRenderer:
                 if self.tex_flags[i] & (TexFlags.BASE_COLOR << 8):
                     is_shadow_changed = True
         # The shadow of a base color texture array follows the layers shown (see TRANSPARENT_SHADOW in renderer.py),
-        # while a shadow map is rendered again only once the scene changed
+        # while a shadow map is rendered again only once its key changes (see 'shadow_map_revision' in light.py)
         if is_shadow_changed:
             for light_node in self._scene.light_nodes:
                 light_node.light.shadow_map_revision = None
