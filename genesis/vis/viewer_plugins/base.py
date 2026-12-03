@@ -51,7 +51,14 @@ class ViewerPlugin:
     def on_resize(self, width: int, height: int) -> EVENT_HANDLE_STATE:
         pass
 
-    def update_on_sim_step(self) -> None:
+    def update_on_sim_step(self, advanced: bool) -> None:
+        """Run once per step of the simulation, from the thread stepping it.
+
+        Parameters
+        ----------
+        advanced : bool
+            Whether the step advanced the simulation, False while the scene is paused.
+        """
         pass
 
     def on_draw(self) -> None:

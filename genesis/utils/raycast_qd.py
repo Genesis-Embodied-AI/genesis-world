@@ -714,7 +714,7 @@ class RaycastTarget:
         self.scoped_context = scoped_context
         self.is_visual = is_visual
         self.hits = hits
-        # The refreshes of the visual meshes since the last fit
+        # The refreshes of the meshes since the last fit
         self.geometry_tracker = scoped_context.changelog.track(StateChange.GEOMETRY)
         self.meshes_seg_keys: "tuple[SegmentationKeys | None, ...]" = tuple(
             None if geometry is None else geometry.seg_keys for geometry in geometries
@@ -748,12 +748,11 @@ class RaycastTarget:
         )
 
     def update(self) -> None:
-        """Fit the top-level trees to the current poses of the meshes, for visual meshes once their scoped context
-        refreshed them since the last fit."""
-        if self.is_visual:
-            self.scoped_context.get_shapes()
-            if self.geometry_tracker.pull() is None:
-                return
+        """Fit the top-level trees to the current poses of the meshes, once their scoped context refreshed them since
+        the last fit."""
+        self.scoped_context.get_shapes()
+        if self.geometry_tracker.pull() is None:
+            return
         if self.meshes_aabb is not None:
             # The boxes of the meshes in the world, which the poses keep current, give the leaves of the trees as is
             kernel_build_instances_tree(

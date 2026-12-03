@@ -1,5 +1,5 @@
 from threading import Lock
-from typing import TYPE_CHECKING, override
+from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
@@ -64,20 +64,12 @@ class Raycaster:
             gs.logger.warning(f"Scene holds no {what}, viewer raycasting will not work.")
             return
 
-        self.update()
-
         # FIXME: quadrants#887 - a host-side read is refused while another thread traces a kernel, so the first
         # interactive cast races the compilation of any kernel. Every buffer it reads is therefore converted up front.
         self.cast(ray_origin=np.zeros(3, dtype=gs.np_float), ray_direction=np.zeros(3, dtype=gs.np_float))
         for target in self.targets:
             for buffer in (target.hits.hit_point, target.hits.normal):
                 qd_to_numpy(buffer, row_mask=0, keepdim=False, transpose=True, copy=True)
-
-    @with_lock
-    def update(self) -> None:
-        """Fit every target to the current poses of its geoms."""
-        for target in self.targets:
-            target.update()
 
     @with_lock
     def cast(self, ray_origin, ray_direction, max_range: float = 1000.0, envs_idx=None) -> RayHit | None:
@@ -103,6 +95,9 @@ class Raycaster:
         ray_direction = torch.as_tensor(ray_direction, dtype=gs.tc_float, device=gs.device)
         rays_origin = ray_origin - self._envs_offset
         envs_idx = self.scene.sim.sanitize_envs_idx(envs_idx)
+        # A target refits its trees once the geoms moved since the last cast, by a step, a reset or a setter alike
+        for target in self.targets:
+            target.update()
         closest_hit: RayHit | None = None
         for target in self.targets:
             # Each pass caps its traversal at the best distance so far, so any hit it reports is closer by
@@ -147,9 +142,9 @@ class RaycasterViewerPlugin(ViewerPlugin):
     ----------
     use_visual_geom : bool, optional
         Cast against the visual meshes rather than the collision meshes, so picking follows what is drawn on screen and
-        reaches entities carrying visual geometry alone. The cost is re-scanning every visual triangle on each step,
-        several times the price of the collision meshes on detailed geometry, and the geometry reported back is the
-        visual one, which the physics ignores. Only entities whose spec sets use_visual_raycasting=True are visible
+        reaches entities carrying visual geometry alone. The cost is re-scanning every visual triangle whenever they
+        move, several times the price of the collision meshes on detailed geometry, and the geometry reported back is
+        the visual one, which the physics ignores. Only entities whose spec sets use_visual_raycasting=True are visible
         to the cast. Default is False.
     """
 
@@ -162,12 +157,6 @@ class RaycasterViewerPlugin(ViewerPlugin):
         super().build(viewer, camera, scene)
 
         self._raycaster = Raycaster(self.scene, self.use_visual_geom)
-
-    @override
-    def update_on_sim_step(self) -> None:
-        super().update_on_sim_step()
-
-        self._raycaster.update()
 
     def _screen_position_to_ray(self, x: float, y: float) -> Ray:
         """

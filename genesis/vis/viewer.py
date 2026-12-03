@@ -251,7 +251,7 @@ class Viewer(BuildableMixin, RBC):
         paced to real time scaled by realtime_factor. Otherwise (a paused scene), it waits one refresh period of the
         viewer, so that a paused loop does not spin. The window stays responsive during the wait (see 'sleep').
         """
-        self._pyrender_viewer.update_on_sim_step()
+        self._pyrender_viewer.update_on_sim_step(advanced)
 
         # Read the pacer once, since the realtime_factor setter may swap it from the viewer thread
         step_pacer = self._step_pacer

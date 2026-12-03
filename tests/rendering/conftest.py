@@ -1,4 +1,5 @@
 import enum
+import xml.etree.ElementTree as ET
 from importlib.util import find_spec
 
 import pytest
@@ -129,6 +130,25 @@ def offset_box_obj(asset_tmp_path):
     path = asset_tmp_path / "offset_box.obj"
     box.export(path)
     return str(path)
+
+
+@pytest.fixture(scope="session")
+def lidded_box_and_slider_mjcf():
+    """Generate an MJCF of a free box of side 0.2 resting on the ground, and 0.45 further along -y of a box of 1 kg and
+    side 0.1 sliding vertically on the world, which cannot rotate. The free box is a base of 99 kg, 0.18 high, topped by
+    a lid of 1 kg, 0.02 thick, turning about the vertical axis through its center."""
+    mjcf = ET.Element("mujoco", model="lidded_box_and_slider")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    base = ET.SubElement(worldbody, "body", name="base", pos="0 0 0.09")
+    ET.SubElement(base, "freejoint")
+    ET.SubElement(base, "geom", type="box", size="0.1 0.1 0.09", mass="99", rgba="0.75 0.75 0.75 1")
+    lid = ET.SubElement(base, "body", name="lid", pos="0 0 0.1")
+    ET.SubElement(lid, "joint", type="hinge", name="lid", axis="0 0 1")
+    ET.SubElement(lid, "geom", type="box", size="0.1 0.1 0.01", mass="1", rgba="0.85 0.35 0.2 1")
+    slider = ET.SubElement(worldbody, "body", name="slider", pos="0 -0.45 0.2")
+    ET.SubElement(slider, "joint", type="slide", name="slider", axis="0 0 1")
+    ET.SubElement(slider, "geom", type="box", size="0.05 0.05 0.05", mass="1")
+    return ET.tostring(mjcf, encoding="unicode")
 
 
 def build_planes_scene(planes_surface, *, plane_size, camera_pos, camera_res, split_envs, show_viewer):
