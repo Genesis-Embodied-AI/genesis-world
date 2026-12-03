@@ -1485,44 +1485,9 @@ def func_contact_convex_convex_sdf(
 
 
 @qd.func
-def func_terrain_cell_range(xyz_max_min: qd.types.vector(6), collider_info: ColliderInfo):
-    """Return whether bounds miss the terrain, then the range of samples of the height field they span.
-
-    The samples span rows r_min to r_max and columns c_min to c_max, both included, which leaves no cell when the bounds
-    reach past the last sample.
-
-    Parameters
-    ----------
-    xyz_max_min : qd.types.vector(6)
-        The bounds in the frame of the terrain, their upper corner first.
-    collider_info : ColliderInfo
-        The info of the collider, which holds the extent of the terrain.
-    """
-    is_outside = False
-    for i in qd.static(range(3)):
-        if (
-            collider_info.terrain_xyz_maxmin[i] < xyz_max_min[i + 3]
-            or collider_info.terrain_xyz_maxmin[i + 3] > xyz_max_min[i]
-        ):
-            is_outside = True
-
-    sh = collider_info.terrain_scale[0]
-    r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
-    r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
-    c_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / sh))
-    c_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / sh))
-
-    # The bounds of the terrain reach one cell past its last sample
-    r_max = qd.min(collider_info.terrain_rc[0] - 1, r_max)
-    c_max = qd.min(collider_info.terrain_rc[1] - 1, c_max)
-    r_min = qd.min(qd.max(0, r_min), r_max)
-    c_min = qd.min(qd.max(0, c_min), c_max)
-    return is_outside, r_min, r_max, c_min, c_max
-
-
-@qd.func
 def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInfo):
-    """Return the corners of a triangle of a cell of the height field, one per row, in the frame of the height field.
+    """Return the corners of a triangle of a cell of the height field, one per row, then the upward normal and the
+    offset of its plane, all in the frame of the terrain.
 
     Cell (r, c) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has the corners
     (r, c), (r + 1, c), (r, c + 1) and triangle 1 the corners (r + 1, c), (r, c + 1), (r + 1, c + 1).
@@ -1532,10 +1497,13 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
     for i_p in qd.static(range(3)):
         r_v = r + (i_sub + i_p) % 2
         c_v = c + (i_sub + i_p) // 2
-        corners[i_p, 0] = sh * r_v
-        corners[i_p, 1] = sh * c_v
+        corners[i_p, 0] = sh * r_v + collider_info.terrain_xyz_maxmin[3]
+        corners[i_p, 1] = sh * c_v + collider_info.terrain_xyz_maxmin[4]
         corners[i_p, 2] = collider_info.terrain_hf[r_v, c_v]
-    return corners
+    normal = (corners[1, :] - corners[0, :]).cross(corners[2, :] - corners[0, :]).normalized()
+    if normal[2] < 0.0:
+        normal = -normal
+    return corners, normal, normal.dot(corners[0, :])
 
 
 @qd.func
@@ -1569,7 +1537,6 @@ def func_contact_mpr_terrain(
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
-    margin = gs.qd_float(0.0)
     n_max = qd.static(collider_config.n_contacts_per_convex_pair)
     N_PERTURBATIONS = qd.static(4)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
@@ -1620,9 +1587,26 @@ def func_contact_mpr_terrain(
         else:
             xyz_max_min[i_dir] = extent
 
-    is_return, r_min, r_max, c_min, c_max = func_terrain_cell_range(xyz_max_min, collider_info)
+    for i in qd.static(range(3)):
+        if (
+            collider_info.terrain_xyz_maxmin[i] < xyz_max_min[i + 3]
+            or collider_info.terrain_xyz_maxmin[i + 3] > xyz_max_min[i]
+        ):
+            is_return = True
+
     if not is_return:
+        # The samples under the bounds span rows r_min to r_max and columns c_min to c_max, both included, which leaves
+        # no cell when the bounds reach past the last sample
         sh = collider_info.terrain_scale[0]
+        r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
+        r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
+        c_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / sh))
+        c_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / sh))
+        # The bounds of the terrain reach one cell past its last sample
+        r_max = qd.min(collider_info.terrain_rc[0] - 1, r_max)
+        c_max = qd.min(collider_info.terrain_rc[1] - 1, c_max)
+        r_min = qd.min(qd.max(0, r_min), r_max)
+        c_min = qd.min(qd.max(0, c_min), c_max)
 
         # A cell stands as two triangles cut along the diagonal of the visual mesh (see genesis/utils/terrain.py).
         # Bounds over samples of one height stand on one flat rectangle instead, which spares a solid per triangle.
@@ -1704,12 +1688,14 @@ def func_contact_mpr_terrain(
                     # under the bounds, or a triangle of a cell (see func_terrain_triangle), repeating its last corner
                     if is_flat:
                         for i_p in qd.static(range(4)):
-                            corners[i_p, 0] = qd.static(i_p % 2) * (r_max - r_min) * sh + r_min * sh
-                            corners[i_p, 1] = qd.static(i_p // 2) * (c_max - c_min) * sh + c_min * sh
+                            corners[i_p, 0] = qd.static(i_p % 2) * (r_max - r_min) * sh + r_min * sh + x_origin
+                            corners[i_p, 1] = qd.static(i_p // 2) * (c_max - c_min) * sh + c_min * sh + y_origin
                             corners[i_p, 2] = h_corner
+                        top_normal = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
+                        top_offset = h_corner
                     else:
                         i_cell = i_item // 2
-                        triangle = func_terrain_triangle(
+                        triangle, top_normal, top_offset = func_terrain_triangle(
                             r_min + i_cell // n_cols, c_min + i_cell % n_cols, i_item % 2, collider_info
                         )
                         for i_p in qd.static(range(3)):
@@ -1718,19 +1704,12 @@ def func_contact_mpr_terrain(
 
                     # A solid all of whose top corners lie below the geom cannot touch it
                     for i_p in qd.static(range(4)):
-                        corners[i_p, 0] = corners[i_p, 0] + x_origin
-                        corners[i_p, 1] = corners[i_p, 1] + y_origin
-                        corners[i_p, 2] = corners[i_p, 2] + margin
                         collider_state.prism[i_p, i_scratch] = qd.Vector(
                             [corners[i_p, 0], corners[i_p, 1], z_bottom], dt=gs.qd_float
                         )
                         collider_state.prism[i_p + 4, i_scratch] = corners[i_p, :]
                         if corners[i_p, 2] >= xyz_max_min[5]:
                             is_reachable = True
-                    top_normal = (corners[1, :] - corners[0, :]).cross(corners[2, :] - corners[0, :]).normalized()
-                    if top_normal[2] < 0.0:
-                        top_normal = -top_normal
-                    top_offset = top_normal.dot(corners[0, :])
                     if is_reachable:
                         # Every corner of the solid lies on or under the plane of its top face, so a geom whose lowest
                         # point along the face normal stands above that plane cannot touch it
@@ -1800,7 +1779,7 @@ def func_contact_mpr_terrain(
                     # the exact face normal. Only snap when the bias is small (dot > 0.95) so that contacts on real
                     # cliff edges, where MPR's normal is genuinely far from any single cell's top face normal, keep
                     # MPR's result.
-                    if top_normal.dot(normal) > 0.95:
+                    if top_normal.dot(normal) > collider_info.terrain_face_cos_min[None]:
                         normal = top_normal
                         plane_face = qd.Vector([top_normal[0], top_normal[1], top_normal[2], top_offset])
 
@@ -1924,22 +1903,13 @@ def func_contact_mpr_terrain(
                             and v >= -u_tol
                             and v <= collider_info.terrain_rc[1] - 1 + u_tol
                         ):
-                            triangle = func_terrain_triangle(
+                            triangle, face_normal, face_offset = func_terrain_triangle(
                                 r, c, qd.cast((u - r) + (v - c) > 1.0, gs.qd_int), collider_info
                             )
-                            for i_p in qd.static(range(3)):
-                                triangle[i_p, 0] = triangle[i_p, 0] + x_origin
-                                triangle[i_p, 1] = triangle[i_p, 1] + y_origin
-                                triangle[i_p, 2] = triangle[i_p, 2] + margin
-                            face_normal = (triangle[1, :] - triangle[0, :]).cross(triangle[2, :] - triangle[0, :])
-                            face_normal = face_normal.normalized()
-                            if face_normal[2] < 0.0:
-                                face_normal = -face_normal
-                            face_offset = face_normal.dot(triangle[0, :])
                             penetration = face_offset - face_normal.dot(point)
                             # A point over a face turned far from the first one stands against a wall, which the search
-                            # over the solids finds with its own normal
-                            is_candidate = face_normal.dot(normal_0) > 0.95
+                            # over the solids finds with its own normal (see the snap of the normal above)
+                            is_candidate = face_normal.dot(normal_0) > collider_info.terrain_face_cos_min[None]
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
                             normal = gu.qd_transform_by_quat(face_normal, gb_quat)
                             contact_pos = point + 0.5 * penetration * face_normal

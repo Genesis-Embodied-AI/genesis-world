@@ -451,6 +451,8 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     terrain_rc: qd.Tensor = field(int, shape=(2,))
     terrain_scale: qd.Tensor = field(float, shape=(2,))
     terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
+    # Cosine of the angle under which a contact normal on a terrain is taken as the normal of the face under it
+    terrain_face_cos_min: qd.Tensor = field(float, shape=())
     # Perturbation and tolerance of the multi-contact detection
     mc_perturbation: qd.Tensor = field(float, shape=())
     mc_tolerance: qd.Tensor = field(float, shape=())

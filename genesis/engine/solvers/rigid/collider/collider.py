@@ -346,6 +346,7 @@ class Collider:
                 max_collision_pairs_broad=max_collision_pairs_broad,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
+                terrain_face_cos_min=0.95,
                 mc_perturbation=self._mc_perturbation,
                 mc_tolerance=self._mc_tolerance,
                 diff_pos_tolerance=self._diff_pos_tolerance,
