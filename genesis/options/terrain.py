@@ -12,7 +12,7 @@ import numpy as np
 from pydantic import ConfigDict, field_validator
 
 import genesis as gs
-import genesis.utils.terrain as tu
+import genesis.utils.geom as gu
 from genesis.typing import FGridArrayType, NonNegativeFloat, PositiveFloat, PositiveInt, ValidFloat
 from genesis.utils.terrain import HeightFieldGrid
 
@@ -20,19 +20,7 @@ from .options import Options
 
 
 class HeightField(Options):
-    """Base class of the height fields a terrain is made of.
-
-    A user defines a height field by subclassing this class and overriding 'sample', which returns the height (m) of
-    every sample of the grid it is given. The random numbers it draws come from the generator it is given, so the seed
-    of the terrain decides them::
-
-        class Ridges(gs.options.terrain.HeightField):
-            spacing: float = 0.5
-            height: float = 0.08
-
-            def sample(self, grid, rng):
-                return self.height * (np.sin(2.0 * np.pi * grid.x / self.spacing) > 0.0)
-    """
+    """Base class of the height fields a terrain is made of."""
 
     # Frozen, since assigning a field skips the validators
     model_config = ConfigDict(frozen=True)
@@ -52,8 +40,7 @@ class HeightField(Options):
     def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
         """Raise when the height field cannot sample a grid of this shape and spacing.
 
-        The terrain calls it as it is created, before any height is sampled. A user height field whose options constrain
-        the grid overrides it.
+        The terrain calls it as it is created, before any height is sampled.
 
         Parameters
         ----------
@@ -86,7 +73,37 @@ class Fractal(HeightField):
     scale: ValidFloat = 5.0
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.fractal_heights(grid.x.shape, self.levels, self.scale, rng)
+        n_rows, n_cols = grid.x.shape
+        heights = np.zeros(grid.x.shape, dtype=gs.np_float)
+        # An octave refines the samples on a grid of spacing 'step' that the coarser grid of spacing '2 * step' lacks.
+        # Each one averages the samples of the coarser grid around it, two along an edge and four at the center of a
+        # cell, so the samples of one octave are refined together.
+        for level in range(1, self.levels + 1):
+            step = 2 ** (self.levels - level)
+            i_r, i_c = np.meshgrid(np.arange(0, n_rows, step), np.arange(0, n_cols, step), indexing="ij")
+            offset_r, offset_c = step * (i_r // step % 2), step * (i_c // step % 2)
+            is_refined = (offset_r > 0) | (offset_c > 0)
+            i_r, i_c, offset_r, offset_c = i_r[is_refined], i_c[is_refined], offset_r[is_refined], offset_c[is_refined]
+            heights_sum = np.zeros(i_r.shape, dtype=gs.np_float)
+            n_neighbors = np.zeros(i_r.shape, dtype=gs.np_int)
+            # The neighbors past the far border are left out, and a zero offset names one neighbor rather than two
+            for i_r_nb, is_r_valid in (
+                (i_r - offset_r, True),
+                (i_r + offset_r, (offset_r > 0) & (i_r + offset_r < n_rows)),
+            ):
+                for i_c_nb, is_c_valid in (
+                    (i_c - offset_c, True),
+                    (i_c + offset_c, (offset_c > 0) & (i_c + offset_c < n_cols)),
+                ):
+                    is_valid = is_r_valid & is_c_valid
+                    heights_sum += np.where(
+                        is_valid, heights[np.minimum(i_r_nb, n_rows - 1), np.minimum(i_c_nb, n_cols - 1)], 0.0
+                    )
+                    n_neighbors += is_valid
+            # The samples are drawn in row-major order, as the boolean mask lists them
+            noise = rng.uniform(-1.0, 1.0, i_r.shape)
+            heights[i_r, i_c] = heights_sum / n_neighbors + self.scale * 2 ** (-level) * noise
+        return heights
 
 
 class RandomUniform(HeightField):
@@ -125,15 +142,17 @@ class RandomUniform(HeightField):
             )
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.random_uniform_heights(
-            grid.x.shape,
-            grid.horizontal_scale,
-            self.min_height,
-            self.max_height,
-            self.step,
-            self.downsampled_scale,
-            rng,
+        extent_x, extent_y = (n * grid.horizontal_scale for n in grid.x.shape)
+        heights_choice = self.min_height + self.step * np.arange(
+            int((self.max_height - self.min_height) / self.step + gs.EPS) + 1
         )
+        n_coarse = (int(extent_x / self.downsampled_scale), int(extent_y / self.downsampled_scale))
+        heights_coarse = rng.choice(heights_choice, n_coarse)
+        x_coarse = np.linspace(0.0, extent_x, heights_coarse.shape[0])
+        y_coarse = np.linspace(0.0, extent_y, heights_coarse.shape[1])
+        x, y = np.linspace(0.0, extent_x, grid.x.shape[0]), np.linspace(0.0, extent_y, grid.x.shape[1])
+        heights_y = gu.cubic_spline_1d(y_coarse, heights_coarse.T, y).T
+        return gu.cubic_spline_1d(x_coarse, heights_y, x)
 
 
 class Sloped(HeightField):
@@ -148,7 +167,9 @@ class Sloped(HeightField):
     slope: ValidFloat = -0.5
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.sloped_heights(grid.x.shape, grid.horizontal_scale, self.slope)
+        n_rows = grid.x.shape[0]
+        rise = self.slope * grid.horizontal_scale * n_rows
+        return np.broadcast_to(rise * np.arange(n_rows)[:, None] / n_rows, grid.x.shape).copy()
 
 
 class PyramidSloped(HeightField):
@@ -166,7 +187,15 @@ class PyramidSloped(HeightField):
     platform_size: NonNegativeFloat = 1.0
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.pyramid_sloped_heights(grid.x.shape, grid.horizontal_scale, self.slope, self.platform_size)
+        n_rows, n_cols = grid.x.shape
+        center_x, center_y = n_rows // 2, n_cols // 2
+        ramp_x = (center_x - np.abs(center_x - np.arange(n_rows))) / center_x
+        ramp_y = (center_y - np.abs(center_y - np.arange(n_cols))) / center_y
+        rise = self.slope * grid.horizontal_scale * (n_rows / 2)
+        heights = rise * ramp_x[:, None] * ramp_y[None, :]
+        platform_half = int(self.platform_size / grid.horizontal_scale / 2)
+        height_platform = heights[center_x - platform_half, center_y - platform_half]
+        return np.clip(heights, min(height_platform, 0.0), max(height_platform, 0.0))
 
 
 class DiscreteObstacles(HeightField):
@@ -197,16 +226,25 @@ class DiscreteObstacles(HeightField):
             gs.raise_exception(f"'min_size' ({self.min_size}) exceeds 'max_size' ({self.max_size}).")
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.discrete_obstacles_heights(
-            grid.x.shape,
-            grid.horizontal_scale,
-            self.max_height,
-            self.min_size,
-            self.max_size,
-            self.num_rects,
-            self.platform_size,
-            rng,
-        )
+        n_rows, n_cols = grid.x.shape
+        min_size_samples = int(self.min_size / grid.horizontal_scale)
+        max_size_samples = int(self.max_size / grid.horizontal_scale)
+        widths_choice = np.arange(min(min_size_samples, n_rows - 1), min(max_size_samples, n_rows - 1) + 1, 4)
+        lengths_choice = np.arange(min(min_size_samples, n_cols - 1), min(max_size_samples, n_cols - 1) + 1, 4)
+        heights_choice = self.max_height * np.array((-1.0, -0.5, 0.5, 1.0))
+        heights = np.zeros(grid.x.shape, dtype=gs.np_float)
+        # A later obstacle overwrites the ones it overlaps, so the obstacles are laid in sequence
+        for _ in range(self.num_rects):
+            width, length = rng.choice(widths_choice), rng.choice(lengths_choice)
+            height = rng.choice(heights_choice)
+            start_x = rng.choice(np.arange(0, n_rows - width, 4))
+            start_y = rng.choice(np.arange(0, n_cols - length, 4))
+            heights[start_x : start_x + width, start_y : start_y + length] = height
+        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
+        cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+        heights[rows, cols] = 0.0
+        return heights
 
 
 class Wave(HeightField):
@@ -224,7 +262,12 @@ class Wave(HeightField):
     amplitude: ValidFloat = 0.1
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.wave_heights(grid.x.shape, self.num_waves, self.amplitude)
+        n_rows, n_cols = grid.x.shape
+        if self.num_waves <= 0.0:
+            return np.zeros(grid.x.shape, dtype=gs.np_float)
+        wavenumber = 2.0 * np.pi * self.num_waves / n_cols
+        waves_x, waves_y = np.sin(wavenumber * np.arange(n_rows)), np.cos(wavenumber * np.arange(n_cols))
+        return 0.5 * self.amplitude * (waves_x[:, None] + waves_y)
 
 
 class Stairs(HeightField):
@@ -248,7 +291,11 @@ class Stairs(HeightField):
             )
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.stairs_heights(grid.x.shape, grid.horizontal_scale, self.step_width, self.step_height)
+        n_rows = grid.x.shape[0]
+        step_samples = int(self.step_width / grid.horizontal_scale)
+        i_step = np.arange(n_rows) // step_samples
+        heights_x = np.where(i_step < n_rows // step_samples, self.step_height * (i_step + 1), 0.0)
+        return np.broadcast_to(heights_x[:, None], grid.x.shape).copy()
 
 
 class PyramidStairs(Stairs):
@@ -267,13 +314,18 @@ class PyramidStairs(Stairs):
     platform_size: NonNegativeFloat = 1.0
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.pyramid_stairs_heights(
-            grid.x.shape,
-            grid.horizontal_scale,
-            self.step_width,
-            self.step_height,
-            self.platform_size,
-        )
+        n_rows, n_cols = grid.x.shape
+        step_samples = int(self.step_width / grid.horizontal_scale)
+        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        # Step k spans the samples at least k steps from every border, and the stairs stop at the first step whose inner
+        # side spans no more than the platform
+        gap = min(grid.x.shape) - platform_samples
+        n_steps = (gap - 1) // (2 * step_samples) + 1 if gap > 0 else 0
+        i_x, i_y = np.arange(n_rows), np.arange(n_cols)
+        steps_x = np.minimum(i_x, n_rows - 1 - i_x) // step_samples
+        steps_y = np.minimum(i_y, n_cols - 1 - i_y) // step_samples
+        i_step = np.minimum(np.minimum(steps_x[:, None], steps_y[None, :]), n_steps)
+        return self.step_height * i_step
 
 
 class SteppingStones(HeightField):
@@ -303,15 +355,33 @@ class SteppingStones(HeightField):
             )
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.stepping_stones_heights(
-            grid.x.shape,
-            grid.horizontal_scale,
-            self.stone_size,
-            self.stone_distance,
-            self.max_height,
-            self.platform_size,
-            rng,
-        )
+        # The gaps sink deep enough to read as holes
+        DEPTH = -10.0
+        stone_samples = int(self.stone_size / grid.horizontal_scale)
+        period = stone_samples + int(self.stone_distance / grid.horizontal_scale)
+        # The rows of stones run across the shorter axis, so the samples are laid out with that axis first
+        is_transposed = grid.x.shape[0] > grid.x.shape[1]
+        n_across, n_along = grid.x.shape[::-1] if is_transposed else grid.x.shape
+        heights = np.full((n_across, n_along), DEPTH, dtype=gs.np_float)
+        i_across = np.arange(n_across)
+        for start_along in range(0, n_along, period):
+            offset = rng.integers(0, stone_samples)
+            # The stone before the offset fills the samples up to one gap before the first whole stone
+            i_stone = np.where(i_across < offset, 0, (i_across - offset) // period + 1)
+            is_stone = (i_across < offset - (period - stone_samples)) | (
+                (i_across >= offset) & ((i_across - offset) % period < stone_samples)
+            )
+            heights_row = rng.uniform(-self.max_height, self.max_height, i_stone[-1] + 1)[i_stone]
+            along = slice(start_along, start_along + stone_samples)
+            heights[:, along] = np.where(is_stone[:, None], heights_row[:, None], heights[:, along])
+        if is_transposed:
+            heights = heights.T
+        n_rows, n_cols = grid.x.shape
+        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
+        cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+        heights[rows, cols] = 0.0
+        return heights
 
 
 class SampledHeightField(HeightField):
