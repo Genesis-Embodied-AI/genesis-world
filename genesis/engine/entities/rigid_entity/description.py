@@ -57,6 +57,16 @@ POSE_EPS = 1e-9
 # Resolution of the signed distance field of a primitive, which resolves its shape exactly whatever its size
 PRIMITIVE_SDF_MAX_RES = 32
 
+# The types of geom shaped as a primitive of the dimensions its data states (see 'mu.PrimitiveAsset')
+PRIMITIVE_GEOM_TYPES = (
+    GEOM_TYPE.PLANE,
+    GEOM_TYPE.SPHERE,
+    GEOM_TYPE.ELLIPSOID,
+    GEOM_TYPE.CYLINDER,
+    GEOM_TYPE.CAPSULE,
+    GEOM_TYPE.BOX,
+)
+
 # Friction coefficients of a geom whose options and asset both leave them unset
 DEFAULT_FRICTION = 1.0
 DEFAULT_FRICTION_TORSIONAL = 0.005
@@ -76,6 +86,9 @@ class RigidVisGeomDescription(BaseRigidGeomDescription):
     """Describe one geometry a link is drawn with: where it sits on the link, and the mesh drawn there."""
 
     vmesh: "gs.Mesh"
+    # What the geom is loaded from, which post-processing leaves as is, None for a mesh computed in memory (see
+    # 'mu.GeomAsset')
+    asset: "mu.GeomAsset | None"
     dynamic_vertices: DynamicVertices | None = None
 
 
@@ -170,6 +183,8 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     friction_torsional: float
     friction_rolling: float
     sol_params: np.ndarray
+    # What the geoms that post-processing turned into this geom are loaded from (see 'mu.GeomAsset')
+    assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
 
@@ -773,7 +788,11 @@ class KinematicEntityDescription(EntityDescription):
         if morph.visualization:
             g_infos.append(
                 dict(
-                    contype=0, conaffinity=0, vmesh=gs.Mesh.from_trimesh(tmesh, surface=self.surface, metadata=metadata)
+                    contype=0,
+                    conaffinity=0,
+                    vmesh=gs.Mesh.from_trimesh(tmesh, surface=self.surface, metadata=metadata),
+                    type=geom_type,
+                    data=geom_data,
                 )
             )
         if (morph.contype or morph.conaffinity) and morph.collision:
@@ -872,6 +891,8 @@ class KinematicEntityDescription(EntityDescription):
                 else:
                     tmesh = trimesh.util.concatenate([submesh.trimesh for submesh in group])
                     mesh = gs.Mesh.from_trimesh(mesh=tmesh, surface=gs.surfaces.Collision())
+                # A geom concatenating meshes holds what each of them is loaded from, as a merged geom does
+                group_assets = (submesh.metadata.get("asset") for submesh in group)
                 g_infos.append(
                     dict(
                         contype=morph.contype,
@@ -881,6 +902,7 @@ class KinematicEntityDescription(EntityDescription):
                         sol_params=gu.default_solver_params(),
                         pos=gu.zero_pos(),
                         quat=gu.identity_quat(),
+                        assets=tuple(asset for asset in group_assets if asset is not None),
                     )
                 )
 
@@ -1428,20 +1450,37 @@ class KinematicEntityDescription(EntityDescription):
         links_g_infos: list[list[dict[str, Any]]],
         resolution: Resolution,
     ) -> None:
-        """Write into the parsed visual geoms of one morph the surface and the DynamicVertices they take.
+        """Record what the parsed geoms of one morph are loaded from, and write the surface and the DynamicVertices of
+        its visual geoms.
 
         A value set through ``select`` overrides the surface and the DynamicVertices of the entity, and a surface given
         as None keeps that of the entity. The values are written before post-processing, so that every piece of a geom
         takes them. 'links_path' holds the names from the tree root down to each link. Each heterogeneous variant holds
         what the entity selects: a selection holding no geom of the morph raises.
         """
-        vg_infos, vgeoms_link_idx = [], []
+        cg_infos, vg_infos, vgeoms_link_idx = [], [], []
         for i_l, link_g_infos in enumerate(links_g_infos):
             for g_info in link_g_infos:
-                if morph.visualization and not (g_info["contype"] or g_info["conaffinity"]):
+                is_col = g_info["contype"] or g_info["conaffinity"]
+                if morph.collision and is_col:
+                    cg_infos.append(g_info)
+                if morph.visualization and not is_col:
                     g_info["dynamic_vertices"] = self.spec.dynamic_vertices
                     vg_infos.append(g_info)
                     vgeoms_link_idx.append(i_l)
+        # What each geom of the morph is loaded from, which the geoms built from it record (see 'mu.GeomAsset'): the
+        # primitive shape it states, else the asset its parser loads its mesh from, nothing for a mesh computed in
+        # memory. A collision geom concatenating meshes already holds theirs.
+        for kind_g_infos, mesh_key in ((cg_infos, "mesh"), (vg_infos, "vmesh")):
+            for g_info in kind_g_infos:
+                if g_info.get("type") in PRIMITIVE_GEOM_TYPES and g_info.get("data") is not None:
+                    asset = mu.PrimitiveAsset(g_info["type"], tuple(map(float, g_info["data"])))
+                else:
+                    asset = g_info[mesh_key].metadata.get("asset")
+                if mesh_key == "vmesh":
+                    g_info["asset"] = asset
+                else:
+                    g_info.setdefault("assets", () if asset is None else (asset,))
         patches = [patch for patch in self.spec.patches if isinstance(patch.options, gs.options.VGeom)]
         if not patches:
             return
@@ -1524,7 +1563,7 @@ class KinematicEntityDescription(EntityDescription):
 
             cg_infos = []
             for (convexify, decimate, threshold), options_cg_infos in cg_infos_by_options:
-                cg_infos += mu.postprocess_collision_geoms(
+                for cg_info in mu.postprocess_collision_geoms(
                     options_cg_infos,
                     decimate,
                     morph.decimate_face_num,
@@ -1533,7 +1572,12 @@ class KinematicEntityDescription(EntityDescription):
                     threshold,
                     morph.coacd_options,
                     morph.watertighten,
-                )
+                ):
+                    sources_idx = cg_info.pop("sources_idx")
+                    cg_info["assets"] = tuple(
+                        dict.fromkeys(asset for i_g in sources_idx for asset in options_cg_infos[i_g]["assets"])
+                    )
+                    cg_infos.append(cg_info)
 
         # Randomize collision mesh colors. This is especially useful to check convex decomposition.
         for g_info in cg_infos:
@@ -1864,6 +1908,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                     friction_torsional=friction_torsional,
                     friction_rolling=friction_rolling,
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
+                    assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
                     sdf=SignedDistanceFieldDescription.from_geometry(
                         g_info["mesh"],

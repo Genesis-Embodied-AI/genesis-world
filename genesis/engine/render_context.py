@@ -20,14 +20,7 @@ import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
 from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
-from genesis.typing import (
-    PositiveVec2FType,
-    PositiveVec3FType,
-    UnitIntervalVec4Type,
-    UnitVec3FType,
-    UnitVec4FType,
-    Vec3FType,
-)
+from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
 from genesis.utils.misc import (
     BuildableMixin,
     assign_indexed_tensor,
@@ -101,68 +94,6 @@ class SegmentationKeys(NamedTuple):
     geom: int | GeomKey | MeshKey
     """The key of the part at the geom level, for a part without links the index of its entity (particles) or the key of
     its mesh (FEM)."""
-
-
-class TexturePaths(NamedTuple):
-    """The files shipped with Genesis holding the textures of a surface, None for a texture of another origin."""
-
-    diffuse: str | None
-    normal: str | None
-    emissive: str | None
-
-
-class PrimitiveAsset(NamedTuple):
-    """The primitive shape a mesh is made from, as the morph making it states it."""
-
-    geom_type: gs.GEOM_TYPE
-    """The type of the primitive shape."""
-    size: tuple[float, ...]
-    """The size of the primitive shape."""
-
-
-class MeshSource(NamedTuple):
-    """The origin of the vertices of a mesh loaded unmodified from a file or made from a primitive shape."""
-
-    file: str | None
-    """The file holding the mesh, None for a mesh made from a primitive shape."""
-    is_zup: bool
-    """Whether the file states its vertices with the z axis up."""
-    primitive: PrimitiveAsset | None
-    """The primitive shape the mesh is made from, None for a mesh loaded from a file."""
-    scale: PositiveVec3FType
-    """The scale applied to the vertices."""
-    is_visual_overwritten: bool
-    """Whether the surface replaces the materials of the file."""
-    textures_path: TexturePaths
-    """The files of the textures of the surface shipped with Genesis."""
-
-
-class EntityAsset(NamedTuple):
-    """The file an entity is loaded from, holding the meshes of all its links, which its meshes share."""
-
-    file: str
-    """The file the entity is loaded from."""
-    is_zup: bool
-    """Whether the file states its vertices with the z axis up."""
-    is_merged: bool
-    """Whether the fixed links of the file were merged into their parent."""
-    scale: PositiveVec3FType
-    """The scale the entity places the file at as the scene builds."""
-    pos: Vec3FType
-    """The position the entity places the file at as the scene builds."""
-    quat: UnitVec4FType
-    """The orientation the entity places the file at as the scene builds."""
-
-
-class MeshAsset(NamedTuple):
-    """The place of a mesh in the file its entity is loaded from."""
-
-    entity: EntityAsset
-    """The file the entity of the mesh is loaded from."""
-    link_name: str
-    """The link holding the mesh."""
-    index: int
-    """The position of the mesh among the visual meshes of its link."""
 
 
 class ShapeRoles(NamedTuple):
@@ -301,11 +232,11 @@ class MeshGeometry:
     surface alone."""
     seg_keys: SegmentationKeys | None = None
     """The segmentation keys of the mesh, None for a marker."""
-    source: MeshSource | None = None
-    """Where the vertices of the mesh come from, None whenever 'asset' is."""
-    asset: MeshAsset | None = None
-    """The place of the mesh in the file its entity is loaded from, for a renderer loading the meshes from their files.
-    None for a mesh computed in memory, of an entity whose meshes are drawn apart, or of the debug representation."""
+    asset: "mu.GeomAsset | None" = None
+    """What a renderer may load the mesh from, None for a mesh computed in memory, a marker or the debug
+    representation."""
+    is_visual_overwritten: bool = False
+    """Whether the surface replaces the materials the asset gives the mesh."""
     floor: Floor | None = None
     """The plane the mesh stands for, None for another mesh."""
     verts_ref: ArrayRef = dataclasses.field(kw_only=True, repr=False)
