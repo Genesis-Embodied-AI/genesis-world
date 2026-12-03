@@ -1870,7 +1870,7 @@ def func_contact_mpr_terrain(
                 contact_pos_0, penetration_0 = contact_pos_win, penetration_win
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
                 n_tilts = 0
-                if i_pass == 0 and multi_contact and normal_0.norm() > 0.5:
+                if multi_contact and normal_0.norm() > 0.5:
                     n_tilts = N_PERTURBATIONS
                 normal_0_world = gu.qd_transform_by_quat(normal_0, gb_quat)
                 axis_0, axis_1 = func_contact_orthogonals(
