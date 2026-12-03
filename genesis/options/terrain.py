@@ -1,10 +1,3 @@
-"""The height fields a terrain is made of, each sampling its heights on the grid its parent hands it.
-
-A height field is a pattern fully specified by its own options. Where it stands, how finely it is sampled and which
-random numbers it draws come from the ``gs.morphs.Terrain`` holding it, or from the height field combining it with
-others, such as ``TiledHeightField``.
-"""
-
 from abc import abstractmethod
 from typing import Any, NamedTuple
 
