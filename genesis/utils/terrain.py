@@ -75,21 +75,6 @@ def parse_terrain(morph: Terrain, surface):
             dtype=gs.np_float,
         )
 
-        downsampled_scale = morph.horizontal_scale
-        if any("random_uniform_terrain" in row for row in morph.subterrain_types):
-            downsampled_scale = morph.subterrain_params["random_uniform_terrain"]["downsampled_scale"]
-            if downsampled_scale is None:
-                downsampled_scale = morph.horizontal_scale
-            # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
-            subterrain_extent = min(subterrain_rows, subterrain_cols) * morph.horizontal_scale
-            if int(subterrain_extent / downsampled_scale) < 2:
-                downsampled_scale_clamped = 0.5 * subterrain_extent * (1.0 - gs.EPS)
-                gs.logger.warning(
-                    f"'downsampled_scale' ({downsampled_scale}) of 'random_uniform_terrain' exceeds half the extent "
-                    f"of the subterrain ({subterrain_extent}). Clamping it to {downsampled_scale_clamped}."
-                )
-                downsampled_scale = downsampled_scale_clamped
-
         for i, j in zip(*map(np.ravel, np.meshgrid(*map(range, morph.n_subterrains), indexing="ij"))):
             subterrain_type = morph.subterrain_types[i][j]
             params = morph.subterrain_params[subterrain_type]
@@ -117,7 +102,7 @@ def parse_terrain(morph: Terrain, surface):
                     min_height=params.get("min_height", -0.1),
                     max_height=params.get("max_height", 0.1),
                     step=params.get("step", 0.1),
-                    downsampled_scale=downsampled_scale,
+                    downsampled_scale=params["downsampled_scale"],
                 )
             elif subterrain_type == "sloped_terrain":
                 subterrain = isaacgym_terrain_utils.sloped_terrain(

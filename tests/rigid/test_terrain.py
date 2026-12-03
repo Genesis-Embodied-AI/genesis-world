@@ -295,7 +295,7 @@ def test_subterrain_parameters(show_viewer):
             horizontal_scale=0.5,
             vertical_scale=VERTICAL_SCALE,
             subterrain_types=[["random_uniform_terrain"]],
-            subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 1.5}},
+            subterrain_parameters={"random_uniform_terrain": {"downsampled_scale": 3.0}},
         )
     )
     height_coarse = terrain_coarse.geoms[0].metadata["height_field"]
