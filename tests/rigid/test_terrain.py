@@ -70,7 +70,6 @@ def test_generation(show_viewer):
         pos=TERRAIN_OFFSET,
         size=(TERRAIN_SIZE, TERRAIN_SIZE),
         horizontal_scale=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
-        vertical_scale=0.05,
         height_field=gs.options.terrain.TiledHeightField(TERRAIN_PATTERN),
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
@@ -128,7 +127,6 @@ def test_discrete_obstacles():
         gs.morphs.Terrain(
             size=(6.0, 6.0),
             horizontal_scale=0.5,
-            vertical_scale=0.25,
             height_field=gs.options.terrain.DiscreteObstacles(
                 max_height=1.0,
                 platform_size=1.0,
@@ -139,7 +137,7 @@ def test_discrete_obstacles():
     heights = terrain.heights
     platform = heights[5:7, 5:7]
 
-    # The obstacles rise or sink by 'max_height' or half of it, rounded to 'vertical_scale'
+    # The obstacles rise or sink by 'max_height' or half of it
     assert (np.abs(heights) > gs.EPS).any()
     assert (np.abs(heights[..., None] - np.array((-1.0, -0.5, 0.0, 0.5, 1.0))) < gs.EPS).any(axis=-1).all()
     assert (np.abs(platform) < gs.EPS).all()
@@ -298,7 +296,7 @@ def test_height_fields(show_viewer):
     # The stones rise or sink by up to 'max_height', and the gaps between them sit at the depth of the holes
     is_gap = np.abs(heights_stones + 10.0) < gs.EPS
     assert is_gap.any()
-    assert (np.abs(heights_stones[~is_gap]) < 0.2 + 0.005 + gs.EPS).all()
+    assert (np.abs(heights_stones[~is_gap]) < 0.2 + gs.EPS).all()
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'horizontal_scale'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
@@ -306,11 +304,6 @@ def test_height_fields(show_viewer):
         gs.morphs.Terrain(
             height_field=gs.options.terrain.SampledHeightField(heights=np.zeros((5, 5))),
             size=(2.0, 2.0),
-            horizontal_scale=0.25,
-        )
-    with pytest.raises(gs.GenesisException, match="differs from the spacing of the samples"):
-        gs.morphs.Terrain(
-            height_field=gs.options.terrain.SampledHeightField(heights=np.zeros((5, 5)), horizontal_scale=0.5),
             horizontal_scale=0.25,
         )
     with pytest.raises(gs.GenesisException, match="exceeds 'max_height'"):

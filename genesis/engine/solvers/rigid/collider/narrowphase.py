@@ -1483,7 +1483,7 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
     Cell (r, c) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has the corners
     (r, c), (r + 1, c), (r, c + 1) and triangle 1 the corners (r + 1, c), (r, c + 1), (r + 1, c + 1).
     """
-    sh = collider_info.terrain_scale[0]
+    sh = collider_info.terrain_horizontal_scale[None]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_p in qd.static(range(3)):
         r_v = r + (i_sub + i_p) % 2
@@ -1504,7 +1504,7 @@ def func_terrain_face(point: qd.types.vector(3), collider_info: ColliderInfo, to
     A point within the tolerance of the border of the samples lies over the cell at the border, so that a face of a geom
     resting along the border keeps its support there.
     """
-    sh = collider_info.terrain_scale[0]
+    sh = collider_info.terrain_horizontal_scale[None]
     u = (point[0] - collider_info.terrain_xyz_maxmin[3]) / sh
     v = (point[1] - collider_info.terrain_xyz_maxmin[4]) / sh
     u_tol = tolerance / sh
@@ -1648,7 +1648,7 @@ def func_contact_mpr_terrain(
     if not is_return:
         # The samples under the bounds span rows r_min to r_max and columns c_min to c_max, both included, which leaves
         # no cell when the bounds lie entirely past the last sample
-        sh = collider_info.terrain_scale[0]
+        sh = collider_info.terrain_horizontal_scale[None]
         r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
         r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
         c_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / sh))

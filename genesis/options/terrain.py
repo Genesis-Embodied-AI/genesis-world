@@ -111,7 +111,6 @@ class RandomUniform(HeightField):
         return tu.random_uniform_heights(
             grid.x.shape,
             grid.horizontal_scale,
-            grid.vertical_scale,
             self.min_height,
             self.max_height,
             self.step,
@@ -132,7 +131,7 @@ class Sloped(HeightField):
     slope: ValidFloat = -0.5
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.sloped_heights(grid.x.shape, grid.horizontal_scale, grid.vertical_scale, self.slope)
+        return tu.sloped_heights(grid.x.shape, grid.horizontal_scale, self.slope)
 
 
 class PyramidSloped(HeightField):
@@ -150,9 +149,7 @@ class PyramidSloped(HeightField):
     platform_size: NonNegativeFloat = 1.0
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.pyramid_sloped_heights(
-            grid.x.shape, grid.horizontal_scale, grid.vertical_scale, self.slope, self.platform_size
-        )
+        return tu.pyramid_sloped_heights(grid.x.shape, grid.horizontal_scale, self.slope, self.platform_size)
 
 
 class DiscreteObstacles(HeightField):
@@ -186,7 +183,6 @@ class DiscreteObstacles(HeightField):
         return tu.discrete_obstacles_heights(
             grid.x.shape,
             grid.horizontal_scale,
-            grid.vertical_scale,
             self.max_height,
             self.min_size,
             self.max_size,
@@ -229,9 +225,7 @@ class Stairs(HeightField):
     step_height: ValidFloat = -0.1
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        return tu.stairs_heights(
-            grid.x.shape, grid.horizontal_scale, grid.vertical_scale, self.step_width, self.step_height
-        )
+        return tu.stairs_heights(grid.x.shape, grid.horizontal_scale, self.step_width, self.step_height)
 
 
 class PyramidStairs(HeightField):
@@ -255,7 +249,6 @@ class PyramidStairs(HeightField):
         return tu.pyramid_stairs_heights(
             grid.x.shape,
             grid.horizontal_scale,
-            grid.vertical_scale,
             self.step_width,
             self.step_height,
             self.platform_size,
@@ -286,7 +279,6 @@ class SteppingStones(HeightField):
         return tu.stepping_stones_heights(
             grid.x.shape,
             grid.horizontal_scale,
-            grid.vertical_scale,
             self.stone_size,
             self.stone_distance,
             self.max_height,
@@ -301,22 +293,12 @@ class SampledHeightField(HeightField):
     Parameters
     ----------
     heights : array-like
-        The height (m) of every sample, one row per sample along x.
-    horizontal_scale : float or None, optional
-        The distance (m) between two neighbouring samples, which must match the one of the grid. None takes the one of
-        the grid. Defaults to None.
+        The height (m) of every sample, one row per sample along x, spaced by the horizontal scale of the terrain.
     """
 
     heights: FGridArrayType
-    horizontal_scale: PositiveFloat | None = None
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        if self.horizontal_scale is not None and not np.isclose(
-            self.horizontal_scale, grid.horizontal_scale, atol=gs.EPS
-        ):
-            gs.raise_exception(
-                f"The samples are spaced by {self.horizontal_scale} m and the grid by {grid.horizontal_scale} m."
-            )
         if self.heights.shape != grid.x.shape:
             gs.raise_exception(f"The samples {self.heights.shape} differ in shape from the grid {grid.x.shape}.")
         return self.heights
@@ -374,7 +356,6 @@ class TiledHeightField(HeightField):
                 grid.x[rows, cols] - grid.x[rows.start, 0],
                 grid.y[rows, cols] - grid.y[0, cols.start],
                 grid.horizontal_scale,
-                grid.vertical_scale,
             )
             heights[rows, cols] = np.maximum(heights[rows, cols], self.tiles[i_r][i_c].sample(grid_tile, rng_tile))
         return heights

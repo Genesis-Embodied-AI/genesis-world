@@ -1346,10 +1346,7 @@ class Terrain(Morph):
         the samples of a ``SampledHeightField``, and to (36.0, 36.0) otherwise.
     horizontal_scale : float, optional
         The distance (m) between two neighbouring samples. A finer grid follows the height field more closely, at the
-        cost of memory and collision checking growing with the number of samples. Defaults to the spacing of the
-        samples of a ``SampledHeightField`` that states one, and to 0.25 otherwise.
-    vertical_scale : float, optional
-        The height step (m) the built-in height fields round their heights to. Defaults to 0.005.
+        cost of memory and collision checking growing with the number of samples. Defaults to 0.25.
     uv_scale : float, optional
         The scale of the UV mapping for the terrain. Defaults to 1.0.
     height_field : HeightField, optional
@@ -1362,8 +1359,7 @@ class Terrain(Morph):
 
     batch_fixed_verts: StrictBool = False
     size: PositiveVec2FType | None = None
-    horizontal_scale: PositiveFloat | None = None
-    vertical_scale: PositiveFloat = 0.005
+    horizontal_scale: PositiveFloat = 0.25
     uv_scale: PositiveFloat = 1.0
     height_field: terrain.HeightField = Field(
         default_factory=lambda: terrain.TiledHeightField(
@@ -1397,9 +1393,11 @@ class Terrain(Morph):
                 "An array as 'height_field' is deprecated. Use 'gs.options.terrain.SampledHeightField(heights=...)' "
                 "instead, its heights in meters."
             )
-            vertical_scale = data.get("vertical_scale", cls.model_fields["vertical_scale"].default)
+            vertical_scale = data.get("vertical_scale", 0.005)
             heights = terrain.SampledHeightField(heights=height_field).heights
             data["height_field"] = terrain.SampledHeightField(heights=vertical_scale * heights)
+        if data.pop("vertical_scale", None) is not None:
+            gs.logger.warning("'vertical_scale' is deprecated and has no effect, the heights being in meters.")
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
         if any(key in data for key in subterrain_keys):
             gs.logger.warning(
@@ -1467,26 +1465,13 @@ class Terrain(Morph):
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         if isinstance(self.height_field, terrain.SampledHeightField):
-            horizontal_scale_samples = self.height_field.horizontal_scale
-            if self.horizontal_scale is None:
-                self.horizontal_scale = 0.25 if horizontal_scale_samples is None else horizontal_scale_samples
-            elif horizontal_scale_samples is not None and not np.isclose(
-                self.horizontal_scale, horizontal_scale_samples, atol=gs.EPS
-            ):
-                gs.raise_exception(
-                    f"'horizontal_scale' ({self.horizontal_scale}) differs from the spacing of the samples "
-                    f"({horizontal_scale_samples})."
-                )
             size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.horizontal_scale).tolist())
             if self.size is None:
                 self.size = size_samples
             elif not np.allclose(self.size, size_samples, atol=gs.EPS):
                 gs.raise_exception(f"'size' ({self.size}) differs from the extent of the samples ({size_samples}).")
-        else:
-            if self.horizontal_scale is None:
-                self.horizontal_scale = 0.25
-            if self.size is None:
-                self.size = (36.0, 36.0)
+        elif self.size is None:
+            self.size = (36.0, 36.0)
         if not all(mu.is_approx_multiple(size_axis, self.horizontal_scale) for size_axis in self.size):
             gs.raise_exception(f"'size' ({self.size}) is no multiple of 'horizontal_scale' ({self.horizontal_scale}).")
         if self.seed is None:
