@@ -470,6 +470,62 @@ def test_dynamic_screw(swinging_spindle, show_viewer, tol):
     with pytest.raises(gs.GenesisException, match="max_dynamic_constraints"):
         rigid.add_weld_constraint(post_helix.base_link.idx, nut_helix.base_link.idx, envs_idx=[1])
 
+@pytest.mark.required
+def test_dynamic_screw_axial_load(show_viewer):
+    DT = 0.01
+    PITCH = 3e-3
+    FORCE = -20.0
+    N_STEPS = 100
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            enable_collision=False,
+        ),
+        show_viewer=show_viewer,
+    )
+    bolt = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.01, 0.01, 0.01),
+            fixed=True,
+        ),
+    )
+    nut = scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=0.02,
+            height=0.01,
+        ),
+        material=gs.materials.Rigid(
+            rho=7850.0,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    rigid = scene.rigid_solver
+    rigid.add_screw_constraint(
+        bolt.base_link.idx, nut.base_link.idx, axis=(0.0, 0.0, 1.0), pitch=PITCH, frictionloss=0.5, envs_idx=[0]
+    )
+    rigid.add_screw_constraint(bolt.base_link.idx, nut.base_link.idx, axis=(0.0, 0.0, 1.0), pitch=PITCH, envs_idx=[1])
+
+    z0 = nut.get_pos()[..., 2]
+    turn = torch.zeros_like(z0)
+    for _ in range(N_STEPS):
+        nut.base_link.apply_external_wrench(force=(0.0, 0.0, FORCE))
+        scene.step()
+        turn += nut.get_ang()[..., 2] * DT
+    travel = nut.get_pos()[..., 2] - z0
+    pitch_rad = PITCH / (2.0 * np.pi)
+    assert (nut.get_ang()[1, 2].abs() * DT > np.pi).all()
+
+    assert_allclose(travel, turn * pitch_rad, atol=2.0 * PITCH)
+    assert_allclose(travel[0], 0.0, atol=2.0 * PITCH)
+
+    mass = nut.get_links_mass()[0]
+    inertia = nut.get_links_inertia()[0, 2, 2]
+    accel = FORCE / (mass + inertia / pitch_rad**2)
+    assert_allclose(travel[1], accel * DT**2 * N_STEPS * (N_STEPS + 1) / 2, rtol=0.1)
 
 @pytest.mark.required
 def test_dynamic_weld_scene_reset():

@@ -425,6 +425,7 @@ class EqualitiesInfo(Data, kind=DataKind.INFO, shape=(CANDIDATE_EQUALITIES, ENVS
     # The data of a screw constraint, the largest one, sizes the entries of all equalities (see func_screw_frame in
     # constraint/solver.py)
     eq_data: qd.Tensor = field((float, 18))
+    eq_turn: qd.Tensor = field((float, 2), kind=DataKind.STATE)
     eq_type: qd.Tensor = field(int)
     sol_params: qd.Tensor = field((float, 7))
 

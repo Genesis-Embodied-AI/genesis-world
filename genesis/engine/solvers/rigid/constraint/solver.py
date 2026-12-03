@@ -1322,10 +1322,13 @@ def func_equality_link_rows(
         turn_wrapped = 2.0 * qd.atan2(
             axis_local.dot(gs.qd_vec3([quat_delta[1], quat_delta[2], quat_delta[3]])), quat_delta[0]
         )
-        turn = turn_wrapped
-        if qd.abs(pitch_sin) > EPS:
-            turn_travel = travel * pitch_cos / pitch_sin
-            turn = turn_wrapped + 2.0 * qd.math.pi * qd.floor((turn_travel - turn_wrapped) / (2.0 * qd.math.pi) + 0.5)
+        turn_prev = dyn_info.equalities.eq_turn[i_e, i_b][0]
+        turn = turn_prev
+        if turn_wrapped != dyn_info.equalities.eq_turn[i_e, i_b][1]:
+            spin = axis.dot(dyn_state.links.cd_ang[i_l2, i_b] - dyn_state.links.cd_ang[i_l1, i_b])
+            turn_pred = turn_prev + spin * rigid_info.substep_dt[None]
+            turn = turn_wrapped + 2.0 * qd.math.pi * qd.floor((turn_pred - turn_wrapped) / (2.0 * qd.math.pi) + 0.5)
+            dyn_info.equalities.eq_turn[i_e, i_b] = gs.qd_vec2([turn, turn_wrapped])
         # The swing is that rotation once its twist about the axis is removed, as twice the vector part of its
         # quaternion, which keeps growing with the swing angle up to a half turn.
         half_turn_wrapped = 0.5 * turn_wrapped
@@ -2256,6 +2259,7 @@ def kernel_add_dynamic_constraint(
             dyn_info.equalities.eq_data[i_e, i_b][i_4 + 6] = relpose[i_4]
         for i_t in qd.static(range(8)):
             dyn_info.equalities.eq_data[i_e, i_b][i_t + 10] = eq_data_tail[i_b_, i_t]
+        dyn_info.equalities.eq_turn[i_e, i_b] = gs.qd_vec2([0.0, 0.0])
 
         dyn_info.equalities.sol_params[i_e, i_b] = qd.Vector(
             [2 * rigid_info.substep_dt[None], 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]
@@ -2305,6 +2309,7 @@ def kernel_delete_dynamic_constraint(
                     dyn_info.equalities.eq_obj1id[i_e, i_b] = dyn_info.equalities.eq_obj1id[i_last, i_b]
                     dyn_info.equalities.eq_obj2id[i_e, i_b] = dyn_info.equalities.eq_obj2id[i_last, i_b]
                     dyn_info.equalities.eq_data[i_e, i_b] = dyn_info.equalities.eq_data[i_last, i_b]
+                    dyn_info.equalities.eq_turn[i_e, i_b] = dyn_info.equalities.eq_turn[i_last, i_b]
                     dyn_info.equalities.sol_params[i_e, i_b] = dyn_info.equalities.sol_params[i_last, i_b]
                 constraint_state.qd_n_equalities[i_b] = constraint_state.qd_n_equalities[i_b] - 1
 
