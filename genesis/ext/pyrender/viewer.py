@@ -1191,12 +1191,13 @@ class Viewer(pyglet.window.Window):
         finally:
             self._is_refreshing = False
 
-    def update_on_sim_step(self):
-        """Call the bindings of the keys held down and the plugins, once per step of the simulation."""
+    def update_on_sim_step(self, advanced):
+        """Call the bindings of the keys held down and the plugins, once per step of the simulation, which 'advanced' it
+        or not (see 'ViewerPlugin.update_on_sim_step')."""
         for symbol, modifiers in list(self._held_keys.keys()):
             self._call_keybind_callback(symbol, modifiers, KeyAction.HOLD)
         for plugin in self.plugins:
-            plugin.update_on_sim_step()
+            plugin.update_on_sim_step(advanced)
 
     def _update_instr_texts(self):
         """Update the instruction text based on current keybindings."""

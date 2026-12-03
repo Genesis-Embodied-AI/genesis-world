@@ -254,15 +254,13 @@ def test_runtime_plugin_toggle_and_pause():
     assert mouse in pyrender_viewer.plugins
     pyrender_viewer.on_draw()
 
-    # The plugin acts on bodies through physics, so it is active only while the simulation advances the step counter:
-    # advancing steps mark it running, while steps vetoed by an overlay pause mark it inactive and drop any held link.
+    # The plugin acts on bodies through physics, so it is active only while the simulation advances: advancing steps
+    # mark it running, while steps vetoed by an overlay pause mark it inactive and drop any held link.
     scene.step()
-    scene.step()
-    assert mouse._sim_running
+    assert mouse._is_sim_running
     overlay.interactive_scene.pause()
     scene.step()
-    scene.step()
-    assert not mouse._sim_running
+    assert not mouse._is_sim_running
     assert mouse._held_link is None
     # A paused step waits for the next refresh of the viewer, never for the simulation pace, so that the GUI stays
     # responsive while paused. The simulation pace is set to a period that no slowdown of the machine comes close to.
@@ -275,7 +273,7 @@ def test_runtime_plugin_toggle_and_pause():
     viewer.realtime_factor = None
     overlay.interactive_scene.resume()
     scene.step()
-    assert mouse._sim_running
+    assert mouse._is_sim_running
 
     # A reset asked for from the GUI is applied by the next step, which puts the scene back in its initial state and
     # does not advance it

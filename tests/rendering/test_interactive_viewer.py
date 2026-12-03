@@ -261,7 +261,7 @@ def test_default_plugin(n_envs, tmp_path):
     # which starts its period afresh, so that the step waits a whole period whatever its own work took, and a period
     # longer than the refresh of the viewer holds one refresh at least.
     class KeyPressOnStep(gs.vis.viewer_plugins.ViewerPlugin):
-        def update_on_sim_step(self):
+        def update_on_sim_step(self, advanced: bool):
             self.viewer.dispatch_event("on_key_press", Key._4, 0)
             self.scene.viewer.realtime_factor = DT / 0.5
 
@@ -441,7 +441,15 @@ def test_key_press(renderer_type, tmp_path, monkeypatch, renderer, png_snapshot)
     ],
 )
 def test_mouse_interaction_plugin(
-    n_envs, env_spacing, n_envs_per_row, target_env_idx, target_offset, use_visual_geom, use_force, monkeypatch
+    n_envs,
+    env_spacing,
+    n_envs_per_row,
+    target_env_idx,
+    target_offset,
+    use_visual_geom,
+    use_force,
+    lidded_box_and_slider_mjcf,
+    monkeypatch,
 ):
     DT = 0.01
     MASS = 100.0
@@ -455,6 +463,10 @@ def test_mouse_interaction_plugin(
     DECOY_Z = 0.5
     TARGET_SIZE = 0.2
     TARGET_Z = 1.5
+    LID_LANE_Y = -1.0
+    LID_SHIFT_Y = 0.4
+    WHEEL_LANE_Y = -1.75
+    ROBOT_LANE_Y = -2.0
     STACK_LANE_Y = 1.5
     KINEMATIC_LANE_Y = 2.0
     OPTOUT_LANE_Y = 2.5
@@ -466,7 +478,8 @@ def test_mouse_interaction_plugin(
     CONCURRENT_PROBES = 200
     RAY_T = 0.35
     target_offset = np.asarray(target_offset, dtype=gs.np_float)
-    CAM_POS = (target_offset[0], 0.6, 1.2)
+    CAM_POS = np.array((target_offset[0], 0.6, 1.2))
+    CAM_LOOKAT = np.array((target_offset[0], target_offset[1], target_offset[2] + BOX_LENGTH))
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -479,7 +492,7 @@ def test_mouse_interaction_plugin(
             run_in_thread=(sys.platform == "linux"),
             camera_pos=CAM_POS,
             # looking to the top of the box at the target env
-            camera_lookat=(target_offset[0], target_offset[1], target_offset[2] + BOX_LENGTH),
+            camera_lookat=CAM_LOOKAT,
             camera_fov=CAM_FOV,
         ),
         show_viewer=True,
@@ -498,7 +511,38 @@ def test_mouse_interaction_plugin(
             material=gs.materials.Rigid(
                 rho=MASS / (BOX_LENGTH**3),
             ),
+            surface=gs.surfaces.Default(
+                smooth=False,
+            ),
             use_visual_raycasting=True,
+        ),
+    )
+    # A slider, beside a box of the same size and mass made of a heavy base topped by a light lid turning about the
+    # vertical
+    lidded_box = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=lidded_box_and_slider_mjcf,
+            pos=(0.0, LID_LANE_Y, 0.0),
+        ),
+        surface=gs.surfaces.Default(
+            smooth=False,
+        ),
+    )
+    # A fixed-base arm reaching along its lane, which keeps it clear of the copies of the other envs
+    robot = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file="xml/franka_emika_panda/panda.xml",
+            pos=(0.0, ROBOT_LANE_Y, 0.0),
+            euler=(0.0, 0.0, -90.0),
+        ),
+    )
+    # A wheel of radius 0.1 spinning about y through its center of mass, which cannot translate
+    wheel = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file="urdf/wheel/wheel.urdf",
+            pos=(0.0, WHEEL_LANE_Y, 0.2),
+            scale=0.2,
+            fixed=True,
         ),
     )
     # One lane stacks a collision-only box under a visual-only one, so the two cast modes land on different entities.
@@ -656,6 +700,7 @@ def test_mouse_interaction_plugin(
         # A setter called during the drag, as a controller running alongside would, must not release the grab, since a
         # setter is not a step. The kinematic entity is set where it already stands, so the drag is all that moves.
         kinematic.set_pos((0.0, KINEMATIC_LANE_Y, BOX_LENGTH / 2))
+        cursor_pos_prev = plugin._prev_mouse_scene_pos
         scene.step()
         if (i + 1) % (STEPS // 2) == 0:
             rgb_arr, *_ = pyrender_viewer.render_offscreen(
@@ -663,6 +708,8 @@ def test_mouse_interaction_plugin(
             )
             rgb_arrs.append(rgb_arr)
 
+    # The motion of the cursor in the scene at the last step, which the grabbed points of other entities are held to
+    box_cursor_vel = (plugin._prev_mouse_scene_pos - cursor_pos_prev) / DT
     assert n_draws_while_moving == 0
     assert not np.array_equal(rgb_arrs[0], rgb_arrs[1]), "Expected images to be different after dragging the object."
 
@@ -728,6 +775,67 @@ def test_mouse_interaction_plugin(
             rtol=0.5,
             err_msg="Final z velocity does not match expected value based on spring dynamics.",
         )
+
+        # Every grabbed point follows the cursor as the box does, however heavy the rest of the entity it drags along:
+        # the lid of the lidded box, and the forearm of the arm, grabbed away from its center of mass. The first grab
+        # follows a reset, which rewinds the step counter, and setters moving the lidded box and the arm between steps.
+        # A link that cannot rotate (the slider) or whose center of mass cannot translate (the wheel) moves along the
+        # cursor as its joint allows, a few steps proving it. The cursor slides across the face of the wheel to turn it.
+        box_response = final_vel_target @ box_cursor_vel / (box_cursor_vel @ box_cursor_vel)
+        scene.reset()
+        lidded_box.set_pos(tensor_to_array(lidded_box.get_pos()) + (0.0, LID_SHIFT_Y, 0.0))
+        robot.set_qpos((0.0, -0.3, 0.0, -2.2, 0.0, 2.0, 0.79, 0.04, 0.04))
+        forearm = robot.get_link("link5")
+        forearm_pos = tensor_to_array(forearm.get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
+        forearm_quat = tensor_to_array(forearm.get_quat(envs_idx=target_env_idx, relative=False).squeeze(0))
+        forearm_point = gu.transform_by_trans_quat(np.array((-0.03, 0.1, -0.1)), forearm_pos, forearm_quat)
+        drags = [
+            (lidded_box.get_link("lid"), CAM_LOOKAT + (0.0, LID_LANE_Y + LID_SHIFT_Y, 0.0), STEPS, (0, DRAG_DY), True),
+            (forearm, forearm_point + target_offset, STEPS, (0, DRAG_DY), True),
+        ]
+        for link, drag_delta in ((lidded_box.get_link("slider"), (0, DRAG_DY)), (wheel.links[-1], (DRAG_DY, 0))):
+            link_pos = tensor_to_array(link.get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
+            drags.append((link, link_pos + target_offset, 3, drag_delta, False))
+        aim_dir = (CAM_LOOKAT - CAM_POS) / np.linalg.norm(CAM_LOOKAT - CAM_POS)
+        for link, point, n_drag_steps, (drag_dx, drag_dy), is_box_paced in drags:
+            scene.viewer.set_camera_pose(pos=point + (CAM_POS - CAM_LOOKAT), lookat=point)
+            # A press casts its ray from the camera of the last draw, so it follows the move once a whole draw has run
+            # since, a threaded viewer being possibly halfway through a draw when the camera moves.
+            for _ in range(2):
+                is_drawing.clear()
+                scene.viewer.update(force=True)
+                wait_for_viewer_events(pyrender_viewer, is_drawing.is_set)
+            x, y = viewport_size[0] // 2, viewport_size[1] // 2
+            pyrender_viewer.dispatch_event("on_mouse_press", x, y, MouseButton.LEFT, 0)
+            wait_for_event_handled()
+            # The press grabs the aimed link, at a point on the ray through the center of the view
+            assert plugin._held_link is link
+            point_local = plugin._held_point_local
+            link_pos = tensor_to_array(link.get_pos(envs_idx=target_env_idx, relative=False).squeeze(0))
+            link_quat = tensor_to_array(link.get_quat(envs_idx=target_env_idx, relative=False).squeeze(0))
+            point_offset = gu.transform_by_trans_quat(point_local, link_pos, link_quat) + target_offset - point
+            assert np.linalg.norm(point_offset - (point_offset @ aim_dir) * aim_dir) < 2e-3
+            for _ in range(n_drag_steps):
+                x, y = x + drag_dx, y + drag_dy
+                pyrender_viewer.dispatch_event("on_mouse_drag", x, y, drag_dx, drag_dy, MouseButton.LEFT, 0)
+                wait_for_event_handled()
+                cursor_pos_prev = plugin._prev_mouse_scene_pos
+                scene.step()
+            cursor_vel = (plugin._prev_mouse_scene_pos - cursor_pos_prev) / DT
+            link_quat = tensor_to_array(link.get_quat(envs_idx=target_env_idx, relative=False).squeeze(0))
+            link_vel = tensor_to_array(link.get_vel(envs_idx=target_env_idx, relative=False).squeeze(0))
+            link_ang = tensor_to_array(link.get_ang(envs_idx=target_env_idx).squeeze(0))
+            point_vel = link_vel + np.cross(link_ang, gu.transform_by_quat(point_local, link_quat))
+            pyrender_viewer.dispatch_event("on_mouse_release", x, y, MouseButton.LEFT, 0)
+            wait_for_event_handled()
+            point_vel_along = point_vel @ cursor_vel / (cursor_vel @ cursor_vel)
+            if is_box_paced:
+                assert_allclose(point_vel_along, box_response, rtol=0.5)
+            else:
+                assert point_vel_along > 0.1
+            # The lidded box swings about its lid at most, which keeps the grabbed point on the cursor
+            if link.name == "lid":
+                assert np.linalg.norm(point_vel - point_vel_along * cursor_vel) < 0.002
 
     probe_dir = (0.0, 0.0, -1.0)
     stack_probe = (target_offset[0], STACK_LANE_Y, PROBE_Z)
