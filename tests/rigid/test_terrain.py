@@ -281,10 +281,11 @@ def test_height_fields(show_viewer):
                 (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 0),
                 (terrain.TiledHeightField(((terrain.RandomUniform(),), (terrain.RandomUniform(),))), 1),
                 (terrain.SteppingStones(), 0),
+                (terrain.PyramidSloped(platform_size=30.0), 0),
             )
         )
     ]
-    heights_wave, heights_wave_ridges, heights_random_0, heights_random_1, heights_stones = (
+    heights_wave, heights_wave_ridges, heights_random_0, heights_random_1, heights_stones, heights_platform = (
         terrain_entity.heights for terrain_entity in terrains
     )
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
@@ -298,6 +299,8 @@ def test_height_fields(show_viewer):
     is_gap = np.abs(heights_stones + 10.0) < gs.EPS
     assert is_gap.any()
     assert (np.abs(heights_stones[~is_gap]) < 0.2 + gs.EPS).all()
+    # A platform wider than the terrain flattens all of it
+    assert_allclose(heights_platform, 0.0, tol=gs.EPS)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'horizontal_scale'"):
         gs.morphs.Terrain(size=(10.1, 10.0))

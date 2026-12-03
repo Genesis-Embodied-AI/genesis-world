@@ -193,7 +193,8 @@ class PyramidSloped(HeightField):
         ramp_y = (center_y - np.abs(center_y - np.arange(n_cols))) / center_y
         rise = self.slope * grid.horizontal_scale * (n_rows / 2)
         heights = rise * ramp_x[:, None] * ramp_y[None, :]
-        platform_half = int(self.platform_size / grid.horizontal_scale / 2)
+        # A platform wider than the grid flattens all of it
+        platform_half = min(int(self.platform_size / grid.horizontal_scale / 2), center_x, center_y)
         height_platform = heights[center_x - platform_half, center_y - platform_half]
         return np.clip(heights, min(height_platform, 0.0), max(height_platform, 0.0))
 
