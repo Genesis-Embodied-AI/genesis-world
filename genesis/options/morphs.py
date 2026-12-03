@@ -1386,6 +1386,11 @@ class Terrain(Morph):
             data.setdefault("seed", None)
         if "height_field" in data and data["height_field"] is None:
             del data["height_field"]
+        vertical_scale = data.pop("vertical_scale", None)
+        if vertical_scale is not None:
+            gs.logger.warning("'vertical_scale' is deprecated. Give every height in meters instead.")
+            if not vertical_scale > 0.0:
+                gs.raise_exception(f"'vertical_scale' ({vertical_scale}) must be positive.")
         height_field = data.get("height_field")
         is_array_height_field = height_field is not None and not isinstance(height_field, terrain.HeightField)
         if is_array_height_field:
@@ -1393,11 +1398,8 @@ class Terrain(Morph):
                 "An array as 'height_field' is deprecated. Use 'gs.options.terrain.SampledHeightField(heights=...)' "
                 "instead, its heights in meters."
             )
-            vertical_scale = data.get("vertical_scale", 0.005)
             heights = terrain.SampledHeightField(heights=height_field).heights
-            data["height_field"] = terrain.SampledHeightField(heights=vertical_scale * heights)
-        if data.pop("vertical_scale", None) is not None:
-            gs.logger.warning("'vertical_scale' is deprecated and has no effect, the heights being in meters.")
+            data["height_field"] = terrain.SampledHeightField(heights=(vertical_scale or 0.005) * heights)
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
         if any(key in data for key in subterrain_keys):
             gs.logger.warning(
