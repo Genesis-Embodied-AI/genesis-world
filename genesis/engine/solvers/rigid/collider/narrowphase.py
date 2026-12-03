@@ -1596,7 +1596,7 @@ def func_contact_mpr_terrain(
 
     if not is_return:
         # The samples under the bounds span rows r_min to r_max and columns c_min to c_max, both included, which leaves
-        # no cell when the bounds reach past the last sample
+        # no cell when the bounds lie entirely past the last sample
         sh = collider_info.terrain_scale[0]
         r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
         r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
