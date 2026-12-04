@@ -1419,6 +1419,8 @@ class Terrain(Morph):
             for key in subterrain_keys:
                 data.pop(key, None)
         if any(key in data for key in subterrain_keys):
+            if "size" in data:
+                gs.raise_exception("'size' replaces the deprecated subterrain arguments, so give only one of them.")
             n_subterrains = data.pop("n_subterrains", (3, 3))
             subterrain_size = data.pop("subterrain_size", (12.0, 12.0))
             subterrain_types = data.pop("subterrain_types", None)
@@ -1455,6 +1457,12 @@ class Terrain(Morph):
             height_fields_by_type = {}
             for name in {name for row in subterrain_types for name in row}:
                 parameters = subterrain_parameters.get(name, {})
+                # A random uniform subterrain sampled one height per cell when 'downsampled_scale' was None
+                if name == "random_uniform_terrain" and parameters.get("downsampled_scale", 0.0) is None:
+                    parameters = {
+                        **parameters,
+                        "downsampled_scale": data.get("cell_size", cls.model_fields["cell_size"].default),
+                    }
                 height_field_cls = height_field_types[name]
                 unknown_parameters = sorted(set(parameters) - set(height_field_cls.model_fields))
                 if unknown_parameters:
