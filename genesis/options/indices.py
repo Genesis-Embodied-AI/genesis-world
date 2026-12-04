@@ -1,5 +1,7 @@
 """Selectors of the entities of a scene and of their links, joints, DOFs, geoms and vertices, for specs and sensors."""
 
+import operator
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -10,17 +12,19 @@ from typing import TYPE_CHECKING, Annotated, Any, Self
 
 import numpy as np
 
+import igl
 from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
 from genesis.repr_base import get_public_name
 from genesis.typing import IArrayType, PositiveFloat, StrArrayType, StrictInt, Vec3FType
+from genesis.utils.morphs import get_links_neutral_geometry
 
 from .options import Options
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.rigid_joint import RigidJoint
-    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink, RigidLink
     from genesis.engine.scene import Scene
     from genesis.engine.solvers.base_solver import Solver
 
@@ -348,7 +352,16 @@ def _coerce_link(value: Any) -> Any:
 
 
 def _coerce_links(value: Any) -> Any:
-    # A selector of entities stands for all their links
+    # A selector of entities stands for all their links, a link of a built entity for the link of its name in the
+    # entity of its name, and a sequence for the links of all its items
+    if isinstance(value, (list, tuple)):
+        if not value:
+            gs.raise_exception("Expecting at least one link.")
+        return reduce(operator.or_, map(_coerce_links, value))
+    if isinstance(value, gs.engine.entities.rigid_entity.rigid_link.KinematicLink):
+        # Brackets match a literal glob character of a name (see 'Link.named')
+        entity_name, link_name = (re.sub(r"[*?[]", r"[\g<0>]", name) for name in (value.entity.name, value.name))
+        return Entity.named(entity_name).select(Link.named(link_name))
     if isinstance(value, _Selection) and not isinstance(value, _SolverLink):
         return Link._coerce(value)
     return value
@@ -887,3 +900,76 @@ class Vertex(_OrdinalIndex):
                 )
             return np.array([i_v], dtype=gs.np_int)
         return self._resolve_ordinals(len(verts_pos), "vertex")
+
+
+class Particle(_Selection):
+    """Select particles of a particle entity by the rigid link nearest to them.
+
+    A selection resolves once, as the scene builds, on the particles the morph of the entity samples where the entity
+    is added, the links standing at the neutral configuration of their entities. The distance of a particle to a link
+    is its signed distance to the nearest collision geom of the link, a particle inside a geom being nearer to it than
+    to any geom it lies outside of.
+    """
+
+    links: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
+    link: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
+
+    def _get_selections(self) -> tuple[Any, ...]:
+        return (self.link, self.members)
+
+    @model_validator(mode="after")
+    def _check_nearest(self) -> Self:
+        if (self.links is None) != (self.link is None):
+            gs.raise_exception("'Particle.nearest' takes the links to share the particles among and the link together.")
+        return self
+
+    @classmethod
+    def nearest(
+        cls, links: "Link | Entity | RigidLink | Sequence[RigidLink]", link: "Link | RigidLink | Sequence[RigidLink]"
+    ) -> Self:
+        """Select the particles nearest to some links among others, such as the piece of a skin covering one link.
+
+        Parameters
+        ----------
+        links : gs.indices.Link | gs.indices.Entity | RigidLink | Sequence[RigidLink]
+            The rigid links that share the particles, each particle going to the link nearest to it. An entity selector
+            stands for all the links of its entities.
+        link : gs.indices.Link | RigidLink | Sequence[RigidLink]
+            The links of 'links' whose particles to select.
+        """
+        return cls(links=links, link=link)
+
+    def match(self, particles_pos: np.ndarray) -> np.ndarray:
+        """Return the particles this selector selects among those of a particle entity, as the scene builds.
+
+        The links resolve among those of the scene in scope (see ``gs.indices.scope``).
+
+        Parameters
+        ----------
+        particles_pos : np.ndarray
+            The world positions of the particles where the entity is added.
+
+        Returns
+        -------
+        particles_idx : np.ndarray
+            The positions of the selected particles in 'particles_pos'.
+        """
+        if self.members is not None:
+            return self._resolve_members([member.match(particles_pos) for member in self.members])
+        links, links_selected = self.links.resolve(), self.link.resolve()
+        links_unshared = [link.name for link in links_selected if link not in links]
+        if links_unshared:
+            gs.raise_exception(f"The links {links_unshared} are none of the links that share the particles.")
+        _, _, links_geoms_mesh = get_links_neutral_geometry(links)
+        links_dist = np.stack(
+            [
+                np.min([igl.signed_distance(particles_pos, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+                if geoms_mesh
+                else np.full(len(particles_pos), np.inf)
+                for geoms_mesh in links_geoms_mesh
+            ]
+        )
+        if np.isinf(links_dist).all():
+            gs.raise_exception("The links that share the particles hold no collision geom.")
+        is_selected = np.isin(links_dist.argmin(axis=0), [links.index(link) for link in links_selected])
+        return np.flatnonzero(is_selected)

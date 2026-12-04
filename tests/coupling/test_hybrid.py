@@ -54,15 +54,14 @@ def test_link_attachment(show_viewer):
         link_shell([], thickness=THICKNESS)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
-    skin = scene.add_entity(
-        spec=gs.entities.MPM(
-            morph=link_shell(arm_links, thickness=THICKNESS),
-            material=gs.materials.MPM.Elastic(),
-            link_attachment=gs.options.LinkAttachment(
-                links=gs.indices.Entity.named("arm"),
-            ),
-        ),
+    skin_spec = gs.entities.MPM(
+        morph=link_shell(arm_links, thickness=THICKNESS),
+        material=gs.materials.MPM.Elastic(),
     )
+    for link in arm_links:
+        with skin_spec.select(gs.indices.Particle.nearest(arm_links, link)) as link_spec:
+            link_spec.set(gs.options.Particle(follow_link=link))
+    skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
 
     # Each joint turns its own way, so that a particle following the wrong link leaves the skin

@@ -547,15 +547,14 @@ def test_export_and_load(
         ),
         name="arm",
     )
-    arm_skin = deformable_scene.add_entity(
-        spec=gs.entities.MPM(
-            morph=link_shell([arm.get_link(name) for name in ("arm1", "arm2")], thickness=0.05),
-            material=gs.materials.MPM.Elastic(),
-            link_attachment=gs.options.LinkAttachment(
-                links=gs.indices.Entity.named("arm"),
-            ),
-        ),
+    arm_links = [arm.get_link(name) for name in ("arm1", "arm2")]
+    arm_skin_spec = gs.entities.MPM(
+        morph=link_shell(arm_links, thickness=0.05),
+        material=gs.materials.MPM.Elastic(),
     )
+    for link in arm_links:
+        arm_skin_spec.select(gs.indices.Particle.nearest(arm_links, link)).set(gs.options.Particle(follow_link=link))
+    arm_skin = deformable_scene.add_entity(spec=arm_skin_spec)
     deformable_path = tmp_path / f"deformable{SCENE_FORMAT}"
     deformable_scene.export(deformable_path)
     restored_deformable = gs.Scene.load(deformable_path)
