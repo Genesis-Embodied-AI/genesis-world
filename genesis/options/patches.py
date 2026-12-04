@@ -109,7 +109,7 @@ class Particle(_FrozenOptions):
 
     follow_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
     damping: NonNegativeFloat = 0.0
-    soft_dv_coef: ValidFloat = 0.01
+    soft_dv_coef: NonNegativeFloat = 0.01
 
 
 class Patch(_FrozenOptions):

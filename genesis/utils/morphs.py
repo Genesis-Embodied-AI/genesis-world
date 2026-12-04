@@ -89,12 +89,12 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     shell : gs.morphs.MeshSet
         The shell, one member per link, in world coordinates.
     """
-    if thickness <= 0.0:
-        gs.raise_exception(f"The thickness of a link shell must be positive, got {thickness}.")
-    for link in links:
-        if not link.geoms:
-            gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")
+    if not np.isfinite(thickness) or thickness <= 0.0:
+        gs.raise_exception(f"The thickness of a link shell must be positive and finite, got {thickness}.")
     *_, links_geoms_mesh = get_links_neutral_geometry(links)
+    for link, geoms_mesh in zip(links, links_geoms_mesh):
+        if not geoms_mesh:
+            gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")
 
     # The outer surface of a member is the level set of the distance to the geoms of its link, cut where the geoms of
     # another link lie nearer, so that the members split the shell where links meet. It is extracted on a grid fine
