@@ -979,10 +979,8 @@ class KinematicSolver(Solver):
             heights = heights[..., 0]
         return heights
 
-    def get_links_neutral_geometry(
-        self, links: Sequence[KinematicLink]
-    ) -> tuple[np.ndarray, np.ndarray, list[list[tuple[np.ndarray, np.ndarray]]]]:
-        """Return where links stand at the neutral configuration of their entities, with their collision geoms.
+    def get_links_neutral_geometry(self, links: Sequence[KinematicLink]) -> list[list[tuple[np.ndarray, np.ndarray]]]:
+        """Return the collision geoms of links at the neutral configuration of their entities.
 
         It reads the entities as they are added, so it works before the scene builds.
 
@@ -993,10 +991,6 @@ class KinematicSolver(Solver):
 
         Returns
         -------
-        links_pos : np.ndarray
-            The world position of each link.
-        links_quat : np.ndarray
-            The world quaternion of each link.
         links_geoms_mesh : list[list[tuple[np.ndarray, np.ndarray]]]
             The world vertices and the faces of each collision geom of each link.
         """
@@ -1009,8 +1003,7 @@ class KinematicSolver(Solver):
                 )
 
         # The kinematics run over every entity of the solver in order, which holds the parent of an attached entity
-        links_pos, links_quat, geoms_pos, geoms_quat, *_ = compute_forward_kinematics(self.entities, n_envs=1)
-        links_row = {link: i for i, link in enumerate(link for entity in self.entities for link in entity.links)}
+        _, _, geoms_pos, geoms_quat, *_ = compute_forward_kinematics(self.entities, n_envs=1)
         geoms_row = {geom: i for i, geom in enumerate(geom for entity in self.entities for geom in entity.geoms)}
         links_geoms_mesh = [
             [
@@ -1024,8 +1017,7 @@ class KinematicSolver(Solver):
             ]
             for link in links
         ]
-        links_rows = [links_row[link] for link in links]
-        return links_pos[0, links_rows], links_quat[0, links_rows], links_geoms_mesh
+        return links_geoms_mesh
 
     def get_links_pos(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
