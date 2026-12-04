@@ -653,12 +653,18 @@ def func_contact_orthogonals(
             i_g = i_ga if volume_ga < volume_gb else i_gb
 
         # The basis is built in the reference geom's local inertial frame, the physical anchor that does not depend on
-        # the link origin, maintained by forward kinematics as links.quat composed with the build-time local inertial
-        # quat, then rotated back to world. Building the orthogonals on the LOCAL normal keeps the construction's branch
-        # decisions fixed to the body, so a scene and any rigidly rotated copy of it perturb along the same directions
-        # relative to the geometry and find the same manifold.
+        # the link origin, then rotated back to world. Building the orthogonals on the LOCAL normal keeps the
+        # construction's branch decisions fixed to the body, so a scene and any rigidly rotated copy of it perturb along
+        # the same directions relative to the geometry and find the same manifold. The frame comes from the pose of the
+        # geom, composed with the build-time offset between the geom and the inertial frame of its link, rather than
+        # from the inertial pose of the link: the gradient of the contacts reaches the pose of the geom alone.
         i_l = dyn_info.geoms.link_idx[i_g]
-        rot = gu.qd_quat_to_R(dyn_state.links.i_quat[i_l, i_b], EPS)
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        quat_geom_to_inertial = gu.qd_transform_quat_by_quat(
+            dyn_info.links.inertial_quat[I_l], gu.qd_inv_quat(dyn_info.geoms.quat[i_g])
+        )
+        quat_inertial = gu.qd_transform_quat_by_quat(quat_geom_to_inertial, dyn_state.geoms.quat[i_g, i_b])
+        rot = gu.qd_quat_to_R(quat_inertial, EPS)
         axis_0_local, axis_1_local = gu.qd_orthogonals(rot.transpose() @ normal)
         # Tilting along a principal direction can leave an entire edge at equal depth, allowing repeated contacts.
         # Diagonal directions break these ties on faces aligned with the inertial frame
