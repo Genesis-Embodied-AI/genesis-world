@@ -1694,11 +1694,9 @@ def func_contact_mpr_terrain(
             if is_uneven:
                 is_flat = False
 
-        # Under bounds over samples of one height, the terrain meets the geom as the half-space under that height, whose
-        # contact is the lowest point of the geom along its normal, which stands for every prism under the bounds. The
-        # half-space stands for the terrain only where samples lie, so bounds reaching past the last row or column of
-        # samples are left to the prisms, whose walls MPR sees. It takes the same tolerance at the border of the samples
-        # as func_terrain_face.
+        # Under bounds over samples of one height, the half-space under that height stands for every prism, its contact
+        # being the lowest point of the geom along the normal. Bounds reaching past the last row or column of samples
+        # are left to the prisms, whose walls MPR sees, the border taking the tolerance of func_terrain_face.
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
@@ -1725,11 +1723,11 @@ def func_contact_mpr_terrain(
         n_slot_rows = qd.static((n_max + block_dim - 1) // block_dim)
         contacts_pos = qd.Matrix.zero(gs.qd_float, n_slot_rows, 3)
         contacts_plane = qd.Matrix.zero(gs.qd_float, n_slot_rows, 4)
-        # MPR finds the same contact with a prism at every search, the kept contacts only filtering it out, so each lane
-        # holds the deepest contacts of its prisms and takes the first one no kept contact filters. A lane scans its
-        # prisms again once every contact it holds is filtered, if it dropped any, so that the contacts stay those of a
-        # scan per search. A lane meets one or two prisms of a geom on GPU, where each held contact costs registers, and
-        # every prism on CPU.
+        # A search finds the same contact with every prism, the kept contacts only filtering some out, so running MPR on
+        # every prism at every search would repeat the same detections. Each lane holds instead the deepest contacts of
+        # its prisms and scans them again only once every contact it holds is filtered and it dropped some, which keeps
+        # the contacts of a full scan per search. A lane meets one or two prisms on GPU, where held contacts cost
+        # registers, and every prism on CPU.
         N_HELD = qd.static(2 if block_dim > 1 else 8)
         held_depth = qd.Vector([-qd.math.inf] * N_HELD)
         held_item = qd.Vector([n_prisms] * N_HELD)
@@ -1799,7 +1797,6 @@ def func_contact_mpr_terrain(
                     i_sub = i_item % 2
                     is_reachable = False
                     top_normal = qd.Vector.zero(gs.qd_float, 3)
-                    # The offset along its normal of the plane of the top face of the prism
                     top_offset = gs.qd_float(0.0)
                     if i_item < n_items and is_scanning:
                         if is_half_space:
@@ -1979,6 +1976,8 @@ def func_contact_mpr_terrain(
                 # overhangs an edge, and the patch ends where a bisection toward each adjacent supporting point leaves
                 # the plane of the first face. The tilts alternate between both axes, so that the tilts about the other
                 # axis give the adjacent points, each tilt taking one lane per neighbor.
+                # FIXME: A geom that the soft contact pitches by more than the tilt loses the far points of its patch,
+                # see the step case of test_rest_on_terrain_faces_and_edges.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
                 depth_min = qd.min(0.0, penetration_win - depth_noise)
