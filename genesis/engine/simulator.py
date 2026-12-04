@@ -328,14 +328,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         attached_entities = [
             entity
             for entity in self.mpm_solver.entities
-            if any(
-                isinstance(patch.options, gs.options.Particle) and patch.options.follow_link is not None
-                for patch in entity.spec.patches
-            )
+            if any(isinstance(patch.options, gs.options.Particle) for patch in entity.spec.patches)
         ]
         if attached_entities:
-            self._rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
-            self._rigid_mpm_attachment.build()
+            rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
+            rigid_mpm_attachment.build()
+            # The later particle selections may leave no particle following a link
+            if rigid_mpm_attachment.rigid_mpm_attachment_info is not None:
+                self._rigid_mpm_attachment = rigid_mpm_attachment
 
         # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
         # by identity in case an array is bound into multiple structs (see 'destroy').
