@@ -1,0 +1,37 @@
+genesis/engine/entities/rigid_entity/terrain_entity.py
+  s_1f01de7107b3df::t_fd3a6c215916e3 40
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_1f01de7107b3df::t_545f0016e6bdd2 2287,2293
+  s_1f01de7107b3df::t_f0b6f390e9f5b4 2290-2292
+  s_1f01de7107b3df::t_0873eadbdeb3d7 35-40
+genesis/engine/solvers/rigid/collider/data.py
+  s_1f01de7107b3df::t_eb847f2e8eb7d3 462
+genesis/engine/solvers/rigid/collider/utils.py
+  s_1f01de7107b3df::t_0873eadbdeb3d7 174-184
+genesis/engine/entities/rigid_entity/description.py
+  s_1f01de7107b3df::t_fd3a6c215916e3 2061-2064,2069,2073-2075
+genesis/utils/terrain.py
+  s_1f01de7107b3df::t_93a591abf2b0b7 38-39
+  s_1f01de7107b3df::t_5eac6251b1cec7 287-289
+  s_1f01de7107b3df::t_fd3a6c215916e3 34
+genesis/options/morphs.py
+  s_1f01de7107b3df::t_046288cb01192e 1373
+genesis/engine/solvers/rigid/abd/accessor.py
+  s_1f01de7107b3df::t_0873eadbdeb3d7 19
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "dd659186390f24908f97a21d5440fd7569149271",
+  "prompts": {},
+  "sessions": {
+    "s_1f01de7107b3df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f330193-37c6-442a-9905-22f59c858ab8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
