@@ -70,7 +70,7 @@ def _coerce_link_idx(item: Any) -> Any:
         )
         warn_once(_coerce_link_idx, msg)
         return indices._SolverLink(idx=int(item))
-    return indices._coerce_link(item)
+    return indices._coerce_links(item)
 
 
 def _coerce_dofs_idx(value: Any) -> Any:

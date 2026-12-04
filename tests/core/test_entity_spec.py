@@ -429,6 +429,8 @@ def test_selector_conversion(torus_box_sphere_mjcf, hand_arm_mjcf):
     with gs.indices.scope(scene):
         assert gs.indices.Link(floor_selector).resolve() == floor.links
         assert tip_selector.resolve() == [robot.get_link("tip")]
+        with gs.indices.scope(scene):
+            assert tip_selector.resolve() == [robot.get_link("tip")]
         robot_links = gs.indices.KinematicEntity.named("robot").select(
             gs.indices.Link.named("body") | gs.indices.Link.named("tip")
         )
