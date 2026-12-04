@@ -1,0 +1,22 @@
+examples/tutorials/advanced_hybrid_robot.py
+  s_171be664603271::t_a9c741fb1bee52 2,71-72,81-90
+  s_171be664603271::t_9291a03913cf67 4-6
+  s_171be664603271::t_695aec0ccc3b1a 94-96
+  s_171be664603271::t_d12284888e8ebf 34-35,37-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d81a336393111f33b2af4eebf48204073be0d2d3",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
