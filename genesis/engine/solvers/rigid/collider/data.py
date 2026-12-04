@@ -153,9 +153,9 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
     box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
     box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
-    # The obliquely truncated prism under the triangle every thread of the terrain pass tests (see
-    # func_contact_mpr_terrain), its three bottom corners first, then the three top corners above them. The pass reads
-    # its thread count from its shape.
+    # The obliquely truncated prism under the triangle every thread of the terrain pass tests, a core sample of the
+    # terrain from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top
+    # corners above them. The pass reads its thread count from its shape.
     prism: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
     # See 'ContactData'
     n_contacts: qd.Tensor = field(
@@ -452,10 +452,6 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     terrain_rc: qd.Tensor = field(int, shape=(2,))
     terrain_scale: qd.Tensor = field(float, shape=(2,))
     terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
-    # Cosine of the angle under which a contact normal on a terrain is taken as the normal of the face under it
-    terrain_face_cos_min: qd.Tensor = field(float, shape=())
-    # Bisections locating the end of the face of a terrain under a segment of a contact patch
-    terrain_n_bisections: qd.Tensor = field(int, shape=())
     # Perturbation and tolerance of the multi-contact detection
     mc_perturbation: qd.Tensor = field(float, shape=())
     mc_tolerance: qd.Tensor = field(float, shape=())

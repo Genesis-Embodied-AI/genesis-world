@@ -691,8 +691,9 @@ def func_add_polytope_vertex_contacts_sdf(
                     # Snap the contact position onto A's smooth surface when A is a smooth primitive
                     # (SPHERE/ELLIPSOID/CAPSULE). The tessellation vertex sits an O(tessellation chord error) inboard
                     # of the true surface; on a settled static contact that offset becomes a torque arm and drives a
-                    # slow tangential drift. The refinement is a no-op for polytope-typed A.
-                    contact_pos_v = func_apply_smooth_refinement(
+                    # slow tangential drift. The refinement is a no-op for polytope-typed A. The scan passes a vertex
+                    # of A rather than the midpoint of the contact, so the contact keeps the depth the SDF measures.
+                    contact_pos_v, _ = func_apply_smooth_refinement(
                         i_ga,
                         i_gb,
                         normal_v,
@@ -1193,8 +1194,9 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 normal_c = gu.qd_normalize(normal_c, EPS)
                 is_emit = True
         if is_emit:
-            # Snap onto A's smooth surface when A is a smooth primitive; a no-op for polytope-typed A.
-            contact_pos = func_apply_smooth_refinement(
+            # Snap onto A's smooth surface when A is a smooth primitive; a no-op for polytope-typed A. The aggregate
+            # holds vertices of A rather than the midpoint of the contact, so it keeps the depth of its deepest member.
+            contact_pos, _ = func_apply_smooth_refinement(
                 i_ga, i_gb, normal_c, emit_pen, contact_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
             )
             func_add_contact(
@@ -1490,26 +1492,6 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
 
     Cell (r, c) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has the corners
     (r, c), (r + 1, c), (r, c + 1) and triangle 1 the corners (r + 1, c), (r, c + 1), (r + 1, c + 1).
-
-    Parameters
-    ----------
-    r : int
-        The row of the cell, along the x axis of the terrain.
-    c : int
-        The column of the cell, along the y axis of the terrain.
-    i_sub : int
-        The triangle of the cell, 0 or 1.
-    collider_info : ColliderInfo
-        The static data of the collision detection, which holds the height field.
-
-    Returns
-    -------
-    corners : qd.types.matrix(3, 3)
-        The corners of the triangle, one per row, in the frame of the terrain.
-    normal : qd.types.vector(3)
-        The upward unit normal of the triangle, in the frame of the terrain.
-    offset : float
-        The offset of the plane of the triangle along its normal.
     """
     sh = collider_info.terrain_scale[0]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -1531,24 +1513,6 @@ def func_terrain_face(point: qd.types.vector(3), collider_info: ColliderInfo, to
 
     A point within the tolerance of the border of the samples lies over the cell at the border, so that a face of a geom
     resting along the border keeps its support there.
-
-    Parameters
-    ----------
-    point : qd.types.vector(3)
-        The point, in the frame of the terrain.
-    collider_info : ColliderInfo
-        The static data of the collision detection, which holds the height field.
-    tolerance : float
-        The distance past the border of the samples within which a point still lies over them.
-
-    Returns
-    -------
-    is_over : bool
-        Whether the point lies over the samples.
-    normal : qd.types.vector(3)
-        The upward unit normal of the triangle under the point, in the frame of the terrain.
-    offset : float
-        The offset of the plane of the triangle along its normal.
     """
     sh = collider_info.terrain_scale[0]
     u = (point[0] - collider_info.terrain_xyz_maxmin[3]) / sh
@@ -1584,29 +1548,6 @@ def func_is_terrain_contact_redundant(
     A kept contact makes a new one redundant when the new one lies within the tolerance of it, or comes from a prism
     whose top face lies in the plane of the face of the kept contact, which the patch of that face spans already. Every
     lane of the block calls it with the same slots.
-
-    Parameters
-    ----------
-    i_start : int
-        The first kept contact tested, the earlier ones having been tested already.
-    n_con : int
-        The number of kept contacts.
-    contact_pos : qd.types.vector(3)
-        The position of the new contact, in the frame of the terrain. A point at infinity tests the top face alone.
-    top_plane : qd.types.vector(4)
-        The plane of the top face of the prism of the new contact, as its unit normal and its offset along it, or zero
-        for a contact taken from no prism.
-    contacts_pos : qd.types.matrix
-        The positions of the kept contacts, spread over the lanes (see su.qd_lane_vector_get).
-    contacts_plane : qd.types.matrix
-        The planes of the faces of the kept contacts, spread over the lanes as contacts_pos, with a zero normal for a
-        contact on an edge or a wall of a prism.
-    tolerance : float
-        The distance under which two contacts, or the offsets of two parallel planes, coincide.
-    normal_cos_tol : float
-        The cosine of the angle under which two planes are parallel.
-    block_dim : int
-        The number of lanes of the block.
     """
     top_normal = qd.Vector([top_plane[0], top_plane[1], top_plane[2]])
     is_redundant = False
@@ -1649,35 +1590,16 @@ def func_contact_mpr_terrain(
     single height. The contacts are picked deepest first, one per face, and the first contact on a face spans the patch
     of that face: the points of the geom tilted about it that rest on the face, and the ends of the patch where the face
     ends under the geom. The contacts are the same for any number of lanes.
-
-    Parameters
-    ----------
-    i_ga : int
-        The convex geom.
-    i_gb : int
-        The terrain.
-    i_scratch : int
-        The slot of the prism scratch and of mpr_state used by this lane.
-    i_b : int
-        The environment.
-    tid : int
-        The lane of the block, from 0 to block_dim - 1.
-    dyn_state, collider_state, mpr_state : DynState, ColliderState, MPRState
-        The state of the rigid solver, of the collision detection and of the MPR.
-    dyn_info, rigid_info, collider_info, mpr_info, support_field_info : DynInfo, RigidInfo, ColliderInfo, MPRInfo,
-    SupportFieldInfo
-        The static data of the rigid solver, of the collision detection, of the MPR and of the support fields.
-    rigid_config, collider_config : RigidConfig, ColliderConfig
-        The compile-time configurations of the rigid solver and of the collision detection.
-    block_dim : int
-        The number of lanes of the block.
-    errno : qd.Tensor
-        The error flags of every environment.
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
     n_max = qd.static(collider_config.n_contacts_per_terrain_pair)
     N_PERTURBATIONS = qd.static(4)
+    # Cosine of the angle under which a contact normal snaps to the face of the terrain close to it: wide enough for the
+    # bias MPR picks up at the edges of a cell, narrow enough for a cliff edge to keep the normal MPR finds
+    FACE_COS_MIN = qd.static(0.95)
+    # Bisections locating the end of a face under a segment of the patch, to 1/256 of the segment
+    N_BISECTIONS = qd.static(8)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
     multi_contact = (
@@ -1804,9 +1726,10 @@ def func_contact_mpr_terrain(
         contacts_pos = qd.Matrix.zero(gs.qd_float, n_slot_rows, 3)
         contacts_plane = qd.Matrix.zero(gs.qd_float, n_slot_rows, 4)
         # MPR finds the same contact with a prism at every search, the kept contacts only filtering it out, so each lane
-        # holds the deepest contacts of its prisms and takes the first one no kept contact filters. A lane scans its prisms again once every contact it holds is filtered, if it dropped any, so
-        # that the contacts stay those of a scan per search. A lane meets one or two prisms of a geom on GPU, where each
-        # held contact costs registers, and every prism on CPU.
+        # holds the deepest contacts of its prisms and takes the first one no kept contact filters. A lane scans its
+        # prisms again once every contact it holds is filtered, if it dropped any, so that the contacts stay those of a
+        # scan per search. A lane meets one or two prisms of a geom on GPU, where each held contact costs registers, and
+        # every prism on CPU.
         N_HELD = qd.static(2 if block_dim > 1 else 8)
         held_depth = qd.Vector([-qd.math.inf] * N_HELD)
         held_item = qd.Vector([n_prisms] * N_HELD)
@@ -1994,7 +1917,7 @@ def func_contact_mpr_terrain(
                                 _, normal_n, offset_n = func_terrain_triangle(r_n, c_n, i_sub_n, collider_info)
                                 if normal_n.dot(normal) > face_normal.dot(normal):
                                     face_normal, face_offset = normal_n, offset_n
-                        if face_normal.dot(normal) > collider_info.terrain_face_cos_min[None]:
+                        if face_normal.dot(normal) > FACE_COS_MIN:
                             normal = face_normal
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
 
@@ -2051,11 +1974,11 @@ def func_contact_mpr_terrain(
                 # The first contact on a face spans the patch of that face through the deepest points of geom A tilted
                 # about it by a small angle: the support of geom A along the normal of the face turned back by the tilt,
                 # a material point of geom A at rest. A point supports geom A over a face along the first one, at a
-                # depth of zero or more, or within noise of contact 0 when it grazes. A point under a face turned far from the first one presses against a wall,
-                # which the search finds with its own normal. Any other point overhangs an edge, and the patch ends
-                # where a bisection toward each adjacent supporting point leaves the plane of the first face. The tilts
-                # alternate between both axes, so that the tilts about the other axis give the adjacent points, each
-                # tilt taking one lane per neighbor.
+                # depth of zero or more, or within noise of contact 0 when it grazes. A point under a face turned far
+                # from the first one presses against a wall, which the search finds with its own normal. Any other point
+                # overhangs an edge, and the patch ends where a bisection toward each adjacent supporting point leaves
+                # the plane of the first face. The tilts alternate between both axes, so that the tilts about the other
+                # axis give the adjacent points, each tilt taking one lane per neighbor.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
                 depth_min = qd.min(0.0, penetration_win - depth_noise)
@@ -2128,13 +2051,13 @@ def func_contact_mpr_terrain(
                         # supporting
                         t_in, t_out, t = gs.qd_float(1.0), gs.qd_float(0.0), gs.qd_float(0.0)
                         is_bisecting = False
-                        for i_iter in range(2 + collider_info.terrain_n_bisections[None]):
+                        for i_iter in range(2 + N_BISECTIONS):
                             point_t = point + t * (point_neighbor - point)
                             if i_iter == 1:
                                 point_t = point_neighbor
                             is_over, face_normal_t, face_offset_t = func_terrain_face(point_t, collider_info, tolerance)
                             depth_t = face_offset_t - face_normal_t.dot(point_t)
-                            is_along = face_normal_t.dot(normal_0) > collider_info.terrain_face_cos_min[None]
+                            is_along = face_normal_t.dot(normal_0) > FACE_COS_MIN
                             # The bisection stays on the plane of the first face, so that the patch ends at a crease,
                             # where the depth across it takes a kink
                             is_in_plane = (
@@ -2208,12 +2131,10 @@ def func_contact_mpr_terrain(
                             )
                             if not is_redundant:
                                 if tid == i_lane_kept:
-                                    # The contacts of the search stand in the frame of the terrain. The support of a
-                                    # smooth geom lies off the point of its surface facing the terrain, which a force
-                                    # through it would turn about.
+                                    # The contacts of the search stand in the frame of the terrain
                                     normal_world = gu.qd_transform_by_quat(normal, gb_quat)
                                     contact_pos_world = gu.qd_transform_by_quat(contact_pos, gb_quat) + gb_pos
-                                    contact_pos_world = func_apply_smooth_refinement(
+                                    contact_pos_world, penetration_world = func_apply_smooth_refinement(
                                         i_ga,
                                         i_gb,
                                         normal_world,
@@ -2233,7 +2154,7 @@ def func_contact_mpr_terrain(
                                         i_pair,
                                         normal_world,
                                         contact_pos_world,
-                                        penetration,
+                                        penetration_world,
                                         dyn_state,
                                         collider_state,
                                         dyn_info,
@@ -2536,7 +2457,7 @@ def func_recompute_perturbed_contact(
     depth = qd.max(depth, 0.0)
 
     # The smooth-primitive position reconstruction runs on the unperturbed pose, the canonical state the solver stores
-    contact_pos = func_apply_smooth_refinement(
+    contact_pos, depth = func_apply_smooth_refinement(
         i_ga,
         i_gb,
         contact_normal,
@@ -3198,32 +3119,7 @@ def func_half_space_contact(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Detect the contact of a convex geom with a half-space from its deepest point along the normal of the half-space.
-
-    Parameters
-    ----------
-    point_deepest : qd.types.vector(3)
-        The support point of the geom along the normal.
-    normal : qd.types.vector(3)
-        The unit normal of the boundary plane, pointing into the half-space.
-    plane_pos : qd.types.vector(3)
-        A point of the boundary plane.
-    geom_pair_scale : float
-        The length scale of the geom pair, which scales the band of rounding of a grazing contact.
-    rigid_info : RigidInfo
-        The static data of the rigid solver.
-    rigid_config : RigidConfig
-        The compile-time configuration of the rigid solver.
-
-    Returns
-    -------
-    is_col : bool
-        Whether the geom touches the half-space.
-    penetration : float
-        The depth of the deepest point under the boundary plane, zero for a grazing contact.
-    contact_pos : qd.types.vector(3)
-        The midpoint between the deepest point and the boundary plane.
-    """
+    """Detect the contact of a convex geom with a half-space from its deepest point along the half-space normal."""
     penetration = normal.dot(point_deepest - plane_pos)
     contact_pos = point_deepest - 0.5 * penetration * normal
     is_col = False
@@ -3575,7 +3471,7 @@ def func_convex_convex_contact(
                                             if i_c < collider_config.n_contacts_per_convex_pair:
                                                 contact_pos = gjk_state.contact_pos[i_c, i_b]
                                                 normal = gjk_state.normal[i_c, i_b]
-                                                contact_pos = func_apply_smooth_refinement(
+                                                contact_pos, contact_penetration = func_apply_smooth_refinement(
                                                     i_ga,
                                                     i_gb,
                                                     normal,
@@ -3595,7 +3491,7 @@ def func_convex_convex_contact(
                                                     i_pair,
                                                     normal,
                                                     contact_pos,
-                                                    penetration,
+                                                    contact_penetration,
                                                     dyn_state,
                                                     collider_state,
                                                     dyn_info,
@@ -3613,7 +3509,7 @@ def func_convex_convex_contact(
             # Refine the unperturbed (i_detection == 0) contact here; perturbed contacts are refined inside
             # func_recompute_perturbed_contact after the perturbation is reverted, on the canonical (unperturbed) pose.
             if is_col and i_detection == 0:
-                contact_pos = func_apply_smooth_refinement(
+                contact_pos, penetration = func_apply_smooth_refinement(
                     i_ga,
                     i_gb,
                     normal,
@@ -4139,7 +4035,7 @@ def _func_multicontact_detect(
                             is_gjk_multi_done = True
                     for i_c in range(n_contacts_manifold):
                         manifold_normal = gjk_state.normal[i_c, i_scratch]
-                        manifold_pos = func_apply_smooth_refinement(
+                        manifold_pos, manifold_penetration = func_apply_smooth_refinement(
                             i_ga,
                             i_gb,
                             manifold_normal,
@@ -4155,10 +4051,10 @@ def _func_multicontact_detect(
                         for i_3 in qd.static(range(3)):
                             contact_pos_local[n_con, i_3] = manifold_pos[i_3]
                             normal_local[n_con, i_3] = manifold_normal[i_3]
-                        penetration_local[n_con, 0] = penetration
+                        penetration_local[n_con, 0] = manifold_penetration
                         n_con = n_con + 1
                     if not is_gjk_multi_done:
-                        contact_pos = func_apply_smooth_refinement(
+                        contact_pos, penetration = func_apply_smooth_refinement(
                             i_ga,
                             i_gb,
                             normal,
@@ -4921,7 +4817,7 @@ def func_narrowphase_contact0(
                 # store this as the initial contact (index 0 of contact_pos_local) without re-refining, so refinement
                 # must happen here to stay consistent with the monolithic path's consolidated refinement at the start
                 # of each i_detection iteration.
-                contact_pos = func_apply_smooth_refinement(
+                contact_pos, penetration = func_apply_smooth_refinement(
                     i_ga,
                     i_gb,
                     normal,
@@ -5064,7 +4960,7 @@ def func_narrow_phase_diff_convex_vs_convex(
                     weight = gs.qd_float(0.0)
                     # The analytic pairs rerun the detection of the forward pass on the current geom poses, so that the
                     # gradient differentiates the very contact it produced. The smooth refinement the forward pass
-                    # applies next leaves it unchanged (see func_refine_smooth_contact_pos).
+                    # applies next leaves it unchanged (see func_apply_smooth_refinement).
                     if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
                         contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_plane_contact(
                             i_ga, i_gb, i_b, i_c, dyn_state, diff_contact_input, dyn_info
