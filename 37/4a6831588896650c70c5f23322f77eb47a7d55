@@ -1,0 +1,29 @@
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_1f01de7107b3df::t_8b10d7ef74484a 2002
+  s_1f01de7107b3df::t_0080c0e43a1a50 1574,1596-1597,1831,2015
+  s_1f01de7107b3df::t_063cfa6f35b73c 1625-1626
+  s_1f01de7107b3df::t_9ab632dcdae1d8 1583-1586,1609-1610,1619-1624,1627-1633
+  s_1f01de7107b3df::t_ff30340fc115ed 1959,1968-1974,1989,1991,2001
+  s_1f01de7107b3df::t_44a603c050221d 1960-1963,1975,1977-1981,1986-1988,1995-1996,2003
+  s_1f01de7107b3df::t_75fcf677dd3e77 1990
+  s_1f01de7107b3df::t_b5095501733b58 1992-1993
+  s_1f01de7107b3df::t_c1ccd56c86ef49 2199
+tests/rigid/test_terrain.py
+  s_1f01de7107b3df::t_8e9f3e4c81be7f 563-564,584-592
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "374a6831588896650c70c5f23322f77eb47a7d55",
+  "prompts": {},
+  "sessions": {
+    "s_1f01de7107b3df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f330193-37c6-442a-9905-22f59c858ab8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
