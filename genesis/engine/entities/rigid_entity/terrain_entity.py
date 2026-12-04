@@ -33,9 +33,8 @@ class TerrainEntity(RigidEntity):
 
     @property
     def terrain_hf(self) -> np.ndarray:
-        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead, in meters.")
-        # In units of the deprecated 'vertical_scale', which the second element of 'terrain_scale' gives
-        return self.heights / self.morph.vertical_scale
+        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead.")
+        return self.heights
 
     @property
     def terrain_scale(self) -> np.ndarray:
