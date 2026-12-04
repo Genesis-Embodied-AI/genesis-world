@@ -542,18 +542,18 @@ def kernel_manual_add_collision_constraints_bw(
                 dL_dn = gs.qd_vec3(0.0, 0.0, 0.0)
                 for i_ab in range(2):
                     sign = gs.qd_float(-1.0)
-                    i_l = link_a
+                    link = link_a
                     if i_ab == 1:
                         sign = gs.qd_float(1.0)
-                        i_l = link_b
-                    while i_l > -1:
-                        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                        link = link_b
+                    while link > -1:
+                        link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
+                        for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+                            i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
 
                             cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
                             cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
-                            t_pos = contact_pos - dyn_state.links.root_COM[i_l, i_b]
+                            t_pos = contact_pos - dyn_state.links.root_COM[link, i_b]
                             vel_motion = cdof_vel - t_pos.cross(cdof_ang)
 
                             g_jac = (
@@ -571,9 +571,9 @@ def kernel_manual_add_collision_constraints_bw(
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
                             g_pos += g_t_pos
-                            qd.atomic_sub(dyn_state.links.root_COM.grad[i_l, i_b], g_t_pos)
+                            qd.atomic_sub(dyn_state.links.root_COM.grad[link, i_b], g_t_pos)
 
-                        i_l = dyn_info.links.parent_idx[I_l]
+                        link = dyn_info.links.parent_idx[link_maybe_batch]
 
                 # n = d*friction - normal
                 g_normal += -dL_dn
