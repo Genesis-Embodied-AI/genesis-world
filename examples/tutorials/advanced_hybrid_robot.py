@@ -1,14 +1,3 @@
-"""
-An inflatable companion robot: the ragdoll of the MuJoCo humanoid with a big soft belly and soft shoes.
-
-The belly is an MPM sphere around the trunk, and the shoes are an MPM shell around the feet (``link_shell``). Each
-particle is attached to the link nearest to it, so that the skin follows the skeleton and the skeleton feels the weight
-and the contacts of the skin.
-
-Headless, the ragdoll collapses onto the floor and the script exits. With the viewer (-v), drag the ragdoll around
-with the mouse, and press esc to quit.
-"""
-
 import argparse
 import os
 
@@ -52,8 +41,7 @@ def main():
         ),
     )
 
-    # An inflatable skin, light enough for the links to carry: a skin much heavier than its links makes them unstable
-    # (see gs.options.Particle.stiffness)
+    # An inflatable skin, light enough for the links to carry
     skin_material = gs.materials.MPM.Elastic(
         E=1e4,
         nu=0.3,
