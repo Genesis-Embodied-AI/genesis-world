@@ -72,7 +72,7 @@ def test_mjcf_parsing_with_include():
 
 
 @pytest.mark.required
-def test_mjcf_include_rewrites_asset_mesh_and_skips_default_mesh(mjcf_include_default_and_asset_mesh):
+def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh):
     scene_path, extents = mjcf_include_default_and_asset_mesh
 
     scene = gs.Scene()
@@ -90,7 +90,7 @@ def test_mjcf_include_rewrites_asset_mesh_and_skips_default_mesh(mjcf_include_de
 
 
 @pytest.mark.required
-def test_ground_plane_preservation(box_plan):
+def test_mjcf_exclude_ground_plane(box_plan):
     mjcf = ET.tostring(box_plan, encoding="unicode")
 
     scene = gs.Scene()
@@ -1392,7 +1392,7 @@ def test_align_urdf(show_viewer, tol):
 
 
 @pytest.mark.required
-def test_align_mixed_mass_raises():
+def test_align_mixed_mass_rejection():
     # Mixing a user-specified mass with a geometry-estimated one in an aligned free body makes the anchor density-
     # dependent (so rigid and kinematic could align differently) and must raise. The fixed joint with
     # merge_fixed_links=False keeps the child a distinct fixed link with unspecified mass while the base specifies one.
@@ -1413,7 +1413,7 @@ def test_align_mixed_mass_raises():
 
 
 @pytest.mark.required
-def test_align_preserves_link_local_frames(aligned_link_frame_urdfs, show_viewer, tol):
+def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer, tol):
     TORQUE = (0.3, 0.8, -0.5)
     OFFSET_EULER = (20.0, 35.0, 50.0)
     scene = gs.Scene(

@@ -2181,7 +2181,7 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_rasterizer_draws_geometry_turned_about_distant_origin(renderer, n_envs, offset_box_obj):
+def test_rasterizer_offset_mesh_rotation(renderer, n_envs, offset_box_obj):
     scene = gs.Scene(
         renderer=renderer,
         show_viewer=False,
@@ -2326,7 +2326,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 )
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
 @pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
-def test_transparent_surfaces_show_what_lies_behind_and_cast_partial_shadows(
+def test_transparent_surface_transmission_shadows(
     alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_obj, renderer, show_viewer
 ):
     # Alphas that 8-bit texels store exactly, so that every source gives the same opacity
@@ -2552,7 +2552,7 @@ def test_transparent_surfaces_show_what_lies_behind_and_cast_partial_shadows(
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_debug_view_casts_shadows_of_collision_geoms(renderer, show_viewer):
+def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     RES = 64
     CENTRE = slice(RES // 2 - 3, RES // 2 + 3)
     # Out of view, its shadow off the slab
@@ -2639,7 +2639,7 @@ def test_debug_view_casts_shadows_of_collision_geoms(renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
-def test_glass_tints_what_lies_behind_it(renderer, show_viewer):
+def test_glass_tint(renderer, show_viewer):
     TINT = (1.0, 0.6, 0.3)
     IOR = 1.8
     RES = 64

@@ -1967,7 +1967,7 @@ def func_contact_mpr_terrain(
                 # the plane of the first face. The tilts alternate between both axes, so that the tilts about the other
                 # axis give the adjacent points, each tilt taking one lane per neighbor.
                 # FIXME: A geom that the soft contact pitches by more than the tilt loses the far points of its patch,
-                # see the step case of test_rest_on_terrain_faces_and_edges.
+                # see the step case of test_geoms_on_face_or_edge_rest.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
                 depth_min = qd.min(0.0, penetration_win - depth_noise)

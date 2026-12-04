@@ -293,7 +293,7 @@ def test_jacobian(gs_sim, tol):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_joint_get_anchor_pos_and_axis(n_envs):
+def test_joint_anchor_getters(n_envs):
     scene = gs.Scene(
         show_viewer=False,
         show_FPS=False,
@@ -1077,7 +1077,7 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_derived_quantities_follow_state(show_viewer, tol):
+def test_derived_quantities_state_consistency(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, 1.0, 1.2),

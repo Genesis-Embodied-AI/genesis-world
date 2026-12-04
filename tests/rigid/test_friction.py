@@ -335,7 +335,7 @@ def test_static_friction(mode, friction, n_boxes, solver, scale, mesh_boxes, sho
 
 
 @pytest.mark.required
-def test_static_hold_unaffected_by_press_on_separate_body(show_viewer):
+def test_static_hold_vs_remote_load_isolation(show_viewer):
     # The convergence thresholds must stay independent of the forces applied elsewhere in the environment, so a box
     # held against a wall by friction keeps its hold whether or not a body half a metre away is pressed.
     GRAVITY = -9.81

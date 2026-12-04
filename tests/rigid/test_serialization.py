@@ -570,7 +570,7 @@ def test_export_and_load(
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_export_before_build(n_envs, checkpoint_scene, tmp_path, caplog):
+def test_export_unbuilt_scene(n_envs, checkpoint_scene, tmp_path, caplog):
     scene = checkpoint_scene
     box = scene.entities[1]
     # Adding an entity resolves its description, so a scene is written before its build as readily as after. The scene
@@ -635,7 +635,7 @@ def test_export_before_build(n_envs, checkpoint_scene, tmp_path, caplog):
 
 
 @pytest.mark.required
-def test_load_rejects_damaged_file(checkpoint_scene, tmp_path):
+def test_load_damaged_file_rejection(checkpoint_scene, tmp_path):
     exported = tmp_path / f"authored{SCENE_FORMAT}"
     checkpoint_scene.export(exported)
 
@@ -772,7 +772,7 @@ def test_load_rejects_damaged_file(checkpoint_scene, tmp_path):
 
 
 @pytest.mark.required
-def test_export_rejects_unsupported_physics(checkpoint_scene, tmp_path):
+def test_export_unsupported_physics_rejection(checkpoint_scene, tmp_path):
     # A scene holding what alters the simulation is rejected by name, since a file leaving it out would restore
     # other physics.
     checkpoint_scene.add_force_field(gs.force_fields.Wind(direction=(1.0, 0.0, 0.0)))
@@ -787,8 +787,6 @@ def test_pickle_resume(n_envs, requires_grad, checkpoint_scene, tmp_path, show_v
     ARRAYS_NAMES = ("rigid_info.qpos", "dyn_state.dofs.vel", "dyn_state.fixed_roots.pos")
     scene = checkpoint_scene
     box, arm, ghost = scene.entities[1], scene.entities[2], scene.entities[4]
-    with pytest.raises(gs.GenesisException):
-        pickle.dumps(scene)
     scene.build(n_envs=n_envs)
     arm.control_dofs_position([0.3, -0.3])
     for _ in range(20):

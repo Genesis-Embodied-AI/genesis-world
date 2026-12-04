@@ -1035,7 +1035,7 @@ def test_rasterizer_camera_sensor(renderer):
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
-def test_camera_render_honors_resolution(renderer):
+def test_camera_viewer_resolution_independence(renderer):
     # A camera renders into its own offscreen FBO, sized to the camera resolution and independent of the
     # interactive window. With an interactive viewer shown, the rendered image must still match the camera
     # resolution, not the (different) viewer resolution, otherwise it no longer matches the camera intrinsics.
@@ -1077,7 +1077,7 @@ def test_camera_render_honors_resolution(renderer):
 
 @pytest.mark.required
 @pytest.mark.skipif(not IS_INTERACTIVE_VIEWER_AVAILABLE, reason=SKIP_NO_VIEWER)
-def test_thread_crash_reports_traceback():
+def test_thread_crash_traceback_report():
     class CrashOnDrawPlugin(gs.vis.viewer_plugins.ViewerPlugin):
         def __init__(self):
             super().__init__()

@@ -269,7 +269,7 @@ def test_deformable_uv_textures(renderer_type, renderer, show_viewer, png_snapsh
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_support_neighbors", [4, 12])
-def test_skinned_mesh_follows_affine_motion(n_support_neighbors):
+def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
     with pytest.raises(gs.GenesisException, match="n_support_neighbors"):
         gs.options.MPMVisOptions(n_support_neighbors=3)
 

@@ -382,7 +382,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
 @pytest.mark.required
 @pytest.mark.xfail(reason="Flickering contact points make the entities drift at rest.", strict=False)
 @pytest.mark.parametrize("precision", ["32"])
-def test_convex_on_primitive_at_rest(show_viewer, tol):
+def test_convex_primitive_rest(show_viewer, tol):
     # The tilt is generic, so that the faces of the supports are aligned with no world axis. The gravity vector is
     # rotated by the same tilt, which leaves the entities nothing to slide down.
     tilt_quat = gu.xyz_to_quat(np.radians((3.5, 1.2, 23.0)), rpy=True)
@@ -419,17 +419,17 @@ def test_convex_on_primitive_at_rest(show_viewer, tol):
     )
     entity_on_cylinder = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.0, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
     entity_on_box = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.2, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
@@ -1212,7 +1212,7 @@ def test_box_stacks_stability(detection, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
 @pytest.mark.parametrize("gjk_collision", [True, False])
-def test_convex_collision_across_geom_scales(gjk_collision, show_viewer, tol):
+def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     YAW = 1.1
     BOX_SIZE = 16.0
     GEOM_SIZE = 0.016
@@ -2355,7 +2355,7 @@ def test_nan_reset(gs_sim, mode):
 
 
 @pytest.mark.required
-def test_neutral_self_collision_masks_across_merged_entities(merged_overlapping_models, show_viewer):
+def test_attach_neutral_self_collision_masks(merged_overlapping_models, show_viewer):
     # attach() merges the hand into the arm's kinematic tree, and self-collision masking (adjacency and neutral overlap)
     # keys on root_idx, so it must span the merge boundary. The palm geom overlaps the non-adjacent a2 link at the
     # neutral pose, so that cross-entity pair must be masked out.

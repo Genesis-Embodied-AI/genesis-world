@@ -233,7 +233,7 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     # put) but does not match the clean 2-floor + 2-wall configuration the sphere case enforces.
 
 
-def test_smooth_primitives_rest_at_analytic_depth(free_capsule, show_viewer):
+def test_smooth_primitive_rest_depth(free_capsule, show_viewer):
     FLOOR_Z = 0.5
     N_STEPS = 50
 
@@ -256,10 +256,10 @@ def test_smooth_primitives_rest_at_analytic_depth(free_capsule, show_viewer):
     )
     scene.add_entity(
         gs.morphs.MeshSet(
+            files=(trimesh.util.concatenate([floor, bump]),),
             decimate=False,
             convexify=False,
             fixed=True,
-            files=(trimesh.util.concatenate([floor, bump]),),
         ),
     )
     entities = []

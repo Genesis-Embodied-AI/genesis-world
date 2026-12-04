@@ -266,7 +266,7 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
 @pytest.mark.required("sparse")
 @pytest.mark.parametrize("n_envs", [2, 0])
 @pytest.mark.parametrize("kin_raycastable", [True, False])
-def test_against_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
+def test_visual(tmp_path, show_viewer, n_envs, kin_raycastable):
     # Two depth cameras, one per entity:
     #   - cam_kin -> KinematicEntity sphere. When use_visual_raycasting=True the depth camera reads the entity's
     #     visual mesh (including the vertices set_vverts writes, which survive step() until set_vverts shows the mesh

@@ -497,7 +497,7 @@ def test_glb_parse_material(glb_file):
 
 
 @pytest.mark.required
-def test_glb_shared_texture_not_duplicated(tmp_path):
+def test_glb_shared_texture_deduplication(tmp_path):
     from genesis.vis.batch_renderer import GenesisGeomRetriever
 
     n_submeshes = 16
@@ -561,7 +561,7 @@ def test_glb_shared_texture_not_duplicated(tmp_path):
 
 
 @pytest.mark.required
-def test_glb_uv_set_and_unlit_albedo_resolution(material_variants_glb):
+def test_glb_uv_set_and_unlit_albedo(material_variants_glb):
     # A single UV set is baked per mesh, following whichever texture actually samples it, and unlit imagery must not be
     # hidden by the white base that a missing color installs. parse_glb_material returns the chosen texCoord and surface.
     glb = pygltflib.GLTF2().load(material_variants_glb)
@@ -755,7 +755,7 @@ def test_2_channels_luminance_alpha_textures(show_viewer):
 
 
 @pytest.mark.required
-def test_plane_texture_path_preservation(show_viewer):
+def test_plane_texture_path_metadata(show_viewer):
     scene = gs.Scene(
         show_viewer=show_viewer,
         show_FPS=False,
@@ -1120,7 +1120,7 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
 
 
 @pytest.mark.required
-def test_decimate_mesh_with_duplicate_faces():
+def test_duplicate_face_mesh_decimation():
     verts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
     tmesh = trimesh.Trimesh(verts, np.vstack((faces, faces)), process=False)

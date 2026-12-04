@@ -263,7 +263,7 @@ def test_perf_dispatch(variant, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_halt_on_nan(show_viewer):
+def test_nan_halt(show_viewer):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, 0.0),

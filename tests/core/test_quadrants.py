@@ -336,7 +336,7 @@ def change_scene(args: list[str]):
         ("cpu", [(2, 0), (4, 4)]),
     ],
 )
-def test_ndarray_no_compile(
+def test_ndarray_no_recompilation(
     list_n_objs_n_envs: list[tuple[int, int]], test_backend: str, tmp_path: pathlib.Path
 ) -> None:
     # Iterate to make sure stuff is really being read from cache

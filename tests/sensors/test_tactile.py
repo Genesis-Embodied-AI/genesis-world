@@ -398,7 +398,7 @@ def test_kinematic_contact_probe_box_sphere_support(show_viewer, tol, n_envs):
 
 
 @pytest.mark.required
-def test_raycast_probe_on_fully_fixed_solver(show_viewer):
+def test_raycast_probe_fixed_entities(show_viewer):
     # The rays cast from the center of the pad hit its side in every environment, while fixed-fixed pairs are filtered
     # out of collision detection, so the candidate-geom mask stays empty and the probe reads zero depth despite the
     # geometric overlap.
@@ -898,7 +898,7 @@ def test_contact_depth_query_sdf_vs_raycast_parity(show_viewer):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_filtered_contact_survives_prefilter_cap(show_viewer, monkeypatch, n_envs):
+def test_prefilter_cap_filter_order(show_viewer, monkeypatch, n_envs):
     # The raycast contact-depth path prefilters the sensor link's contacts into a capped per-sensor list before
     # querying depth. The counterpart filter must run before that cap: otherwise a filtered manifold can fill the
     # list and starve an allowed contact. Shrink the cap to 1 so a single filtered contact would exhaust it, then

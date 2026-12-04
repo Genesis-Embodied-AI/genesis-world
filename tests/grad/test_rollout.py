@@ -14,7 +14,7 @@ from .utils import make_diff_scene_pair
 @pytest.mark.parametrize(
     "model_name", ["grad_free", "grad_revolute", pytest.param("grad_free_with_revolute", marks=pytest.mark.required)]
 )
-def test_horizon_truncation_matches_independent_scenes(model_name, request, tol, show_viewer):
+def test_truncated_backprop(model_name, request, tol, show_viewer):
     mjcf = request.getfixturevalue(model_name)
     horizon = 5
     B = 2
@@ -142,7 +142,7 @@ def test_state_query_grad_parity(show_viewer):
 
 
 @pytest.mark.required
-def test_closed_loop_rollout_follows_torch_semantics(grad_revolute, precision, show_viewer):
+def test_closed_loop_policy_autograd(grad_revolute, precision, show_viewer):
     # The control forces of a torch policy read the state queried before each step, are given to both arms and are
     # penalized in the loss, so their graph is shared by the loss and the rollout.
     HORIZON, DT = 50, 0.01
@@ -290,7 +290,7 @@ def test_closed_loop_rollout_follows_torch_semantics(grad_revolute, precision, s
 
 
 @pytest.mark.required
-def test_state_getters_grad_matches_fd(grad_free_with_hinge_ball_slide, precision, show_viewer):
+def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_viewer):
     # A proportional-derivative (PD) controller written with the getters feeds the configuration and velocity it reads
     # back into the control forces, and the loss reads link poses and dof positions: the gradient of its gains follows
     # both. The dof positions are derived from the configuration as forward kinematics does, for every joint type.
@@ -362,7 +362,7 @@ def test_state_getters_grad_matches_fd(grad_free_with_hinge_ball_slide, precisio
 
 
 @pytest.mark.required
-def test_reject_non_differentiable_solvers():
+def test_non_differentiable_solver_rejection():
     box = gs.morphs.Box(pos=(0.0, 0.0, 0.5), size=(0.1, 0.1, 0.1))
     for materials, options, component_name in (
         ((gs.materials.PBD.Liquid(),), {}, "PBDSolver"),

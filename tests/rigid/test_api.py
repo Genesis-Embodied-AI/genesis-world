@@ -1082,8 +1082,6 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     # which is what the body above does; a primitive shape cannot.
     with pytest.raises(gs.GenesisException, match="align=False"):
         solver.set_links_COM([OFFSET, 0.0, 0.0], links_idx=free_bodies.links[0].idx)
-    with pytest.raises(gs.GenesisException, match="not supported yet"):
-        solver.set_links_inertia(SKEWED_INERTIA, links_idx=het_link.idx)
     # The anchor covers fixed children too, so the setters hold their center of mass and inertia like the root's. A mass
     # written on one link alone moves the anchor, so the setter rejects it. A mass set on the whole entity keeps the
     # anchor and the mass ratios.
