@@ -58,13 +58,15 @@ def test_link_attachment(show_viewer):
         morph=link_shell(arm_links, thickness=THICKNESS),
         material=gs.materials.MPM.Elastic(),
     )
+    with pytest.raises(gs.GenesisException, match="gs.indices.Particle"):
+        skin_spec.select(gs.indices.Vertex.at(0))
     for link in arm_links:
         with skin_spec.select(gs.indices.Particle.nearest(arm_links, link)) as link_spec:
-            link_spec.set(gs.options.Particle(follow_link=link))
+            link_spec.set(gs.options.Particle(attached_link=link))
     skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
 
-    # The link each particle follows is the one nearest to it as the scene builds
+    # The link each particle is attached to is the one nearest to it as the scene builds
     links_dist = np.stack(
         [
             igl.signed_distance(
@@ -76,13 +78,13 @@ def test_link_attachment(show_viewer):
     particles_link = links_dist.argmin(axis=0)
     assert (np.bincount(particles_link, minlength=len(arm_links)) > 0).all()
 
-    # Each joint turns its own way, so that a particle following the wrong link leaves the skin
+    # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
     for _ in range(50):
         robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0]])
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
 
-    # Each particle stands within the thickness of the skin of the geom of the link it follows, and outside of it
+    # Each particle stands within the thickness of the skin of the geom of the link it is attached to, and outside of it
     particles_pos = tensor_to_array(skin.get_particles_pos())
     for i_l, link in enumerate(arm_links):
         geom_verts = tensor_to_array(link.geoms[0].get_verts())
