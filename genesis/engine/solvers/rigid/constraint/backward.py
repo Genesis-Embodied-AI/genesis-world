@@ -428,7 +428,7 @@ def kernel_manual_add_collision_constraints_bw(
         d1, d2 = qd_orthogonals(normal);  d = s_i * (d1 if i<2 else d2),  s_i = 2*(i%2)-1
         n      = d * friction - normal
         jac[n_con, i_d] = sum_chain (sign * vel_motion(i_d)) . n
-            vel_motion = cdof_vel - t_pos x cdof_ang,  t_pos = contact_pos - root_COM[i_l]
+            vel_motion = cdof_vel - t_pos x cdof_ang,  t_pos = contact_pos - root_COM[link]
         jac_qvel = sum_chain jac[n_con, i_d] * dofs_vel[i_d]
         imp, aref = imp_aref(sol_params, -penetration, jac_qvel, -penetration)
         diag = (invweight + mu2 invweight) * 2 mu2 (1-imp)/imp, mu2 = friction^2/impratio ; efc_D = 1/diag
@@ -673,7 +673,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
 @qd.func
 def func_cddb_ang_bw(
     i_b: int,
-    i_l: int,
+    link: int,
     g_cddb_ang: qd.types.vector(3),
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -681,6 +681,7 @@ def func_cddb_ang_bw(
 ):
     """Reverse of the chain contraction cddb_ang = sum_d cdofd_ang[d] * vel[d] (see func_equality_jdotv in
     solver.py), accumulating into cdofd_ang.grad and vel.grad over the link's ancestor dofs."""
+    i_l = link
     while i_l > -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
@@ -692,7 +693,7 @@ def func_cddb_ang_bw(
 @qd.func
 def func_equality_jdotv_bw(
     i_b: int,
-    i_l: int,
+    link: int,
     anchor_pos: qd.types.vector(3),
     g_jdotv: qd.types.vector(3),
     dyn_state: DynState,
@@ -704,33 +705,34 @@ def func_equality_jdotv_bw(
 
     Accumulates into the chain dofs' cdofd_ang / cdofd_vel / vel grads and the link's cd_ang / cd_vel / root_COM
     grads, and returns the gradient w.r.t. the world anchor position (the caller owns the anchor -> link pos / quat
-    chain). Returns zero for the world (i_l == -1)."""
+    chain). Returns zero for the world (link == -1)."""
     g_anchor = gs.qd_vec3(0.0, 0.0, 0.0)
-    if i_l > -1:
+    if link > -1:
         # Replay the chain contraction; only cddb_ang is consumed by the adjoint below
-        _jdotv, cddb_ang = solver.func_equality_jdotv(i_b, i_l, anchor_pos, dyn_state, dyn_info, rigid_config)
-        offset = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
-        pvel = dyn_state.links.cd_vel[i_l, i_b] + dyn_state.links.cd_ang[i_l, i_b].cross(offset)
+        _jdotv, cddb_ang = solver.func_equality_jdotv(i_b, link, anchor_pos, dyn_state, dyn_info, rigid_config)
+        offset = anchor_pos - dyn_state.links.root_COM[link, i_b]
+        pvel = dyn_state.links.cd_vel[link, i_b] + dyn_state.links.cd_ang[link, i_b].cross(offset)
 
         # jdotv = cddb_vel + cddb_ang x offset + cd_ang x pvel, using g_u = w x g and g_w = g x u for c = u x w
         g_cddb_vel = g_jdotv
         g_cddb_ang = offset.cross(g_jdotv)
         g_offset = g_jdotv.cross(cddb_ang)
         g_cd_ang = pvel.cross(g_jdotv)
-        g_pvel = g_jdotv.cross(dyn_state.links.cd_ang[i_l, i_b])
+        g_pvel = g_jdotv.cross(dyn_state.links.cd_ang[link, i_b])
 
         # pvel = cd_vel + cd_ang x offset
         g_cd_vel = g_pvel
         g_cd_ang = g_cd_ang + offset.cross(g_pvel)
-        g_offset = g_offset + g_pvel.cross(dyn_state.links.cd_ang[i_l, i_b])
+        g_offset = g_offset + g_pvel.cross(dyn_state.links.cd_ang[link, i_b])
 
-        # offset = anchor_pos - root_COM[i_l]
+        # offset = anchor_pos - root_COM[link]
         g_anchor = g_offset
-        dyn_state.links.root_COM.grad[i_l, i_b] += -g_offset
-        dyn_state.links.cd_ang.grad[i_l, i_b] += g_cd_ang
-        dyn_state.links.cd_vel.grad[i_l, i_b] += g_cd_vel
+        dyn_state.links.root_COM.grad[link, i_b] += -g_offset
+        dyn_state.links.cd_ang.grad[link, i_b] += g_cd_ang
+        dyn_state.links.cd_vel.grad[link, i_b] += g_cd_vel
 
         # cddb_{ang,vel} = sum_d cdofd_{ang,vel}[d] * vel[d] over the ancestor chain
+        i_l = link
         while i_l > -1:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
@@ -899,7 +901,7 @@ def kernel_manual_add_equality_constraints_bw(
                 #   ga1 = trans(dyn_state.links.pos[link1], dyn_state.links.quat[link1]) * eq_data[0:3]
                 #   ga2 = trans(dyn_state.links.pos[link2], dyn_state.links.quat[link2]) * eq_data[3:6]
                 #   For each link in (link1, link2) chain, for each dof on that link:
-                #       t_pos = ga_link - root_COM[i_l]
+                #       t_pos = ga_link - root_COM[link]
                 #       vel_motion = cdof_vel - t_pos x cdof_ang
                 #       jac_i3 = sign * vel_motion[i_3]   (sign = +1 for link1, -1 for link2)
                 #       jac[n_con, i_d] += jac_i3
@@ -997,20 +999,20 @@ def kernel_manual_add_equality_constraints_bw(
                     g_anchor2_row = gs.qd_vec3(0.0, 0.0, 0.0)
                     for i_ab in range(2):
                         sign = gs.qd_float(1.0)
-                        i_l = link1_idx
+                        link = link1_idx
                         anchor_pos = ga1
                         if i_ab == 1:
                             sign = gs.qd_float(-1.0)
-                            i_l = link2_idx
+                            link = link2_idx
                             anchor_pos = ga2
 
-                        while i_l > -1:
-                            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                                i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                        while link > -1:
+                            link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
+                            for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+                                i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
 
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-                                t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
+                                t_pos = anchor_pos - dyn_state.links.root_COM[link, i_b]
 
                                 # jac_i3 = sign * vel_motion[i_3]
                                 # upstream: dL_djac[n_con, i_d] + dL_d_jac_qvel * vel[i_d]
@@ -1027,14 +1029,14 @@ def kernel_manual_add_equality_constraints_bw(
                                 dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
                                 dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
                                 g_t_pos = -cdof_ang.cross(g_vm)
-                                # t_pos = anchor_pos - root_COM[i_l]
+                                # t_pos = anchor_pos - root_COM[link]
                                 if i_ab == 0:
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[i_l, i_b] += -g_t_pos
+                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
 
-                            i_l = dyn_info.links.parent_idx[I_l]
+                            link = dyn_info.links.parent_idx[link_maybe_batch]
 
                     # pos_diff = ga1 - ga2 => g_ga1 += g_pos_diff, g_ga2 += -g_pos_diff.
                     g_ga1 = g_ga1 + g_pos_diff + g_anchor1_row
@@ -1195,20 +1197,20 @@ def kernel_manual_add_equality_constraints_bw(
                     g_anchor2_row = gs.qd_vec3(0.0, 0.0, 0.0)
                     for i_ab in range(2):
                         sign = gs.qd_float(1.0)
-                        i_l = link1_idx
+                        link = link1_idx
                         anchor_pos = ga1
                         if i_ab == 1:
                             sign = gs.qd_float(-1.0)
-                            i_l = link2_idx
+                            link = link2_idx
                             anchor_pos = ga2
 
-                        while i_l > -1:
-                            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                                i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                        while link > -1:
+                            link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
+                            for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+                                i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
 
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-                                t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
+                                t_pos = anchor_pos - dyn_state.links.root_COM[link, i_b]
 
                                 g_jac_i3 = (
                                     constraint_state.dL_djac[n_con, i_d, i_b]
@@ -1225,9 +1227,9 @@ def kernel_manual_add_equality_constraints_bw(
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[i_l, i_b] += -g_t_pos
+                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
 
-                            i_l = dyn_info.links.parent_idx[I_l]
+                            link = dyn_info.links.parent_idx[link_maybe_batch]
 
                     # pos_error = ga1 - ga2 => direct g splits to g_ga1, g_ga2 oppositely.
                     g_ga1[i_3] = g_ga1[i_3] + g_pos_error_direct
@@ -1272,15 +1274,15 @@ def kernel_manual_add_equality_constraints_bw(
                 g_q = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
                 for i_ab in range(2):
                     sign_chain = gs.qd_float(1.0)
-                    i_l = link1_idx
+                    link = link1_idx
                     if i_ab == 1:
                         sign_chain = gs.qd_float(-1.0)
-                        i_l = link2_idx
+                        link = link2_idx
 
-                    while i_l > -1:
-                        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                    while link > -1:
+                        link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
+                        for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+                            i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
 
                             # Build g_quat3_d (only xyz components feed jac).
                             g_quat3_d = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
@@ -1317,7 +1319,7 @@ def kernel_manual_add_equality_constraints_bw(
                             # jac_diff_r_d = sign_chain  *  cdof_ang[i_d]
                             dyn_state.dofs.cdof_ang.grad[i_d, i_b] += sign_chain * g_jac_diff_r_d
 
-                        i_l = dyn_info.links.parent_idx[I_l]
+                        link = dyn_info.links.parent_idx[link_maybe_batch]
 
                 # Via-penetration contribution (shared across all 6 rows).
                 if pos_imp > EPS:

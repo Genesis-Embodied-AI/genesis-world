@@ -851,13 +851,13 @@ def _add_friction_constraint(
     for i_walk in range(dyn_state.links.pos.shape[0]):
         if i_la == i_lb:
             break
-        i_l = qd.max(i_la, i_lb)
+        link = qd.max(i_la, i_lb)
         sign = gs.qd_float(-1.0) if i_la > i_lb else gs.qd_float(1.0)
-        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
 
         # reverse order to make sure dofs in each row of self.jac_dofs_idx are strictly descending
-        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+        for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+            i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
 
             cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
             cdot_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
@@ -871,7 +871,7 @@ def _add_friction_constraint(
                 n_con, i_d, i_b, con_n_dofs, dedup=False, constraint_state=constraint_state
             )
 
-        i_parent = dyn_info.links.parent_idx[I_l]
+        i_parent = dyn_info.links.parent_idx[link_maybe_batch]
         if i_la > i_lb:
             i_la = i_parent
         else:
@@ -1057,19 +1057,19 @@ def _add_collision_constraints_per_contact(
             con_n_dofs = 0
             for i_ab in range(2):
                 sign = gs.qd_float(-1.0)
-                i_l = link_a
+                link = link_a
                 if i_ab == 1:
                     sign = gs.qd_float(1.0)
-                    i_l = link_b
-                while i_l > -1:
-                    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                    link = link_b
+                while link > -1:
+                    link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
                     # reverse order to make sure dofs in each row of self.jac_dofs_idx are strictly descending
-                    for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                        i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
+                    for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
+                        i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
                         cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
                         cdot_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
                         t_quat = gu.qd_identity_quat()
-                        t_pos = contact_data_pos - dyn_state.links.root_COM[i_l, i_b]
+                        t_pos = contact_data_pos - dyn_state.links.root_COM[link, i_b]
                         _, vel = gu.qd_transform_motion_by_trans_quat(cdof_ang, cdot_vel, t_pos, t_quat)
                         diff = sign * vel
                         for i_friction in range(rows_per_contact):
@@ -1092,7 +1092,7 @@ def _add_collision_constraints_per_contact(
                         con_n_dofs = _append_relevant_dof(
                             n_con_head, i_d, i_b, con_n_dofs, i_ab == 1 and same_root, constraint_state
                         )
-                    i_l = dyn_info.links.parent_idx[I_l]
+                    link = dyn_info.links.parent_idx[link_maybe_batch]
             _sort_relevant_dofs_descending(n_con_head, i_b, con_n_dofs, constraint_state, rigid_config)
             for i_friction in range(rows_per_contact):
                 n_con = n_con_head + i_friction
@@ -1195,7 +1195,7 @@ def add_collision_constraints(
 @qd.func
 def func_equality_jdotv(
     i_b: int,
-    i_l: int,
+    link: int,
     anchor_pos: qd.types.vector(3),
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -1209,22 +1209,22 @@ def func_equality_jdotv(
     correction (full-body velocity in place of the accumulated prefix) contracts with qvel to a self-cross that
     vanishes, so the stored cdofd is exact here. Returns (jdotv, cddb_ang): the linear Jdot @ qvel at the anchor and
     the angular Jdot @ qvel of the chain (the weld rotation rows need the latter). Both are zero for the world
-    (i_l == -1).
+    (link == -1).
     """
     jdotv = qd.Vector.zero(gs.qd_float, 3)
     cddb_ang = qd.Vector.zero(gs.qd_float, 3)
-    if i_l > -1:
-        cd_ang = dyn_state.links.cd_ang[i_l, i_b]
-        offset = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
-        pvel = dyn_state.links.cd_vel[i_l, i_b] + cd_ang.cross(offset)
+    if link > -1:
         cddb_vel = qd.Vector.zero(gs.qd_float, 3)
+        i_l = link
         while i_l > -1:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
                 cddb_ang = cddb_ang + dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
                 cddb_vel = cddb_vel + dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
             i_l = dyn_info.links.parent_idx[I_l]
-        jdotv = cddb_vel + cddb_ang.cross(offset) + cd_ang.cross(pvel)
+        offset = anchor_pos - dyn_state.links.root_COM[link, i_b]
+        pvel = dyn_state.links.cd_vel[link, i_b] + dyn_state.links.cd_ang[link, i_b].cross(offset)
+        jdotv = cddb_vel + cddb_ang.cross(offset) + dyn_state.links.cd_ang[link, i_b].cross(pvel)
     return jdotv, cddb_ang
 
 
