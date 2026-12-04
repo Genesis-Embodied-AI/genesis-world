@@ -126,7 +126,7 @@ def main():
     scene.viewer.register_keybinds(
         Keybind("quit", Key.ESCAPE, KeyAction.RELEASE, callback=stop),
     )
-    while is_running:
+    while is_running and scene.viewer.is_alive():
         scene.step()
 
 
