@@ -32,7 +32,8 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
             f"{type(morph.height_field).__name__} sampled heights of shape {heights.shape} on a grid of shape "
             f"{x.shape}."
         )
-    heights = heights.astype(gs.np_float, copy=False)
+    # Torch takes no array of negative strides, such as a flipped height map
+    heights = np.ascontiguousarray(heights, dtype=gs.np_float)
 
     need_uvs = getattr(surface, "diffuse_texture", None) is not None
     tmesh, sdf_tmesh = convert_heightfield_to_watertight_trimesh(

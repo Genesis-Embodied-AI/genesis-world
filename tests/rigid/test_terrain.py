@@ -267,6 +267,7 @@ def test_height_fields(show_viewer):
     )
     # The coarse grid of the last random uniform terrain holds 2 x 3 heights, interpolated by a line and a parabola
     random_uniform_coarse = terrain.RandomUniform(min_height=0.5, max_height=0.5, step=0.5, downsampled_scale=5.0)
+    heights_slope = np.flipud(np.linspace(0.0, 1.0, 49)[:, None].repeat(25, axis=1))
     terrains = [
         scene.add_entity(
             morph=gs.morphs.Terrain(
@@ -285,6 +286,8 @@ def test_height_fields(show_viewer):
                 (terrain.SteppingStones(), (24.0, 12.0), 0),
                 (terrain.PyramidSloped(platform_size=30.0), (24.0, 12.0), 0),
                 (random_uniform_coarse, (12.0, 18.0), 0),
+                (terrain.DiscreteObstacles(num_rects=0), (24.0, 12.0), 0),
+                (terrain.SampledHeightField(heights=heights_slope), (12.0, 6.0), 0),
             )
         )
     ]
@@ -296,6 +299,8 @@ def test_height_fields(show_viewer):
         heights_stones,
         heights_platform,
         heights_random_coarse,
+        heights_no_obstacles,
+        heights_sampled,
     ) = (terrain_entity.heights for terrain_entity in terrains)
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
     assert_allclose(heights_wave_ridges[:48], 2.0 * heights_wave[:48], tol=gs.EPS)
@@ -311,6 +316,8 @@ def test_height_fields(show_viewer):
     # A platform wider than the terrain flattens all of it
     assert_allclose(heights_platform, 0.0, tol=gs.EPS)
     assert_allclose(heights_random_coarse, 0.5, tol=gs.EPS)
+    assert_allclose(heights_no_obstacles, 0.0, tol=gs.EPS)
+    assert_allclose(heights_sampled, heights_slope, tol=gs.EPS)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'cell_size'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
