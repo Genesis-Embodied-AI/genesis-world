@@ -95,7 +95,7 @@ def main():
 
     if not args.vis:
         if args.record:
-            camera.start_recording(save_to_filename="out/advanced_hybrid_robot.mp4", fps=30)
+            camera.start_recording(save_to_filename="out/advanced_soft_skin.mp4", fps=30)
         horizon = 300 if "PYTEST_VERSION" not in os.environ else 5
         for i in range(horizon):
             scene.step()
