@@ -354,9 +354,9 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 @pytest.mark.parametrize(
     "horizontal_scale, profiles",
     [
-        (0.02, ("flat", "slope", "groove")),
-        (0.1, ("flat", "slope", "groove")),
-        (1.0, ("flat", "slope", "groove")),
+        (0.02, ("flat", "groove", "slope")),
+        (0.1, ("flat", "groove", "slope")),
+        (1.0, ("flat", "groove", "slope")),
         # FIXME: The tilted points spanning the patch of a geom across the edge of a step miss its far end once the soft
         # contact pitches the geom by more than the tilt, and the crease adds contacts on the tread that the patch spans
         # already, in a number that changes from step to step. The contacts flicker and the geom keeps chattering.
@@ -392,7 +392,9 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
         profiles_height.append(height)
     n_band_samples = round(BAND_WIDTH / horizontal_scale)
     height_field = np.repeat(np.stack(profiles_height, axis=-1), n_band_samples, axis=-1)
-    bands_y = horizontal_scale * (n_band_samples * np.arange(len(profiles)) + 0.5 * (n_band_samples - 1))
+    # The middle band lies at the origin, as far from it as single precision keeps a contact on two faces symmetric
+    bands_y = horizontal_scale * n_band_samples * (np.arange(len(profiles)) - len(profiles) // 2)
+    terrain_y = bands_y[0] - 0.5 * horizontal_scale * (n_band_samples - 1)
 
     # The elliptic cone is the exact Coulomb cone, which holds a geom on a slope steeper than its friction coefficient
     # without the tangential creep of the pyramidal cone
@@ -401,8 +403,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
             friction_cone=gs.friction_cone.elliptic,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(-2.0, bands_y[0] - 2.0, 1.5),
-            camera_lookat=(0.0, bands_y[0], 0.0),
+            camera_pos=(-2.0, -2.0, 1.5),
+            camera_lookat=(0.0, 0.0, 0.0),
             camera_fov=40,
         ),
         vis_options=gs.options.VisOptions(
@@ -412,7 +414,7 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
     )
     scene.add_entity(
         morph=gs.morphs.Terrain(
-            pos=(samples_x[0], 0.0, 0.0),
+            pos=(samples_x[0], terrain_y, 0.0),
             horizontal_scale=horizontal_scale,
             vertical_scale=1.0,
             height_field=height_field,
@@ -427,10 +429,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
 
     # Every geom comes with its half height along the normal of a face, the height of its lowest point above the crease
     # of the groove it bridges, the boxes, the capsule and the lying cylinder along their length, its orientation,
-    # whether each env turns it about the vertical, and how deep the soft contact lets it settle: least on a face of its
-    # base, more on a line of its curved base and most on a point of it. A round end rests on each face of the groove at
-    # the point of the face its normal reaches.
-    settling_face, settling_line, settling_point = 5e-5, 2e-4, 5e-4
+    # whether each env turns it about the vertical, and what it rests on: a face of its base, or a line or a point of
+    # its curved base. A round end rests on each face of the groove at the point of the face its normal reaches.
     entities = []
     for profile, band_y in zip(profiles, bands_y):
         # The box comes as a primitive in half of the envs and as a mesh in the other half
@@ -447,7 +447,7 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
             visualize_contact=True,
         )
         box_half_height, box_bottom = 0.5 * BOX_SIZE[2], tan_angle * 0.5 * BOX_SIZE[0]
-        entities.append((box, profile, band_y - 1.2, box_half_height, box_bottom, quat_identity, True, settling_face))
+        entities.append((box, profile, band_y - 1.2, box_half_height, box_bottom, quat_identity, True, "face"))
         capsule = scene.add_entity(
             morph=gs.morphs.MJCF(
                 file=free_capsule,
@@ -456,24 +456,18 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
         )
         capsule_radius, capsule_half_length = capsule.geoms[0].data[0], 0.5 * capsule.geoms[0].data[1]
         capsule_bottom = tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE) - capsule_radius
-        entities.append(
-            (capsule, profile, band_y - 0.8, capsule_radius, capsule_bottom, quat_identity, False, settling_line)
+        entities.append((capsule, profile, band_y - 0.8, capsule_radius, capsule_bottom, quat_identity, False, "line"))
+        cylinder = scene.add_entity(
+            morph=gs.morphs.Cylinder(
+                height=CYLINDER_HEIGHT,
+                radius=CYLINDER_RADIUS,
+            ),
+            visualize_contact=True,
         )
-        # A base resting on a single point of each face of the groove rocks undamped about the line through them, which
-        # rounding excites: the rim of the upright cylinder, and the curved bases of the ellipsoid and the sphere, which
-        # also roll down the slope
-        if profile != "groove":
-            cylinder = scene.add_entity(
-                morph=gs.morphs.Cylinder(
-                    height=CYLINDER_HEIGHT,
-                    radius=CYLINDER_RADIUS,
-                ),
-                visualize_contact=True,
-            )
-            cylinder_half_height = 0.5 * CYLINDER_HEIGHT
-            entities.append(
-                (cylinder, profile, band_y - 0.4, cylinder_half_height, 0.0, quat_identity, True, settling_face)
-            )
+        cylinder_half_height, cylinder_bottom = 0.5 * CYLINDER_HEIGHT, tan_angle * CYLINDER_RADIUS
+        entities.append(
+            (cylinder, profile, band_y - 0.4, cylinder_half_height, cylinder_bottom, quat_identity, True, "face")
+        )
         lying_cylinder = scene.add_entity(
             morph=gs.morphs.Cylinder(
                 height=4.0 * CYLINDER_HEIGHT,
@@ -482,9 +476,7 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
             visualize_contact=True,
         )
         lying_half_height, lying_bottom = 0.5 * CYLINDER_RADIUS, tan_angle * 2.0 * CYLINDER_HEIGHT
-        entities.append(
-            (lying_cylinder, profile, band_y, lying_half_height, lying_bottom, quat_lying, False, settling_line)
-        )
+        entities.append((lying_cylinder, profile, band_y, lying_half_height, lying_bottom, quat_lying, False, "line"))
         prism = scene.add_entity(
             morph=gs.morphs.MeshSet(
                 decimate=False,
@@ -493,19 +485,21 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
             visualize_contact=True,
         )
         prism_half_height, prism_bottom = 0.5 * CYLINDER_HEIGHT, tan_angle * prism_half_width
-        entities.append(
-            (prism, profile, band_y + 0.4, prism_half_height, prism_bottom, quat_identity, True, settling_face)
-        )
-        if profile not in ("slope", "groove"):
-            ellipsoid_entity = scene.add_entity(
+        entities.append((prism, profile, band_y + 0.4, prism_half_height, prism_bottom, quat_identity, True, "face"))
+        # A curved base rolls down the slope about its point of contact, so that the spheroid and the sphere rest on
+        # the other profiles alone
+        if profile != "slope":
+            spheroid = scene.add_entity(
                 morph=gs.morphs.MJCF(
                     file=ET.tostring(ellipsoid, encoding="unicode"),
                 ),
                 visualize_contact=True,
             )
-            ellipsoid_c = ellipsoid_entity.geoms[0].data[2]
+            spheroid_a, _, spheroid_c = spheroid.geoms[0].data[:3]
+            spheroid_support = np.hypot(spheroid_a * np.sin(ANGLE), spheroid_c * np.cos(ANGLE)) / np.cos(ANGLE)
+            spheroid_bottom = spheroid_support - spheroid_c
             entities.append(
-                (ellipsoid_entity, profile, band_y + 0.8, ellipsoid_c, 0.0, quat_identity, False, settling_point)
+                (spheroid, profile, band_y + 0.8, spheroid_c, spheroid_bottom, quat_identity, False, "point")
             )
             sphere = scene.add_entity(
                 morph=gs.morphs.Sphere(
@@ -513,7 +507,10 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
                 ),
                 visualize_contact=True,
             )
-            entities.append((sphere, profile, band_y + 1.2, SPHERE_RADIUS, 0.0, quat_identity, False, settling_point))
+            sphere_bottom = SPHERE_RADIUS / np.cos(ANGLE) - SPHERE_RADIUS
+            entities.append(
+                (sphere, profile, band_y + 1.2, SPHERE_RADIUS, sphere_bottom, quat_identity, False, "point")
+            )
     scene.build(n_envs=4)
 
     # Each env places the geoms differently, at yaws of 0 and 45 deg, both for the box and its mesh, except in the
@@ -549,18 +546,27 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
             for vel_max, (entity, *_) in zip(vels_max, entities):
                 torch.maximum(vel_max, entity.get_dofs_velocity().abs(), out=vel_max)
 
-    # Every geom stays at rest, since the slope is below its friction coefficient, the groove wedges it, or the tread
-    # holds its center of mass. Along the normal, each geom settles to the penetration at which the soft contact carries
-    # its weight, which still moves it in the second half of the steps. A geom on flat ground or in the groove stays
-    # level to rounding, while the soft contact deflects under the share of the weight along a tilted face, which also
-    # carries a geom down the slope at the creep of the soft contact, and under the weight carried off center by the
-    # edge of the step.
-    for (entity, profile, *_, settling_tol), pos, quat, vel_max in zip(entities, entities_pos, entities_quat, vels_max):
+    # Every geom stays at rest: the slope is below its friction coefficient, the groove wedges it, or the tread holds
+    # its center of mass. It sinks to the penetration at which the soft contact carries its weight, still sinking in the
+    # second half of the steps. It stays level to rounding on flat ground and in the groove, while the soft contact lets
+    # it tilt and creep under the share of its weight along a tilted face, and tilt under the weight carried off center
+    # by the edge of the step.
+    for (entity, profile, *_, contact_kind), pos, quat, vel_max in zip(entities, entities_pos, entities_quat, vels_max):
         rotation_tol, tangential_tol = 2e-6, 2e-7
         if profile == "slope":
             rotation_tol, tangential_tol = 2e-3, 5e-5
         elif profile == "step":
             rotation_tol, tangential_tol = 5e-3, 2e-4
+        elif profile == "groove" and contact_kind == "point":
+            # The solver spins a curved base about the groove as it absorbs its initial penetration, as it does between
+            # two tilted planes
+            rotation_tol = 1e-4
+        # The soft contact lets a geom settle least on a face of its base, more on a line and most on a point
+        settling_tol = 5e-5
+        if contact_kind == "line":
+            settling_tol = 2e-4
+        elif contact_kind == "point":
+            settling_tol = 5e-4
         normal = np.array((-np.sin(ANGLE), 0.0, np.cos(ANGLE)) if profile == "slope" else (0.0, 0.0, 1.0))
         quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
         assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=rotation_tol)
@@ -689,8 +695,9 @@ def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
         scene.step()
 
     # The box moves at the constant acceleration of Coulomb friction, its speed integrated over the steps as
-    # semi-implicit Euler does, and keeps its heading, since the friction acts under its center of mass. It keeps
-    # sliding over the steps, its rest being the subject of test_rest_on_terrain_faces_and_edges.
+    # semi-implicit Euler does, and keeps its heading, since the friction acts under its center of mass. It is launched
+    # fast enough to slide over every step, since a box resting across the edge of the step chatters (see the step case
+    # of test_rest_on_terrain_faces_and_edges).
     steps = np.arange(1, N_STEPS + 1)
     for box, profile, pos, quat in zip(boxes, profiles, boxes_pos, boxes_quat):
         normal, direction = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])
