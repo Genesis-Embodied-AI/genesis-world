@@ -1520,7 +1520,7 @@ def kernel_fem_surface_force(
 
                         mpm_weight = gs.qd_float(1.0)
                         for d in qd.static(range(3)):
-                            mpm_weight = mpm_weight * (mpm_w[mpm_offset[d], d])
+                            mpm_weight = mpm_weight * mpm_w[mpm_offset[d], d]
 
                         # FEM -> MPM, within one cell of the surface
                         mpm_grid_pos = (cell + mpm_info.grid_offset[None]) * dx

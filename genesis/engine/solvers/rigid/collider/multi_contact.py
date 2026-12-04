@@ -721,7 +721,7 @@ def func_safe_normalize(v: qd.types.vector(3), gjk_info: GJKInfo):
     else:
         # Normalize the vector
         inv_norm = 1.0 / norm
-        v = v * (inv_norm)
+        v = v * inv_norm
     return v
 
 

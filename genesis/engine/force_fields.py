@@ -192,7 +192,7 @@ class Point(ForceField):
         # flow
         qd.atomic_add(acc, (acc - vel) * self._flow)
 
-        acc = acc * (falloff)
+        acc = acc * falloff
 
         return acc
 
@@ -408,7 +408,7 @@ class Turbulence(ForceField):
             ],
             dt=gs.qd_float,
         )
-        acc = acc * (self._strength)
+        acc = acc * self._strength
 
         # flow
         qd.atomic_add(acc, (acc - vel) * self._flow)
@@ -509,9 +509,9 @@ class PerlinNoiseField:
 
     @qd.func
     def _noise(self, x, y, z):
-        x = x * (self._frequency)
-        y = y * (self._frequency)
-        z = z * (self._frequency)
+        x = x * self._frequency
+        y = y * self._frequency
+        z = z * self._frequency
 
         # Find unit cube that contains the point
         X = gs.qd_int(qd.floor(x)) & (self._wrap_size - 1)

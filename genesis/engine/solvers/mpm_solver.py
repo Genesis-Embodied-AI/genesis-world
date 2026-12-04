@@ -1028,7 +1028,7 @@ def kernel_transfer_particles_to_grid(
                             dpos = (offset.cast(gs.qd_float) - fx) * mpm_info.dx[None]
                             weight = gs.qd_float(1.0)
                             for d in qd.static(range(3)):
-                                weight = weight * (w[offset[d], d])
+                                weight = weight * w[offset[d], d]
                             cell = base - grid_offset + offset
                             qd.atomic_add(
                                 mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b],
@@ -1160,8 +1160,8 @@ def func_gather_particles(
                             _, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                             weight = gs.qd_float(1.0)
                             for d in qd.static(range(3)):
-                                weight = weight * (
-                                    qd.select(offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d]))
+                                weight = weight * qd.select(
+                                    offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d])
                                 )
                             if qd.static(is_g2p_backward):
                                 dpos = offset.cast(gs.qd_float) - fx
@@ -1319,7 +1319,7 @@ def func_gather_grid_velocity(
         grid_vel = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
         weight = gs.qd_float(1.0)
         for d in qd.static(range(3)):
-            weight = weight * (qd.select(offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d])))
+            weight = weight * qd.select(offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d]))
 
         if qd.static(mpm_config.is_cpic):
             i_g_sep = mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b]
@@ -1436,7 +1436,7 @@ def kernel_transfer_grid_to_particles_grad(
                 grid_vel = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
                 weight = gs.qd_float(1.0)
                 for d in qd.static(range(3)):
-                    weight = weight * (w[offset[d], d])
+                    weight = weight * w[offset[d], d]
                 weight_grad = qd.Vector(
                     [
                         dw[offset[0], 0] * w[offset[1], 1] * w[offset[2], 2],

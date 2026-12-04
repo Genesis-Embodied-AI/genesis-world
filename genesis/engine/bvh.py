@@ -582,7 +582,7 @@ def func_build_bvh(
         for _ in range(64):
             if _func_delta(i_t, i_n, i_n + length_max * direction, bvh_state) <= delta_min:
                 break
-            length_max = length_max * (2)
+            length_max = length_max * 2
         length = 0
         step = length_max // 2
         for _ in range(64):
@@ -590,7 +590,7 @@ def func_build_bvh(
                 break
             if _func_delta(i_t, i_n, i_n + (length + step) * direction, bvh_state) > delta_min:
                 qd.atomic_add(length, step)
-            step = step // (2)
+            step = step // 2
         j_leaf = i_n + length * direction
         # The split of the range, where the prefix shared by the whole node stops
         delta_node = _func_delta(i_t, i_n, j_leaf, bvh_state)

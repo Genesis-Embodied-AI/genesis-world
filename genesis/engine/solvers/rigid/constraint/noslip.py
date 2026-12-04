@@ -519,7 +519,7 @@ def func_noslip_batch(
             # The exit test below must be lane-uniform (see qd_block_sum in utils/simt.py)
             improvement = su.qd_block_sum(improvement)
 
-        improvement = improvement * (scale)
+        improvement = improvement * scale
 
         if improvement < rigid_info.noslip_tolerance[None]:
             break

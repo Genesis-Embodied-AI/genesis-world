@@ -1305,7 +1305,7 @@ def func_contact_patch_basis(normal: qd.types.vector(3)):
     elif normal_abs[2] < normal_abs[0] and normal_abs[2] <= normal_abs[1]:
         axis = qd.Vector([0.0, 0.0, 1.0])
     axis_u = axis - axis.dot(normal) * normal
-    axis_u = axis_u / (axis_u.norm())
+    axis_u = axis_u / axis_u.norm()
     return axis_u, normal.cross(axis_u)
 
 
@@ -1441,7 +1441,7 @@ def func_clamp_prune_contacts(
 
                         is_coplanar = mean_normal_norm > EPS
                         if is_coplanar:
-                            mean_normal = mean_normal / (mean_normal_norm)
+                            mean_normal = mean_normal / mean_normal_norm
 
                             # Depth coplanarity: positions must lie in a single plane perpendicular to the mean normal. No
                             # per-contact normal check: a contact whose normal is diagonal (e.g. an edge-vs-edge contact at a
@@ -1812,7 +1812,7 @@ def func_clamp_prune_contacts_coop(
 
                             is_coplanar = mean_normal_norm > EPS
                             if is_coplanar:
-                                mean_normal = mean_normal / (mean_normal_norm)
+                                mean_normal = mean_normal / mean_normal_norm
 
                                 # COOP coplanarity check (stage 3). Each lane strides [i_cb_start_p + tid, i_cb_end_p)
                                 # by _K, locally tracking max_depth / max_in_plane_r2. Wasted work per warp is at most

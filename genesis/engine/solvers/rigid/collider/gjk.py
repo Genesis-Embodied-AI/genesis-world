@@ -1705,14 +1705,12 @@ def func_count_support(
     """
     count = 1
     for i in range(2):
-        count = count * (
-            count_support_driver(
-                i_ga if i == 0 else i_gb,
-                dir if i == 0 else -dir,
-                quat_a if i == 0 else quat_b,
-                dyn_info,
-                support_field_info,
-            )
+        count = count * count_support_driver(
+            i_ga if i == 0 else i_gb,
+            dir if i == 0 else -dir,
+            quat_a if i == 0 else quat_b,
+            dyn_info,
+            support_field_info,
         )
 
     return count
