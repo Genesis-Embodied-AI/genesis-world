@@ -6,7 +6,7 @@ from pydantic import ConfigDict, field_validator
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.typing import FGridArrayType, NonNegativeFloat, PositiveFloat, PositiveInt, ValidFloat
+from genesis.typing import FGridArrayType, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, ValidFloat
 
 from .options import Options
 
@@ -226,7 +226,7 @@ class DiscreteObstacles(HeightField):
     max_height: ValidFloat = 0.05
     min_size: PositiveFloat = 1.0
     max_size: PositiveFloat = 5.0
-    num_rects: PositiveInt = 20
+    num_rects: NonNegativeInt = 20
     platform_size: NonNegativeFloat = 1.0
 
     def model_post_init(self, context: Any) -> None:
