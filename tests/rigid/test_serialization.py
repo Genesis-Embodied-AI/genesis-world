@@ -23,7 +23,7 @@ from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TR
 from genesis.utils.assets import get_asset_path
 from genesis.utils.data import DataKind
 from genesis.utils.misc import get_assets_dir
-from genesis.utils.morphs import link_shell
+from genesis.utils.morph_generator import link_shell
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
 
 from ..utils.assertions import assert_allclose, assert_equal
