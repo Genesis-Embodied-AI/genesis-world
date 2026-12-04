@@ -64,24 +64,32 @@ def test_link_attachment(show_viewer):
     skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
 
+    # The link each particle follows is the one nearest to it as the scene builds
+    links_dist = np.stack(
+        [
+            igl.signed_distance(
+                skin.init_particles, tensor_to_array(link.geoms[0].get_verts())[0], link.geoms[0].init_faces
+            )[0]
+            for link in arm_links
+        ]
+    )
+    particles_link = links_dist.argmin(axis=0)
+    assert (np.bincount(particles_link, minlength=len(arm_links)) > 0).all()
+
     # Each joint turns its own way, so that a particle following the wrong link leaves the skin
     for _ in range(50):
         robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0]])
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
 
-    # The skin stands within its thickness of the geoms of the links it follows, and outside of them
+    # Each particle stands within the thickness of the skin of the geom of the link it follows, and outside of it
     particles_pos = tensor_to_array(skin.get_particles_pos())
-    geoms_verts = [tensor_to_array(link.geoms[0].get_verts()) for link in arm_links]
-    for i_b in range(scene.n_envs):
-        particles_dist = np.min(
-            [
-                igl.signed_distance(particles_pos[i_b], geom_verts[i_b], link.geoms[0].init_faces)[0]
-                for link, geom_verts in zip(arm_links, geoms_verts)
-            ],
-            axis=0,
-        )
-        assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
+    for i_l, link in enumerate(arm_links):
+        geom_verts = tensor_to_array(link.geoms[0].get_verts())
+        for i_b in range(scene.n_envs):
+            link_particles_pos = particles_pos[i_b, particles_link == i_l]
+            particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
+            assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
 
 
 @pytest.mark.required

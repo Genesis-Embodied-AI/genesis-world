@@ -318,14 +318,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         attached_entities = [
             entity
             for entity in self.mpm_solver.entities
-            if any(
-                isinstance(patch.options, gs.options.Particle) and patch.options.follow_link is not None
-                for patch in entity.spec.patches
-            )
+            if any(isinstance(patch.options, gs.options.Particle) for patch in entity.spec.patches)
         ]
         if attached_entities:
-            self._rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
-            self._rigid_mpm_attachment.build()
+            rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
+            rigid_mpm_attachment.build()
+            # The later particle selections may leave no particle following a link
+            if rigid_mpm_attachment.rigid_mpm_attachment_info is not None:
+                self._rigid_mpm_attachment = rigid_mpm_attachment
 
         # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
         # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a

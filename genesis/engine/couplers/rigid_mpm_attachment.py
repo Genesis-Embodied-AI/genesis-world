@@ -179,7 +179,8 @@ class RigidMPMAttachment(BuildableMixin):
             particles_soft_dv_coef.append(entity_particles_soft_dv_coef[bound_idx])
 
         if not particles_idx:
-            gs.raise_exception("The later particle selections leave no particle following a link.")
+            self._is_built = True
+            return
         info = RigidMPMAttachmentInfo(sizes=dict(particles=sum(map(len, particles_idx))))
         for array, values in (
             (info.particles_idx, particles_idx),
