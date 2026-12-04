@@ -1,0 +1,26 @@
+genesis/options/sensors/options.py
+  s_171be664603271::t_0ea7f3d376b492 73
+tests/core/test_entity_spec.py
+  s_171be664603271::t_0ea7f3d376b492 432-433
+genesis/options/indices.py
+  s_171be664603271::t_0ea7f3d376b492 345,350-354,357-360,367,914-915
+  s_171be664603271::t_3879c4f8e49e10 355-356
+genesis/options/patches.py
+  s_171be664603271::t_0ea7f3d376b492 111
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "64a87bb56fc181c4a60454de7b7256f409416223",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
