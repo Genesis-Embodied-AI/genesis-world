@@ -1,4 +1,5 @@
 import os
+import xml.etree.ElementTree as ET
 
 import igl
 import numpy as np
@@ -351,8 +352,11 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("horizontal_scale", [0.02, 0.1, 1.0])
 @pytest.mark.parametrize("profile", ["flat", "slope", "groove", "step"])
-def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_capsule, show_viewer):
+def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_capsule, ellipsoid, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
+    CYLINDER_RADIUS = 0.04
+    CYLINDER_HEIGHT = 0.03
+    SPHERE_RADIUS = 0.04
     TERRAIN_SIZE = 6.0
     ANGLE = 15.0
     STEP_HEIGHT = 0.05
@@ -419,6 +423,37 @@ def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_cap
             file=free_capsule,
         ),
     )
+    cylinder = scene.add_entity(
+        morph=gs.morphs.Cylinder(
+            height=CYLINDER_HEIGHT,
+            radius=CYLINDER_RADIUS,
+        ),
+    )
+    lying_cylinder = scene.add_entity(
+        morph=gs.morphs.Cylinder(
+            height=4.0 * CYLINDER_HEIGHT,
+            radius=0.5 * CYLINDER_RADIUS,
+        ),
+    )
+    # A hexagonal prism is a convex hull whose support points are its vertices, with two of its sides along the y axis
+    prism_mesh = trimesh.creation.cylinder(radius=CYLINDER_RADIUS, height=CYLINDER_HEIGHT, sections=6)
+    prism_mesh.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 6.0, (0.0, 0.0, 1.0)))
+    prism = scene.add_entity(
+        morph=gs.morphs.MeshSet(
+            files=(prism_mesh,),
+            decimate=False,
+        ),
+    )
+    ellipsoid_entity = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=ET.tostring(ellipsoid, encoding="unicode"),
+        ),
+    )
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            radius=SPHERE_RADIUS,
+        ),
+    )
     sliding_box = scene.add_entity(
         morph=gs.morphs.Box(
             size=BOX_SIZE,
@@ -429,9 +464,9 @@ def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_cap
     )
     scene.build(n_envs=4)
 
-    # Each env places the geoms differently, and the last two turn the boxes about the normal of the face. The geoms
-    # bridge the groove, the boxes along their length and the capsule along its axis. On the step, they overhang the
-    # edge with their center of mass over the tread.
+    # Each env places the geoms differently, and the last two turn the geoms on a face about its normal. The geoms
+    # bridge the groove, the boxes along their length and the capsule and the lying cylinder along their axis. On the
+    # step, they overhang the edge with their center of mass over the tread.
     xy = np.array([[0.0, 0.0], [0.37, 0.11], [-0.53, 0.29], [0.21, -0.44]])
     box_yaw = np.deg2rad([0.0, 0.0, 45.0, 45.0])
     if profile == "groove":
@@ -440,26 +475,71 @@ def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_cap
     elif profile == "step":
         xy[:, 0] = STEP_OVERHANG
 
-    # The geoms lie along the slope, or rest on both faces of the groove by their ends, 0.1 mm deep in the ground so
-    # that every face they rest on catches them on the first step whatever the rounding
+    # The geoms lie along the slope, or rest on both faces of the groove, 0.1 mm deep in the ground so that every face
+    # they rest on catches them on the first step whatever the rounding. Each geom has its lowest point along the normal
+    # of a face half its height below its center, and its points resting on the groove at its half width along x.
     capsule_radius, capsule_half_length = capsule.geoms[0].data[0], 0.5 * capsule.geoms[0].data[1]
+    ellipsoid_a, _, ellipsoid_c = ellipsoid_entity.geoms[0].data[:3]
+    prism_half_width = prism_mesh.vertices[:, 0].max()
+    entities_half_height = (
+        0.5 * BOX_SIZE[2],
+        0.5 * BOX_SIZE[2],
+        capsule_radius,
+        0.5 * CYLINDER_HEIGHT,
+        0.5 * CYLINDER_RADIUS,
+        0.5 * CYLINDER_HEIGHT,
+        ellipsoid_c,
+        SPHERE_RADIUS,
+        0.5 * BOX_SIZE[2],
+    )
     if profile == "groove":
         quat_tilt = np.tile(gu.identity_quat(), (4, 1))
-        box_bottom = tan_angle * 0.5 * BOX_SIZE[0]
-        capsule_bottom = tan_angle * capsule_half_length + capsule_radius / np.cos(angle) - capsule_radius
+        # A round end rests on each face at the point of the face its normal reaches
+        support_capsule = capsule_radius / np.cos(angle)
+        support_ellipsoid = np.hypot(ellipsoid_a * np.sin(angle), ellipsoid_c * np.cos(angle)) / np.cos(angle)
+        entities_bottom = (
+            tan_angle * 0.5 * BOX_SIZE[0],
+            tan_angle * 0.5 * BOX_SIZE[0],
+            tan_angle * capsule_half_length + support_capsule - capsule_radius,
+            tan_angle * CYLINDER_RADIUS,
+            tan_angle * 2.0 * CYLINDER_HEIGHT,
+            tan_angle * prism_half_width,
+            support_ellipsoid - ellipsoid_c,
+            SPHERE_RADIUS / np.cos(angle) - SPHERE_RADIUS,
+            tan_angle * 0.5 * BOX_SIZE[0],
+        )
         offsets_z = np.zeros(4)
     else:
         quat_tilt = np.tile(gu.rotvec_to_quat(np.array([0.0, -angle, 0.0])), (4, 1))
-        box_bottom = capsule_bottom = 0.0
+        entities_bottom = (0.0,) * 9
         offsets_z = tan_angle * xy[:, 0]
-    box_quat = gu.transform_quat_by_quat(gu.rotvec_to_quat(box_yaw[:, None] * np.array([0.0, 0.0, 1.0])), quat_tilt)
-    entities = (box, mesh_box, capsule, sliding_box)
+    # A curved base rests on the slope rolled downhill by the angle at which its contact point lies straight below its
+    # center, where the point of the ellipsoid of normal n satisfies (a^2 - c^2) tan(phi) / (a^2 tan(phi)^2 + c^2) =
+    # tan(angle). Its lowest point along the normal then stands sqrt(a^2 sin(phi)^2 + c^2 cos(phi)^2) below its center.
+    ellipsoid_ac = ellipsoid_a**2 - ellipsoid_c**2
+    if profile == "slope":
+        discriminant = ellipsoid_ac**2 - 4.0 * (ellipsoid_a * ellipsoid_c * tan_angle) ** 2
+        ellipsoid_roll = np.arctan((ellipsoid_ac - np.sqrt(discriminant)) / (2.0 * ellipsoid_a**2 * tan_angle))
+    else:
+        ellipsoid_roll = 0.0
+    quat_ellipsoid = gu.transform_quat_by_quat(
+        np.tile(gu.rotvec_to_quat(np.array([0.0, -ellipsoid_roll, 0.0])), (4, 1)), quat_tilt
+    )
+    if profile != "groove":
+        entities_half_height = list(entities_half_height)
+        entities_half_height[6] = np.hypot(ellipsoid_a * np.sin(ellipsoid_roll), ellipsoid_c * np.cos(ellipsoid_roll))
+    quat_yaw = gu.transform_quat_by_quat(gu.rotvec_to_quat(box_yaw[:, None] * np.array([0.0, 0.0, 1.0])), quat_tilt)
+    # The lying cylinder has its axis along x
+    quat_lying = gu.transform_quat_by_quat(
+        np.tile(gu.rotvec_to_quat(np.array([0.0, 0.5 * np.pi, 0.0])), (4, 1)), quat_tilt
+    )
+    entities = (box, mesh_box, capsule, cylinder, lying_cylinder, prism, ellipsoid_entity, sphere, sliding_box)
     for entity, offset_y, half_height, bottom, quat in zip(
         entities,
-        (0.0, 0.6, -0.6, 1.2),
-        (0.5 * BOX_SIZE[2], 0.5 * BOX_SIZE[2], capsule_radius, 0.5 * BOX_SIZE[2]),
-        (box_bottom, box_bottom, capsule_bottom, box_bottom),
-        (box_quat, box_quat, quat_tilt, box_quat),
+        (0.0, 0.6, -0.6, -1.2, 1.8, -1.8, 2.4, -2.4, 1.2),
+        entities_half_height,
+        entities_bottom,
+        (quat_yaw, quat_yaw, quat_tilt, quat_yaw, quat_lying, quat_yaw, quat_ellipsoid, quat_tilt, quat_yaw),
     ):
         entity_z = offsets_z + bottom + half_height / np.cos(0.0 if profile == "groove" else angle) - 1e-4
         entity.set_pos(np.stack([xy[:, 0], xy[:, 1] + offset_y, entity_z], axis=-1))
@@ -480,6 +560,10 @@ def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_cap
         direction_sliding = np.array([0.0, 1.0, 0.0])
     sliding_box.set_dofs_velocity(np.tile([*(speed_init * direction_sliding), 0.0, 0.0, 0.0], (4, 1)))
 
+    # The sphere rolls down the slope without slipping, at the acceleration 5/7 g sin(angle) of a solid sphere, and
+    # stays at rest elsewhere
+    acc_rolling = 5.0 / 7.0 * GRAVITY * np.sin(angle) if profile == "slope" else 0.0
+
     for _ in range(N_STEPS):
         scene.step()
 
@@ -491,16 +575,37 @@ def test_coulomb_friction_on_faces_and_edges(horizontal_scale, profile, free_cap
     # of the weight along a tilted face, and under the weight carried off center by the edge of the step.
     speeds_sliding = np.clip(speed_init + acc_sliding * DT * np.arange(1, N_STEPS + 1), 0.0, None)
     dist_sliding = DT * speeds_sliding.sum()
+    dist_rolling = DT * (acc_rolling * DT * np.arange(1, N_STEPS + 1)).sum()
+    direction_rolling = np.cross(normal, (0.0, 1.0, 0.0))
     # The tilt of a geom on the step also moves its center of mass, along the tread and into it
     rotation_tol, tangential_tol, normal_tol = {"flat": (1e-6, 5e-5, 2e-4), "step": (5e-3, 2e-4, 5e-4)}.get(
         profile, (5e-4, 5e-5, 2e-4)
     )
-    for entity, pos, quat, dist in zip(entities, entities_pos, entities_quat, (0.0, 0.0, 0.0, dist_sliding)):
-        quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
+    entities_tol = [(rotation_tol, tangential_tol, normal_tol)] * 9
+    # The patch of the cylinder and of the prism, four points of their base, is narrower than the base of a box, so the
+    # soft contact turns them more under the share of their weight along the slope
+    if profile == "slope":
+        entities_tol[3] = (1e-3, tangential_tol, normal_tol)
+        entities_tol[5] = (2e-3, tangential_tol, normal_tol)
+    # The ellipsoid and the sphere carry their whole weight on one contact, which settles deeper. The rolling sphere
+    # slips on its soft contact as it would on a plane.
+    entities_tol[6] = (rotation_tol, tangential_tol, 5e-4)
+    entities_tol[7] = (1e-1, 5e-3, 5e-4) if profile == "slope" else (rotation_tol, tangential_tol, 5e-4)
+    entities_motion = [(0.0, direction_sliding, 0.0)] * 7
+    entities_motion += [
+        (dist_rolling, direction_rolling, dist_rolling / SPHERE_RADIUS),
+        (dist_sliding, direction_sliding, 0.0),
+    ]
+    for entity, pos, quat, (dist, direction, angle_rolled), (rotation_tol, tangential_tol, normal_tol) in zip(
+        entities, entities_pos, entities_quat, entities_motion, entities_tol
+    ):
+        rotvec_rolled = np.tile(angle_rolled * np.cross(normal, direction), (len(quat), 1))
+        quat_rolled = gu.transform_quat_by_quat(quat, gu.rotvec_to_quat(rotvec_rolled))
+        quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat_rolled))
         assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=rotation_tol)
         pos_delta = tensor_to_array(entity.get_pos()) - pos
         dist_normal = pos_delta @ normal
-        assert_allclose(pos_delta - dist_normal[:, None] * normal, dist * direction_sliding, atol=tangential_tol)
+        assert_allclose(pos_delta - dist_normal[:, None] * normal, dist * direction, atol=tangential_tol)
         assert_allclose(dist_normal, 0.0, atol=normal_tol)
 
 
