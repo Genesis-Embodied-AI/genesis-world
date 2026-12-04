@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import torch
 
@@ -30,6 +32,16 @@ class TerrainEntity(RigidEntity):
     def terrain_scale(self) -> np.ndarray:
         """Horizontal size of a grid cell in meters, and the factor the elevation is scaled by."""
         return self._desc.terrain_scale
+
+    @property
+    def terrain_step_height(self) -> float:
+        """Height difference between two neighboring samples in meters beyond which their cell is made of flat columns.
+
+        It is infinite on a terrain without slope threshold, whose cells are all smooth.
+        """
+        if self._morph.slope_threshold is None:
+            return math.inf
+        return self._morph.slope_threshold * self._morph.horizontal_scale
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

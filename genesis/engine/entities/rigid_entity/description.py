@@ -2067,9 +2067,8 @@ class TerrainEntityDescription(RigidEntityDescription):
 
     def _load_morph(self, morph, resolution: Resolution):
         """Load the height field a terrain morph describes, with its scales and the meshes standing for it."""
-        vmesh, mesh, terrain_hf = tu.parse_terrain(morph, self.surface)
+        vmesh, mesh, self.terrain_hf = tu.parse_terrain(morph, self.surface)
         self.terrain_scale = np.array((morph.horizontal_scale, morph.vertical_scale), dtype=gs.np_float)
-        self.terrain_hf = terrain_hf * self.terrain_scale[1]
 
         g_infos = []
         if morph.visualization:
