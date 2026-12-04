@@ -1,0 +1,57 @@
+CONTRIBUTING.md
+  h_6855cd90ab4e09 3,5,9,19,22-23,25,27,31,35,37-38,40,45-50,52,54,62,68,70,72
+  s_e5599993d7fb16::t_a635c765ce9442 4
+  s_e5599993d7fb16::t_b7555f49011d6f 7,10,33,42-43,75
+  s_e5599993d7fb16::t_f291549e0095ad 30
+  s_e5599993d7fb16::t_a5dc2fbbe01066 76
+  h_6855cd90ab4e09 16,21,69
+.github/pull_request_template.md
+  s_e5599993d7fb16::t_aec7eba8a1cd01 15-16
+  s_e5599993d7fb16::t_9b0eb27fa7989d 5,12-14,23,42
+  s_e5599993d7fb16::t_b7555f49011d6f 9-10,26,43
+.github/ISSUE_TEMPLATE/2-feature-request.yml
+  s_e5599993d7fb16::t_f291549e0095ad 16
+  s_e5599993d7fb16::t_bf617ffbdfd0f8 27-28
+  s_e5599993d7fb16::t_02ede63f531ab4 13-15
+  h_6855cd90ab4e09 39
+CODING_GUIDELINES.md
+  s_e5599993d7fb16::t_9b0eb27fa7989d 319
+  s_e5599993d7fb16::t_aec7eba8a1cd01 318
+AGENTS.md
+  h_6855cd90ab4e09 3-4
+  s_e5599993d7fb16::t_aec7eba8a1cd01 254
+  s_e5599993d7fb16::t_f291549e0095ad 31,255,257
+.github/ISSUE_TEMPLATE/1-bug-report.yml
+  s_e5599993d7fb16::t_02ede63f531ab4 9-11,81-82
+  s_e5599993d7fb16::t_7d05c80bb4e15a 18
+  h_6855cd90ab4e09 28-29
+  s_e5599993d7fb16::t_f291549e0095ad 12,27
+.github/ISSUE_TEMPLATE/3-documentation.yml
+  h_6855cd90ab4e09 9,36
+  s_e5599993d7fb16::t_bf617ffbdfd0f8 14-15,23-24
+README.md
+  h_6855cd90ab4e09 169,171,174
+  s_e5599993d7fb16::t_57ac1f4d5cc83d 25-26
+  s_e5599993d7fb16::t_c3437ddbc7c62e 24,172
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "cb891e11eba13ad4bf03213da76e7dbad375f94e",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  },
+  "sessions": {
+    "s_e5599993d7fb16": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "7529ca90-087c-4d4c-84d0-e12ba5c8b38e",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
