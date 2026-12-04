@@ -24,20 +24,21 @@ body:
     attributes:
       label: Steps to Reproduce
       value: |
-        If possible, attach a zipped `.gstraj` scene recording file, written by calling
-        `scene.start_recording(gs.recorders.TrajectoryFile(filename="bug.gstraj"))` before `scene.build()`,
-        or provide a minimal script triggering the bug, e.g.
+        If possible, attach a zip containing `.gstraj` scene recording file, and/or a minimal script triggering the bug
+        with any necessary assets attached, e.g.
         ```python
-        # code snippet triggering the bug
         import genesis as gs
+
         gs.init()
         scene = gs.Scene(show_viewer=False)
         broken = scene.add_entity(
             gs.morphs.MJCF(file='attachment.xml'),
         )
+        # record the scene trajectory to attach, starting before the build
+        scene.start_recording(gs.recorders.TrajectoryFile(filename="bug.gstraj"))
         scene.build()
+        ...
         ```
-        Make sure to attach any needed assets (here `attachment.xml`)!
     validations:
       required: true
   - type: textarea
