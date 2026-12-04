@@ -93,12 +93,12 @@ class Particle(_FrozenOptions):
 
     Parameters
     ----------
-    follow_link : RigidLink | gs.indices.Link | None, optional
-        The link of a rigid entity the selected particles follow, as a skin on a skeleton. Each particle is pulled
+    attached_link : RigidLink | gs.indices.Link | None, optional
+        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is pulled
         toward the point of the link it started at, and the link takes the reaction force. Particles inside a collision
         geom of the link get pushed out of it by the coupling of the solvers, against that pull, so keep them outside
         the geoms (see ``genesis.utils.morphs.link_shell``) or disable the coupling of the rigid entity with
-        ``needs_coup=False`` of its material. If None, the particles follow no link. Default is None.
+        ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
     damping : float, optional
         The rate (1/s) at which the pull toward the link fades over a step. A higher value lets the particles lag
         further behind their link. Default is 0.0.
@@ -107,7 +107,7 @@ class Particle(_FrozenOptions):
         to their link at the cost of numerical stability, since the link feeds the particles back. Default is 0.01.
     """
 
-    follow_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
+    attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
     damping: NonNegativeFloat = 0.0
     soft_dv_coef: NonNegativeFloat = 0.01
 
@@ -140,7 +140,7 @@ class Patch(_FrozenOptions):
     def selection_repr(self) -> str:
         """The selection of the patch on one line, for error messages."""
         return " then ".join(
-            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True)}"
+            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True, serialize_as_any=True)}"
             for selector in self.selectors
         )
 

@@ -58,7 +58,7 @@ robot = scene.add_entity(
     name="robot",
 )
 
-# A soft skin around the links of the robot, each particle following the link nearest to it
+# A soft skin around the links of the robot, each particle attached to the link nearest to it
 links = [robot.get_link(name) for name in ("arm1", "arm2")]
 skin_spec = gs.entities.MPM(
     morph=link_shell(links, thickness=0.05),
@@ -71,7 +71,7 @@ skin_spec = gs.entities.MPM(
 )
 for link in links:
     with skin_spec.select(gs.indices.Particle.nearest(links, link)) as link_spec:
-        link_spec.set(gs.options.Particle(follow_link=link, damping=1000.0))
+        link_spec.set(gs.options.Particle(attached_link=link, damping=1000.0))
 scene.add_entity(spec=skin_spec)
 
 ball = scene.add_entity(
