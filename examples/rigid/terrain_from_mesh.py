@@ -38,9 +38,8 @@ def main():
     terrain_heightfield = scene.add_entity(
         morph=gs.morphs.Terrain(
             horizontal_scale=horizontal_scale,
-            height_field=gs.options.terrain.SampledHeightField(
-                heights=hf_terrain,
-            ),
+            vertical_scale=1.0,
+            height_field=hf_terrain,
             pos=translation,
         ),
     )
