@@ -73,16 +73,21 @@ def func_apply_smooth_refinement(
             surface_pos = gu.qd_transform_by_trans_quat(surface_local, geom_pos, geom_quat)
         elif geom_type == gs.GEOM_TYPE.CAPSULE or geom_type == gs.GEOM_TYPE.CYLINDER:
             # A contact on the barrel keeps the axial coordinate of the position reported, clamped to the segment of the
-            # axis, along local +z. A contact on the round cap of a capsule then degenerates to that of a sphere, and a
-            # contact on the rim of a cylinder lands in the plane of its cap, as a cylinder resting on its side touches.
-            # A normal along the axis of a cylinder marks a contact on a flat cap, which has no curvature to refine: the
-            # axial coordinate alone cannot tell it from a contact on the rim.
+            # axis, along local +z. A capsule sweeps a sphere along its axis, so that its surface point lies a radius
+            # from the axis along the normal, a contact on a round cap degenerating to that of a sphere. A cylinder has
+            # its surface point a radius from the axis along the part of the normal across the axis, which leaves a
+            # contact on its rim in the plane of its cap, as when it rests on its side or across a crease. A normal
+            # along the axis of a cylinder marks a contact on a flat cap, which has no curvature to refine: the axial
+            # coordinate alone cannot tell it from a contact on the rim.
             half_length = 0.5 * geom_data[1]
             axis_dir = gu.qd_transform_by_quat_fast(qd.Vector([0.0, 0.0, 1.0]), geom_quat)
             t_axial = qd.math.clamp((contact_pos - geom_pos).dot(axis_dir), -half_length, half_length)
-            surface_pos = geom_pos + t_axial * axis_dir - geom_data[0] * normal_g
+            normal_across = normal_g
             if geom_type == gs.GEOM_TYPE.CYLINDER:
-                is_smooth = qd.abs(normal_g.dot(axis_dir)) < 0.5
+                normal_axial = normal_g.dot(axis_dir)
+                is_smooth = qd.abs(normal_axial) < 0.5
+                normal_across = (normal_g - normal_axial * axis_dir).normalized()
+            surface_pos = geom_pos + t_axial * axis_dir - geom_data[0] * normal_across
         else:
             is_smooth = False
         if is_smooth:
