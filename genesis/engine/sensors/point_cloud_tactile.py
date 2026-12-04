@@ -400,8 +400,8 @@ def _kernel_point_cloud_proximity_taxel_bvh(
 
     for i_p, i_b in qd.ndrange(total_n_probes, n_batches):
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        s_pos, s_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        s_pos, s_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         k_stiff = stiffness[i_s]
         k_shear = shear_coupling[i_s]
@@ -411,7 +411,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         cache_start = sensor_cache_start[i_s]
         _i_p = i_p - sensor_probe_start[i_s]
 
-        s_vel, s_ang, _, _, s_com = func_sensor_link_motion(sensor_link_idx, i_b, dyn_state.links)
+        s_vel, s_ang, _, _, s_com = func_sensor_link_motion(i_l_sensor, i_b, dyn_state.links)
 
         probe_local = func_vec3_at(i_p, probe_positions_local)
         probe_world = s_pos + gu.qd_transform_by_quat(probe_local, s_quat)
@@ -434,10 +434,10 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         fv = qd.Matrix.zero(gs.qd_float, 2, 3)
         v_tax = s_vel + s_ang.cross(probe_world - s_com)
         for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
-            cda_o = dyn_state.links.cd_ang[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
+            cda_o = dyn_state.links.cd_ang[i_l_track, i_b]
             # The tree of the chunk lives in the frame of its tracked link
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             proximity_query.sums.pressure[i_p, i_b] = qd.Vector.zero(gs.qd_float, 2)
@@ -459,8 +459,8 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             # v_rel = v_0 + cda_o x (R d), so the sums of the pressure P and of P d give the sum of P v_rel. The spin
             # rate of the tracked link about the normal is common to the points of the chunk.
             v_0 = (
-                dyn_state.links.cd_vel[track_link_idx, i_b]
-                + cda_o.cross(probe_world - dyn_state.links.root_COM[track_link_idx, i_b])
+                dyn_state.links.cd_vel[i_l_track, i_b]
+                + cda_o.cross(probe_world - dyn_state.links.root_COM[i_l_track, i_b])
                 - v_tax
             )
             omega_c = (cda_o - s_ang).dot(a_w)
@@ -1070,9 +1070,9 @@ def _kernel_elastomer_probe_depth_bvh(
             probe_depth_buf[i_b, i_p] = gs.qd_float(0.0)
             continue
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos = dyn_state.links.pos[sensor_link_idx, i_b]
-        link_quat = dyn_state.links.quat[sensor_link_idx, i_b]
+        i_l_sensor = links_idx[i_s]
+        link_pos = dyn_state.links.pos[i_l_sensor, i_b]
+        link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_world = link_pos + gu.qd_transform_by_quat(func_vec3_at(i_p, probe_positions_local), link_quat)
         signed_dist, _geom, _normal = closest_query.closest(i_b, i_p, probe_world, max_query_dist)
         probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -signed_dist)
@@ -1107,9 +1107,9 @@ def _kernel_elastomer_probe_depth(
             probe_depth_buf[i_b, i_p] = gs.qd_float(0.0)
             continue
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos = dyn_state.links.pos[sensor_link_idx, i_b]
-        link_quat = dyn_state.links.quat[sensor_link_idx, i_b]
+        i_l_sensor = links_idx[i_s]
+        link_pos = dyn_state.links.pos[i_l_sensor, i_b]
+        link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_local = func_vec3_at(i_p, probe_positions_local)
         probe_world = link_pos + gu.qd_transform_by_quat(probe_local, link_quat)
 
@@ -1332,9 +1332,9 @@ def _kernel_elastomer_surface_state(
                 is_any_active = True
         if is_any_active:
             query_margin = surface_query.elastomer_geoms.sensors_sd_exit[i_s] + aabb_margin
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
             track_quat_inv = gu.qd_inv_quat(track_quat)
             query_min, query_max = gu.qd_transform_aabb(
                 world_min - query_margin,
@@ -1342,7 +1342,7 @@ def _kernel_elastomer_surface_state(
                 trans=-gu.qd_transform_by_quat(track_pos, track_quat_inv),
                 quat=track_quat_inv,
             )
-            sensor_link_idx = links_idx[i_s]
+            i_l_sensor = links_idx[i_s]
             i_root = bvh.trees.trees_root[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
@@ -1356,8 +1356,8 @@ def _kernel_elastomer_surface_state(
                     aabb_max=query_max,
                     track_pos=track_pos,
                     track_quat=track_quat,
-                    sensor_pos=dyn_state.links.pos[sensor_link_idx, i_b],
-                    sensor_quat=dyn_state.links.quat[sensor_link_idx, i_b],
+                    sensor_pos=dyn_state.links.pos[i_l_sensor, i_b],
+                    sensor_quat=dyn_state.links.quat[i_l_sensor, i_b],
                     radius=max_query_dist,
                 ),
                 bound=0.0,

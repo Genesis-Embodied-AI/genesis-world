@@ -1660,7 +1660,7 @@ def kernel_pbd_rigid_collide(
 def kernel_attach_pbd_to_rigid_link(
     particles_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    link_idx: int,
+    i_l: int,
     pbd_state: PBDState,
     links_state: LinksState,
     legacy_coupler_state: LegacyCouplerState,
@@ -1672,10 +1672,10 @@ def kernel_attach_pbd_to_rigid_link(
         i_p = particles_idx[i_b_, i_p_]
         i_b = envs_idx[i_b_]
         local_pos = qd_inv_transform_by_trans_quat(
-            pbd_state.particles.pos[i_p, i_b], links_state.pos[link_idx, i_b], links_state.quat[link_idx, i_b]
+            pbd_state.particles.pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
         )
         pbd_state.particles.is_free[i_p, i_b] = False
-        legacy_coupler_state.pbd_attach_link_idx[i_p, i_b] = link_idx
+        legacy_coupler_state.pbd_attach_link_idx[i_p, i_b] = i_l
         legacy_coupler_state.pbd_attach_local_pos[i_p, i_b] = local_pos
 
 

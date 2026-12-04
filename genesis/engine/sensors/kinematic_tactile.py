@@ -117,16 +117,16 @@ def _kernel_build_sensor_contact_idx(
     n_batches = sensor_n_contacts.shape[0]
     max_per_sensor = sensor_contacts_idx.shape[2]
     for i_b, i_s in qd.ndrange(n_batches, n_sensors):
-        link = sensor_link_idx[i_s]
+        i_l = sensor_link_idx[i_s]
         count = gs.qd_int(0)
         n_c = collider_state.n_contacts[i_b]
         for i_c in range(n_c):
             if count >= max_per_sensor:
                 break
-            link_a = collider_state.contact_data.link_a[i_c, i_b]
-            link_b = collider_state.contact_data.link_b[i_c, i_b]
-            is_on_a = link_a == link and not _func_link_is_filtered(i_s, link_b, filter_links_idx)
-            is_on_b = link_b == link and not _func_link_is_filtered(i_s, link_a, filter_links_idx)
+            i_la = collider_state.contact_data.link_a[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            is_on_a = i_la == i_l and not _func_link_is_filtered(i_s, i_lb, filter_links_idx)
+            is_on_b = i_lb == i_l and not _func_link_is_filtered(i_s, i_la, filter_links_idx)
             if is_on_a or is_on_b:
                 sensor_contacts_idx[i_b, i_s, count] = i_c
                 count = count + 1
@@ -157,17 +157,17 @@ def _kernel_build_sensor_geom_idx(
     n_batches = sensor_n_geoms.shape[0]
     max_per_sensor = sensor_geoms_idx.shape[2]
     for i_b, i_s in qd.ndrange(n_batches, n_sensors):
-        link = sensor_link_idx[i_s]
+        i_l = sensor_link_idx[i_s]
         count = gs.qd_int(0)
         n_c = collider_state.n_contacts[i_b]
         for i_c in range(n_c):
-            link_a = collider_state.contact_data.link_a[i_c, i_b]
-            link_b = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b[i_c, i_b]
             # A self-contact (sensor link on both sides) is deduped naturally below.
             for side in qd.static(range(2)):
-                c_link = link_a if side == 0 else link_b
-                counterpart_link = link_b if side == 0 else link_a
-                if c_link == link and not _func_link_is_filtered(i_s, counterpart_link, filter_links_idx):
+                i_l_side = i_la if side == 0 else i_lb
+                i_l_counterpart = i_lb if side == 0 else i_la
+                if i_l_side == i_l and not _func_link_is_filtered(i_s, i_l_counterpart, filter_links_idx):
                     i_g = (
                         collider_state.contact_data.geom_b[i_c, i_b]
                         if side == 0
@@ -209,10 +209,10 @@ def _func_query_contact_depth(
     silently skipped. Callers without a noised radius pass ``probe_radius_m == probe_radius_gt``.
     """
     max_pen_gt = gs.qd_float(0.0)
-    contact_link_gt = gs.qd_int(-1)
+    i_l_contact_gt = gs.qd_int(-1)
     contact_normal_gt = qd.Vector.zero(gs.qd_float, 3)
     max_pen_m = gs.qd_float(0.0)
-    contact_link_m = gs.qd_int(-1)
+    i_l_contact_m = gs.qd_int(-1)
     contact_normal_m = qd.Vector.zero(gs.qd_float, 3)
 
     aabb_expansion = qd.max(probe_radius_gt, probe_radius_m)
@@ -231,25 +231,25 @@ def _func_query_contact_depth(
                 normal = sdf.sdf_func_normal_world_local(
                     i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
                 )
-                contact_link = dyn_info.geoms.link_idx[i_g]
+                i_l_contact = dyn_info.geoms.link_idx[i_g]
                 if pen_gt > max_pen_gt and pen_gt > eps:
                     max_pen_gt = pen_gt
-                    contact_link_gt = contact_link
+                    i_l_contact_gt = i_l_contact
                     contact_normal_gt = normal
                 if pen_m > max_pen_m and pen_m > eps:
                     max_pen_m = pen_m
-                    contact_link_m = contact_link
+                    i_l_contact_m = i_l_contact
                     contact_normal_m = normal
 
-    return max_pen_gt, contact_link_gt, contact_normal_gt, max_pen_m, contact_link_m, contact_normal_m
+    return max_pen_gt, i_l_contact_gt, contact_normal_gt, max_pen_m, i_l_contact_m, contact_normal_m
 
 
 @qd.func
 def _func_kinematic_spring_damper(
     i_b: int,
-    sensor_link_idx: int,
+    i_l_sensor: int,
     max_penetration: float,
-    contact_link: int,
+    i_l_contact: int,
     contact_normal: qd.types.vector(3),
     probe_pos: qd.types.vector(3),
     probe_pos_local: qd.types.vector(3),
@@ -274,12 +274,12 @@ def _func_kinematic_spring_damper(
         s = qd.pow(max_penetration, normal_exponent)
         force_local = contact_normal_local * (normal_stiffness * s)
 
-        if contact_link >= 0:
-            contact_vel = dyn_state.links.cd_vel[contact_link, i_b] + dyn_state.links.cd_ang[contact_link, i_b].cross(
-                probe_pos - dyn_state.links.root_COM[contact_link, i_b]
+        if i_l_contact >= 0:
+            contact_vel = dyn_state.links.cd_vel[i_l_contact, i_b] + dyn_state.links.cd_ang[i_l_contact, i_b].cross(
+                probe_pos - dyn_state.links.root_COM[i_l_contact, i_b]
             )
             sensor_cd_vel, sensor_cd_ang, _, _, sensor_root_com = func_sensor_link_motion(
-                sensor_link_idx, i_b, dyn_state.links
+                i_l_sensor, i_b, dyn_state.links
             )
             sensor_vel = sensor_cd_vel + sensor_cd_ang.cross(probe_pos - sensor_root_com)
             rel_vel_world = contact_vel - sensor_vel
@@ -289,7 +289,7 @@ def _func_kinematic_spring_damper(
             v_t_local = rel_vel_local - contact_normal_local * vn_dot
             force_local += contact_normal_local * (normal_damping * s * vn_dot) - shear_scalar * v_t_local
 
-            rel_ang_world = dyn_state.links.cd_ang[contact_link, i_b] - sensor_cd_ang
+            rel_ang_world = dyn_state.links.cd_ang[i_l_contact, i_b] - sensor_cd_ang
             omega_n = rel_ang_world.dot(contact_normal)
             torque_local = probe_pos_local.cross(force_local) - contact_normal_local * (twist_scalar * omega_n)
         else:
@@ -350,8 +350,8 @@ def _kernel_kinematic_taxel(
             [probe_positions_local[i_p, 0], probe_positions_local[i_p, 1], probe_positions_local[i_p, 2]]
         )
 
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
@@ -364,10 +364,10 @@ def _kernel_kinematic_taxel(
 
         (
             max_penetration_gt,
-            contact_link_gt,
+            i_l_contact_gt,
             contact_normal_gt,
             max_penetration_m,
-            contact_link_m,
+            i_l_contact_m,
             contact_normal_m,
         ) = _func_query_contact_depth(
             i_b,
@@ -387,9 +387,9 @@ def _kernel_kinematic_taxel(
 
         force_local_gt, torque_local_gt = _func_kinematic_spring_damper(
             i_b,
-            sensor_link_idx,
+            i_l_sensor,
             max_penetration_gt,
-            contact_link_gt,
+            i_l_contact_gt,
             contact_normal_gt,
             probe_pos,
             probe_pos_local,
@@ -411,9 +411,9 @@ def _kernel_kinematic_taxel(
             max_penetration_m = max_penetration_m * probe_gains[i_b, i_p]
             force_local_m, torque_local_m = _func_kinematic_spring_damper(
                 i_b,
-                sensor_link_idx,
+                i_l_sensor,
                 max_penetration_m,
-                contact_link_m,
+                i_l_contact_m,
                 contact_normal_m,
                 probe_pos,
                 probe_pos_local,
@@ -469,8 +469,8 @@ def _kernel_contact_depth_probe(
             [probe_positions_local[i_p, 0], probe_positions_local[i_p, 1], probe_positions_local[i_p, 2]]
         )
 
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
@@ -527,14 +527,14 @@ def _kernel_build_sensor_candidate_geom_mask(
     for i_b, i_s in qd.ndrange(n_batches, n_sensors):
         for i_g in range(n_geoms):
             candidate_geoms.is_candidate[i_s, i_g, i_b] = False
-        link = sensor_link_idx[i_s]
+        i_l = sensor_link_idx[i_s]
         n_c = sensor_n_contacts[i_b, i_s]
         for i_c_ in range(n_c):
             i_c = sensor_contacts_idx[i_b, i_s, i_c_]
-            if collider_state.contact_data.link_a[i_c, i_b] == link:
+            if collider_state.contact_data.link_a[i_c, i_b] == i_l:
                 i_g = collider_state.contact_data.geom_b[i_c, i_b]
                 candidate_geoms.is_candidate[i_s, i_g, i_b] = True
-            if collider_state.contact_data.link_b[i_c, i_b] == link:
+            if collider_state.contact_data.link_b[i_c, i_b] == i_l:
                 i_g = collider_state.contact_data.geom_a[i_c, i_b]
                 candidate_geoms.is_candidate[i_s, i_g, i_b] = True
 
@@ -572,8 +572,8 @@ def _kernel_contact_depth_probe_bvh(
             [probe_positions_local[i_p, 0], probe_positions_local[i_p, 1], probe_positions_local[i_p, 2]]
         )
 
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
@@ -645,8 +645,8 @@ def _kernel_kinematic_taxel_bvh(
             [probe_positions_local[i_p, 0], probe_positions_local[i_p, 1], probe_positions_local[i_p, 2]]
         )
 
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
@@ -664,9 +664,9 @@ def _kernel_kinematic_taxel_bvh(
         max_penetration_gt = qd.max(0.0, probe_radius - signed_dist)
         max_penetration_m = qd.max(0.0, probe_radius_m - signed_dist)
         # The link and the normal are meaningful only for a branch reporting contact
-        contact_link = dyn_info.geoms.link_idx[qd.max(contact_geom, 0)]
-        contact_link_gt = contact_link if max_penetration_gt > 0.0 else -1
-        contact_link_m = contact_link if max_penetration_m > 0.0 else -1
+        i_l_contact = dyn_info.geoms.link_idx[qd.max(contact_geom, 0)]
+        i_l_contact_gt = i_l_contact if max_penetration_gt > 0.0 else -1
+        i_l_contact_m = i_l_contact if max_penetration_m > 0.0 else -1
         contact_normal_gt = contact_normal if max_penetration_gt > 0.0 else qd.Vector.zero(gs.qd_float, 3)
         contact_normal_m = contact_normal if max_penetration_m > 0.0 else qd.Vector.zero(gs.qd_float, 3)
 
@@ -675,14 +675,14 @@ def _kernel_kinematic_taxel_bvh(
         # The ground-truth branch, then the measured one when it differs, through a single instance of the model
         for i_r in range(2 - measured_equals_gt):
             is_gt = i_r == 0
-            penetration, contact_link, contact_normal = gained_pen_m, contact_link_m, contact_normal_m
+            penetration, i_l_contact, contact_normal = gained_pen_m, i_l_contact_m, contact_normal_m
             if is_gt:
-                penetration, contact_link, contact_normal = max_penetration_gt, contact_link_gt, contact_normal_gt
+                penetration, i_l_contact, contact_normal = max_penetration_gt, i_l_contact_gt, contact_normal_gt
             force, torque = _func_kinematic_spring_damper(
                 i_b,
-                sensor_link_idx,
+                i_l_sensor,
                 penetration,
-                contact_link,
+                i_l_contact,
                 contact_normal,
                 probe_pos,
                 probe_pos_local,

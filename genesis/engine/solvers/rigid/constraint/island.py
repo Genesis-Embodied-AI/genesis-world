@@ -62,26 +62,26 @@ def func_edge_trees(
     chain successor.
     """
     n_links = rigid_info.links_tree_idx.shape[0]
-    link_a = -1
-    link_b = -1
+    i_la = -1
+    i_lb = -1
     if i_e < n_contacts:
         i_col = collider_state.contact_sort_idx[i_first_contact + i_e, i_b]
-        link_a = collider_state.contact_data.link_a[i_col, i_b]
-        link_b = collider_state.contact_data.link_b[i_col, i_b]
+        i_la = collider_state.contact_data.link_a[i_col, i_b]
+        i_lb = collider_state.contact_data.link_b[i_col, i_b]
     elif i_e < n_contacts + n_equalities:
-        link_a, link_b = func_equality_links(i_e - n_contacts, i_b, n_links, dyn_info, rigid_config)
+        i_la, i_lb = func_equality_links(i_e - n_contacts, i_b, n_links, dyn_info, rigid_config)
     else:
         if qd.static(rigid_config.use_hibernation):
-            link_a = i_e - n_contacts - n_equalities
-            link_b = constraint_state.island.hibernated_next_link[link_a, i_b]
-            if link_b >= n_links or link_b == link_a:
-                link_b = -1
+            i_la = i_e - n_contacts - n_equalities
+            i_lb = constraint_state.island.hibernated_next_link[i_la, i_b]
+            if i_lb >= n_links or i_lb == i_la:
+                i_lb = -1
     i_ta = -1
     i_tb = -1
-    if link_a >= 0 and link_b >= 0:
+    if i_la >= 0 and i_lb >= 0:
         # A static link belongs to no tree (links_tree_idx -1) and joins no island
-        i_ta = rigid_info.links_tree_idx[link_a]
-        i_tb = rigid_info.links_tree_idx[link_b]
+        i_ta = rigid_info.links_tree_idx[i_la]
+        i_tb = rigid_info.links_tree_idx[i_lb]
     return i_ta, i_tb
 
 

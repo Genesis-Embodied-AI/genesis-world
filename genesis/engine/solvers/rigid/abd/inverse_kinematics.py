@@ -221,7 +221,7 @@ def func_jacobian_scratch(
     i_b: int,
     entity_idx: int,
     joint_offset: int,
-    ee_link: int,
+    i_l_ee: int,
     ee_pos: qd.types.vector(3),
     jacobian: qd.Tensor,
     joints_xanchor: qd.Tensor,
@@ -241,7 +241,7 @@ def func_jacobian_scratch(
     for i_row, i_d in qd.ndrange(6, jacobian.shape[1]):
         jacobian[i_row, i_d, i_col] = 0.0
 
-    i_l = ee_link
+    i_l = i_l_ee
     while i_l != -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         for i_j_ in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
@@ -278,7 +278,7 @@ def func_jacobian_scratch(
 @qd.func
 def func_get_jacobian(
     i_b: int,
-    tgt_link_idx: int,
+    i_l_target: int,
     dof_start: int,
     p_local: qd.types.vector(3),
     jacobian: qd.Tensor,
@@ -297,10 +297,10 @@ def func_get_jacobian(
     for i_row, i_d in qd.ndrange(6, n_dofs):
         jacobian[i_row, i_d, i_b] = 0.0
 
-    tgt_link_pos = dyn_state.links.pos[tgt_link_idx, i_b] + gu.qd_transform_by_quat(
-        p_local, dyn_state.links.quat[tgt_link_idx, i_b]
+    tgt_link_pos = dyn_state.links.pos[i_l_target, i_b] + gu.qd_transform_by_quat(
+        p_local, dyn_state.links.quat[i_l_target, i_b]
     )
-    i_l = tgt_link_idx
+    i_l = i_l_target
     while i_l > -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
@@ -347,7 +347,7 @@ def func_get_jacobian(
 
 @qd.kernel(fastcache=True)
 def kernel_get_jacobian(
-    tgt_link_idx: int,
+    i_l_target: int,
     dof_start: int,
     p_local: qd.types.ndarray(),
     jacobian: qd.Tensor,
@@ -360,12 +360,12 @@ def kernel_get_jacobian(
     p_vec = qd.Vector([p_local[0], p_local[1], p_local[2]], dt=gs.qd_float)
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(n_batch):
-        func_get_jacobian(i_b, tgt_link_idx, dof_start, p_vec, jacobian, dyn_state, dyn_info, rigid_config)
+        func_get_jacobian(i_b, i_l_target, dof_start, p_vec, jacobian, dyn_state, dyn_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
 def kernel_get_jacobian_zero(
-    tgt_link_idx: int,
+    i_l_target: int,
     dof_start: int,
     jacobian: qd.Tensor,
     dyn_state: DynState,
@@ -377,7 +377,7 @@ def kernel_get_jacobian_zero(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(n_batch):
         func_get_jacobian(
-            i_b, tgt_link_idx, dof_start, qd.Vector.zero(gs.qd_float, 3), jacobian, dyn_state, dyn_info, rigid_config
+            i_b, i_l_target, dof_start, qd.Vector.zero(gs.qd_float, 3), jacobian, dyn_state, dyn_info, rigid_config
         )
 
 

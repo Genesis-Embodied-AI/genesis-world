@@ -3166,7 +3166,7 @@ def kernel_clear_vertex_constraints(vertex_constraints: FEMVertexConstraints):
 def kernel_set_vertex_constraints(
     verts_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    link_idx: int,
+    i_l: int,
     stiffness: float,
     target_poss: qd.types.ndarray(),
     link_init_pos: qd.types.ndarray(),
@@ -3196,7 +3196,7 @@ def kernel_set_vertex_constraints(
                     vertex_constraints.vertex_idx[i_s, i_b] = i_v
                 vertex_constraints.is_soft_constraint[i_s, i_b] = is_soft_constraint
                 vertex_constraints.stiffness[i_s, i_b] = stiffness
-                vertex_constraints.link_idx[i_s, i_b] = link_idx
+                vertex_constraints.link_idx[i_s, i_b] = i_l
                 vertex_constraints.target_pos[i_s, i_b] = qd.Vector(
                     [target_poss[i_b_, i_v_, 0], target_poss[i_b_, i_v_, 1], target_poss[i_b_, i_v_, 2]]
                 )
