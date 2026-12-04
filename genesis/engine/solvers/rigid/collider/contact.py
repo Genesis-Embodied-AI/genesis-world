@@ -18,11 +18,10 @@ from .data import ColliderInfo, ColliderState, GJKState
 
 
 @qd.func
-def func_apply_smooth_refinement(
+def func_smooth_surface_point(
     i_ga: int,
     i_gb: int,
     normal: qd.types.vector(3),
-    penetration: float,
     contact_pos: qd.types.vector(3),
     ga_pos: qd.types.vector(3),
     ga_quat: qd.types.vector(4),
@@ -30,28 +29,19 @@ def func_apply_smooth_refinement(
     gb_quat: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
-    refine_depth: qd.template(),
 ):
-    """Reconstruct the position and the depth of a contact analytically from its smooth side, if it has one.
+    """Locate the point of the smooth side of a contact, if it has one, deepest into the other side along the normal.
 
-    MPR and GJK approximate the curved surface of a smooth primitive by a polytope, so the position and the depth they
-    report are both off. The smooth geom gives in closed form its surface point along the normal of the contact, and
-    the other surface lies half the depth beyond the contact position: the depth becomes the distance between both
-    along the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
-    holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
-    closed-form detection comes out unchanged.
-
-    With refine_depth, the contact position must be the midpoint between both surfaces. Without it, as for a contact
-    given at a point of the smooth geom, the depth is kept and the position lies half of it off the smooth surface. A
-    negative depth, of surfaces apart, comes out signed, and a non-negative one stays non-negative. The normal points
-    from geom B to geom A, and the poses must be in the frame of the contact: the detection pose for a contact added
-    directly, the unperturbed pose for a perturbed contact of the multi-contact search. Returns the contact position,
-    then the depth.
+    The normal points from geom B to geom A, and the poses must be in the frame of the contact. Returns the smooth
+    geom, -1 if neither side is smooth, its surface point, and the normal pointing from the other geom into it.
     """
+    i_g_smooth = -1
+    surface_pos = contact_pos
+    normal_g = normal
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         # Geom pairs are sorted by ascending type, so a smooth primitive sits on the A side when paired with a polytope,
         # and smooth-vs-smooth pairs go through closed-form detections that never reach this helper: at most one side
-        # needs refinement. The B side is refined against the opposite normal.
+        # is smooth. The B side takes the opposite normal.
         type_a = dyn_info.geoms.type[i_ga]
         i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
         if (
@@ -65,7 +55,6 @@ def func_apply_smooth_refinement(
         geom_data = dyn_info.geoms.data[i_g]
 
         is_smooth = True
-        surface_pos = contact_pos
         if geom_type == gs.GEOM_TYPE.SPHERE:
             surface_pos = geom_pos - geom_data[0] * normal_g
         elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
@@ -95,10 +84,45 @@ def func_apply_smooth_refinement(
         else:
             is_smooth = False
         if is_smooth:
-            if qd.static(refine_depth):
-                depth_refined = normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration
-                penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
-            contact_pos = surface_pos + 0.5 * penetration * normal_g
+            i_g_smooth = i_g
+    return i_g_smooth, surface_pos, normal_g
+
+
+@qd.func
+def func_apply_smooth_refinement(
+    i_ga: int,
+    i_gb: int,
+    normal: qd.types.vector(3),
+    penetration: float,
+    contact_pos: qd.types.vector(3),
+    ga_pos: qd.types.vector(3),
+    ga_quat: qd.types.vector(4),
+    gb_pos: qd.types.vector(3),
+    gb_quat: qd.types.vector(4),
+    dyn_info: DynInfo,
+    rigid_config: qd.template(),
+):
+    """Reconstruct the position and the depth of a contact analytically from its smooth side, if it has one.
+
+    MPR and GJK approximate the curved surface of a smooth primitive by a polytope, so the position and the depth they
+    report are both off. The smooth geom gives in closed form its surface point along the normal of the contact, and
+    the other surface lies half the depth beyond the contact position: the depth becomes the distance between both
+    along the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
+    holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
+    closed-form detection comes out unchanged.
+
+    The contact position must be the midpoint between both surfaces. A negative depth, of surfaces apart, comes out
+    signed, and a non-negative one stays non-negative. The normal points from geom B to geom A, and the poses must be in
+    the frame of the contact: the detection pose for a contact added directly, the unperturbed pose for a perturbed
+    contact of the multi-contact search. Returns the contact position, then the depth.
+    """
+    i_g_smooth, surface_pos, normal_g = func_smooth_surface_point(
+        i_ga, i_gb, normal, contact_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
+    )
+    if i_g_smooth >= 0:
+        depth_refined = normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration
+        penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
+        contact_pos = surface_pos + 0.5 * penetration * normal_g
     return contact_pos, penetration
 
 
