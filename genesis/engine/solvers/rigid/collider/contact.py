@@ -678,11 +678,10 @@ def func_contact_orthogonals(
         axis_1 = normal.cross(axis_0)
         axis_0 = axis_1.cross(normal)
     else:
-        # The reference geometry is the one that will have the largest impact on the position of
-        # the contact point. Basically, the smallest one between the two, which can be approximated
-        # by the volume of their respective bounding box.
-        # A terrain always comes as geom B, and the bounding box of a flat height field has no volume, so geom A is the
-        # reference against a terrain whatever their sizes
+        # The reference geometry is the one that will have the largest impact on the position of the contact point.
+        # Basically, the smallest one between the two, which can be approximated by the volume of their respective
+        # bounding box. A terrain always comes as geom B, and the bounding box of a flat height field has no volume, so
+        # geom A is the reference against a terrain whatever their sizes.
         i_g = i_gb
         if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
             i_g = i_ga

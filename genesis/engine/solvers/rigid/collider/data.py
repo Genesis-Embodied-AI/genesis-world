@@ -18,7 +18,7 @@ NONCONVEX_PAIR_CONTACTS = Size("nonconvex_pair_contacts")
 # A pair holds its first contact and its four perturbed ones (see N_PERTURBATIONS in narrowphase.py), or its first
 # contact alone under the contact patch
 CONTACT_SLOTS = Size("contact_slots")
-# Threads of the terrain pass, each testing one solid of the terrain at a time
+# Threads of the terrain pass, each testing the prism under one triangle
 TERRAIN_THREADS = Size("terrain_threads")
 
 # The scratch of the box-box detection
@@ -153,10 +153,10 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
     box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
     box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
-    # The solid of the terrain every thread of the terrain pass tests, which reads its thread count from its shape: the
-    # vertical prism under a triangle or a rectangle of the height field, its four bottom corners first, then the four
-    # top corners above them. A triangle repeats its last corner, which never changes a support point.
-    prism: qd.Tensor = field((float, 3), shape=(8, TERRAIN_THREADS))
+    # The obliquely truncated prism under the triangle every thread of the terrain pass tests (see
+    # func_contact_mpr_terrain), its three bottom corners first, then the three top corners above them. The pass reads
+    # its thread count from its shape.
+    prism: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
     # See 'ContactData'
     n_contacts: qd.Tensor = field(
         int, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL)
@@ -216,8 +216,9 @@ class ColliderConfig(Config):
     has_nonconvex_nonterrain: bool
     # Whether the link-pair contact pruning pass is compiled in, see its resolution in collider.py
     has_prunable_contacts: bool
-    # Contacts a convex pair and a nonconvex (vertex-versus-SDF) pair hold at most, the second one at least the first
+    # Contacts a convex pair, a terrain pair and a nonconvex (vertex-versus-SDF) pair hold at most
     n_contacts_per_convex_pair: int
+    n_contacts_per_terrain_pair: int
     n_contacts_per_nonconvex_pair: int
     ccd_algorithm: int
     # GPU core count, sizing the split narrow phase launches and scratch states
@@ -453,6 +454,8 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
     # Cosine of the angle under which a contact normal on a terrain is taken as the normal of the face under it
     terrain_face_cos_min: qd.Tensor = field(float, shape=())
+    # Bisections locating the end of the face of a terrain under a segment of a contact patch
+    terrain_n_bisections: qd.Tensor = field(int, shape=())
     # Perturbation and tolerance of the multi-contact detection
     mc_perturbation: qd.Tensor = field(float, shape=())
     mc_tolerance: qd.Tensor = field(float, shape=())
