@@ -1,9 +1,9 @@
 """
-An inflatable companion robot: the ragdoll of the MuJoCo humanoid with a soft belly, mitts and shoes.
+An inflatable companion robot: the ragdoll of the MuJoCo humanoid with a big soft belly and soft shoes.
 
-The belly is an MPM sphere around the trunk, and the mitts and shoes are MPM shells around the hands and the feet
-(``link_shell``). Each particle is attached to the link nearest to it, so that the skin follows the skeleton and the
-skeleton feels the weight and the contacts of the skin.
+The belly is an MPM sphere around the trunk, and the shoes are an MPM shell around the feet (``link_shell``). Each
+particle is attached to the link nearest to it, so that the skin follows the skeleton and the skeleton feels the weight
+and the contacts of the skin.
 
 Headless, the ragdoll collapses onto the floor and the script exits. With the viewer (-v), drag the ragdoll around
 with the mouse, and press esc to quit.
@@ -31,10 +31,12 @@ def main():
             dt=1e-2,
             substeps=10,
         ),
+        # The domain spans wherever the mouse may drag the ragdoll: a skin held at its boundary stretches the springs
+        # attaching it without bound
         mpm_options=gs.options.MPMOptions(
-            grid_density=32,
-            lower_bound=(-1.5, -1.5, -0.15),
-            upper_bound=(1.5, 1.5, 1.9),
+            grid_density=24,
+            lower_bound=(-4.0, -4.0, -0.15),
+            upper_bound=(4.0, 4.0, 2.2),
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(3.0, 2.0, 1.6),
@@ -66,8 +68,8 @@ def main():
     trunk_links = [robot.get_link(name) for name in ("torso", "waist_lower", "pelvis")]
     belly_spec = gs.entities.MPM(
         morph=gs.morphs.Sphere(
-            pos=(0.03, 0.0, 1.03),
-            radius=0.27,
+            pos=(0.05, 0.0, 1.03),
+            radius=0.33,
         ),
         material=skin_material,
         surface=skin_surface,
@@ -76,21 +78,22 @@ def main():
         belly_spec.select(gs.indices.Particle.nearest(trunk_links, link)).set_attached_link(link)
     scene.add_entity(spec=belly_spec)
 
-    # Soft mitts and shoes, shells around the hands and the feet
-    for links_name, thickness in ((("hand_left", "hand_right"), 0.05), (("foot_left", "foot_right"), 0.04)):
-        links = [robot.get_link(name) for name in links_name]
-        skin_spec = gs.entities.MPM(
-            morph=link_shell(links, thickness=thickness),
-            material=skin_material,
-            surface=skin_surface,
-        )
-        for link in links:
-            skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
-        scene.add_entity(spec=skin_spec)
+    # Soft shoes, a shell around the feet
+    feet_links = [robot.get_link(name) for name in ("foot_left", "foot_right")]
+    shoes_spec = gs.entities.MPM(
+        morph=link_shell(feet_links, thickness=0.04),
+        material=skin_material,
+        surface=skin_surface,
+    )
+    for link in feet_links:
+        shoes_spec.select(gs.indices.Particle.nearest(feet_links, link)).set_attached_link(link)
+    scene.add_entity(spec=shoes_spec)
 
     if args.vis:
         scene.viewer.add_plugin(
-            gs.vis.viewer_plugins.MouseInteractionPlugin(),
+            gs.vis.viewer_plugins.MouseInteractionPlugin(
+                use_force=True,
+            ),
         )
     else:
         camera = scene.add_camera(
