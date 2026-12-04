@@ -51,9 +51,6 @@ dependencies = [
     "DracoPy",
     # Use by `PBD3DEntity.sample` to tetrahedralize a mesh
     "tetgen",
-    # Used for some advanced mesh processing such as `skeletonization`
-    # * 0.8.0 is the first release with native binaries for each platform, Linux ARM included.
-    "PyGEL3D>=0.8.0",
     # Used here and there to load and export images
     # * 11.0 dramatically improves performance when exporting images to PNG
     "Pillow>11.0",

@@ -1,4 +1,4 @@
-"""The pull of MPM particles toward the rigid links they follow, run after the coupling of the solvers."""
+"""The pull of MPM particles toward the rigid links they are attached to, run after the coupling of the solvers."""
 
 from typing import TYPE_CHECKING
 
@@ -25,9 +25,9 @@ if TYPE_CHECKING:
 
 
 class RigidMPMAttachmentInfo(Data, kind=DataKind.CONSTANT):
-    """The particles of the MPM entities that follow rigid links (see ``gs.options.Particle.follow_link``)."""
+    """The particles of the MPM entities attached to rigid links (see ``gs.options.Particle.attached_link``)."""
 
-    # The index of each bound particle among those of the MPM solver, the link it follows, and its position in the frame
+    # The index of each bound particle among those of the MPM solver, the link it is attached to, and its position in the frame
     # of that link when its entity was added
     particles_idx: qd.Tensor = field(int, shape=(PARTICLES,))
     particles_link_idx: qd.Tensor = field(int, shape=(PARTICLES,))
@@ -49,7 +49,7 @@ def kernel_update_bound_particles(
     is_backward: qd.template(),
 ):
     """
-    Move the particles that follow rigid links with their links and couple their velocities both ways.
+    Move the particles attached to rigid links with their links and couple their velocities both ways.
 
     The particles are read once the substep integrated them, past the grid-to-particle transfer. Their forces add
     exactly to the coupling forces of the links with `is_deterministic` (see func_add_external_wrench), except in the
@@ -120,7 +120,7 @@ class RigidMPMAttachment(BuildableMixin):
             # particle applying
             particles_pos = entity.init_particles
             n_particles = len(particles_pos)
-            # The position of the link each particle follows among the links followed, -1 for none
+            # The position of the link each particle is attached to among the links attached, -1 for none
             links: list["RigidLink"] = []
             particles_link = np.full(n_particles, -1, dtype=gs.np_int)
             particles_is_tuned = np.zeros(n_particles, dtype=np.bool_)
@@ -139,19 +139,27 @@ class RigidMPMAttachment(BuildableMixin):
                 if patch_particles_idx.size == 0:
                     gs.raise_exception(f"The selection {patch.selection_repr} holds no particle of the MPM entity.")
                 fields_set = patch.options.model_fields_set
-                if "follow_link" in fields_set:
+                if "attached_link" in fields_set:
                     i_link = -1
-                    if patch.options.follow_link is not None:
-                        links_followed = patch.options.follow_link.resolve()
-                        if len(links_followed) != 1 or links_followed[0].entity.solver is not self.rigid_solver:
+                    if patch.options.attached_link is not None:
+                        links_followed = patch.options.attached_link.resolve()
+                        if len(links_followed) != 1:
                             gs.raise_exception(
-                                f"'follow_link' of {patch.selection_repr} selects {len(links_followed)} links, where "
-                                "it takes a single link of a rigid entity."
+                                f"'attached_link' of {patch.selection_repr} selects {len(links_followed)} links, where "
+                                "it takes a single one."
+                            )
+                        if links_followed[0].entity.solver is not self.rigid_solver:
+                            gs.raise_exception(
+                                f"'attached_link' of {patch.selection_repr} selects link '{links_followed[0].name}', "
+                                "which belongs to no rigid entity."
                             )
                         if links_followed[0] not in links:
                             links.append(links_followed[0])
                         i_link = links.index(links_followed[0])
                     particles_link[patch_particles_idx] = i_link
+                    # Releasing particles from their link releases them from the tuning of its pull too
+                    if i_link < 0:
+                        particles_is_tuned[patch_particles_idx] = False
                 if "damping" in fields_set:
                     entity_particles_damping[patch_particles_idx] = patch.options.damping
                 if "soft_dv_coef" in fields_set:
@@ -162,8 +170,8 @@ class RigidMPMAttachment(BuildableMixin):
             is_bound = particles_link >= 0
             if (particles_is_tuned & ~is_bound).any():
                 gs.raise_exception(
-                    "'damping' and 'soft_dv_coef' of gs.options.Particle tune the pull toward a link, and some particles "
-                    "they are set on follow no link."
+                    "'damping' and 'soft_dv_coef' of gs.options.Particle tune the pull toward a link, and some of the particles "
+                    "they are set on are attached to no link."
                 )
             bound_idx = np.flatnonzero(is_bound)
             if bound_idx.size == 0:

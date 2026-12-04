@@ -146,7 +146,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._active_solvers: list["Solver"] = gs.List()
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
         self._active_systems: list["ErrnoMixin | CheckpointMixin"] = []
-        # The particles of MPM entities following rigid links, updated after the coupling of every substep
+        # The particles of MPM entities attached to rigid links, updated after the coupling of every substep
         self._rigid_mpm_attachment: RigidMPMAttachment | None = None
 
         # coupler
@@ -323,7 +323,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if attached_entities:
             rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
             rigid_mpm_attachment.build()
-            # The later particle selections may leave no particle following a link
+            # The later particle selections may leave no particle attached to a link
             if rigid_mpm_attachment.rigid_mpm_attachment_info is not None:
                 self._rigid_mpm_attachment = rigid_mpm_attachment
 
@@ -613,7 +613,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self.substep_pre_coupling()
         self._coupler.couple()
         self.substep_post_coupling()
-        # The particles following rigid links are pulled toward them once they left the grid
+        # The particles attached to rigid links are pulled toward them once they left the grid
         if self._rigid_mpm_attachment is not None:
             self._rigid_mpm_attachment.update_bound_particles()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
