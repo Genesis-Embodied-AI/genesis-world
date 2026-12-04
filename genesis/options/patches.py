@@ -94,11 +94,12 @@ class Particle(_FrozenOptions):
     Parameters
     ----------
     attached_link : RigidLink | gs.indices.Link | None, optional
-        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is pulled
-        toward the point of the link it started at, and the link takes the reaction force. Particles inside a collision
-        geom of the link get pushed out of it by the coupling of the solvers, against that pull, so keep them outside
-        the geoms (see ``genesis.utils.morphs.link_shell``) or disable the coupling of the rigid entity with
-        ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
+        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is
+        pulled toward the point of the link it started at, and the link takes the reaction force. Particles inside a
+        collision geom of the link get pushed out of it by the contacts of the rigid entity, against that pull, so keep
+        them outside the geoms (see ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid
+        entity with every MPM entity by ``needs_coup=False`` of its material. If None, the particles are attached to no
+        link. Default is None.
     damping : float, optional
         The rate (1/s) at which the pull toward the link fades over a step. A higher value lets the particles lag
         further behind their link. Default is 0.0.
