@@ -705,6 +705,7 @@ def func_add_polytope_vertex_contacts_sdf(
                         gb_quat,
                         dyn_info,
                         rigid_config,
+                        refine_depth=False,
                     )
                     if is_batched:
                         su.qd_lane_slot_write(emit_pos, k, contact_pos_v, tid, block_dim)
@@ -1197,7 +1198,18 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             # Snap onto A's smooth surface when A is a smooth primitive; a no-op for polytope-typed A. The aggregate
             # holds vertices of A rather than the midpoint of the contact, so it keeps the depth of its deepest member.
             contact_pos, _ = func_apply_smooth_refinement(
-                i_ga, i_gb, normal_c, emit_pen, contact_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
+                i_ga,
+                i_gb,
+                normal_c,
+                emit_pen,
+                contact_pos,
+                ga_pos,
+                ga_quat,
+                gb_pos,
+                gb_quat,
+                dyn_info,
+                rigid_config,
+                refine_depth=False,
             )
             func_add_contact(
                 i_ga,
@@ -2145,6 +2157,7 @@ def func_contact_mpr_terrain(
                                         dyn_state.geoms.quat[i_gb, i_b],
                                         dyn_info,
                                         rigid_config,
+                                        refine_depth=True,
                                     )
                                     func_add_contact(
                                         i_ga,
@@ -2468,6 +2481,7 @@ def func_recompute_perturbed_contact(
         gb_quat_original,
         dyn_info,
         rigid_config,
+        refine_depth=True,
     )
     return contact_normal, depth, contact_pos
 
@@ -3482,6 +3496,7 @@ def func_convex_convex_contact(
                                                     gb_quat_current,
                                                     dyn_info,
                                                     rigid_config,
+                                                    refine_depth=True,
                                                 )
                                                 func_add_contact(
                                                     i_ga,
@@ -3520,6 +3535,7 @@ def func_convex_convex_contact(
                     gb_quat_current,
                     dyn_info,
                     rigid_config,
+                    refine_depth=True,
                 )
 
             if i_detection == 0:
@@ -4020,8 +4036,6 @@ def _func_multicontact_detect(
 
             if is_initial_detection:
                 if is_col:
-                    collider_state.contact_cache.normal[i_pair, i_b] = normal
-                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
                     # Only the contact patch returns a manifold, whose points are all accepted as they are and replace
                     # perturbation. GJK otherwise returns the single contact it found, and an analytic detection returns
                     # its contact directly.
@@ -4046,6 +4060,7 @@ def _func_multicontact_detect(
                             gb_quat_original,
                             dyn_info,
                             rigid_config,
+                            refine_depth=True,
                         )
                         for i_3 in qd.static(range(3)):
                             contact_pos_local[n_con, i_3] = manifold_pos[i_3]
@@ -4065,6 +4080,7 @@ def _func_multicontact_detect(
                             gb_quat_original,
                             dyn_info,
                             rigid_config,
+                            refine_depth=True,
                         )
                         contact0_normal = normal
                         contact0_pos = contact_pos
@@ -4074,6 +4090,9 @@ def _func_multicontact_detect(
                         slot_normal = normal
                         slot_pos = contact_pos
                         slot_penetration = penetration
+                    # The cache holds the refined depth, as on the monolithic path
+                    collider_state.contact_cache.normal[i_pair, i_b] = normal
+                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
                     has_contact0 = True
                 else:
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -4809,9 +4828,6 @@ def func_narrowphase_contact0(
                             )
 
             if is_col:
-                if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
-                    collider_state.contact_cache.normal[i_pair, i_b] = normal
-                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
                 # Refine the contact position before enqueueing or storing it. The downstream multicontact functions
                 # store this as the initial contact (index 0 of contact_pos_local) without re-refining, so refinement
                 # must happen here to stay consistent with the monolithic path's consolidated refinement at the start
@@ -4828,7 +4844,12 @@ def func_narrowphase_contact0(
                     dyn_state.geoms.quat[i_gb, i_b],
                     dyn_info,
                     rigid_config,
+                    refine_depth=True,
                 )
+                # The cache holds the refined depth, as on the monolithic path, which decides a cold contact from it
+                if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
+                    collider_state.contact_cache.normal[i_pair, i_b] = normal
+                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
                 if multi_contact or prefer_gjk:
                     # Enqueue for the multicontact pass, which writes all contacts (including contact 0) contiguously
                     # via a single atomic reservation. The prefer_gjk flag selects GJK for contact 0; perturbed

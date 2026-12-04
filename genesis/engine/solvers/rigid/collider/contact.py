@@ -30,6 +30,7 @@ def func_apply_smooth_refinement(
     gb_quat: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
+    refine_depth: qd.template(),
 ):
     """Reconstruct the position and the depth of a contact analytically from its smooth side, if it has one.
 
@@ -40,9 +41,11 @@ def func_apply_smooth_refinement(
     holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
     closed-form detection comes out unchanged.
 
-    The contact position must be the midpoint between both surfaces, with the normal pointing from geom B to geom A, and
-    the poses must be in the frame of the contact: the detection pose for a contact added directly, the unperturbed
-    pose for a perturbed contact of the multi-contact search. Returns the contact position, then the depth.
+    With refine_depth, the contact position must be the midpoint between both surfaces. Without it, as for a contact
+    given at a point of the smooth geom, the depth is kept and the position lies half of it off the smooth surface. The
+    normal points from geom B to geom A, and the poses must be in the frame of the contact: the detection pose for a
+    contact added directly, the unperturbed pose for a perturbed contact of the multi-contact search. Returns the
+    contact position, then the depth.
     """
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         # Geom pairs are sorted by ascending type, so a smooth primitive sits on the A side when paired with a polytope,
@@ -91,7 +94,8 @@ def func_apply_smooth_refinement(
         else:
             is_smooth = False
         if is_smooth:
-            penetration = qd.max(normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration, 0.0)
+            if qd.static(refine_depth):
+                penetration = qd.max(normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration, 0.0)
             contact_pos = surface_pos + 0.5 * penetration * normal_g
     return contact_pos, penetration
 
