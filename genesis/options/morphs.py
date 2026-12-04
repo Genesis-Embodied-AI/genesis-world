@@ -1360,6 +1360,7 @@ class Terrain(Morph):
     batch_fixed_verts: StrictBool = False
     size: PositiveVec2FType | None = None
     horizontal_scale: PositiveFloat = 0.25
+    vertical_scale: PositiveFloat = 0.005
     uv_scale: PositiveFloat = 1.0
     height_field: terrain.HeightField = Field(
         default_factory=lambda: terrain.TiledHeightField(
@@ -1386,11 +1387,9 @@ class Terrain(Morph):
             data.setdefault("seed", None)
         if "height_field" in data and data["height_field"] is None:
             del data["height_field"]
-        vertical_scale = data.pop("vertical_scale", None)
+        vertical_scale = data.get("vertical_scale")
         if vertical_scale is not None:
             gs.logger.warning("'vertical_scale' is deprecated. Give every height in meters instead.")
-            if not vertical_scale > 0.0:
-                gs.raise_exception(f"'vertical_scale' ({vertical_scale}) must be positive.")
         height_field = data.get("height_field")
         is_array_height_field = height_field is not None and not isinstance(height_field, terrain.HeightField)
         if is_array_height_field:
@@ -1399,7 +1398,9 @@ class Terrain(Morph):
                 "instead, its heights in meters."
             )
             heights = terrain.SampledHeightField(heights=height_field).heights
-            data["height_field"] = terrain.SampledHeightField(heights=(vertical_scale or 0.005) * heights)
+            data["height_field"] = terrain.SampledHeightField(
+                heights=(vertical_scale or cls.model_fields["vertical_scale"].default) * heights
+            )
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
         if any(key in data for key in subterrain_keys):
             gs.logger.warning(
