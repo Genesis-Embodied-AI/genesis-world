@@ -200,7 +200,7 @@ def func_epa(
                 nfaces_map = gjk_state.polytope.nfaces_map[i_b]
                 gjk_state.polytope_faces_map[nfaces_map, i_b] = i_f0
                 gjk_state.polytope_faces.map_idx[i_f0, i_b] = nfaces_map
-                qd.atomic_add(gjk_state.polytope.nfaces_map[i_b], 1)
+                gjk_state.polytope.nfaces_map[i_b] += 1
 
         # Clear the horizon data for the next iteration
         gjk_state.polytope.horizon_nedges[i_b] = 0
@@ -281,7 +281,7 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
         i_e = gjk_state.polytope_horizon_stack.edge_idx[top - 1, i_b]
         i_v = gjk_state.polytope_faces.verts_idx[i_f, i_b][0]
         v = gjk_state.polytope_verts.mink[i_v, i_b]
-        top = top - 1
+        top -= 1
 
         # If the face is already deleted, skip it
         is_deleted = gjk_state.polytope_faces.map_idx[i_f, i_b] == -2
@@ -333,7 +333,7 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
 
                     gjk_state.polytope_horizon_stack.face_idx[top, i_b] = adj_face_idx
                     gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = adj_edge_idx
-                    top = top + 1
+                    top += 1
         else:
             # If not visible, add the edge to the horizon.
             flag = func_add_edge_to_horizon(i_b, i_f, i_e, gjk_state)
@@ -354,7 +354,7 @@ def func_add_edge_to_horizon(i_b: int, i_f: int, i_e: int, gjk_state: GJKState):
     horizon_nedges = gjk_state.polytope.horizon_nedges[i_b]
     gjk_state.polytope_horizon_data.edge_idx[horizon_nedges, i_b] = i_e
     gjk_state.polytope_horizon_data.face_idx[horizon_nedges, i_b] = i_f
-    qd.atomic_add(gjk_state.polytope.horizon_nedges[i_b], 1)
+    gjk_state.polytope.horizon_nedges[i_b] += 1
 
     return RETURN_CODE.SUCCESS
 
@@ -390,7 +390,7 @@ def func_delete_face_from_polytope(i_b: int, i_f: int, gjk_state: GJKState):
         gjk_state.polytope_faces.map_idx[last_face_idx, i_b] = face_map_idx
 
         # Decrease the number of faces in the polytope
-        qd.atomic_sub(gjk_state.polytope.nfaces_map[i_b], 1)
+        gjk_state.polytope.nfaces_map[i_b] -= 1
 
     # Mark the face as deleted
     gjk_state.polytope_faces.map_idx[i_f, i_b] = -2
@@ -419,7 +419,7 @@ def func_epa_insert_vertex_to_polytope(
     gjk_state.polytope_verts.id1[n, i_b] = obj1_id
     gjk_state.polytope_verts.id2[n, i_b] = obj2_id
     gjk_state.polytope_verts.mink[n, i_b] = minkowski_point
-    qd.atomic_add(gjk_state.polytope.nverts[i_b], 1)
+    gjk_state.polytope.nverts[i_b] += 1
     return n
 
 
@@ -896,7 +896,7 @@ def func_attach_face_to_polytope(
     gjk_state.polytope_faces.adj_idx[n, i_b][0] = i_a1
     gjk_state.polytope_faces.adj_idx[n, i_b][1] = i_a2
     gjk_state.polytope_faces.adj_idx[n, i_b][2] = i_a3
-    qd.atomic_add(gjk_state.polytope.nfaces[i_b], 1)
+    gjk_state.polytope.nfaces[i_b] += 1
 
     # Compute the squared distance of the face to the origin
     gjk_state.polytope_faces.normal[n, i_b], ret = func_project_origin_to_plane(
@@ -1135,7 +1135,7 @@ def func_safe_epa(
                 nfaces_map = gjk_state.polytope.nfaces_map[i_b]
                 gjk_state.polytope_faces_map[nfaces_map, i_b] = i_f0
                 gjk_state.polytope_faces.map_idx[i_f0, i_b] = nfaces_map
-                qd.atomic_add(gjk_state.polytope.nfaces_map[i_b], 1)
+                gjk_state.polytope.nfaces_map[i_b] += 1
 
         if attach_flag != RETURN_CODE.SUCCESS:
             i_f_nearest = -1
@@ -1329,7 +1329,7 @@ def func_safe_attach_face_to_polytope(
     gjk_state.polytope_faces.adj_idx[n, i_b][1] = i_a2
     gjk_state.polytope_faces.adj_idx[n, i_b][2] = i_a3
     gjk_state.polytope_faces.visited[n, i_b] = 0
-    qd.atomic_add(gjk_state.polytope.nfaces[i_b], 1)
+    gjk_state.polytope.nfaces[i_b] += 1
 
     # Compute the normal of the plane
     normal, flag = func_plane_normal(

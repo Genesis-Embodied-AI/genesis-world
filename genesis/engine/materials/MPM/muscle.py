@@ -35,5 +35,5 @@ class Muscle(Elastic):
         # The fibers pull along their direction with the stiffness of the material
         stress = self._update_stress_elastic(U, S, V, F_tmp, F_new, J)
         AAt = m_dir.outer_product(m_dir)
-        stress = stress + self.E * actu * F_tmp @ AAt @ F_tmp.transpose()
+        stress += self.E * actu * F_tmp @ AAt @ F_tmp.transpose()
         return stress

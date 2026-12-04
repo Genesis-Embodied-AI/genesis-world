@@ -158,7 +158,7 @@ def func_gjk_contact(
                         rigid_config,
                         collider_config,
                     )
-                    max_epa_iter = max_epa_iter - num_iter
+                    max_epa_iter -= num_iter
 
                     if i_f == -1:
                         break
@@ -350,7 +350,7 @@ def func_gjk_contact(
             gjk_state.diff_contact_input.ref_penetration[insert_id, i_b] = penetration
 
         if insert_id == n_contacts:
-            n_contacts = n_contacts + 1
+            n_contacts += 1
 
         if n_contacts >= gjk_info.max_contacts_per_pair[None]:
             break
@@ -398,7 +398,7 @@ def func_extended_epa(
     k = 0
     converged = False
     while k < max_iter:
-        k = k + 1
+        k += 1
 
         # Find the polytope face with the smallest distance to the origin
         lower2 = gjk_info.FLOAT_MAX_SQ[None]
@@ -531,7 +531,7 @@ def func_extended_epa(
             nfaces_map = gjk_state.polytope.nfaces_map[i_b]
             gjk_state.polytope_faces_map[nfaces_map, i_b] = i_f0
             gjk_state.polytope_faces.map_idx[i_f0, i_b] = nfaces_map
-            qd.atomic_add(gjk_state.polytope.nfaces_map[i_b], 1)
+            gjk_state.polytope.nfaces_map[i_b] += 1
 
         if attach_flag != GJK.RETURN_CODE.SUCCESS:
             i_f_nearest = -1
@@ -547,7 +547,7 @@ def func_extended_epa(
 
     if converged:
         # Remove the last vertex from the polytope, because it was added because of this boundary face
-        qd.atomic_sub(gjk_state.polytope.nverts[i_b], 1)
+        gjk_state.polytope.nverts[i_b] -= 1
     else:
         i_f_nearest = -1
 
@@ -682,7 +682,7 @@ def func_add_diff_contact_input(
     gjk_state.diff_contact_input.w_local_pos1[n, i_b] = localpos1
     gjk_state.diff_contact_input.w_local_pos2[n, i_b] = localpos2
     gjk_state.diff_contact_input.valid[n, i_b] = not (is_face_degenerate or is_origin_outside_face)
-    qd.atomic_add(gjk_state.n_diff_contact_input[i_b], 1)
+    gjk_state.n_diff_contact_input[i_b] += 1
 
 
 @qd.func

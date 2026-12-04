@@ -308,9 +308,9 @@ def func_potential_box_normals(
 
     """
     # Change to local vertex indices
-    v1 = v1 - dyn_info.geoms.vert_start[i_g]
-    v2 = v2 - dyn_info.geoms.vert_start[i_g]
-    v3 = v3 - dyn_info.geoms.vert_start[i_g]
+    v1 -= dyn_info.geoms.vert_start[i_g]
+    v2 -= dyn_info.geoms.vert_start[i_g]
+    v3 -= dyn_info.geoms.vert_start[i_g]
 
     # Number of potential face normals
     n_normals = 0
@@ -348,7 +348,7 @@ def func_potential_box_normals(
             for j in range(3):
                 if xyz[j]:
                     gjk_state.contact_normals.id[c, i_b] = j * 2
-                    c = c + 1
+                    c += 1
 
             if sgn == -1:
                 # Flip if needed
@@ -366,7 +366,7 @@ def func_potential_box_normals(
                         gjk_state.contact_normals.id[c, i_b] = j * 2 if xyz[j] > 0 else j * 2 + 1
                         break
 
-                c = c + 1
+                c += 1
 
         elif dim == 1:
             gjk_state.contact_normals.normal[c, i_b] = global_n
@@ -375,7 +375,7 @@ def func_potential_box_normals(
                 if i == j:
                     gjk_state.contact_normals.id[c, i_b] = j * 2 if xyz[j] > 0 else j * 2 + 1
                     break
-            c = c + 1
+            c += 1
 
     # Check [c] for detecting degenerate cases
     if dim == 3:
@@ -534,7 +534,7 @@ def func_potential_mesh_normals(
 
             gjk_state.contact_normals.normal[n_normals, i_b] = n
             gjk_state.contact_normals.id[n_normals, i_b] = i_f
-            n_normals = n_normals + 1
+            n_normals += 1
 
             if dim == 3:
                 break
@@ -600,8 +600,8 @@ def func_potential_box_edge_normals(
     g_size_y = dyn_info.geoms.data[i_g][1] * 0.5
     g_size_z = dyn_info.geoms.data[i_g][2] * 0.5
 
-    v1i = v1i - dyn_info.geoms.vert_start[i_g]
-    v2i = v2i - dyn_info.geoms.vert_start[i_g]
+    v1i -= dyn_info.geoms.vert_start[i_g]
+    v2i -= dyn_info.geoms.vert_start[i_g]
 
     n_normals = 0
 
@@ -699,7 +699,7 @@ def func_potential_mesh_edge_normals(
                 gjk_state.contact_normals.normal[n_normals, i_b] = t_res
                 gjk_state.contact_normals.endverts[n_normals, i_b] = v2_pos
 
-                n_normals = n_normals + 1
+                n_normals += 1
                 if n_normals == gjk_info.max_contact_polygon_verts[None]:
                     break
 
@@ -721,7 +721,7 @@ def func_safe_normalize(v: qd.types.vector(3), gjk_info: GJKInfo):
     else:
         # Normalize the vector
         inv_norm = 1.0 / norm
-        v = v * inv_norm
+        v *= inv_norm
     return v
 
 
@@ -964,19 +964,19 @@ def func_clip_polygon(
                 # PQ entirely inside the clipping edge, add Q to the clipped polygon
                 if inside_P and inside_Q:
                     gjk_state.contact_clipped_polygons[ci, nclipped[ci], i_b] = Q
-                    nclipped[ci] = nclipped[ci] + 1
+                    nclipped[ci] += 1
                     continue
 
                 # PQ intersects the half-plane, add the intersection point
                 t, ip = func_plane_intersect(n, d, P, Q, gjk_info)
                 if t >= 0 and t <= 1:
                     gjk_state.contact_clipped_polygons[ci, nclipped[ci], i_b] = ip
-                    nclipped[ci] = nclipped[ci] + 1
+                    nclipped[ci] += 1
 
                 # If Q is inside the half-plane, add it to the clipped polygon
                 if inside_Q:
                     gjk_state.contact_clipped_polygons[ci, nclipped[ci], i_b] = Q
-                    nclipped[ci] = nclipped[ci] + 1
+                    nclipped[ci] += 1
 
             # Swap the buffers for the next edge clipping
             pi, ci = ci, pi

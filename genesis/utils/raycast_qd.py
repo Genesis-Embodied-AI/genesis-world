@@ -398,7 +398,7 @@ def kernel_cast_rays(
         # The distances follow the block of the points when the sensor returns them
         i_p_dist = i_p_offset + i_p_sensor
         if sensor_return_points[i_s]:
-            i_p_dist = i_p_dist + sensor_point_counts[i_s] * 3
+            i_p_dist += sensor_point_counts[i_s] * 3
         if is_hit and (not is_merge or distance < output_hits[i_p_dist, i_b]):
             output_hits[i_p_dist, i_b] = distance
             if sensor_return_points[i_s]:

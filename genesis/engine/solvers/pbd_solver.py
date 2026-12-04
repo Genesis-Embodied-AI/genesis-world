@@ -874,12 +874,12 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                     for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
                         j_o = pbd_state.hash_grid.particles_idx[j_p, i_b]
                         r = pos_i - pbd_state.particles_reordered.pos[j_p, i_b]
-                        rho = rho + func_poly6(r.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_o]
+                        rho += func_poly6(r.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_o]
                         s = func_spiky(r, pbd_info) / rho_rest
-                        spiky_i = spiky_i + s
-                        lower_sum = lower_sum + s.dot(s)
+                        spiky_i += s
+                        lower_sum += s.dot(s)
                 constraint = (rho / rho_rest) - 1.0
-                lower_sum = lower_sum + spiky_i.dot(spiky_i)
+                lower_sum += spiky_i.dot(spiky_i)
                 pbd_state.particles_reordered.lam[i_p, i_b] = -1.0 * (
                     constraint / (lower_sum + pbd_info.lambda_eps[None])
                 )
@@ -944,7 +944,7 @@ def kernel_solve_viscosity(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: q
                     for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
                         pos_j = pbd_state.particles_reordered.pos[j_p, i_b]
                         v_ij = (pos_j - pbd_state.particles_reordered.ipos[j_p, i_b]) - dpos_i
-                        xsph_sum = xsph_sum + func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * v_ij
+                        xsph_sum += func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * v_ij
                 pbd_state.particles_reordered.dpos[i_p, i_b] = (
                     pbd_state.particles_reordered.dpos[i_p, i_b]
                     + xsph_sum * pbd_info.particles.viscosity_relaxation[i_o]

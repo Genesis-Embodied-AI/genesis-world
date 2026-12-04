@@ -2724,7 +2724,7 @@ def func_sort_particles_by_slot(hash_grid: SpatialHashGrid):
             rank = 0
             for i_r in range(slot_start, slot_start + hash_grid.slot_size[i_s, i_b]):
                 if hash_grid.slots_particles_idx[i_r, i_b] < i_p:
-                    rank = rank + 1
+                    rank += 1
             hash_grid.particles_idx[slot_start + rank, i_b] = i_p
 
 

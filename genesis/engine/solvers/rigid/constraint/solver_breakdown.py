@@ -162,7 +162,7 @@ def _func_update_qfrc_constraint_per_dof(
                     i_c = con_base + i_lcon
                     if qd.static(not rigid_config.is_single_island):
                         i_c = constraint_state.island.constraint_id[con_base + i_lcon, i_b]
-                    qfrc = qfrc + constraint_state.jac[i_c, i_d, i_b] * constraint_state.efc_force[i_c, i_b]
+                    qfrc += constraint_state.jac[i_c, i_d, i_b] * constraint_state.efc_force[i_c, i_b]
                 constraint_state.qfrc_constraint[i_d, i_b] = qfrc
                 if qd.static(update_gradient):
                     constraint_state.grad[i_d, i_b] = (

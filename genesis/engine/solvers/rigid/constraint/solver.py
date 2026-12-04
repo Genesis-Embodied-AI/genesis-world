@@ -133,7 +133,7 @@ def _sort_relevant_dofs_descending(
             j = i - 1
             while j >= 0 and constraint_state.jac_dofs_idx[i_con, j, i_b] < key:
                 constraint_state.jac_dofs_idx[i_con, j + 1, i_b] = constraint_state.jac_dofs_idx[i_con, j, i_b]
-                j = j - 1
+                j -= 1
             constraint_state.jac_dofs_idx[i_con, j + 1, i_b] = key
 
 
@@ -1534,10 +1534,10 @@ def func_equality_joint(
     # DOFs (otherwise they would see 0 and produce zero forces, leading to NaN in the solver).
     con_n_dofs = 0
     constraint_state.jac_dofs_idx[n_con, con_n_dofs, i_b] = i_dof1
-    con_n_dofs = con_n_dofs + 1
+    con_n_dofs += 1
     if i_joint2 >= 0 and i_dof2 != i_dof1:
         constraint_state.jac_dofs_idx[n_con, con_n_dofs, i_b] = i_dof2
-        con_n_dofs = con_n_dofs + 1
+        con_n_dofs += 1
     constraint_state.jac_n_dofs[n_con, i_b] = con_n_dofs
     _sort_relevant_dofs_descending(n_con, i_b, con_n_dofs, constraint_state, rigid_config)
 
@@ -3290,7 +3290,7 @@ def func_island_hessian_assemble_block(
                             j_d = func_list_item(
                                 constraint_state.island.dof_id, dof_lo + j_d_local, dof_lo, dof_base, i_b
                             )
-                        qd.atomic_add(constraint_state.nt_H[i_b, i_d, j_d], h)
+                        constraint_state.nt_H[i_b, i_d, j_d] += h
             else:
                 # Above the cap the rows are staged by dof chunks of the cap width, a pair of chunks (a, b <= a) filling
                 # the two halves of sh_jac, and the lanes accumulate the entries of that pair's block of the lower
@@ -3346,7 +3346,7 @@ def func_island_hessian_assemble_block(
                                         constraint_state.island.dof_id, dof_lo + b_lo + j_local, dof_lo, dof_base, i_b
                                     )
                                 # Atomic add of a single lane per entry, see func_island_hessian_patch_block
-                                qd.atomic_add(constraint_state.nt_H[i_b, i_d, j_d], h)
+                                constraint_state.nt_H[i_b, i_d, j_d] += h
     if qd.static(rigid_config.enable_jacobi_equilibration):
         qd.simt.block.sync()
         for i_d_local_chunk_ in range((n + block_dim - 1) // block_dim):
@@ -3465,9 +3465,9 @@ def func_island_hessian_patch_block(
                         delta = delta + sh_weights[i_r] * sh_jac[i_r, i_d_local] * sh_jac[i_r, j_d_local]
                     if qd.static(rigid_config.enable_jacobi_equilibration):
                         delta = delta * constraint_state.nt_jacobi[i_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
-                    # One lane owns the entry, so the atomic add returns the bits of a plain update,
+                    # One lane owns the entry, so the atomic add that += compiles to returns the bits of a plain update,
                     # the lane issuing it without waiting on the read of the entry.
-                    qd.atomic_add(constraint_state.nt_H[i_b, i_d, j_d], delta)
+                    constraint_state.nt_H[i_b, i_d, j_d] += delta
 
 
 @qd.func
@@ -3769,7 +3769,7 @@ def func_build_changed_constraint_list(i_b: int, constraint_state: ConstraintSta
     for i_c in range(constraint_state.n_constraints[i_b]):
         if constraint_state.active[i_c, i_b] ^ constraint_state.prev_active[i_c, i_b]:
             constraint_state.incr_changed_idx[n_changed, i_b] = i_c
-            n_changed = n_changed + 1
+            n_changed += 1
     constraint_state.incr_n_changed[i_b] = n_changed
 
 
