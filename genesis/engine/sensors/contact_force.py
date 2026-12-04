@@ -95,12 +95,12 @@ def _kernel_get_contacts_forces(
                 i_s, contact_data_link_b, filter_links_idx
             ):
                 for j in qd.static(range(3)):
-                    output[j_s + j, i_b] += force_a[j]
+                    qd.atomic_add(output[j_s + j, i_b], force_a[j])
             if contact_data_link_b == sensors_link_idx[i_s] and not _func_link_is_filtered(
                 i_s, contact_data_link_a, filter_links_idx
             ):
                 for j in qd.static(range(3)):
-                    output[j_s + j, i_b] += force_b[j]
+                    qd.atomic_add(output[j_s + j, i_b], force_b[j])
 
 
 @dataclass

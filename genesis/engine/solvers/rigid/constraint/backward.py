@@ -121,7 +121,7 @@ def kernel_solve_adjoint_u(
             dL_dJaref = -constraint_state.efc_D[i_c, i_b] * constraint_state.efc_force.grad[i_c, i_b]
             for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-                constraint_state.dL_dqacc[i_d, i_b] += constraint_state.jac[i_c, i_d, i_b] * dL_dJaref
+                qd.atomic_add(constraint_state.dL_dqacc[i_d, i_b], constraint_state.jac[i_c, i_d, i_b] * dL_dJaref)
 
     # Initialize u
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -534,7 +534,9 @@ def kernel_manual_add_collision_constraints_bw(
                 # twice (see _append_relevant_dof in solver.py).
                 for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                     i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                    dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    qd.atomic_add(
+                        dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    )
 
                 # Reverse jac[n_con, i_d] over the kinematic chain.
                 dL_dn = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -564,12 +566,12 @@ def kernel_manual_add_collision_constraints_bw(
                             g_vm = g_jac * sign * n
 
                             # vel_motion = cdof_vel - t_pos x cdof_ang
-                            dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
-                            dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
                             g_pos += g_t_pos
-                            dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                            qd.atomic_sub(dyn_state.links.root_COM.grad[link, i_b], g_t_pos)
 
                         link = dyn_info.links.parent_idx[link_maybe_batch]
 
