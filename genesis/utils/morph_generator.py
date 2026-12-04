@@ -40,7 +40,7 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         gs.raise_exception(f"The thickness of a link shell must be positive and finite, got {thickness}.")
     if not links or not all(isinstance(link, gs.engine.entities.rigid_entity.RigidLink) for link in links):
         gs.raise_exception("Expecting a non-empty sequence of links of rigid entities.")
-    *_, links_geoms_mesh = links[0].entity.solver.get_links_neutral_geometry(links)
+    links_geoms_mesh = links[0].entity.solver.get_links_neutral_geometry(links)
     for link, geoms_mesh in zip(links, links_geoms_mesh):
         if not geoms_mesh:
             gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")

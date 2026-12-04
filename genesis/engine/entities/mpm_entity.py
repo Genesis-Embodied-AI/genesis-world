@@ -76,7 +76,7 @@ class MPMEntityDescription(ParticleEntityDescription):
                 links.extend(link for link in selector.links.resolve() if link not in links)
         particles_links_dist = np.zeros((n_particles, 0), dtype=gs.np_float)
         if links:
-            *_, links_geoms_mesh = rigid_solver.get_links_neutral_geometry(links)
+            links_geoms_mesh = rigid_solver.get_links_neutral_geometry(links)
             particles_links_dist = np.stack(
                 [
                     np.min(
@@ -93,7 +93,8 @@ class MPMEntityDescription(ParticleEntityDescription):
         # The later of two selections setting a field of one particle applies
         particles_link_idx = np.full(n_particles, -1, dtype=gs.np_int)
         particles_is_stiffness_set = np.zeros(n_particles, dtype=np.bool_)
-        particles_stiffness = np.full(n_particles, gs.options.Particle().stiffness, dtype=gs.np_float)
+        stiffness_default = gs.options.Particle().stiffness
+        particles_stiffness = np.full(n_particles, stiffness_default, dtype=gs.np_float)
         for patch in patches:
             particles_idx = resolve_patch_positions(patch, particles_links_dist, links)
             if particles_idx.size == 0:
@@ -110,13 +111,14 @@ class MPMEntityDescription(ParticleEntityDescription):
                         )
                     if links_attached[0].entity.solver is not rigid_solver:
                         gs.raise_exception(
-                            f"'attached_link' of {patch.selection_repr} selects link '{links_attached[0].name}', which "
-                            "belongs to no rigid entity."
+                            f"'attached_link' of {patch.selection_repr} selects link '{links_attached[0].name}' of "
+                            f"entity '{links_attached[0].entity.name}', where it takes a link of a rigid entity."
                         )
                     link_idx = links_attached[0].idx
                 particles_link_idx[particles_idx] = link_idx
                 # Detaching particles from their link drops the stiffness of their spring too
                 if link_idx < 0:
+                    particles_stiffness[particles_idx] = stiffness_default
                     particles_is_stiffness_set[particles_idx] = False
             if "stiffness" in fields_set:
                 particles_stiffness[particles_idx] = patch.options.stiffness
