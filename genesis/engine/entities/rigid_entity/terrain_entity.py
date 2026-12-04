@@ -31,6 +31,18 @@ class TerrainEntity(RigidEntity):
         """Distance between two samples of the grid in meters."""
         return self._desc.horizontal_scale
 
+    @property
+    def terrain_hf(self) -> np.ndarray:
+        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead.")
+        return self.heights
+
+    @property
+    def terrain_scale(self) -> np.ndarray:
+        gs.logger.warning(
+            "'terrain_scale' is deprecated. Use 'horizontal_scale' instead, every height being given in meters."
+        )
+        return np.array((self.horizontal_scale, self.morph.vertical_scale), dtype=gs.np_float)
+
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):
         """
