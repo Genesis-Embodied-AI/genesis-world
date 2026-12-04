@@ -140,11 +140,11 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
     n_settle = 20
     n_steps = 2
     eps = 1e-2
-    # Contact force gradients are tiny (stiff contact barely moves): at fp32 the FD reference mostly rounds to
-    # zero, so the absolute tolerance carries the check; at fp64 the relative tolerance does and the absolute one
-    # only guards the degenerate-FD case.
+    # Contact force gradients are tiny (stiff contact barely moves): at fp32 the FD reference is mostly the rounding
+    # of the loss, a few steps of ulp(loss) / (2 * eps), so the absolute tolerance carries the check; at fp64 the
+    # relative tolerance does and the absolute one only guards the degenerate-FD case.
     fd_rtol = 1e-6 if precision == "64" else 2e-3
-    fd_atol = 1e-14 if precision == "64" else 1e-6
+    fd_atol = 1e-14 if precision == "64" else 2e-6
     # The small tangential preload keeps the contact manifold away from a gain / loss transition, which the
     # tangential finite-difference perturbation would otherwise cross (the in-test contact-count guard trips).
     base_force = np.array([0.5, 0.0, -8.0, 0.0, 0.0, 0.0])
