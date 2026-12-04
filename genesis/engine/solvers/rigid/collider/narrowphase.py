@@ -2105,7 +2105,9 @@ def func_contact_mpr_terrain(
                 # spans the face, while the deepest point of a flat base, picked anywhere along it, would add a
                 # contact off its center that tips the geom toward it.
                 n_items_patch = n_tilts + 1
-                n_con_patch = n_con
+                # FIXME: The patch counts its points on its own, since Metal reads a copy of n_con taken before the
+                # loop at the latest value of n_con, which would leave the patch empty when the deepest contact comes.
+                n_patch = 0
                 for i_batch_ in range((n_items_patch + block_dim - 1) // block_dim):
                     i_tilt = i_batch_ * block_dim + tid
                     is_candidate = i_tilt == n_tilts
@@ -2188,7 +2190,6 @@ def func_contact_mpr_terrain(
                         # A tilted point leaves a slot to the deepest contact while the patch holds fewer than two
                         # points, so that a full pair still keeps the deepest contact of a patch it would need
                         is_deepest = i_batch_ * block_dim + i_lane_kept == n_tilts
-                        n_patch = n_con - n_con_patch
                         n_slots_min = 2 if not is_deepest and n_patch < 2 else 1
                         if n_max - n_con >= n_slots_min and (not is_deepest or n_patch < 3):
                             # A tilted point comes from no prism, so that its position alone can make it redundant. The
@@ -2244,6 +2245,7 @@ def func_contact_mpr_terrain(
                                 su.qd_lane_slot_write(contacts_pos, n_con, contact_pos_lane, tid, block_dim)
                                 su.qd_lane_slot_write(contacts_plane, n_con, plane_lane, tid, block_dim)
                                 n_con = n_con + 1
+                                n_patch = n_patch + 1
                 if n_con >= n_max:
                     is_searching = False
 
