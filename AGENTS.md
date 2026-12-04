@@ -1,5 +1,7 @@
 # Genesis Development Guidelines
 
+All contributors must follow `CONTRIBUTING.md` and `CODING_GUIDELINES.md`.
+
 ## Miscellaneous
 
 - getattr / hasattr are prohibited. Use None initialization and isinstance checks instead. The one exception is code whose consumers are unknown by design: serialization, generic reflection over the fields of a dataclass, static analysis of source code. Anywhere else, use isinstance.
@@ -26,7 +28,7 @@
 - Defining local-scope functions should be avoided unless very well motivated, such as a callback built once at init or build time (see the API surface rule below).
 - Recursion only when its depth is guaranteed to be bounded and it needs neither a new private helper nor extra arguments tracking the context (path prefixes, inherited values). Otherwise walk the tree with an explicit stack of pending items (see 'iter_data' in genesis/utils/data.py).
 - Attribute-like instance methods (eg has_any_rigid_coupling) should be converted to properties.
-- Couplers and solvers are private API, and users cannot be expected to call into them. Expose a control a user needs as an option of the entity's material or morph.
+- The internals of couplers are private API, and users cannot be expected to call into them. Expose a per-entity control as an option of the entity's material or morph.
 - Every NaN or inf, in the forward or the backward pass, is reported through the existing errno mechanism (define a new error code if necessary): never an exception raised by hand, and never a warning.
 - Remove all legacy code. A change to the public API, plugin interfaces included, keeps the previous usage working through a deprecated path that warns how to migrate, unless this is structurally impossible (see the rule on deprecated code paths). Internal code carries no deprecation or legacy compatibility layer.
 - Remove unused helpers (eg has_coupling_type). Do not implement private helpers proactively if they would be easy to add later on. This applies to internal code: an interface for users or for external extensions (sensor and solver plugins, renderer plugins) is complete when introduced, even where nothing in Genesis reads part of it.
@@ -249,7 +251,7 @@ cocoapy.NSOpenGLPFAMaximumPolicy = 0x00020400  # kCGLRendererGenericFloatID
 ## Tooling & Contributing
 
 - Lint/format: ruff (check + format, line length 120) via pre-commit. Install hooks with `pre-commit install`, and they run on every commit.
-- PR titles carry a main bracket tag, `[BUG FIX]`, `[FEATURE]` or `[MISC]`. `[CHANGING]` (the simulated physics change by default: a different model, or different default parameters, while solver-internal restructuring that keeps the model and its defaults takes the main tag alone) or `[BREAKING]` (a commonly used public API is removed or changes meaning) goes in front of it only in those cases. A change to internals, a bug fix that restores the documented behavior, or a deprecation that keeps the old usage working takes neither. These two never stand alone and never go together. Commit titles are plain single-line sentences without the tag. Both PR and commit titles end with a period.
-- PR titles state the benefit for end users, not the implementation. Implementation details go in the PR description.
+- PR titles carry a main bracket tag, `[BUG FIX]`, `[FEATURE]` or `[MISC]`, optionally preceded by either one of `[CHANGING]` (the simulated physics change by default: a different model, or different default parameters, while solver-internal restructuring that keeps the model and its defaults takes the main tag alone) or `[BREAKING]` (a commonly used public API is removed or changes meaning). A change to internals, a bug fix that restores the documented behavior, or a deprecation that keeps the old usage working takes neither tag, even when it changes simulated results. Commit titles are plain single-line sentences without the tag. Both PR and commit titles end with a period.
+- PR titles state the benefit for the common end users, not the implementation. Implementation details go in the PR description.
 - **A GitHub text never cites a commit outside `main`** (a pull request description, a review reply, an issue comment): amends, rebases and squash merges rewrite the commits of a branch, so their SHA goes stale at once. Say what changed instead (`Done: '_box_to_particles' raises on an unknown sampler.`). A commit of `main` stays valid and may be cited.
-- Contributors must follow `CONTRIBUTING.md`, `CODING_GUIDELINES.md` and the reference docs in `.github/contributing/`: ARCHITECTURE, TESTING, CODING_CONVENTIONS, EXAMPLES, USD_PARSER. On conflict, ask.
+- Read the reference docs in `.github/contributing/` too: ARCHITECTURE, TESTING, CODING_CONVENTIONS, EXAMPLES, USD_PARSER. On conflict between any of these documents, ask.

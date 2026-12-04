@@ -2,30 +2,28 @@
 
 1. Follow our contribution guide:
    https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md
-2. Prepare your PR according to the "Contribute code"
+2. Prepare your PR according to the "Contributing code"
    section of https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md
 3. Provide a concise summary of your changes in the Title above
 4. Prefix the title according to the type of issue you are addressing. Use:
-    - [BUG FIX] for non-breaking changes which fix an issue
-    - [FEATURE] for non-breaking changes which add functionality
+    - [BUG FIX] for changes which fix an issue
+    - [FEATURE] for changes which add functionality
     - [MISC] for minor changes such as improved inline documentation or fixing typos
-    Then put in front of it, when it applies, either:
-    - [CHANGING] for changes that will change simulation's behaviour
-    - [BREAKING] for breaking changes, i.e., a fix or feature that would cause existing APIs or functionality to change
+    Then put in front of it, when it applies, either one of:
+    - [CHANGING] when the simulated physics change by default: a different model, or different default parameters
+    - [BREAKING] when a commonly used public API is removed or changes meaning
+    A change to internals, a bug fix that restores the documented behavior, or a deprecation that keeps the old
+    usage working takes neither tag, even when it changes simulated results.
 -->
 
 ## Description
 <!--- Describe your changes in detail -->
 
 ## Related Issue
-<!--- This project only accepts pull requests related to open issues.
-If suggesting a new feature or change, please discuss it in an issue first.
-If fixing a bug, there should be an issue describing it with steps to reproduce.
-
-Please link to the relevant issue here, e.g. via `Resolves <issue-url>`.
+<!--- Link every related issue: `Resolves <issue-url>` when this pull request fully closes it, `Related to <issue-url>` otherwise.
 Cf. https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue -->
 
-Resolves Genesis-Embodied-AI/Genesis#<your-issue-number>
+Resolves Genesis-Embodied-AI/genesis-world#<your-issue-number>
 
 ## Motivation and Context
 <!--- Why is this change required? What problem does it solve? -->
@@ -41,8 +39,8 @@ see how your change affects other areas of the code, etc. -->
 
 <!--- Go over all the following points, and put an `x` in all the boxes that apply. -->
 - [ ] I read the **CONTRIBUTING** document.
-- [ ] I followed the `Contribute code` section of **CONTRIBUTING** document.
-- [ ] I tagged the title correctly (including BUG FIX/FEATURE/MISC/BREAKING)
+- [ ] I followed the `Contributing code` section of **CONTRIBUTING** document.
+- [ ] I tagged the title correctly (including BUG FIX/FEATURE/MISC/CHANGING/BREAKING)
 - [ ] I updated the [documentation](https://github.com/Genesis-Embodied-AI/genesis-doc) accordingly or no change is needed.
 - [ ] I tested my changes and added instructions on how to test it for reviewers.
 <!--- Optionally -->

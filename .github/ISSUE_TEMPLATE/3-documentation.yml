@@ -6,12 +6,13 @@ body:
   - type: markdown
     attributes:
       value: |
-        Documentation issues are tracked here, even though the pages themselves live in [genesis-doc](https://github.com/Genesis-Embodied-AI/genesis-doc). Please make sure to [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues) before filing a new one!
+        Thanks for taking the time to help improve our docs!
   - type: input
     id: page
     attributes:
       label: Affected Page
-      placeholder: "Link to the page on https://genesis-world.readthedocs.io, or the path of the source file in genesis-doc."
+      placeholder: >-
+        Link to the page on https://genesis-world.readthedocs.io, or the path of the source file in genesis-doc.
     validations:
       required: true
   - type: textarea
@@ -19,8 +20,8 @@ body:
     attributes:
       label: What is wrong or missing?
       placeholder: |
-        A clear and concise description of the problem, e.g. an example that no longer runs, an API signature that does not
-        match the code, a step that is impossible to follow, or a topic that is not covered at all.
+        A clear and concise description of the problem, e.g. an example that no longer runs, an API signature that does
+        not match the code, a step that is impossible to follow, or a topic that is not covered at all.
     validations:
       required: true
   - type: textarea
@@ -32,4 +33,4 @@ body:
     id: additional-context
     attributes:
       label: Additional Context
-      placeholder: "Add any other context, screenshots, or log output here."
+      placeholder: "Add any other context or screenshots here."
