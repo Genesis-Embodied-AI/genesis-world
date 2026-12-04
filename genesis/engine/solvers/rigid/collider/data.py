@@ -450,7 +450,7 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     valid_link_pairs: qd.Tensor = field((int, 2), shape=(VALID_LINK_PAIRS,))
     terrain_heights: qd.Tensor = field(float, shape=(TERRAIN_ROWS, TERRAIN_COLS))
     terrain_rc: qd.Tensor = field(int, shape=(2,))
-    terrain_horizontal_scale: qd.Tensor = field(float, shape=())
+    terrain_cell_size: qd.Tensor = field(float, shape=())
     terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
     # Perturbation and tolerance of the multi-contact detection
     mc_perturbation: qd.Tensor = field(float, shape=())

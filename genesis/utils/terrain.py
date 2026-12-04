@@ -24,8 +24,8 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     heights : np.ndarray
         The height (m) of every sample of the grid, one row per sample along x.
     """
-    x, y = np.meshgrid(*(np.arange(n) * morph.horizontal_scale for n in morph.n_samples), indexing="ij")
-    grid = HeightFieldGrid(x, y, morph.horizontal_scale)
+    x, y = np.meshgrid(*(np.arange(n) * morph.cell_size for n in morph.n_samples), indexing="ij")
+    grid = HeightFieldGrid(x, y, morph.cell_size)
     heights = morph.height_field.sample(grid, np.random.default_rng(morph.seed))
     if heights.shape != x.shape:
         gs.raise_exception(
@@ -37,7 +37,7 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     need_uvs = getattr(surface, "diffuse_texture", None) is not None
     tmesh, sdf_tmesh = convert_heightfield_to_watertight_trimesh(
         heights,
-        horizontal_scale=morph.horizontal_scale,
+        cell_size=morph.cell_size,
         surface=surface,
         uv_scale=morph.uv_scale if need_uvs else None,
     )
@@ -48,7 +48,8 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
         mesh=tmesh,
         surface=gs.surfaces.Collision(),
         metadata={
-            "horizontal_scale": morph.horizontal_scale,
+            # Deprecated in favor of 'TerrainEntity.cell_size'
+            "horizontal_scale": morph.cell_size,
             "sdf_mesh": sdf_tmesh,
             # Deprecated in favor of 'TerrainEntity.heights', in units of the deprecated 'vertical_scale'
             "height_field": heights / morph.vertical_scale,
@@ -57,14 +58,14 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     return vmesh, mesh, heights
 
 
-def convert_heightfield_to_watertight_trimesh(heights, horizontal_scale, surface, uv_scale=None):
+def convert_heightfield_to_watertight_trimesh(heights, cell_size, surface, uv_scale=None):
     """Build the closed triangle mesh of a height field, with the mesh its signed distance field is computed from.
 
     Parameters
     ----------
     heights : np.ndarray
         The height (m) of every sample, one row per sample along x.
-    horizontal_scale : float
+    cell_size : float
         The distance (m) between two neighbouring samples.
     surface : gs.surfaces.Surface
         The surface of the terrain, whose 'double_sided' decides whether the mesh is closed underneath.
@@ -80,8 +81,8 @@ def convert_heightfield_to_watertight_trimesh(heights, horizontal_scale, surface
     """
     num_rows, num_cols = heights.shape
 
-    x = np.linspace(0, (num_rows - 1) * horizontal_scale, num_rows)
-    y = np.linspace(0, (num_cols - 1) * horizontal_scale, num_cols)
+    x = np.linspace(0, (num_rows - 1) * cell_size, num_rows)
+    y = np.linspace(0, (num_cols - 1) * cell_size, num_cols)
     yy, xx = np.meshgrid(y, x)
 
     # create triangle mesh vertices and triangles from the heightfield grid

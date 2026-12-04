@@ -69,7 +69,7 @@ def test_generation(show_viewer):
     terrain_kwargs = dict(
         pos=TERRAIN_OFFSET,
         size=(TERRAIN_SIZE, TERRAIN_SIZE),
-        horizontal_scale=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
+        cell_size=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
         height_field=terrain.TiledHeightField(TERRAIN_PATTERN),
     )
     # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
@@ -126,7 +126,7 @@ def test_discrete_obstacles():
     terrain_entity = scene.add_entity(
         gs.morphs.Terrain(
             size=(6.0, 6.0),
-            horizontal_scale=0.5,
+            cell_size=0.5,
             height_field=terrain.DiscreteObstacles(
                 max_height=1.0,
                 platform_size=1.0,
@@ -161,7 +161,7 @@ def test_get_terrain_height(n_envs, tol):
             pos=(2.0, -1.0, 0.3),
             quat=quat_yaw,
             batch_fixed_verts=True,
-            horizontal_scale=0.5,
+            cell_size=0.5,
             height_field=terrain.SampledHeightField(heights=0.1 * height_field),
         ),
     )
@@ -170,7 +170,7 @@ def test_get_terrain_height(n_envs, tol):
             pos=(30.0, 40.0, 3.0),
             quat=gu.xyz_to_quat(np.array((0.0, 0.0, 37.0)), degrees=True),
             collision=False,
-            horizontal_scale=0.25,
+            cell_size=0.25,
             height_field=terrain.SampledHeightField(heights=0.01 * np.add.outer(np.arange(3), 2 * np.arange(3))),
         ),
     )
@@ -312,13 +312,13 @@ def test_height_fields(show_viewer):
     assert_allclose(heights_platform, 0.0, tol=gs.EPS)
     assert_allclose(heights_random_coarse, 0.5, tol=gs.EPS)
 
-    with pytest.raises(gs.GenesisException, match="no multiple of 'horizontal_scale'"):
+    with pytest.raises(gs.GenesisException, match="no multiple of 'cell_size'"):
         gs.morphs.Terrain(size=(10.1, 10.0))
     with pytest.raises(gs.GenesisException, match="differs from the extent of the samples"):
         gs.morphs.Terrain(
             height_field=terrain.SampledHeightField(heights=np.zeros((5, 5))),
             size=(2.0, 2.0),
-            horizontal_scale=0.25,
+            cell_size=0.25,
         )
     with pytest.raises(gs.GenesisException, match="exceeds 'max_height'"):
         terrain.RandomUniform(min_height=0.1, max_height=-0.1)
@@ -328,7 +328,7 @@ def test_height_fields(show_viewer):
         terrain.TiledHeightField(((terrain.Wave(), terrain.Wave()), (terrain.Wave(),)))
     with pytest.raises(gs.GenesisException, match="half the extent"):
         gs.morphs.Terrain(size=(12.0, 8.0), height_field=terrain.RandomUniform(downsampled_scale=5.0))
-    with pytest.raises(gs.GenesisException, match="less than the horizontal scale"):
+    with pytest.raises(gs.GenesisException, match="less than the cell size"):
         gs.morphs.Terrain(height_field=terrain.Stairs(step_width=0.1))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
         gs.morphs.Terrain(
@@ -337,19 +337,17 @@ def test_height_fields(show_viewer):
 
 
 def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
-    horizontal_scale = 2.0
+    cell_size = 2.0
     path_terrain = os.path.join(get_assets_dir(), "meshes", "terrain_45.obj")
 
-    hf_terrain, xs, ys = tu.mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
+    hf_terrain, xs, ys = tu.mesh_to_heightfield(path_terrain, spacing=cell_size, oversample=1)
 
     # The same terrain authored Y-up must sample to the same height field once its up axis is declared
     mesh_terrain_yup = trimesh.load(path_terrain, force="mesh")
     mesh_terrain_yup.apply_transform(mu.Y_UP_TRANSFORM)
     path_terrain_yup = asset_tmp_path / "terrain_45_yup.obj"
     mesh_terrain_yup.export(path_terrain_yup)
-    hf_terrain_yup, _, ys_yup = tu.mesh_to_heightfield(
-        path_terrain_yup, spacing=horizontal_scale, oversample=1, up_axis="y"
-    )
+    hf_terrain_yup, _, ys_yup = tu.mesh_to_heightfield(path_terrain_yup, spacing=cell_size, oversample=1, up_axis="y")
     assert_equal(hf_terrain_yup, hf_terrain)
     assert_equal(ys_yup, ys)
 
@@ -373,7 +371,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     )
     terrain_heightfield = scene.add_entity(
         morph=gs.morphs.Terrain(
-            horizontal_scale=horizontal_scale,
+            cell_size=cell_size,
             height_field=terrain.SampledHeightField(heights=hf_terrain),
             pos=translation,
         ),
@@ -395,7 +393,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "horizontal_scale, profiles",
+    "cell_size, profiles",
     [
         (0.02, ("flat", "groove", "slope")),
         (0.1, ("flat", "groove", "slope")),
@@ -410,7 +408,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         pytest.param(0.02, ("rails",), marks=pytest.mark.xfail(strict=True)),
     ],
 )
-def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
+def test_geoms_on_face_or_edge_rest(cell_size, profiles, precision, free_capsule, ellipsoid, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     CYLINDER_RADIUS = 0.04
     CYLINDER_HEIGHT = 0.03
@@ -428,7 +426,7 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
     # the origin, two cells apart, which hold a flat base on two separate faces of one plane. The cells are either much
     # smaller or much larger than the geoms.
     tan_angle = np.tan(ANGLE)
-    samples_x = horizontal_scale * np.arange(-round(1.0 / horizontal_scale), round(1.0 / horizontal_scale) + 1)
+    samples_x = cell_size * np.arange(-round(1.0 / cell_size), round(1.0 / cell_size) + 1)
     profiles_height = []
     for profile in profiles:
         height = np.zeros_like(samples_x)
@@ -437,15 +435,15 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
         elif profile == "groove":
             height = tan_angle * np.abs(samples_x)
         elif profile == "step":
-            height = np.where(samples_x > -0.5 * horizontal_scale, 0.0, -STEP_HEIGHT)
+            height = np.where(samples_x > -0.5 * cell_size, 0.0, -STEP_HEIGHT)
         elif profile == "rails":
-            height = np.where(np.abs(np.abs(samples_x) - 1.5 * horizontal_scale) < horizontal_scale, RAIL_HEIGHT, 0.0)
+            height = np.where(np.abs(np.abs(samples_x) - 1.5 * cell_size) < cell_size, RAIL_HEIGHT, 0.0)
         profiles_height.append(height)
-    n_band_samples = round(BAND_WIDTH / horizontal_scale)
+    n_band_samples = round(BAND_WIDTH / cell_size)
     height_field = np.repeat(np.stack(profiles_height, axis=-1), n_band_samples, axis=-1)
     # The middle band lies at the origin, as far from it as single precision keeps a contact on two faces symmetric
-    bands_y = horizontal_scale * n_band_samples * (np.arange(len(profiles)) - len(profiles) // 2)
-    terrain_y = bands_y[0] - 0.5 * horizontal_scale * (n_band_samples - 1)
+    bands_y = cell_size * n_band_samples * (np.arange(len(profiles)) - len(profiles) // 2)
+    terrain_y = bands_y[0] - 0.5 * cell_size * (n_band_samples - 1)
 
     # The elliptic cone is the exact Coulomb cone, which holds a geom on a slope steeper than its friction coefficient
     # without the tangential creep of the pyramidal cone
@@ -466,7 +464,7 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
     scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
-            horizontal_scale=horizontal_scale,
+            cell_size=cell_size,
             height_field=terrain.SampledHeightField(heights=height_field),
         ),
     )
@@ -636,8 +634,8 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("horizontal_scale", [0.02, 1.0])
-def test_slide_and_roll(horizontal_scale, show_viewer):
+@pytest.mark.parametrize("cell_size", [0.02, 1.0])
+def test_slide_and_roll(cell_size, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     SPHERE_RADIUS = 0.04
     ANGLE = np.deg2rad(15.0)
@@ -654,16 +652,16 @@ def test_slide_and_roll(horizontal_scale, show_viewer):
     # with cells either much smaller or much larger than the geoms
     profiles = ("flat", "slope", "groove", "step")
     tan_angle = np.tan(ANGLE)
-    samples_x = horizontal_scale * np.arange(-round(2.0 / horizontal_scale), round(2.0 / horizontal_scale) + 1)
+    samples_x = cell_size * np.arange(-round(2.0 / cell_size), round(2.0 / cell_size) + 1)
     profiles_height = (
         np.zeros_like(samples_x),
         tan_angle * samples_x,
         tan_angle * np.abs(samples_x),
-        np.where(samples_x > -0.5 * horizontal_scale, 0.0, -STEP_HEIGHT),
+        np.where(samples_x > -0.5 * cell_size, 0.0, -STEP_HEIGHT),
     )
-    n_band_samples = round(BAND_WIDTH / horizontal_scale)
+    n_band_samples = round(BAND_WIDTH / cell_size)
     height_field = np.repeat(np.stack(profiles_height, axis=-1), n_band_samples, axis=-1)
-    bands_y = horizontal_scale * (n_band_samples * np.arange(len(profiles)) + 0.5 * (n_band_samples - 1))
+    bands_y = cell_size * (n_band_samples * np.arange(len(profiles)) + 0.5 * (n_band_samples - 1))
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -687,7 +685,7 @@ def test_slide_and_roll(horizontal_scale, show_viewer):
     scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], 0.0, 0.0),
-            horizontal_scale=horizontal_scale,
+            cell_size=cell_size,
             height_field=terrain.SampledHeightField(heights=height_field),
         ),
         material=gs.materials.Rigid(
@@ -790,12 +788,12 @@ def test_multicontact_sphere_vs_terrain(show_viewer, tol):
     GRID_N = 13
     APEX_IDX = GRID_N // 2
     VERTICAL_SCALE = 0.04
-    HORIZONTAL_SCALE = 0.05
+    CELL_SIZE = 0.05
     SPHERE_RADIUS = 0.1
 
     ii, jj = np.meshgrid(np.arange(GRID_N), np.arange(GRID_N), indexing="ij")
     hf = (np.abs(ii - APEX_IDX) + np.abs(jj - APEX_IDX)).astype(np.int16)
-    terrain_pos = (-APEX_IDX * HORIZONTAL_SCALE, -APEX_IDX * HORIZONTAL_SCALE, 0.0)
+    terrain_pos = (-APEX_IDX * CELL_SIZE, -APEX_IDX * CELL_SIZE, 0.0)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -813,7 +811,7 @@ def test_multicontact_sphere_vs_terrain(show_viewer, tol):
         morph=gs.morphs.Terrain(
             pos=terrain_pos,
             height_field=terrain.SampledHeightField(heights=VERTICAL_SCALE * hf),
-            horizontal_scale=HORIZONTAL_SCALE,
+            cell_size=CELL_SIZE,
         ),
         surface=gs.surfaces.Default(
             color=(0.4, 0.8, 0.4),
@@ -840,7 +838,7 @@ def test_multicontact_sphere_vs_terrain(show_viewer, tol):
     # Sphere is at rest at the apex of the pit. Equilibrium height is set by the four-wall solid angle: contacts on the
     # opposing pyramid walls push the sphere upward, so it sits above the apex vertex but well below the rim.
     pos_final = sphere.get_pos()
-    assert_allclose(pos_final[:2], 0.0, tol=2.0 * HORIZONTAL_SCALE)
+    assert_allclose(pos_final[:2], 0.0, tol=2.0 * CELL_SIZE)
     assert SPHERE_RADIUS < pos_final[2] < APEX_IDX * VERTICAL_SCALE + SPHERE_RADIUS
 
     vel_final = sphere.get_dofs_velocity()
