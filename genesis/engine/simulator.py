@@ -315,17 +315,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Differentiable simulation ('requires_grad=True') is not supported by {unsupported_names}."
                 )
 
-        attached_entities = [
-            entity
-            for entity in self.mpm_solver.entities
-            if any(isinstance(patch.options, gs.options.Particle) for patch in entity.spec.patches)
-        ]
+        attached_entities = [entity for entity in self.mpm_solver.entities if entity.particles_attachment is not None]
         if attached_entities:
-            rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
-            rigid_mpm_attachment.build()
-            # The later particle selections may leave no particle attached to a link
-            if rigid_mpm_attachment.rigid_mpm_attachment_info is not None:
-                self._rigid_mpm_attachment = rigid_mpm_attachment
+            self._rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
+            self._rigid_mpm_attachment.build()
 
         # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
         # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a

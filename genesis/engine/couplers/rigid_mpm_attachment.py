@@ -17,11 +17,9 @@ from genesis.grad.bridge import reversed_with
 from genesis.utils.data import Data, DataKind, eoa, field
 from genesis.utils.geom import PARTICLES
 from genesis.utils.misc import BuildableMixin, qd_from_torch
-from genesis.utils.morphs import get_links_neutral_geometry
 
 if TYPE_CHECKING:
     from genesis.engine.entities import MPMEntity
-    from genesis.engine.entities.rigid_entity import RigidLink
 
 
 class RigidMPMAttachmentInfo(Data, kind=DataKind.CONSTANT):
@@ -102,7 +100,8 @@ class RigidMPMAttachment(BuildableMixin):
     Drive the particles of the MPM entities attached to rigid links toward their links (see
     kernel_update_bound_particles).
 
-    The simulator hands it the MPM entities attached to links, and runs the update once the particles left the grid.
+    The simulator hands it the MPM entities with particles attached to links (see ``MPMEntity.particles_attachment``),
+    and runs the update once the particles left the grid.
     """
 
     def __init__(self, entities: list["MPMEntity"], mpm_solver: MPMSolver, rigid_solver: RigidSolver) -> None:
@@ -113,82 +112,15 @@ class RigidMPMAttachment(BuildableMixin):
 
     @gs.assert_unbuilt
     def build(self) -> None:
-        particles_idx, particles_link_idx, particles_pos_local = [], [], []
-        particles_damping, particles_soft_dv_coef = [], []
-        for entity in self._entities:
-            # The patches select particles where the entity is added, the later of two patches setting a field of one
-            # particle applying
-            particles_pos = entity.init_particles
-            n_particles = len(particles_pos)
-            # The position of the link each particle is attached to among the links attached, -1 for none
-            links: list["RigidLink"] = []
-            particles_link = np.full(n_particles, -1, dtype=gs.np_int)
-            particles_is_tuned = np.zeros(n_particles, dtype=np.bool_)
-            particle_defaults = gs.options.Particle()
-            entity_particles_damping = np.full(n_particles, particle_defaults.damping, dtype=gs.np_float)
-            entity_particles_soft_dv_coef = np.full(n_particles, particle_defaults.soft_dv_coef, dtype=gs.np_float)
-            for patch in entity.spec.patches:
-                if not isinstance(patch.options, gs.options.Particle):
-                    continue
-                # Each selector resolves among the particles the selectors before it hold
-                patch_particles_idx = np.arange(n_particles)
-                for particle_index in patch.selectors:
-                    if patch_particles_idx.size == 0:
-                        break
-                    patch_particles_idx = patch_particles_idx[particle_index.match(particles_pos[patch_particles_idx])]
-                if patch_particles_idx.size == 0:
-                    gs.raise_exception(f"The selection {patch.selection_repr} holds no particle of the MPM entity.")
-                fields_set = patch.options.model_fields_set
-                if "attached_link" in fields_set:
-                    i_link = -1
-                    if patch.options.attached_link is not None:
-                        links_followed = patch.options.attached_link.resolve()
-                        if len(links_followed) != 1:
-                            gs.raise_exception(
-                                f"'attached_link' of {patch.selection_repr} selects {len(links_followed)} links, where "
-                                "it takes a single one."
-                            )
-                        if links_followed[0].entity.solver is not self.rigid_solver:
-                            gs.raise_exception(
-                                f"'attached_link' of {patch.selection_repr} selects link '{links_followed[0].name}', "
-                                "which belongs to no rigid entity."
-                            )
-                        if links_followed[0] not in links:
-                            links.append(links_followed[0])
-                        i_link = links.index(links_followed[0])
-                    particles_link[patch_particles_idx] = i_link
-                    # Releasing particles from their link releases them from the tuning of its pull too
-                    if i_link < 0:
-                        particles_is_tuned[patch_particles_idx] = False
-                if "damping" in fields_set:
-                    entity_particles_damping[patch_particles_idx] = patch.options.damping
-                if "soft_dv_coef" in fields_set:
-                    entity_particles_soft_dv_coef[patch_particles_idx] = patch.options.soft_dv_coef
-                if fields_set & {"damping", "soft_dv_coef"}:
-                    particles_is_tuned[patch_particles_idx] = True
+        attachments = [entity.particles_attachment for entity in self._entities]
+        particles_idx = [
+            entity.particle_start + attachment.particles_idx for entity, attachment in zip(self._entities, attachments)
+        ]
+        particles_link_idx = [attachment.links_idx for attachment in attachments]
+        particles_pos_local = [attachment.pos_local for attachment in attachments]
+        particles_damping = [attachment.damping for attachment in attachments]
+        particles_soft_dv_coef = [attachment.soft_dv_coef for attachment in attachments]
 
-            is_bound = particles_link >= 0
-            if (particles_is_tuned & ~is_bound).any():
-                gs.raise_exception(
-                    "'damping' and 'soft_dv_coef' of gs.options.Particle tune the pull toward a link, and some of the particles "
-                    "they are set on are attached to no link."
-                )
-            bound_idx = np.flatnonzero(is_bound)
-            if bound_idx.size == 0:
-                continue
-            links_pos, links_quat, _ = get_links_neutral_geometry(links)
-            bound_link = particles_link[bound_idx]
-            particles_idx.append(entity.particle_start + bound_idx)
-            particles_link_idx.append(np.array([link.idx for link in links], dtype=gs.np_int)[bound_link])
-            particles_pos_local.append(
-                gu.inv_transform_by_trans_quat(particles_pos[bound_idx], links_pos[bound_link], links_quat[bound_link])
-            )
-            particles_damping.append(entity_particles_damping[bound_idx])
-            particles_soft_dv_coef.append(entity_particles_soft_dv_coef[bound_idx])
-
-        if not particles_idx:
-            self._is_built = True
-            return
         info = RigidMPMAttachmentInfo(sizes=dict(particles=sum(map(len, particles_idx))))
         for array, values in (
             (info.particles_idx, particles_idx),

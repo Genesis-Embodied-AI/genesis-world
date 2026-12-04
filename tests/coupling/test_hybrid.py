@@ -8,7 +8,7 @@ import trimesh
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
-from genesis.utils.morphs import link_shell
+from genesis.utils.morph_generator import link_shell
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
@@ -47,6 +47,13 @@ def test_link_attachment(show_viewer):
         ),
         name="arm",
     )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.15, 0.15, 0.1),
+            size=(0.05, 0.05, 0.05),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
     arm_links = [robot.get_link(name) for name in ("arm1", "arm2")]
     with pytest.raises(gs.GenesisException, match="thickness"):
         link_shell(arm_links, thickness=0.0)
@@ -65,6 +72,8 @@ def test_link_attachment(show_viewer):
             link_spec.set(gs.options.Particle(attached_link=link))
     skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
+    # The skin stays attached in each environment whatever the activeness of the particles of another entity
+    cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
 
     # The link each particle is attached to is the one nearest to it as the scene builds
     links_dist = np.stack(

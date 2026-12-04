@@ -711,10 +711,11 @@ class MPM(Spec["MPMEntity"]):
     material: materials.MPM.Base
 
     def select(self, selector: indices.Particle) -> ParticleSelection[Self]:
-        """Select the particles that the selector holds, to set quantities on, such as the rigid link they are attached to.
+        """Select the particles that the selector holds, to set quantities on, such as the rigid link they attach to.
 
         A selection resolves as the scene builds, once every rigid entity is added. With the links of a robot and the
-        skin wrapping them (see ``genesis.utils.morphs.link_shell``), each piece of the skin is attached to its own link::
+        skin wrapping them (see ``genesis.utils.morph_generator.link_shell``), each piece of the skin is attached to its
+        own link::
 
             for link in links:
                 with skin_spec.select(gs.indices.Particle.nearest(links, link)) as link_spec:
