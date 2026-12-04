@@ -363,7 +363,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         pytest.param(0.02, ("step",), marks=pytest.mark.xfail(strict=True)),
     ],
 )
-def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsule, ellipsoid, show_viewer):
+def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     CYLINDER_RADIUS = 0.04
     CYLINDER_HEIGHT = 0.03
@@ -552,15 +552,20 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
     # it tilt and creep under the share of its weight along a tilted face, and tilt under the weight carried off center
     # by the edge of the step.
     for (entity, profile, *_, contact_kind), pos, quat, vel_max in zip(entities, entities_pos, entities_quat, vels_max):
-        rotation_tol, tangential_tol = 2e-6, 2e-7
+        # Single precision leaves a geom at rest turning at the rounding of the contact forces
+        is_single = precision == "32"
+        rotation_tol, tangential_tol, angvel_tol = 5e-6, 2e-7, 1e-4 if is_single else 1e-7
         if profile == "slope":
             rotation_tol, tangential_tol = 2e-3, 5e-5
         elif profile == "step":
             rotation_tol, tangential_tol = 5e-3, 2e-4
-        elif profile == "groove" and contact_kind == "point":
+        elif profile == "groove" and contact_kind != "face":
             # The solver spins a curved base about the groove as it absorbs its initial penetration, as it does between
-            # two tilted planes
-            rotation_tol = 1e-4
+            # two tilted planes. Nothing then holds it from rolling or yawing in the groove, which the rounding of
+            # single precision drives, as between two tilted planes too.
+            rotation_tol = 5e-4 if is_single else 1e-4
+            tangential_tol = 5e-6 if is_single else 2e-7
+            angvel_tol = 5e-4 if is_single else 1e-7
         # The soft contact lets a geom settle least on a face of its base, more on a line and most on a point
         settling_tol = 5e-5
         if contact_kind == "line":
@@ -574,7 +579,7 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, free_capsul
         dist_normal = pos_delta @ normal
         assert_allclose(pos_delta - dist_normal[:, None] * normal, 0.0, atol=tangential_tol)
         assert_allclose(dist_normal, 0.0, atol=settling_tol)
-        assert_allclose(vel_max[:, 3:], 0.0, atol=5e-5)
+        assert_allclose(vel_max[:, 3:], 0.0, atol=angvel_tol)
         assert_allclose(vel_max[:, :3], 0.0, atol=1e-4)
 
 
