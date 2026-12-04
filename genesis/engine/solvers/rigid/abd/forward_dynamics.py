@@ -115,12 +115,12 @@ def kernel_update_acc(
 
 
 @qd.func
-def func_vel_at_point(link_idx: int, i_b: int, pos_world: qd.types.vector(3), links_state: LinksState):
+def func_vel_at_point(i_l: int, i_b: int, pos_world: qd.types.vector(3), links_state: LinksState):
     """
     Velocity of a certain point on a rigid link.
     """
-    vel_rot = links_state.cd_ang[link_idx, i_b].cross(pos_world - links_state.root_COM[link_idx, i_b])
-    vel_lin = links_state.cd_vel[link_idx, i_b]
+    vel_rot = links_state.cd_ang[i_l, i_b].cross(pos_world - links_state.root_COM[i_l, i_b])
+    vel_lin = links_state.cd_vel[i_l, i_b]
     return vel_rot + vel_lin
 
 
@@ -2390,11 +2390,11 @@ def func_count_settled_step(
     rest. An actuated link stays awake, since the actuation pass wakes any sleeping link it actuates (see
     func_torque_and_passive_force).
     """
-    link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     EPS = rigid_info.EPS[None]
     max_vel = gs.qd_float(0.0)
     is_driven = False
-    for i_d in range(dyn_info.links.dof_start[link_I], dyn_info.links.dof_end[link_I]):
+    for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
         max_vel = qd.max(max_vel, dyn_info.dofs.dof_length[I_d] * qd.abs(dyn_state.dofs.vel_next[i_d, i_b]))
         if qd.abs(dyn_state.dofs.qf_applied[i_d, i_b]) > EPS:

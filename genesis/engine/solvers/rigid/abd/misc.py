@@ -110,20 +110,20 @@ def func_wakeup_link(
         constraint_state.island.hibernated_next_link[i_l, i_b] = -1
         dyn_state.links.awake_steps[i_l, i_b] = 0
 
-        link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        n_dofs = dyn_info.links.n_dofs[link_I]
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        n_dofs = dyn_info.links.n_dofs[I_l]
         if n_dofs > 0:
-            base_dof_idx = dyn_info.links.dof_start[link_I]
+            base_dof_idx = dyn_info.links.dof_start[I_l]
             # Several threads may wake links of one env at once, hence the atomic on the env's count
             qd.atomic_add(rigid_info.n_awake_dofs[i_b], n_dofs)
             for i in range(n_dofs):
                 dyn_state.dofs.is_hibernated[base_dof_idx + i, i_b] = False
 
-        for i_g in range(dyn_info.links.geom_start[link_I], dyn_info.links.geom_end[link_I]):
+        for i_g in range(dyn_info.links.geom_start[I_l], dyn_info.links.geom_end[I_l]):
             dyn_state.geoms.is_hibernated[i_g, i_b] = False
 
         # The entity owning this link now has an awake link
-        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[link_I], i_b] = False
+        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[I_l], i_b] = False
 
 
 class MASS_MAT_ASSEMBLY(IntEnum):
@@ -248,20 +248,20 @@ def func_hibernate_link(
     every velocity getter reports for as long as the link sleeps, and a restored state recomputes it from the zeroed
     velocities of its dofs.
     """
-    link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     # The islands of one env sleep on its own thread, so the count needs no atomic here
-    rigid_info.n_awake_dofs[i_b] = rigid_info.n_awake_dofs[i_b] - dyn_info.links.n_dofs[link_I]
+    rigid_info.n_awake_dofs[i_b] = rigid_info.n_awake_dofs[i_b] - dyn_info.links.n_dofs[I_l]
     dyn_state.links.is_hibernated[i_l, i_b] = True
     dyn_state.links.cd_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     dyn_state.links.cd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
-    for i_d in range(dyn_info.links.dof_start[link_I], dyn_info.links.dof_end[link_I]):
+    for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         dyn_state.dofs.is_hibernated[i_d, i_b] = True
         dyn_state.dofs.vel[i_d, i_b] = 0.0
         dyn_state.dofs.vel_next[i_d, i_b] = 0.0
         dyn_state.dofs.acc[i_d, i_b] = 0.0
 
-    for i_g in range(dyn_info.links.geom_start[link_I], dyn_info.links.geom_end[link_I]):
+    for i_g in range(dyn_info.links.geom_start[I_l], dyn_info.links.geom_end[I_l]):
         dyn_state.geoms.is_hibernated[i_g, i_b] = True
 
 
@@ -295,16 +295,16 @@ def func_hibernate_island_if_settled(
                 is_settled = False
                 break
         if is_settled:
-            prev_link_idx = constraint_state.island.link_id[link_ref_start + link_ref_n - 1, i_b]
+            i_l_prev = constraint_state.island.link_id[link_ref_start + link_ref_n - 1, i_b]
             for i_link_ref_offset_ in range(link_ref_n):
                 i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
-                constraint_state.island.hibernated_next_link[prev_link_idx, i_b] = i_l
-                prev_link_idx = i_l
+                constraint_state.island.hibernated_next_link[i_l_prev, i_b] = i_l
+                i_l_prev = i_l
             for i_link_ref_offset_ in range(link_ref_n):
                 i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
-                link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                i_e = dyn_info.links.entity_idx[link_I]
+                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                i_e = dyn_info.links.entity_idx[I_l]
                 are_all_links_hibernated = True
                 for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
                     J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
@@ -413,9 +413,9 @@ def func_reset_hibernation_env(
         dyn_state.links.is_hibernated[i_l, i_b] = False
         dyn_state.links.awake_steps[i_l, i_b] = 0
         constraint_state.island.hibernated_next_link[i_l, i_b] = -1
-        link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        i_d_start = dyn_info.links.dof_start[link_I]
-        for i_d_ in range(dyn_info.links.n_dofs[link_I]):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        i_d_start = dyn_info.links.dof_start[I_l]
+        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
             dyn_state.dofs.is_hibernated[i_d_start + i_d_, i_b] = False
             n_awake_dofs = n_awake_dofs + 1
     rigid_info.n_awake_dofs[i_b] = n_awake_dofs
@@ -999,7 +999,7 @@ def kernel_wakeup_coupled_links(
 
 @qd.func
 def func_apply_link_external_wrench(
-    link_idx: int,
+    i_l: int,
     env_idx: int,
     pos: qd.types.vector(3),
     force: qd.types.vector(3),
@@ -1014,31 +1014,31 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(ref == gs.link_ref_frame.link_COM):
         if qd.static(local):
-            i_quat = dyn_state.links.i_quat[link_idx, env_idx]
+            i_quat = dyn_state.links.i_quat[i_l, env_idx]
             force = gu.qd_transform_by_quat(force, i_quat)
             torque = gu.qd_transform_by_quat(torque, i_quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, i_quat)
-        arm = dyn_state.links.i_pos[link_idx, env_idx]
+        arm = dyn_state.links.i_pos[i_l, env_idx]
     if qd.static(ref == gs.link_ref_frame.link_origin):
         if qd.static(local):
-            quat = dyn_state.links.quat[link_idx, env_idx]
+            quat = dyn_state.links.quat[i_l, env_idx]
             force = gu.qd_transform_by_quat(force, quat)
             torque = gu.qd_transform_by_quat(torque, quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, quat)
-        arm = dyn_state.links.pos[link_idx, env_idx] - dyn_state.links.root_COM[link_idx, env_idx]
+        arm = dyn_state.links.pos[i_l, env_idx] - dyn_state.links.root_COM[i_l, env_idx]
     if qd.static(has_pos):
         # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
         # world point already locates the application point and makes the reference frame irrelevant.
         if qd.static(local):
             arm = arm + pos
         else:
-            arm = pos - dyn_state.links.root_COM[link_idx, env_idx]
+            arm = pos - dyn_state.links.root_COM[i_l, env_idx]
 
     # The same link may come several times in one call, the wrenches then adding up
-    qd.atomic_sub(dyn_state.links.cfrc_input_vel[link_idx, env_idx], force)
-    qd.atomic_sub(dyn_state.links.cfrc_input_ang[link_idx, env_idx], torque + arm.cross(force))
+    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, env_idx], force)
+    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, env_idx], torque + arm.cross(force))
 
 
 @qd.func

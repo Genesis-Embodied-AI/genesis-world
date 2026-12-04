@@ -1633,7 +1633,7 @@ def kernel_clear_particle_constraints(particle_constraints: MPMParticleConstrain
 @qd.kernel(fastcache=True)
 def kernel_set_particle_constraints(
     particles_start: int,
-    link_idx: int,
+    i_l: int,
     stiffness: float,
     particles_mask: qd.types.ndarray(),
     link_pos: qd.types.ndarray(),
@@ -1655,7 +1655,7 @@ def kernel_set_particle_constraints(
             particle_constraints.is_constrained[i_p, i_b] = True
             particle_constraints.target_pos[i_p, i_b] = pos
             particle_constraints.stiffness[i_p, i_b] = stiffness
-            particle_constraints.link_idx[i_p, i_b] = link_idx
+            particle_constraints.link_idx[i_p, i_b] = i_l
             particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
 
 

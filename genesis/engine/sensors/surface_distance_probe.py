@@ -167,8 +167,8 @@ def _kernel_surface_distance_probe_bvh(
     """
     for i_p, i_b in qd.ndrange(probe_positions_local.shape[0], output_gt.shape[-1]):
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
         probe_world = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probe_positions_local), link_pos, link_quat)
 
         radius_gt = probe_radii[i_p]
@@ -180,9 +180,9 @@ def _kernel_surface_distance_probe_bvh(
         point = probe_world
         dist_sq = radius * radius
         for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
             # The tree of the chunk lives in the frame of its tracked link
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             i_root = bvh.trees.trees_root[i_c]

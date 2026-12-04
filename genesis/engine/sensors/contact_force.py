@@ -27,14 +27,14 @@ if TYPE_CHECKING:
 
 
 @qd.func
-def _func_link_is_filtered(i_s: int, link: int, filter_links_idx: qd.types.ndarray()):
+def _func_link_is_filtered(i_s: int, i_l: int, filter_links_idx: qd.types.ndarray()):
     """Whether ``link`` is in sensor ``i_s``'s filter row.
 
     The -1 padding never matches a real (non-negative) link, so every column can be scanned unconditionally.
     """
     is_filtered = False
     for i_f in range(filter_links_idx.shape[-1]):
-        if filter_links_idx[i_s, i_f] == link:
+        if filter_links_idx[i_s, i_f] == i_l:
             is_filtered = True
             break
     return is_filtered
@@ -72,16 +72,16 @@ def _kernel_get_contacts_forces(
     output: qd.types.ndarray(),
 ):
     for i_c, i_s, i_b in qd.ndrange(link_a.shape[-1], sensors_link_idx.shape[-1], output.shape[-1]):
-        contact_data_link_a = link_a[i_b, i_c]
-        contact_data_link_b = link_b[i_b, i_c]
-        if contact_data_link_a == sensors_link_idx[i_s] or contact_data_link_b == sensors_link_idx[i_s]:
+        i_la = link_a[i_b, i_c]
+        i_lb = link_b[i_b, i_c]
+        if i_la == sensors_link_idx[i_s] or i_lb == sensors_link_idx[i_s]:
             j_s = i_s * 3  # per-sensor output dimension is 3
 
             quat_a = qd.Vector.zero(gs.qd_float, 4)
             quat_b = qd.Vector.zero(gs.qd_float, 4)
             for j in qd.static(range(4)):
-                quat_a[j] = links_quat[i_b, contact_data_link_a, j]
-                quat_b[j] = links_quat[i_b, contact_data_link_b, j]
+                quat_a[j] = links_quat[i_b, i_la, j]
+                quat_b[j] = links_quat[i_b, i_lb, j]
 
             force_vec = qd.Vector.zero(gs.qd_float, 3)
             for j in qd.static(range(3)):
@@ -91,14 +91,10 @@ def _kernel_get_contacts_forces(
             force_b = qd_inv_transform_by_quat(force_vec, quat_b)
 
             # Accumulate the force on whichever side is the sensor link, dropping it when the counterpart is filtered.
-            if contact_data_link_a == sensors_link_idx[i_s] and not _func_link_is_filtered(
-                i_s, contact_data_link_b, filter_links_idx
-            ):
+            if i_la == sensors_link_idx[i_s] and not _func_link_is_filtered(i_s, i_lb, filter_links_idx):
                 for j in qd.static(range(3)):
                     qd.atomic_add(output[j_s + j, i_b], force_a[j])
-            if contact_data_link_b == sensors_link_idx[i_s] and not _func_link_is_filtered(
-                i_s, contact_data_link_a, filter_links_idx
-            ):
+            if i_lb == sensors_link_idx[i_s] and not _func_link_is_filtered(i_s, i_la, filter_links_idx):
                 for j in qd.static(range(3)):
                     qd.atomic_add(output[j_s + j, i_b], force_b[j])
 
