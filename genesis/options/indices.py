@@ -60,7 +60,8 @@ def scope(owner: "Scene | Solver | gs.engine.entities.Entity | None") -> Iterato
     A scope narrows the selectors of a lower level than its own and leaves the others: a ``gs.indices.Entity`` selects
     among the entities of the innermost scene or solver scope, and a ``gs.indices.Link`` among the links of the
     innermost entity scope. A nested scope narrows the one enclosing it, a solver of its scene or an entity of its
-    solver. A scene gives its scope to the selectors resolved as it builds.
+    solver, and entering the innermost scope again changes nothing. A scene gives its scope to the selectors resolved as
+    it builds and as entities are added.
 
     Parameters
     ----------
@@ -68,7 +69,7 @@ def scope(owner: "Scene | Solver | gs.engine.entities.Entity | None") -> Iterato
         The scene, the solver or the entity to narrow to, None for no scope.
     """
     scopes = _ACTIVE_SCOPES.get()
-    if owner is not None:
+    if owner is not None and not (scopes and scopes[-1] is owner):
         if scopes:
             parent = scopes[-1]
             level, parent_level = _get_scope_level(owner), _get_scope_level(parent)
@@ -341,21 +342,17 @@ class _OrdinalIndex(_Selection):
 
 
 def _coerce_link(value: Any) -> Any:
-    # A name stands for the links of that name, and an ordinal for the link of that ordinal
+    # A name stands for the links of that name, an ordinal for the link of that ordinal, a selector of entities for all
+    # their links, a link of an entity for the link of its name in the entity of its name, and a sequence for the links
+    # of all its items
+    if isinstance(value, (list, tuple)):
+        if not value:
+            gs.raise_exception("Expecting at least one link.")
+        return reduce(operator.or_, map(_coerce_link, value))
     if isinstance(value, str):
         return Link.named(value)
     if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
         return Link.at(int(value))
-    return value
-
-
-def _coerce_links(value: Any) -> Any:
-    # A selector of entities stands for all their links, a link of a built entity for the link of its name in the
-    # entity of its name, and a sequence for the links of all its items
-    if isinstance(value, (list, tuple)):
-        if not value:
-            gs.raise_exception("Expecting at least one link.")
-        return reduce(operator.or_, map(_coerce_links, value))
     if isinstance(value, gs.engine.entities.rigid_entity.rigid_link.KinematicLink):
         # Brackets match a literal glob character of a name (see 'Link.named')
         entity_name, link_name = (re.sub(r"[*?[]", r"[\g<0>]", name) for name in (value.entity.name, value.name))
@@ -909,8 +906,8 @@ class Particle(_OrdinalIndex):
     lies outside of.
     """
 
-    links: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
-    link: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
+    links: Annotated[Link | None, BeforeValidator(_coerce_link)] = None
+    link: Annotated[Link | None, BeforeValidator(_coerce_link)] = None
 
     def _get_selections(self) -> tuple[Any, ...]:
         return (self.ordinals, self.span, self.link, self.members)

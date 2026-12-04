@@ -108,7 +108,7 @@ class Particle(_FrozenOptions):
         or the substep size if the rigid entity blows up. Default is 1e3.
     """
 
-    attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
+    attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_link)] = None
     stiffness: PositiveFloat = 1e3
 
 
