@@ -27,7 +27,7 @@ from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
 
 from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
-from .couplers.link_following import LinkFollowing
+from .couplers.rigid_mpm_attachment import RigidMPMAttachment
 from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
@@ -147,7 +147,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
         self._active_systems: list["ErrnoMixin | CheckpointMixin"] = []
         # The particles of MPM entities following rigid links, updated after the coupling of every substep
-        self._link_following: LinkFollowing | None = None
+        self._rigid_mpm_attachment: RigidMPMAttachment | None = None
 
         # coupler
         if isinstance(options.coupler, SAPCouplerOptions):
@@ -315,10 +315,17 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Differentiable simulation ('requires_grad=True') is not supported by {unsupported_names}."
                 )
 
-        attached_entities = [entity for entity in self.mpm_solver.entities if entity.spec.link_attachment is not None]
+        attached_entities = [
+            entity
+            for entity in self.mpm_solver.entities
+            if any(
+                isinstance(patch.options, gs.options.Particle) and patch.options.follow_link is not None
+                for patch in entity.spec.patches
+            )
+        ]
         if attached_entities:
-            self._link_following = LinkFollowing(attached_entities, self.mpm_solver, self.rigid_solver)
-            self._link_following.build()
+            self._rigid_mpm_attachment = RigidMPMAttachment(attached_entities, self.mpm_solver, self.rigid_solver)
+            self._rigid_mpm_attachment.build()
 
         # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
         # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a
@@ -355,8 +362,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._solvers:
             solver.destroy()
         self._coupler.destroy()
-        if self._link_following is not None:
-            self._link_following.destroy()
+        if self._rigid_mpm_attachment is not None:
+            self._rigid_mpm_attachment.destroy()
 
         # The ndarrays of a solver are freed with its scene, whatever still references them, or else by 'qd.reset'.
         # They are gathered first, since 'data' reads the gradient of an array after yielding it, and once each, since
@@ -607,8 +614,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler.couple()
         self.substep_post_coupling()
         # The particles following rigid links are pulled toward them once they left the grid
-        if self._link_following is not None:
-            self._link_following.update_bound_particles()
+        if self._rigid_mpm_attachment is not None:
+            self._rigid_mpm_attachment.update_bound_particles()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').

@@ -5,12 +5,12 @@ from typing import Annotated, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
 from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
 from genesis.repr_base import get_public_name
-from genesis.typing import ValidFloat
+from genesis.typing import NonNegativeFloat, ValidFloat
 
 from . import indices
 from .options import Options
@@ -88,22 +88,47 @@ class Vertex(_FrozenOptions):
     is_fixed: StrictBool = False
 
 
+class Particle(_FrozenOptions):
+    """Quantities of the particles of a material point method (MPM) entity, set on a selection of its particles.
+
+    Parameters
+    ----------
+    follow_link : RigidLink | gs.indices.Link | None, optional
+        The link of a rigid entity the selected particles follow, as a skin on a skeleton. Each particle is pulled
+        toward the point of the link it started at, and the link takes the reaction force. Particles inside a collision
+        geom of the link get pushed out of it by the coupling of the solvers, against that pull, so keep them outside
+        the geoms (see ``genesis.utils.morphs.link_shell``) or disable the coupling of the rigid entity with
+        ``needs_coup=False`` of its material. If None, the particles follow no link. Default is None.
+    damping : float, optional
+        The rate (1/s) at which the pull toward the link fades over a step. A higher value lets the particles lag
+        further behind their link. Default is 0.0.
+    soft_dv_coef : float, optional
+        The share of the pull velocity the particles take at each substep. A higher value holds the particles closer
+        to their link at the cost of numerical stability, since the link feeds the particles back. Default is 0.01.
+    """
+
+    follow_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
+    damping: NonNegativeFloat = 0.0
+    soft_dv_coef: ValidFloat = 0.01
+
+
 class Patch(_FrozenOptions):
     """Options set on a selection of parts of an entity, as ``select`` records it.
 
     Parameters
     ----------
-    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex, ...]
+    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex | gs.indices.Particle]
         The selector of each level leading to the parts, from the coarsest to the finest, each resolving among the
         parts the previous one holds.
-    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex
+    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex | gs.options.Particle
         The options set on the parts, of which the fields given explicitly apply.
     """
 
     selectors: Annotated[
-        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex, ...], Field(min_length=1, strict=False)
+        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex | indices.Particle, ...],
+        Field(min_length=1, strict=False),
     ]
-    options: Geom | VGeom | Vertex
+    options: Geom | VGeom | Vertex | Particle
 
     @model_validator(mode="after")
     def _check_patch(self) -> Self:
