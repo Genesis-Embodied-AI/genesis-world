@@ -18,7 +18,7 @@ class HeightFieldGrid(NamedTuple):
     """The x coordinate (m) of every sample."""
     y: np.ndarray
     """The y coordinate (m) of every sample."""
-    horizontal_scale: float
+    cell_size: float
     """The distance (m) between two neighbouring samples along x or y."""
 
     @property
@@ -45,7 +45,7 @@ class HeightField(Options):
             The generator of every random number the height field draws.
         """
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
         """Raise when the height field cannot sample a grid of this shape and spacing.
 
         The terrain calls it as it is created, before any height is sampled.
@@ -54,7 +54,7 @@ class HeightField(Options):
         ----------
         shape : tuple of int
             The number of samples along x and y.
-        horizontal_scale : float
+        cell_size : float
             The distance (m) between two neighbouring samples.
         """
 
@@ -139,9 +139,9 @@ class RandomUniform(HeightField):
         if self.min_height > self.max_height:
             gs.raise_exception(f"'min_height' ({self.min_height}) exceeds 'max_height' ({self.max_height}).")
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
         # The generator draws int(extent / downsampled_scale) heights along each axis, and the spline needs two
-        extent = min(shape) * horizontal_scale
+        extent = min(shape) * cell_size
         if int(extent / self.downsampled_scale) < 2:
             gs.raise_exception(
                 f"'downsampled_scale' ({self.downsampled_scale}) of 'RandomUniform' exceeds half the extent of the "
@@ -149,7 +149,7 @@ class RandomUniform(HeightField):
             )
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
-        extent_x, extent_y = (n * grid.horizontal_scale for n in grid.x.shape)
+        extent_x, extent_y = (n * grid.cell_size for n in grid.x.shape)
         heights_choice = self.min_height + self.step * np.arange(
             int((self.max_height - self.min_height) / self.step + gs.EPS) + 1
         )
@@ -175,7 +175,7 @@ class Sloped(HeightField):
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         n_rows = grid.x.shape[0]
-        rise = self.slope * grid.horizontal_scale * n_rows
+        rise = self.slope * grid.cell_size * n_rows
         return np.broadcast_to(rise * np.arange(n_rows)[:, None] / n_rows, grid.x.shape).copy()
 
 
@@ -198,10 +198,10 @@ class PyramidSloped(HeightField):
         center_x, center_y = n_rows // 2, n_cols // 2
         ramp_x = (center_x - np.abs(center_x - np.arange(n_rows))) / center_x
         ramp_y = (center_y - np.abs(center_y - np.arange(n_cols))) / center_y
-        rise = self.slope * grid.horizontal_scale * (n_rows / 2)
+        rise = self.slope * grid.cell_size * (n_rows / 2)
         heights = rise * ramp_x[:, None] * ramp_y[None, :]
         # A platform wider than the grid flattens all of it
-        platform_half = min(int(self.platform_size / grid.horizontal_scale / 2), center_x, center_y)
+        platform_half = min(int(self.platform_size / grid.cell_size / 2), center_x, center_y)
         height_platform = heights[center_x - platform_half, center_y - platform_half]
         return np.clip(heights, min(height_platform, 0.0), max(height_platform, 0.0))
 
@@ -235,8 +235,8 @@ class DiscreteObstacles(HeightField):
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         n_rows, n_cols = grid.x.shape
-        min_size_samples = int(self.min_size / grid.horizontal_scale)
-        max_size_samples = int(self.max_size / grid.horizontal_scale)
+        min_size_samples = int(self.min_size / grid.cell_size)
+        max_size_samples = int(self.max_size / grid.cell_size)
         widths_choice = np.arange(min(min_size_samples, n_rows - 1), min(max_size_samples, n_rows - 1) + 1, 4)
         lengths_choice = np.arange(min(min_size_samples, n_cols - 1), min(max_size_samples, n_cols - 1) + 1, 4)
         heights_choice = self.max_height * np.array((-1.0, -0.5, 0.5, 1.0))
@@ -248,7 +248,7 @@ class DiscreteObstacles(HeightField):
             start_x = rng.choice(np.arange(0, n_rows - width, 4))
             start_y = rng.choice(np.arange(0, n_cols - length, 4))
             heights[start_x : start_x + width, start_y : start_y + length] = height
-        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        platform_samples = int(self.platform_size / grid.cell_size)
         rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
         cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
         heights[rows, cols] = 0.0
@@ -292,15 +292,13 @@ class Stairs(HeightField):
     step_width: PositiveFloat = 0.75
     step_height: ValidFloat = -0.1
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
-        if int(self.step_width / horizontal_scale) < 1:
-            gs.raise_exception(
-                f"The step width ({self.step_width}) is less than the horizontal scale ({horizontal_scale})."
-            )
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
+        if int(self.step_width / cell_size) < 1:
+            gs.raise_exception(f"The step width ({self.step_width}) is less than the cell size ({cell_size}).")
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         n_rows = grid.x.shape[0]
-        step_samples = int(self.step_width / grid.horizontal_scale)
+        step_samples = int(self.step_width / grid.cell_size)
         i_step = np.arange(n_rows) // step_samples
         heights_x = np.where(i_step < n_rows // step_samples, self.step_height * (i_step + 1), 0.0)
         return np.broadcast_to(heights_x[:, None], grid.x.shape).copy()
@@ -323,8 +321,8 @@ class PyramidStairs(Stairs):
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         n_rows, n_cols = grid.x.shape
-        step_samples = int(self.step_width / grid.horizontal_scale)
-        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        step_samples = int(self.step_width / grid.cell_size)
+        platform_samples = int(self.platform_size / grid.cell_size)
         # Step k spans the samples at least k steps from every border, and the stairs stop at the first step whose inner
         # side spans no more than the platform
         gap = min(grid.x.shape) - platform_samples
@@ -356,17 +354,15 @@ class SteppingStones(HeightField):
     max_height: ValidFloat = 0.2
     platform_size: NonNegativeFloat = 0.0
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
-        if int(self.stone_size / horizontal_scale) < 1:
-            gs.raise_exception(
-                f"The stone size ({self.stone_size}) is less than the horizontal scale ({horizontal_scale})."
-            )
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
+        if int(self.stone_size / cell_size) < 1:
+            gs.raise_exception(f"The stone size ({self.stone_size}) is less than the cell size ({cell_size}).")
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         # The gaps sink deep enough to read as holes
         DEPTH = -10.0
-        stone_samples = int(self.stone_size / grid.horizontal_scale)
-        period = stone_samples + int(self.stone_distance / grid.horizontal_scale)
+        stone_samples = int(self.stone_size / grid.cell_size)
+        period = stone_samples + int(self.stone_distance / grid.cell_size)
         # The rows of stones run across the shorter axis, so the samples are laid out with that axis first
         is_transposed = grid.x.shape[0] > grid.x.shape[1]
         n_across, n_along = grid.x.shape[::-1] if is_transposed else grid.x.shape
@@ -385,7 +381,7 @@ class SteppingStones(HeightField):
         if is_transposed:
             heights = heights.T
         n_rows, n_cols = grid.x.shape
-        platform_samples = int(self.platform_size / grid.horizontal_scale)
+        platform_samples = int(self.platform_size / grid.cell_size)
         rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
         cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
         heights[rows, cols] = 0.0
@@ -398,12 +394,12 @@ class SampledHeightField(HeightField):
     Parameters
     ----------
     heights : array-like
-        The height (m) of every sample, one row per sample along x, spaced by the horizontal scale of the terrain.
+        The height (m) of every sample, one row per sample along x, spaced by the cell size of the terrain.
     """
 
     heights: FGridArrayType
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
         if self.heights.shape != tuple(shape):
             gs.raise_exception(f"The samples {self.heights.shape} differ in shape from the grid {tuple(shape)}.")
 
@@ -415,7 +411,7 @@ class TiledHeightField(HeightField):
     """Height fields laid out in a grid of tiles of equal size, stitched along their shared borders.
 
     The tiles split the extent the tiled height field is given, so each side of a tile must be a multiple of the
-    horizontal scale of the terrain. A border shared by two tiles takes the higher of their two heights. Each tile draws
+    cell size of the terrain. A border shared by two tiles takes the higher of their two heights. Each tile draws
     from its own random stream, which depends on its position in the grid.
 
     Parameters
@@ -444,18 +440,18 @@ class TiledHeightField(HeightField):
         if len({len(row) for row in self.tiles}) > 1:
             gs.raise_exception("Every row of tiles of a tiled height field holds the same number of tiles.")
 
-    def check(self, shape: tuple[int, int], horizontal_scale: float) -> None:
+    def check(self, shape: tuple[int, int], cell_size: float) -> None:
         n_tiles = (len(self.tiles), len(self.tiles[0]))
         for n_cells, n_tiles_axis in zip((shape[0] - 1, shape[1] - 1), n_tiles):
             if n_cells % n_tiles_axis:
                 gs.raise_exception(
                     f"The {n_cells} cells of the terrain along an axis do not split into {n_tiles_axis} tiles, so the "
-                    "side of a tile is no multiple of the horizontal scale."
+                    "side of a tile is no multiple of the cell size."
                 )
         shape_tile = tuple((n - 1) // n_tiles_axis + 1 for n, n_tiles_axis in zip(shape, n_tiles))
         for row in self.tiles:
             for tile in row:
-                tile.check(shape_tile, horizontal_scale)
+                tile.check(shape_tile, cell_size)
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
         n_tiles = (len(self.tiles), len(self.tiles[0]))
@@ -468,7 +464,7 @@ class TiledHeightField(HeightField):
             grid_tile = HeightFieldGrid(
                 grid.x[rows, cols] - grid.x[rows.start, 0],
                 grid.y[rows, cols] - grid.y[0, cols.start],
-                grid.horizontal_scale,
+                grid.cell_size,
             )
             heights[rows, cols] = np.maximum(heights[rows, cols], self.tiles[i_r][i_c].sample(grid_tile, rng_tile))
         return heights

@@ -886,7 +886,7 @@ def kernel_get_links_acc(
 def kernel_get_terrain_height(
     envs_idx: qd.types.ndarray(),
     i_l: qd.i32,
-    xy_scale: float,
+    cell_size: float,
     positions: qd.types.ndarray(),
     terrain_heights: qd.types.ndarray(),
     heights: qd.types.ndarray(),
@@ -906,8 +906,8 @@ def kernel_get_terrain_height(
         link_quat = dyn_state.links.quat[i_l, i_b]
         query_pos = qd.Vector([positions[i_b_pos, i_p, 0], positions[i_b_pos, i_p, 1], link_pos[2]], dt=gs.qd_float)
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
-        hf_x = local_pos[0] / xy_scale
-        hf_y = local_pos[1] / xy_scale
+        hf_x = local_pos[0] / cell_size
+        hf_y = local_pos[1] / cell_size
         i_hf_x_last = terrain_heights.shape[0] - 1
         i_hf_y_last = terrain_heights.shape[1] - 1
 

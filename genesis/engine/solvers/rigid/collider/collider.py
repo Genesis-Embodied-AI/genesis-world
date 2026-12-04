@@ -431,17 +431,17 @@ class Collider:
             options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
         terrain_heights_shape = (1, 1)
-        terrain_horizontal_scale = 0.0
+        terrain_cell_size = 0.0
         terrain_aabb_min = terrain_aabb_max = (0.0, 0.0, 0.0)
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
                 terrain_heights = geom.entity.heights
                 terrain_heights_shape = terrain_heights.shape
-                terrain_horizontal_scale = geom.entity.horizontal_scale
+                terrain_cell_size = geom.entity.cell_size
                 terrain_aabb_min = (0.0, 0.0, terrain_heights.min() - 1.0)
                 terrain_aabb_max = (
-                    terrain_heights_shape[0] * terrain_horizontal_scale,
-                    terrain_heights_shape[1] * terrain_horizontal_scale,
+                    terrain_heights_shape[0] * terrain_cell_size,
+                    terrain_heights_shape[1] * terrain_cell_size,
                     terrain_heights.max(),
                 )
                 break
@@ -469,7 +469,7 @@ class Collider:
                 max_broad_pairs=max_broad_pairs,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
-                terrain_horizontal_scale=terrain_horizontal_scale,
+                terrain_cell_size=terrain_cell_size,
                 terrain_aabb_min=terrain_aabb_min,
                 terrain_aabb_max=terrain_aabb_max,
                 MC_PERTURBATION=self._mc_perturbation,

@@ -972,7 +972,7 @@ def test_host_forward_kinematics(
         gs.morphs.Terrain(
             pos=(-3.0, -3.0, -0.2),
             size=(2.0, 2.0),
-            horizontal_scale=0.25,
+            cell_size=0.25,
             height_field=gs.options.terrain.PyramidSloped(),
         ),
     )
