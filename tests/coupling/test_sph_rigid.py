@@ -20,7 +20,7 @@ from ..utils.assertions import assert_allclose, assert_equal
     ],
 )
 @pytest.mark.parametrize("backend", [gs.gpu])
-def test_flotation_follows_density_ratio(n_envs, show_viewer):
+def test_flotation(n_envs, show_viewer):
     PARTICLE_SIZE = 0.02
     BALL_RADIUS = 0.06
     RAFT_SIZE = (0.1, 0.1, 0.04)
@@ -262,7 +262,7 @@ def test_flotation_follows_density_ratio(n_envs, show_viewer):
 # On CPU, the test takes several minutes in the configuration of the CI (debug mode, ndarray, one thread per worker)
 @pytest.mark.slow("cpu")
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_coupling_force_wakes_hibernated_link(n_envs, show_viewer):
+def test_hibernation(n_envs, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=1e-2,

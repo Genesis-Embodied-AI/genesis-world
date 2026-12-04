@@ -28,6 +28,7 @@ from .contact import (
     func_perturb_geom_pair,
     func_reserve_contacts,
     func_set_contact,
+    func_smooth_surface_point,
 )
 from .data import ColliderInfo, ColliderState, DiffContactInput, GJKInfo, GJKState
 from .mpr import MPRInfo, MPRState
@@ -579,6 +580,7 @@ def func_add_polytope_vertex_contacts_sdf(
         # the slots it holds (see su.qd_lane_vector_get), and the contacts are then emitted one slot after the other.
         emit_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
         emit_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+        emit_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
         for i_k in range(N_SLOTS):
             i_v = su.qd_lane_local_get(top_iv, i_k, block_dim)
             pen_v = su.qd_lane_local_get(top_pen, i_k, block_dim)
@@ -587,25 +589,7 @@ def func_add_polytope_vertex_contacts_sdf(
                 grad_v = sdf.sdf_func_grad_world_local(
                     i_gb, vertex_pos, gb_pos, gb_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
                 )
-                # Per-vertex grad magnitude classifies the local grid SDF regime.
-                # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
-                #   unreliable. Emit a tapered synthetic pen for approach detection.
-                # - Edge (0.5 <= |grad| <= 0.9): the vertex sits on a concave seam. The kernel pen is unreliable. Emit
-                #   a bounded synthetic pen so the contact registers without dominating the clean face contacts that
-                #   wedge the body at the seam.
-                # - Clean (|grad| > 0.9): trust the kernel pen.
                 grad_norm = grad_v.norm()
-                pen_emit = gs.qd_float(0.0)
-                if grad_norm < 0.5:
-                    if pen_v > 0.0:
-                        pen_emit = qd.min(pen_v, margin)
-                    else:
-                        pen_emit = synthetic_pen_max * (1.0 + pen_v / margin)
-                elif grad_norm > 0.9:
-                    if pen_v > 0.0:
-                        pen_emit = pen_v
-                elif pen_v > 0.0:
-                    pen_emit = synthetic_pen_max
                 normal_v = normal_center
                 if is_enclosed_regime or is_axis_normal_regime:
                     # Two concave shells (nested cups/bowls) or B passing through A's cavity (nut on bolt): the
@@ -637,12 +621,43 @@ def func_add_polytope_vertex_contacts_sdf(
                     # direction (a box corner straddling a B feature reads a grad tilted tens of degrees off the true
                     # surface normal); there the reference normal sampled at A's center is the more reliable direction.
                     normal_v = gu.qd_normalize(grad_v, EPS)
+                # The depth the SDF of B measures at a tessellation vertex of a smooth A falls short of that of the
+                # point of its analytic surface deepest into B along the normal. The measurement is carried over to that
+                # point before the regimes interpret it, and the contact sits half the depth off it, which also keeps
+                # the inboard offset of the vertex from acting as a lever arm that drifts a settled geom.
+                i_g_smooth, surface_pos, normal_g = func_smooth_surface_point(
+                    i_ga, i_gb, normal_v, vertex_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
+                )
+                if i_g_smooth == i_ga:
+                    pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
+                # Per-vertex grad magnitude classifies the local grid SDF regime.
+                # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
+                #   unreliable. Emit a tapered synthetic pen for approach detection.
+                # - Edge (0.5 <= |grad| <= 0.9): the vertex sits on a concave seam. The kernel pen is unreliable. Emit
+                #   a bounded synthetic pen so the contact registers without dominating the clean face contacts that
+                #   wedge the body at the seam.
+                # - Clean (|grad| > 0.9): trust the kernel pen.
+                pen_emit = gs.qd_float(0.0)
+                if grad_norm < 0.5:
+                    if pen_v > 0.0:
+                        pen_emit = qd.min(pen_v, margin)
+                    else:
+                        pen_emit = synthetic_pen_max * (1.0 + pen_v / margin)
+                elif grad_norm > 0.9:
+                    if pen_v > 0.0:
+                        pen_emit = pen_v
+                elif pen_v > 0.0:
+                    pen_emit = synthetic_pen_max
                 # In the closing-direction regime, the SDF "distance to nearest surface" measured at a vertex on A's
                 # outer skin is the small radial gap to B's lateral, not the much larger approach depth along the
                 # closing axis. Use the geometric approach depth as a floor on pen_emit so the constraint solver sees
                 # the actual overlap rather than just the radial gap.
                 if is_closing_regime and pen_v > 0.0 and approach_depth_pair > pen_emit:
                     pen_emit = approach_depth_pair
+                contact_pos_v = vertex_pos
+                if i_g_smooth >= 0:
+                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
+                su.qd_lane_local_set(emit_pos, i_k, contact_pos_v, block_dim)
                 su.qd_lane_local_set(emit_pen, i_k, pen_emit, block_dim)
                 su.qd_lane_local_set(emit_normal, i_k, normal_v, block_dim)
         # Most slots are left empty by the scan, so on GPU the emission only visits the occupied ones, taken in slot
@@ -664,7 +679,6 @@ def func_add_polytope_vertex_contacts_sdf(
         if qd.static(block_dim > 1):
             is_batched = n_added + n_emit_slots <= n_max
         lanes_emitted = qd.Vector.zero(qd.u32, N_SLOTS)
-        emit_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
         for i_emit in range(n_emit_slots):
             k = i_emit
             if qd.static(block_dim > 1):
@@ -673,7 +687,7 @@ def func_add_polytope_vertex_contacts_sdf(
             if i_v >= 0:
                 pen_emit = su.qd_lane_slot_read(emit_pen, k, block_dim)
                 normal_v = su.qd_lane_slot_read(emit_normal, k, block_dim)
-                contact_pos_v = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v], ga_pos, ga_quat)
+                contact_pos_v = su.qd_lane_slot_read(emit_pos, k, block_dim)
                 # Each lane tests the contacts of the pair whose slots it holds, the block combining the answers
                 is_repeated = False
                 for i_k in range(N_SLOTS):
@@ -688,27 +702,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                 is_repeated = True
                     is_repeated = su.qd_block_any(is_repeated)
                 if not is_repeated and pen_emit > 0.0:
-                    # Snap the contact position onto A's smooth surface when A is a smooth primitive
-                    # (SPHERE/ELLIPSOID/CAPSULE). The tessellation vertex sits an O(tessellation chord error) inboard
-                    # of the true surface; on a settled static contact that offset becomes a torque arm and drives a
-                    # slow tangential drift. The refinement is a no-op for polytope-typed A. The scan passes a vertex
-                    # of A rather than the midpoint of the contact, so the contact keeps the depth the SDF measures.
-                    contact_pos_v, _ = func_apply_smooth_refinement(
-                        i_ga,
-                        i_gb,
-                        normal_v,
-                        pen_emit,
-                        contact_pos_v,
-                        ga_pos,
-                        ga_quat,
-                        gb_pos,
-                        gb_quat,
-                        dyn_info,
-                        rigid_config,
-                        refine_depth=False,
-                    )
                     if is_batched:
-                        su.qd_lane_slot_write(emit_pos, k, contact_pos_v, tid, block_dim)
                         lanes = su.qd_lane_local_get(lanes_emitted, k // block_dim, block_dim)
                         lanes = lanes | (qd.u32(1) << qd.u32(k % block_dim))
                         su.qd_lane_local_set(lanes_emitted, k // block_dim, lanes, block_dim)
@@ -1195,22 +1189,6 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 normal_c = gu.qd_normalize(normal_c, EPS)
                 is_emit = True
         if is_emit:
-            # Snap onto A's smooth surface when A is a smooth primitive; a no-op for polytope-typed A. The aggregate
-            # holds vertices of A rather than the midpoint of the contact, so it keeps the depth of its deepest member.
-            contact_pos, _ = func_apply_smooth_refinement(
-                i_ga,
-                i_gb,
-                normal_c,
-                emit_pen,
-                contact_pos,
-                ga_pos,
-                ga_quat,
-                gb_pos,
-                gb_quat,
-                dyn_info,
-                rigid_config,
-                refine_depth=False,
-            )
             func_add_contact(
                 i_ga,
                 i_gb,
@@ -1989,7 +1967,7 @@ def func_contact_mpr_terrain(
                 # the plane of the first face. The tilts alternate between both axes, so that the tilts about the other
                 # axis give the adjacent points, each tilt taking one lane per neighbor.
                 # FIXME: A geom that the soft contact pitches by more than the tilt loses the far points of its patch,
-                # see the step case of test_rest_on_terrain_faces_and_edges.
+                # see the step case of test_geoms_on_face_or_edge_rest.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
                 depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
                 depth_min = qd.min(0.0, penetration_win - depth_noise)
@@ -2157,7 +2135,6 @@ def func_contact_mpr_terrain(
                                         dyn_state.geoms.quat[i_gb, i_b],
                                         dyn_info,
                                         rigid_config,
-                                        refine_depth=True,
                                     )
                                     func_add_contact(
                                         i_ga,
@@ -2468,7 +2445,6 @@ def func_recompute_perturbed_contact(
         gb_quat_original,
         dyn_info,
         rigid_config,
-        refine_depth=True,
     )
 
     # A contact of negative depth lies past the edge of the patch, and moves towards contact 0 to where the depth
@@ -3277,6 +3253,7 @@ def func_convex_convex_contact(
         has_target_corner = True
 
         i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+        is_manifold_done = False
         for i_detection in range(5):
             prefer_gjk = (
                 collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.GJK
@@ -3477,36 +3454,36 @@ def func_convex_convex_contact(
                                         )
                                     break
                                 else:
-                                    if gjk_state.multi_contact_flag[i_b]:
-                                        # Since we already found multiple contact points, add the discovered contact
-                                        # points and stop multi-contact search.
+                                    contact_pos = gjk_state.contact_pos[0, i_b]
+                                    normal = gjk_state.normal[0, i_b]
+                                    if gjk_state.multi_contact_flag[i_b] and i_detection == 0:
+                                        # The manifold of the contact patch replaces the perturbations, as on the split
+                                        # path, which accepts it on the initial detection alone
                                         for i_c in range(n_contacts):
                                             # Ignore contact points if the number of contacts exceeds the limit.
                                             if i_c < collider_config.n_contacts_per_convex_pair:
-                                                contact_pos = gjk_state.contact_pos[i_c, i_b]
-                                                normal = gjk_state.normal[i_c, i_b]
-                                                contact_pos, contact_penetration = func_apply_smooth_refinement(
+                                                manifold_normal = gjk_state.normal[i_c, i_b]
+                                                manifold_pos, manifold_penetration = func_apply_smooth_refinement(
                                                     i_ga,
                                                     i_gb,
-                                                    normal,
+                                                    manifold_normal,
                                                     penetration,
-                                                    contact_pos,
+                                                    gjk_state.contact_pos[i_c, i_b],
                                                     ga_pos_current,
                                                     ga_quat_current,
                                                     gb_pos_current,
                                                     gb_quat_current,
                                                     dyn_info,
                                                     rigid_config,
-                                                    refine_depth=True,
                                                 )
                                                 func_add_contact(
                                                     i_ga,
                                                     i_gb,
                                                     i_b,
                                                     i_pair,
-                                                    normal,
-                                                    contact_pos,
-                                                    contact_penetration,
+                                                    manifold_normal,
+                                                    manifold_pos,
+                                                    manifold_penetration,
                                                     dyn_state,
                                                     collider_state,
                                                     dyn_info,
@@ -3516,10 +3493,7 @@ def func_convex_convex_contact(
                                                     errno=errno,
                                                 )
 
-                                        break
-                                    else:
-                                        contact_pos = gjk_state.contact_pos[0, i_b]
-                                        normal = gjk_state.normal[0, i_b]
+                                        is_manifold_done = True
 
             # Refine the unperturbed (i_detection == 0) contact here; perturbed contacts are refined inside
             # func_recompute_perturbed_contact after the perturbation is reverted, on the canonical (unperturbed) pose.
@@ -3536,62 +3510,63 @@ def func_convex_convex_contact(
                     gb_quat_current,
                     dyn_info,
                     rigid_config,
-                    refine_depth=True,
                 )
 
             if i_detection == 0:
                 is_col_0, normal_0, penetration_0, contact_pos_0 = is_col, normal, penetration, contact_pos
                 is_gjk_used_0 = is_gjk_used
                 if is_col_0:
-                    i_c_added = func_add_contact(
-                        i_ga,
-                        i_gb,
-                        i_b,
-                        i_pair,
-                        normal_0,
-                        contact_pos_0,
-                        penetration_0,
-                        dyn_state,
-                        collider_state,
-                        dyn_info,
-                        rigid_info,
-                        collider_info,
-                        use_atomic=False,
-                        errno=errno,
-                    )
-                    i_c_0 = i_c_added
-                    if multi_contact:
-                        # Perturb geom_a around two orthogonal axes to find multiple contacts
-                        axis_0, axis_1 = func_contact_orthogonals(
-                            i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
+                    # A manifold holds every contact of the pair, which contact 0 and the perturbations would repeat
+                    if not is_manifold_done:
+                        i_c_added = func_add_contact(
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            i_pair,
+                            normal_0,
+                            contact_pos_0,
+                            penetration_0,
+                            dyn_state,
+                            collider_state,
+                            dyn_info,
+                            rigid_info,
+                            collider_info,
+                            use_atomic=False,
+                            errno=errno,
                         )
-                        if qd.static(not rigid_config.enable_mujoco_compatibility):
-                            overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
-                            if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-                                overlap_axes, overlap_merge_tolerance = func_contact_overlap_axes(
-                                    i_ga,
-                                    i_gb,
-                                    i_b,
-                                    normal,
-                                    contact_pos,
-                                    axis_0,
-                                    axis_1,
-                                    ga_pos_original,
-                                    ga_quat_original,
-                                    gb_pos_original,
-                                    gb_quat_original,
-                                    overlap_axes,
-                                    collider_state,
-                                    dyn_info,
-                                    rigid_info,
-                                    collider_info,
-                                    support_field_info,
-                                    rigid_config,
-                                    collider_config,
-                                    geom_pair_scale,
-                                )
-                                tolerance = qd.min(tolerance, overlap_merge_tolerance)
-                        n_con = 1
+                        i_c_0 = i_c_added
+                        if multi_contact:
+                            # Perturb geom_a around two orthogonal axes to find multiple contacts
+                            axis_0, axis_1 = func_contact_orthogonals(
+                                i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
+                            )
+                            if qd.static(not rigid_config.enable_mujoco_compatibility):
+                                overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
+                                if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
+                                    overlap_axes, overlap_merge_tolerance = func_contact_overlap_axes(
+                                        i_ga,
+                                        i_gb,
+                                        i_b,
+                                        normal,
+                                        contact_pos,
+                                        axis_0,
+                                        axis_1,
+                                        ga_pos_original,
+                                        ga_quat_original,
+                                        gb_pos_original,
+                                        gb_quat_original,
+                                        overlap_axes,
+                                        collider_state,
+                                        dyn_info,
+                                        rigid_info,
+                                        collider_info,
+                                        support_field_info,
+                                        rigid_config,
+                                        collider_config,
+                                        geom_pair_scale,
+                                    )
+                                    tolerance = qd.min(tolerance, overlap_merge_tolerance)
+                            n_con = 1
 
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
                         collider_state.contact_cache.normal[i_pair, i_b] = normal
@@ -3694,6 +3669,8 @@ def func_convex_convex_contact(
                     collider_state.diff_contact_input.ref_id[i_c_added, i_b] = i_c_0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_detection
                     collider_state.diff_contact_input.valid[i_c_added, i_b] = 1
+            if is_manifold_done:
+                break
 
 
 @qd.func
@@ -4061,28 +4038,26 @@ def _func_multicontact_detect(
                             gb_quat_original,
                             dyn_info,
                             rigid_config,
-                            refine_depth=True,
                         )
                         for i_3 in qd.static(range(3)):
                             contact_pos_local[n_con, i_3] = manifold_pos[i_3]
                             normal_local[n_con, i_3] = manifold_normal[i_3]
                         penetration_local[n_con, 0] = manifold_penetration
                         n_con = n_con + 1
+                    contact_pos, penetration = func_apply_smooth_refinement(
+                        i_ga,
+                        i_gb,
+                        normal,
+                        penetration,
+                        contact_pos,
+                        ga_pos_original,
+                        ga_quat_original,
+                        gb_pos_original,
+                        gb_quat_original,
+                        dyn_info,
+                        rigid_config,
+                    )
                     if not is_gjk_multi_done:
-                        contact_pos, penetration = func_apply_smooth_refinement(
-                            i_ga,
-                            i_gb,
-                            normal,
-                            penetration,
-                            contact_pos,
-                            ga_pos_original,
-                            ga_quat_original,
-                            gb_pos_original,
-                            gb_quat_original,
-                            dyn_info,
-                            rigid_config,
-                            refine_depth=True,
-                        )
                         contact0_normal = normal
                         contact0_pos = contact_pos
                         contact0_penetration = penetration
@@ -4845,7 +4820,6 @@ def func_narrowphase_contact0(
                     dyn_state.geoms.quat[i_gb, i_b],
                     dyn_info,
                     rigid_config,
-                    refine_depth=True,
                 )
                 # The cache holds the refined depth, as on the monolithic path, which decides a cold contact from it
                 if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):

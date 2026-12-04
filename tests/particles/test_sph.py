@@ -245,7 +245,7 @@ def test_density_consistency_different_particle_sizes(show_viewer, particle_size
 
 
 @pytest.mark.required
-def test_resume_from_pickle(show_viewer):
+def test_pickle_resume(show_viewer):
     LOWER_BOUND, UPPER_BOUND = (-0.5, -0.5, 0.0), (0.5, 0.5, 1.0)
     LIQUID_SIZE = (0.2, 0.2, 0.2)
     scene = gs.Scene(
@@ -349,7 +349,7 @@ def test_dfsph_resting_liquid_stability(show_viewer):
 @pytest.mark.required
 # The wide column runs on the GPU alone, as it takes minutes on the CPU
 @pytest.mark.parametrize("liquid_width, backend", [(0.3, gs.gpu), (0.02, gs.cpu), (0.02, gs.gpu)])
-def test_pressure_carries_column_weight(show_viewer, liquid_width):
+def test_hydrostatic_pressure(show_viewer, liquid_width):
     GRAVITY = 9.81
     PARTICLE_SIZE = 0.02
     LIQUID_SIZE = (0.3, liquid_width, 0.5)

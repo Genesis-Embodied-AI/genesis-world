@@ -120,7 +120,7 @@ def test_grid_sensor_contact_and_reset(show_viewer, tol, n_envs):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_grid_simulate_all_link_temps(show_viewer, tol, n_envs):
+def test_grid_link_heat_exchange(show_viewer, tol, n_envs):
     BOX_SIZE = 0.06
     BASE_TEMP = 22.0
     HOT_BASE = BASE_TEMP + 80.0

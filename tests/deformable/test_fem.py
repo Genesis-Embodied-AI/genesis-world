@@ -187,7 +187,7 @@ def test_offset_pos(box_obj_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_halt_on_nan(show_viewer):
+def test_nan_halt(show_viewer):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, 0.6, 0.5),
@@ -1049,7 +1049,7 @@ def test_soft_constraint(asset_tmp_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("coupler_type", [gs.options.LegacyCouplerOptions, gs.options.SAPCouplerOptions])
-def test_stiffness_damping_spares_rigid_motion(coupler_type, precision, show_viewer):
+def test_stiffness_damping_rigid_motion_invariance(coupler_type, precision, show_viewer):
     DT = 0.01
     N_STEPS = 10
     BLOCK_SIZE = (0.1, 0.05, 0.05)
@@ -1105,7 +1105,7 @@ def test_stiffness_damping_spares_rigid_motion(coupler_type, precision, show_vie
 
 
 @pytest.mark.required
-def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show_viewer):
+def test_implicit_sap_coupler_sphere_box(precision, asset_tmp_path, show_viewer):
     SPHERE_RADIUS = 0.1
     BOX_SIZE = 0.015
     CUBE_HALFSIZE = 0.05

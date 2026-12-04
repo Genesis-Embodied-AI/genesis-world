@@ -84,7 +84,7 @@ def test_surface_shortcut_resolution(tmp_path):
 
 
 @pytest.mark.required
-def test_packed_rgba_resolves_batched_fallback_per_environment():
+def test_packed_rgba_per_env_batched_fallback():
     # Base-over-emissive selection and its black-base fallback are exercised end to end by the rasterizer emissive
     # test. Per-environment (batched) textures, however, are consumed only by the batch renderer, so their behaviour is
     # asserted here on the packed RGBA directly. A black base entry defers to its emissive while a nonblack entry in
@@ -107,7 +107,7 @@ def test_packed_rgba_resolves_batched_fallback_per_environment():
 
 
 @pytest.mark.required
-def test_flat_base_with_image_emissive_uv_handling():
+def test_flat_base_with_image_emissive_uv():
     # A flat base color plus an image emissive: with UVs the built visual must carry them so the emissive atlas is
     # composited, but without UVs it must fall back to a plain color visual, otherwise a material with an emissive
     # texture but no texcoords makes the shader reference an undeclared uv_0 and fail to compile.

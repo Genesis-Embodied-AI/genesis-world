@@ -330,6 +330,23 @@ def test_scene_rebuild():
     )
     duck_spec.select(gs.indices.Geom.at(slice(None))).set_friction(0.9)
     scene.add_entity(spec=duck_spec)
+    # A heterogeneous entity must come back from a rebuild with every one of its variants
+    scene.add_entity(
+        morph=(
+            gs.morphs.Box(
+                pos=(-0.8, 0.8, 0.1),
+                fixed=True,
+                size=(0.2, 0.2, 0.2),
+            ),
+            gs.morphs.Cylinder(
+                pos=(-0.8, 0.8, 0.1),
+                fixed=True,
+                height=0.2,
+                radius=0.05,
+            ),
+        ),
+        name="heterogeneous",
+    )
     scene.build()
 
     scene_id = id(scene)
@@ -358,6 +375,7 @@ def test_scene_rebuild():
     assert scene.viewer is not None and scene.viewer.is_alive()
     assert scene.viewer._pyrender_viewer is window_before
     assert [entity.name for entity in scene.entities] == names_before
+    assert [type(morph) for morph in scene.get_entity("heterogeneous").morphs] == [gs.morphs.Box, gs.morphs.Cylinder]
     assert_allclose(scene.viewer.camera_pose, camera_pose_before, atol=1e-4)
     qpos_before = scene.rigid_solver.get_qpos()
 
@@ -451,39 +469,3 @@ def test_scene_rebuild():
         red, green, blue = np.moveaxis(rgb, -1, 0)
         arrow_pixel_counts.append(((blue > 120) & (green > 120) & (red < 60)).sum())
     assert arrow_pixel_counts[1] > arrow_pixel_counts[0]
-
-
-@pytest.mark.required
-def test_capture_pending_entities_preserves_heterogeneous_morphs():
-    scene = gs.Scene(show_viewer=False)
-    single_morph = gs.morphs.Box(size=(0.1, 0.1, 0.1))
-    single_entity = scene.add_entity(
-        morph=single_morph,
-        visualize_contact=True,
-        name="single",
-    )
-    heterogeneous_morphs = (
-        gs.morphs.Box(size=(0.2, 0.2, 0.2)),
-        gs.morphs.Cylinder(radius=0.05, height=0.2),
-    )
-    heterogeneous_entity = scene.add_entity(
-        morph=heterogeneous_morphs,
-        visualize_contact=True,
-        name="heterogeneous",
-    )
-
-    plugin = ImGuiOverlayPlugin.__new__(ImGuiOverlayPlugin)
-    plugin.scene = scene
-
-    plugin._capture_pending_entities_kwargs()
-
-    single_spec = plugin._pending_entities_kwargs[single_entity.name]["spec"]
-    assert single_spec is single_entity.spec
-    assert single_spec.morph is single_morph
-    assert single_spec.visualize_contact
-
-    heterogeneous_spec = plugin._pending_entities_kwargs[heterogeneous_entity.name]["spec"]
-    assert heterogeneous_spec is heterogeneous_entity.spec
-    assert heterogeneous_spec.morph[0] is heterogeneous_morphs[0]
-    assert heterogeneous_spec.morph[1] is heterogeneous_morphs[1]
-    assert heterogeneous_spec.visualize_contact

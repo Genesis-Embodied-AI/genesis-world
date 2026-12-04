@@ -326,7 +326,7 @@ def _exit_with_recordings_child(args: list[str]):
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])
 @pytest.mark.parametrize("stop_recording", [True, False])
-def test_exit_with_recordings(stop_recording, tmp_path):
+def test_exit_recordings(stop_recording, tmp_path):
     npz_file = tmp_path / "data.npz"
     video_file = tmp_path / "plot.mp4"
     cmd_line = [

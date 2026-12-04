@@ -981,7 +981,7 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         ("inside_target", 2),
     ],
 )
-def test_merge_matches_single_equivalent_entity(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
+def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
     # A tree merged across several entities by attach() - a hand on the arm tip, a second chained onto that hand's
     # palm, a third on another branch - has the same mass matrix, LTDL factor, and one-step dynamics as the single
     # equivalent entity, and a free body stays block-diagonal from it. Layouts interleaving the free body's DOFs

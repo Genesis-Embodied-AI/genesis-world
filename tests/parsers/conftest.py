@@ -1778,31 +1778,6 @@ def collision_filtering_usd(asset_tmp_path):
 
 
 @pytest.fixture(scope="session")
-def cross_entity_filtering_usd(asset_tmp_path):
-    """Two separate rigid bodies (split into two entities by add_stage) with a FilteredPairsAPI
-    relationship spanning them."""
-    usd_file = str(asset_tmp_path / "cross_entity_filtering.usda")
-    stage = Usd.Stage.CreateNew(usd_file)
-    UsdGeom.SetStageUpAxis(stage, "Z")
-    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
-
-    root_prim = stage.DefinePrim("/root", "Xform")
-    stage.SetDefaultPrim(root_prim)
-
-    for name in ("body_a", "body_b"):
-        cube = UsdGeom.Cube.Define(stage, f"/root/{name}")
-        cube.GetSizeAttr().Set(0.2)
-        UsdPhysics.RigidBodyAPI.Apply(cube.GetPrim())
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
-    UsdPhysics.FilteredPairsAPI.Apply(stage.GetPrimAtPath("/root/body_a")).CreateFilteredPairsRel().AddTarget(
-        "/root/body_b"
-    )
-
-    stage.Save()
-    return usd_file
-
-
-@pytest.fixture(scope="session")
 def oriented_capsule_usd(asset_tmp_path):
     usd_file = str(asset_tmp_path / "oriented_capsule.usda")
     stage = Usd.Stage.CreateNew(usd_file)

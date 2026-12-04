@@ -139,7 +139,7 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
 
 @pytest.mark.required
-def test_post_process_requires_intermediate_override():
+def test_post_process_missing_intermediate_override():
     # Strict-override rule: a subclass overriding `_post_process` without also overriding `_get_intermediate_format`
     # or `_get_intermediate_dtype` must raise TypeError at class-definition time. The intermediate buffer is
     # structurally distinct from the return buffer (timeline ring is in intermediate space); the explicit override
@@ -498,7 +498,7 @@ def test_pipeline_contract_uint8_delay(tol):
 
 @pytest.mark.slow  # ~200s
 @pytest.mark.required
-def test_add_and_read_all_registered_sensors():
+def test_registered_sensors_compatibility():
     from genesis.engine.sensors.sensor_manager import SensorManager
 
     scene = gs.Scene(show_viewer=False)
@@ -793,7 +793,7 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
 
 
 @pytest.mark.required
-def test_sensor_options_independent_of_add_order(show_viewer, tol):
+def test_sensor_options_reuse(show_viewer, tol):
     # The same options, reused across scenes whose identical entities are added in a different order
     contact_options = gs.sensors.Contact()
     force_options = gs.sensors.ContactForce()

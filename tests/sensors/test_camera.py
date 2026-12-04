@@ -560,8 +560,31 @@ def test_raytracer(n_envs, png_snapshot):
             offset_T=trans_to_T(np.array([0.0, 0.0, 3.0])),
         )
     )
+    # Attached without offset_T, the pose given by pos, lookat and up becomes the offset relative to the link
+    camera_3 = sphere.add_sensor(
+        gs.sensors.RaytracerCameraOptions(
+            **camera_common_options,
+        )
+    )
+    scene_camera = scene.add_camera(
+        model="pinhole",
+        res=camera_common_options["res"],
+        fov=camera_common_options["fov"],
+        spp=camera_common_options["spp"],
+        denoise=False,
+        near=0.05,
+        far=100.0,
+        env_idx=None if n_envs == 0 else 0,
+    )
 
     scene.build(n_envs=n_envs)
+
+    camera_offset_T = pos_lookat_up_to_T(
+        np.array(camera_common_options["pos"]),
+        np.array(camera_common_options["lookat"]),
+        np.array(camera_common_options["up"]),
+    )
+    scene_camera.attach(sphere.base_link, offset_T=camera_offset_T)
 
     scene.step()
     for camera in (camera_1, camera_2):
@@ -571,6 +594,11 @@ def test_raytracer(n_envs, png_snapshot):
                 assert rgb_array_to_png_bytes(data.rgb[i]) == png_snapshot
         else:
             assert rgb_array_to_png_bytes(data.rgb) == png_snapshot
+
+    scene_camera.move_to_attach()
+    scene_rgb, *_ = scene_camera.render(rgb=True)
+    camera_rgb = camera_3.read().rgb
+    assert_equal(camera_rgb if n_envs == 0 else camera_rgb[0], scene_rgb)
 
 
 @pytest.mark.required
@@ -658,67 +686,6 @@ def test_raytracer_thin_lens(show_viewer):
     # The lens of a camera of the scene renders as that of a camera sensor
     assert_allclose(boxes_extent[3], boxes_extent[2], atol=1.0)
     assert_allclose(floor_sharpnesses[3], floor_sharpnesses[2], rtol=0.02)
-
-
-@pytest.mark.required
-@pytest.mark.skipif(not ENABLE_RAYTRACER, reason=SKIP_NO_LUISA)
-def test_raytracer_attached_without_offset_T():
-    CAM_RES = (128, 64)
-    CAM_POS = (1.0, 0.5, 2.0)
-
-    scene = gs.Scene(renderer=gs.renderers.RayTracer())
-    scene.add_entity(
-        morph=gs.morphs.Plane(),
-    )
-    sphere = scene.add_entity(
-        morph=gs.morphs.Sphere(),
-    )
-
-    # Sensor camera attached WITHOUT offset_T - should use pos as offset.
-    # The off-axis pos/lookat produce a non-identity rotation in the offset transform.
-    camera_common_options = dict(
-        res=CAM_RES,
-        lookat=(0.0, 0.0, 0.0),
-        up=(0.0, 1.0, 0.0),
-        fov=30.0,
-        spp=64,
-        denoise=False,
-    )
-    sensor_camera = sphere.add_sensor(
-        gs.sensors.RaytracerCameraOptions(
-            **camera_common_options,
-            pos=CAM_POS,
-        )
-    )
-
-    # Scene-level camera with the same pose, attached with explicit offset_T
-    scene_camera = scene.add_camera(
-        **camera_common_options,
-    )
-
-    scene.build()
-
-    # Attach scene-level camera with equivalent offset_T
-    cam_lookat = np.array(camera_common_options["lookat"], dtype=gs.np_float)
-    cam_up = np.array(camera_common_options["up"], dtype=gs.np_float)
-    scene_camera.attach(
-        sphere.base_link,
-        offset_T=pos_lookat_up_to_T(np.array(CAM_POS, dtype=gs.np_float), cam_lookat, cam_up),
-    )
-
-    scene.step()
-
-    sensor_data = sensor_camera.read()
-    assert sensor_data.rgb.shape == (CAM_RES[1], CAM_RES[0], 3)
-    assert sensor_data.rgb.float().std() > 1.0, "Sensor camera RGB std too low, image may be blank"
-
-    scene_camera.move_to_attach()
-    scene_rgb, *_ = scene_camera.render(rgb=True)
-    scene_rgb = tensor_to_array(scene_rgb, dtype=np.int32)
-    sensor_rgb = tensor_to_array(sensor_data.rgb, dtype=np.int32)
-
-    # Both cameras should produce the same image
-    assert_equal(sensor_rgb, scene_rgb)
 
 
 @pytest.mark.required

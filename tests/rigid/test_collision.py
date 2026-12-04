@@ -382,7 +382,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
 @pytest.mark.required
 @pytest.mark.xfail(reason="Flickering contact points make the entities drift at rest.", strict=False)
 @pytest.mark.parametrize("precision", ["32"])
-def test_convex_on_primitive_at_rest(show_viewer, tol):
+def test_convex_primitive_rest(show_viewer, tol):
     # The tilt is generic, so that the faces of the supports are aligned with no world axis. The gravity vector is
     # rotated by the same tilt, which leaves the entities nothing to slide down.
     tilt_quat = gu.xyz_to_quat(np.radians((3.5, 1.2, 23.0)), rpy=True)
@@ -419,17 +419,17 @@ def test_convex_on_primitive_at_rest(show_viewer, tol):
     )
     entity_on_cylinder = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.0, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
     entity_on_box = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.2, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
@@ -441,6 +441,129 @@ def test_convex_on_primitive_at_rest(show_viewer, tol):
         scene.step()
         assert_allclose(entity_on_cylinder.get_dofs_velocity(), 0.0, tol=tol)
         assert_allclose(entity_on_box.get_dofs_velocity(), 0.0, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
+def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, monkeypatch, show_viewer):
+    ANGLE = np.deg2rad(15.0)
+    N_STEPS = 80
+
+    # Two fixed convex box meshes tilted towards each other form a V-groove along y with its crease at the origin, so
+    # that every geom rests on two faces of different geoms. The detection of a smooth primitive against a convex mesh
+    # converges to its tolerance alone, which the solver turns into a residual motion of the geoms along the directions
+    # the V leaves free. On CPU, the tolerance is tight enough for the rounding of double precision alone to bound that
+    # motion, while the default options cover single precision on GPU.
+    if mpr_tolerance is not None:
+        from genesis.engine.solvers.rigid.collider.mpr import MPRInfo
+
+        init_orig = MPRInfo.__init__
+
+        def init_forced(self, *args, **kwargs):
+            kwargs["values"]["CCD_TOLERANCE"] = mpr_tolerance
+            init_orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(MPRInfo, "__init__", init_forced)
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.3, 0.0),
+            camera_fov=40,
+        ),
+        show_viewer=show_viewer,
+    )
+    for side in (-1.0, 1.0):
+        slab_mesh = trimesh.creation.box(extents=(1.0, 4.0, 0.1))
+        slab_mesh.apply_translation((0.5 * side, 0.0, -0.05))
+        slab_mesh.apply_transform(trimesh.transformations.rotation_matrix(-side * ANGLE, (0.0, 1.0, 0.0)))
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(slab_mesh,),
+                decimate=False,
+                fixed=True,
+            ),
+        )
+
+    # Every geom comes with the height of its center above the crease when it rests in the V. The capsule and the
+    # cylinder bridge the V across with their ends on both faces, and lie along it with their length on both faces.
+    tan_angle = np.tan(ANGLE)
+    capsule_radius, capsule_half_length = 0.03, 0.1
+    cylinder_radius, cylinder_half_height = 0.02, 0.06
+    spheroid_a, _, spheroid_c = map(float, ellipsoid.find(".//geom").get("size").split())
+    quat_along = gu.rotvec_to_quat(np.array([0.0, 0.0, 0.5 * np.pi]))
+    entities = []
+    for y, morph, height in (
+        (
+            -1.2,
+            gs.morphs.Sphere(
+                radius=0.04,
+            ),
+            0.04 / np.cos(ANGLE),
+        ),
+        (
+            -0.6,
+            gs.morphs.MJCF(
+                file=ET.tostring(ellipsoid, encoding="unicode"),
+            ),
+            np.hypot(spheroid_a * np.sin(ANGLE), spheroid_c * np.cos(ANGLE)) / np.cos(ANGLE),
+        ),
+        (
+            0.0,
+            gs.morphs.MJCF(
+                file=free_capsule,
+            ),
+            tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE),
+        ),
+        (
+            0.6,
+            gs.morphs.Cylinder(
+                euler=(0.0, 90.0, 0.0),
+                height=2.0 * cylinder_half_height,
+                radius=cylinder_radius,
+            ),
+            tan_angle * cylinder_half_height + cylinder_radius,
+        ),
+        (
+            1.2,
+            gs.morphs.MJCF(
+                quat=quat_along,
+                file=free_capsule,
+            ),
+            capsule_radius / np.cos(ANGLE),
+        ),
+        (
+            1.8,
+            gs.morphs.Cylinder(
+                euler=(90.0, 0.0, 0.0),
+                height=2.0 * cylinder_half_height,
+                radius=cylinder_radius,
+            ),
+            cylinder_radius / np.cos(ANGLE),
+        ),
+    ):
+        entity = scene.add_entity(
+            morph=morph,
+            visualize_contact=True,
+        )
+        entities.append((entity, y, height))
+    scene.build(n_envs=2)
+
+    # They start 0.1 mm deep in both faces, so that the V catches them on the first step whatever the rounding
+    for entity, y, height in entities:
+        entity.set_pos((0.0, y, height - 1e-4))
+
+    # The geoms settle within the first half of the steps, then stay at rest
+    vels_max = [torch.zeros_like(entity.get_dofs_velocity()) for entity, *_ in entities]
+    for i_step in range(N_STEPS):
+        scene.step()
+        if i_step >= N_STEPS // 2:
+            for vel_max, (entity, *_) in zip(vels_max, entities):
+                torch.maximum(vel_max, entity.get_dofs_velocity().abs(), out=vel_max)
+    linvel_tol, angvel_tol = (5e-8, 2e-9) if mpr_tolerance is not None else (2e-5, 5e-4)
+    for vel_max in vels_max:
+        assert_allclose(vel_max[..., :3], 0.0, atol=linvel_tol)
+        assert_allclose(vel_max[..., 3:], 0.0, atol=angvel_tol)
 
 
 @pytest.mark.required
@@ -1089,7 +1212,7 @@ def test_box_stacks_stability(detection, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
 @pytest.mark.parametrize("gjk_collision", [True, False])
-def test_convex_collision_across_geom_scales(gjk_collision, show_viewer, tol):
+def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     YAW = 1.1
     BOX_SIZE = 16.0
     GEOM_SIZE = 0.016
@@ -2232,7 +2355,7 @@ def test_nan_reset(gs_sim, mode):
 
 
 @pytest.mark.required
-def test_neutral_self_collision_masks_across_merged_entities(merged_overlapping_models, show_viewer):
+def test_attach_neutral_self_collision_masks(merged_overlapping_models, show_viewer):
     # attach() merges the hand into the arm's kinematic tree, and self-collision masking (adjacency and neutral overlap)
     # keys on root_idx, so it must span the merge boundary. The palm geom overlaps the non-adjacent a2 link at the
     # neutral pose, so that cross-entity pair must be masked out.

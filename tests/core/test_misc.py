@@ -19,7 +19,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_scene_destroy_cleans_up_simulator():
+def test_scene_destroy_simulator_cleanup():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Plane(),
@@ -52,7 +52,7 @@ def test_scene_destroy_idempotent():
 
 
 @pytest.mark.required
-def test_rebuild_keeps_cached_data():
+def test_rebuild_cache_persistence():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Mesh(
@@ -83,7 +83,7 @@ def test_rebuild_keeps_cached_data():
 
 @pytest.mark.required
 @pytest.mark.parametrize("raise_before_build", [True, False])
-def test_destroy_after_aborted_camera_build(monkeypatch, raise_before_build):
+def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
     from genesis.engine.sensors.camera import RasterizerCameraSensor
 
     scene = gs.Scene(show_viewer=False)
@@ -176,7 +176,7 @@ def test_auto_and_user_names():
 
 
 @pytest.mark.required
-def test_get_entity_by_name():
+def test_entity_lookup_name():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -193,7 +193,7 @@ def test_get_entity_by_name():
 
 
 @pytest.mark.required
-def test_get_entity_by_uid():
+def test_entity_lookup_uid():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -333,13 +333,13 @@ def test_sanitize_index(index, expected):
         torch.tensor((True,), dtype=torch.bool),
     ),
 )
-def test_sanitize_index_rejects_invalid_collections(index):
+def test_sanitize_index_invalid_collections_rejection(index):
     with pytest.raises(gs.GenesisException):
         sanitize_index(index, -1, 4, 0, "index")
 
 
 @pytest.mark.required
-def test_tensor_read_write_by_mixed_selection():
+def test_tensor_read_write_mixed_selection():
     tensor_ref = np.arange(20).reshape((4, 5))
     # Every form a selection of one axis takes, with the entries it selects. A trailing None leaves a single axis.
     selections = [
@@ -412,9 +412,15 @@ def test_tensor_read_write_by_mixed_selection():
 
 
 @pytest.mark.required
-def test_init_preserves_torch_defaults():
-    assert torch.get_default_device() == torch.device("cpu")
-    assert torch.get_default_dtype() == torch.float32
+@pytest.mark.parametrize("backend", [None])
+def test_init_no_torch_set_defaults(monkeypatch):
+    def torch_set_default(*args, **kwargs):
+        raise AssertionError("Genesis must leave the global defaults of torch alone.")
+
+    for name in ("set_default_device", "set_default_dtype", "set_default_tensor_type"):
+        monkeypatch.setattr(torch, name, torch_set_default)
+    gs.init(backend=gs.cpu)
+    gs.destroy()
 
 
 @pytest.mark.required

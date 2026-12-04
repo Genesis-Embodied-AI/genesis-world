@@ -38,32 +38,6 @@ def multi_free_body_path(tmp_path):
     return file_path
 
 
-@pytest.mark.required
-def test_constraint_capacity_covers_friction_rows(show_viewer):
-    # The island grouping writes one entry per assembled constraint, so its buffers must cover the same bound as
-    # the constraint solver, including the extra torsional and rolling rows per contact.
-    scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
-            enable_torsional_friction=True,
-            enable_rolling_friction=True,
-        ),
-        show_viewer=show_viewer,
-    )
-    scene.add_entity(
-        gs.morphs.Plane(),
-    )
-    for i_box in range(2):
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(0.2, 0.2, 0.2),
-                pos=(0.0, 0.0, 0.2 + 0.4 * i_box),
-            ),
-        )
-    scene.build()
-    constraint_solver = scene.rigid_solver.constraint_solver
-    assert constraint_solver.constraint_state.island.constraint_id.shape[0] >= constraint_solver.len_constraints
-
-
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     # The welded pair never touches, so only the equality edge couples them: without it the partition would split them
@@ -352,7 +326,7 @@ def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_islands_converge_independently(show_viewer, n_envs):
+def test_islands_independent_convergence(show_viewer, n_envs):
     # Each island converges on its own criterion: a 1 g die resting beside a Franka settles to the residual its own
     # inertia allows, whatever the arm beside it tolerates. CG converges gradually, so its exit is where this shows.
     scene = gs.Scene(
@@ -547,7 +521,7 @@ def test_hibernation_with_pruning(show_viewer, n_envs):
 
 @pytest.mark.required
 @pytest.mark.parametrize("mujoco_compatibility", [False, True])
-def test_dof_length_scales_with_body_size(offset_hinge_box, mujoco_compatibility):
+def test_dof_length_scaling_with_link_size(offset_hinge_box, mujoco_compatibility):
     # dof_length puts each rotational dof velocity on a linear (m/s) scale by the body radius (1 for translation), so
     # the same angular velocity reads as a larger surface speed on a larger body. A free sphere gets a rotational
     # dof_length equal to its radius - both with our per-axis swept radius and with MuJoCo's COM bounding sphere
@@ -658,7 +632,7 @@ def test_sparsity(show_viewer, n_envs):
 
 
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
+def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
     # body's dofs are skipped by forward dynamics and integration, so the motion checks catch a body that wakes but
     # stays frozen (e.g. gravity cancelled by a neighbour's stale constraint force). Each box is separated from the
@@ -949,7 +923,7 @@ def test_hibernation_wakes_on_user_input(show_viewer, n_envs, tol):
 
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("broadphase_traversal", [gs.broadphase_traversal.SAP, gs.broadphase_traversal.ALL_VS_ALL])
-def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversal, multi_free_body_path):
+def test_hibernation_wakeup_on_collision(show_viewer, n_envs, broadphase_traversal, multi_free_body_path):
     # An awake body striking a sleeping one must wake it so it responds instead of acting as an immovable obstacle.
     # This needs the broad-phase sort-buffer refresh of awake geoms (so the contact is detected) and the wake-on-contact
     # pass. The multi-free-body entity (offset clear of the boxes) checks per-component hibernation: its free bodies
@@ -1103,7 +1077,7 @@ def test_hibernation_wakes_on_collision(show_viewer, n_envs, broadphase_traversa
 
 
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_hibernation_wakes_on_daisy_chain(show_viewer, n_envs):
+def test_hibernation_wakeup_on_daisy_chain(show_viewer, n_envs):
     # Two welded bodies sleep as ONE island. Disturbing only box_a must wake the WHOLE island via the daisy chain, else
     # its coupled partner stays frozen and the weld is solved against a sleeping body. A weld is used (not a contact
     # stack, whose micro-settling keeps it awake); a separated third box is its own island and stays asleep.

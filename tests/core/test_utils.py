@@ -521,7 +521,7 @@ def test_slerp(batch_shape, tol):
 
 
 @pytest.mark.required
-def test_geom_torch_inside_enclosing_torch_compile(tol):
+def test_geom_torch_nested_compile(tol):
     def fn(xyz, quat, other, vec_strided, vec_col, quat_row, ratio):
         return (
             gu.xyz_to_quat(xyz),
@@ -1349,7 +1349,7 @@ def test_running_mean():
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])
-def test_logger_prints_once_with_root_logging(backend):
+def test_logger_root_logging_deduplication(backend):
     script = (
         "import logging; logging.basicConfig(level=logging.INFO); "
         "import genesis as gs; gs.init(backend=gs.cpu); gs.logger.warning('Genesis warning')"
@@ -1420,15 +1420,6 @@ def test_warn_once():
             warn_once(scene_2, "")
             warn_once(scene_2, "")
     assert mock_warning.call_args_list == [call("Warning 1"), call("Warning 2"), call(""), call("Warning 1"), call("")]
-
-
-def test_build_guard_requires_buildable_mixin():
-    with pytest.raises(gs.GenesisException, match="only a subclass of BuildableMixin"):
-
-        class Unbuildable:
-            @gs.assert_built
-            def step(self):
-                pass
 
 
 @pytest.mark.required

@@ -175,7 +175,7 @@ def _termination_signal_child(args: list[str]):
 
 @pytest.mark.parametrize("backend", [None])
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no signal-based process termination status.")
-def test_process_terminates_on_signal():
+def test_process_signal_termination():
     cmd_line = [sys.executable, "-m", MODULE, _termination_signal_child.__name__]
 
     proc = subprocess.run(cmd_line, capture_output=True, text=True, encoding="utf-8", cwd=MODULE_ROOT_DIR)

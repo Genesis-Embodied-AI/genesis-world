@@ -367,7 +367,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         pytest.param(0.02, ("rails",), marks=pytest.mark.xfail(strict=True)),
     ],
 )
-def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
+def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     CYLINDER_RADIUS = 0.04
     CYLINDER_HEIGHT = 0.03
@@ -448,8 +448,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
                     size=BOX_SIZE,
                 ),
                 gs.morphs.MeshSet(
-                    decimate=False,
                     files=(trimesh.creation.box(extents=BOX_SIZE),),
+                    decimate=False,
                 ),
             ),
             visualize_contact=True,
@@ -487,8 +487,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
         entities.append((lying_cylinder, profile, band_y, lying_half_height, lying_bottom, quat_lying, False, "line"))
         prism = scene.add_entity(
             morph=gs.morphs.MeshSet(
-                decimate=False,
                 files=(prism_mesh,),
+                decimate=False,
             ),
             visualize_contact=True,
         )
@@ -595,7 +595,7 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
 
 @pytest.mark.required
 @pytest.mark.parametrize("horizontal_scale", [0.02, 1.0])
-def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
+def test_slide_and_roll(horizontal_scale, show_viewer):
     BOX_SIZE = (0.12, 0.06, 0.025)
     SPHERE_RADIUS = 0.04
     ANGLE = np.deg2rad(15.0)
@@ -608,7 +608,7 @@ def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
     DT = 0.01
     N_STEPS = 100
 
-    # Each profile varies along the x axis over a band of y of its own (see test_rest_on_terrain_faces_and_edges),
+    # Each profile varies along the x axis over a band of y of its own (see test_geoms_on_face_or_edge_rest),
     # with cells either much smaller or much larger than the geoms
     profiles = ("flat", "slope", "groove", "step")
     tan_angle = np.tan(ANGLE)
@@ -675,7 +675,7 @@ def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
 
     # Each env places the geoms differently, the boxes at yaws of 0 and 45 deg, except in the groove, which they bridge
     # along their length, and over the step, whose edge they overhang with their center of mass over the tread. They
-    # start 0.1 mm deep in the ground (see test_rest_on_terrain_faces_and_edges).
+    # start 0.1 mm deep in the ground (see test_geoms_on_face_or_edge_rest).
     offsets_x = np.array([0.0, 0.37, -0.53, 0.21])
     offsets_y = np.array([0.0, 0.11, 0.29, -0.14])
     quats_yaw = gu.rotvec_to_quat(np.outer(np.deg2rad([0.0, 45.0, 0.0, 45.0]), (0.0, 0.0, 1.0)))
@@ -712,7 +712,7 @@ def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
     # The box moves at the constant acceleration of Coulomb friction, its speed integrated over the steps as
     # semi-implicit Euler does, and keeps its heading, since the friction acts under its center of mass. It is launched
     # fast enough to slide over every step, since a box resting across the edge of the step chatters (see the step case
-    # of test_rest_on_terrain_faces_and_edges).
+    # of test_geoms_on_face_or_edge_rest).
     steps = np.arange(1, N_STEPS + 1)
     for box, profile, pos, quat in zip(boxes, profiles, boxes_pos, boxes_quat):
         normal, direction = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])
@@ -732,7 +732,7 @@ def test_slide_and_roll_on_terrain(horizontal_scale, show_viewer):
 
     # The sphere rolls down the slope without slipping, at the acceleration 5/7 g sin(angle) of a solid sphere. It slips
     # on its soft contact by a few millimeters over the distance rolled, as it does on a tilted plane, and settles on
-    # its single contact as in test_rest_on_terrain_faces_and_edges.
+    # its single contact as in test_geoms_on_face_or_edge_rest.
     dist_rolling = DT * (5.0 / 7.0 * GRAVITY * np.sin(ANGLE) * DT * steps).sum()
     rotvec_rolled = np.tile(dist_rolling / SPHERE_RADIUS * np.cross(normal_slope, direction_downhill), (4, 1))
     quat_rolled = gu.transform_quat_by_quat(sphere_quat, gu.rotvec_to_quat(rotvec_rolled))

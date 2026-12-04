@@ -23,7 +23,7 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
         pytest.param("grad_hopper", marks=pytest.mark.required),
     ],
 )
-def test_fk_grad_matches_fd(model_name, request, precision, show_viewer):
+def test_fk_grad(model_name, request, precision, show_viewer):
     is_tall = model_name in ("grad_cartpole", "grad_hopper")
     B = 2
     pair = make_diff_scene_pair(
@@ -171,7 +171,7 @@ def test_fk_grad_matches_fd(model_name, request, precision, show_viewer):
     ],
 )
 @pytest.mark.debug(False)
-def test_fk_multistep_force_grad_matches_fd(model_name, request, precision, show_viewer):
+def test_fk_multistep_force_grad(model_name, request, precision, show_viewer):
     # Distinct control forces over the unroll, each of which must receive an independent adjoint.
     # (output kind: entity state pos / quat or rigid-solver links, per-link output shape, target seed, fp32
     # tolerance). Anchored single-joint topologies (revolute, spherical) read the quaternion: their base link
@@ -244,7 +244,7 @@ def test_fk_multistep_force_grad_matches_fd(model_name, request, precision, show
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_per_step_pd_target_grad_matches_fd(n_envs, grad_free_with_revolute, precision, show_viewer):
+def test_per_step_pd_target_grad(n_envs, grad_free_with_revolute, precision, show_viewer):
     # The setters take turns every other step, each target holding over the step in between: position-velocity, then
     # position, then velocity on the hinge alone, then position-velocity again. A target loses its gradient from the
     # steps after the next setter, which overwrites it or switches its dof to a mode that ignores it. The last dimension
