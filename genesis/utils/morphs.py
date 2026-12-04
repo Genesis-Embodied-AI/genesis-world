@@ -73,9 +73,9 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
 
     Each member of the mesh set wraps one link: it holds the points whose distance to the nearest collision geom of the
     link lies between 0 and 'thickness', nearer to the geoms of that link than to those of the other links, so that the
-    members split the shell where links meet, and hollow where the geoms of any link stand. The members stand where the links stand at the
-    neutral configuration of their entities, so add the rigid entities first. Attach the particles to the links with
-    ``gs.options.LinkAttachment``.
+    members split the shell where links meet, and hollow where the geoms of any link stand. The members stand where the
+    links stand at the neutral configuration of their entities, so add the rigid entities first. Make the particles of
+    each member follow its link with ``gs.indices.Particle.nearest`` and ``gs.options.Particle.follow_link``.
 
     Parameters
     ----------
