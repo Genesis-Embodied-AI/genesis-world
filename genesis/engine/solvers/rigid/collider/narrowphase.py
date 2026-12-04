@@ -2454,21 +2454,8 @@ def func_recompute_perturbed_contact(
         depth = contact_normal.dot(witness_b - witness_a)
         contact_pos = 0.5 * (witness_a + witness_b)
 
-    # A contact of negative depth lies past the edge of the patch, and moves towards contact 0 to where the depth
-    # interpolated between both vanishes, a point of the patch since the depth across the contact plane is concave. The
-    # interpolation divides by their difference of depth, which must exceed its own error: the rounding of both depths
-    # and the stopping tolerance of the detection of contact 0.
-    depth_noise = EPS * geom_pair_scale
-    if used_gjk_0:
-        if not func_is_discrete_geoms(i_ga, i_gb, dyn_info):
-            depth_noise = qd.max(depth_noise, gjk_info.tolerance[None])
-    else:
-        depth_noise = qd.max(depth_noise, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
-    if has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise:
-        contact_pos += depth / (depth - penetration_0) * (contact_pos_0 - contact_pos)
-    depth = qd.max(depth, 0.0)
-
-    # The smooth-primitive position reconstruction runs on the unperturbed pose, the canonical state the solver stores
+    # The smooth refinement runs on the unperturbed pose, the canonical state the solver stores, before the contact
+    # moves onto the patch below: the edge of the patch then lies where the refined depth vanishes.
     contact_pos, depth = func_apply_smooth_refinement(
         i_ga,
         i_gb,
@@ -2483,6 +2470,20 @@ def func_recompute_perturbed_contact(
         rigid_config,
         refine_depth=True,
     )
+
+    # A contact of negative depth lies past the edge of the patch, and moves towards contact 0 to where the depth
+    # interpolated between both vanishes, a point of the patch since the depth across the contact plane is concave. The
+    # interpolation divides by their difference of depth, which must exceed its own error: the rounding of both depths
+    # and the stopping tolerance of the detection of contact 0.
+    depth_noise = EPS * geom_pair_scale
+    if used_gjk_0:
+        if not func_is_discrete_geoms(i_ga, i_gb, dyn_info):
+            depth_noise = qd.max(depth_noise, gjk_info.tolerance[None])
+    else:
+        depth_noise = qd.max(depth_noise, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
+    if has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise:
+        contact_pos += depth / (depth - penetration_0) * (contact_pos_0 - contact_pos)
+    depth = qd.max(depth, 0.0)
     return contact_normal, depth, contact_pos
 
 
