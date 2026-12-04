@@ -1,0 +1,31 @@
+genesis/engine/solvers/rigid/collider/collider.py
+  s_0636944d4d8edd::t_f293496aa2be08 80-84,88-95,99-100,105-106,110,115,119-139,141-150,152-155,159-165,187
+  s_99dc29e26b215f::t_9c042f7ad421a7 9,85-87,96-98,101-104,107-109,111-112,156-158
+  s_0636944d4d8edd::t_4de9e2c9210bef 18,151
+  s_0636944d4d8edd::t_c6686c6e6877a6 113-114,116-118,140
+  s_0636944d4d8edd::t_c7d26e7d9c7bbb 189-191
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "15bfe4d8d8e8040ffeb462dcc8da413a701f55ed",
+  "prompts": {},
+  "sessions": {
+    "s_0636944d4d8edd": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "6a0348f1-7ce1-480d-9d0b-0a175d7fcfec",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    },
+    "s_99dc29e26b215f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "56f7f79a-440c-4aaa-82c9-973a5da05a1c",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
