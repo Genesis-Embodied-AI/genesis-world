@@ -1977,16 +1977,20 @@ def func_contact_mpr_terrain(
                 axis_0, axis_1 = func_contact_orthogonals(
                     i_ga, i_gb, i_b, normal_0_world, dyn_state, dyn_info, rigid_info, rigid_config
                 )
-                # Item 0 keeps the deepest contact, the next ones the tilted points of its patch, all in increasing order
-                n_items_patch = 1 + n_tilts
+                # The tilted points of the patch come first and the deepest contact last, all in increasing order. The
+                # deepest contact is kept only when the patch holds fewer than three points: a patch of three or more
+                # spans the face, while the deepest point of a flat base, picked anywhere along it, would add a
+                # contact off its center that tips the geom toward it.
+                n_items_patch = n_tilts + 1
+                n_con_patch = n_con
                 for i_batch_ in range((n_items_patch + block_dim - 1) // block_dim):
-                    i_tilt = i_batch_ * block_dim + tid - 1
-                    is_candidate = i_tilt == -1
+                    i_tilt = i_batch_ * block_dim + tid
+                    is_candidate = i_tilt == n_tilts
                     normal = normal_win
                     contact_pos = contact_pos_win
                     penetration = penetration_win
                     plane_face = plane_win
-                    if i_tilt >= 0 and i_tilt < n_tilts:
+                    if i_tilt < n_tilts:
                         i_point = i_tilt % N_PERTURBATIONS
                         i_side = i_tilt // N_PERTURBATIONS
                         # The tilts about the other axis
@@ -2080,9 +2084,9 @@ def func_contact_mpr_terrain(
                             plane_lane = qd.Vector(
                                 [su.qd_block_shuffle(plane_face[k], i_lane_kept) for k in qd.static(range(4))]
                             )
-                        if n_con < n_max:
-                            # A tilted point stands on no solid, so that its position alone can make it redundant. The
-                            # deepest contact is redundant with no kept contact.
+                        is_kept = i_batch_ * block_dim + i_lane_kept < n_tilts or n_con - n_con_patch < 3
+                        if n_con < n_max and is_kept:
+                            # A tilted point stands on no solid, so that its position alone can make it redundant
                             top_plane_none = qd.Vector.zero(gs.qd_float, 4)
                             is_redundant = func_is_terrain_contact_redundant(
                                 0,
