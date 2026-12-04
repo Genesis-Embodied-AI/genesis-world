@@ -24,8 +24,8 @@ body:
     attributes:
       label: Steps to Reproduce
       value: |
-        If possible, attach a zipped `.gstraj` scene recording file written by
-        `scene.start_recording(gs.recorders.TrajectoryFile(filename="bug.gstraj"))`
+        If possible, attach a zipped `.gstraj` scene recording file, written by calling
+        `scene.start_recording(gs.recorders.TrajectoryFile(filename="bug.gstraj"))` before `scene.build()`,
         or provide a minimal script triggering the bug, e.g.
         ```python
         # code snippet triggering the bug
