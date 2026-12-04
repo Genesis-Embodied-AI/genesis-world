@@ -361,6 +361,10 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         # contact pitches the geom by more than the tilt, and the crease adds contacts on the tread that the patch spans
         # already, in a number that changes from step to step. The contacts flicker and the geom keeps chattering.
         pytest.param(0.02, ("step",), marks=pytest.mark.xfail(strict=True)),
+        # FIXME: The tilted points of a flat base held by two rails overhang between and beyond them, so that its patch
+        # on the plane of the rails ends empty and each rail keeps one deepest point alone, along one edge of the base.
+        # The base rocks from one edge to the other at every step.
+        pytest.param(0.02, ("rails",), marks=pytest.mark.xfail(strict=True)),
     ],
 )
 def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
@@ -371,13 +375,15 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
     ANGLE = np.deg2rad(15.0)
     STEP_HEIGHT = 0.05
     STEP_OVERHANG = 0.01
+    RAIL_HEIGHT = 0.01
     BAND_WIDTH = 5.0
     N_STEPS = 100
 
     # Each profile varies along the x axis over a band of y of its own, wide enough to hold the geoms away from the
     # other bands: a flat plane, a plane tilted about the y axis, two planes meeting along the y axis in a V-groove,
-    # or a tread whose edge along the y axis drops to a lower one over a cell. The cells are either much smaller or
-    # much larger than the geoms.
+    # a tread whose edge along the y axis drops to a lower one over a cell, or two rails one cell wide on either side of
+    # the origin, two cells apart, which hold a flat base on two separate faces of one plane. The cells are either much
+    # smaller or much larger than the geoms.
     tan_angle = np.tan(ANGLE)
     samples_x = horizontal_scale * np.arange(-round(1.0 / horizontal_scale), round(1.0 / horizontal_scale) + 1)
     profiles_height = []
@@ -389,6 +395,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
             height = tan_angle * np.abs(samples_x)
         elif profile == "step":
             height = np.where(samples_x > -0.5 * horizontal_scale, 0.0, -STEP_HEIGHT)
+        elif profile == "rails":
+            height = np.where(np.abs(np.abs(samples_x) - 1.5 * horizontal_scale) < horizontal_scale, RAIL_HEIGHT, 0.0)
         profiles_height.append(height)
     n_band_samples = round(BAND_WIDTH / horizontal_scale)
     height_field = np.repeat(np.stack(profiles_height, axis=-1), n_band_samples, axis=-1)
@@ -486,9 +494,9 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
         )
         prism_half_height, prism_bottom = 0.5 * CYLINDER_HEIGHT, tan_angle * prism_half_width
         entities.append((prism, profile, band_y + 0.4, prism_half_height, prism_bottom, quat_identity, True, "face"))
-        # A curved base rolls down the slope about its point of contact, so that the spheroid and the sphere rest on
-        # the other profiles alone
-        if profile != "slope":
+        # A curved base rolls down the slope about its point of contact, and rests on the edges of the rails rather
+        # than on their faces, so that the spheroid and the sphere rest on the other profiles alone
+        if profile not in ("slope", "rails"):
             spheroid = scene.add_entity(
                 morph=gs.morphs.MJCF(
                     file=ET.tostring(ellipsoid, encoding="unicode"),
@@ -513,10 +521,10 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
             )
     scene.build(n_envs=4)
 
-    # Each env places the geoms differently, at yaws of 0 and 45 deg, both for the box and its mesh, except in the
-    # groove, which the geoms bridge. On the step, they overhang the edge with their center of mass over the tread. They
-    # start 0.1 mm deep in the ground, so that every face they rest on catches them on the first step whatever the
-    # rounding.
+    # Each env places the geoms differently, at yaws of 0 and 45 deg, both for the box and its mesh, and along x except
+    # in the groove, which the geoms bridge unturned, and over the rails, which they bridge at their center. On the
+    # step, they overhang the edge with their center of mass over the tread. They start 0.1 mm deep in the ground, so
+    # that every face they rest on catches them on the first step whatever the rounding.
     offsets_x = np.array([0.0, 0.37, -0.53, 0.21])
     offsets_y = np.array([0.0, 0.11, 0.29, -0.14])
     quats_yaw = gu.rotvec_to_quat(np.outer(np.deg2rad([0.0, 45.0, 0.0, 45.0]), (0.0, 0.0, 1.0)))
@@ -531,6 +539,8 @@ def test_rest_on_terrain_faces_and_edges(horizontal_scale, profiles, precision, 
             z = tan_angle * offsets_x + half_height / np.cos(ANGLE)
         elif profile == "groove":
             x, z = np.zeros(4), np.full(4, groove_bottom + half_height)
+        elif profile == "rails":
+            x, z = np.zeros(4), np.full(4, RAIL_HEIGHT + half_height)
         elif profile == "step":
             x = np.full(4, STEP_OVERHANG)
         entity.set_pos(np.stack((x, y + offsets_y, z - 1e-4), axis=-1))
