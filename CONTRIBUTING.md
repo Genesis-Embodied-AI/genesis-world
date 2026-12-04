@@ -1,7 +1,6 @@
 # Contributing to Genesis World
 
-Hello, welcome to Genesis World! This project is developed by a small team at [Genesis AI](https://www.genesis.ai/).
-We hold every contribution to the same quality bar, since every merged change is code we maintain from then on.
+Hello, welcome to Genesis World! This is the starting point for making GitHub contributions.
 Reading and following these guidelines is required for all contributors, without exception.
 
 ## Code of conduct
@@ -11,24 +10,24 @@ which means putting in your best effort to cross-reference and check what you ca
 
 Examples of behavior that we expect:
 
-- Search the existing issues and discussions before you post, and read the replies before you answer.
-- Post only content that you have read, checked and understood yourself. This includes code, issues and comments written with AI tools.
-- Criticize the work, never the person, and accept technical criticism of your own work in the same way.
-- Respect the decisions of a maintainer to decline or close a request.
+- Searching the existing issues and discussions before you post, and reading the replies before you answer.
+- Responding professionally to technical criticism and respecting the decisions of maintainers to decline a request.
+- Bumping an issue with an explanation of how it is blocking your use case.
 
 Examples of irresponsible and disrespectful behavior:
 
 - Opening many low-effort issues or pull requests, such as bulk output of an automated tool.
-- Pressure on maintainers to review, merge or prioritize your work: repeated pings and mentions, or the same request posted in several places.
-- Closing your pull request without follow-up after a maintainer has reviewed it thoughtfully.
+- Automatically posting content (comments, issues, code) in discussions meant for maintainers or community members without checking or understanding it yourself.
+- Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, is not acceptable.
+- Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
 
 ## Reporting a bug
 
-**A good bug report is the most useful contribution you can make.** After all, the limiting factor of progress is not writing code, but understanding where and why we need to make changes, then validating and maintaining it.
+**A good bug report is the most useful contribution you can make.** The limiting factor of progress is not writing code, but understanding where and why we need to make changes, then validating and maintaining it.
 
 - Describe the use case that led you to the bug. It tells us how much the bug matters and which fix serves you.
-- Provide a standalone minimal reproduction script or scene trajectory recording (`.gstraj`, zipped so that GitHub accepts the upload).
-- Follow the bug report template thoughtfully.
+- Provide a standalone minimal reproduction script, and/or a scene trajectory recording (`.gstraj`, zipped so that GitHub accepts the upload).
+- Follow the bug report template.
 
 The more information is missing, the less likely the issue will be worked on.
 
@@ -44,8 +43,7 @@ The reference docs in [`.github/contributing/`](.github/contributing) cover the 
 
 > [!WARNING]
 >
-> **You are responsible for every line you submit.**
-> No need to disclose AI usage, but it is obvious when AI is used irresponsibly.
+> **You are responsible for every line you submit,** whether or not you use AI tools.
 > The expectation for all contributors is that you understand all the code in your pull request.
 > If you are not ready to explain your motivations and reasoning behind your changes, you are not ready to contribute code.
 
