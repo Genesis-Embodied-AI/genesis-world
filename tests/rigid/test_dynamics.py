@@ -375,6 +375,39 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
 
 
 @pytest.mark.required
+def test_ball_joint_spring_energy(show_viewer, tol):
+    # Without gravity, the potential energy of a ball joint is the elastic energy of its spring alone
+    scene = gs.Scene(sim_options=gs.options.SimOptions(gravity=(0.0, 0.0, 0.0)), show_viewer=show_viewer)
+    robot = scene.add_entity(gs.morphs.MJCF(file="xml/one_ball_joint.xml"))
+    scene.build()
+    # Distinct stiffnesses for the three axes, which the single scalar stiffness of an MJCF ball joint cannot express
+    stiffness = np.array((0.05, 0.2, 0.6))
+    robot.set_dofs_stiffness(stiffness)
+    robot.set_dofs_damping(np.zeros(3))
+
+    # The energy stays exact down to the identity, far below the precision of the quaternion
+    for rotvec in (np.array((0.3, -0.2, 0.1)), np.array((3e-17, -2e-17, 1e-17))):
+        robot.set_qpos(gu.rotvec_to_quat(rotvec))
+        assert_allclose(robot.get_potential_energy(), 0.5 * np.sum(stiffness * rotvec**2), rtol=tol)
+
+    # The spring force is the gradient of the energy with respect to the angular velocity of the joint in the child
+    # frame, which turns the orientation by right multiplication
+    quat = gu.rotvec_to_quat(np.array((1.2, -0.7, 0.9)))
+    robot.set_qpos(quat)
+    scene.step()
+    qf_passive = qd_to_numpy(scene.rigid_solver.dyn_state.dofs.qf_passive)[:, 0]
+    eps = 1e-6 if gs.np_float == np.float64 else 1e-2
+    qf_spring = np.empty(3)
+    for i in range(3):
+        energies = []
+        for sign in (1.0, -1.0):
+            robot.set_qpos(gu.transform_quat_by_quat(gu.rotvec_to_quat(sign * eps * np.eye(3)[i]), quat))
+            energies.append(tensor_to_array(robot.get_potential_energy()))
+        qf_spring[i] = -(energies[0] - energies[1]) / (2.0 * eps)
+    assert_allclose(qf_passive, qf_spring, tol=1e-6 if gs.np_float == np.float64 else 1e-3)
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.approximate_implicitfast])
 def test_energy_analytical_and_conservation(
     spring_double_pendulum, implicit_inertial_origin_chain, show_viewer, tol, integrator

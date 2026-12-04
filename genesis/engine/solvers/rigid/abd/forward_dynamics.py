@@ -1798,22 +1798,54 @@ def func_torque_and_passive_force(
         if is_awake:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-            if dyn_info.links.n_dofs[I_l] > 0:
-                i_j = dyn_info.links.joint_start[I_l]
+            for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
                 joint_type = dyn_info.joints.type[I_j]
+                dof_start = dyn_info.joints.dof_start[I_j]
 
-                if joint_type != gs.JOINT_TYPE.FREE and joint_type != gs.JOINT_TYPE.FIXED:
-                    dof_start = dyn_info.links.dof_start[I_l]
-                    dof_end = dyn_info.links.dof_end[I_l]
-
-                    for j_d in range(dof_end - dof_start):
+                if joint_type == gs.JOINT_TYPE.SPHERICAL:
+                    # dofs_state.pos holds the Euler angles of a ball joint, and a spring pulling them back would be
+                    # non-conservative and diverge near gimbal lock. The spring stores 0.5 * r^T K r instead, with r the
+                    # rotation vector of the joint orientation and K the diagonal of its stiffnesses (see
+                    # get_potential_energy). The velocity of a ball joint is its angular velocity w in the child frame,
+                    # which moves r at dr/dt = Jr^-1(r) w, so the conservative torque is -Jr^-T(r) K r, where
+                    # Jr^-T(r) = I - 0.5 [r]x + c [r]x^2 and c = 1 / theta^2 - (1 + cos(theta)) / (2 theta sin(theta)).
+                    # It reduces to -k r for equal stiffnesses, as r is fixed by Jr^-T(r): the spring of MuJoCo.
+                    q_start = dyn_info.joints.q_start[I_j]
+                    rotvec = gu.qd_quat_to_rotvec(
+                        qd.Vector(
+                            [
+                                rigid_info.qpos[q_start, i_b],
+                                rigid_info.qpos[q_start + 1, i_b],
+                                rigid_info.qpos[q_start + 2, i_b],
+                                rigid_info.qpos[q_start + 3, i_b],
+                            ],
+                            dt=gs.qd_float,
+                        )
+                    )
+                    stiffness_rotvec = gs.qd_vec3(0.0, 0.0, 0.0)
+                    for j_d in qd.static(range(3)):
                         I_d = [dof_start + j_d, i_b] if qd.static(rigid_config.batch_dofs_info) else dof_start + j_d
+                        stiffness_rotvec[j_d] = dyn_info.dofs.stiffness[I_d] * rotvec[j_d]
+                    # c = -(d(sinc)/d(theta) / theta) / sinc with sinc = sin(theta / 2) / theta, which stays accurate down
+                    # to theta = 0, where c tends to 1 / 12
+                    _, sinc_half, sinc_half_deriv = gu.qd_half_angle_terms(rotvec.norm_sqr())
+                    rotvec_cross = rotvec.cross(stiffness_rotvec)
+                    torque = (
+                        -stiffness_rotvec
+                        + 0.5 * rotvec_cross
+                        + (sinc_half_deriv / sinc_half) * rotvec.cross(rotvec_cross)
+                    )
+                    for j_d in qd.static(range(3)):
+                        func_add_safe_backward([dof_start + j_d, i_b], torque[j_d], dyn_state.dofs.qf_passive, BW)
+                elif joint_type != gs.JOINT_TYPE.FREE and joint_type != gs.JOINT_TYPE.FIXED:
+                    for i_d in range(dof_start, dyn_info.joints.dof_end[I_j]):
+                        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                         # Note that using dofs_state instead of qpos here allows qpos to be pulled into qpos0
                         # instead 0: dofs_state.pos = qpos - qpos0
                         func_add_safe_backward(
-                            [dof_start + j_d, i_b],
-                            -dyn_state.dofs.pos[dof_start + j_d, i_b] * dyn_info.dofs.stiffness[I_d],
+                            [i_d, i_b],
+                            -dyn_state.dofs.pos[i_d, i_b] * dyn_info.dofs.stiffness[I_d],
                             dyn_state.dofs.qf_passive,
                             BW,
                         )

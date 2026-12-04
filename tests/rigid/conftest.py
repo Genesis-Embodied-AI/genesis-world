@@ -251,6 +251,23 @@ def urdf_with_legacy_parsed_primitives(asset_tmp_path):
 
 
 @pytest.fixture(scope="session")
+def ball_and_other_joints():
+    # Two pendulums hung from the world whose link moves by two joints: a ball joint before a slider for the first, after
+    # a hinge for the second, MuJoCo forbidding a rotation after a ball joint. Every joint has a spring of its own.
+    mjcf = ET.Element("mujoco", model="ball_and_other_joints")
+    ET.SubElement(mjcf, "compiler", angle="degree")
+    ET.SubElement(mjcf, "option", timestep="0.002")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for i, joints_type in enumerate((("ball", "slide"), ("hinge", "ball"))):
+        body = ET.SubElement(worldbody, "body", name=f"pendulum{i}", pos=f"{0.5 * i} 0 1.0")
+        ET.SubElement(body, "geom", type="capsule", size="0.03", fromto="0 0 0 0.1 0.05 -0.3", density="500")
+        for joint_type in joints_type:
+            stiffness = {"ball": "0.8", "hinge": "2.0", "slide": "30.0"}[joint_type]
+            ET.SubElement(body, "joint", type=joint_type, name=f"{joint_type}{i}", axis="1 0 0", stiffness=stiffness)
+    return mjcf
+
+
+@pytest.fixture(scope="session")
 def mimic_hinges():
     mjcf = ET.Element("mujoco", model="mimic_hinges")
     ET.SubElement(mjcf, "compiler", angle="degree")
