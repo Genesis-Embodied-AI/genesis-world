@@ -3253,6 +3253,7 @@ def func_convex_convex_contact(
         has_target_corner = True
 
         i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+        is_manifold_done = False
         for i_detection in range(5):
             prefer_gjk = (
                 collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.GJK
@@ -3453,20 +3454,21 @@ def func_convex_convex_contact(
                                         )
                                     break
                                 else:
-                                    if gjk_state.multi_contact_flag[i_b]:
-                                        # Since we already found multiple contact points, add the discovered contact
-                                        # points and stop multi-contact search.
+                                    contact_pos = gjk_state.contact_pos[0, i_b]
+                                    normal = gjk_state.normal[0, i_b]
+                                    if gjk_state.multi_contact_flag[i_b] and i_detection == 0:
+                                        # The manifold of the contact patch replaces the perturbations, as on the split
+                                        # path, which accepts it on the initial detection alone
                                         for i_c in range(n_contacts):
                                             # Ignore contact points if the number of contacts exceeds the limit.
                                             if i_c < collider_config.n_contacts_per_convex_pair:
-                                                contact_pos = gjk_state.contact_pos[i_c, i_b]
-                                                normal = gjk_state.normal[i_c, i_b]
-                                                contact_pos, contact_penetration = func_apply_smooth_refinement(
+                                                manifold_normal = gjk_state.normal[i_c, i_b]
+                                                manifold_pos, manifold_penetration = func_apply_smooth_refinement(
                                                     i_ga,
                                                     i_gb,
-                                                    normal,
+                                                    manifold_normal,
                                                     penetration,
-                                                    contact_pos,
+                                                    gjk_state.contact_pos[i_c, i_b],
                                                     ga_pos_current,
                                                     ga_quat_current,
                                                     gb_pos_current,
@@ -3479,9 +3481,9 @@ def func_convex_convex_contact(
                                                     i_gb,
                                                     i_b,
                                                     i_pair,
-                                                    normal,
-                                                    contact_pos,
-                                                    contact_penetration,
+                                                    manifold_normal,
+                                                    manifold_pos,
+                                                    manifold_penetration,
                                                     dyn_state,
                                                     collider_state,
                                                     dyn_info,
@@ -3491,10 +3493,7 @@ def func_convex_convex_contact(
                                                     errno=errno,
                                                 )
 
-                                        break
-                                    else:
-                                        contact_pos = gjk_state.contact_pos[0, i_b]
-                                        normal = gjk_state.normal[0, i_b]
+                                        is_manifold_done = True
 
             # Refine the unperturbed (i_detection == 0) contact here; perturbed contacts are refined inside
             # func_recompute_perturbed_contact after the perturbation is reverted, on the canonical (unperturbed) pose.
@@ -3517,55 +3516,57 @@ def func_convex_convex_contact(
                 is_col_0, normal_0, penetration_0, contact_pos_0 = is_col, normal, penetration, contact_pos
                 is_gjk_used_0 = is_gjk_used
                 if is_col_0:
-                    i_c_added = func_add_contact(
-                        i_ga,
-                        i_gb,
-                        i_b,
-                        i_pair,
-                        normal_0,
-                        contact_pos_0,
-                        penetration_0,
-                        dyn_state,
-                        collider_state,
-                        dyn_info,
-                        rigid_info,
-                        collider_info,
-                        use_atomic=False,
-                        errno=errno,
-                    )
-                    i_c_0 = i_c_added
-                    if multi_contact:
-                        # Perturb geom_a around two orthogonal axes to find multiple contacts
-                        axis_0, axis_1 = func_contact_orthogonals(
-                            i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
+                    # A manifold holds every contact of the pair, which contact 0 and the perturbations would repeat
+                    if not is_manifold_done:
+                        i_c_added = func_add_contact(
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            i_pair,
+                            normal_0,
+                            contact_pos_0,
+                            penetration_0,
+                            dyn_state,
+                            collider_state,
+                            dyn_info,
+                            rigid_info,
+                            collider_info,
+                            use_atomic=False,
+                            errno=errno,
                         )
-                        if qd.static(not rigid_config.enable_mujoco_compatibility):
-                            overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
-                            if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-                                overlap_axes, overlap_merge_tolerance = func_contact_overlap_axes(
-                                    i_ga,
-                                    i_gb,
-                                    i_b,
-                                    normal,
-                                    contact_pos,
-                                    axis_0,
-                                    axis_1,
-                                    ga_pos_original,
-                                    ga_quat_original,
-                                    gb_pos_original,
-                                    gb_quat_original,
-                                    overlap_axes,
-                                    collider_state,
-                                    dyn_info,
-                                    rigid_info,
-                                    collider_info,
-                                    support_field_info,
-                                    rigid_config,
-                                    collider_config,
-                                    geom_pair_scale,
-                                )
-                                tolerance = qd.min(tolerance, overlap_merge_tolerance)
-                        n_con = 1
+                        i_c_0 = i_c_added
+                        if multi_contact:
+                            # Perturb geom_a around two orthogonal axes to find multiple contacts
+                            axis_0, axis_1 = func_contact_orthogonals(
+                                i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
+                            )
+                            if qd.static(not rigid_config.enable_mujoco_compatibility):
+                                overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
+                                if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
+                                    overlap_axes, overlap_merge_tolerance = func_contact_overlap_axes(
+                                        i_ga,
+                                        i_gb,
+                                        i_b,
+                                        normal,
+                                        contact_pos,
+                                        axis_0,
+                                        axis_1,
+                                        ga_pos_original,
+                                        ga_quat_original,
+                                        gb_pos_original,
+                                        gb_quat_original,
+                                        overlap_axes,
+                                        collider_state,
+                                        dyn_info,
+                                        rigid_info,
+                                        collider_info,
+                                        support_field_info,
+                                        rigid_config,
+                                        collider_config,
+                                        geom_pair_scale,
+                                    )
+                                    tolerance = qd.min(tolerance, overlap_merge_tolerance)
+                            n_con = 1
 
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
                         collider_state.contact_cache.normal[i_pair, i_b] = normal
@@ -3668,6 +3669,8 @@ def func_convex_convex_contact(
                     collider_state.diff_contact_input.ref_id[i_c_added, i_b] = i_c_0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_detection
                     collider_state.diff_contact_input.valid[i_c_added, i_b] = 1
+            if is_manifold_done:
+                break
 
 
 @qd.func
@@ -4041,20 +4044,20 @@ def _func_multicontact_detect(
                             normal_local[n_con, i_3] = manifold_normal[i_3]
                         penetration_local[n_con, 0] = manifold_penetration
                         n_con = n_con + 1
+                    contact_pos, penetration = func_apply_smooth_refinement(
+                        i_ga,
+                        i_gb,
+                        normal,
+                        penetration,
+                        contact_pos,
+                        ga_pos_original,
+                        ga_quat_original,
+                        gb_pos_original,
+                        gb_quat_original,
+                        dyn_info,
+                        rigid_config,
+                    )
                     if not is_gjk_multi_done:
-                        contact_pos, penetration = func_apply_smooth_refinement(
-                            i_ga,
-                            i_gb,
-                            normal,
-                            penetration,
-                            contact_pos,
-                            ga_pos_original,
-                            ga_quat_original,
-                            gb_pos_original,
-                            gb_quat_original,
-                            dyn_info,
-                            rigid_config,
-                        )
                         contact0_normal = normal
                         contact0_pos = contact_pos
                         contact0_penetration = penetration
