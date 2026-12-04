@@ -1484,7 +1484,7 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
     Cell (r, c) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has the corners
     (r, c), (r + 1, c), (r, c + 1) and triangle 1 the corners (r + 1, c), (r, c + 1), (r + 1, c + 1).
     """
-    sh = collider_info.terrain_horizontal_scale[None]
+    sh = collider_info.terrain_cell_size[None]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_p in qd.static(range(3)):
         r_v = r + (i_sub + i_p) % 2
@@ -1506,7 +1506,7 @@ def func_terrain_height(point: qd.types.vector(3), collider_info: ColliderInfo) 
 
     A point past the samples takes the height of the plane of the nearest triangle.
     """
-    sh = collider_info.terrain_horizontal_scale[None]
+    sh = collider_info.terrain_cell_size[None]
     cell_r = (point[0] - collider_info.terrain_xyz_maxmin[3]) / sh
     cell_c = (point[1] - collider_info.terrain_xyz_maxmin[4]) / sh
     i_r = qd.max(qd.min(gs.qd_int(qd.floor(cell_r)), collider_info.terrain_rc[0] - 2), 0)
@@ -1945,7 +1945,7 @@ def func_contact_mpr_terrain(
     if not is_return:
         # The samples under the bounds span rows r_min to r_max and columns c_min to c_max, both included, which leaves
         # no cell when the bounds lie entirely past the last sample
-        sh = collider_info.terrain_horizontal_scale[None]
+        sh = collider_info.terrain_cell_size[None]
         r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
         r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
         c_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / sh))

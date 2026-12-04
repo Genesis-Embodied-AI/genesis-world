@@ -1309,7 +1309,7 @@ class Terrain(Morph):
     """A rigid terrain, whose surface is a height field sampled on a regular grid.
 
     The grid starts at the position of the morph and extends along +x and +y over 'size'. The surface is made of the
-    height field 'height_field' (see ``gs.options.terrain``) sampled every 'horizontal_scale', and
+    height field 'height_field' (see ``gs.options.terrain``) sampled every 'cell_size', and
     ``gs.options.terrain.TiledHeightField`` lays several of them out in tiles::
 
         gs.morphs.Terrain(
@@ -1342,9 +1342,9 @@ class Terrain(Morph):
         Whether to batch fixed vertices. This will allow setting env-specific poses to fixed geometries, at the cost of
         significantly increasing memory usage. Default to false. **This is only used for RigidEntity.**
     size : tuple of float, optional
-        The extent (m) of the terrain along x and y, each a multiple of 'horizontal_scale'. Defaults to the extent of
+        The extent (m) of the terrain along x and y, each a multiple of 'cell_size'. Defaults to the extent of
         the samples of a ``SampledHeightField``, and to (36.0, 36.0) otherwise.
-    horizontal_scale : float, optional
+    cell_size : float, optional
         The distance (m) between two neighbouring samples. A finer grid follows the height field more closely, at the
         cost of memory and collision checking growing with the number of samples. Defaults to 0.25.
     uv_scale : float, optional
@@ -1359,7 +1359,7 @@ class Terrain(Morph):
 
     batch_fixed_verts: StrictBool = False
     size: PositiveVec2FType | None = None
-    horizontal_scale: PositiveFloat = 0.25
+    cell_size: PositiveFloat = 0.25
     vertical_scale: PositiveFloat = 0.005
     uv_scale: PositiveFloat = 1.0
     height_field: terrain.HeightField = Field(
@@ -1387,6 +1387,11 @@ class Terrain(Morph):
             data.setdefault("seed", None)
         if "height_field" in data and data["height_field"] is None:
             del data["height_field"]
+        if "horizontal_scale" in data:
+            gs.logger.warning("'horizontal_scale' is deprecated. Use 'cell_size' instead.")
+            if "cell_size" in data:
+                gs.raise_exception("'horizontal_scale' is a deprecated alias of 'cell_size', so give only one of them.")
+            data["cell_size"] = data.pop("horizontal_scale")
         vertical_scale = data.get("vertical_scale")
         if vertical_scale is not None:
             gs.logger.warning("'vertical_scale' is deprecated. Give every height in meters instead.")
@@ -1468,23 +1473,28 @@ class Terrain(Morph):
     def model_post_init(self, context: Any) -> None:
         super().model_post_init(context)
         if isinstance(self.height_field, terrain.SampledHeightField):
-            size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.horizontal_scale).tolist())
+            size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.cell_size).tolist())
             if self.size is None:
                 self.size = size_samples
             elif not np.allclose(self.size, size_samples, atol=gs.EPS):
                 gs.raise_exception(f"'size' ({self.size}) differs from the extent of the samples ({size_samples}).")
         elif self.size is None:
             self.size = (36.0, 36.0)
-        if not all(mu.is_approx_multiple(size_axis, self.horizontal_scale) for size_axis in self.size):
-            gs.raise_exception(f"'size' ({self.size}) is no multiple of 'horizontal_scale' ({self.horizontal_scale}).")
-        self.height_field.check(self.n_samples, self.horizontal_scale)
+        if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in self.size):
+            gs.raise_exception(f"'size' ({self.size}) is no multiple of 'cell_size' ({self.cell_size}).")
+        self.height_field.check(self.n_samples, self.cell_size)
         if self.seed is None:
             self.seed = int(np.random.randint(2**31))
 
     @property
+    def horizontal_scale(self) -> float:
+        gs.logger.warning("'horizontal_scale' is deprecated. Use 'cell_size' instead.")
+        return self.cell_size
+
+    @property
     def n_samples(self) -> tuple[int, int]:
         """The number of samples of the grid along x and y."""
-        return tuple(round(size_axis / self.horizontal_scale) + 1 for size_axis in self.size)
+        return tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size)
 
 
 class USD(FileMorph):

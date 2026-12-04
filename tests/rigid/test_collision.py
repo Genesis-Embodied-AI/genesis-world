@@ -234,7 +234,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
         terrain_pos_world = R @ np.array([-BOX_HALF_EXTENT, -BOX_HALF_EXTENT, HEIGHT])
         scene.add_entity(
             morph=gs.morphs.Terrain(
-                horizontal_scale=2.0 * BOX_HALF_EXTENT,
+                cell_size=2.0 * BOX_HALF_EXTENT,
                 height_field=gs.options.terrain.SampledHeightField(heights=flat_hf),
                 pos=terrain_pos_world,
                 quat=tilt_quat,

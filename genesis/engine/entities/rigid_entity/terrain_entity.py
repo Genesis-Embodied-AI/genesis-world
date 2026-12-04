@@ -27,21 +27,20 @@ class TerrainEntity(RigidEntity):
         return self._desc.heights
 
     @property
-    def horizontal_scale(self) -> float:
+    def cell_size(self) -> float:
         """Distance between two samples of the grid in meters."""
-        return self._desc.horizontal_scale
+        return self._desc.cell_size
 
     @property
     def terrain_hf(self) -> np.ndarray:
-        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead.")
-        return self.heights
+        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead, in meters.")
+        # In units of the deprecated 'vertical_scale', which the second element of 'terrain_scale' gives
+        return self.heights / self.morph.vertical_scale
 
     @property
     def terrain_scale(self) -> np.ndarray:
-        gs.logger.warning(
-            "'terrain_scale' is deprecated. Use 'horizontal_scale' instead, every height being given in meters."
-        )
-        return np.array((self.horizontal_scale, self.morph.vertical_scale), dtype=gs.np_float)
+        gs.logger.warning("'terrain_scale' is deprecated. Use 'cell_size' instead, every height being given in meters.")
+        return np.array((self.cell_size, self.morph.vertical_scale), dtype=gs.np_float)
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

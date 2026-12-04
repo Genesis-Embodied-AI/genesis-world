@@ -336,12 +336,12 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_candidate_contacts)
 
-        terrain_heights_shape, terrain_horizontal_scale = (1, 1), 0.0
+        terrain_heights_shape, terrain_cell_size = (1, 1), 0.0
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
-                terrain_heights_shape, terrain_horizontal_scale = (
+                terrain_heights_shape, terrain_cell_size = (
                     geom.entity.heights.shape,
-                    geom.entity.horizontal_scale,
+                    geom.entity.cell_size,
                 )
                 break
 
@@ -364,7 +364,7 @@ class Collider:
                 max_collision_pairs_broad=max_collision_pairs_broad,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
-                terrain_horizontal_scale=terrain_horizontal_scale,
+                terrain_cell_size=terrain_cell_size,
                 mc_perturbation=self._mc_perturbation,
                 mc_tolerance=self._mc_tolerance,
                 diff_pos_tolerance=self._diff_pos_tolerance,
@@ -848,8 +848,8 @@ class Collider:
             rc = np.array(entity.heights.shape, dtype=gs.np_int)
             xyz_maxmin = np.array(
                 [
-                    rc[0] * entity.horizontal_scale,
-                    rc[1] * entity.horizontal_scale,
+                    rc[0] * entity.cell_size,
+                    rc[1] * entity.cell_size,
                     entity.heights.max(),
                     0,
                     0,
