@@ -1,9 +1,9 @@
 <!--  Thanks for sending a pull request!  Please:
 
-1. Follow our contributor guidelines:
-   https://github.com/Genesis-Embodied-AI/Genesis/blob/main/.github/contributing/PULL_REQUESTS.md
-2. Prepare your PR according to the "Submitting Code Changes"
-   section of https://github.com/Genesis-Embodied-AI/Genesis/blob/main/.github/contributing/PULL_REQUESTS.md
+1. Follow our contribution guide:
+   https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md
+2. Prepare your PR according to the "Contribute code"
+   section of https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md
 3. Provide a concise summary of your changes in the Title above
 4. Prefix the title according to the type of issue you are addressing. Use:
     - [BUG FIX] for non-breaking changes which fix an issue
@@ -41,7 +41,7 @@ see how your change affects other areas of the code, etc. -->
 
 <!--- Go over all the following points, and put an `x` in all the boxes that apply. -->
 - [ ] I read the **CONTRIBUTING** document.
-- [ ] I followed the `Submitting Code Changes` section of **CONTRIBUTING** document.
+- [ ] I followed the `Contribute code` section of **CONTRIBUTING** document.
 - [ ] I tagged the title correctly (including BUG FIX/FEATURE/MISC/BREAKING)
 - [ ] I updated the [documentation](https://github.com/Genesis-Embodied-AI/genesis-doc) accordingly or no change is needed.
 - [ ] I tested my changes and added instructions on how to test it for reviewers.

@@ -21,7 +21,7 @@ For more technical details, refer to our [blog post](https://genesis.ai/blog/the
 1. [What is Genesis World?](#what-is-genesis-world)
 2. [Catalogue](#catalogue)
 3. [Quick Installation](#quick-installation)
-4. [Contribution](#contributing-to-genesis)
+4. [Contributing](#contributing-to-genesis)
 5. [Support](#support)
 6. [License and Acknowledgments](#license-and-acknowledgments)
 7. [Citation](#citation)
@@ -169,13 +169,7 @@ uv run examples/rigid/single_franka.py
 
 ## Contributing to Genesis
 
-The Genesis project is an open and collaborative effort. We welcome all forms of contributions from the community, including:
-
-- **Pull requests** for new features or bug fixes.
-- **Bug reports** through GitHub Issues.
-- **Suggestions** to improve Genesis's usability.
-
-Refer to our [contribution guide](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/.github/contributing/PULL_REQUESTS.md) for more details.
+Genesis World is developed by a small team, and the needs of [Genesis AI](https://www.genesis.ai/) set its roadmap. The most useful contribution is a bug report with a minimal script that reproduces the bug. Before you open a pull request, open an issue and agree on the change with a maintainer. The [contribution guide](CONTRIBUTING.md) describes what we can accept, and everybody who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Support
 
