@@ -342,24 +342,29 @@ class _OrdinalIndex(_Selection):
 
 
 def _coerce_link(value: Any) -> Any:
-    # A name stands for the links of that name, an ordinal for the link of that ordinal, a selector of entities for all
-    # their links, a link of an entity for the link of its name in the entity of its name, and a sequence for the links
-    # of all its items
-    if isinstance(value, (list, tuple)):
-        if not value:
-            gs.raise_exception("Expecting at least one link.")
-        return reduce(operator.or_, map(_coerce_link, value))
+    # A name stands for the links of that name, and an ordinal for the link of that ordinal
     if isinstance(value, str):
         return Link.named(value)
     if isinstance(value, (int, np.integer)) and not isinstance(value, bool):
         return Link.at(int(value))
+    return value
+
+
+def _coerce_links(value: Any) -> Any:
+    # On top of '_coerce_link', a selector of entities stands for all their links, a link of an entity for the link of
+    # its name in the entity of its name, and a sequence for the links of all its items. The fields naming a link of the
+    # entity in scope ('roots', 'between_start') take '_coerce_link' alone, since these selectors name other entities.
+    if isinstance(value, (list, tuple)):
+        if not value:
+            gs.raise_exception("Expecting at least one link.")
+        return reduce(operator.or_, map(_coerce_links, value))
     if isinstance(value, gs.engine.entities.rigid_entity.rigid_link.KinematicLink):
         # Brackets match a literal glob character of a name (see 'Link.named')
         entity_name, link_name = (re.sub(r"[*?[]", r"[\g<0>]", name) for name in (value.entity.name, value.name))
         return Entity.named(entity_name).select(Link.named(link_name))
     if isinstance(value, _Selection) and not isinstance(value, _SolverLink):
         return Link._coerce(value)
-    return value
+    return _coerce_link(value)
 
 
 def _match_names(names: Sequence[str], keys_name: list[str], domain: str, *, hint: str = "") -> np.ndarray:
@@ -906,8 +911,8 @@ class Particle(_OrdinalIndex):
     lies outside of.
     """
 
-    links: Annotated[Link | None, BeforeValidator(_coerce_link)] = None
-    link: Annotated[Link | None, BeforeValidator(_coerce_link)] = None
+    links: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
+    link: Annotated[Link | None, BeforeValidator(_coerce_links)] = None
 
     def _get_selections(self) -> tuple[Any, ...]:
         return (self.ordinals, self.span, self.link, self.members)
