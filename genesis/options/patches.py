@@ -103,7 +103,9 @@ class Particle(_FrozenOptions):
     stiffness : float, optional
         The stiffness (N/m) of the critically damped spring pulling each attached particle toward its point of the link
         (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
-        lets it lag and sway behind the link as it moves. Default is 1e3.
+        lets it lag and sway behind the link as it moves. A skin much heavier than its links makes a stiff spring
+        unstable, since the links then take a reaction larger than they can follow within a substep: lower the stiffness
+        or the substep size if the rigid entity blows up. Default is 1e3.
     """
 
     attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
