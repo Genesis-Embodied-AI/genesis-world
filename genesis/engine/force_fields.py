@@ -190,9 +190,9 @@ class Point(ForceField):
         acc = self._strength * direction
 
         # flow
-        acc += (acc - vel) * self._flow
+        qd.atomic_add(acc, (acc - vel) * self._flow)
 
-        acc *= falloff
+        acc = acc * (falloff)
 
         return acc
 
@@ -338,7 +338,7 @@ class Vortex(ForceField):
 
         acceleration = falloff * (self._strength_perpendicular * perpendicular + self._strength_radial * radial)
 
-        acceleration -= self._damping * vel
+        qd.atomic_sub(acceleration, self._damping * vel)
 
         return acceleration
 
@@ -408,10 +408,10 @@ class Turbulence(ForceField):
             ],
             dt=gs.qd_float,
         )
-        acc *= self._strength
+        acc = acc * (self._strength)
 
         # flow
-        acc += (acc - vel) * self._flow
+        qd.atomic_add(acc, (acc - vel) * self._flow)
         return acc
 
     @property
@@ -457,7 +457,7 @@ class ForceFields:
         the particles of the solver, -1 for a point of no particle.
         """
         for i_ff in qd.static(range(len(self.fields))):
-            acc += self.fields[i_ff].get_acc(pos, vel, t, i_p)
+            qd.atomic_add(acc, self.fields[i_ff].get_acc(pos, vel, t, i_p))
         return acc
 
 
@@ -509,9 +509,9 @@ class PerlinNoiseField:
 
     @qd.func
     def _noise(self, x, y, z):
-        x *= self._frequency
-        y *= self._frequency
-        z *= self._frequency
+        x = x * (self._frequency)
+        y = y * (self._frequency)
+        z = z * (self._frequency)
 
         # Find unit cube that contains the point
         X = gs.qd_int(qd.floor(x)) & (self._wrap_size - 1)
@@ -519,9 +519,9 @@ class PerlinNoiseField:
         Z = gs.qd_int(qd.floor(z)) & (self._wrap_size - 1)
 
         # Find relative x, y, z of point in the cube
-        x -= qd.floor(x)
-        y -= qd.floor(y)
-        z -= qd.floor(z)
+        qd.atomic_sub(x, qd.floor(x))
+        qd.atomic_sub(y, qd.floor(y))
+        qd.atomic_sub(z, qd.floor(z))
 
         # Compute fade curves for each coordinate
         u = self._fade(x)

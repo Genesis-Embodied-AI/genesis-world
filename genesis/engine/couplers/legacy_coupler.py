@@ -1307,7 +1307,7 @@ def kernel_mpm_grid_op(
             #################### MPM grid op ####################
             # Momentum to velocity, then gravity
             vel_mpm = (1 / mass_cell) * mpm_state.grid.vel_in[i_x, i_y, i_z, i_b]
-            vel_mpm += mpm_info.substep_dt[None] * mpm_info.gravity[i_b]
+            qd.atomic_add(vel_mpm, mpm_info.substep_dt[None] * mpm_info.gravity[i_b])
 
             pos = (qd.Vector([i_x, i_y, i_z]) + mpm_info.grid_offset[None]) * mpm_info.dx[None]
             mass_mpm = mass_cell / mpm_info.particle_volume_scale[None]
@@ -1315,7 +1315,7 @@ def kernel_mpm_grid_op(
             # External force fields, each one integrated on its own
             for i_ff in qd.static(range(len(force_fields.fields))):
                 acc = force_fields.fields[i_ff].get_acc(pos, vel_mpm, sim_state.t[i_b], -1)
-                vel_mpm += acc * mpm_info.substep_dt[None]
+                qd.atomic_add(vel_mpm, acc * mpm_info.substep_dt[None])
 
             #################### MPM <-> Rigid ####################
             if qd.static(legacy_coupler_config.has_rigid_mpm):
@@ -1520,7 +1520,7 @@ def kernel_fem_surface_force(
 
                         mpm_weight = gs.qd_float(1.0)
                         for d in qd.static(range(3)):
-                            mpm_weight *= mpm_w[mpm_offset[d], d]
+                            mpm_weight = mpm_weight * (mpm_w[mpm_offset[d], d])
 
                         # FEM -> MPM, within one cell of the surface
                         mpm_grid_pos = (cell + mpm_info.grid_offset[None]) * dx
@@ -1528,8 +1528,8 @@ def kernel_fem_surface_force(
                         if is_cell_in_grid and signed_dist <= dx:
                             vel_out = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
                             mass_mpm_at_cell = mpm_weight * mpm_grid_mass
-                            vel_mpm += mpm_weight * vel_out
-                            mass_mpm += mass_mpm_at_cell
+                            qd.atomic_add(vel_mpm, mpm_weight * vel_out)
+                            qd.atomic_add(mass_mpm, mass_mpm_at_cell)
 
                             if mass_mpm_at_cell > rigid_info.EPS[None]:
                                 # The full mass of the cell, whereas mass_mpm_at_cell carries the weight of the vertex
@@ -1539,7 +1539,7 @@ def kernel_fem_surface_force(
                                 qd.atomic_add(
                                     mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b], delta_mpm_vel_at_cell
                                 )
-                                new_vel_fem_sv -= delta_mpm_vel_at_cell * mass_mpm_at_cell / mass_fem_sv
+                                qd.atomic_sub(new_vel_fem_sv, delta_mpm_vel_at_cell * mass_mpm_at_cell / mass_fem_sv)
 
                     # MPM -> FEM
                     if mass_mpm > rigid_info.EPS[None]:

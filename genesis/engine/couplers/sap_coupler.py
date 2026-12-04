@@ -1162,7 +1162,7 @@ class RigidFacesQuery(BoxQuery):
         for i in qd.static(range(4)):
             i_v = self.fem_info.elements.el2v[i_e][i]
             if (self.fem_state.vertices.pos[i_v, i_t] - pos_v0).dot(normal) > 0.0:
-                intersection_code |= 1 << i
+                qd.atomic_or(intersection_code, 1 << i)
         return intersection_code != 0 and intersection_code != 15
 
 
@@ -6261,9 +6261,10 @@ def accumulate_area_centroid(
     e1 = polygon_vertices[:, i - 1] - polygon_vertices[:, 0]
     e2 = polygon_vertices[:, i] - polygon_vertices[:, 0]
     area = 0.5 * e1.cross(e2).norm()
-    total_area += area
-    total_area_weighted_centroid += (
-        area * (polygon_vertices[:, 0] + polygon_vertices[:, i - 1] + polygon_vertices[:, i]) / 3.0
+    qd.atomic_add(total_area, area)
+    qd.atomic_add(
+        total_area_weighted_centroid,
+        (area * (polygon_vertices[:, 0] + polygon_vertices[:, i - 1] + polygon_vertices[:, i]) / 3.0),
     )
 
 
@@ -6463,11 +6464,11 @@ class FEMSelfContactHandler(BaseContactHandler):
                 i_v = fem_info.elements.el2v[i_a][i]
                 distance0[i] = (fem_state.vertices.pos[i_v, i_b] - x).dot(normal)  # signed distance
                 if distance0[i] > 0.0:
-                    intersection_code0 |= 1 << i
+                    qd.atomic_or(intersection_code0, 1 << i)
             for i in qd.static(range(4)):
                 i_v = fem_info.elements.el2v[i_q][i]
                 if (fem_state.vertices.pos[i_v, i_b] - x).dot(normal) > 0.0:
-                    intersection_code1 |= 1 << i
+                    qd.atomic_or(intersection_code1, 1 << i)
             # Fast check for whether both tets intersect with the plane
             if (
                 intersection_code0 == 0
@@ -7025,7 +7026,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             for i in qd.static(range(4)):
                 i_v = fem_info.elements.el2v[i_q][i]
                 if (fem_state.vertices.pos[i_v, i_b] - pos_v0).dot(normal) > 0.0:
-                    intersection_code |= 1 << i
+                    qd.atomic_or(intersection_code, 1 << i)
             if intersection_code == 0 or intersection_code == 15:
                 continue
 
@@ -7367,11 +7368,11 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 i_v = sap_info.rigid_volume_elems[i_a][i]
                 distance0[i] = (sap_state.rigid_volume_verts[i_v, i_b] - x).dot(normal)  # signed distance
                 if distance0[i] > 0.0:
-                    intersection_code0 |= 1 << i
+                    qd.atomic_or(intersection_code0, 1 << i)
             for i in qd.static(range(4)):
                 i_v = sap_info.rigid_volume_elems[i_q][i]
                 if (sap_state.rigid_volume_verts[i_v, i_b] - x).dot(normal) > 0.0:
-                    intersection_code1 |= 1 << i
+                    qd.atomic_or(intersection_code1, 1 << i)
             # Fast check for whether both tets intersect with the plane
             if (
                 intersection_code0 == 0

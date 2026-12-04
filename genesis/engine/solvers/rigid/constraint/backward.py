@@ -27,21 +27,21 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
         for i_d1 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
             acc = gs.qd_float(0.0)
             for i_d2 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-                acc += rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b]
-            constraint_state.bw_Ap[i_d1, i_b] += acc
+                qd.atomic_add(acc, rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b])
+            qd.atomic_add(constraint_state.bw_Ap[i_d1, i_b], acc)
 
     # tmp = J v
     for i_c in range(constraint_state.n_constraints[i_b]):
         jv = gs.qd_float(0.0)
         for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
             i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-            jv += constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
+            qd.atomic_add(jv, constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b])
         # only active constraints contribute
-        jv *= constraint_state.efc_D[i_c, i_b] * constraint_state.active[i_c, i_b]
+        jv = jv * (constraint_state.efc_D[i_c, i_b] * constraint_state.active[i_c, i_b])
         # out += J^T (D * J v)
         for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
             i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-            constraint_state.bw_Ap[i_d, i_b] += constraint_state.jac[i_c, i_d, i_b] * jv
+            qd.atomic_add(constraint_state.bw_Ap[i_d, i_b], constraint_state.jac[i_c, i_d, i_b] * jv)
 
 
 @qd.func
@@ -61,7 +61,7 @@ def func_solve_adjoint_u_cg_batch(
         constraint_state.bw_u[i_d, i_b] = 0.0
         constraint_state.bw_r[i_d, i_b] = constraint_state.dL_dqacc[i_d, i_b]
         constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b]
-        num += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
+        qd.atomic_add(num, constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b])
 
     # The stopping target is relative to the seed |g|^2: an absolute threshold either exits at a huge relative
     # residual when g is small (each backward substep shrinks the upstream gradient by roughly the loss scale) or,
@@ -77,20 +77,20 @@ def func_solve_adjoint_u_cg_batch(
         # alpha = (r,r)/(p,Ap)
         den = gs.qd_float(0.0)
         for i_d in range(n_dofs):
-            den += constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
+            qd.atomic_add(den, constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b])
         if den <= 0.0:
             break
         alpha = num / den
 
         # u += alpha p ; r -= alpha Ap
         for i_d in range(n_dofs):
-            constraint_state.bw_u[i_d, i_b] += alpha * constraint_state.bw_p[i_d, i_b]
-            constraint_state.bw_r[i_d, i_b] -= alpha * constraint_state.bw_Ap[i_d, i_b]
+            qd.atomic_add(constraint_state.bw_u[i_d, i_b], alpha * constraint_state.bw_p[i_d, i_b])
+            qd.atomic_sub(constraint_state.bw_r[i_d, i_b], alpha * constraint_state.bw_Ap[i_d, i_b])
 
         # beta = (r_new,r_new)/(r_old,r_old) ; p = r + beta p
         num_new = gs.qd_float(0.0)
         for i_d in range(n_dofs):
-            num_new += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
+            qd.atomic_add(num_new, constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b])
         beta = num_new / num
         num = num_new
         for i_d in range(n_dofs):
@@ -121,7 +121,7 @@ def kernel_solve_adjoint_u(
             dL_dJaref = -constraint_state.efc_D[i_c, i_b] * constraint_state.efc_force.grad[i_c, i_b]
             for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-                constraint_state.dL_dqacc[i_d, i_b] += constraint_state.jac[i_c, i_d, i_b] * dL_dJaref
+                qd.atomic_add(constraint_state.dL_dqacc[i_d, i_b], constraint_state.jac[i_c, i_d, i_b] * dL_dJaref)
 
     # Initialize u
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -187,8 +187,8 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             Jqacc = gs.qd_float(0.0)
             for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-                Ju += constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
-                Jqacc += constraint_state.jac[i_c, i_d, i_b] * constraint_state.qacc[i_d, i_b]
+                qd.atomic_add(Ju, constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_u[i_d, i_b])
+                qd.atomic_add(Jqacc, constraint_state.jac[i_c, i_d, i_b] * constraint_state.qacc[i_d, i_b])
             w = Jqacc - constraint_state.aref[i_c, i_b]
             # y = D \odot w
             y = constraint_state.efc_D[i_c, i_b] * w
@@ -248,10 +248,10 @@ def kernel_accumulate_constraint_solver_grads(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
     for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
-        dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.dL_dforce[i_d, i_b]
+        qd.atomic_add(dyn_state.dofs.qf_smooth.grad[i_d, i_b], constraint_state.dL_dforce[i_d, i_b])
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i, j, i_b in qd.ndrange(n_dofs, n_dofs, _B):
-        rigid_info.mass_mat.grad[i, j, i_b] += constraint_state.dL_dM[i, j, i_b]
+        qd.atomic_add(rigid_info.mass_mat.grad[i, j, i_b], constraint_state.dL_dM[i, j, i_b])
 
 
 # ---------------------------------------------------------------------------
@@ -401,8 +401,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
                         dL_d_jac_qvel = g_aref * d_aref_d_jac_qvel
 
                         # --- Propagate ---
-                        rigid_info.qpos.grad[i_q, i_b] += sign_f * dL_d_pos_delta
-                        dyn_state.dofs.vel.grad[i_d, i_b] += sign_f * dL_d_jac_qvel
+                        qd.atomic_add(rigid_info.qpos.grad[i_q, i_b], sign_f * dL_d_pos_delta)
+                        qd.atomic_add(dyn_state.dofs.vel.grad[i_d, i_b], sign_f * dL_d_jac_qvel)
 
 
 @qd.kernel(fastcache=True)
@@ -526,7 +526,7 @@ def kernel_manual_add_collision_constraints_bw(
 
                 dL_d_imp = g_aref * d_aref_d_imp + g_efc_D * d_efc_D_d_imp
                 dL_d_pen = g_aref * d_aref_d_pen_direct + dL_d_imp * d_imp_d_imp_x * d_imp_x_d_pen
-                g_pen += dL_d_pen
+                qd.atomic_add(g_pen, dL_d_pen)
                 dL_d_jac_qvel = g_aref * d_aref_d_jac_qvel
 
                 # d(jac_qvel)/d(vel[i_d]) = jac[n_con, i_d]: accumulate once per relevant dof recorded by the
@@ -534,7 +534,9 @@ def kernel_manual_add_collision_constraints_bw(
                 # twice (see _append_relevant_dof in solver.py).
                 for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                     i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                    dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    qd.atomic_add(
+                        dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    )
 
                 # Reverse jac[n_con, i_d] over the kinematic chain.
                 dL_dn = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -559,44 +561,44 @@ def kernel_manual_add_collision_constraints_bw(
                             )
 
                             # jac_contrib = (sign * vel_motion) . n
-                            dL_dn += g_jac * sign * vel_motion
+                            qd.atomic_add(dL_dn, g_jac * sign * vel_motion)
                             # dL/d(vel_motion)
                             g_vm = g_jac * sign * n
 
                             # vel_motion = cdof_vel - t_pos x cdof_ang
-                            dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
-                            dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
-                            g_pos += g_t_pos
-                            dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                            qd.atomic_add(g_pos, g_t_pos)
+                            qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_t_pos)
 
                         link = dyn_info.links.parent_idx[link_maybe_batch]
 
                 # n = d*friction - normal
-                g_normal += -dL_dn
+                qd.atomic_add(g_normal, -dL_dn)
                 g_d = dL_dn * friction
                 if i < 2:
-                    g_d1 += s_i * g_d
+                    qd.atomic_add(g_d1, s_i * g_d)
                 else:
-                    g_d2 += s_i * g_d
+                    qd.atomic_add(g_d2, s_i * g_d)
 
             # Reverse qd_orthogonals: d1 = b x normal, d2 = b, b = normalize(b_raw(normal)).
             dL_db = g_d2 + normal.cross(g_d1)
-            g_normal += g_d1.cross(b)
+            qd.atomic_add(g_normal, g_d1.cross(b))
             # b = b_raw / |b_raw|
             dL_db_raw = (dL_db - dL_db.dot(b) * b) / b_raw_norm
             # b_raw(normal) branch Jacobian
             if is_branch_a:
                 # b_raw = (-n0 n1, 1 - n1^2, -n2 n1)
-                g_normal[0] += dL_db_raw[0] * (-n1)
-                g_normal[1] += dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-2.0 * n1) + dL_db_raw[2] * (-n2)
-                g_normal[2] += dL_db_raw[2] * (-n1)
+                qd.atomic_add(g_normal[0], dL_db_raw[0] * (-n1))
+                qd.atomic_add(g_normal[1], dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-2.0 * n1) + dL_db_raw[2] * (-n2))
+                qd.atomic_add(g_normal[2], dL_db_raw[2] * (-n1))
             else:
                 # b_raw = (-n0 n2, -n1 n2, 1 - n2^2)
-                g_normal[0] += dL_db_raw[0] * (-n2)
-                g_normal[1] += dL_db_raw[1] * (-n2)
-                g_normal[2] += dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-n1) + dL_db_raw[2] * (-2.0 * n2)
+                qd.atomic_add(g_normal[0], dL_db_raw[0] * (-n2))
+                qd.atomic_add(g_normal[1], dL_db_raw[1] * (-n2))
+                qd.atomic_add(g_normal[2], dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-n1) + dL_db_raw[2] * (-2.0 * n2))
 
             for j in qd.static(range(3)):
                 collider_state.contact_data.pos.grad[i_col, i_b][j] = g_pos[j]
@@ -665,7 +667,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
 
                         g_aref = constraint_state.dL_daref[n_con, i_b]
                         # jac = 1.0 constant => dL/d_vel = dL/d_jac_qvel.
-                        dyn_state.dofs.vel.grad[i_d, i_b] += g_aref * (-b_coef)
+                        qd.atomic_add(dyn_state.dofs.vel.grad[i_d, i_b], g_aref * (-b_coef))
 
 
 @qd.func
@@ -683,8 +685,8 @@ def func_cddb_ang_bw(
     while i_l > -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
-            dyn_state.dofs.cdofd_ang.grad[i_d, i_b] += g_cddb_ang * dyn_state.dofs.vel[i_d, i_b]
-            dyn_state.dofs.vel.grad[i_d, i_b] += g_cddb_ang.dot(dyn_state.dofs.cdofd_ang[i_d, i_b])
+            qd.atomic_add(dyn_state.dofs.cdofd_ang.grad[i_d, i_b], g_cddb_ang * dyn_state.dofs.vel[i_d, i_b])
+            qd.atomic_add(dyn_state.dofs.vel.grad[i_d, i_b], g_cddb_ang.dot(dyn_state.dofs.cdofd_ang[i_d, i_b]))
         i_l = dyn_info.links.parent_idx[I_l]
 
 
@@ -725,19 +727,19 @@ def func_equality_jdotv_bw(
 
         # offset = anchor_pos - root_COM[link]
         g_anchor = g_offset
-        dyn_state.links.root_COM.grad[link, i_b] += -g_offset
-        dyn_state.links.cd_ang.grad[link, i_b] += g_cd_ang
-        dyn_state.links.cd_vel.grad[link, i_b] += g_cd_vel
+        qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_offset)
+        qd.atomic_add(dyn_state.links.cd_ang.grad[link, i_b], g_cd_ang)
+        qd.atomic_add(dyn_state.links.cd_vel.grad[link, i_b], g_cd_vel)
 
         # cddb_{ang,vel} = sum_d cdofd_{ang,vel}[d] * vel[d] over the ancestor chain
         i_l = link
         while i_l > -1:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
-                dyn_state.dofs.cdofd_ang.grad[i_d, i_b] += g_cddb_ang * dyn_state.dofs.vel[i_d, i_b]
-                dyn_state.dofs.cdofd_vel.grad[i_d, i_b] += g_cddb_vel * dyn_state.dofs.vel[i_d, i_b]
-                dyn_state.dofs.vel.grad[i_d, i_b] += g_cddb_ang.dot(dyn_state.dofs.cdofd_ang[i_d, i_b])
-                dyn_state.dofs.vel.grad[i_d, i_b] += g_cddb_vel.dot(dyn_state.dofs.cdofd_vel[i_d, i_b])
+                qd.atomic_add(dyn_state.dofs.cdofd_ang.grad[i_d, i_b], g_cddb_ang * dyn_state.dofs.vel[i_d, i_b])
+                qd.atomic_add(dyn_state.dofs.cdofd_vel.grad[i_d, i_b], g_cddb_vel * dyn_state.dofs.vel[i_d, i_b])
+                qd.atomic_add(dyn_state.dofs.vel.grad[i_d, i_b], g_cddb_ang.dot(dyn_state.dofs.cdofd_ang[i_d, i_b]))
+                qd.atomic_add(dyn_state.dofs.vel.grad[i_d, i_b], g_cddb_vel.dot(dyn_state.dofs.cdofd_vel[i_d, i_b]))
             i_l = dyn_info.links.parent_idx[I_l]
     return g_anchor
 
@@ -884,13 +886,13 @@ def kernel_manual_add_equality_constraints_bw(
                 dL_d_deriv = dL_d_jac_qvel * (-vel2) + g_jac2 * (-1.0)
 
                 # ---- Propagate ----
-                dyn_state.dofs.vel.grad[i_dof1, i_b] += dL_d_jac_qvel * jac1
+                qd.atomic_add(dyn_state.dofs.vel.grad[i_dof1, i_b], dL_d_jac_qvel * jac1)
                 # qpos1 enters only via pos (d_pos/d_pos1 = 1).
-                rigid_info.qpos.grad[i_qpos1, i_b] += dL_d_pos
+                qd.atomic_add(rigid_info.qpos.grad[i_qpos1, i_b], dL_d_pos)
                 if i_joint2 >= 0:
-                    dyn_state.dofs.vel.grad[i_dof2, i_b] += dL_d_jac_qvel * jac2
+                    qd.atomic_add(dyn_state.dofs.vel.grad[i_dof2, i_b], dL_d_jac_qvel * jac2)
                     # qpos2 enters via pos (d_pos/d_pos2 = -deriv) and deriv (d_deriv/d_diff).
-                    rigid_info.qpos.grad[i_qpos2, i_b] += dL_d_pos * (-deriv) + dL_d_deriv * d_deriv_d_diff
+                    qd.atomic_add(rigid_info.qpos.grad[i_qpos2, i_b], dL_d_pos * (-deriv) + dL_d_deriv * d_deriv_d_diff)
             elif dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.CONNECT:
                 # ----------------------------------------------------------
                 # CONNECT: 3 rows pin global_anchor1 == global_anchor2.
@@ -981,7 +983,9 @@ def kernel_manual_add_equality_constraints_bw(
                     # above for why the chain walk cannot accumulate this).
                     for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                         i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                        dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                        qd.atomic_add(
+                            dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                        )
 
                     # dL/d_pos_diff: (a) direct axis-i_3 term, (b) via penetration / imp.
                     g_pos_diff = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -1024,15 +1028,15 @@ def kernel_manual_add_equality_constraints_bw(
                                 g_vm[i_3] = g_jac_i3 * sign
 
                                 # vel_motion = cdof_vel - t_pos x cdof_ang
-                                dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
-                                dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
+                                qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], g_vm)
+                                qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                                 g_t_pos = -cdof_ang.cross(g_vm)
                                 # t_pos = anchor_pos - root_COM[link]
                                 if i_ab == 0:
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                                qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_t_pos)
 
                             link = dyn_info.links.parent_idx[link_maybe_batch]
 
@@ -1048,10 +1052,10 @@ def kernel_manual_add_equality_constraints_bw(
                 # ga = trans + R(quat) * anchor_local; anchor_local is model param.
                 g_quat1 = gu.qd_transform_by_quat_grad_quat(anchor1_local, quat1, g_ga1)
                 g_quat2 = gu.qd_transform_by_quat_grad_quat(anchor2_local, quat2, g_ga2)
-                dyn_state.links.pos.grad[link1_idx, i_b] += g_ga1
-                dyn_state.links.pos.grad[link2_idx, i_b] += g_ga2
-                dyn_state.links.quat.grad[link1_idx, i_b] += g_quat1
-                dyn_state.links.quat.grad[link2_idx, i_b] += g_quat2
+                qd.atomic_add(dyn_state.links.pos.grad[link1_idx, i_b], g_ga1)
+                qd.atomic_add(dyn_state.links.pos.grad[link2_idx, i_b], g_ga2)
+                qd.atomic_add(dyn_state.links.quat.grad[link1_idx, i_b], g_quat1)
+                qd.atomic_add(dyn_state.links.quat.grad[link2_idx, i_b], g_quat2)
             else:
                 # ----------------------------------------------------------
                 # WELD: 6 rows - 3 position + 3 orientation, all sharing
@@ -1188,7 +1192,9 @@ def kernel_manual_add_equality_constraints_bw(
                     # above for why the chain walk cannot accumulate this).
                     for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                         i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                        dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                        qd.atomic_add(
+                            dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                        )
 
                     # Chain walk (same shape as CONNECT pos chain):
                     g_anchor1_row = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -1218,14 +1224,14 @@ def kernel_manual_add_equality_constraints_bw(
                                 g_vm = gs.qd_vec3(0.0, 0.0, 0.0)
                                 g_vm[i_3] = g_jac_i3 * sign
 
-                                dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
-                                dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
+                                qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], g_vm)
+                                qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                                 g_t_pos = -cdof_ang.cross(g_vm)
                                 if i_ab == 0:
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                                qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_t_pos)
 
                             link = dyn_info.links.parent_idx[link_maybe_batch]
 
@@ -1262,8 +1268,9 @@ def kernel_manual_add_equality_constraints_bw(
                     # above for why the chain walk cannot accumulate this).
                     for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                         i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                        dyn_state.dofs.vel.grad[i_d, i_b] += (
-                            dL_d_jac_qvel_orient[i_3] * constraint_state.jac[n_con, i_d, i_b]
+                        qd.atomic_add(
+                            dyn_state.dofs.vel.grad[i_d, i_b],
+                            (dL_d_jac_qvel_orient[i_3] * constraint_state.jac[n_con, i_d, i_b]),
                         )
 
                 # Orientation chain walk: per i_d on chain, build g_quat3_d from
@@ -1315,7 +1322,7 @@ def kernel_manual_add_equality_constraints_bw(
                             g_jac_diff_r_d = gs.qd_vec3(g_v_padded[1], g_v_padded[2], g_v_padded[3])
 
                             # jac_diff_r_d = sign_chain  *  cdof_ang[i_d]
-                            dyn_state.dofs.cdof_ang.grad[i_d, i_b] += sign_chain * g_jac_diff_r_d
+                            qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], sign_chain * g_jac_diff_r_d)
 
                         link = dyn_info.links.parent_idx[link_maybe_batch]
 
@@ -1415,8 +1422,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # domega = omega1 - omega2; omega_c = links.cd_ang[link_c]
                 g_omega1 = g_omega1 + g_domega
                 g_omega2 = g_omega2 - g_domega
-                dyn_state.links.cd_ang.grad[link1_idx, i_b] += g_omega1
-                dyn_state.links.cd_ang.grad[link2_idx, i_b] += g_omega2
+                qd.atomic_add(dyn_state.links.cd_ang.grad[link1_idx, i_b], g_omega1)
+                qd.atomic_add(dyn_state.links.cd_ang.grad[link2_idx, i_b], g_omega2)
 
                 # inv_q2 = inv_quat(quat_body2): (w, x, y, z) -> (w, -x, -y, -z)
                 # => g_quat_body2 (from inv_q2 chain) = (g_inv_q2[0], -g_inv_q2[1], -g_inv_q2[2], -g_inv_q2[3])
@@ -1432,7 +1439,9 @@ def kernel_manual_add_equality_constraints_bw(
                 g_quat1_anchor = gu.qd_transform_by_quat_grad_quat(anchor1_local, quat_body1, g_ga1)
                 g_quat2_anchor = gu.qd_transform_by_quat_grad_quat(anchor2_local, quat_body2, g_ga2)
 
-                dyn_state.links.pos.grad[link1_idx, i_b] += g_ga1
-                dyn_state.links.pos.grad[link2_idx, i_b] += g_ga2
-                dyn_state.links.quat.grad[link1_idx, i_b] += g_quat1_anchor + g_quat1_from_q + g_quat1_bias
-                dyn_state.links.quat.grad[link2_idx, i_b] += g_quat2_anchor + g_quat2_from_inv + g_quat2_bias
+                qd.atomic_add(dyn_state.links.pos.grad[link1_idx, i_b], g_ga1)
+                qd.atomic_add(dyn_state.links.pos.grad[link2_idx, i_b], g_ga2)
+                qd.atomic_add(dyn_state.links.quat.grad[link1_idx, i_b], g_quat1_anchor + g_quat1_from_q + g_quat1_bias)
+                qd.atomic_add(
+                    dyn_state.links.quat.grad[link2_idx, i_b], g_quat2_anchor + g_quat2_from_inv + g_quat2_bias
+                )

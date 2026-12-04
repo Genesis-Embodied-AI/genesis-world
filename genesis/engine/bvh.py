@@ -505,7 +505,7 @@ def func_build_bvh(
             rank = 0
             for i_o in range(n_leaves):
                 if bvh_state.leaves_keys[i_t * n_leaves + i_o] < key:
-                    rank += 1
+                    qd.atomic_add(rank, 1)
             bvh_state.keys_scratch[i_t * n_leaves + rank] = key
         for i_k in range(n_trees * n_leaves):
             bvh_state.leaves_keys[i_k] = bvh_state.keys_scratch[i_k]
@@ -540,7 +540,7 @@ def func_build_bvh(
                         i_h = i_t * n_sort_chunks + i_c
                         count = bvh_state.sort_hist[i_h, i_d]
                         bvh_state.sort_hist[i_h, i_d] = total
-                        total += count
+                        qd.atomic_add(total, count)
             for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
                 i_h = i_t * n_sort_chunks + i_c
                 for i_a in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
@@ -582,15 +582,15 @@ def func_build_bvh(
         for _ in range(64):
             if _func_delta(i_t, i_n, i_n + length_max * direction, bvh_state) <= delta_min:
                 break
-            length_max *= 2
+            length_max = length_max * (2)
         length = 0
         step = length_max // 2
         for _ in range(64):
             if step == 0:
                 break
             if _func_delta(i_t, i_n, i_n + (length + step) * direction, bvh_state) > delta_min:
-                length += step
-            step //= 2
+                qd.atomic_add(length, step)
+            step = step // (2)
         j_leaf = i_n + length * direction
         # The split of the range, where the prefix shared by the whole node stops
         delta_node = _func_delta(i_t, i_n, j_leaf, bvh_state)
@@ -600,7 +600,7 @@ def func_build_bvh(
             if step == 0:
                 break
             if _func_delta(i_t, i_n, i_n + (split + step) * direction, bvh_state) > delta_node:
-                split += step
+                qd.atomic_add(split, step)
             step = (step + 1) // 2 if step > 1 else 0
         gamma = i_n + split * direction + qd.min(direction, 0)
         i_left = gamma + n_leaves - 1 if qd.min(i_n, j_leaf) == gamma else gamma
@@ -825,7 +825,7 @@ def func_bvh_traverse(
     inner_leaf_offset = 0
     inner_leaf_base = 0
     while n_stack > 0:
-        n_stack -= 1
+        qd.atomic_sub(n_stack, 1)
         i_n = stack[n_stack]
         # A node of a bottom-level tree is stacked as -2 - i_n
         is_top = i_n >= 0
@@ -862,11 +862,11 @@ def func_bvh_traverse(
                             inner_leaf_base = leaf_base_entered
                             inner_leaf_offset = visitor.instances.trees_leaf_offset[i_tree]
                             stack[n_stack] = -2 - visitor.instances.trees_root[i_tree]
-                            n_stack += 1
+                            qd.atomic_add(n_stack, 1)
                 else:
                     stack[n_stack] = tree.nodes_right[i_row, i_n]
                     stack[n_stack + 1] = i_left
-                    n_stack += 2
+                    qd.atomic_add(n_stack, 2)
             if qd.static(visitor.is_instance_level):
                 if not is_top:
                     i_left = visitor.instances.tree.nodes_left[0, i_n_node]
@@ -876,7 +876,7 @@ def func_bvh_traverse(
                     else:
                         stack[n_stack] = -2 - visitor.instances.tree.nodes_right[0, i_n_node]
                         stack[n_stack + 1] = -2 - i_left
-                        n_stack += 2
+                        qd.atomic_add(n_stack, 2)
     return bound
 
 

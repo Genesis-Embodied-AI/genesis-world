@@ -443,8 +443,8 @@ def sdf_func_true_grad(geom_idx, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFIn
             for i in qd.static(range(3)):
                 inc = pos_sdf
                 dec = pos_sdf
-                inc[i] += delta
-                dec[i] -= delta
+                qd.atomic_add(inc[i], delta)
+                qd.atomic_sub(dec[i], delta)
                 sdf_grad_sdf[i] = (
                     sdf_func_true_sdf(geom_idx, inc, sdf_info) - sdf_func_true_sdf(geom_idx, dec, sdf_info)
                 ) / (2 * delta)
@@ -505,9 +505,9 @@ def sdf_func_grad_world_local_consistent(
                 pos_cell = base + offset
                 w_xyz = 1 - qd.abs(pos_sdf - pos_cell)
                 val = sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
-                grad_mesh[0] += (2 * offset[0] - 1) * w_xyz[1] * w_xyz[2] * val / cs[0]
-                grad_mesh[1] += w_xyz[0] * (2 * offset[1] - 1) * w_xyz[2] * val / cs[1]
-                grad_mesh[2] += w_xyz[0] * w_xyz[1] * (2 * offset[2] - 1) * val / cs[2]
+                qd.atomic_add(grad_mesh[0], (2 * offset[0] - 1) * w_xyz[1] * w_xyz[2] * val / cs[0])
+                qd.atomic_add(grad_mesh[1], w_xyz[0] * (2 * offset[1] - 1) * w_xyz[2] * val / cs[1])
+                qd.atomic_add(grad_mesh[2], w_xyz[0] * w_xyz[1] * (2 * offset[2] - 1) * val / cs[2])
         grad_world = gu.qd_transform_by_quat(grad_mesh, geom_quat)
     return grad_world
 

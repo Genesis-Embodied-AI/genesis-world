@@ -48,7 +48,7 @@ class ElastoPlastic(Base):
             delta_gamma = epsilon_hat_norm - self.von_mises_yield_stress / (2 * self.mu)
 
             if delta_gamma > 0:  # Yields
-                epsilon -= (delta_gamma / epsilon_hat_norm) * epsilon_hat
+                qd.atomic_sub(epsilon, (delta_gamma / epsilon_hat_norm) * epsilon_hat)
                 S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
                 for d in qd.static(range(3)):
                     S_new[d, d] = qd.exp(epsilon[d])

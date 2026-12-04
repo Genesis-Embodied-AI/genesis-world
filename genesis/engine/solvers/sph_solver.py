@@ -856,7 +856,9 @@ def func_task_compute_non_pressure_forces(
             offset_ij, sph_info.support_radius[None], sph_info.kernel_norm[None], sph_info.kernel_dist_min[None]
         )
         curvature = -vol_j * (normal_j.normalized() - normal_i.normalized()).dot(grad_ij)
-        ret.acc += ret.surface_tension_i * curvature / sph_state.particles_reordered.rho[i_p, i_b] * normal_i
+        qd.atomic_add(
+            ret.acc, ret.surface_tension_i * curvature / sph_state.particles_reordered.rho[i_p, i_b] * normal_i
+        )
 
     # Viscosity, normalized by twice the dimension plus two. The pair takes the mean of the viscosities and of the
     # densities of both particles, so that the forces between them cancel and the viscosity conserves momentum.
@@ -864,15 +866,18 @@ def func_task_compute_non_pressure_forces(
     vel_ij = (sph_state.particles_reordered.vel[i_p, i_b] - sph_state.particles_reordered.vel[j_p, i_b]).dot(offset_ij)
     mu_ij = 0.5 * (ret.mu_i + sph_info.particles.mu[j_o])
     rho_ij = 0.5 * (ret.rho_i + sph_state.particles_reordered.rho[j_p, i_b])
-    ret.acc += (
-        viscosity_coef
-        * mu_ij
-        * (mass_j / rho_ij)
-        * vel_ij
-        / (dist**2 + sph_info.viscosity_eps[None])
-        * func_cubic_kernel_derivative(
-            offset_ij, sph_info.support_radius[None], sph_info.kernel_norm[None], sph_info.kernel_dist_min[None]
-        )
+    qd.atomic_add(
+        ret.acc,
+        (
+            viscosity_coef
+            * mu_ij
+            * (mass_j / rho_ij)
+            * vel_ij
+            / (dist**2 + sph_info.viscosity_eps[None])
+            * func_cubic_kernel_derivative(
+                offset_ij, sph_info.support_radius[None], sph_info.kernel_norm[None], sph_info.kernel_dist_min[None]
+            )
+        ),
     )
 
 
@@ -957,7 +962,7 @@ def func_task_compute_rho(i_p: int, j_p: int, i_b: int, ret: qd.template(), sph_
     ret.normal = ret.normal + particle_volume * kernel_grad
     ret.grad_sqr_sum = ret.grad_sqr_sum + (particle_volume * kernel_grad).norm_sqr()
     ret.drho = ret.drho + particle_volume * vel_ij.dot(kernel_grad)
-    ret.n_neighbors += 1
+    qd.atomic_add(ret.n_neighbors, 1)
 
 
 @qd.kernel(fastcache=True)
@@ -1063,12 +1068,16 @@ def func_task_compute_density_rate(
 ):
     vel_ij = sph_state.particles_reordered.vel[i_p, i_b] - sph_state.particles_reordered.vel[j_p, i_b]
     offset_ij = sph_state.particles_reordered.pos[i_p, i_b] - sph_state.particles_reordered.pos[j_p, i_b]
-    ret.drho += sph_info.particle_volume[None] * vel_ij.dot(
-        func_cubic_kernel_derivative(
-            offset_ij, sph_info.support_radius[None], sph_info.kernel_norm[None], sph_info.kernel_dist_min[None]
-        )
+    qd.atomic_add(
+        ret.drho,
+        sph_info.particle_volume[None]
+        * vel_ij.dot(
+            func_cubic_kernel_derivative(
+                offset_ij, sph_info.support_radius[None], sph_info.kernel_norm[None], sph_info.kernel_dist_min[None]
+            )
+        ),
     )
-    ret.n_neighbors += 1
+    qd.atomic_add(ret.n_neighbors, 1)
 
 
 @qd.func

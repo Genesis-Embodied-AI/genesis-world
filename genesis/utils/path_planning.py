@@ -433,7 +433,7 @@ class RRT(PathPlanner):
                     # add new node
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].configuration = steer_result
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = nearest_neighbor_idx
-                    self._rrt_tree_size[i_b] += 1
+                    qd.atomic_add(self._rrt_tree_size[i_b], 1)
 
                     # set the steer result and collision check for i_b
                     for i_q in range(self._entity.n_qs):
@@ -490,7 +490,7 @@ class RRT(PathPlanner):
                         i_b, obj_geom_start, obj_geom_end, ignore_geom_pairs, collider_state, is_plan_with_obj
                     )
                 if is_collision_detected:
-                    self._rrt_tree_size[i_b] -= 1
+                    qd.atomic_sub(self._rrt_tree_size[i_b], 1)
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].configuration = 0.0
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = -1
                 else:
@@ -798,7 +798,7 @@ class RRTConnect(PathPlanner):
                         self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = nearest_neighbor_idx
                     else:
                         self._rrt_node_info[self._rrt_tree_size[i_b], i_b].child_idx = nearest_neighbor_idx
-                    self._rrt_tree_size[i_b] += 1
+                    qd.atomic_add(self._rrt_tree_size[i_b], 1)
 
                     # set the steer result and collision check for i_b
                     for i_q in range(self._entity.n_qs):
@@ -857,7 +857,7 @@ class RRTConnect(PathPlanner):
                         i_b, obj_geom_start, obj_geom_end, ignore_geom_pairs, collider_state, is_plan_with_obj
                     )
                 if is_collision_detected:
-                    self._rrt_tree_size[i_b] -= 1
+                    qd.atomic_sub(self._rrt_tree_size[i_b], 1)
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].configuration = 0.0
                     if forward_pass:
                         self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = -1

@@ -398,7 +398,7 @@ def func_gjk_contact(
 
             gjk_state.contact_pos[n_contacts, i_b] = contact_pos
             gjk_state.normal[n_contacts, i_b] = normal
-            n_contacts += 1
+            qd.atomic_add(n_contacts, 1)
 
     gjk_state.n_contacts[i_b] = n_contacts
     # If there are no contacts, we set the penetration and is_col to 0
@@ -603,7 +603,7 @@ def func_gjk(
                 gjk_state.simplex_vertex.id2[n, i_b] = gjk_state.simplex_vertex.id2[j, i_b]
                 gjk_state.simplex_vertex.mink[n, i_b] = gjk_state.simplex_vertex.mink[j, i_b]
                 _lambda[n] = _lambda[j]
-                n += 1
+                qd.atomic_add(n, 1)
 
         # Should not occur
         if n < 1:
@@ -1272,11 +1272,11 @@ def func_safe_gjk(
                 gjk_state.simplex_vertex.id2[3, i_b] = id2
                 gjk_state.simplex_vertex.mink[3, i_b] = minkowski
                 gjk_state.simplex.nverts[i_b] = 4
-                n_iters += 1
+                qd.atomic_add(n_iters, 1)
         else:
             if stage == GJK_STAGE.VERTEX_SEARCH:
                 if not is_vertex_valid:
-                    i_search += 1
+                    qd.atomic_add(i_search, 1)
                     if i_search == 2:
                         # No valid vertex lies along either search direction
                         stage = GJK_STAGE.DONE
@@ -1310,8 +1310,8 @@ def func_safe_gjk(
                 gjk_state.simplex_vertex.id1[i_s, i_b] = id1
                 gjk_state.simplex_vertex.id2[i_s, i_b] = id2
                 gjk_state.simplex_vertex.mink[i_s, i_b] = minkowski
-                gjk_state.simplex.nverts[i_b] += 1
-                i_s += 1
+                qd.atomic_add(gjk_state.simplex.nverts[i_b], 1)
+                qd.atomic_add(i_s, 1)
                 stage = GJK_STAGE.ITERATE if i_s == 4 else GJK_STAGE.INITIAL_VERTEX
 
     if gjk_flag == GJK_RETURN_CODE.INTERSECT:
@@ -1608,12 +1608,12 @@ def func_safe_gjk_support(
         n_dir = dir
         if i > 0:
             j = i - 1
-            n_dir[0] += -(1.0 - 2.0 * (j & 1)) * EPS
-            n_dir[1] += -(1.0 - 2.0 * (j & 2)) * EPS
-            n_dir[2] += -(1.0 - 2.0 * (j & 4)) * EPS
+            qd.atomic_add(n_dir[0], -(1.0 - 2.0 * (j & 1)) * EPS)
+            qd.atomic_add(n_dir[1], -(1.0 - 2.0 * (j & 2)) * EPS)
+            qd.atomic_add(n_dir[2], -(1.0 - 2.0 * (j & 4)) * EPS)
 
         # First order normalization based on Taylor series is accurate enough
-        n_dir *= 2.0 - n_dir.dot(dir)
+        n_dir = n_dir * (2.0 - n_dir.dot(dir))
 
         # Use the current direction to find the support points.
         for j in range(2):
@@ -1705,12 +1705,14 @@ def func_count_support(
     """
     count = 1
     for i in range(2):
-        count *= count_support_driver(
-            i_ga if i == 0 else i_gb,
-            dir if i == 0 else -dir,
-            quat_a if i == 0 else quat_b,
-            dyn_info,
-            support_field_info,
+        count = count * (
+            count_support_driver(
+                i_ga if i == 0 else i_gb,
+                dir if i == 0 else -dir,
+                quat_a if i == 0 else quat_b,
+                dyn_info,
+                support_field_info,
+            )
         )
 
     return count

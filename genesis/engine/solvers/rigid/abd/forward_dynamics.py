@@ -904,7 +904,7 @@ def func_factor_mass_tree(
                 j_d = i_d - j_d_ - 1
                 a = rigid_info.mass_mat_L[i_d, j_d, i_b] * D_inv
                 for k_d in range(block_start, j_d + 1):
-                    rigid_info.mass_mat_L[j_d, k_d, i_b] -= a * rigid_info.mass_mat_L[i_d, k_d, i_b]
+                    qd.atomic_sub(rigid_info.mass_mat_L[j_d, k_d, i_b], a * rigid_info.mass_mat_L[i_d, k_d, i_b])
                 rigid_info.mass_mat_L[i_d, j_d, i_b] = a
 
             # FIXME: Diagonal coeffs of L are ignored in computations, so no need to update them.
@@ -2051,7 +2051,7 @@ def func_midpoint_free_body(
             I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
             augmentation = dyn_info.dofs.armature[I_d] + dyn_info.dofs.damping[I_d] * h
             if dyn_state.dofs.ctrl_mode[i_d, i_b] <= gs.CTRL_MODE.VELOCITY:
-                augmentation -= dyn_info.dofs.act_bias[I_d][2] * h
+                qd.atomic_sub(augmentation, dyn_info.dofs.act_bias[I_d][2] * h)
             if qd.static(j < 3):
                 aug_vel[j] = augmentation
             else:
@@ -2069,8 +2069,12 @@ def func_midpoint_free_body(
     for j_l in range(i_l, rigid_info.links_root_end[i_l]):
         J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
         if dyn_info.links.root_idx[J_l] == i_l:
-            ext_ang += dyn_state.links.cfrc_input_ang[j_l, i_b] + dyn_state.links.cfrc_external_ang[j_l, i_b]
-            ext_vel += dyn_state.links.cfrc_input_vel[j_l, i_b] + dyn_state.links.cfrc_external_vel[j_l, i_b]
+            qd.atomic_add(
+                ext_ang, dyn_state.links.cfrc_input_ang[j_l, i_b] + dyn_state.links.cfrc_external_ang[j_l, i_b]
+            )
+            qd.atomic_add(
+                ext_vel, dyn_state.links.cfrc_input_vel[j_l, i_b] + dyn_state.links.cfrc_external_vel[j_l, i_b]
+            )
     w_body = gs.qd_vec3(
         [
             dyn_state.dofs.vel[dof_start + 3, i_b],
@@ -2169,11 +2173,11 @@ def func_midpoint_free_body(
                     J = J - skew_r @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ du_dw)
                 delta = J.inverse() @ (-f)
                 step = gs.qd_float(1.0)
-                n_newton += 1
+                qd.atomic_add(n_newton, 1)
                 n_backtracks = 0
         else:
             step = 0.5 * step
-            n_backtracks += 1
+            qd.atomic_add(n_backtracks, 1)
         w_try = w_mid + step * delta
         if qd.static(not is_backward):
             if is_converged or n_newton == 100 or n_backtracks == 20:
