@@ -8,8 +8,7 @@ body:
       value: |
         Thanks for taking the time to report your bug! Before starting a new issue, make sure to read
         [contributing guidelines](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md) and
-        [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues)
-        for a similar one.
+        [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues).
   - type: textarea
     id: bug-description
     attributes:

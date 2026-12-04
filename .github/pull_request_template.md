@@ -20,7 +20,7 @@
 <!--- Describe your changes in detail -->
 
 ## Related Issue
-<!--- Link every related issue: `Resolves <issue-url>` when this pull request fully closes it, `Related to <issue-url>` otherwise.
+<!--- Write `Resolves <issue-url>` when this pull request fully closes it, `Related to <issue-url>` otherwise.
 Cf. https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue -->
 
 Resolves Genesis-Embodied-AI/genesis-world#<your-issue-number>
