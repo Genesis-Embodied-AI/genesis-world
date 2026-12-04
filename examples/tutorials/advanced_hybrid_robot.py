@@ -68,7 +68,7 @@ def main():
     trunk_links = [robot.get_link(name) for name in ("torso", "waist_lower", "pelvis")]
     belly_spec = gs.entities.MPM(
         morph=gs.morphs.Sphere(
-            pos=(0.05, 0.0, 1.03),
+            pos=(0.0, 0.0, 1.03),
             radius=0.33,
         ),
         material=skin_material,
