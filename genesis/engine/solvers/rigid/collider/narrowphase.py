@@ -1587,9 +1587,9 @@ def func_contact_mpr_terrain(
     triangle, or the single flat rectangle under bounds over samples of one height), the block_dim lanes of the block
     sharing the work, lane tid on slot i_scratch of the prism scratch and of mpr_state. The contacts are picked deepest
     first, one per face, and a first contact on a face spans the patch of that face: the points of the geom tilted about
-    it that rest on the face, and the ends of the patch where the face ends under the geom. A geom at rest on a plane
-    sampled by the terrain gets the contacts it would get from that plane, and the contacts are the same for any number
-    of lanes.
+    it that rest on the face, and the ends of the patch where the face ends under the geom. A geom resting on a plane
+    sampled by the terrain gets the patch of its base on that plane, and the contacts are the same for any number of
+    lanes.
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
@@ -1699,7 +1699,7 @@ def func_contact_mpr_terrain(
         # Under bounds over samples of one height, the terrain meets the geom as the half-space under that height, whose
         # contact is the lowest point of the geom along its normal. The half-space stands for the terrain only where
         # samples lie, so bounds reaching past the last row or column of samples are left to MPR, which sees the edge.
-        # It takes the same tolerance at the edge of the samples as the lookup of the tilted contacts below.
+        # It takes the same tolerance at the edge of the samples as func_terrain_face.
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
@@ -2084,9 +2084,14 @@ def func_contact_mpr_terrain(
                             plane_lane = qd.Vector(
                                 [su.qd_block_shuffle(plane_face[k], i_lane_kept) for k in qd.static(range(4))]
                             )
-                        is_kept = i_batch_ * block_dim + i_lane_kept < n_tilts or n_con - n_con_patch < 3
-                        if n_con < n_max and is_kept:
-                            # A tilted point stands on no solid, so that its position alone can make it redundant
+                        # A tilted point leaves a slot to the deepest contact while the patch holds fewer than two
+                        # points, so that a full pair still keeps the deepest contact of a patch it would need
+                        is_deepest = i_batch_ * block_dim + i_lane_kept == n_tilts
+                        n_patch = n_con - n_con_patch
+                        n_slots_min = 2 if not is_deepest and n_patch < 2 else 1
+                        if n_max - n_con >= n_slots_min and (not is_deepest or n_patch < 3):
+                            # A tilted point stands on no solid, so that its position alone can make it redundant. The
+                            # search filtered the deepest contact against the planes of the kept contacts already.
                             top_plane_none = qd.Vector.zero(gs.qd_float, 4)
                             is_redundant = func_is_terrain_contact_redundant(
                                 0,
