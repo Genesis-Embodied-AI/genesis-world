@@ -546,7 +546,7 @@ def func_mpr_contact_from_centers(
             if i_axis == 0 or extent > best_extent:
                 best_extent = extent
                 best_dir = direction
-            qd.atomic_add(i_axis, 1)
+            i_axis = i_axis + 1
             if i_axis == 3:
                 mpr_state.simplex_support.v[0, i_b] = best_dir * (10.0 * ccd_tol)
                 direction = -mpr_state.simplex_support.v[0, i_b].normalized()
@@ -628,7 +628,7 @@ def func_mpr_contact_from_centers(
                     vb = mpr_state.simplex_support.v[2, i_b] - mpr_state.simplex_support.v[0, i_b]
                     direction = va.cross(vb)
                     direction = direction.normalized()
-                    qd.atomic_add(n_trials, 1)
+                    n_trials = n_trials + 1
                     if n_trials == 15:
                         support_type = MPR_SUPPORT_TYPE.NONE
                         stage = MPR_STAGE.DONE
@@ -714,7 +714,7 @@ def func_mpr_contact_from_centers(
                 stage = MPR_STAGE.DONE
             else:
                 is_portal_expanded = True
-                qd.atomic_add(n_iters, 1)
+                n_iters = n_iters + 1
 
             if is_portal_expanded:
                 # The new support point replaces the portal vertex on the side of the origin it falls on

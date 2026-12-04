@@ -190,7 +190,7 @@ class Point(ForceField):
         acc = self._strength * direction
 
         # flow
-        qd.atomic_add(acc, (acc - vel) * self._flow)
+        acc = acc + (acc - vel) * self._flow
 
         acc = acc * falloff
 
@@ -338,7 +338,7 @@ class Vortex(ForceField):
 
         acceleration = falloff * (self._strength_perpendicular * perpendicular + self._strength_radial * radial)
 
-        qd.atomic_sub(acceleration, self._damping * vel)
+        acceleration = acceleration - self._damping * vel
 
         return acceleration
 
@@ -411,7 +411,7 @@ class Turbulence(ForceField):
         acc = acc * self._strength
 
         # flow
-        qd.atomic_add(acc, (acc - vel) * self._flow)
+        acc = acc + (acc - vel) * self._flow
         return acc
 
     @property
@@ -457,7 +457,7 @@ class ForceFields:
         the particles of the solver, -1 for a point of no particle.
         """
         for i_ff in qd.static(range(len(self.fields))):
-            qd.atomic_add(acc, self.fields[i_ff].get_acc(pos, vel, t, i_p))
+            acc = acc + self.fields[i_ff].get_acc(pos, vel, t, i_p)
         return acc
 
 
@@ -519,9 +519,9 @@ class PerlinNoiseField:
         Z = gs.qd_int(qd.floor(z)) & (self._wrap_size - 1)
 
         # Find relative x, y, z of point in the cube
-        qd.atomic_sub(x, qd.floor(x))
-        qd.atomic_sub(y, qd.floor(y))
-        qd.atomic_sub(z, qd.floor(z))
+        x = x - qd.floor(x)
+        y = y - qd.floor(y)
+        z = z - qd.floor(z)
 
         # Compute fade curves for each coordinate
         u = self._fade(x)

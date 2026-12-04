@@ -303,7 +303,7 @@ def _func_support_sphere(
     v_ = qd.Vector.zero(gs.qd_float, 3)
     vid = -1
     if not shrink:
-        qd.atomic_add(v, d * sphere_radius)
+        v = v + d * sphere_radius
 
         # Local position of the support point
         local_d = gu.qd_inv_transform_by_quat(d, quat)
@@ -420,7 +420,7 @@ def _func_support_box(
         dt=gs.qd_float,
     )
     vid = (v_[0] > 0.0) * 1 + (v_[1] > 0.0) * 2 + (v_[2] > 0.0) * 4
-    qd.atomic_add(vid, dyn_info.geoms.vert_start[i_g])
+    vid = vid + dyn_info.geoms.vert_start[i_g]
     v = gu.qd_transform_by_trans_quat_fast(v_, pos, quat)
     return v, v_, vid
 
@@ -449,7 +449,7 @@ def _func_count_supports_mesh(i_g: int, d_mesh: qd.types.vector(3), support_fiel
         if dot > dot_max:
             dot_max = dot
         elif dot == dot_max:
-            qd.atomic_add(count, 1)
+            count = count + 1
     i_s_start = support_field_info.support_list_start[i_cell]
     i_s_end = support_field_info.support_list_start[i_cell + 1]
     for i_s in range(i_s_start, i_s_end):
@@ -458,7 +458,7 @@ def _func_count_supports_mesh(i_g: int, d_mesh: qd.types.vector(3), support_fiel
             count = 1
             dot_max = dot
         elif dot == dot_max:
-            qd.atomic_add(count, 1)
+            count = count + 1
 
     return count
 

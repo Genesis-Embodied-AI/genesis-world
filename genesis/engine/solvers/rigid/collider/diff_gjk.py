@@ -158,7 +158,7 @@ def func_gjk_contact(
                         rigid_config,
                         collider_config,
                     )
-                    qd.atomic_sub(max_epa_iter, num_iter)
+                    max_epa_iter = max_epa_iter - num_iter
 
                     if i_f == -1:
                         break
@@ -350,7 +350,7 @@ def func_gjk_contact(
             gjk_state.diff_contact_input.ref_penetration[insert_id, i_b] = penetration
 
         if insert_id == n_contacts:
-            qd.atomic_add(n_contacts, 1)
+            n_contacts = n_contacts + 1
 
         if n_contacts >= gjk_info.max_contacts_per_pair[None]:
             break
@@ -398,7 +398,7 @@ def func_extended_epa(
     k = 0
     converged = False
     while k < max_iter:
-        qd.atomic_add(k, 1)
+        k = k + 1
 
         # Find the polytope face with the smallest distance to the origin
         lower2 = gjk_info.FLOAT_MAX_SQ[None]

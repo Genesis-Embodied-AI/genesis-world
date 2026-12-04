@@ -1165,13 +1165,9 @@ def func_gather_particles(
                                 )
                             if qd.static(is_g2p_backward):
                                 dpos = offset.cast(gs.qd_float) - fx
-                                qd.atomic_add(
-                                    momentum,
-                                    weight
-                                    * (
-                                        mpm_state.particles.vel_tmp.grad[i_p, i_b]
-                                        + 4 * mpm_info.inv_dx[None] * (mpm_state.particles.C_next.grad[i_p, i_b] @ dpos)
-                                    ),
+                                momentum = momentum + weight * (
+                                    mpm_state.particles.vel_tmp.grad[i_p, i_b]
+                                    + 4 * mpm_info.inv_dx[None] * (mpm_state.particles.C_next.grad[i_p, i_b] @ dpos)
                                 )
                             else:
                                 is_separated = False
@@ -1183,15 +1179,11 @@ def func_gather_particles(
                                 if not is_separated:
                                     mass = mpm_info.particles.mass[i_p]
                                     dpos = (offset.cast(gs.qd_float) - fx) * mpm_info.dx[None]
-                                    qd.atomic_add(
-                                        momentum,
-                                        weight
-                                        * (
-                                            mass * mpm_state.particles.vel[i_p, i_b]
-                                            + mpm_state.particles.affine[i_p, i_b] @ dpos
-                                        ),
+                                    momentum = momentum + weight * (
+                                        mass * mpm_state.particles.vel[i_p, i_b]
+                                        + mpm_state.particles.affine[i_p, i_b] @ dpos
                                     )
-                                    qd.atomic_add(mass_cell, weight * mass)
+                                    mass_cell = mass_cell + weight * mass
                                 if not mpm_info.particles.is_free[i_p]:
                                     is_fixed = True
             if qd.static(is_g2p_backward):
@@ -1348,8 +1340,8 @@ def func_gather_grid_velocity(
                         is_exact=mpm_config.is_deterministic,
                     )
 
-        qd.atomic_add(vel, weight * grid_vel)
-        qd.atomic_add(C, 4 * inv_dx * weight * grid_vel.outer_product(dpos))
+        vel = vel + weight * grid_vel
+        C = C + 4 * inv_dx * weight * grid_vel.outer_product(dpos)
     return vel, C
 
 
@@ -1445,8 +1437,8 @@ def kernel_transfer_grid_to_particles_grad(
                     ]
                 )
                 C_grad_dpos = C_grad @ dpos
-                qd.atomic_add(fx_grad, (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(C_grad_dpos)) * weight_grad)
-                qd.atomic_sub(fx_grad, 4 * inv_dx * weight * (C_grad.transpose() @ grid_vel))
+                fx_grad = fx_grad + (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(C_grad_dpos)) * weight_grad
+                fx_grad = fx_grad - 4 * inv_dx * weight * (C_grad.transpose() @ grid_vel)
                 if qd.static(not mpm_config.is_deterministic):
                     qd.atomic_add(
                         mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b],

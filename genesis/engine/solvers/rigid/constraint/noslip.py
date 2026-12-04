@@ -122,7 +122,7 @@ def func_dot_row(
     s = gs.qd_float(0.0)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
-        qd.atomic_add(s, jac[i_row, i_d, i_b] * vec[i_d, i_col])
+        s = s + jac[i_row, i_d, i_b] * vec[i_d, i_col]
     return s
 
 
@@ -393,7 +393,7 @@ def func_noslip_update_row(
                 for j in qd.static(range(2)):
                     bc[j] = res[j]
                     for k in qd.static(range(2)):
-                        qd.atomic_sub(bc[j], Ac[j * 2 + k] * old_force[k])
+                        bc[j] = bc[j] - Ac[j * 2 + k] * old_force[k]
                 mid = 0.5 * (constraint_state.efc_force[j_efc, i_b] + constraint_state.efc_force[j_efc + 1, i_b])
                 y = 0.5 * (constraint_state.efc_force[j_efc, i_b] - constraint_state.efc_force[j_efc + 1, i_b])
                 K1 = Ac[0] + Ac[3] - Ac[1] - Ac[2]
@@ -493,24 +493,12 @@ def func_noslip_batch(
                         is_own_row = constraint_state.noslip_rows_color[i_c, i_b] == i_color
                     if is_own_row:
                         if i_iter == 0:
-                            qd.atomic_add(
-                                improvement,
-                                (0.5 * constraint_state.efc_force[i_c, i_b] ** 2 * constraint_state.diag[i_c, i_b]),
+                            improvement = (
+                                improvement
+                                + 0.5 * constraint_state.efc_force[i_c, i_b] ** 2 * constraint_state.diag[i_c, i_b]
                             )
-                        qd.atomic_sub(
-                            improvement,
-                            func_noslip_update_row(
-                                i_c,
-                                i_b,
-                                i_b * _K + tid,
-                                ne,
-                                nf,
-                                const_start,
-                                const_end,
-                                EPS,
-                                constraint_state,
-                                rigid_info,
-                            ),
+                        improvement = improvement - func_noslip_update_row(
+                            i_c, i_b, i_b * _K + tid, ne, nf, const_start, const_end, EPS, constraint_state, rigid_info
                         )
             if qd.static(rigid_config.enable_cooperative_noslip):
                 qd.simt.block.sync()
@@ -625,8 +613,8 @@ def func_cost_change(
             delta[i] = force[force_start + i, i_b] - old_force[i]
         for i in range(dim):
             for j in range(dim):
-                qd.atomic_add(change, 0.5 * Ac[i * dim + j] * delta[i] * delta[j])
-            qd.atomic_add(change, delta[i] * res[i])
+                change = change + 0.5 * Ac[i * dim + j] * delta[i] * delta[j]
+            change = change + delta[i] * res[i]
     if change > eps:
         for i in range(dim):
             force[force_start + i, i_b] = old_force[i]

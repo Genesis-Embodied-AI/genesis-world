@@ -287,7 +287,9 @@ def _func_kinematic_spring_damper(
 
             vn_dot = rel_vel_local.dot(contact_normal_local)
             v_t_local = rel_vel_local - contact_normal_local * vn_dot
-            qd.atomic_add(force_local, contact_normal_local * (normal_damping * s * vn_dot) - shear_scalar * v_t_local)
+            force_local = force_local + (
+                contact_normal_local * (normal_damping * s * vn_dot) - shear_scalar * v_t_local
+            )
 
             rel_ang_world = dyn_state.links.cd_ang[contact_link, i_b] - sensor_cd_ang
             omega_n = rel_ang_world.dot(contact_normal)

@@ -281,7 +281,7 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
         i_e = gjk_state.polytope_horizon_stack.edge_idx[top - 1, i_b]
         i_v = gjk_state.polytope_faces.verts_idx[i_f, i_b][0]
         v = gjk_state.polytope_verts.mink[i_v, i_b]
-        qd.atomic_sub(top, 1)
+        top = top - 1
 
         # If the face is already deleted, skip it
         is_deleted = gjk_state.polytope_faces.map_idx[i_f, i_b] == -2
@@ -333,7 +333,7 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
 
                     gjk_state.polytope_horizon_stack.face_idx[top, i_b] = adj_face_idx
                     gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = adj_edge_idx
-                    qd.atomic_add(top, 1)
+                    top = top + 1
         else:
             # If not visible, add the edge to the horizon.
             flag = func_add_edge_to_horizon(i_b, i_f, i_e, gjk_state)

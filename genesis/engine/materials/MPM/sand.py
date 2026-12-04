@@ -75,9 +75,9 @@ class Sand(Base):
         log_S_sum = gs.qd_float(0.0)
         center = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i in qd.static(range(3)):
-            qd.atomic_add(log_S_sum, qd.log(S[i, i]))
+            log_S_sum = log_S_sum + qd.log(S[i, i])
             center[i, i] = 2.0 * self.mu * qd.log(S[i, i]) * (1 / S[i, i])
         for i in qd.static(range(3)):
-            qd.atomic_add(center[i, i], self.lam * log_S_sum * (1 / S[i, i]))
+            center[i, i] = center[i, i] + self.lam * log_S_sum * (1 / S[i, i])
         stress = U @ center @ V.transpose() @ F_new.transpose()
         return stress

@@ -909,7 +909,7 @@ def func_contact_heapsort(i_b: int, i_o_start: int, i_o_end: int, collider_state
                 if i_cmp == 1 or i_child + 1 < n_heap:
                     is_after = func_contact_is_after(i_b, i_x, i_y, collider_state, order)
                 if i_cmp == 0 and is_after:
-                    qd.atomic_add(i_child, 1)
+                    i_child = i_child + 1
                     i_c = i_s
             if is_after:
                 func_contact_order_set(i_b, i_o_start + i_root, i_c, collider_state, order)
@@ -1080,7 +1080,7 @@ def func_contact_group_by_normal(
         if i_cb_patch_ < 0:
             i_cb_patch_ = i_cb - i_cb_start
             collider_state.contact_hull_stack[i_cb_start + n_patches, i_b] = i_cb_patch_
-            qd.atomic_add(n_patches, 1)
+            n_patches = n_patches + 1
         collider_state.contact_sort_key[i_pc, i_b] = i_cb_patch_
     i_cb_out = i_cb_start
     for i_patch in range(n_patches):
@@ -1089,7 +1089,7 @@ def func_contact_group_by_normal(
             i_pc = collider_state.contact_sort_idx[i_cb, i_b]
             if qd.cast(collider_state.contact_sort_key[i_pc, i_b], gs.qd_int) == i_cb_head_:
                 collider_state.contact_lex_idx[i_cb_out, i_b] = i_pc
-                qd.atomic_add(i_cb_out, 1)
+                i_cb_out = i_cb_out + 1
     for i_cb in range(i_cb_start, i_cb_end):
         collider_state.contact_sort_idx[i_cb, i_b] = collider_state.contact_lex_idx[i_cb, i_b]
 
@@ -1168,7 +1168,7 @@ def func_contact_support_hull(
                 cross_lhs = dir_t[0] * dir_p[1]
                 cross_rhs = dir_t[1] * dir_p[0]
                 if cross_lhs - cross_rhs <= 2.0 * eps * (qd.abs(cross_lhs) + qd.abs(cross_rhs)):
-                    qd.atomic_sub(n_hull, 1)
+                    n_hull = n_hull - 1
                     i_ht = i_hs
                     if n_hull >= 2:
                         i_hs = collider_state.contact_hull_stack[i_cb_start + n_hull - 2, i_b]
@@ -1195,8 +1195,8 @@ def func_contact_support_hull(
     for i_h in range(n_hull):
         pos_p = func_contact_hull_vertex_pos(i_b, i_cb_start, i_h, n_hull, collider_state)
         pos_n = func_contact_hull_vertex_pos(i_b, i_cb_start, i_h + 1, n_hull, collider_state)
-        qd.atomic_add(hull_area_2, pos_p[0] * pos_n[1] - pos_p[1] * pos_n[0])
-        qd.atomic_add(hull_perimeter, (pos_n - pos_p).norm())
+        hull_area_2 = hull_area_2 + (pos_p[0] * pos_n[1] - pos_p[1] * pos_n[0])
+        hull_perimeter = hull_perimeter + (pos_n - pos_p).norm()
         dir_in, dir_out = pos_p - pos_prev, pos_n - pos_p
         area_corner = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
         if n_hull <= 2 or area_corner > rounding * (dir_in.norm() + dir_out.norm()):
@@ -1284,7 +1284,7 @@ def func_contact_support_hull(
                 i_c = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
                 if i_c >= 0:
                     collider_state.contact_hull_stack[i_cb_start + n_left, i_b] = i_c
-                    qd.atomic_add(n_left, 1)
+                    n_left = n_left + 1
             is_converged = n_left == n_kept
             n_kept = n_left
     return n_kept, i_cb_deepest
@@ -1431,8 +1431,8 @@ def func_clamp_prune_contacts(
                             sign = gs.qd_float(1.0)
                             if normal_ref.dot(normal_c) < 0.0:
                                 sign = -1.0
-                            qd.atomic_add(mean_normal, sign * normal_c)
-                            qd.atomic_add(centroid, collider_state.contact_data.pos[i_pc, i_b])
+                            mean_normal = mean_normal + sign * normal_c
+                            centroid = centroid + collider_state.contact_data.pos[i_pc, i_b]
                         centroid = centroid * (1.0 / n_cb)
                         mean_normal_norm = mean_normal.norm()
 
@@ -1765,7 +1765,7 @@ def func_clamp_prune_contacts_coop(
                         if tid == 0:
                             sh_patch_start[n_patches_round] = i_cb_start
                             sh_patch_end[n_patches_round] = i_cb_end
-                        qd.atomic_add(n_patches_round, 1)
+                        n_patches_round = n_patches_round + 1
                         i_cb_start = i_cb_end
                     if tid == 0:
                         sh_round[0] = n_patches_round
@@ -1795,9 +1795,9 @@ def func_clamp_prune_contacts_coop(
                                 sign = gs.qd_float(1.0)
                                 if normal_ref.dot(normal_c) < 0.0:
                                     sign = -1.0
-                                qd.atomic_add(mean_normal_l, sign * normal_c)
-                                qd.atomic_add(centroid_l, collider_state.contact_data.pos[i_pc, i_b])
-                                qd.atomic_add(i_cb_, _K)
+                                mean_normal_l = mean_normal_l + sign * normal_c
+                                centroid_l = centroid_l + collider_state.contact_data.pos[i_pc, i_b]
+                                i_cb_ = i_cb_ + _K
 
                             mean_normal = qd.Vector.zero(gs.qd_float, 3)
                             centroid = qd.Vector.zero(gs.qd_float, 3)
@@ -1831,7 +1831,7 @@ def func_clamp_prune_contacts_coop(
                                     radius_sq = delta.norm_sqr() - depth * depth
                                     if radius_sq > max_radius_sq_l:
                                         max_radius_sq_l = radius_sq
-                                    qd.atomic_add(i_cb_, _K)
+                                    i_cb_ = i_cb_ + _K
 
                                 max_depth = su.qd_block_max(max_depth_l)
                                 max_in_plane_r2 = su.qd_block_max(max_radius_sq_l)
@@ -1851,14 +1851,14 @@ def func_clamp_prune_contacts_coop(
                                     delta = collider_state.contact_data.pos[i_pc, i_b] - centroid
                                     collider_state.contact_sort_key[i_cb_, i_b] = delta.dot(axis_u)
                                     collider_state.contact_proj_v[i_cb_, i_b] = delta.dot(axis_v)
-                                    qd.atomic_add(i_cb_, _K)
+                                    i_cb_ = i_cb_ + _K
 
                                 # COOP mark-drop: stride writes to contact_keep[i_pc].
                                 i_cb_ = i_cb_start_p + tid
                                 while i_cb_ < i_cb_end_p:
                                     i_pc = collider_state.contact_sort_idx[i_cb_, i_b]
                                     collider_state.contact_keep[i_pc, i_b] = 0
-                                    qd.atomic_add(i_cb_, _K)
+                                    i_cb_ = i_cb_ + _K
 
                                 # COOP lexicographic order of the projections (see func_contact_support_hull): each lane
                                 # ranks its contacts among those of the bucket
@@ -1874,9 +1874,9 @@ def func_clamp_prune_contacts_coop(
                                         if pos_ur < pos_u or (
                                             pos_ur <= pos_u and (pos_vr < pos_v or (pos_vr <= pos_v and i_cr < i_cb_))
                                         ):
-                                            qd.atomic_add(i_lex, 1)
+                                            i_lex = i_lex + 1
                                     collider_state.contact_lex_idx[i_lex, i_b] = i_cb_
-                                    qd.atomic_add(i_cb_, _K)
+                                    i_cb_ = i_cb_ + _K
 
                                 # SYNC between coop writes (sort_key, proj_v, lex_idx, contact_keep[i_pc]) and the hull
                                 # build that reads them.
@@ -1967,7 +1967,7 @@ def func_clamp_prune_contacts_coop(
                     i_rank_incl, n_kept = su.qd_block_scan(is_kept)
                     if is_kept != 0:
                         collider_state.contact_sort_idx[i_cw + i_rank_incl - 1, i_b] = i_pc
-                    qd.atomic_add(i_cw, n_kept)
+                    i_cw = i_cw + n_kept
                 if tid == 0:
                     collider_state.n_contacts[i_b] = i_cw
 

@@ -27,7 +27,7 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
         for i_d1 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
             acc = gs.qd_float(0.0)
             for i_d2 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-                qd.atomic_add(acc, rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b])
+                acc = acc + rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b]
             qd.atomic_add(constraint_state.bw_Ap[i_d1, i_b], acc)
 
     # tmp = J v
@@ -35,7 +35,7 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
         jv = gs.qd_float(0.0)
         for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
             i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-            qd.atomic_add(jv, constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b])
+            jv = jv + constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
         # only active constraints contribute
         jv = jv * (constraint_state.efc_D[i_c, i_b] * constraint_state.active[i_c, i_b])
         # out += J^T (D * J v)
@@ -61,7 +61,7 @@ def func_solve_adjoint_u_cg_batch(
         constraint_state.bw_u[i_d, i_b] = 0.0
         constraint_state.bw_r[i_d, i_b] = constraint_state.dL_dqacc[i_d, i_b]
         constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b]
-        qd.atomic_add(num, constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b])
+        num = num + constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
 
     # The stopping target is relative to the seed |g|^2: an absolute threshold either exits at a huge relative
     # residual when g is small (each backward substep shrinks the upstream gradient by roughly the loss scale) or,
@@ -77,7 +77,7 @@ def func_solve_adjoint_u_cg_batch(
         # alpha = (r,r)/(p,Ap)
         den = gs.qd_float(0.0)
         for i_d in range(n_dofs):
-            qd.atomic_add(den, constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b])
+            den = den + constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
         if den <= 0.0:
             break
         alpha = num / den
@@ -90,7 +90,7 @@ def func_solve_adjoint_u_cg_batch(
         # beta = (r_new,r_new)/(r_old,r_old) ; p = r + beta p
         num_new = gs.qd_float(0.0)
         for i_d in range(n_dofs):
-            qd.atomic_add(num_new, constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b])
+            num_new = num_new + constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
         beta = num_new / num
         num = num_new
         for i_d in range(n_dofs):
@@ -187,8 +187,8 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             Jqacc = gs.qd_float(0.0)
             for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-                qd.atomic_add(Ju, constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_u[i_d, i_b])
-                qd.atomic_add(Jqacc, constraint_state.jac[i_c, i_d, i_b] * constraint_state.qacc[i_d, i_b])
+                Ju = Ju + constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
+                Jqacc = Jqacc + constraint_state.jac[i_c, i_d, i_b] * constraint_state.qacc[i_d, i_b]
             w = Jqacc - constraint_state.aref[i_c, i_b]
             # y = D \odot w
             y = constraint_state.efc_D[i_c, i_b] * w
@@ -526,7 +526,7 @@ def kernel_manual_add_collision_constraints_bw(
 
                 dL_d_imp = g_aref * d_aref_d_imp + g_efc_D * d_efc_D_d_imp
                 dL_d_pen = g_aref * d_aref_d_pen_direct + dL_d_imp * d_imp_d_imp_x * d_imp_x_d_pen
-                qd.atomic_add(g_pen, dL_d_pen)
+                g_pen = g_pen + dL_d_pen
                 dL_d_jac_qvel = g_aref * d_aref_d_jac_qvel
 
                 # d(jac_qvel)/d(vel[i_d]) = jac[n_con, i_d]: accumulate once per relevant dof recorded by the
@@ -561,7 +561,7 @@ def kernel_manual_add_collision_constraints_bw(
                             )
 
                             # jac_contrib = (sign * vel_motion) . n
-                            qd.atomic_add(dL_dn, g_jac * sign * vel_motion)
+                            dL_dn = dL_dn + g_jac * sign * vel_motion
                             # dL/d(vel_motion)
                             g_vm = g_jac * sign * n
 
@@ -570,35 +570,35 @@ def kernel_manual_add_collision_constraints_bw(
                             qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
-                            qd.atomic_add(g_pos, g_t_pos)
+                            g_pos = g_pos + g_t_pos
                             qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_t_pos)
 
                         link = dyn_info.links.parent_idx[link_maybe_batch]
 
                 # n = d*friction - normal
-                qd.atomic_add(g_normal, -dL_dn)
+                g_normal = g_normal + -dL_dn
                 g_d = dL_dn * friction
                 if i < 2:
-                    qd.atomic_add(g_d1, s_i * g_d)
+                    g_d1 = g_d1 + s_i * g_d
                 else:
-                    qd.atomic_add(g_d2, s_i * g_d)
+                    g_d2 = g_d2 + s_i * g_d
 
             # Reverse qd_orthogonals: d1 = b x normal, d2 = b, b = normalize(b_raw(normal)).
             dL_db = g_d2 + normal.cross(g_d1)
-            qd.atomic_add(g_normal, g_d1.cross(b))
+            g_normal = g_normal + g_d1.cross(b)
             # b = b_raw / |b_raw|
             dL_db_raw = (dL_db - dL_db.dot(b) * b) / b_raw_norm
             # b_raw(normal) branch Jacobian
             if is_branch_a:
                 # b_raw = (-n0 n1, 1 - n1^2, -n2 n1)
-                qd.atomic_add(g_normal[0], dL_db_raw[0] * (-n1))
-                qd.atomic_add(g_normal[1], dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-2.0 * n1) + dL_db_raw[2] * (-n2))
-                qd.atomic_add(g_normal[2], dL_db_raw[2] * (-n1))
+                g_normal[0] = g_normal[0] + dL_db_raw[0] * -n1
+                g_normal[1] = g_normal[1] + (dL_db_raw[0] * -n0 + dL_db_raw[1] * (-2.0 * n1) + dL_db_raw[2] * -n2)
+                g_normal[2] = g_normal[2] + dL_db_raw[2] * -n1
             else:
                 # b_raw = (-n0 n2, -n1 n2, 1 - n2^2)
-                qd.atomic_add(g_normal[0], dL_db_raw[0] * (-n2))
-                qd.atomic_add(g_normal[1], dL_db_raw[1] * (-n2))
-                qd.atomic_add(g_normal[2], dL_db_raw[0] * (-n0) + dL_db_raw[1] * (-n1) + dL_db_raw[2] * (-2.0 * n2))
+                g_normal[0] = g_normal[0] + dL_db_raw[0] * -n2
+                g_normal[1] = g_normal[1] + dL_db_raw[1] * -n2
+                g_normal[2] = g_normal[2] + (dL_db_raw[0] * -n0 + dL_db_raw[1] * -n1 + dL_db_raw[2] * (-2.0 * n2))
 
             for j in qd.static(range(3)):
                 collider_state.contact_data.pos.grad[i_col, i_b][j] = g_pos[j]

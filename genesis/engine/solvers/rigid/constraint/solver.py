@@ -133,7 +133,7 @@ def _sort_relevant_dofs_descending(
             j = i - 1
             while j >= 0 and constraint_state.jac_dofs_idx[i_con, j, i_b] < key:
                 constraint_state.jac_dofs_idx[i_con, j + 1, i_b] = constraint_state.jac_dofs_idx[i_con, j, i_b]
-                qd.atomic_sub(j, 1)
+                j = j - 1
             constraint_state.jac_dofs_idx[i_con, j + 1, i_b] = key
 
 
@@ -1534,10 +1534,10 @@ def func_equality_joint(
     # DOFs (otherwise they would see 0 and produce zero forces, leading to NaN in the solver).
     con_n_dofs = 0
     constraint_state.jac_dofs_idx[n_con, con_n_dofs, i_b] = i_dof1
-    qd.atomic_add(con_n_dofs, 1)
+    con_n_dofs = con_n_dofs + 1
     if i_joint2 >= 0 and i_dof2 != i_dof1:
         constraint_state.jac_dofs_idx[n_con, con_n_dofs, i_b] = i_dof2
-        qd.atomic_add(con_n_dofs, 1)
+        con_n_dofs = con_n_dofs + 1
     constraint_state.jac_n_dofs[n_con, i_b] = con_n_dofs
     _sort_relevant_dofs_descending(n_con, i_b, con_n_dofs, constraint_state, rigid_config)
 
@@ -3769,7 +3769,7 @@ def func_build_changed_constraint_list(i_b: int, constraint_state: ConstraintSta
     for i_c in range(constraint_state.n_constraints[i_b]):
         if constraint_state.active[i_c, i_b] ^ constraint_state.prev_active[i_c, i_b]:
             constraint_state.incr_changed_idx[n_changed, i_b] = i_c
-            qd.atomic_add(n_changed, 1)
+            n_changed = n_changed + 1
     constraint_state.incr_n_changed[i_b] = n_changed
 
 

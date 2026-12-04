@@ -667,8 +667,8 @@ def func_get_particles_mean_vel(
         i_p_start = hash_grid.slot_start[i_s, i_b]
         for i_p in range(i_p_start, i_p_start + hash_grid.slot_size[i_s, i_b]):
             if qd.abs(pos - particles.pos[i_p, i_b]).max() < half_size:
-                qd.atomic_add(vel_sum, particles.vel[i_p, i_b])
-                qd.atomic_add(n_particles, 1)
+                vel_sum = vel_sum + particles.vel[i_p, i_b]
+                n_particles = n_particles + 1
     return vel_sum / qd.max(n_particles, 1), n_particles
 
 

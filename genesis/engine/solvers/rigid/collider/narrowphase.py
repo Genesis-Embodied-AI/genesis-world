@@ -1109,15 +1109,15 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                                 i_bucket_k = i_bucket if k_hat == 0 else i_bucket_2
                                 w_b = (w_hat if k_hat == 0 else 1.0 - w_hat) * pen_emit
                                 if qd.static(i_phase == 0):
-                                    qd.atomic_add(acc_w[i_bucket_k], w_b)
+                                    acc_w[i_bucket_k] = acc_w[i_bucket_k] + w_b
                                     for j in qd.static(range(3)):
-                                        qd.atomic_add(acc_pos[i_bucket_k, j], w_b * vertex_pos[j])
-                                        qd.atomic_add(acc_n[i_bucket_k, j], phase_sign * w_b * normal_v[j])
+                                        acc_pos[i_bucket_k, j] = acc_pos[i_bucket_k, j] + w_b * vertex_pos[j]
+                                        acc_n[i_bucket_k, j] = acc_n[i_bucket_k, j] + phase_sign * w_b * normal_v[j]
                                 else:
-                                    qd.atomic_add(acc2_w[i_bucket_k], w_b)
+                                    acc2_w[i_bucket_k] = acc2_w[i_bucket_k] + w_b
                                     for j in qd.static(range(3)):
-                                        qd.atomic_add(acc2_pos[i_bucket_k, j], w_b * vertex_pos[j])
-                                        qd.atomic_add(acc2_n[i_bucket_k, j], phase_sign * w_b * normal_v[j])
+                                        acc2_pos[i_bucket_k, j] = acc2_pos[i_bucket_k, j] + w_b * vertex_pos[j]
+                                        acc2_n[i_bucket_k, j] = acc2_n[i_bucket_k, j] + phase_sign * w_b * normal_v[j]
                             # Depth is a per-violation quantity: one physical violation provisions ONE constraint
                             # row's corrective impulse, so a member's pen goes to its primary bucket only while
                             # the hat split shares its weight. A sector fed purely by secondary spill emits with
@@ -1138,10 +1138,10 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             for k_hat in qd.static(range(2)):
                                 i_bucket_k = i_bucket if k_hat == 0 else i_bucket_2
                                 w_b = w_hat if k_hat == 0 else 1.0 - w_hat
-                                qd.atomic_add(sup_w[i_bucket_k], w_b)
+                                sup_w[i_bucket_k] = sup_w[i_bucket_k] + w_b
                                 for j in qd.static(range(3)):
-                                    qd.atomic_add(sup_pos[i_bucket_k, j], w_b * vertex_pos[j])
-                                    qd.atomic_add(sup_n[i_bucket_k, j], phase_sign * w_b * normal_v[j])
+                                    sup_pos[i_bucket_k, j] = sup_pos[i_bucket_k, j] + w_b * vertex_pos[j]
+                                    sup_n[i_bucket_k, j] = sup_n[i_bucket_k, j] + phase_sign * w_b * normal_v[j]
     # Emit one aggregated contact per active bucket. A bucket whose members disagree on direction (the weighted
     # normal nearly cancels) is ambiguous and skipped; buckets holding only zero-depth support verts emit a support
     # contact at their weight-averaged centroid.
@@ -2074,7 +2074,7 @@ def func_recompute_perturbed_contact(
     else:
         depth_noise = qd.max(depth_noise, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
     if has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise:
-        qd.atomic_add(contact_pos, depth / (depth - penetration_0) * (contact_pos_0 - contact_pos))
+        contact_pos = contact_pos + depth / (depth - penetration_0) * (contact_pos_0 - contact_pos)
     depth = qd.max(depth, 0.0)
 
     # The smooth-primitive position reconstruction runs on the unperturbed pose, the canonical state the solver stores
@@ -2264,7 +2264,7 @@ def func_contact_overlap_axes(
                     if i_g_refine < 2:
                         n_points = polygons_size[i_g_refine]
                         if n_points < 2 or n_points >= 8 or edges_settled[i_g_refine] == (1 << n_points) - 1:
-                            qd.atomic_add(i_g_refine, 1)
+                            i_g_refine = i_g_refine + 1
                             i_e_refine = 0
                 if i_g_refine < 2:
                     i_e_refine = 0
@@ -2279,7 +2279,7 @@ def func_contact_overlap_axes(
                             edge_fraction = -(polygons[j_k0, 0] * edge_x + polygons[j_k0, 1] * edge_y)
                             edge_fraction = qd.math.clamp(edge_fraction / qd.max(edge_length_sqr, EPS**2), 0.0, 1.0)
                             distance = (polygons[j_k0, 0] + edge_fraction * edge_x) ** 2
-                            qd.atomic_add(distance, (polygons[j_k0, 1] + edge_fraction * edge_y) ** 2)
+                            distance = distance + (polygons[j_k0, 1] + edge_fraction * edge_y) ** 2
                             span = edge_length_sqr / qd.max(distance, EPS**2)
                             if span > span_max:
                                 span_max = span
@@ -2351,7 +2351,7 @@ def func_contact_overlap_axes(
                             neighbor_x = polygons[j_k1, 0] - polygons[j_k0, 0]
                             neighbor_y = polygons[j_k1, 1] - polygons[j_k0, 1]
                             neighbor_side = neighbor_x * (corner[1] - polygons[j_k0, 1])
-                            qd.atomic_sub(neighbor_side, neighbor_y * (corner[0] - polygons[j_k0, 0]))
+                            neighbor_side = neighbor_side - neighbor_y * (corner[0] - polygons[j_k0, 0])
                             if neighbor_side < 0.0:
                                 is_local = False
                         if is_local:
@@ -2373,9 +2373,9 @@ def func_contact_overlap_axes(
                                 edge_x = polygons[j_k1, 0] - polygons[j_k0, 0]
                                 edge_y = polygons[j_k1, 1] - polygons[j_k0, 1]
                                 side = edge_x * (corner[1] - polygons[j_k0, 1])
-                                qd.atomic_sub(side, edge_y * (corner[0] - polygons[j_k0, 0]))
+                                side = side - edge_y * (corner[0] - polygons[j_k0, 0])
                                 if side < 0.0:
-                                    qd.atomic_or(edges_visible, 1 << j_e)
+                                    edges_visible = edges_visible | 1 << j_e
                             i_v_start = 0
                             i_v_end = 0
                             n_visible_runs = 0
@@ -2386,13 +2386,13 @@ def func_contact_overlap_axes(
                                     i_v_start = j_e
                                 if is_visible and not is_prev_visible:
                                     i_v_end = j_e
-                                    qd.atomic_add(n_visible_runs, 1)
+                                    n_visible_runs = n_visible_runs + 1
                             if n_visible_runs == 1:
                                 n_kept = (i_v_end + n_points - i_v_start) % n_points + 1
                                 edges_settled_next = (edges_settled[i_g] >> i_v_start) | (
                                     edges_settled[i_g] << (n_points - i_v_start)
                                 )
-                                qd.atomic_and(edges_settled_next, (1 << (n_kept - 1)) - 1)
+                                edges_settled_next = edges_settled_next & (1 << n_kept - 1) - 1
                                 if i_v_start > 0:
                                     # The kept chain starts at vertex 0 after a rotation by i_v_start, made of as many
                                     # cycles as the greatest common divisor of both counts. Euclid's algorithm takes at
@@ -2424,7 +2424,7 @@ def func_contact_overlap_axes(
                                 # hull to restore convex vertex order before clipping.
                                 for i_3 in qd.static(range(3)):
                                     polygons[8 * i_g + n_points, i_3] = corner[i_3]
-                                qd.atomic_add(n_points, 1)
+                                n_points = n_points + 1
                                 i_k_start = 0
                                 for j_k_ in range(1, n_points):
                                     i_k = 8 * i_g + i_k_start
@@ -2469,7 +2469,7 @@ def func_contact_overlap_axes(
                                 polygons_size[i_g] = n_hull
                                 edges_settled[i_g] = 0
                     else:
-                        qd.atomic_or(edges_settled[i_g], 1 << i_e)
+                        edges_settled[i_g] = edges_settled[i_g] | 1 << i_e
 
     # Two eight-vertex hulls and the depth half-plane bound at most seventeen overlap vertices
     overlap = qd.Matrix.zero(gs.qd_float, 17, 2)
@@ -2488,27 +2488,27 @@ def func_contact_overlap_axes(
             for i_k in range(n_points):
                 i_k0 = 8 * i_g + i_k
                 i_k1 = 8 * i_g + (i_k + 1) % n_points
-                qd.atomic_add(
-                    plane_normal[0], (polygons[i_k0, 1] - polygons[i_k1, 1]) * (polygons[i_k0, 2] + polygons[i_k1, 2])
+                plane_normal[0] = plane_normal[0] + (polygons[i_k0, 1] - polygons[i_k1, 1]) * (
+                    polygons[i_k0, 2] + polygons[i_k1, 2]
                 )
-                qd.atomic_add(
-                    plane_normal[1], (polygons[i_k0, 2] - polygons[i_k1, 2]) * (polygons[i_k0, 0] + polygons[i_k1, 0])
+                plane_normal[1] = plane_normal[1] + (polygons[i_k0, 2] - polygons[i_k1, 2]) * (
+                    polygons[i_k0, 0] + polygons[i_k1, 0]
                 )
-                qd.atomic_add(
-                    plane_normal[2], (polygons[i_k0, 0] - polygons[i_k1, 0]) * (polygons[i_k0, 1] + polygons[i_k1, 1])
+                plane_normal[2] = plane_normal[2] + (polygons[i_k0, 0] - polygons[i_k1, 0]) * (
+                    polygons[i_k0, 1] + polygons[i_k1, 1]
                 )
                 for i_3 in qd.static(range(3)):
-                    qd.atomic_add(centroid[i_3], polygons[i_k0, i_3] / n_points)
+                    centroid[i_3] = centroid[i_3] + polygons[i_k0, i_3] / n_points
             gradient = qd.Vector.zero(gs.qd_float, 2)
             if qd.abs(plane_normal[2]) > EPS * plane_normal.norm():
                 gradient = -qd.Vector([plane_normal[0], plane_normal[1]]) / plane_normal[2]
             height_origin = centroid[2] - gradient[0] * centroid[0] - gradient[1] * centroid[1]
             if qd.static(i_g == 1):
-                qd.atomic_add(slope, gradient)
-                qd.atomic_add(depth_origin, height_origin)
+                slope = slope + gradient
+                depth_origin = depth_origin + height_origin
             else:
-                qd.atomic_sub(slope, gradient)
-                qd.atomic_sub(depth_origin, height_origin)
+                slope = slope - gradient
+                depth_origin = depth_origin - height_origin
 
         # Clip the polygon of geom A by that of geom B (Sutherland-Hodgman), which keeps the orientation of the former,
         # then by the half-plane where the faces interpenetrate, the patch being the part of their overlap that the
@@ -2538,9 +2538,8 @@ def func_contact_overlap_axes(
         clip_area = gs.qd_float(0.0)
         for i_e in range(n_clip):
             i_e_next = (i_e + 1) % n_clip
-            qd.atomic_add(
-                clip_area,
-                (polygons[8 + i_e, 0] * polygons[8 + i_e_next, 1] - polygons[8 + i_e, 1] * polygons[8 + i_e_next, 0]),
+            clip_area = clip_area + (
+                polygons[8 + i_e, 0] * polygons[8 + i_e_next, 1] - polygons[8 + i_e, 1] * polygons[8 + i_e_next, 0]
             )
         orientation = 1.0 if clip_area >= 0.0 else -1.0
         for i_e in range(n_clip + 1):
@@ -2562,12 +2561,12 @@ def func_contact_overlap_axes(
                 side_q = offset + inward_normal[0] * q_x + inward_normal[1] * q_y
                 if side_p >= 0.0 and n_out < 17:
                     overlap_out[n_out, 0], overlap_out[n_out, 1] = p_x, p_y
-                    qd.atomic_add(n_out, 1)
+                    n_out = n_out + 1
                 if side_p * side_q < 0.0 and n_out < 17:
                     crossing_fraction = side_p / (side_p - side_q)
                     overlap_out[n_out, 0] = p_x + crossing_fraction * (q_x - p_x)
                     overlap_out[n_out, 1] = p_y + crossing_fraction * (q_y - p_y)
-                    qd.atomic_add(n_out, 1)
+                    n_out = n_out + 1
             overlap = overlap_out
             n_overlap = n_out
 
@@ -2587,7 +2586,7 @@ def func_contact_overlap_axes(
                 is_distinct = gap.norm_sqr() > coincidence_tolerance**2
             if is_distinct:
                 overlap_distinct[n_distinct, 0], overlap_distinct[n_distinct, 1] = overlap[i_k, 0], overlap[i_k, 1]
-                qd.atomic_add(n_distinct, 1)
+                n_distinct = n_distinct + 1
         if n_distinct > 1:
             gap = qd.Vector(
                 [
@@ -2596,7 +2595,7 @@ def func_contact_overlap_axes(
                 ]
             )
             if gap.norm_sqr() <= coincidence_tolerance**2:
-                qd.atomic_sub(n_distinct, 1)
+                n_distinct = n_distinct - 1
         overlap = overlap_distinct
         n_overlap = n_distinct
 
@@ -2605,14 +2604,14 @@ def func_contact_overlap_axes(
     overlap_area = gs.qd_float(0.0)
     for i_k in range(n_overlap):
         i_k_next = (i_k + 1) % n_overlap
-        qd.atomic_add(
-            overlap_area, 0.5 * (overlap[i_k, 0] * overlap[i_k_next, 1] - overlap[i_k, 1] * overlap[i_k_next, 0])
+        overlap_area = overlap_area + 0.5 * (
+            overlap[i_k, 0] * overlap[i_k_next, 1] - overlap[i_k, 1] * overlap[i_k_next, 0]
         )
     overlap_perimeter = gs.qd_float(0.0)
     for i_k in range(n_overlap):
         i_next = (i_k + 1) % n_overlap
         edge = qd.Vector([overlap[i_next, 0] - overlap[i_k, 0], overlap[i_next, 1] - overlap[i_k, 1]])
-        qd.atomic_add(overlap_perimeter, edge.norm())
+        overlap_perimeter = overlap_perimeter + edge.norm()
     is_overlap_degenerate = qd.abs(overlap_area) <= EPS * geom_pair_scale * overlap_perimeter
 
     # The normal of each edge of the overlap, pointing outwards
@@ -3251,7 +3250,7 @@ def func_convex_convex_contact(
                             collider_config.ccd_algorithm not in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)
                         ):
                             merge_tolerance = qd.sqrt(EPS) * geom_pair_scale
-                            qd.atomic_add(merge_tolerance, EPS * (contact_pos.norm() + contact_pos_kept.norm()))
+                            merge_tolerance = merge_tolerance + EPS * (contact_pos.norm() + contact_pos_kept.norm())
                             merge_tolerance = qd.max(merge_tolerance, tolerance)
                         if (contact_pos - contact_pos_kept).norm() < merge_tolerance:
                             is_contact_duplicate = True
@@ -3851,7 +3850,7 @@ def _func_multicontact_accept(
                     # Surface reconstruction collapses edges below EPS * geom_pair_scale**2 in squared length.
                     # Keep that feature resolution and world-position rounding as a floor on the patch merge distance
                     merge_tolerance = qd.sqrt(EPS) * geom_pair_scale
-                    qd.atomic_add(merge_tolerance, EPS * (contact_pos.norm() + contact_pos_kept.norm()))
+                    merge_tolerance = merge_tolerance + EPS * (contact_pos.norm() + contact_pos_kept.norm())
                     merge_tolerance = qd.max(merge_tolerance, tolerance)
                 if (contact_pos - contact_pos_kept).norm() < merge_tolerance:
                     is_contact_duplicate = True
@@ -4123,7 +4122,7 @@ def func_narrowphase_multicontact(
                                 if axis.norm_sqr() > 0.0:
                                     for i_3 in qd.static(range(3)):
                                         sh_aim_axes[i_lane // n_units, n_aims, i_3] = axis[i_3]
-                                    qd.atomic_add(n_aims, 1)
+                                    n_aims = n_aims + 1
                             sh_n_aims[i_lane // n_units] = n_aims
                             for i_t in range(n_aims, N_PERTURBATIONS):
                                 for i_3 in qd.static(range(3)):

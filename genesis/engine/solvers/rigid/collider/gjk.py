@@ -398,7 +398,7 @@ def func_gjk_contact(
 
             gjk_state.contact_pos[n_contacts, i_b] = contact_pos
             gjk_state.normal[n_contacts, i_b] = normal
-            qd.atomic_add(n_contacts, 1)
+            n_contacts = n_contacts + 1
 
     gjk_state.n_contacts[i_b] = n_contacts
     # If there are no contacts, we set the penetration and is_col to 0
@@ -603,7 +603,7 @@ def func_gjk(
                 gjk_state.simplex_vertex.id2[n, i_b] = gjk_state.simplex_vertex.id2[j, i_b]
                 gjk_state.simplex_vertex.mink[n, i_b] = gjk_state.simplex_vertex.mink[j, i_b]
                 _lambda[n] = _lambda[j]
-                qd.atomic_add(n, 1)
+                n = n + 1
 
         # Should not occur
         if n < 1:
@@ -1272,11 +1272,11 @@ def func_safe_gjk(
                 gjk_state.simplex_vertex.id2[3, i_b] = id2
                 gjk_state.simplex_vertex.mink[3, i_b] = minkowski
                 gjk_state.simplex.nverts[i_b] = 4
-                qd.atomic_add(n_iters, 1)
+                n_iters = n_iters + 1
         else:
             if stage == GJK_STAGE.VERTEX_SEARCH:
                 if not is_vertex_valid:
-                    qd.atomic_add(i_search, 1)
+                    i_search = i_search + 1
                     if i_search == 2:
                         # No valid vertex lies along either search direction
                         stage = GJK_STAGE.DONE
@@ -1311,7 +1311,7 @@ def func_safe_gjk(
                 gjk_state.simplex_vertex.id2[i_s, i_b] = id2
                 gjk_state.simplex_vertex.mink[i_s, i_b] = minkowski
                 qd.atomic_add(gjk_state.simplex.nverts[i_b], 1)
-                qd.atomic_add(i_s, 1)
+                i_s = i_s + 1
                 stage = GJK_STAGE.ITERATE if i_s == 4 else GJK_STAGE.INITIAL_VERTEX
 
     if gjk_flag == GJK_RETURN_CODE.INTERSECT:

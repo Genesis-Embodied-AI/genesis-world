@@ -1395,15 +1395,12 @@ def func_element_stress(
         gs.raise_exception("Linear corotated stress update is not implemented yet.")
     if qd.static(fem_config.has_muscle):
         if fem_info.elements.is_muscle[i_e]:
-            qd.atomic_add(
-                stress,
-                func_muscle_stress(
-                    fem_info.elements.muscle_stiffness[i_e],
-                    actu,
-                    F,
-                    fem_info.elements.muscle_direction[i_e],
-                    fem_info.fiber_length_eps[None],
-                ),
+            stress = stress + func_muscle_stress(
+                fem_info.elements.muscle_stiffness[i_e],
+                actu,
+                F,
+                fem_info.elements.muscle_direction[i_e],
+                fem_info.fiber_length_eps[None],
             )
     return stress
 
