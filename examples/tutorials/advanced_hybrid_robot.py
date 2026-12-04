@@ -1,9 +1,9 @@
 """
-An inflatable companion robot: the ragdoll of the MuJoCo humanoid with a soft belly and soft mitts.
+An inflatable companion robot: the ragdoll of the MuJoCo humanoid with a soft belly, mitts and shoes.
 
-The belly and the hands are MPM entities sampled from shells around links of the skeleton (``link_shell``), each
-particle attached to the link nearest to it, so that the skin follows the skeleton and the skeleton feels the weight
-and the contacts of the skin.
+The belly is an MPM sphere around the trunk, and the mitts and shoes are MPM shells around the hands and the feet
+(``link_shell``). Each particle is attached to the link nearest to it, so that the skin follows the skeleton and the
+skeleton feels the weight and the contacts of the skin.
 
 Headless, the ragdoll collapses onto the floor and the script exits. With the viewer (-v), drag the ragdoll around
 with the mouse, and press esc to quit.
@@ -50,20 +50,39 @@ def main():
         ),
     )
 
-    # A big soft belly around the trunk and soft mitts around the hands, each particle attached to the link nearest to it
-    for links_name, thickness in ((("torso", "waist_lower", "pelvis"), 0.12), (("hand_left", "hand_right"), 0.05)):
+    # An inflatable skin, light enough for the links to carry: a skin much heavier than its links makes them unstable
+    # (see gs.options.Particle.stiffness)
+    skin_material = gs.materials.MPM.Elastic(
+        E=1e4,
+        nu=0.3,
+        rho=20.0,
+    )
+    skin_surface = gs.surfaces.Default(
+        color=(0.96, 0.96, 0.96),
+        opacity=0.5,
+    )
+
+    # A round soft belly around the trunk, each particle attached to the trunk link nearest to it
+    trunk_links = [robot.get_link(name) for name in ("torso", "waist_lower", "pelvis")]
+    belly_spec = gs.entities.MPM(
+        morph=gs.morphs.Sphere(
+            pos=(0.03, 0.0, 1.03),
+            radius=0.27,
+        ),
+        material=skin_material,
+        surface=skin_surface,
+    )
+    for link in trunk_links:
+        belly_spec.select(gs.indices.Particle.nearest(trunk_links, link)).set_attached_link(link)
+    scene.add_entity(spec=belly_spec)
+
+    # Soft mitts and shoes, shells around the hands and the feet
+    for links_name, thickness in ((("hand_left", "hand_right"), 0.05), (("foot_left", "foot_right"), 0.04)):
         links = [robot.get_link(name) for name in links_name]
         skin_spec = gs.entities.MPM(
             morph=link_shell(links, thickness=thickness),
-            material=gs.materials.MPM.Elastic(
-                E=1e4,
-                nu=0.3,
-                rho=100.0,
-            ),
-            surface=gs.surfaces.Default(
-                color=(0.96, 0.96, 0.96),
-                opacity=0.5,
-            ),
+            material=skin_material,
+            surface=skin_surface,
         )
         for link in links:
             skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
