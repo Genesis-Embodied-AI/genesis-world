@@ -2,7 +2,24 @@
 
 Genesis World is developed by a small team at [Genesis AI](https://www.genesis.ai/), and the needs of the company set its roadmap. We receive far more issues and pull requests than we can review, so we review external contributions as our capacity allows, and we close the ones that do not fit it. This guide states what we can accept, so that your time goes where it has an effect.
 
-Everyone who takes part in the project follows the [code of conduct](CODE_OF_CONDUCT.md).
+## Conduct
+
+We read every issue and pull request, so treat the time and the opinions of the people who read them with respect.
+
+Examples of behavior that we expect:
+
+- Criticize the work, never the person, and accept technical criticism of your own work in the same way.
+- Search the existing issues and discussions before you post, and read the replies before you answer.
+- Post only content that you have read, checked and understood yourself. This includes code, issues and comments written with AI tools.
+- Respect the decisions of a maintainer to decline or close a request.
+
+Examples of behavior that we do not accept:
+
+- Opening many low-effort issues or pull requests, such as bulk output of an automated tool without any human understanding or use cases someone would realistically run into.
+- Personal or political attacks, trolling, and sustained disruption of a discussion.
+- Pressure on maintainers to review, merge or prioritize your work: repeated pings, mentions of individual maintainers, or the same request posted in several places.
+
+The maintainers of Genesis World enforce these rules. They can edit, hide or remove a comment, close or lock an issue or a pull request, and block somebody from the project, temporarily or permanently, for any behavior that they consider inappropriate.
 
 ## Choose the right channel
 

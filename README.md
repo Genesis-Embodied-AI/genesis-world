@@ -169,7 +169,7 @@ uv run examples/rigid/single_franka.py
 
 ## Contributing to Genesis
 
-Genesis World is developed by a small team, and the needs of [Genesis AI](https://www.genesis.ai/) set its roadmap. The most useful contribution is a bug report with a minimal script that reproduces the bug. Before you open a pull request, open an issue and agree on the change with a maintainer. The [contribution guide](CONTRIBUTING.md) describes what we can accept, and everybody who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+Genesis World is developed by a small team, and the needs of [Genesis AI](https://www.genesis.ai/) set its roadmap. The most useful contribution is a bug report with a minimal script that reproduces the bug. Before you open a pull request, open an issue and agree on the change with a maintainer. The [contribution guide](CONTRIBUTING.md) describes what we can accept and how we expect everybody who takes part to behave.
 
 ## Support
 
