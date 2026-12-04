@@ -3,7 +3,7 @@ import os
 import numpy as np
 
 import genesis as gs
-from genesis.utils.morphs import link_shell
+from genesis.utils.morph_generator import link_shell
 
 
 gs.init(backend=gs.cpu, precision="32", logging_level="info")

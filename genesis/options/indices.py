@@ -18,7 +18,7 @@ from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_valid
 import genesis as gs
 from genesis.repr_base import get_public_name
 from genesis.typing import IArrayType, PositiveFloat, StrArrayType, StrictInt, Vec3FType
-from genesis.utils.morphs import get_links_neutral_geometry
+from genesis.utils.morph_generator import get_links_neutral_geometry
 
 from .options import Options
 

@@ -18,7 +18,7 @@ from genesis.engine.scene import SCENE_FORMAT, description_digest
 from genesis.ext import urdfpy
 from genesis.recorders.trajectory import CHUNK_MAGIC, TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.misc import get_assets_dir
-from genesis.utils.morphs import link_shell
+from genesis.utils.morph_generator import link_shell
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
 
 from ..utils.assertions import assert_allclose, assert_equal
