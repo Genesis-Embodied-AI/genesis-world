@@ -18,81 +18,6 @@ from .data import ColliderInfo, ColliderState, GJKState
 
 
 @qd.func
-def func_refine_smooth_contact_pos(
-    geom_type: int,
-    geom_data: qd.types.vector(7),
-    geom_pos: qd.types.vector(3),
-    geom_quat: qd.types.vector(4),
-    normal: qd.types.vector(3),
-    penetration: float,
-    ccd_contact_pos: qd.types.vector(3),
-):
-    """
-    Reconstruct the contact position analytically from the smooth side of the contact.
-
-    MPR/GJK leave a position-dependent bias in the reported contact position that, on static contacts against
-    rotationally-symmetric geometry, becomes torque on the smooth body and drives a persistent tangential drift (the
-    lever arm becomes non-zero on what should be a face-aligned contact). For smooth primitives we have a closed-form
-    surface point given the CCD-reported normal, so we can replace the biased contact position with the exact midpoint
-    between that surface point and the inferred polytope-side surface. The result has the lever arm parallel to the
-    contact normal, so the constraint force creates no spurious torque.
-
-    Conventions: normal points from geom B to geom A (geom A is the one being refined). The refined contact position
-    is the midpoint between A's surface (in the -normal direction from A's center) and the implicit B surface (offset
-    by penetration along normal). Idempotent on the analytical paths (sphere-box, sphere-capsule, capsule-capsule)
-    since those use the same closed-form expression.
-    """
-    refined = ccd_contact_pos
-    if geom_type == gs.GEOM_TYPE.SPHERE:
-        radius = geom_data[0]
-        refined = geom_pos - (radius - 0.5 * penetration) * normal
-    elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-        # Surface point on ellipsoid in direction -normal, in local frame, is at p = -(a^2 n_x, b^2 n_y, c^2 n_z) /
-        # sqrt(a^2 n_x^2 + b^2 n_y^2 + c^2 n_z^2). This comes from the Lagrangian "closest point in direction d" with
-        # f(p) = (px/a)^2 + ... - 1 = 0.
-        a = geom_data[0]
-        b = geom_data[1]
-        c = geom_data[2]
-        n_local = gu.qd_inv_transform_by_quat(normal, geom_quat)
-        denom = qd.sqrt(
-            a * a * n_local[0] * n_local[0] + b * b * n_local[1] * n_local[1] + c * c * n_local[2] * n_local[2]
-        )
-        p_local = qd.Vector(
-            [-a * a * n_local[0] / denom, -b * b * n_local[1] / denom, -c * c * n_local[2] / denom], dt=gs.qd_float
-        )
-        surface_pt = gu.qd_transform_by_trans_quat(p_local, geom_pos, geom_quat)
-        refined = surface_pt + 0.5 * penetration * normal
-    elif geom_type == gs.GEOM_TYPE.CAPSULE:
-        # Capsule axis is along local +z. Project ccd_contact_pos onto the axis (clamped to the segment), then offset by
-        # radius along -normal. The clamp lets cap contacts degenerate to the sphere case automatically. Barrel contacts
-        # inherit the axial coordinate from ccd_contact_pos, which is only as good as the CCD's axial estimate.
-        radius = geom_data[0]
-        half_length = 0.5 * geom_data[1]
-        axis_dir = gu.qd_transform_by_quat_fast(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), geom_quat)
-        t_axial = (ccd_contact_pos - geom_pos).dot(axis_dir)
-        t_clamped = qd.math.clamp(t_axial, -half_length, half_length)
-        axis_point = geom_pos + t_clamped * axis_dir
-        refined = axis_point - (radius - 0.5 * penetration) * normal
-    elif geom_type == gs.GEOM_TYPE.CYLINDER:
-        # Cylinder axis is along local +z. Barrel vs cap is decided from the normal, not the axial coordinate: a barrel
-        # (or barrel-edge) contact has a radial normal perpendicular to the axis, while a flat-cap contact has an axial
-        # normal. The axial coordinate alone is ambiguous for a side-resting cylinder, whose end contacts sit exactly at
-        # the rim (|t_axial| == half_length) yet are genuine barrel contacts that must be snapped. A barrel contact is
-        # identical to the capsule barrel: project onto the axis (clamped to the barrel extent so a rim contact lands at
-        # the cap plane) and offset by the radius along -normal, removing the CCD's radial position bias. A cap contact
-        # is on a flat end face with no curvature to refine, so the CCD position is kept.
-        radius = geom_data[0]
-        half_length = 0.5 * geom_data[1]
-        axis_dir = gu.qd_transform_by_quat_fast(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), geom_quat)
-        if qd.abs(normal.dot(axis_dir)) < 0.5:
-            t_axial = (ccd_contact_pos - geom_pos).dot(axis_dir)
-            t_clamped = qd.math.clamp(t_axial, -half_length, half_length)
-            axis_point = geom_pos + t_clamped * axis_dir
-            refined = axis_point - (radius - 0.5 * penetration) * normal
-    return refined
-
-
-@qd.func
 def func_apply_smooth_refinement(
     i_ga: int,
     i_gb: int,
@@ -105,41 +30,76 @@ def func_apply_smooth_refinement(
     gb_quat: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
+    refine_depth: qd.template(),
 ):
-    """
-    Reconstruct the contact position analytically from the smooth side when one of the geoms is a smooth primitive.
+    """Reconstruct the position and the depth of a contact analytically from its smooth side, if it has one.
 
-    Idempotent on analytical contact paths; on MPR/GJK paths it removes the position-dependent bias that drives
-    spurious torque and drift on static smooth-vs-polytope contacts. The pose inputs (ga_*/gb_*) must be in the same
-    frame as contact_pos and normal: the detection pose for a directly-added contact, or the unperturbed pose for a
-    multi-contact perturbed contact, which is refined only after the perturbation is reverted so the result lands in
-    the canonical frame the constraint solver stores.
+    MPR and GJK approximate the curved surface of a smooth primitive by a polytope, so the position and the depth they
+    report are both off. The smooth geom gives in closed form its surface point along the normal of the contact, and
+    the other surface lies half the depth beyond the contact position: the depth becomes the distance between both
+    along the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
+    holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
+    closed-form detection comes out unchanged.
+
+    With refine_depth, the contact position must be the midpoint between both surfaces. Without it, as for a contact
+    given at a point of the smooth geom, the depth is kept and the position lies half of it off the smooth surface. A
+    negative depth, of surfaces apart, comes out signed, and a non-negative one stays non-negative. The normal points
+    from geom B to geom A, and the poses must be in the frame of the contact: the detection pose for a contact added
+    directly, the unperturbed pose for a perturbed contact of the multi-contact search. Returns the contact position,
+    then the depth.
     """
     if qd.static(not rigid_config.enable_mujoco_compatibility):
-        # Geom pairs are sorted by ascending type, so smooth primitives (SPHERE/ELLIPSOID/CAPSULE) always sit on the
-        # A side when paired with a polytope (BOX/MESH/TERRAIN/PLANE). Smooth-vs-smooth pairs go through analytical
-        # fast paths and never reach this helper, so at most one side ever needs refinement.
+        # Geom pairs are sorted by ascending type, so a smooth primitive sits on the A side when paired with a polytope,
+        # and smooth-vs-smooth pairs go through closed-form detections that never reach this helper: at most one side
+        # needs refinement. The B side is refined against the opposite normal.
         type_a = dyn_info.geoms.type[i_ga]
-        type_b = dyn_info.geoms.type[i_gb]
+        i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
         if (
-            type_a == gs.GEOM_TYPE.SPHERE
-            or type_a == gs.GEOM_TYPE.ELLIPSOID
-            or type_a == gs.GEOM_TYPE.CAPSULE
-            or type_a == gs.GEOM_TYPE.CYLINDER
+            type_a != gs.GEOM_TYPE.SPHERE
+            and type_a != gs.GEOM_TYPE.ELLIPSOID
+            and type_a != gs.GEOM_TYPE.CAPSULE
+            and type_a != gs.GEOM_TYPE.CYLINDER
         ):
-            contact_pos = func_refine_smooth_contact_pos(
-                type_a, dyn_info.geoms.data[i_ga], ga_pos, ga_quat, normal, penetration, contact_pos
-            )
-        elif (
-            type_b == gs.GEOM_TYPE.SPHERE
-            or type_b == gs.GEOM_TYPE.ELLIPSOID
-            or type_b == gs.GEOM_TYPE.CAPSULE
-            or type_b == gs.GEOM_TYPE.CYLINDER
-        ):
-            contact_pos = func_refine_smooth_contact_pos(
-                type_b, dyn_info.geoms.data[i_gb], gb_pos, gb_quat, -normal, penetration, contact_pos
-            )
-    return contact_pos
+            i_g, geom_pos, geom_quat, normal_g = i_gb, gb_pos, gb_quat, -normal
+        geom_type = dyn_info.geoms.type[i_g]
+        geom_data = dyn_info.geoms.data[i_g]
+
+        is_smooth = True
+        surface_pos = contact_pos
+        if geom_type == gs.GEOM_TYPE.SPHERE:
+            surface_pos = geom_pos - geom_data[0] * normal_g
+        elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
+            # In its frame, the point of the ellipsoid of outward normal -n is -(a^2 n_x, b^2 n_y, c^2 n_z) divided by
+            # sqrt(a^2 n_x^2 + b^2 n_y^2 + c^2 n_z^2), which the Lagrangian of the support along -n gives
+            semi_axes_sq = qd.Vector([geom_data[0] ** 2, geom_data[1] ** 2, geom_data[2] ** 2])
+            normal_local = gu.qd_inv_transform_by_quat(normal_g, geom_quat)
+            surface_local = -semi_axes_sq * normal_local / qd.sqrt(semi_axes_sq.dot(normal_local**2))
+            surface_pos = gu.qd_transform_by_trans_quat(surface_local, geom_pos, geom_quat)
+        elif geom_type == gs.GEOM_TYPE.CAPSULE or geom_type == gs.GEOM_TYPE.CYLINDER:
+            # A contact on the barrel keeps the axial coordinate of the position reported, clamped to the segment of the
+            # axis, along local +z. A capsule sweeps a sphere along its axis, so that its surface point lies a radius
+            # from the axis along the normal, a contact on a round cap degenerating to that of a sphere. A cylinder has
+            # its surface point a radius from the axis along the part of the normal across the axis, which leaves a
+            # contact on its rim in the plane of its cap, as when it rests on its side or across a crease. A normal
+            # along the axis of a cylinder marks a contact on a flat cap, which has no curvature to refine: the axial
+            # coordinate alone cannot tell it from a contact on the rim.
+            half_length = 0.5 * geom_data[1]
+            axis_dir = gu.qd_transform_by_quat_fast(qd.Vector([0.0, 0.0, 1.0]), geom_quat)
+            t_axial = qd.math.clamp((contact_pos - geom_pos).dot(axis_dir), -half_length, half_length)
+            normal_across = normal_g
+            if geom_type == gs.GEOM_TYPE.CYLINDER:
+                normal_axial = normal_g.dot(axis_dir)
+                is_smooth = qd.abs(normal_axial) < 0.5
+                normal_across = (normal_g - normal_axial * axis_dir).normalized()
+            surface_pos = geom_pos + t_axial * axis_dir - geom_data[0] * normal_across
+        else:
+            is_smooth = False
+        if is_smooth:
+            if qd.static(refine_depth):
+                depth_refined = normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration
+                penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
+            contact_pos = surface_pos + 0.5 * penetration * normal_g
+    return contact_pos, penetration
 
 
 @qd.func
@@ -678,11 +638,14 @@ def func_contact_orthogonals(
         axis_1 = normal.cross(axis_0)
         axis_0 = axis_1.cross(normal)
     else:
-        # The reference geometry is the one that will have the largest impact on the position of
-        # the contact point. Basically, the smallest one between the two, which can be approximated
-        # by the volume of their respective bounding box.
+        # The reference geometry is the one that will have the largest impact on the position of the contact point.
+        # Basically, the smallest one between the two, which can be approximated by the volume of their respective
+        # bounding box. A terrain always comes as geom B, and the bounding box of a flat height field has no volume, so
+        # geom A is the reference against a terrain whatever their sizes.
         i_g = i_gb
-        if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
+        if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
+            i_g = i_ga
+        elif dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
             size_ga = rigid_info.geoms_init_AABB[i_ga, 7]
             volume_ga = size_ga[0] * size_ga[1] * size_ga[2]
             size_gb = rigid_info.geoms_init_AABB[i_gb, 7]
@@ -690,12 +653,18 @@ def func_contact_orthogonals(
             i_g = i_ga if volume_ga < volume_gb else i_gb
 
         # The basis is built in the reference geom's local inertial frame, the physical anchor that does not depend on
-        # the link origin, maintained by forward kinematics as links.quat composed with the build-time local inertial
-        # quat, then rotated back to world. Building the orthogonals on the LOCAL normal keeps the construction's branch
-        # decisions fixed to the body, so a scene and any rigidly rotated copy of it perturb along the same directions
-        # relative to the geometry and find the same manifold.
+        # the link origin, then rotated back to world. Building the orthogonals on the LOCAL normal keeps the
+        # construction's branch decisions fixed to the body, so a scene and any rigidly rotated copy of it perturb along
+        # the same directions relative to the geometry and find the same manifold. The frame comes from the pose of the
+        # geom, composed with the build-time offset between the geom and the inertial frame of its link, rather than
+        # from the inertial pose of the link: the gradient of the contacts reaches the pose of the geom alone.
         i_l = dyn_info.geoms.link_idx[i_g]
-        rot = gu.qd_quat_to_R(dyn_state.links.i_quat[i_l, i_b], EPS)
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        quat_geom_to_inertial = gu.qd_transform_quat_by_quat(
+            dyn_info.links.inertial_quat[I_l], gu.qd_inv_quat(dyn_info.geoms.quat[i_g])
+        )
+        quat_inertial = gu.qd_transform_quat_by_quat(quat_geom_to_inertial, dyn_state.geoms.quat[i_g, i_b])
+        rot = gu.qd_quat_to_R(quat_inertial, EPS)
         axis_0_local, axis_1_local = gu.qd_orthogonals(rot.transpose() @ normal)
         # Tilting along a principal direction can leave an entire edge at equal depth, allowing repeated contacts.
         # Diagonal directions break these ties on faces aligned with the inertial frame

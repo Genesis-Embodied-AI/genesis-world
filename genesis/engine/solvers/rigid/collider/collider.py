@@ -205,6 +205,8 @@ class Collider:
             n_contacts_per_convex_pair = 8
         else:
             n_contacts_per_convex_pair = 5
+        # A terrain pair holds a contact patch on each face of a crease, as a pair of planes would
+        n_contacts_per_terrain_pair = 2 * n_contacts_per_convex_pair
 
         # Nonconvex pairs and box-box pairs emit a whole contact ring or face patch, so they share a cap of their own,
         # which keeps the buffer of ordinary convex pairs small. Fewer points let parts of an extended patch drop out
@@ -232,12 +234,12 @@ class Collider:
         # specialization, unless it holds a sphere or an ellipsoid, which leaves it a single point. Outside performance
         # mode the pass is always compiled in, being a no-op wherever it would be left out.
         self._geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=gs.np_int)
+        self._geoms_type = np.array([geom.type for geom in self._solver.geoms])
         self._links_n_geoms = np.bincount(self._geoms_link_idx, minlength=self._solver.n_links_)
 
         has_prunable_contacts = gs.use_ndarray or has_nonconvex_nonterrain or has_terrain
         if not has_prunable_contacts and len(self._valid_collision_pairs):
-            geoms_type = np.array([geom.type for geom in self._solver.geoms])
-            pairs_type = geoms_type[self._valid_collision_pairs]
+            pairs_type = self._geoms_type[self._valid_collision_pairs]
             pairs_link_idx = np.sort(self._geoms_link_idx[self._valid_collision_pairs], axis=1)
             is_point_pair = np.isin(pairs_type, (gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.ELLIPSOID)).any(axis=1)
             is_multi_point_pair = ~is_point_pair & (
@@ -259,6 +261,7 @@ class Collider:
             has_nonconvex_nonterrain=has_nonconvex_nonterrain,
             has_prunable_contacts=has_prunable_contacts,
             n_contacts_per_convex_pair=n_contacts_per_convex_pair,
+            n_contacts_per_terrain_pair=n_contacts_per_terrain_pair,
             n_contacts_per_nonconvex_pair=n_contacts_per_nonconvex_pair,
             ccd_algorithm=ccd_algorithm,
         )
@@ -278,16 +281,16 @@ class Collider:
         link_pair_idx[valid_link_pairs[:, 0], valid_link_pairs[:, 1]] = np.arange(n_valid_link_pairs, dtype=gs.np_int)
         link_pair_idx[valid_link_pairs[:, 1], valid_link_pairs[:, 0]] = np.arange(n_valid_link_pairs, dtype=gs.np_int)
 
-        n_possible_nonconvex_pairs = int(np.count_nonzero(self._large_contact_pair_mask))
         max_collision_pairs = min(self._solver.max_collision_pairs, self._n_possible_pairs)
-        # The worst case fills the pair budget with as many nonconvex pairs as exist, then with convex and terrain
-        # pairs, each at its cap. The two vertex scans of a nonconvex pair share its cap: the second one only displaces
-        # the least-penetrating contact once the pair is full.
-        cap_nonconvex = self.collider_config.n_contacts_per_nonconvex_pair
-        cap_convex = self.collider_config.n_contacts_per_convex_pair
-        n_nonconvex = min(n_possible_nonconvex_pairs, max_collision_pairs)
-        n_convex = min(self._n_possible_pairs - n_possible_nonconvex_pairs, max_collision_pairs - n_nonconvex)
-        max_candidate_contacts = n_nonconvex * cap_nonconvex + n_convex * cap_convex
+        # The worst case fills the pair budget with the pairs of largest cap. The two vertex scans of a nonconvex pair
+        # share its cap: the second one only displaces the least-penetrating contact once the pair is full.
+        is_terrain_pair = (self._geoms_type[self._valid_collision_pairs] == gs.GEOM_TYPE.TERRAIN).any(axis=1)
+        pairs_n_contacts = np.select(
+            (self._large_contact_pair_mask, is_terrain_pair),
+            (self.collider_config.n_contacts_per_nonconvex_pair, self.collider_config.n_contacts_per_terrain_pair),
+            self.collider_config.n_contacts_per_convex_pair,
+        )
+        max_candidate_contacts = int(np.sort(pairs_n_contacts)[::-1][:max_collision_pairs].sum())
         # The broad phase reports each possible pair at most once per environment
         max_collision_pairs_broad = min(
             max_collision_pairs * self._solver._options.multiplier_collision_broad_phase, self._n_possible_pairs
@@ -307,7 +310,6 @@ class Collider:
             pairs_link_idx = geoms_link_idx[self._valid_collision_pairs]
             pairs_key = self._solver.n_links * pairs_link_idx.min(axis=1) + pairs_link_idx.max(axis=1)
             _, pairs_group_idx = np.unique(pairs_key, return_inverse=True)
-            pairs_n_contacts = np.where(self._large_contact_pair_mask, cap_nonconvex, cap_convex)
             link_pairs_n_contacts = np.bincount(pairs_group_idx, weights=pairs_n_contacts)
             max_contacts_pruned = np.minimum(link_pairs_n_contacts, self._prune_max_contacts_per_link_pair)
             max_contacts_pruned_total = max(int(max_contacts_pruned.sum()), self._prune_max_contacts_floor)

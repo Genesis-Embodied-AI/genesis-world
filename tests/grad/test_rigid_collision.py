@@ -544,8 +544,8 @@ def test_contact_detection_jacobian_matches_fd(grad_capsule):
             error_rel += (dL - dL_fd).abs() / max(dL.abs(), dL_fd.abs(), gs.EPS)
         return error_rel / trials
 
-    assert_allclose(directional_error(dL_dpos, "pos"), 0.0, atol=1e-4)
-    assert_allclose(directional_error(dL_dquat, "quat"), 0.0, atol=1e-4)
+    assert_allclose(directional_error(dL_dpos, "pos"), 0.0, atol=2e-7)
+    assert_allclose(directional_error(dL_dquat, "quat"), 0.0, atol=5e-10)
 
     # Coincident sphere centers: the forward falls back to an arbitrary contact direction, and the backward must
     # reuse that fallback instead of dividing by the zero distance, which would emit NaN gradients.

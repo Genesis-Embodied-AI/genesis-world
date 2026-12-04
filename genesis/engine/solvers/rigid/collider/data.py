@@ -153,7 +153,9 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
     box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
     box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
-    # The prism under the triangle every thread of the terrain pass tests, which reads its thread count from its shape
+    # The obliquely truncated prism under the triangle every thread of the terrain pass tests, a core sample of the
+    # terrain from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top
+    # corners above them. The pass reads its thread count from its shape.
     prism: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
     # See 'ContactData'
     n_contacts: qd.Tensor = field(
@@ -214,8 +216,9 @@ class ColliderConfig(Config):
     has_nonconvex_nonterrain: bool
     # Whether the link-pair contact pruning pass is compiled in, see its resolution in collider.py
     has_prunable_contacts: bool
-    # Contacts a convex pair and a nonconvex (vertex-versus-SDF) pair hold at most, the second one at least the first
+    # Contacts a convex pair, a terrain pair and a nonconvex (vertex-versus-SDF) pair hold at most
     n_contacts_per_convex_pair: int
+    n_contacts_per_terrain_pair: int
     n_contacts_per_nonconvex_pair: int
     ccd_algorithm: int
     # GPU core count, sizing the split narrow phase launches and scratch states
