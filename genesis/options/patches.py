@@ -1,7 +1,7 @@
 """Patches of options set on selections of parts of an entity, and the settings recording them in an entity spec."""
 
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import numpy as np
 
@@ -10,7 +10,7 @@ from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_valid
 import genesis as gs
 from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
 from genesis.repr_base import get_public_name
-from genesis.typing import NonNegativeFloat, ValidFloat
+from genesis.typing import PositiveFloat, ValidFloat
 
 from . import indices
 from .options import Options
@@ -95,22 +95,47 @@ class Particle(_FrozenOptions):
     ----------
     attached_link : RigidLink | gs.indices.Link | None, optional
         The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is
-        pulled toward the point of the link it started at, and the link takes the reaction force. Particles inside a
-        collision geom of the link get pushed out of it by the contacts of the rigid entity, against that pull, so keep
-        them outside the geoms (see ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid
-        entity with every MPM entity by ``needs_coup=False`` of its material. If None, the particles are attached to no
-        link. Default is None.
-    damping : float, optional
-        The rate (1/s) at which the pull toward the link fades over a step. A higher value lets the particles lag
-        further behind their link. Default is 0.0.
-    soft_dv_coef : float, optional
-        The share of the pull velocity the particles take at each substep. A higher value holds the particles closer
-        to their link at the cost of numerical stability, since the link feeds the particles back. Default is 0.01.
+        pulled toward the point of the link it stands at as the scene builds, and the link takes the reaction force, so
+        the skin weighs on the link and drags it. Particles inside a collision geom of the link get pushed out of it by
+        the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
+        ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid entity with every MPM entity
+        by ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
+    stiffness : float, optional
+        The stiffness (N/m) of the critically damped spring pulling each attached particle toward its point of the link
+        (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
+        lets it lag and sway behind the link as it moves. Default is 1e3.
     """
 
     attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
-    damping: NonNegativeFloat = 0.0
-    soft_dv_coef: NonNegativeFloat = 0.01
+    stiffness: PositiveFloat = 1e3
+
+
+def resolve_patch_positions(patch: "Patch", parts_data: np.ndarray, *match_args: Any) -> np.ndarray:
+    """Return the parts of an entity that the selection of a patch holds, for selectors matching on per-part data.
+
+    Each selector resolves among the parts the selectors before it hold, through its ``match`` given the rows of
+    'parts_data' of those parts followed by 'match_args', such as ``gs.indices.Vertex`` and ``gs.indices.Particle``.
+
+    Parameters
+    ----------
+    patch : Patch
+        The patch.
+    parts_data : np.ndarray
+        The data each selector matches on, one row per part of the entity.
+    match_args : Any
+        The other arguments of ``match``.
+
+    Returns
+    -------
+    parts_idx : np.ndarray
+        The indices of the parts the selection holds, in their order.
+    """
+    parts_idx = np.arange(len(parts_data))
+    for selector in patch.selectors:
+        if parts_idx.size == 0:
+            break
+        parts_idx = parts_idx[selector.match(parts_data[parts_idx], *match_args)]
+    return parts_idx
 
 
 class Patch(_FrozenOptions):
