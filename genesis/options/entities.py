@@ -29,6 +29,7 @@ if TYPE_CHECKING:
         RigidEntity,
         SPHEntity,
     )
+    from genesis.engine.entities.rigid_entity import RigidLink
     from genesis.engine.entities.pbd_entity import PBDBaseEntity
 
 
@@ -512,6 +513,14 @@ class ParticleSelection(_PartSelection[SpecT]):
         """Set on the selected particles the fields each of the options gives explicitly, overriding an earlier call."""
         return self._set(options)
 
+    def set_attached_link(self, attached_link: "RigidLink | indices.Link | None") -> Self:
+        """Set the rigid link the selected particles are attached to (see ``gs.options.Particle.attached_link``)."""
+        return self._set((Particle(attached_link=attached_link),))
+
+    def set_stiffness(self, stiffness: float) -> Self:
+        """Set the stiffness of the springs attaching the selected particles (see ``gs.options.Particle.stiffness``)."""
+        return self._set((Particle(stiffness=stiffness),))
+
 
 class Rigid(Spec["RigidEntity"]):
     """Spec of an entity simulated with rigid-body dynamics.
@@ -713,17 +722,16 @@ class MPM(Spec["MPMEntity"]):
     def select(self, selector: indices.Particle) -> ParticleSelection[Self]:
         """Select the particles that the selector holds, to set quantities on, such as the rigid link they attach to.
 
-        A selection resolves as the scene builds, once every rigid entity is added. With the links of a robot and the
-        skin wrapping them (see ``genesis.utils.morph_generator.link_shell``), each piece of the skin is attached to its
-        own link::
+        A selection resolves as the entity is added to the scene, among the rigid entities added before it. With the
+        links of a robot and the skin wrapping them (see ``genesis.utils.morph_generator.link_shell``), each piece of
+        the skin is attached to its own link::
 
             for link in links:
-                with skin_spec.select(gs.indices.Particle.nearest(links, link)) as link_spec:
-                    link_spec.set(gs.options.Particle(attached_link=link, damping=1000.0))
+                skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
 
         A selection selects again with ``select``, the nested selector resolving among the particles the selection
         holds. Between two particle selections, the later call applies. A selection that holds no particle raises as
-        the scene builds.
+        the entity is added.
         """
         if not isinstance(selector, indices.Particle):
             gs.raise_exception(

@@ -24,7 +24,6 @@ def test_link_attachment(show_viewer):
             substeps=10,
         ),
         mpm_options=gs.options.MPMOptions(
-            gravity=(0.0, 0.0, 0.0),
             lower_bound=(0.0, 0.0, -0.2),
             upper_bound=(1.0, 1.0, 1.0),
         ),
@@ -68,8 +67,7 @@ def test_link_attachment(show_viewer):
     with pytest.raises(gs.GenesisException, match="gs.indices.Particle"):
         skin_spec.select(gs.indices.Vertex.at(0))
     for link in arm_links:
-        with skin_spec.select(gs.indices.Particle.nearest(arm_links, link)) as link_spec:
-            link_spec.set(gs.options.Particle(attached_link=link))
+        skin_spec.select(gs.indices.Particle.nearest(arm_links, link)).set_attached_link(link)
     skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
     # The skin stays attached in each environment whatever the activeness of the particles of another entity
@@ -86,6 +84,11 @@ def test_link_attachment(show_viewer):
     )
     particles_link = links_dist.argmin(axis=0)
     assert (np.bincount(particles_link, minlength=len(arm_links)) > 0).all()
+
+    # The weight of the skin turns the arm down about its base hinge, through the reaction of the springs on the links
+    for _ in range(10):
+        scene.step()
+    assert (robot.get_qpos()[:, 0] > 5e-3).all()
 
     # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
     for _ in range(50):

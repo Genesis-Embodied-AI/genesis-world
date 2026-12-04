@@ -70,8 +70,7 @@ skin_spec = gs.entities.MPM(
     ),
 )
 for link in links:
-    with skin_spec.select(gs.indices.Particle.nearest(links, link)) as link_spec:
-        link_spec.set(gs.options.Particle(attached_link=link, damping=1000.0))
+    skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
 scene.add_entity(spec=skin_spec)
 
 ball = scene.add_entity(
