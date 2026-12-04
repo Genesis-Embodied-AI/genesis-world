@@ -1,0 +1,27 @@
+tests/rigid/test_terrain.py
+  s_1f01de7107b3df::t_b725b1991c219a 884-931
+  s_1f01de7107b3df::t_bc97f552c72677 782-783,932-935
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_1f01de7107b3df::t_f226e65e718b7a 1522-1527,1537-1541,1544-1614
+  s_1f01de7107b3df::t_6e09c16021388d 1700-1705
+  s_1f01de7107b3df::t_d854ba7275d696 2086,2171-2173,2222-2223,2225-2248,2254
+  s_1f01de7107b3df::t_5da9ef3135eb17 1651-1655,1669,1671,1674,1706-1707,2416,2438
+  s_1f01de7107b3df::t_05c2dd17c660d8 2160-2161,2168-2170
+  s_1f01de7107b3df::t_b31c6f0682abd4 2250-2251
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "957ff1dd5a71462d5090131e92b72f6f1c4e3a78",
+  "prompts": {},
+  "sessions": {
+    "s_1f01de7107b3df": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "5f330193-37c6-442a-9905-22f59c858ab8",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
