@@ -571,7 +571,7 @@ def kernel_manual_add_collision_constraints_bw(
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
                             g_pos += g_t_pos
-                            qd.atomic_add(dyn_state.links.root_COM.grad[link, i_b], -g_t_pos)
+                            qd.atomic_sub(dyn_state.links.root_COM.grad[link, i_b], g_t_pos)
 
                         link = dyn_info.links.parent_idx[link_maybe_batch]
 
