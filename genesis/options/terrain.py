@@ -6,7 +6,7 @@ from pydantic import ConfigDict, field_validator
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.typing import FGridArrayType, NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, ValidFloat
+from genesis.typing import FGridArrayType, NonNegativeFloat, NonNegativeInt, PositiveFloat, ValidFloat
 
 from .options import Options
 
@@ -77,7 +77,7 @@ class Fractal(HeightField):
         The amplitude of the noise in meters. Defaults to 5.0.
     """
 
-    levels: PositiveInt = 8
+    levels: NonNegativeInt = 8
     scale: ValidFloat = 5.0
 
     def sample(self, grid: HeightFieldGrid, rng: np.random.Generator) -> np.ndarray:
@@ -249,8 +249,9 @@ class DiscreteObstacles(HeightField):
             start_y = rng.choice(np.arange(0, n_cols - length, 4))
             heights[start_x : start_x + width, start_y : start_y + length] = height
         platform_samples = int(self.platform_size / grid.cell_size)
-        rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
-        cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+        # A platform wider than the grid flattens all of it
+        rows = slice(max((n_rows - platform_samples) // 2, 0), (n_rows + platform_samples) // 2)
+        cols = slice(max((n_cols - platform_samples) // 2, 0), (n_cols + platform_samples) // 2)
         heights[rows, cols] = 0.0
         return heights
 
@@ -382,8 +383,9 @@ class SteppingStones(HeightField):
             heights = heights.T
         n_rows, n_cols = grid.x.shape
         platform_samples = int(self.platform_size / grid.cell_size)
-        rows = slice((n_rows - platform_samples) // 2, (n_rows + platform_samples) // 2)
-        cols = slice((n_cols - platform_samples) // 2, (n_cols + platform_samples) // 2)
+        # A platform wider than the grid flattens all of it
+        rows = slice(max((n_rows - platform_samples) // 2, 0), (n_rows + platform_samples) // 2)
+        cols = slice(max((n_cols - platform_samples) // 2, 0), (n_cols + platform_samples) // 2)
         heights[rows, cols] = 0.0
         return heights
 
