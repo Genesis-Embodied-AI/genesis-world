@@ -200,9 +200,9 @@ def support_driver(
         v, v_, vid = support_field._func_support_box(i_g, direction, pos, quat, dyn_info)
     elif geom_type == gs.GEOM_TYPE.TERRAIN:
         if qd.static(collider_config.has_terrain):
-            # Terrain support doesn't depend on geometry pos/quat - uses collider_state.pillar
+            # Terrain support doesn't depend on geometry pos/quat - uses collider_state.prism
             # Terrain is global and not perturbed, so we use the global state directly
-            v, _ = support_field._func_support_pillar(i_b, direction, collider_state)
+            v, _ = support_field._func_support_prism(i_b, direction, collider_state)
     else:
         # The reference engine's fallback pipeline scans mesh vertices exhaustively for its supports, which returns the
         # first of tied vertices where the support table returns any of them (see _func_support_world).

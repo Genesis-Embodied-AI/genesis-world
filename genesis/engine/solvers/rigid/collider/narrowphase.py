@@ -1517,7 +1517,7 @@ def func_is_terrain_contact_redundant(
     """Return whether a contact of a terrain pair is redundant with the contacts the pair keeps.
 
     A kept contact makes a new one redundant when the new one lies within the tolerance of it, or when the top face of
-    the pillar of the new one lies in the plane of the face of the kept contact, which the patch of that face spans
+    the prism of the new one lies in the plane of the face of the kept contact, which the patch of that face spans
     already. A new contact lying within the tolerance of that plane is redundant as well, on the region the patch spans
     or along its border, when it is on an edge, whose normal snaps to no face, or on a face whose normal 'face_plane'
     lies within 'face_cos_min' of that of the kept face. Every lane of the block calls it with the same slots.
@@ -1561,11 +1561,11 @@ def func_contact_mpr_terrain(
 ):
     """Detect the contacts of a convex geom against the terrain, the lanes of a block sharing the work.
 
-    The terrain stands as a pillar under every triangle of the height field, an obliquely truncated prism from 1 m
+    The terrain stands as an obliquely truncated prism under every triangle of the height field, a core sample from 1 m
     below its lowest sample up to the triangle. The geom is tested with the Minkowski Portal Refinement (MPR) against
-    every pillar under its bounds, or in closed form against the half-space under them when they lie over samples of a
+    every prism under its bounds, or in closed form against the half-space under them when they lie over samples of a
     single height. The contacts are picked deepest first, one per face, the faces before the edges. The first contact on
-    a face spans the patch of that face, the part of the geom under its plane over the pillar tops in that plane, which
+    a face spans the patch of that face, the part of the geom under its plane over the prism tops in that plane, which
     the four corners of the patch spanning the largest area stand for (see func_max_area_corners), with the deepest
     point of the geom when it lies inside the patch deeper than them. A face gets its patch while the pair holds fewer
     contacts than four, and the deepest point of the geom alone otherwise. The contacts are the same for any number of
@@ -1680,9 +1680,9 @@ def func_contact_mpr_terrain(
             if is_uneven:
                 is_flat = False
 
-        # Under bounds over samples of one height, the half-space under that height stands for every pillar, its contact
+        # Under bounds over samples of one height, the half-space under that height stands for every prism, its contact
         # being the lowest point of the geom along the normal. Bounds reaching past the last row or column of samples by
-        # more than the tolerance are left to the pillars, whose walls MPR sees.
+        # more than the tolerance are left to the prisms, whose walls MPR sees.
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
@@ -1695,34 +1695,34 @@ def func_contact_mpr_terrain(
             and xyz_max_min[0] <= x_origin + extent_x
             and xyz_max_min[1] <= y_origin + extent_y
         )
-        n_pillars = 2 * n_cells
+        n_prisms = 2 * n_cells
         if is_half_space:
-            n_pillars = 1
+            n_prisms = 1
 
-        # The contacts are picked deepest first, one search over the pillars per contact, so that they never depend on
-        # the order of the pillars. A pillar whose top face lies in the plane of the face of a kept contact is skipped,
+        # The contacts are picked deepest first, one search over the prisms per contact, so that they never depend on
+        # the order of the prisms. A prism whose top face lies in the plane of the face of a kept contact is skipped,
         # since the patch of that face spans it (see func_is_terrain_contact_redundant). The contacts on faces come
-        # before those on edges, which the pillars around a patch find along its border as deep as the patch: an edge
+        # before those on edges, which the prisms around a patch find along its border as deep as the patch: an edge
         # first would take the slots of the patch, while after it the edges along its border are redundant.
         n_con = 0
         # Contacts of the pair, spread over the lanes (see su.qd_lane_vector_get), which a new contact merges against
         # since the other pairs of the env append theirs to the buffer concurrently: their positions, and the planes of
-        # their faces in the frame of the terrain, with a zero normal for a contact on an edge or a wall of a pillar
+        # their faces in the frame of the terrain, with a zero normal for a contact on an edge or a wall of a prism
         n_slot_rows = qd.static((n_max + block_dim - 1) // block_dim)
         contacts_pos = qd.Matrix.zero(gs.qd_float, n_slot_rows, 3)
         contacts_plane = qd.Matrix.zero(gs.qd_float, n_slot_rows, 4)
-        # A search finds the same contact with every pillar, the kept contacts only filtering some out, so running MPR
-        # on every pillar at every search would repeat the same detections. Each lane holds instead the deepest contacts
-        # of its pillars and scans them again only once every contact it holds is filtered and it dropped some, which
-        # keeps the contacts of a full scan per search. A lane meets one or two pillars on GPU, where held contacts cost
-        # registers, and every pillar on CPU.
+        # A search finds the same contact with every prism, the kept contacts only filtering some out, so running MPR on
+        # every prism at every search would repeat the same detections. Each lane holds instead the deepest contacts of
+        # its prisms and scans them again only once every contact it holds is filtered and it dropped some, which keeps
+        # the contacts of a full scan per search. A lane meets one or two prisms on GPU, where held contacts cost
+        # registers, and every prism on CPU.
         N_HELD = qd.static(2 if block_dim > 1 else 8)
         held_depth = qd.Vector([-qd.math.inf] * N_HELD)
-        held_item = qd.Vector([n_pillars] * N_HELD)
+        held_item = qd.Vector([n_prisms] * N_HELD)
         held_normal = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
         held_pos = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
         held_plane = qd.Matrix.zero(gs.qd_float, N_HELD, 4)
-        # The plane of the top face of the pillar of each held contact
+        # The plane of the top face of the prism of each held contact
         held_top = qd.Matrix.zero(gs.qd_float, N_HELD, 4)
         # The held contacts are tested against the contacts kept since the last test alone
         n_con_tested = 0
@@ -1730,13 +1730,13 @@ def func_contact_mpr_terrain(
         is_searching = True
         is_edge_phase = False
         # A point far below the terrain, out of reach of any contact and of the plane of any face, the normal of every
-        # face pointing up, against which a pillar is tested by its top face alone before MPR runs. A point at infinity
+        # face pointing up, against which a prism is tested by its top face alone before MPR runs. A point at infinity
         # would leave the arithmetic undefined under the fast math the kernels compile with.
         point_far = qd.Vector([0.0, 0.0, -1e10])
         # A pass emits one contact or more, but for the one that moves the search on to the edges
         for i_pass in range(n_max + 1):
             depth_best = gs.qd_float(-qd.math.inf)
-            i_item_best = n_pillars
+            i_item_best = n_prisms
             normal_best = qd.Vector.zero(gs.qd_float, 3)
             contact_pos_best = qd.Vector.zero(gs.qd_float, 3)
             plane_best = qd.Vector.zero(gs.qd_float, 4)
@@ -1766,8 +1766,8 @@ def func_contact_mpr_terrain(
                     for j in qd.static(range(N_HELD)):
                         if j == k:
                             if is_redundant:
-                                held_item[j] = n_pillars
-                            if not is_found and held_item[j] < n_pillars:
+                                held_item[j] = n_prisms
+                            if not is_found and held_item[j] < n_prisms:
                                 is_found = True
                                 depth_best = held_depth[j]
                                 i_item_best = held_item[j]
@@ -1779,12 +1779,12 @@ def func_contact_mpr_terrain(
                 is_any_scanning = is_scanning
                 if qd.static(block_dim > 1):
                     is_any_scanning = su.qd_block_any(is_scanning)
-                n_items = n_pillars if is_any_scanning else 0
+                n_items = n_prisms if is_any_scanning else 0
                 n_found = 0
                 if is_scanning:
                     for k in qd.static(range(N_HELD)):
                         held_depth[k] = -qd.math.inf
-                        held_item[k] = n_pillars
+                        held_item[k] = n_prisms
                 for i_batch_ in range((n_items + block_dim - 1) // block_dim):
                     i_item = i_batch_ * block_dim + tid
                     i_cell = i_item // 2
@@ -1800,15 +1800,15 @@ def func_contact_mpr_terrain(
                             top_offset = h_corner
                             is_reachable = True
                         else:
-                            # A pillar all of whose top corners lie below the geom cannot touch it
+                            # A prism all of whose top corners lie below the geom cannot touch it
                             triangle, top_normal, top_offset = func_terrain_triangle(
                                 r_item, c_item, i_sub, collider_info
                             )
                             for i_p in qd.static(range(3)):
-                                collider_state.pillar[i_p, i_scratch] = qd.Vector(
+                                collider_state.prism[i_p, i_scratch] = qd.Vector(
                                     [triangle[i_p, 0], triangle[i_p, 1], z_bottom]
                                 )
-                                collider_state.pillar[i_p + 3, i_scratch] = triangle[i_p, :]
+                                collider_state.prism[i_p + 3, i_scratch] = triangle[i_p, :]
                                 if triangle[i_p, 2] >= xyz_max_min[5]:
                                     is_reachable = True
                     top_plane = qd.Vector([top_normal[0], top_normal[1], top_normal[2], top_offset])
@@ -1842,7 +1842,7 @@ def func_contact_mpr_terrain(
                             rigid_config,
                             collider_config,
                         )
-                        # Every corner of the pillar lies on or under the plane of its top face, so a geom whose lowest
+                        # Every corner of the prism lies on or under the plane of its top face, so a geom whose lowest
                         # point along the face normal stands above that plane cannot touch it. The half-space takes a
                         # grazing geom within rounding instead (see func_half_space_contact).
                         if not is_half_space:
@@ -1863,7 +1863,7 @@ def func_contact_mpr_terrain(
                     elif is_reachable and not is_skipped:
                         center_b = qd.Vector.zero(gs.qd_float, 3)
                         for i_p in qd.static(range(6)):
-                            center_b = center_b + collider_state.pillar[i_p, i_scratch]
+                            center_b = center_b + collider_state.prism[i_p, i_scratch]
                         center_b = center_b / 6.0
                         center_a = gu.qd_transform_by_trans_quat(
                             dyn_info.geoms.center[i_ga], ga_pos_terrain_frame, ga_quat_terrain_frame
@@ -1888,10 +1888,10 @@ def func_contact_mpr_terrain(
                             collider_config,
                         )
                     if is_col:
-                        # MPR's normal at the edges of a cell picks up a bias from the edges of the pillar, which the
+                        # MPR's normal at the edges of a cell picks up a bias from the edges of the prism, which the
                         # normal of a face close to it removes, while a contact on a real cliff edge keeps MPR's normal.
                         # On an edge between two faces, MPR finds the normal of the face of geom A lying on that edge,
-                        # so the contact snaps to whichever of the face of the pillar and the faces across its edges is
+                        # so the contact snaps to whichever of the face of the prism and the faces across its edges is
                         # closest to it: the face geom A rests on. A face whose plane passes within the tolerance of the
                         # contact comes first, which tells the top of a step from the parallel face at its foot.
                         face_normal = top_normal
@@ -1938,7 +1938,7 @@ def func_contact_mpr_terrain(
                         is_edge=plane_face.norm() < 0.5,
                     )
 
-                    # The pillars of a lane come in increasing order, so that a tie keeps the first of them
+                    # The prisms of a lane come in increasing order, so that a tie keeps the first of them
                     is_face = plane_face.norm() > 0.5
                     if is_col and not is_redundant and is_scanning and (is_face or is_edge_phase):
                         n_found = n_found + 1
@@ -1956,13 +1956,13 @@ def func_contact_mpr_terrain(
                 if is_scanning:
                     has_dropped = n_found > N_HELD
 
-            # The deepest contact of the block, a tie going to the lowest pillar whatever the number of lanes
+            # The deepest contact of the block, a tie going to the lowest prism whatever the number of lanes
             i_item_win = i_item_best
             if qd.static(block_dim > 1):
                 depth_max = su.qd_block_max(depth_best)
-                i_item_tie = qd.select(depth_best >= depth_max, i_item_best, n_pillars)
+                i_item_tie = qd.select(depth_best >= depth_max, i_item_best, n_prisms)
                 i_item_win = su.qd_block_min(i_item_tie)
-            is_found = i_item_win < n_pillars
+            is_found = i_item_win < n_prisms
             # A full pair stays full, whose searches find nothing
             is_switching = not is_found and not is_edge_phase and n_con < n_max
             is_searching = is_found or is_switching
@@ -1984,7 +1984,7 @@ def func_contact_mpr_terrain(
                     plane_win = qd.Vector([su.qd_block_shuffle(plane_best[k], i_lane) for k in qd.static(range(4))])
 
                 # The first contact on a face spans the patch of that face, the part of geom A under the plane of the
-                # face over the pillar tops in that plane, while the contacts of the pair hold fewer than the corners of
+                # face over the prism tops in that plane, while the contacts of the pair hold fewer than the corners of
                 # a patch. A face resting on the patches of the faces before it only stops geom A along its normal and
                 # gets its deepest contact alone. The patch is sampled along directions of the face fixed to geom A by
                 # its axes, half a step away from them: a direction along an axis would leave the support of a box tied
@@ -2096,24 +2096,24 @@ def func_contact_mpr_terrain(
                 if n_outline > 1 and outline_sample[n_outline - 1] == outline_sample[0]:
                     n_outline = n_outline - 1
 
-                # Each pillar top in the plane of the face clips the outline (Sutherland-Hodgman) in the coordinates of
+                # Each prism top in the plane of the face clips the outline (Sutherland-Hodgman) in the coordinates of
                 # the face around the deepest contact, and the patch spans the clipped outlines, of which the farthest
                 # point along each direction is a corner. The half-space stands for the samples of one height under the
                 # bounds of geom A, which hold its whole outline. A tie between farthest points keeps the first one of a
-                # lane and the one of the lowest pillar between the lanes, so that the corners are the same for any
+                # lane and the one of the lowest prism between the lanes, so that the corners are the same for any
                 # number of lanes.
-                n_items_patch = n_pillars if n_outline > 0 else 0
+                n_items_patch = n_prisms if n_outline > 0 else 0
                 n_piece_max = qd.static(N_DIRECTIONS + 3)
-                key_none = n_pillars * n_piece_max
+                key_none = n_prisms * n_piece_max
                 corners_dot = qd.Vector([-qd.math.inf] * N_DIRECTIONS, dt=gs.qd_float)
                 corners_key = qd.Vector([0] * N_DIRECTIONS, dt=gs.qd_int)
                 corners_point = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS, 3)
                 for i_dir in qd.static(range(N_DIRECTIONS)):
                     corners_key[i_dir] = key_none
                 # Each clip lets in the points of geom A within the rounding of the coordinates of the face from the
-                # pillar top, so that a point on an edge between two pillar tops stays in at least one of them
+                # prism top, so that a point on an edge between two prism tops stays in at least one of them
                 clip_tolerance = 4.0 * EPS * (origin.norm() + geom_pair_scale)
-                # Whether the deepest point of geom A lies over a pillar top in the plane of the face
+                # Whether the deepest point of geom A lies over a prism top in the plane of the face
                 point_deepest = samples[N_DIRECTIONS, :]
                 is_deepest_on_face = False
                 for i_batch_ in range((n_items_patch + block_dim - 1) // block_dim):
@@ -2226,7 +2226,7 @@ def func_contact_mpr_terrain(
                 # geom A on top of them when it stands deeper than all of them inside the outline of the patch, as for a
                 # geom sunk across the face, where it carries the most load. A geom resting on a face has its deepest
                 # point on that outline, at a corner of a polygonal face. Otherwise the contact of the face is the
-                # deepest point of geom A when it lies over the pillar tops in its plane, an exact material point where
+                # deepest point of geom A when it lies over the prism tops in its plane, an exact material point where
                 # MPR converges to a point within its tolerance, which would leave the contacts of a geom resting
                 # symmetrically off symmetry. The deepest contact of the search stands for any other face.
                 n_patch = qd.min(n_corners, N_CORNERS)
@@ -2254,7 +2254,7 @@ def func_contact_mpr_terrain(
                         normal = normal_0
                         contact_pos = point + 0.5 * depth * normal_0
                         penetration = qd.max(depth, 0.0)
-                    # A corner comes from no pillar and lies in a plane that no kept contact lies in, so that its
+                    # A corner comes from no prism and lies in a plane that no kept contact lies in, so that its
                     # position alone can make it redundant. The search filtered the deepest contact already.
                     is_redundant = func_is_terrain_contact_redundant(
                         0,
@@ -5437,14 +5437,14 @@ def func_narrow_phase_any_vs_terrain(
 
     The terrain pairs of every env are queued, then claimed one at a time by the blocks of a pool of threads, which
     balances the blocks whatever the cost of their pairs. A block detects its pair with its lanes (see
-    func_contact_mpr_terrain), every thread on its own slot of mpr_state and of the pillar scratch.
+    func_contact_mpr_terrain), every thread on its own slot of mpr_state and of the prism scratch.
     """
     if qd.static(collider_config.has_terrain):
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
         _B = collider_state.active_buffer.shape[1]
         max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
-        n_threads = collider_state.pillar.shape[1]
+        n_threads = collider_state.prism.shape[1]
 
         # The top-level loops of a kernel run in order, so the reset costs no launch of its own
         for _ in range(1):

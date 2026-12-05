@@ -98,7 +98,7 @@ def support_driver(
         v, v_, vid = support_field._func_support_box(i_g, direction, pos, quat, dyn_info)
     elif geom_type == gs.GEOM_TYPE.TERRAIN:
         if qd.static(collider_config.has_terrain):
-            v, vid = support_field._func_support_pillar(i_b, direction, collider_state)
+            v, vid = support_field._func_support_prism(i_b, direction, collider_state)
     elif qd.static(rigid_config.enable_mujoco_compatibility):
         # If mujoco-compatible, do exhaustive search for the vertex
         if geom_type == gs.GEOM_TYPE.MESH:
