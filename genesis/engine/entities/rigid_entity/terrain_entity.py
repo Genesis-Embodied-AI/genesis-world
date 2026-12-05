@@ -19,17 +19,27 @@ class TerrainEntity(RigidEntity):
         super()._load_model()
         # Collider storage covers only the first collision terrain, while height queries support every terrain
         # entity, kinematic ones included. Assigned after the model loads, so it covers a morph and a description.
-        self._terrain_height_field = torch.as_tensor(self.terrain_hf, dtype=gs.tc_float, device=gs.device)
+        self._heights = torch.as_tensor(self.heights, dtype=gs.tc_float, device=gs.device)
+
+    @property
+    def heights(self) -> np.ndarray:
+        """Elevation of every sample of the grid in meters, one row per sample along x."""
+        return self._desc.heights
+
+    @property
+    def cell_size(self) -> float:
+        """Distance between two samples of the grid in meters."""
+        return self._desc.cell_size
 
     @property
     def terrain_hf(self) -> np.ndarray:
-        """Elevation of every grid cell in meters, the vertical scale of the morph applied."""
-        return self._desc.terrain_hf
+        gs.logger.warning("'terrain_hf' is deprecated. Use 'heights' instead.")
+        return self.heights
 
     @property
     def terrain_scale(self) -> np.ndarray:
-        """Horizontal size of a grid cell in meters, and the factor the elevation is scaled by."""
-        return self._desc.terrain_scale
+        gs.logger.warning("'terrain_scale' is deprecated. Use 'cell_size' instead, every height being given in meters.")
+        return np.array((self.cell_size, self.morph.vertical_scale), dtype=gs.np_float)
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

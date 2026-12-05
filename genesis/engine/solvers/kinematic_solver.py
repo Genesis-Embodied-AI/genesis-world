@@ -965,9 +965,9 @@ class KinematicSolver(Solver):
         kernel_get_terrain_height(
             envs_idx,
             link_idx,
-            terrain._morph.horizontal_scale,
+            terrain.cell_size,
             positions.contiguous(),
-            terrain._terrain_height_field,
+            terrain._heights,
             heights,
             self.dyn_state,
             self.rigid_config,

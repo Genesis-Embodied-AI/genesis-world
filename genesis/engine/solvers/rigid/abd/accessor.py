@@ -916,9 +916,9 @@ def kernel_get_links_acc(
 def kernel_get_terrain_height(
     envs_idx: qd.types.ndarray(),
     i_l: qd.i32,
-    horizontal_scale: float,
+    cell_size: float,
     positions: qd.types.ndarray(),
-    height_field: qd.types.ndarray(),
+    terrain_heights: qd.types.ndarray(),
     heights: qd.types.ndarray(),
     dyn_state: DynState,
     rigid_config: qd.template(),
@@ -936,10 +936,10 @@ def kernel_get_terrain_height(
         link_quat = dyn_state.links.quat[i_l, i_b]
         query_pos = qd.Vector([positions[i_b_pos, i_p, 0], positions[i_b_pos, i_p, 1], link_pos[2]], dt=gs.qd_float)
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
-        row = local_pos[0] / horizontal_scale
-        col = local_pos[1] / horizontal_scale
-        row_max = height_field.shape[0] - 1
-        col_max = height_field.shape[1] - 1
+        row = local_pos[0] / cell_size
+        col = local_pos[1] / cell_size
+        row_max = terrain_heights.shape[0] - 1
+        col_max = terrain_heights.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
@@ -956,10 +956,10 @@ def kernel_get_terrain_height(
             frac_row = row - i_row
             frac_col = col - i_col
 
-            h00 = height_field[i_row, i_col]
-            h10 = height_field[i_row + 1, i_col]
-            h01 = height_field[i_row, i_col + 1]
-            h11 = height_field[i_row + 1, i_col + 1]
+            h00 = terrain_heights[i_row, i_col]
+            h10 = terrain_heights[i_row + 1, i_col]
+            h01 = terrain_heights[i_row, i_col + 1]
+            h11 = terrain_heights[i_row + 1, i_col + 1]
             if frac_row + frac_col <= 1.0:
                 heights[i_b_, i_p] = h00 + frac_row * (h10 - h00) + frac_col * (h01 - h00) + link_pos[2]
             else:
