@@ -15,7 +15,7 @@ from genesis.repr_base import get_public_name
 from . import indices
 from .morphs import Morph
 from .options import Options
-from .patches import Geom, Patch, Vertex, VGeom
+from .patches import Geom, Particle, Patch, Vertex, VGeom
 from .surfaces import DynamicVertices, Surface
 from .textures import DynamicTexture
 from .vis import EntityVisOptions
@@ -24,12 +24,12 @@ if TYPE_CHECKING:
     from genesis.engine.entities import (
         Entity,
         FEMEntity,
-        HybridEntity,
         KinematicEntity,
         MPMEntity,
         RigidEntity,
         SPHEntity,
     )
+    from genesis.engine.entities.rigid_entity import RigidLink
     from genesis.engine.entities.pbd_entity import PBDBaseEntity
 
 
@@ -314,7 +314,9 @@ class _PartSelection(Generic[SpecT]):
     """
 
     def __init__(
-        self, spec: SpecT, selectors: tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex, ...]
+        self,
+        spec: SpecT,
+        selectors: tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex | indices.Particle, ...],
     ) -> None:
         self._spec = spec
         self._selectors = selectors
@@ -335,7 +337,7 @@ class _PartSelection(Generic[SpecT]):
         """
         return self._spec
 
-    def _set(self, patches_options: tuple[Geom | VGeom | Vertex, ...]) -> Self:
+    def _set(self, patches_options: tuple[Geom | VGeom | Vertex | Particle, ...]) -> Self:
         self._spec._record(
             tuple(Patch(selectors=self._selectors, options=patch_options) for patch_options in patches_options)
         )
@@ -494,6 +496,30 @@ class VertexSelection(_PartSelection[SpecT]):
     def set_is_fixed(self, is_fixed: bool) -> Self:
         """Set whether the selected vertices stay at their initial positions (see ``gs.options.Vertex.is_fixed``)."""
         return self._set((Vertex(is_fixed=is_fixed),))
+
+
+class ParticleSelection(_PartSelection[SpecT]):
+    """A selection of particles of a particle entity (see ``gs.entities.MPM.select``)."""
+
+    def select(self, selector: indices.Particle) -> "ParticleSelection[SpecT]":
+        """Return the selection of the particles of this selection that the selector holds, resolved among them."""
+        if not isinstance(selector, indices.Particle):
+            gs.raise_exception(
+                f"A particle selection selects with gs.indices.Particle, got gs.{get_public_name(type(selector))}."
+            )
+        return ParticleSelection(self._spec, (*self._selectors, selector))
+
+    def set(self, *options: Particle) -> Self:
+        """Set on the selected particles the fields each of the options gives explicitly, overriding an earlier call."""
+        return self._set(options)
+
+    def set_attached_link(self, attached_link: "RigidLink | indices.Link | None") -> Self:
+        """Set the rigid link the selected particles are attached to (see ``gs.options.Particle.attached_link``)."""
+        return self._set((Particle(attached_link=attached_link),))
+
+    def set_stiffness(self, stiffness: float) -> Self:
+        """Set the stiffness of the springs attaching the selected particles (see ``gs.options.Particle.stiffness``)."""
+        return self._set((Particle(stiffness=stiffness),))
 
 
 class Rigid(Spec["RigidEntity"]):
@@ -689,8 +715,29 @@ class MPM(Spec["MPMEntity"]):
     """
 
     _debug_vis_modes = ("particle",)
+    _patches_selector_types = {Particle: (indices.Particle,)}
 
     material: materials.MPM.Base
+
+    def select(self, selector: indices.Particle) -> ParticleSelection[Self]:
+        """Select the particles that the selector holds, to set quantities on, such as the rigid link they attach to.
+
+        A selection resolves as the entity is added to the scene, among the rigid entities added before it. With the
+        links of a robot and the skin wrapping them (see ``genesis.utils.morph_generator.link_shell``), each piece of
+        the skin is attached to its own link::
+
+            for link in links:
+                skin_spec.select(gs.indices.Particle.nearest(links, link)).set_attached_link(link)
+
+        A selection selects again with ``select``, the nested selector resolving among the particles the selection
+        holds. Between two particle selections, the later call applies. A selection that holds no particle raises as
+        the entity is added.
+        """
+        if not isinstance(selector, indices.Particle):
+            gs.raise_exception(
+                f"gs.entities.MPM selects with gs.indices.Particle, got gs.{get_public_name(type(selector))}."
+            )
+        return ParticleSelection(self, (selector,))
 
 
 class SPH(Spec["SPHEntity"]):
@@ -721,33 +768,8 @@ class PBD(Spec["PBDBaseEntity"]):
     material: materials.PBD.Base
 
 
-class Hybrid(Spec["HybridEntity"]):
-    """Spec of an entity simulated with a rigid skeleton inside a material point method (MPM) skin.
-
-    Parameters
-    ----------
-    material : gs.materials.Hybrid
-        The material of the skeleton and of the skin, and how they are coupled.
-    """
-
-    _debug_vis_modes = ("particle",)
-
-    material: materials.Hybrid
-
-    def _check_vis(self, vis: EntityVisOptions) -> None:
-        gs.raise_exception(
-            "gs.entities.Hybrid is drawn as its parts, entities of their own kinds, and takes no vis options."
-        )
-
-    @property
-    def structure(self) -> STRUCTURE:
-        """How the shape and the connectivity of the entity change, which the material of its skin decides."""
-        return self.material.material_soft.structure
-
-
 # The entity spec class each material class goes to, the one each spec class declares for its material. A
 # material takes the class of the nearest of its bases (see 'get_entity_spec_cls').
 _SPEC_CLS_BY_MATERIAL_CLS: dict[type[Any] | None, type[Spec]] = {
-    spec_cls.model_fields["material"].annotation: spec_cls
-    for spec_cls in (Rigid, Kinematic, FEM, MPM, SPH, PBD, Hybrid)
+    spec_cls.model_fields["material"].annotation: spec_cls for spec_cls in (Rigid, Kinematic, FEM, MPM, SPH, PBD)
 }
