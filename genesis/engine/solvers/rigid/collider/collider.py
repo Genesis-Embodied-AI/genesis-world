@@ -23,7 +23,7 @@ from genesis.engine.entities.rigid_entity.description import _balanced_variant_m
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, scoped_kind
+from genesis.engine.state_change import StateChange, TrackedCache, scoped_kind
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
     assign_indexed_tensor,
@@ -146,6 +146,11 @@ class Collider:
             contact_data.normal,
         )
         self._contact_forces_cache = TrackedCache(n_contacts, contact_sort_idx, contact_data.force)
+        # The most live contacts of an environment, which the trimmed layout is sized by, read back to the host once
+        # until the count is written again, whatever the number of reads in between (see '_get_n_contacts_max'). A step
+        # commits what it wrote rather than recording each write, which the tracker of the geometry reports.
+        self._n_contacts_tracker = rigid_solver.changelog.track(StateChange.GEOMETRY, n_contacts)
+        self._n_contacts_max: int | None = None
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -940,6 +945,16 @@ class Collider:
         contact_forces = self._get_contacts_fields(self._contact_forces_cache, ("force",), *layout)
         return contact_points | (contact_forces or {"force": None})
 
+    def _get_n_contacts_max(self, n_contacts: torch.Tensor) -> int:
+        """Return the most live contacts of an environment, read back to the host once per write of the count.
+
+        Every trimmed read is sized by it, the contact points and their forces apart, so that reading it at each call
+        would block the host as many times per step as the contacts are read.
+        """
+        if self._n_contacts_tracker.pull() is not None or self._n_contacts_max is None:
+            self._n_contacts_max = n_contacts.max().item()
+        return self._n_contacts_max
+
     def _get_contacts_fields(
         self,
         cache: TrackedCache,
@@ -969,14 +984,14 @@ class Collider:
             # 'n_contacts.max().item()' device->host sync that trimming to the live count needs.
             padded = is_padded
             if (as_tensor or n_envs == 0) and not padded:
-                n_contacts_max = (n_contacts if n_envs == 0 else n_contacts.max()).item()
+                n_contacts_max = self._get_n_contacts_max(n_contacts)
 
             if not zerocopy_aligned:
                 # Build a (n_envs_, n_contacts_max) index tensor once, expanded to (n_envs_, n_contacts_max, 3) for
                 # vector fields. n_contacts_max comes from the max-across-envs reduction so the same index drives every
                 # field; per-env trimming to n_contacts[i] happens in the ragged split below.
                 if not (as_tensor or n_envs == 0) and not padded:
-                    n_contacts_max = n_contacts.max().item()
+                    n_contacts_max = self._get_n_contacts_max(n_contacts)
                 if padded:
                     # Gather the full capacity so no host-side trim (sync) is needed. Sort indices past the live
                     # range may be stale; clamp (out-of-place, preserving the zero-copy view) keeps them in-bounds.
