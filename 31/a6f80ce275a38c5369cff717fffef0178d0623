@@ -28,6 +28,7 @@ tests/rigid/test_terrain.py
   s_171be664603271::t_aee1b5c529e9cf 39-45,142-143
   s_171be664603271::t_e21604d14e763d 121,139
   s_171be664603271::t_133327763744f6 260,263
+  s_171be664603271::t_32d9c82ddb7273 273,448,670
 genesis/engine/solvers/rigid/collider/data.py
   s_171be664603271::t_434bbaf9f24a83 422,451
 genesis/engine/entities/rigid_entity/terrain_entity.py
@@ -40,6 +41,8 @@ genesis/options/terrain.py
 tests/rigid/test_serialization.py
   s_171be664603271::t_e325c4ab05cf11 186
   s_171be664603271::t_e21604d14e763d 423-424
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_171be664603271::t_2fb134bafb4fde 1493,1667,1670-1672,1680
 ---
 {
   "schema_version": "authorship/3.0.0",
