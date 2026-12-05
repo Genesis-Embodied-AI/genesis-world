@@ -77,7 +77,7 @@ class SupportField:
         tables_idx_by_hash: dict[str, int] = {}
         tables_geom = []
         for geom in self.solver.geoms:
-            # The support of a terrain is read off the prism built from its height field, so its table would never be
+            # The support of a terrain is read off the pillar built from its height field, so its table would never be
             # read. Its vertex count (one per height field sample) would make it the costliest table to build.
             if geom.type == gs.GEOM_TYPE.TERRAIN:
                 continue
@@ -389,20 +389,20 @@ def _func_support_cylinder(
 
 
 @qd.func
-def _func_support_prism(i_b: int, d: qd.types.vector(3), collider_state: ColliderState):
+def _func_support_pillar(i_b: int, d: qd.types.vector(3), collider_state: ColliderState):
     istart = 3
     if d[2] < 0:
         istart = 0
 
     ibest = istart
-    best = collider_state.prism[istart, i_b].dot(d)
+    best = collider_state.pillar[istart, i_b].dot(d)
     for i in range(istart + 1, istart + 3):
-        dot = collider_state.prism[i, i_b].dot(d)
+        dot = collider_state.pillar[i, i_b].dot(d)
         if dot > best:
             ibest = i
             best = dot
 
-    return collider_state.prism[ibest, i_b], ibest
+    return collider_state.pillar[ibest, i_b], ibest
 
 
 @qd.func

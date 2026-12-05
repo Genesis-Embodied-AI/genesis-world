@@ -18,7 +18,7 @@ NONCONVEX_PAIR_CONTACTS = Size("nonconvex_pair_contacts")
 # A pair holds its first contact and its four perturbed ones (see N_PERTURBATIONS in narrowphase.py), or its first
 # contact alone under the contact patch
 CONTACT_SLOTS = Size("contact_slots")
-# Threads of the terrain pass, each testing the prism under one triangle
+# Threads of the terrain pass, each testing the pillar under one triangle
 TERRAIN_THREADS = Size("terrain_threads")
 
 # The scratch of the box-box detection
@@ -153,10 +153,10 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
     box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
     box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
-    # The obliquely truncated prism under the triangle every thread of the terrain pass tests, a core sample of the
-    # terrain from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top
-    # corners above them. The pass reads its thread count from its shape.
-    prism: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
+    # The pillar under the triangle every thread of the terrain pass tests, an obliquely truncated prism of the terrain
+    # from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top corners
+    # above them. The pass reads its thread count from its shape.
+    pillar: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
     # See 'ContactData'
     n_contacts: qd.Tensor = field(
         int, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL)
