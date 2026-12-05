@@ -523,6 +523,12 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
     is_col = mj_geom.contype or mj_geom.conaffinity
     metadata = {}
 
+    # Only the geoms of groups 0, 1 and 2 become visual geoms, since MuJoCo hides the other groups by default. A geom of
+    # another group that does not collide is left out.
+    is_visual = mj_geom.group[0] in (0, 1, 2)
+    if not (is_col or is_visual):
+        return []
+
     # Store geom name in metadata
     name_start = mj.name_geomadr[i_g]
     metadata["name"] = mj.names[name_start : mj.names.find(b"\x00", name_start)].decode("utf-8")
@@ -755,8 +761,7 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
         mesh = gs.Mesh.from_trimesh(tmesh, scale=scale, surface=gs.surfaces.Collision(), metadata=metadata.copy())
         g_infos.append({**info, "mesh": mesh})
 
-    # Geometries of visual groups (0, 1 or 2) are rendered in accordance with MuJoCo, collision ones included
-    if not is_col or info["group"] in (0, 1, 2):
+    if is_visual:
         vmesh = gs.Mesh.from_trimesh(tmesh, scale=scale, surface=surface, metadata=metadata)
         g_infos.append({**info, "vmesh": vmesh, "contype": 0, "conaffinity": 0})
 
