@@ -130,7 +130,7 @@ def test_generation(geom_mode, show_viewer):
     assert_allclose(terrain_min_corner[:2], 0.0, tol=gs.EPS)
     assert_allclose(terrain_max_corner[:2], TERRAIN_SIZE, tol=gs.EPS)
     assert terrain_min_corner[2] < -1.0  # Stepping stone depth
-    assert terrain_max_corner[2] > 0.01  # FIXME: It should not be larger than 'vertical_scale'
+    assert terrain_max_corner[2] > 0.01
 
     # Check that all objects are in contact with the terrain
     obj_pos = tensor_to_array(obj.get_pos()) - TERRAIN_OFFSET
@@ -316,6 +316,7 @@ def test_height_fields(show_viewer):
                 (terrain.DiscreteObstacles(num_rects=0), (24.0, 12.0), 0),
                 (terrain.DiscreteObstacles(platform_size=30.0), (24.0, 12.0), 0),
                 (terrain.Fractal(levels=0), (24.0, 12.0), 0),
+                (terrain.SteppingStones(platform_size=30.0), (24.0, 12.0), 0),
                 (terrain.SampledHeightField(heights=heights_slope), (12.0, 6.0), 0),
             )
         )
@@ -331,6 +332,7 @@ def test_height_fields(show_viewer):
         heights_no_obstacles,
         heights_obstacles_platform,
         heights_no_octaves,
+        heights_stones_platform,
         heights_sampled,
     ) = (terrain_entity.heights for terrain_entity in terrains)
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
@@ -350,6 +352,7 @@ def test_height_fields(show_viewer):
     assert_allclose(heights_no_obstacles, 0.0, tol=gs.EPS)
     assert_allclose(heights_obstacles_platform, 0.0, tol=gs.EPS)
     assert_allclose(heights_no_octaves, 0.0, tol=gs.EPS)
+    assert_allclose(heights_stones_platform, 0.0, tol=gs.EPS)
     assert_allclose(heights_sampled, heights_slope, tol=gs.EPS)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'cell_size'"):
@@ -370,6 +373,8 @@ def test_height_fields(show_viewer):
         gs.morphs.Terrain(size=(12.0, 8.0), height_field=terrain.RandomUniform(downsampled_scale=5.0))
     with pytest.raises(gs.GenesisException, match="less than the cell size"):
         gs.morphs.Terrain(height_field=terrain.Stairs(step_width=0.1))
+    with pytest.raises(gs.GenesisException, match="less than the cell size"):
+        gs.morphs.Terrain(height_field=terrain.SteppingStones(stone_size=0.1))
     with pytest.raises(gs.GenesisException, match="do not split into 3 tiles"):
         gs.morphs.Terrain(
             height_field=terrain.TiledHeightField(((terrain.Wave(), terrain.Wave(), terrain.Wave()),)), size=(12.0, 4.0)

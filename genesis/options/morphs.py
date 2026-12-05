@@ -1321,7 +1321,8 @@ class Terrain(Morph):
         )
 
     The random numbers the height field draws come from 'seed', so the same morph gives the same surface. A scene export
-    holds the sampled heights, so loading it gives back the surface it was exported with.
+    holds the sampled heights, so loading it gives back the surface it was exported with. Loading a terrain built on a
+    height field of your own needs its class defined.
 
     Note
     ----
@@ -1464,13 +1465,17 @@ class Terrain(Morph):
                         "downsampled_scale": data.get("cell_size", cls.model_fields["cell_size"].default),
                     }
                 height_field_cls = height_field_types[name]
-                unknown_parameters = sorted(set(parameters) - set(height_field_cls.model_fields))
+                parameters_known = set(height_field_cls.model_fields)
+                # Only the stepping stones took a platform size, the other subterrains keeping the default one
+                if name != "stepping_stones_terrain":
+                    parameters_known.discard("platform_size")
+                unknown_parameters = sorted(set(parameters) - parameters_known)
                 if unknown_parameters:
                     gs.logger.warning(
                         f"Ignoring the parameters {unknown_parameters} of '{name}', which it does not take."
                     )
                 height_fields_by_type[name] = height_field_cls(
-                    **{key: value for key, value in parameters.items() if key in height_field_cls.model_fields}
+                    **{key: value for key, value in parameters.items() if key in parameters_known}
                 )
             data["height_field"] = terrain.TiledHeightField(
                 tuple(tuple(height_fields_by_type[name] for name in row) for row in subterrain_types)
