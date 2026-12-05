@@ -8,7 +8,6 @@ import trimesh
 import genesis as gs
 from genesis.options.terrain import HeightFieldGrid
 
-from . import geom as gu
 from .mesh import Y_UP_TRANSFORM, load_trimesh
 
 
