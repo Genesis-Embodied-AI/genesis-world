@@ -1,0 +1,23 @@
+genesis/engine/solvers/kinematic_solver.py
+  s_171be664603271::t_93c8c5caeb9d83 968
+genesis/options/morphs.py
+  s_171be664603271::t_93c8c5caeb9d83 1324-1325,1468-1472,1478
+tests/rigid/test_terrain.py
+  s_171be664603271::t_93c8c5caeb9d83 116,302,318,338,359-360
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a4944b1877a4ef3ed990ee587bf4fbcb316e5abd",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
