@@ -35,12 +35,11 @@ def test_generation(show_viewer):
             terrain.Wave(),
             terrain.Flat(),
         ),
-        # A gap narrower than one sample vanishes, so no box falls between the stones
         (
             terrain.Flat(),
             terrain.Stairs(),
             terrain.PyramidStairs(),
-            terrain.SteppingStones(stone_distance=0.1),
+            terrain.SteppingStones(),
             terrain.Flat(),
         ),
         (terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat(), terrain.Flat()),
@@ -85,11 +84,21 @@ def test_generation(show_viewer):
             color=(1.0, 0.0, 0.0, 1.0),
         ),
     )
-    scene.build(n_envs=NUM_OBJ_SQRT**2)
-
-    # Spread objects across the entire field
+    # Spread objects across the entire field, clear of the gaps between the stepping stones that would swallow them
     obj_pos_1d = torch.linspace(OBJ_SIZE / 2, TERRAIN_SIZE - OBJ_SIZE / 2, NUM_OBJ_SQRT)
     obj_pos_init_rel = torch.cartesian_prod(*(obj_pos_1d,) * 2, torch.tensor((OBJ_HEIGHT_INIT,)))
+    cell_size = terrain_kwargs["cell_size"]
+    footprints_lo = np.floor((tensor_to_array(obj_pos_init_rel[:, :2]) - OBJ_SIZE) / cell_size).clip(min=0)
+    footprints_hi = np.ceil((tensor_to_array(obj_pos_init_rel[:, :2]) + OBJ_SIZE) / cell_size) + 1
+    is_over_gap = np.array(
+        [
+            (terrain_entity.heights[int(x_lo) : int(x_hi), int(y_lo) : int(y_hi)] < -1.0).any()
+            for (x_lo, y_lo), (x_hi, y_hi) in zip(footprints_lo, footprints_hi)
+        ]
+    )
+    assert is_over_gap.any()
+    obj_pos_init_rel = obj_pos_init_rel[torch.from_numpy(~is_over_gap)]
+    scene.build(n_envs=len(obj_pos_init_rel))
     obj.set_pos(obj_pos_init_rel + torch.tensor(TERRAIN_OFFSET))
 
     # Drop the objects and simulate until they rest, a cube dropped on the ramp tumbling down to its foot
@@ -103,6 +112,7 @@ def test_generation(show_viewer):
     terrain_min_corner, terrain_max_corner = tensor_to_array(terrain_entity.geoms[0].get_AABB()) - TERRAIN_OFFSET
     assert_allclose(terrain_min_corner[:2], 0.0, tol=gs.EPS)
     assert_allclose(terrain_max_corner[:2], TERRAIN_SIZE, tol=gs.EPS)
+    assert terrain_min_corner[2] < -1.0  # Stepping stone depth
     assert terrain_max_corner[2] > 0.01  # FIXME: It should not be larger than 'vertical_scale'
 
     # Check that all objects are in contact with the terrain
