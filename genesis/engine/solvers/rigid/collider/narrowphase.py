@@ -1729,9 +1729,10 @@ def func_contact_mpr_terrain(
         has_dropped = True
         is_searching = True
         is_edge_phase = False
-        # A point out of reach of any contact, against which a pillar is tested by its top face alone before MPR runs.
-        # A point at infinity would leave the arithmetic undefined under the fast math the kernels compile with.
-        point_far = qd.Vector([1e10] * 3)
+        # A point far below the terrain, out of reach of any contact and of the plane of any face, the normal of every
+        # face pointing up, against which a pillar is tested by its top face alone before MPR runs. A point at infinity
+        # would leave the arithmetic undefined under the fast math the kernels compile with.
+        point_far = qd.Vector([0.0, 0.0, -1e10])
         # A pass emits one contact or more, but for the one that moves the search on to the edges
         for i_pass in range(n_max + 1):
             depth_best = gs.qd_float(-qd.math.inf)
@@ -1760,7 +1761,7 @@ def func_contact_mpr_terrain(
                         normal_cos_tol,
                         FACE_COS_MIN,
                         block_dim,
-                        held_plane_k.norm() < 0.5,
+                        is_edge=held_plane_k.norm() < 0.5,
                     )
                     for j in qd.static(range(N_HELD)):
                         if j == k:
@@ -1934,7 +1935,7 @@ def func_contact_mpr_terrain(
                         normal_cos_tol,
                         FACE_COS_MIN,
                         block_dim,
-                        plane_face.norm() < 0.5,
+                        is_edge=plane_face.norm() < 0.5,
                     )
 
                     # The pillars of a lane come in increasing order, so that a tie keeps the first of them
@@ -1962,8 +1963,10 @@ def func_contact_mpr_terrain(
                 i_item_tie = qd.select(depth_best >= depth_max, i_item_best, n_pillars)
                 i_item_win = su.qd_block_min(i_item_tie)
             is_found = i_item_win < n_pillars
-            is_searching = is_found or not is_edge_phase
-            if not is_found and not is_edge_phase:
+            # A full pair stays full, whose searches find nothing
+            is_switching = not is_found and not is_edge_phase and n_con < n_max
+            is_searching = is_found or is_switching
+            if is_switching:
                 is_edge_phase = True
                 has_dropped = True
             if is_found:

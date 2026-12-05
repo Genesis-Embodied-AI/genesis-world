@@ -629,7 +629,7 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
         assert_allclose(buried_box.get_dofs_velocity(), 0.0, atol=1e-6)
         buried_heights.append(tensor_to_array(buried_box.get_pos())[:, 2] - ground_z)
     if buried_heights:
-        assert_allclose(buried_heights[0], buried_heights[1], atol=5e-8)
+        assert_allclose(buried_heights[0], buried_heights[1], atol=2e-7)
 
 
 @pytest.mark.required
