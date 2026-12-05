@@ -1,3 +1,4 @@
+import itertools
 import os
 import xml.etree.ElementTree as ET
 
@@ -357,14 +358,7 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
         (0.02, ("flat", "groove", "slope")),
         (0.1, ("flat", "groove", "slope")),
         (1.0, ("flat", "groove", "slope")),
-        # FIXME: The tilted points spanning the patch of a geom across the edge of a step miss its far end once the soft
-        # contact pitches the geom by more than the tilt, and the crease adds contacts on the tread that the patch spans
-        # already, in a number that changes from step to step. The contacts flicker and the geom keeps chattering.
-        pytest.param(0.02, ("step",), marks=pytest.mark.xfail(strict=True)),
-        # FIXME: The tilted points of a flat base held by two rails overhang between and beyond them, so that its patch
-        # on the plane of the rails ends empty and each rail keeps one deepest point alone, along one edge of the base.
-        # The base rocks from one edge to the other at every step.
-        pytest.param(0.02, ("rails",), marks=pytest.mark.xfail(strict=True)),
+        (0.02, ("step", "rails")),
     ],
 )
 def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_capsule, ellipsoid, show_viewer):
@@ -377,6 +371,8 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
     STEP_OVERHANG = 0.01
     RAIL_HEIGHT = 0.01
     BAND_WIDTH = 5.0
+    BURIED_TILT = np.deg2rad(40.0)
+    PLANE_HEIGHT = -1.0
     N_STEPS = 100
 
     # Each profile varies along the x axis over a band of y of its own, wide enough to hold the geoms away from the
@@ -519,6 +515,23 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
             entities.append(
                 (sphere, profile, band_y + 1.2, SPHERE_RADIUS, sphere_bottom, quat_identity, False, "point")
             )
+    # A box sunk halfway into the flat band, tilted about a horizontal axis along none of its edges, and the same box
+    # sunk into a plane below the terrain and away from it, whose detection gives every vertex of the box under it
+    buried_boxes = []
+    if "flat" in profiles:
+        scene.add_entity(
+            morph=gs.morphs.Plane(
+                pos=(0.0, 0.0, PLANE_HEIGHT),
+            ),
+        )
+        for _ in range(2):
+            buried_box = scene.add_entity(
+                morph=gs.morphs.Box(
+                    size=BOX_SIZE,
+                ),
+                visualize_contact=True,
+            )
+            buried_boxes.append(buried_box)
     scene.build(n_envs=4)
 
     # Each env places the geoms differently, at yaws of 0 and 45 deg, both for the box and its mesh, and along x except
@@ -547,6 +560,14 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
         entity.set_quat(quats)
     entities_pos = [tensor_to_array(entity.get_pos()) for entity, *_ in entities]
     entities_quat = [tensor_to_array(entity.get_quat()) for entity, *_ in entities]
+    # The buried boxes start with their center on the ground, over the flat band and past the end of the terrain
+    quat_buried = gu.rotvec_to_quat(BURIED_TILT * np.array([np.cos(np.pi / 6.0), np.sin(np.pi / 6.0), 0.0]))
+    buried_quats = gu.transform_quat_by_quat(np.tile(quat_buried, (4, 1)), quats_yaw)
+    for buried_box, x, ground_z in zip(buried_boxes, (offsets_x, offsets_x + 3.0), (0.0, PLANE_HEIGHT)):
+        buried_box.set_pos(np.stack((x, bands_y[0] + 1.6 + offsets_y, np.full(4, ground_z)), axis=-1))
+        buried_box.set_quat(buried_quats)
+    box_corners = 0.5 * np.array(BOX_SIZE) * np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
+    buried_tops_min = [np.full(4, np.inf) for _ in buried_boxes]
 
     # The geoms settle within the first half of the steps, then stay at rest
     vels_max = [torch.zeros_like(entity.get_dofs_velocity()) for entity, *_ in entities]
@@ -555,12 +576,16 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
         if i_step >= N_STEPS // 2:
             for vel_max, (entity, *_) in zip(vels_max, entities):
                 torch.maximum(vel_max, entity.get_dofs_velocity().abs(), out=vel_max)
+        for buried_top_min, buried_box in zip(buried_tops_min, buried_boxes):
+            buried_rot = gu.quat_to_R(tensor_to_array(buried_box.get_quat()))
+            buried_top = tensor_to_array(buried_box.get_pos())[:, 2] + (buried_rot[:, 2] @ box_corners.T).max(axis=-1)
+            np.minimum(buried_top_min, buried_top, out=buried_top_min)
 
     # Every geom stays at rest: the slope is below its friction coefficient, the groove wedges it, or the tread holds
     # its center of mass. It sinks to the penetration at which the soft contact carries its weight, still sinking in the
     # second half of the steps. It stays level to rounding on flat ground and in the groove, while the soft contact lets
-    # it tilt and creep under the share of its weight along a tilted face, and tilt under the weight carried off center
-    # by the edge of the step.
+    # it tilt and creep under the share of its weight along a tilted face, and tilt and sink further under the weight
+    # carried off center by the edge of the step.
     for (entity, profile, *_, contact_kind), pos, quat, vel_max in zip(entities, entities_pos, entities_quat, vels_max):
         # Single precision leaves a geom at rest turning at the rounding of the contact forces
         is_single = precision == "32"
@@ -582,6 +607,8 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
             settling_tol = 2e-4
         elif contact_kind == "point":
             settling_tol = 5e-4
+        if profile == "step":
+            settling_tol = 1e-4 if contact_kind == "face" else 5e-4
         normal = np.array((-np.sin(ANGLE), 0.0, np.cos(ANGLE)) if profile == "slope" else (0.0, 0.0, 1.0))
         quat_delta = gu.transform_quat_by_quat(tensor_to_array(entity.get_quat()), gu.inv_quat(quat))
         assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=rotation_tol)
@@ -591,6 +618,18 @@ def test_geoms_on_face_or_edge_rest(horizontal_scale, profiles, precision, free_
         assert_allclose(dist_normal, 0.0, atol=settling_tol)
         assert_allclose(vel_max[:, 3:], 0.0, atol=angvel_tol)
         assert_allclose(vel_max[:, :3], 0.0, atol=1e-4)
+
+    # The buried box rises back to rest on a face without ever sinking under the ground, as the same box does on the
+    # plane, its contacts spanning the part of the box under the ground
+    buried_heights = []
+    for buried_box, buried_top_min, ground_z in zip(buried_boxes, buried_tops_min, (0.0, PLANE_HEIGHT)):
+        buried_rot = gu.quat_to_R(tensor_to_array(buried_box.get_quat()))
+        assert (buried_top_min > ground_z).all()
+        assert_allclose(np.sort(np.abs(buried_rot[:, 2]), axis=-1)[:, :2], 0.0, atol=2e-6)
+        assert_allclose(buried_box.get_dofs_velocity(), 0.0, atol=1e-6)
+        buried_heights.append(tensor_to_array(buried_box.get_pos())[:, 2] - ground_z)
+    if buried_heights:
+        assert_allclose(buried_heights[0], buried_heights[1], atol=2e-7)
 
 
 @pytest.mark.required
@@ -711,8 +750,7 @@ def test_slide_and_roll(horizontal_scale, show_viewer):
 
     # The box moves at the constant acceleration of Coulomb friction, its speed integrated over the steps as
     # semi-implicit Euler does, and keeps its heading, since the friction acts under its center of mass. It is launched
-    # fast enough to slide over every step, since a box resting across the edge of the step chatters (see the step case
-    # of test_geoms_on_face_or_edge_rest).
+    # fast enough to slide over every step.
     steps = np.arange(1, N_STEPS + 1)
     for box, profile, pos, quat in zip(boxes, profiles, boxes_pos, boxes_quat):
         normal, direction = np.array([0.0, 0.0, 1.0]), np.array([0.0, 1.0, 0.0])

@@ -1491,34 +1491,12 @@ def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInf
         corners[i_p, 0] = sh * r_v + collider_info.terrain_xyz_maxmin[3]
         corners[i_p, 1] = sh * c_v + collider_info.terrain_xyz_maxmin[4]
         corners[i_p, 2] = collider_info.terrain_hf[r_v, c_v]
-    normal = (corners[1, :] - corners[0, :]).cross(corners[2, :] - corners[0, :]).normalized()
-    if normal[2] < 0.0:
-        normal = -normal
+    # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
+    # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
+    slope_r = collider_info.terrain_hf[r + 1, c + i_sub] - collider_info.terrain_hf[r, c + i_sub]
+    slope_c = collider_info.terrain_hf[r + i_sub, c + 1] - collider_info.terrain_hf[r + i_sub, c]
+    normal = qd.Vector([-slope_r, -slope_c, sh]).normalized()
     return corners, normal, normal.dot(corners[0, :])
-
-
-@qd.func
-def func_terrain_face(point: qd.types.vector(3), collider_info: ColliderInfo, tolerance: float):
-    """Return whether a point lies over the samples of the height field, then the plane of the triangle under it.
-
-    A point within the tolerance of the border of the samples lies over the cell at the border, so that a face of a geom
-    resting along the border keeps its support there.
-    """
-    sh = collider_info.terrain_scale[0]
-    u = (point[0] - collider_info.terrain_xyz_maxmin[3]) / sh
-    v = (point[1] - collider_info.terrain_xyz_maxmin[4]) / sh
-    u_tol = tolerance / sh
-    is_over = (
-        u >= -u_tol
-        and u <= collider_info.terrain_rc[0] - 1 + u_tol
-        and v >= -u_tol
-        and v <= collider_info.terrain_rc[1] - 1 + u_tol
-    )
-    r = qd.min(qd.max(gs.qd_int(qd.floor(u)), 0), collider_info.terrain_rc[0] - 2)
-    c = qd.min(qd.max(gs.qd_int(qd.floor(v)), 0), collider_info.terrain_rc[1] - 2)
-    i_sub = 1 if (u - r) + (v - c) > 1.0 else 0
-    _, normal, offset = func_terrain_triangle(r, c, i_sub, collider_info)
-    return is_over, normal, offset
 
 
 @qd.func
@@ -1527,25 +1505,34 @@ def func_is_terrain_contact_redundant(
     n_con: int,
     contact_pos: qd.types.vector(3),
     top_plane: qd.types.vector(4),
+    face_plane: qd.types.vector(4),
     contacts_pos: qd.template(),
     contacts_plane: qd.template(),
     tolerance: float,
     normal_cos_tol: float,
+    face_cos_min: float,
     block_dim: qd.template(),
+    is_edge: bool,
 ):
     """Return whether a contact of a terrain pair is redundant with the contacts the pair keeps.
 
-    A kept contact makes a new one redundant when the new one lies within the tolerance of it, or comes from a prism
-    whose top face lies in the plane of the face of the kept contact, which the patch of that face spans already. Every
-    lane of the block calls it with the same slots.
+    A kept contact makes a new one redundant when the new one lies within the tolerance of it, or when the top face of
+    the prism of the new one lies in the plane of the face of the kept contact, which the patch of that face spans
+    already. A new contact lying within the tolerance of that plane is redundant as well, on the region the patch spans
+    or along its border, when it is on an edge, whose normal snaps to no face, or on a face whose normal 'face_plane'
+    lies within 'face_cos_min' of that of the kept face. Every lane of the block calls it with the same slots.
     """
     top_normal = qd.Vector([top_plane[0], top_plane[1], top_plane[2]])
+    face_normal = qd.Vector([face_plane[0], face_plane[1], face_plane[2]])
     is_redundant = False
     for i_k in range(i_start, n_con):
         plane = su.qd_lane_slot_read(contacts_plane, i_k, block_dim)
         contact_pos_k = su.qd_lane_slot_read(contacts_pos, i_k, block_dim)
         normal_k = qd.Vector([plane[0], plane[1], plane[2]])
         if top_normal.dot(normal_k) > normal_cos_tol and qd.abs(top_plane[3] - plane[3]) < tolerance:
+            is_redundant = True
+        is_crease = is_edge or face_normal.dot(normal_k) > face_cos_min
+        if is_crease and normal_k.norm_sqr() > 0.25 and qd.abs(normal_k.dot(contact_pos) - plane[3]) < tolerance:
             is_redundant = True
         if (contact_pos - contact_pos_k).norm() < tolerance:
             is_redundant = True
@@ -1577,19 +1564,28 @@ def func_contact_mpr_terrain(
     The terrain stands as an obliquely truncated prism under every triangle of the height field, a core sample from 1 m
     below its lowest sample up to the triangle. The geom is tested with the Minkowski Portal Refinement (MPR) against
     every prism under its bounds, or in closed form against the half-space under them when they lie over samples of a
-    single height. The contacts are picked deepest first, one per face, and the first contact on a face spans the patch
-    of that face: the points of the geom tilted about it that rest on the face, and the ends of the patch where the face
-    ends under the geom. The contacts are the same for any number of lanes.
+    single height. The contacts are picked deepest first, one per face, the faces before the edges. The first contact on
+    a face spans the patch of that face, the part of the geom under its plane over the prism tops in that plane, which
+    the four corners of the patch spanning the largest area stand for (see func_max_area_corners), with the deepest
+    point of the geom when it lies inside the patch deeper than them. A face gets its patch while the pair holds fewer
+    contacts than four, and the deepest point of the geom alone otherwise. The contacts are the same for any number of
+    lanes.
     """
     ga_pos, ga_quat = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     gb_pos, gb_quat = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
     n_max = qd.static(collider_config.n_contacts_per_terrain_pair)
-    N_PERTURBATIONS = qd.static(4)
+    # The corners of a patch, which span the largest area among those of the patch (see func_max_area_corners)
+    N_CORNERS = qd.static(4)
+    # Directions along which the patch is sampled and its corners are taken, which catch every corner of a polygon whose
+    # angles are 135 deg or less
+    N_DIRECTIONS = qd.static(8)
+    # Tilt of the widest samples of the patch from the normal of the face, short of the side of a geom resting on it
+    TILT_WIDE = qd.static(1.4)
+    # Bisections of the tilt of a sample of the patch, to 1/256 of the range of tilts
+    N_BISECTIONS = qd.static(8)
     # Cosine of the angle under which a contact normal snaps to the face of the terrain close to it: wide enough for the
     # bias MPR picks up at the edges of a cell, narrow enough for a cliff edge to keep the normal MPR finds
     FACE_COS_MIN = qd.static(0.95)
-    # Bisections locating the end of a face under a segment of the patch, to 1/256 of the segment
-    N_BISECTIONS = qd.static(8)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
     multi_contact = (
@@ -1685,8 +1681,8 @@ def func_contact_mpr_terrain(
                 is_flat = False
 
         # Under bounds over samples of one height, the half-space under that height stands for every prism, its contact
-        # being the lowest point of the geom along the normal. Bounds reaching past the last row or column of samples
-        # are left to the prisms, whose walls MPR sees, the border taking the tolerance of func_terrain_face.
+        # being the lowest point of the geom along the normal. Bounds reaching past the last row or column of samples by
+        # more than the tolerance are left to the prisms, whose walls MPR sees.
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
@@ -1705,7 +1701,9 @@ def func_contact_mpr_terrain(
 
         # The contacts are picked deepest first, one search over the prisms per contact, so that they never depend on
         # the order of the prisms. A prism whose top face lies in the plane of the face of a kept contact is skipped,
-        # since the patch of that face spans it (see func_is_terrain_contact_redundant).
+        # since the patch of that face spans it (see func_is_terrain_contact_redundant). The contacts on faces come
+        # before those on edges, which the prisms around a patch find along its border as deep as the patch: an edge
+        # first would take the slots of the patch, while after it the edges along its border are redundant.
         n_con = 0
         # Contacts of the pair, spread over the lanes (see su.qd_lane_vector_get), which a new contact merges against
         # since the other pairs of the env append theirs to the buffer concurrently: their positions, and the planes of
@@ -1730,9 +1728,13 @@ def func_contact_mpr_terrain(
         n_con_tested = 0
         has_dropped = True
         is_searching = True
-        # A point at infinity, against which a prism is tested by its top face alone before MPR runs
-        point_far = qd.Vector([qd.math.inf] * 3)
-        for i_pass in range(n_max):
+        is_edge_phase = False
+        # A point far below the terrain, out of reach of any contact and of the plane of any face, the normal of every
+        # face pointing up, against which a prism is tested by its top face alone before MPR runs. A point at infinity
+        # would leave the arithmetic undefined under the fast math the kernels compile with.
+        point_far = qd.Vector([0.0, 0.0, -1e10])
+        # A pass emits one contact or more, but for the one that moves the search on to the edges
+        for i_pass in range(n_max + 1):
             depth_best = gs.qd_float(-qd.math.inf)
             i_item_best = n_prisms
             normal_best = qd.Vector.zero(gs.qd_float, 3)
@@ -1746,16 +1748,20 @@ def func_contact_mpr_terrain(
                 for k in range(N_HELD):
                     held_pos_k = su.qd_lane_local_get(held_pos, k, block_dim)
                     held_top_k = su.qd_lane_local_get(held_top, k, block_dim)
+                    held_plane_k = su.qd_lane_local_get(held_plane, k, block_dim)
                     is_redundant = func_is_terrain_contact_redundant(
                         n_con_tested,
                         n_con,
                         held_pos_k,
                         held_top_k,
+                        held_plane_k,
                         contacts_pos,
                         contacts_plane,
                         tolerance,
                         normal_cos_tol,
+                        FACE_COS_MIN,
                         block_dim,
+                        is_edge=held_plane_k.norm() < 0.5,
                     )
                     for j in qd.static(range(N_HELD)):
                         if j == k:
@@ -1811,11 +1817,14 @@ def func_contact_mpr_terrain(
                         n_con,
                         point_far,
                         top_plane,
+                        top_plane,
                         contacts_pos,
                         contacts_plane,
                         tolerance,
                         normal_cos_tol,
+                        FACE_COS_MIN,
                         block_dim,
+                        is_edge=False,
                     )
 
                     point_lowest = qd.Vector.zero(gs.qd_float, 3)
@@ -1883,9 +1892,11 @@ def func_contact_mpr_terrain(
                         # normal of a face close to it removes, while a contact on a real cliff edge keeps MPR's normal.
                         # On an edge between two faces, MPR finds the normal of the face of geom A lying on that edge,
                         # so the contact snaps to whichever of the face of the prism and the faces across its edges is
-                        # closest to it: the face geom A rests on.
+                        # closest to it: the face geom A rests on. A face whose plane passes within the tolerance of the
+                        # contact comes first, which tells the top of a step from the parallel face at its foot.
                         face_normal = top_normal
                         face_offset = top_offset
+                        is_face_near = qd.abs(top_normal.dot(contact_pos) - top_offset) <= tolerance
                         n_neighbors = 0 if is_half_space else 3
                         for i_neighbor in range(n_neighbors):
                             # Across the diagonal, then across each edge along an axis (see func_terrain_triangle)
@@ -1902,8 +1913,12 @@ def func_contact_mpr_terrain(
                             ):
                                 i_sub_n = 1 - i_sub
                                 _, normal_n, offset_n = func_terrain_triangle(r_n, c_n, i_sub_n, collider_info)
-                                if normal_n.dot(normal) > face_normal.dot(normal):
-                                    face_normal, face_offset = normal_n, offset_n
+                                is_near_n = qd.abs(normal_n.dot(contact_pos) - offset_n) <= tolerance
+                                is_closer = normal_n.dot(normal) > face_normal.dot(normal)
+                                if is_near_n != is_face_near:
+                                    is_closer = is_near_n
+                                if is_closer:
+                                    face_normal, face_offset, is_face_near = normal_n, offset_n, is_near_n
                         if face_normal.dot(normal) > FACE_COS_MIN:
                             normal = face_normal
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
@@ -1913,15 +1928,19 @@ def func_contact_mpr_terrain(
                         n_con,
                         contact_pos,
                         top_plane,
+                        plane_face,
                         contacts_pos,
                         contacts_plane,
                         tolerance,
                         normal_cos_tol,
+                        FACE_COS_MIN,
                         block_dim,
+                        is_edge=plane_face.norm() < 0.5,
                     )
 
                     # The prisms of a lane come in increasing order, so that a tie keeps the first of them
-                    if is_col and not is_redundant and is_scanning:
+                    is_face = plane_face.norm() > 0.5
+                    if is_col and not is_redundant and is_scanning and (is_face or is_edge_phase):
                         n_found = n_found + 1
                         for k in qd.static(range(N_HELD)):
                             if penetration > held_depth[k]:
@@ -1943,8 +1962,14 @@ def func_contact_mpr_terrain(
                 depth_max = su.qd_block_max(depth_best)
                 i_item_tie = qd.select(depth_best >= depth_max, i_item_best, n_prisms)
                 i_item_win = su.qd_block_min(i_item_tie)
-            is_searching = i_item_win < n_prisms
-            if is_searching:
+            is_found = i_item_win < n_prisms
+            # A full pair stays full, whose searches find nothing
+            is_switching = not is_found and not is_edge_phase and n_con < n_max
+            is_searching = is_found or is_switching
+            if is_switching:
+                is_edge_phase = True
+                has_dropped = True
+            if is_found:
                 i_lane = i_item_win % block_dim
                 normal_win = normal_best
                 contact_pos_win = contact_pos_best
@@ -1958,204 +1983,330 @@ def func_contact_mpr_terrain(
                     )
                     plane_win = qd.Vector([su.qd_block_shuffle(plane_best[k], i_lane) for k in qd.static(range(4))])
 
-                # The first contact on a face spans the patch of that face through the deepest points of geom A tilted
-                # about it by a small angle: the support of geom A along the normal of the face turned back by the tilt,
-                # a material point of geom A at rest. A point supports geom A over a face along the first one, at a
-                # depth of zero or more, or within noise of contact 0 when it grazes. A point under a face turned far
-                # from the first one presses against a wall, which the search finds with its own normal. Any other point
-                # overhangs an edge, and the patch ends where a bisection toward each adjacent supporting point leaves
-                # the plane of the first face. The tilts alternate between both axes, so that the tilts about the other
-                # axis give the adjacent points, each tilt taking one lane per neighbor.
-                # FIXME: A geom that the soft contact pitches by more than the tilt loses the far points of its patch,
-                # see the step case of test_geoms_on_face_or_edge_rest.
+                # The first contact on a face spans the patch of that face, the part of geom A under the plane of the
+                # face over the prism tops in that plane, while the contacts of the pair hold fewer than the corners of
+                # a patch. A face resting on the patches of the faces before it only stops geom A along its normal and
+                # gets its deepest contact alone. The patch is sampled along directions of the face fixed to geom A by
+                # its axes, half a step away from them: a direction along an axis would leave the support of a box tied
+                # between the two corners of an edge.
                 normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
-                depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
-                depth_min = qd.min(0.0, penetration_win - depth_noise)
-                n_tilts = 0
-                normal_0_world = gu.qd_transform_by_quat(normal_0, gb_quat)
+                origin = contact_pos_win
+                n_budget = qd.min(n_max - n_con, qd.max(1, N_CORNERS - n_con))
+                n_dirs = 0
                 axis_0 = qd.Vector.zero(gs.qd_float, 3)
                 axis_1 = qd.Vector.zero(gs.qd_float, 3)
-                if multi_contact and normal_0.norm() > 0.5:
-                    n_tilts = 2 * N_PERTURBATIONS
-                    axis_0, axis_1 = func_contact_orthogonals(
+                if multi_contact and normal_0.norm() > 0.5 and n_budget > 1:
+                    n_dirs = N_DIRECTIONS
+                    normal_0_world = gu.qd_transform_by_quat(normal_0, gb_quat)
+                    axis_0_world, axis_1_world = func_contact_orthogonals(
                         i_ga, i_gb, i_b, normal_0_world, dyn_state, dyn_info, rigid_info, rigid_config
                     )
-                # The tilted points, one per lane, that every lane then holds
-                points_tilted = qd.Matrix.zero(gs.qd_float, N_PERTURBATIONS, 3)
-                for i_dir_ in range((N_PERTURBATIONS + block_dim - 1) // block_dim):
-                    i_dir = i_dir_ * block_dim + tid
-                    point_tilted = qd.Vector.zero(gs.qd_float, 3)
-                    if i_dir < N_PERTURBATIONS and n_tilts > 0:
-                        axis = axis_0 if i_dir < 2 else axis_1
-                        angle_sign = 2 * (i_dir % 2) - 1
-                        rotvec = angle_sign * collider_info.mc_perturbation[None] * axis
-                        qrot = gu.qd_rotvec_to_quat(rotvec)
-                        direction_world = gu.qd_inv_transform_by_quat(-normal_0_world, qrot)
-                        direction = gu.qd_inv_transform_by_quat(direction_world, gb_quat)
-                        point_tilted = mpr.support_driver(
-                            i_ga,
-                            i_scratch,
-                            direction,
-                            ga_pos_terrain_frame,
-                            ga_quat_terrain_frame,
-                            collider_state,
-                            dyn_info,
-                            support_field_info,
-                            rigid_config,
-                            collider_config,
-                        )
-                    if qd.static(block_dim > 1):
-                        for k in qd.static(range(N_PERTURBATIONS)):
-                            points_tilted[k, :] = qd.Vector(
-                                [su.qd_block_shuffle(point_tilted[j], k) for j in qd.static(range(3))]
-                            )
-                    else:
-                        points_tilted[i_dir, :] = point_tilted
+                    axis_0 = gu.qd_inv_transform_by_quat(axis_0_world, gb_quat)
+                    axis_1 = gu.qd_inv_transform_by_quat(axis_1_world, gb_quat)
+                directions = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS, 3)
+                for i_dir in range(N_DIRECTIONS):
+                    angle = (i_dir + 0.5) * (2.0 * qd.math.pi / N_DIRECTIONS)
+                    directions[i_dir, :] = qd.cos(angle) * axis_0 + qd.sin(angle) * axis_1
 
-                # The tilted points of the patch come first and the deepest contact last, all in increasing order. The
-                # deepest contact is kept only when the patch holds fewer than three points: a patch of three or more
-                # spans the face, while the deepest point of a flat base, picked anywhere along it, would add a
-                # contact off its center that tips the geom toward it.
-                n_items_patch = n_tilts + 1
-                # FIXME: The patch counts its points on its own, since Metal reads a copy of n_con taken before the
-                # loop at the latest value of n_con, which would leave the patch empty when the deepest contact comes.
-                n_patch = 0
+                # The patch is sampled by the support of geom A along the normal of the face tilted toward each
+                # direction. A wide tilt reaches the far corners of a face of geom A resting on the face, whatever the
+                # pitch the soft contact gives it. A support above the plane of the face comes from geom A tilted or
+                # sunk across it, so that the tilt is bisected down to the narrow one for the farthest support under the
+                # plane, a corner of a polyhedron. The support of a cylinder slides up its curved side instead, where
+                # the bisection would end at a point of zero depth carrying no load, so that the narrow tilt stands for
+                # it. A capsule is a sphere swept along a segment, whose support is taken down to the lowest point of
+                # the sphere over the support of the segment. A support comes in within the depth noise of contact 0
+                # above the plane when contact 0 grazes it. The samples are the support points themselves, which the
+                # patch carries on as they are, so that a corner on a sample is an exact material point of geom A.
+                depth_noise = qd.max(EPS, mpr_info.CCD_TOLERANCE[None]) * geom_pair_scale
+                depth_min = qd.min(0.0, penetration_win - depth_noise)
+                is_cylinder = dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CYLINDER
+                capsule_radius = gs.qd_float(0.0)
+                if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CAPSULE:
+                    capsule_radius = dyn_info.geoms.data[i_ga][0]
+                tilt_narrow = collider_info.mc_perturbation[None]
+                # The samples, one per lane, that every lane then holds, with whether each direction has one. The last
+                # one is the support along the normal of the face itself, the deepest point of geom A under its plane.
+                samples = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS + 1, 3)
+                has_samples = qd.Vector.zero(gs.qd_int, N_DIRECTIONS + 1)
+                n_samples = n_dirs + qd.min(n_dirs, 1)
+                for i_dir_ in range((n_samples + block_dim - 1) // block_dim):
+                    i_dir = i_dir_ * block_dim + tid
+                    sample = qd.Vector.zero(gs.qd_float, 3)
+                    has_sample = 0
+                    if i_dir < n_samples:
+                        is_deepest = i_dir == N_DIRECTIONS
+                        direction_tangent = directions[i_dir % N_DIRECTIONS, :]
+                        tilt_in, tilt_out = gs.qd_float(0.0), TILT_WIDE
+                        for i_iter in range(2 + N_BISECTIONS):
+                            tilt = 0.5 * (tilt_in + tilt_out)
+                            if i_iter == 0:
+                                tilt = 0.0 if is_deepest else TILT_WIDE
+                            elif i_iter == 1:
+                                tilt = tilt_narrow
+                            direction = qd.sin(tilt) * direction_tangent - qd.cos(tilt) * normal_0
+                            point = mpr.support_driver(
+                                i_ga,
+                                i_scratch,
+                                direction,
+                                ga_pos_terrain_frame,
+                                ga_quat_terrain_frame,
+                                collider_state,
+                                dyn_info,
+                                support_field_info,
+                                rigid_config,
+                                collider_config,
+                            )
+                            point = point - capsule_radius * (direction + normal_0)
+                            is_under = plane_win[3] - normal_0.dot(point) >= depth_min
+                            if is_under:
+                                tilt_in = tilt
+                                has_sample = 1
+                                sample = point
+                            else:
+                                tilt_out = tilt
+                            if (i_iter == 0 and (is_under or is_deepest)) or (
+                                i_iter == 1 and (not is_under or is_cylinder)
+                            ):
+                                break
+                    if qd.static(block_dim > 1):
+                        for k in qd.static(range(N_DIRECTIONS + 1)):
+                            samples[k, :] = qd.Vector([su.qd_block_shuffle(sample[j], k) for j in qd.static(range(3))])
+                            has_samples[k] = su.qd_block_shuffle(has_sample, k)
+                    else:
+                        samples[i_dir, :] = sample
+                        has_samples[i_dir] = has_sample
+
+                # The outline of the patch: the sample farthest along each direction in turn, which runs
+                # counterclockwise about the normal of the face along the convex hull of the samples
+                outline = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS, 3)
+                outline_sample = qd.Vector([-1] * N_DIRECTIONS, dt=gs.qd_int)
+                n_outline = 0
+                for i_dir in range(n_dirs):
+                    i_sample = -1
+                    dot_best = gs.qd_float(-qd.math.inf)
+                    for k in range(N_DIRECTIONS + 1):
+                        dot = directions[i_dir, :].dot(samples[k, :] - origin)
+                        if has_samples[k] == 1 and dot > dot_best:
+                            i_sample, dot_best = k, dot
+                    if i_sample >= 0 and (n_outline == 0 or outline_sample[n_outline - 1] != i_sample):
+                        outline_sample[n_outline] = i_sample
+                        outline[n_outline, :] = samples[i_sample, :]
+                        n_outline = n_outline + 1
+                if n_outline > 1 and outline_sample[n_outline - 1] == outline_sample[0]:
+                    n_outline = n_outline - 1
+
+                # Each prism top in the plane of the face clips the outline (Sutherland-Hodgman) in the coordinates of
+                # the face around the deepest contact, and the patch spans the clipped outlines, of which the farthest
+                # point along each direction is a corner. The half-space stands for the samples of one height under the
+                # bounds of geom A, which hold its whole outline. A tie between farthest points keeps the first one of a
+                # lane and the one of the lowest prism between the lanes, so that the corners are the same for any
+                # number of lanes.
+                n_items_patch = n_prisms if n_outline > 0 else 0
+                n_piece_max = qd.static(N_DIRECTIONS + 3)
+                key_none = n_prisms * n_piece_max
+                corners_dot = qd.Vector([-qd.math.inf] * N_DIRECTIONS, dt=gs.qd_float)
+                corners_key = qd.Vector([0] * N_DIRECTIONS, dt=gs.qd_int)
+                corners_point = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS, 3)
+                for i_dir in qd.static(range(N_DIRECTIONS)):
+                    corners_key[i_dir] = key_none
+                # Each clip lets in the points of geom A within the rounding of the coordinates of the face from the
+                # prism top, so that a point on an edge between two prism tops stays in at least one of them
+                clip_tolerance = 4.0 * EPS * (origin.norm() + geom_pair_scale)
+                # Whether the deepest point of geom A lies over a prism top in the plane of the face
+                point_deepest = samples[N_DIRECTIONS, :]
+                is_deepest_on_face = False
                 for i_batch_ in range((n_items_patch + block_dim - 1) // block_dim):
-                    i_tilt = i_batch_ * block_dim + tid
-                    is_candidate = i_tilt == n_tilts
+                    i_item = i_batch_ * block_dim + tid
+                    piece = qd.Matrix.zero(gs.qd_float, n_piece_max, 3)
+                    n_piece = 0
+                    n_clip = 0
+                    triangle_face = qd.Matrix.zero(gs.qd_float, 3, 2)
+                    if i_item < n_items_patch:
+                        n_piece = n_outline
+                        for i_k in range(n_outline):
+                            piece[i_k, :] = outline[i_k, :]
+                        if not is_half_space:
+                            i_cell = i_item // 2
+                            triangle, top_normal, top_offset = func_terrain_triangle(
+                                r_min + i_cell // n_cols, c_min + i_cell % n_cols, i_item % 2, collider_info
+                            )
+                            n_clip = 3
+                            if (
+                                top_normal.dot(normal_0) <= normal_cos_tol
+                                or qd.abs(top_offset - plane_win[3]) >= tolerance
+                            ):
+                                n_piece = 0
+                                n_clip = 0
+                            for i_p in qd.static(range(3)):
+                                corner_offset = triangle[i_p, :] - origin
+                                triangle_face[i_p, 0] = corner_offset.dot(axis_0)
+                                triangle_face[i_p, 1] = corner_offset.dot(axis_1)
+                    edge_a = triangle_face[1, :] - triangle_face[0, :]
+                    edge_b = triangle_face[2, :] - triangle_face[0, :]
+                    orientation = 1.0 if edge_a[0] * edge_b[1] - edge_a[1] * edge_b[0] >= 0.0 else -1.0
+                    is_deepest_in = n_piece > 0 and has_samples[N_DIRECTIONS] == 1
+                    for i_e in range(n_clip):
+                        # Each clip keeps the side where 'offset + inward_normal . (p - origin)' is non-negative
+                        corner = triangle_face[i_e, :]
+                        edge = triangle_face[(i_e + 1) % 3, :] - corner
+                        inward_normal = orientation * qd.Vector([-edge[1], edge[0]])
+                        inward_normal_3d = inward_normal[0] * axis_0 + inward_normal[1] * axis_1
+                        offset = clip_tolerance * edge.norm() - inward_normal.dot(corner)
+                        if offset + inward_normal_3d.dot(point_deepest - origin) < 0.0:
+                            is_deepest_in = False
+                        piece_out = qd.Matrix.zero(gs.qd_float, n_piece_max, 3)
+                        n_out = 0
+                        for i_k in range(n_piece):
+                            point_p = piece[i_k, :]
+                            point_q = piece[(i_k + 1) % n_piece, :]
+                            side_p = offset + inward_normal_3d.dot(point_p - origin)
+                            side_q = offset + inward_normal_3d.dot(point_q - origin)
+                            if side_p >= 0.0 and n_out < n_piece_max:
+                                piece_out[n_out, :] = point_p
+                                n_out = n_out + 1
+                            if side_p * side_q < 0.0 and n_out < n_piece_max:
+                                piece_out[n_out, :] = point_p + side_p / (side_p - side_q) * (point_q - point_p)
+                                n_out = n_out + 1
+                        piece = piece_out
+                        n_piece = n_out
+                    is_deepest_on_face = is_deepest_on_face or is_deepest_in
+                    for i_k in range(n_piece):
+                        point = piece[i_k, :]
+                        key = i_item * n_piece_max + i_k
+                        for i_dir in qd.static(range(N_DIRECTIONS)):
+                            dot = directions[i_dir, :].dot(point - origin)
+                            if dot > corners_dot[i_dir]:
+                                corners_dot[i_dir] = dot
+                                corners_key[i_dir] = key
+                                corners_point[i_dir, :] = point
+                if qd.static(block_dim > 1):
+                    is_deepest_on_face = su.qd_block_any(is_deepest_on_face)
+
+                # The corners of the patch, counterclockwise, those within the tolerance of each other in the plane of
+                # the face merged into the deepest of them, so that the points sampled by narrow tilts around the line
+                # or the point a curved geom rests on leave a single corner, the deepest one
+                corners = qd.Matrix.zero(gs.qd_float, N_DIRECTIONS, 3)
+                n_corners = 0
+                for i_dir in qd.static(range(N_DIRECTIONS)):
+                    key = corners_key[i_dir]
+                    point = corners_point[i_dir, :]
+                    if qd.static(block_dim > 1):
+                        dot_max = su.qd_block_max(corners_dot[i_dir])
+                        key = su.qd_block_min(qd.select(corners_dot[i_dir] >= dot_max, key, key_none))
+                        i_lane = (key // n_piece_max) % block_dim
+                        point = qd.Vector([su.qd_block_shuffle(point[j], i_lane) for j in qd.static(range(3))])
+                    if key < key_none:
+                        is_merged = False
+                        if n_corners > 0:
+                            gap = point - corners[n_corners - 1, :]
+                            is_merged = (gap - gap.dot(normal_0) * normal_0).norm() <= tolerance
+                        if not is_merged:
+                            n_corners = n_corners + 1
+                        if not is_merged or normal_0.dot(point - corners[n_corners - 1, :]) < 0.0:
+                            corners[n_corners - 1, :] = point
+                if n_corners > 1:
+                    gap = corners[n_corners - 1, :] - corners[0, :]
+                    if (gap - gap.dot(normal_0) * normal_0).norm() <= tolerance:
+                        n_corners = n_corners - 1
+                        if normal_0.dot(gap) < 0.0:
+                            corners[0, :] = corners[n_corners, :]
+                targets = qd.Vector([0, 1, 2, 3], dt=gs.qd_int)
+                if n_corners > N_CORNERS:
+                    corners_face = qd.Matrix.zero(gs.qd_float, 17, 2)
+                    for i_k in range(n_corners):
+                        corner_offset = corners[i_k, :] - corners[0, :]
+                        corners_face[i_k, 0] = corner_offset.dot(axis_0)
+                        corners_face[i_k, 1] = corner_offset.dot(axis_1)
+                    targets = func_max_area_corners(
+                        i_k_anchor=-1, n_corners=n_corners, corners=corners_face, orientation=1.0, tolerance=tolerance
+                    )
+
+                # A face gets the corners of its patch while they fit the slots left to it, and the deepest point of
+                # geom A on top of them when it stands deeper than all of them inside the outline of the patch, as for a
+                # geom sunk across the face, where it carries the most load. A geom resting on a face has its deepest
+                # point on that outline, at a corner of a polygonal face. Otherwise the contact of the face is the
+                # deepest point of geom A when it lies over the prism tops in its plane, an exact material point where
+                # MPR converges to a point within its tolerance, which would leave the contacts of a geom resting
+                # symmetrically off symmetry. The deepest contact of the search stands for any other face.
+                n_patch = qd.min(n_corners, N_CORNERS)
+                is_patch = n_patch > 1 and n_patch <= n_budget
+                is_deepest_inside = is_deepest_on_face and n_corners > 2 and n_patch < n_max - n_con
+                for i_k in range(n_corners):
+                    edge = corners[(i_k + 1) % n_corners, :] - corners[i_k, :]
+                    gap = point_deepest - corners[i_k, :]
+                    if normal_0.dot(gap) > -depth_noise or normal_0.dot(edge.cross(gap)) < tolerance * edge.norm():
+                        is_deepest_inside = False
+                n_emit = 1
+                if is_patch:
+                    n_emit = n_patch + (1 if is_deepest_inside else 0)
+                plane_none = qd.Vector.zero(gs.qd_float, 4)
+                for i_emit in range(n_emit):
                     normal = normal_win
                     contact_pos = contact_pos_win
                     penetration = penetration_win
-                    plane_face = plane_win
-                    if i_tilt < n_tilts:
-                        i_point = i_tilt % N_PERTURBATIONS
-                        i_side = i_tilt // N_PERTURBATIONS
-                        # The tilts about the other axis
-                        i_neighbor = 2 * (1 - i_point // 2) + i_side
-                        point = su.qd_lane_local_get(points_tilted, i_point, block_dim)
-                        point_neighbor = su.qd_lane_local_get(points_tilted, i_neighbor, block_dim)
-                        face_normal = normal_0
-                        face_offset = plane_win[3]
-                        # The segment from the point to its neighbor is bisected between t_out, overhanging, and t_in,
-                        # supporting
-                        t_in, t_out, t = gs.qd_float(1.0), gs.qd_float(0.0), gs.qd_float(0.0)
-                        is_bisecting = False
-                        for i_iter in range(2 + N_BISECTIONS):
-                            point_t = point + t * (point_neighbor - point)
-                            if i_iter == 1:
-                                point_t = point_neighbor
-                            is_over, face_normal_t, face_offset_t = func_terrain_face(point_t, collider_info, tolerance)
-                            depth_t = face_offset_t - face_normal_t.dot(point_t)
-                            is_along = face_normal_t.dot(normal_0) > FACE_COS_MIN
-                            # The bisection stays on the plane of the first face, so that the patch ends at a crease,
-                            # where the depth across it takes a kink
-                            is_in_plane = (
-                                face_normal_t.dot(normal_0) > normal_cos_tol
-                                and qd.abs(face_offset_t - plane_win[3]) < tolerance
+                    point = point_deepest
+                    if is_patch and i_emit < n_patch:
+                        i_k = targets[i_emit] if n_corners > N_CORNERS else i_emit
+                        point = corners[i_k, :]
+                    if is_patch or is_deepest_on_face:
+                        depth = plane_win[3] - normal_0.dot(point)
+                        normal = normal_0
+                        contact_pos = point + 0.5 * depth * normal_0
+                        penetration = qd.max(depth, 0.0)
+                    # A corner comes from no prism and lies in a plane that no kept contact lies in, so that its
+                    # position alone can make it redundant. The search filtered the deepest contact already.
+                    is_redundant = func_is_terrain_contact_redundant(
+                        0,
+                        n_con,
+                        contact_pos,
+                        plane_none,
+                        plane_none,
+                        contacts_pos,
+                        contacts_plane,
+                        tolerance,
+                        normal_cos_tol,
+                        FACE_COS_MIN,
+                        block_dim,
+                        is_edge=False,
+                    )
+                    if not is_redundant:
+                        if tid == 0:
+                            # The contacts of the search stand in the frame of the terrain
+                            normal_world = gu.qd_transform_by_quat(normal, gb_quat)
+                            contact_pos_world = gu.qd_transform_by_quat(contact_pos, gb_quat) + gb_pos
+                            contact_pos_world, penetration_world = func_apply_smooth_refinement(
+                                i_ga,
+                                i_gb,
+                                normal_world,
+                                penetration,
+                                contact_pos_world,
+                                dyn_state.geoms.pos[i_ga, i_b],
+                                dyn_state.geoms.quat[i_ga, i_b],
+                                dyn_state.geoms.pos[i_gb, i_b],
+                                dyn_state.geoms.quat[i_gb, i_b],
+                                dyn_info,
+                                rigid_config,
                             )
-                            is_supporting = (
-                                is_over and depth_t >= depth_min and (is_along if i_iter == 0 else is_in_plane)
+                            func_add_contact(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                i_pair,
+                                normal_world,
+                                contact_pos_world,
+                                penetration_world,
+                                dyn_state,
+                                collider_state,
+                                dyn_info,
+                                rigid_info,
+                                collider_info,
+                                use_atomic=True,
+                                errno=errno,
                             )
-                            if is_supporting:
-                                face_normal, face_offset = face_normal_t, face_offset_t
-                            if i_iter == 0:
-                                if is_supporting:
-                                    # The point itself, taken by the lane of its first side alone
-                                    is_candidate = i_side == 0
-                                    break
-                                if is_over and not is_along and depth_t >= 0.0:
-                                    break
-                            elif i_iter == 1:
-                                if not is_supporting:
-                                    break
-                                is_bisecting = True
-                            elif is_supporting:
-                                t_in = t
-                            else:
-                                t_out = t
-                            t = 0.5 * (t_in + t_out)
-                        if is_bisecting:
-                            is_candidate = True
-                            point = point + t_in * (point_neighbor - point)
-                        if is_candidate:
-                            penetration = face_offset - face_normal.dot(point)
-                            plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
-                            normal = face_normal
-                            contact_pos = point + 0.5 * penetration * face_normal
-                            penetration = qd.max(penetration, 0.0)
-
-                    lanes_candidate = qd.cast(is_candidate, qd.u32)
-                    if qd.static(block_dim > 1):
-                        lanes_candidate = su.qd_block_ballot(is_candidate)
-                    for _ in range(qd.cast(qd.math.popcnt(lanes_candidate), gs.qd_int)):
-                        i_lane_kept = qd.cast(qd.math.ffs(lanes_candidate), gs.qd_int) - 1
-                        lanes_candidate = lanes_candidate & (lanes_candidate - 1)
-                        contact_pos_lane = contact_pos
-                        plane_lane = plane_face
-                        if qd.static(block_dim > 1):
-                            contact_pos_lane = qd.Vector(
-                                [su.qd_block_shuffle(contact_pos[k], i_lane_kept) for k in qd.static(range(3))]
-                            )
-                            plane_lane = qd.Vector(
-                                [su.qd_block_shuffle(plane_face[k], i_lane_kept) for k in qd.static(range(4))]
-                            )
-                        # A tilted point leaves a slot to the deepest contact while the patch holds fewer than two
-                        # points, so that a full pair still keeps the deepest contact of a patch it would need
-                        is_deepest = i_batch_ * block_dim + i_lane_kept == n_tilts
-                        n_slots_min = 2 if not is_deepest and n_patch < 2 else 1
-                        if n_max - n_con >= n_slots_min and (not is_deepest or n_patch < 3):
-                            # A tilted point comes from no prism, so that its position alone can make it redundant. The
-                            # search filtered the deepest contact against the planes of the kept contacts already.
-                            top_plane_none = qd.Vector.zero(gs.qd_float, 4)
-                            is_redundant = func_is_terrain_contact_redundant(
-                                0,
-                                n_con,
-                                contact_pos_lane,
-                                top_plane_none,
-                                contacts_pos,
-                                contacts_plane,
-                                tolerance,
-                                normal_cos_tol,
-                                block_dim,
-                            )
-                            if not is_redundant:
-                                if tid == i_lane_kept:
-                                    # The contacts of the search stand in the frame of the terrain
-                                    normal_world = gu.qd_transform_by_quat(normal, gb_quat)
-                                    contact_pos_world = gu.qd_transform_by_quat(contact_pos, gb_quat) + gb_pos
-                                    contact_pos_world, penetration_world = func_apply_smooth_refinement(
-                                        i_ga,
-                                        i_gb,
-                                        normal_world,
-                                        penetration,
-                                        contact_pos_world,
-                                        dyn_state.geoms.pos[i_ga, i_b],
-                                        dyn_state.geoms.quat[i_ga, i_b],
-                                        dyn_state.geoms.pos[i_gb, i_b],
-                                        dyn_state.geoms.quat[i_gb, i_b],
-                                        dyn_info,
-                                        rigid_config,
-                                    )
-                                    func_add_contact(
-                                        i_ga,
-                                        i_gb,
-                                        i_b,
-                                        i_pair,
-                                        normal_world,
-                                        contact_pos_world,
-                                        penetration_world,
-                                        dyn_state,
-                                        collider_state,
-                                        dyn_info,
-                                        rigid_info,
-                                        collider_info,
-                                        use_atomic=True,
-                                        errno=errno,
-                                    )
-                                su.qd_lane_slot_write(contacts_pos, n_con, contact_pos_lane, tid, block_dim)
-                                su.qd_lane_slot_write(contacts_plane, n_con, plane_lane, tid, block_dim)
-                                n_con = n_con + 1
-                                n_patch = n_patch + 1
+                        su.qd_lane_slot_write(contacts_pos, n_con, contact_pos, tid, block_dim)
+                        su.qd_lane_slot_write(contacts_plane, n_con, plane_win, tid, block_dim)
+                        n_con = n_con + 1
                 if n_con >= n_max:
                     is_searching = False
 
@@ -2550,6 +2701,119 @@ def func_prefer_gjk_refinement(
                 depths_lower = qd.max(depths_lower, directions @ point)
         is_gjk_preferred = is_portal_non_minimal
     return is_gjk_preferred and 0.0 < penetration
+
+
+@qd.func
+def func_max_area_corners(
+    i_k_anchor: int,
+    n_corners: int,
+    corners: qd.types.matrix(17, 2),
+    orientation: float,
+    tolerance: float,
+):
+    """Select the four corners of a convex polygon that span the largest area, with an optional anchor corner.
+
+    The corners come in convex order, turning in the sense of the sign 'orientation'. A non-negative 'i_k_anchor' names
+    a corner kept on top of the four selected ones, which then span the largest pentagon with it. A polygon of four
+    corners or fewer keeps them all, as the indices 0 to 3.
+
+    Candidates whose areas differ by less than moving their corners by 'tolerance' are tied, as the squares inscribed in
+    a regular octagon or the quadrilaterals inscribed in a regular hexagon. A tie goes to the candidate whose corners
+    are centered on the polygon, then to the first one in the order of the corners, so that the selection neither tilts
+    a geom resting on a regular face nor changes from one step to the next.
+
+    Returns the indices of the selected corners.
+    """
+    targets = qd.Vector([0, 1, 2, 3], dt=gs.qd_int)
+    if n_corners > 4:
+        # Twice the area of a candidate moves by at most four times the extent of the polygon times the displacement of
+        # one of its corners. Equal forces on the corners carry a geom resting on the polygon without tilting it when
+        # the mean of the corners lies at the centroid of the polygon, which stands for the center of mass of the geom.
+        extent_sqr = gs.qd_float(0.0)
+        area_polygon = gs.qd_float(0.0)
+        centroid = qd.Vector.zero(gs.qd_float, 2)
+        for i_k in range(n_corners):
+            corner = qd.Vector([corners[i_k, 0], corners[i_k, 1]])
+            corner_next = qd.Vector([corners[(i_k + 1) % n_corners, 0], corners[(i_k + 1) % n_corners, 1]])
+            cross = corner[0] * corner_next[1] - corner[1] * corner_next[0]
+            extent_sqr = qd.max(extent_sqr, corner.norm_sqr())
+            area_polygon = area_polygon + cross
+            centroid = centroid + cross * (corner + corner_next)
+        area_tolerance = 4.0 * qd.sqrt(extent_sqr) * tolerance
+        if qd.abs(area_polygon) > area_tolerance:
+            centroid = centroid / (3.0 * area_polygon)
+        else:
+            centroid = qd.Vector.zero(gs.qd_float, 2)
+            for i_k in range(n_corners):
+                centroid = centroid + qd.Vector([corners[i_k, 0], corners[i_k, 1]]) / n_corners
+        # A diagonal splits a convex quadrilateral into independently maximal triangles. With the anchor fixed,
+        # rotate the corner order past it and split the pentagon into three triangles, two independently maximal.
+        # The first pass finds the largest area, the second picks the tied candidate.
+        n_search = n_corners - (1 if i_k_anchor >= 0 else 0)
+        i_k_start = i_k_anchor + 1 if i_k_anchor >= 0 else 0
+        area_max = gs.qd_float(-1.0)
+        offset_best = gs.qd_float(-1.0)
+        for i_pass in range(2):
+            for i_k0_ in range(n_search - 3):
+                i_k0 = (i_k_start + i_k0_) % n_corners
+                corner_0 = qd.Vector([corners[i_k0, 0], corners[i_k0, 1]])
+                corner_anchor = corner_0
+                if i_k_anchor >= 0:
+                    corner_anchor = qd.Vector([corners[i_k_anchor, 0], corners[i_k_anchor, 1]])
+                # Convexity makes each maximizing endpoint advance as the diagonal rotates. Each endpoint traverses
+                # its corner interval once for a fixed first corner, bounding the total search quadratically.
+                i_k1_best_ = i_k0_ + 1
+                i_k3_best_ = i_k0_ + 3
+                for i_k2_ in range(i_k0_ + 2, n_search - 1):
+                    i_k2 = (i_k_start + i_k2_) % n_corners
+                    corner_2 = qd.Vector([corners[i_k2, 0], corners[i_k2, 1]])
+                    area_origin = gs.qd_float(0.0)
+                    if i_k_anchor >= 0:
+                        edge_0, edge_2 = corner_0 - corner_anchor, corner_2 - corner_anchor
+                        area_origin = orientation * (edge_0[0] * edge_2[1] - edge_0[1] * edge_2[0])
+                    i_k3_best_ = qd.max(i_k3_best_, i_k2_ + 1)
+                    area_mid_best = gs.qd_float(0.0)
+                    area_last_best = gs.qd_float(0.0)
+                    for i_side in range(2):
+                        i_k_best_ = i_k1_best_
+                        i_k_end_ = i_k2_
+                        if i_side == 1:
+                            i_k_best_ = i_k3_best_
+                            i_k_end_ = n_search
+                        area_triangle_best = gs.qd_float(-1.0)
+                        for i_k_ in range(i_k_best_, i_k_end_):
+                            i_k = (i_k_start + i_k_) % n_corners
+                            corner = qd.Vector([corners[i_k, 0], corners[i_k, 1]])
+                            edge_1, edge_2 = corner - corner_0, corner_2 - corner_0
+                            if i_side == 1:
+                                edge_1, edge_2 = corner_2 - corner_anchor, corner - corner_anchor
+                            area = orientation * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
+                            if area <= area_triangle_best + area_tolerance:
+                                break
+                            area_triangle_best = area
+                            i_k_best_ = i_k_
+                        if i_side == 0:
+                            i_k1_best_ = i_k_best_
+                            area_mid_best = area_triangle_best
+                        else:
+                            i_k3_best_ = i_k_best_
+                            area_last_best = area_triangle_best
+                    area = area_origin + area_mid_best + area_last_best
+                    if i_pass == 0:
+                        area_max = qd.max(area_max, area)
+                    elif area >= area_max - area_tolerance:
+                        i_k1_best = (i_k_start + i_k1_best_) % n_corners
+                        i_k3_best = (i_k_start + i_k3_best_) % n_corners
+                        corner_1 = qd.Vector([corners[i_k1_best, 0], corners[i_k1_best, 1]])
+                        corner_3 = qd.Vector([corners[i_k3_best, 0], corners[i_k3_best, 1]])
+                        corners_mean = 0.25 * (corner_0 + corner_1 + corner_2 + corner_3)
+                        if i_k_anchor >= 0:
+                            corners_mean = 0.2 * (corner_0 + corner_1 + corner_2 + corner_3 + corner_anchor)
+                        offset = (corners_mean - centroid).norm()
+                        if offset_best < 0.0 or offset < offset_best - tolerance:
+                            offset_best = offset
+                            targets = qd.Vector([i_k0, i_k1_best, i_k2, i_k3_best], dt=gs.qd_int)
+    return targets
 
 
 @qd.func
@@ -2983,67 +3247,12 @@ def func_contact_overlap_axes(
         edges_normal[i_k, 0] = orientation * (overlap[i_k_next, 1] - overlap[i_k, 1])
         edges_normal[i_k, 1] = orientation * (overlap[i_k, 0] - overlap[i_k_next, 0])
 
-    targets = qd.Vector([0, 1, 2, 3], dt=gs.qd_int)
-    if n_overlap > 4:
-        i_k_origin = -1
-        for i_k in range(n_overlap):
-            if overlap[i_k, 0] ** 2 + overlap[i_k, 1] ** 2 <= coincidence_tolerance**2:
-                i_k_origin = i_k
-        # A diagonal splits a convex quadrilateral into independently maximal triangles. With contact 0 fixed,
-        # rotate the corner order past it and split the pentagon into three triangles, two independently maximal.
-        n_search = n_overlap - (1 if i_k_origin >= 0 else 0)
-        i_k_start = i_k_origin + 1 if i_k_origin >= 0 else 0
-        area_best = gs.qd_float(-1.0)
-        for i_k0_ in range(n_search - 3):
-            i_k0 = (i_k_start + i_k0_) % n_overlap
-            corner_0 = qd.Vector([overlap[i_k0, 0], overlap[i_k0, 1]])
-            corner_anchor = corner_0
-            if i_k_origin >= 0:
-                corner_anchor = qd.Vector([overlap[i_k_origin, 0], overlap[i_k_origin, 1]])
-            # Convexity makes each maximizing endpoint advance as the diagonal rotates. Each endpoint traverses
-            # its corner interval once for a fixed first corner, bounding the total search quadratically.
-            i_k1_best_ = i_k0_ + 1
-            i_k3_best_ = i_k0_ + 3
-            for i_k2_ in range(i_k0_ + 2, n_search - 1):
-                i_k2 = (i_k_start + i_k2_) % n_overlap
-                corner_2 = qd.Vector([overlap[i_k2, 0], overlap[i_k2, 1]])
-                area_origin = gs.qd_float(0.0)
-                if i_k_origin >= 0:
-                    edge_0, edge_2 = corner_0 - corner_anchor, corner_2 - corner_anchor
-                    area_origin = orientation * (edge_0[0] * edge_2[1] - edge_0[1] * edge_2[0])
-                i_k3_best_ = qd.max(i_k3_best_, i_k2_ + 1)
-                area_mid_best = gs.qd_float(0.0)
-                area_last_best = gs.qd_float(0.0)
-                for i_side in range(2):
-                    i_k_best_ = i_k1_best_
-                    i_k_end_ = i_k2_
-                    if i_side == 1:
-                        i_k_best_ = i_k3_best_
-                        i_k_end_ = n_search
-                    area_triangle_best = gs.qd_float(-1.0)
-                    for i_k_ in range(i_k_best_, i_k_end_):
-                        i_k = (i_k_start + i_k_) % n_overlap
-                        corner = qd.Vector([overlap[i_k, 0], overlap[i_k, 1]])
-                        edge_1, edge_2 = corner - corner_0, corner_2 - corner_0
-                        if i_side == 1:
-                            edge_1, edge_2 = corner_2 - corner_anchor, corner - corner_anchor
-                        area = orientation * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
-                        if area <= area_triangle_best:
-                            break
-                        area_triangle_best = area
-                        i_k_best_ = i_k_
-                    if i_side == 0:
-                        i_k1_best_ = i_k_best_
-                        area_mid_best = area_triangle_best
-                    else:
-                        i_k3_best_ = i_k_best_
-                        area_last_best = area_triangle_best
-                area = area_origin + area_mid_best + area_last_best
-                if area > area_best:
-                    area_best = area
-                    i_k1_best = (i_k_start + i_k1_best_) % n_overlap
-                    i_k3_best = (i_k_start + i_k3_best_) % n_overlap
-                    targets = qd.Vector([i_k0, i_k1_best, i_k2, i_k3_best], dt=gs.qd_int)
+    # Contact 0 lies at the origin of the overlap, which keeps it on top of the target corners
+    i_k_origin = -1
+    for i_k in range(n_overlap):
+        if overlap[i_k, 0] ** 2 + overlap[i_k, 1] ** 2 <= coincidence_tolerance**2:
+            i_k_origin = i_k
+    targets = func_max_area_corners(i_k_origin, n_overlap, overlap, orientation, coincidence_tolerance)
 
     # Area divided by perimeter scales with the narrow width of a patch, protecting thin overlaps from merging
     overlap_merge_tolerance = collider_info.mc_tolerance[None] * geom_pair_scale
