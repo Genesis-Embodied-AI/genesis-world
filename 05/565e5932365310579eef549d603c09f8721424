@@ -4,6 +4,7 @@ genesis/engine/entities/rigid_entity/description.py
   s_171be664603271::t_79ef64022a433d 2060,2066,2071
 genesis/engine/solvers/rigid/collider/narrowphase.py
   s_171be664603271::t_79ef64022a433d 1651
+  s_171be664603271::t_a7607fa8b4db1d 1486,1507
 genesis/engine/solvers/rigid/collider/collider.py
   s_171be664603271::t_79ef64022a433d 326,329,331,354,838-839
 tests/rigid/test_serialization.py
@@ -28,6 +29,7 @@ genesis/engine/entities/rigid_entity/terrain_entity.py
 tests/rigid/test_terrain.py
   s_171be664603271::t_79ef64022a433d 72,129,164,173,315,321,331,340,343,374,791,796,814,841
   s_171be664603271::t_d5b654784919c8 350
+  s_171be664603271::t_a3a84dc998623b 396,411,429,438,440,442,445-446,467,637-638,655,660,662,664,688
 genesis/engine/solvers/rigid/abd/accessor.py
   s_171be664603271::t_79ef64022a433d 919,939-940
 tests/rigid/test_kinematics.py
