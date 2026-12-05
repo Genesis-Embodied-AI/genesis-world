@@ -314,6 +314,8 @@ def test_height_fields(show_viewer):
                 (terrain.PyramidSloped(platform_size=30.0), (24.0, 12.0), 0),
                 (random_uniform_coarse, (12.0, 18.0), 0),
                 (terrain.DiscreteObstacles(num_rects=0), (24.0, 12.0), 0),
+                (terrain.DiscreteObstacles(platform_size=30.0), (24.0, 12.0), 0),
+                (terrain.Fractal(levels=0), (24.0, 12.0), 0),
                 (terrain.SampledHeightField(heights=heights_slope), (12.0, 6.0), 0),
             )
         )
@@ -327,6 +329,8 @@ def test_height_fields(show_viewer):
         heights_platform,
         heights_random_coarse,
         heights_no_obstacles,
+        heights_obstacles_platform,
+        heights_no_octaves,
         heights_sampled,
     ) = (terrain_entity.heights for terrain_entity in terrains)
     # Each tile samples its own grid, the second one starting at x = 0 where the first one ends
@@ -344,6 +348,8 @@ def test_height_fields(show_viewer):
     assert_allclose(heights_platform, 0.0, tol=gs.EPS)
     assert_allclose(heights_random_coarse, 0.5, tol=gs.EPS)
     assert_allclose(heights_no_obstacles, 0.0, tol=gs.EPS)
+    assert_allclose(heights_obstacles_platform, 0.0, tol=gs.EPS)
+    assert_allclose(heights_no_octaves, 0.0, tol=gs.EPS)
     assert_allclose(heights_sampled, heights_slope, tol=gs.EPS)
 
     with pytest.raises(gs.GenesisException, match="no multiple of 'cell_size'"):
