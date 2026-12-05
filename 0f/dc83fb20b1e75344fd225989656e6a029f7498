@@ -1,0 +1,38 @@
+genesis/engine/couplers/rigid_mpm_attachment.py
+  s_171be664603271::t_09374fb06c13c5 103-104,115-116,118-122
+  s_171be664603271::t_8d882171e32665 117
+genesis/options/entities.py
+  s_171be664603271::t_0d9dda45e3f910 714,717-718
+tests/coupling/test_hybrid.py
+  s_171be664603271::t_9385323ad9d97b 50-56,75-76
+  s_171be664603271::t_a4d8003fede762 11
+tests/rigid/test_serialization.py
+  s_171be664603271::t_a4d8003fede762 21
+examples/tutorials/advanced_hybrid_robot.py
+  s_171be664603271::t_a4d8003fede762 6
+genesis/engine/entities/mpm_entity.py
+  s_171be664603271::t_8d882171e32665 2,13,32-34,36-37,39,41,43,45,86,93-170
+  s_171be664603271::t_e7aa709eccb878 4,10,35,38,40,42,44,46-47
+genesis/options/indices.py
+  s_171be664603271::t_a4d8003fede762 21
+genesis/options/patches.py
+  s_171be664603271::t_0d9dda45e3f910 97-102
+genesis/engine/simulator.py
+  s_171be664603271::t_8d882171e32665 318,320-321
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0fdc83fb20b1e75344fd225989656e6a029f7498",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
