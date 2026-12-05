@@ -127,17 +127,17 @@ def test_vector_field_plotter_subplots(mpl_agg_backend, png_snapshot):
 
 
 @pytest.mark.required
-def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
+def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot, show_viewer):
     DT = 0.01
     STEPS = 10
     HISTORY_LENGTH = 5
 
     # FIXME: Hijack video writter to keep track of all the frames that are being recorded
-    buffers = []
+    buffers = {}
 
     def process(self, data, cur_time):
         nonlocal buffers
-        buffers.append((data, cur_time))
+        buffers.setdefault(id(self), []).append((data, cur_time))
 
     monkeypatch.setattr("genesis.recorders.file_writers.VideoFileWriter.process", process)
 
@@ -145,7 +145,11 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
-        show_viewer=False,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, 1.5, 2.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
         show_FPS=False,
     )
     scene.add_entity(
@@ -181,13 +185,51 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
         ),
     )
 
-    scene.build()
+    image_call_count = 0
+
+    def image_data_func():
+        nonlocal image_call_count
+        image_call_count += 1
+        return np.arange(16, dtype=float).reshape((4, 4)) * image_call_count
+
+    image_plotter = scene.add_recorder(
+        data_func=image_data_func,
+        rec_options=gs.recorders.MPLImagePlot(
+            save_to_filename=tmp_path / "image.mp4",
+            show_window=False,
+        ),
+    )
+
+    vf_positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]])
+    vf_call_count = 0
+
+    def vf_data_func():
+        nonlocal vf_call_count
+        vf_call_count += 1
+        if vf_call_count == 3:
+            # Malformed input: the last dimension of a vector field must be 3
+            return np.ones(shape=(2, 2))
+        # Vary the field non-uniformly: matplotlib normalizes quiver lengths, so a uniform scaling renders identically
+        return np.array([[1.0, 0.0, 0.0], [0.0, 0.05 * vf_call_count, 0.0]])
+
+    vf_plotter = scene.add_recorder(
+        data_func=vf_data_func,
+        rec_options=gs.recorders.MPLVectorFieldPlot(
+            positions=vf_positions,
+            normal=(0.0, 0.0, 1.0),
+            save_to_filename=tmp_path / "field.mp4",
+            show_window=False,
+        ),
+    )
+
+    scene.build(n_envs=2)
 
     for _ in range(STEPS):
         scene.step()
 
-    if plotter.run_in_thread:
-        plotter.sync()
+    for one_plotter in (plotter, image_plotter, vf_plotter):
+        if one_plotter.run_in_thread:
+            one_plotter.sync()
 
     assert call_count == STEPS // 2 + 1  # one additional call during plot setup
     assert len(plotter.line_plot.x_data) == HISTORY_LENGTH
@@ -195,9 +237,24 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
     assert np.isclose(plotter.line_plot.x_data[-1], (STEPS - 2) * DT, atol=gs.EPS)
     assert rgb_array_to_png_bytes(plotter.get_image_array()) == png_snapshot
 
-    assert len(buffers) == 5
-    assert_allclose([cur_time for _, cur_time in buffers], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
-    for rgb_diff in np.diff([data for data, _ in buffers], axis=0):
+    # The line plotter samples at half the simulation frequency, the image and vector field plotters every step
+    line_frames = buffers[id(plotter.video_writer)]
+    assert len(line_frames) == 5
+    assert_allclose([cur_time for _, cur_time in line_frames], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
+    for rgb_diff in np.diff([data for data, _ in line_frames], axis=0):
+        assert rgb_diff.max() > 10.0
+
+    image_frames = [data for data, _ in buffers[id(image_plotter.video_writer)]]
+    assert len(image_frames) == STEPS
+    for rgb_diff in np.diff(image_frames, axis=0):
+        assert rgb_diff.max() > 10.0
+
+    vf_frames = [data for data, _ in buffers[id(vf_plotter.video_writer)]]
+    assert len(vf_frames) == STEPS
+    # The step fed a malformed vector field records a repeat of the frame before it, and only that one
+    is_repeat = [np.array_equal(next, prev) for prev, next in zip(vf_frames, vf_frames[1:])]
+    assert sum(is_repeat) == 1
+    for rgb_diff in np.diff([frame for frame, repeat in zip(vf_frames[1:], is_repeat) if not repeat], axis=0):
         assert rgb_diff.max() > 10.0
 
     # Intentionally do not stop the recording to test the destructor

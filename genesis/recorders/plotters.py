@@ -677,12 +677,16 @@ class MPLImagePlotter(BaseMPLPlotter):
         self.ax.set_axis_off()
         self.fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
         self.image_plot = self.ax.imshow(np.zeros((1, 1)), cmap="plasma", origin="upper", aspect="auto")
+        self._img_data = None
         self._show_fig()
 
     def process(self, data, cur_time):
         """Process new image data and update display."""
-        img_data = np.asarray(data)
+        self._img_data = np.asarray(data)
+        super().process(data, cur_time)
 
+    def _update_plot(self):
+        img_data = self._img_data
         vmin, vmax = np.min(img_data), np.max(img_data)
 
         current_vmin, current_vmax = self.image_plot.get_clim()
@@ -760,6 +764,8 @@ class MPLVectorFieldPlotter(BaseMPLPlotter):
         self._quivers = []
         self._twist_arcs = []
         self._twist_heads = []
+        self._vectors_all = None
+        self._twist_all = None
         n = len(xy)
 
         # Sign that maps positive twist (right-hand rule about normal) to a counter-clockwise sweep in the projected
@@ -840,51 +846,65 @@ class MPLVectorFieldPlotter(BaseMPLPlotter):
             twist_all = np.asarray(twist_data)
             if twist_all.ndim == 2:
                 twist_all = twist_all[None]
+        self._vectors_all = vectors_all
+        self._twist_all = twist_all
+        super().process(data, cur_time)
 
+    def _update_plot(self):
+        vectors_all = self._vectors_all
+        twist_all = self._twist_all
+        is_twist = self._twist_scale_factor is not None
         n = len(self._positions)
-        if vectors_all.ndim != 3 or vectors_all.shape[1:] != (n, 3):
-            return
-        if vectors_all.shape[0] != len(self.axes) or self._background is None:
-            return
-        if is_twist and twist_all.shape != vectors_all.shape:
-            return
-
-        # Blit the whole figure, not per-axes: a stroke clipped at an axes box can bleed a pixel past it, and a
-        # per-axes blit never restores that sliver, so it would accumulate as residue.
-        self.fig.canvas.restore_region(self._background)
-        for i_ax, (ax, scatter, quiver, vectors) in enumerate(
-            zip(self.axes, self._scatters, self._quivers, vectors_all)
-        ):
-            magnitudes = np.linalg.norm(vectors, axis=-1)
-            xy, uv = _project_to_plane(self._normal, self._positions, vectors)
-            scatter.set_offsets(xy)
-            scatter.set_array(magnitudes)
-            quiver.set_offsets(xy)
-            quiver.set_UVC(*(uv * self._scale_factor).T)
-            quiver.set_array(magnitudes)
-            ax.draw_artist(scatter)
-            ax.draw_artist(quiver)
-            if is_twist:
-                arcs, heads = self._twist_arcs[i_ax], self._twist_heads[i_ax]
-                twist = twist_all[i_ax] @ self._normal
-                radius = self._twist_scale_factor * np.abs(twist)
-                direction = self._twist_sign * np.sign(twist)
-                # 270-degree arc per taxel; the open quarter marks the rotation and leaves room for the head.
-                ang = direction[:, None] * np.linspace(0.0, 1.5 * np.pi, 16)[None, :]
-                xs = xy[:, 0][:, None] + radius[:, None] * np.cos(ang)
-                ys = xy[:, 1][:, None] + radius[:, None] * np.sin(ang)
-                segments = np.stack((xs, ys), axis=-1)
-                arcs.set_segments(list(segments))
-                arcs.set_array(twist)
-                heads.set_offsets(segments[:, -2])
-                heads.set_UVC(segments[:, -1, 0] - segments[:, -2, 0], segments[:, -1, 1] - segments[:, -2, 1], twist)
-                ax.draw_artist(arcs)
-                ax.draw_artist(heads)
-        self.fig.canvas.blit(self.fig.bbox)
-        self.flush_events()
+        is_data_valid = (
+            vectors_all.ndim == 3
+            and vectors_all.shape[1:] == (n, 3)
+            and vectors_all.shape[0] == len(self.axes)
+            and self._background is not None
+            and (not is_twist or twist_all.shape == vectors_all.shape)
+        )
+        # An invalid input leaves the canvas unchanged, so the recorded frame repeats the previous one and the video
+        # keeps its one-frame-per-process-call pacing.
+        if is_data_valid:
+            # Blit the whole figure, not per-axes: a stroke clipped at an axes box can bleed a pixel past it, and a
+            # per-axes blit never restores that sliver, so it would accumulate as residue.
+            self.fig.canvas.restore_region(self._background)
+            for i_ax, (ax, scatter, quiver, vectors) in enumerate(
+                zip(self.axes, self._scatters, self._quivers, vectors_all)
+            ):
+                magnitudes = np.linalg.norm(vectors, axis=-1)
+                xy, uv = _project_to_plane(self._normal, self._positions, vectors)
+                scatter.set_offsets(xy)
+                scatter.set_array(magnitudes)
+                quiver.set_offsets(xy)
+                quiver.set_UVC(*(uv * self._scale_factor).T)
+                quiver.set_array(magnitudes)
+                ax.draw_artist(scatter)
+                ax.draw_artist(quiver)
+                if is_twist:
+                    arcs, heads = self._twist_arcs[i_ax], self._twist_heads[i_ax]
+                    twist = twist_all[i_ax] @ self._normal
+                    radius = self._twist_scale_factor * np.abs(twist)
+                    direction = self._twist_sign * np.sign(twist)
+                    # 270-degree arc per taxel; the open quarter marks the rotation and leaves room for the head.
+                    ang = direction[:, None] * np.linspace(0.0, 1.5 * np.pi, 16)[None, :]
+                    xs = xy[:, 0][:, None] + radius[:, None] * np.cos(ang)
+                    ys = xy[:, 1][:, None] + radius[:, None] * np.sin(ang)
+                    segments = np.stack((xs, ys), axis=-1)
+                    arcs.set_segments(list(segments))
+                    arcs.set_array(twist)
+                    heads.set_offsets(segments[:, -2])
+                    heads.set_UVC(
+                        segments[:, -1, 0] - segments[:, -2, 0], segments[:, -1, 1] - segments[:, -2, 1], twist
+                    )
+                    ax.draw_artist(arcs)
+                    ax.draw_artist(heads)
+            self.fig.canvas.blit(self.fig.bbox)
+            self.flush_events()
 
     def cleanup(self):
         super().cleanup()
+        self._vectors_all = None
+        self._twist_all = None
         self._scatters = None
         self._quivers = None
         self._twist_arcs = None
