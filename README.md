@@ -168,7 +168,8 @@ uv run examples/rigid/single_franka.py
 
 ## Contributing to Genesis World
 
-Thoughtful contributions are appreciated, with the requirement of reading the [contribution guide](CONTRIBUTING.md) before opening an [issue](https://github.com/Genesis-Embodied-AI/genesis-world/issues/new/choose) or [pull request](https://github.com/Genesis-Embodied-AI/genesis-world/pulls).
+Every issue and pull request is read by a human maintainer. We value contributions which demonstrate thorough human effort.
+At a minimum, we require all contributors to read the [contribution guide](CONTRIBUTING.md) before opening an [issue](https://github.com/Genesis-Embodied-AI/genesis-world/issues/new/choose) or [pull request](https://github.com/Genesis-Embodied-AI/genesis-world/pulls).
 
 We welcome community discussions and questions on GitHub [Discussions](https://github.com/Genesis-Embodied-AI/genesis-world/discussions).
 
