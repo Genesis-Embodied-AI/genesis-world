@@ -4,19 +4,29 @@ https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md
 -->
 
 ## Description
-<!--- Describe your changes in detail, in concise bullet point form.
-Including a screenshot and/or video, if relevant, is highly encouraged! -->
+<!--- Describe your changes in concise bullet point form. -->
 
-## Motivation and context
-<!--- Why is this change required? What problem does it solve?
+## Related issue
+<!--- Each pull request is required to have an issue associated with it.
 Write `Resolves <issue-url>` when this pull request fully closes it, `Related to <issue-url>` otherwise.
 Cf. https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue -->
 
 Resolves Genesis-Embodied-AI/genesis-world#<your-issue-number>
 
+## Motivation and context
+<!--- What use cases does your change unblock? There should be a clear benefit to the community. -->
+
 ## Tests and validation
 <!--- Describe in detail how you tested and validated your changes.
-Include your testing environment, the tests ran, performance comparison tables, etc. -->
+Requirements:
+- The tests you ran and on what environment.
+- A screenshot and/or video, if changing physics or rendering.
+- Performance comparison table and algorithmic complexity, if changing physics or rendering.
+- Accuracy comparison table, if changing physics. -->
+
+```sh
+pytest ...
+```
 
 ## Checklist:
 

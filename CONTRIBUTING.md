@@ -38,7 +38,8 @@ Note that we have many features planned on our own roadmaps, so feature requests
 
 ## Contributing code
 
-If you would like to open a pull request, we expect you to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
+If you would like to open a pull request, it should have a related issue first.
+We expect all code contributors to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
 The reference docs in [`.github/contributing/`](.github/contributing) cover the architecture, testing, examples and the USD parser in more detail.
 
 > [!WARNING]
