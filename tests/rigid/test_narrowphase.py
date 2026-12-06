@@ -1140,6 +1140,7 @@ def test_maximum_contact_area(show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("precision", ["32", "64"])
 def test_mesh_support_exactness(show_viewer, tol):
     # The support table of a mesh returns, for any direction, a vertex that supports it, wherever it falls on the grid of
     # directions the table is laid on: across its cells, on their boundaries, along the normals of the hull faces, and
@@ -1251,6 +1252,15 @@ def test_mesh_support_exactness(show_viewer, tol):
     directions_parallel = np.stack((np.sin(phi) * np.cos(theta), np.sin(phi) * np.sin(theta), np.cos(phi)), axis=-1)
     directions_boundary = np.concatenate((directions_meridian, directions_parallel))
     directions_boundary = np.concatenate((directions_boundary, directions_boundary[:, (0, 2, 1)] * (1.0, 1.0, -1.0)))
+    # Directions along -x just past the seam of the azimuth of each chart, which the arctangent may round below -pi
+    directions_seam = np.array(
+        [
+            [-1.0, -0.0, 0.0],
+            [-1.0, -0.0, -0.0],
+            [-1.0, -1e-17, 0.0],
+            [-1.0, 0.0, 1e-17],
+        ]
+    )
 
     for entity in entities:
         geom = entity.geoms[0]
@@ -1267,6 +1277,7 @@ def test_mesh_support_exactness(show_viewer, tol):
                 directions_boundary,
                 faces_normal,
                 directions_arc,
+                directions_seam,
                 np.eye(3),
                 -np.eye(3),
             )
