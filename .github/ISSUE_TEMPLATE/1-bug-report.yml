@@ -14,7 +14,7 @@ body:
     attributes:
       label: Bug Description
       placeholder: |
-        A clear and concise description of what the bug is, and the use case that led you to it.
+        A concise description of the bug, and how it blocks you in your own practical application of Genesis World.
         Try to isolate the issue to help the community to reproduce it easily and increase chances for a fast fix.
     validations:
       required: true
@@ -23,8 +23,8 @@ body:
     attributes:
       label: Steps to Reproduce
       value: |
-        If possible, attach a zip containing `.gstraj` scene recording file, and/or a minimal script triggering the bug
-        with any necessary assets attached, e.g.
+        If possible, attach a zip containing a `.gstraj` scene recording file, and/or a minimal script triggering the
+        bug with any necessary assets attached, e.g.
         ```python
         import genesis as gs
 
@@ -38,6 +38,8 @@ body:
         scene.build()
         ...
         ```
+        If a standalone script cannot be provided, paste the relevant snippet of your application code instead.
+        Beware that without a reproducer, the issue is much less likely to be resolved.
     validations:
       required: true
   - type: textarea
@@ -51,7 +53,9 @@ body:
     id: screenshots-videos
     attributes:
       label: Screenshots/Videos
-      placeholder: "If applicable, add screenshots and/or a video to help explain your problem."
+      placeholder: >-
+        Required whenever applicable, e.g. for physics or rendering defects: screenshots and/or a video
+        showing the problem.
   - type: textarea
     id: logs
     attributes:

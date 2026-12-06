@@ -5,8 +5,7 @@ Reading and following these guidelines is required for all contributors, without
 
 ## Code of conduct
 
-The maintainers read every issue and pull request. The expectation is to treat their time and opinions with respect,
-which means putting in your best effort to cross-reference and check what you can before you start or ask something, and communicating thoughtfully.
+The maintainers read every issue and pull request. The expectation is to treat their time and opinions with respect, which means putting in your best effort to cross-reference and check what you can before you start or ask something, and communicating thoughtfully.
 
 Examples of behavior that we expect:
 
@@ -18,15 +17,20 @@ Examples of irresponsible and disrespectful behavior:
 
 - Opening many low-effort issues or pull requests, such as bulk output of an automated tool.
 - Automatically posting content (comments, issues, code) in discussions meant for maintainers or community members without checking or understanding it yourself.
-- Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, is not acceptable.
+- Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, are not acceptable.
 - Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
 
 ## Reporting a bug
 
 **A good bug report is the most useful contribution you can make.** The limiting factor of progress is not writing code, but understanding where and why we need to make changes, then validating and maintaining it.
 
-- Describe the use case that led you to the bug. It tells us how much the bug matters and which fix serves you.
-- Provide a standalone minimal reproduction script, and/or a scene trajectory recording (`.gstraj`, zipped so that GitHub accepts the upload).
+A bug is a wrong behavior that a script calling only the public API of Genesis World can trigger.
+A defect of internal code that no such script reaches is a limitation of the implementation, not a bug.
+Internal functions are only required to behave correctly for the inputs the engine passes them.
+
+- Describe how the bug blocks you in your own practical application of Genesis World: what you are building, and what fails. A script that exhibits the bug is necessary but not sufficient: it is a reproducer, not a proof of a practical application.
+- Provide a standalone minimal reproduction script that calls the public API only, and/or a scene trajectory recording (`.gstraj`, zipped so that GitHub accepts the upload). If a standalone script cannot be provided, share the relevant snippet of your application code rather than describing it in sentences. Beware that without a reproducer, the issue is much less likely to be resolved.
+- Attach screenshots or a video whenever applicable, e.g. for physics or rendering defects.
 - Follow the bug report template.
 
 The more information is missing, the less likely the issue will be worked on.
@@ -34,11 +38,14 @@ The more information is missing, the less likely the issue will be worked on.
 ## Requesting a feature
 
 Describe the problem you want to solve and the real use case behind it: what you are building, and what is blocking you.
-Note that we have many features planned on our own roadmaps, so feature requests may stay open for a while, but it does not mean we aren't aware of it!
+Feature requests are prioritized against our internal roadmap, with no commitment on whether or when a given request will be implemented.
 
 ## Contributing code
 
-If you would like to open a pull request, it should have a related issue first.
+A pull request must resolve an issue that you opened, by fixing a bug as defined above or implementing a feature request.
+A partial fix is accepted when it stands on its own merits, e.g. by unblocking some of the use cases or fixing some of the failure cases.
+If the issue was already reported by someone else, do not open a duplicate: post on the existing issue a comment that meets every requirement of a new issue, starting with how it blocks you in your own practical application of Genesis World.
+Any other change is not accepted, typo, formatting and documentation fixes included: report those through an issue.
 We expect all code contributors to **carefully review and follow the [coding guidelines](CODING_GUIDELINES.md)**.
 The reference docs in [`.github/contributing/`](.github/contributing) cover the architecture, testing, examples and the USD parser in more detail.
 

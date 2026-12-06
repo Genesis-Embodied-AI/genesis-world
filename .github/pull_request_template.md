@@ -33,4 +33,4 @@ pytest ...
 - [ ] I, the human, have read the [CONTRIBUTING](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md) document.
 - [ ] I checked all changes in this PR against the [CODING_GUIDELINES](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CODING_GUIDELINES.md).
 - [ ] I wrote the PR title and description following the contribution conventions.
-- [ ] I tested my changes and ensure all existing tests pass.
+- [ ] I tested my changes and ensured that all existing tests pass.
