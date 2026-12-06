@@ -8,7 +8,7 @@ terrain), and contact management.
 
 from collections.abc import Iterator
 from itertools import product
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import torch
@@ -23,7 +23,7 @@ from genesis.engine.entities.rigid_entity.description import _balanced_variant_m
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, scoped_kind
+from genesis.engine.state_change import StateChange, Tracker, maybe_refresh, scoped_kind
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
     assign_indexed_tensor,
@@ -67,6 +67,13 @@ if TYPE_CHECKING:
 
 # The fields of the contacts 'get_contacts' returns that follow the geometry and the model alone
 _CONTACT_POINT_KEYS = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal")
+
+
+class _ContactsCache(NamedTuple):
+    keys: tuple[str, ...]
+    arrays: tuple[qd.Tensor, ...]
+    tracker: Tracker
+    results: dict[tuple[bool, bool, bool, bool], dict[str, Any]]
 
 
 NEUTRAL_COLLISION_RES_ABS = 0.01
@@ -130,11 +137,12 @@ class Collider:
         self.clear()
 
         rigid_solver.changelog.register_arrays(self.data)
-        # The views 'get_contacts' reads the contact points and their forces through, the count and the order of the
-        # contacts first.
+        # The results of 'get_contacts' by layout, the contact points apart from their forces. Each is kept until its
+        # tracker reports a write of the arrays it is read from, or a change of a category they are invalidated by (see
+        # 'invalidated_by' in collider/data.py), a step counting as a change of the geometry (see 'ChangeLog.commit').
         contact_data = self.collider_state.contact_data
         n_contacts, contact_sort_idx = self.collider_state.n_contacts, self.collider_state.contact_sort_idx
-        self._contact_points_cache = TrackedCache(
+        contact_points_arrays = (
             n_contacts,
             contact_sort_idx,
             contact_data.link_a,
@@ -145,7 +153,16 @@ class Collider:
             contact_data.pos,
             contact_data.normal,
         )
-        self._contact_forces_cache = TrackedCache(n_contacts, contact_sort_idx, contact_data.force)
+        contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force)
+        changelog = rigid_solver.changelog
+        contact_points_tracker = changelog.track(StateChange.GEOMETRY, StateChange.MODEL, *contact_points_arrays)
+        contact_forces_tracker = changelog.track(
+            StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL, *contact_forces_arrays
+        )
+        self._contacts_caches = (
+            _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, contact_points_tracker, {}),
+            _ContactsCache(("force",), contact_forces_arrays, contact_forces_tracker, {}),
+        )
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -934,24 +951,30 @@ class Collider:
         # The points follow the geometry and the model, their forces the dynamics too (see 'invalidated_by' in
         # collider/data.py), so the forces alone are None after a change of the velocities.
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
-        contact_points = self._get_contacts_fields(self._contact_points_cache, _CONTACT_POINT_KEYS, *layout)
+        contacts_results = []
+        for keys, arrays, tracker, results in self._contacts_caches:
+            if tracker.pull() is not None:
+                results.clear()
+            contact_data = results.get(layout)
+            if contact_data is None:
+                contact_data = self._get_contacts_fields(arrays, keys, *layout)
+                if contact_data is not None:
+                    results[layout] = contact_data
+            contacts_results.append(contact_data)
+        contact_points, contact_forces = contacts_results
         if contact_points is None:
             return None
-        contact_forces = self._get_contacts_fields(self._contact_forces_cache, ("force",), *layout)
         return contact_points | (contact_forces or {"force": None})
 
     def _get_contacts_fields(
         self,
-        cache: TrackedCache,
+        arrays: tuple[qd.Tensor, ...],
         keys: tuple[str, ...],
         as_tensor: bool,
         to_torch: bool,
         keep_batch_dim: bool,
         is_padded: bool,
     ) -> dict[str, Any] | None:
-        views = cache.get()
-        if views is None:
-            return None
         contact_data = {}
         n_envs = self._solver.n_envs
         # When pruning and spatial sort are both statically disabled, contact_sort_idx is guaranteed to stay at the
@@ -964,6 +987,9 @@ class Collider:
             not self.collider_config.has_prunable_contacts and not self.collider_config.has_non_box_plane_convex_convex
         )
         if gs.use_zerocopy:
+            views = [qd_to_torch(array, transpose=True, copy=None) for array in arrays]
+            if any(view is None for view in views):
+                return None
             n_contacts, sort_idx_view, *fields = views
             # 'is_padded' returns fixed-capacity tensors (plus per-env 'n_contacts'), skipping the
             # 'n_contacts.max().item()' device->host sync that trimming to the live count needs.
@@ -1033,6 +1059,10 @@ class Collider:
                 contact_data["n_contacts"] = n_contacts if to_torch else tensor_to_array(n_contacts)
 
             return contact_data
+
+        # The kernel reads the arrays without the check of freshness of a copy to the host (see 'qd_to_torch')
+        if not all(maybe_refresh(array) for array in arrays):
+            return None
 
         # Find out how much dynamic memory must be allocated
         n_contacts = qd_to_numpy(self.collider_state.n_contacts)

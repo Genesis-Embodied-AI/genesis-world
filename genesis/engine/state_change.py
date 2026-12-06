@@ -9,7 +9,7 @@ log (see 'ChangeLog.commit').
 An array a launch writes is fresh by contract, computed from the arrays the launch read, until one of them is written
 again (see 'ChangeLog.is_fresh'). An array that a refresh of its trackable computes is refreshable: a read refreshes it
 first, whether it is a launch or a copy to the host. A copy to the host of an array that is neither fresh nor
-refreshable returns None in its place, and so does a read of a cache of values computed from one (see 'TrackedCache').
+refreshable returns None in its place (see 'maybe_refresh').
 
 The consumers follow the changes through trackers, which report what was modified since they last pulled it (see
 'ChangeLog.track').
@@ -36,7 +36,7 @@ from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import indices_to_mask, qd_to_torch
+from genesis.utils.misc import indices_to_mask
 
 
 class StateChange(gs.IntEnum):
@@ -189,40 +189,6 @@ class Tracker:
             return None
         changes_state = frozenset(_STATE_CHANGES[change] for change in changes if change < _ANY_STATE)
         return ChangeRecord(changes_state, log.n_envs, None if is_all else selections, log._true)
-
-
-class TrackedCache:
-    """The zero-copy torch views of some tracked arrays, made once and read only while every one of them is readable.
-
-    A read refreshes first the arrays that are refreshable, and returns None in place of the views while one of them is
-    neither fresh nor refreshable, as a copy to the host does (see 'qd_to_torch'). It returns the arrays themselves
-    where the backend offers no zero-copy view, for a caller computing from them with a kernel.
-
-    Parameters
-    ----------
-    *arrays : qd.Tensor
-        The arrays, viewed environment first.
-    """
-
-    def __init__(self, *arrays: Any) -> None:
-        self._arrays = arrays
-        self._views: tuple[torch.Tensor, ...] | None = None
-
-    def get(self) -> tuple[torch.Tensor, ...] | tuple[Any, ...] | None:
-        """Return the views of the arrays, None while one of them is neither fresh nor refreshable."""
-        if _IS_READ_GUARDED.get():
-            for array in self._arrays:
-                read = _ARRAY_READERS.get(array)
-                if read is not None and not read():
-                    return None
-        if not gs.use_zerocopy:
-            return self._arrays
-        if self._views is None:
-            self._views = tuple(qd_to_torch(array, transpose=True, copy=False) for array in self._arrays)
-        # The views read the arrays as the last kernel left them once it is done (see 'qd_to_torch')
-        elif gs.backend == gs.metal:
-            qd.sync()
-        return self._views
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:
