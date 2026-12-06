@@ -1,16 +1,16 @@
 """Patches of options set on selections of parts of an entity, and the settings recording them in an entity spec."""
 
 from collections.abc import Iterable, Sequence
-from typing import Annotated, Self
+from typing import Annotated, Any, Self
 
 import numpy as np
 
-from pydantic import ConfigDict, Field, StrictBool, model_validator
+from pydantic import BeforeValidator, ConfigDict, Field, StrictBool, model_validator
 
 import genesis as gs
 from genesis.engine.materials.rigid import FrictionRollingType, FrictionTorsionalType, FrictionType
 from genesis.repr_base import get_public_name
-from genesis.typing import ValidFloat
+from genesis.typing import PositiveFloat, ValidFloat
 
 from . import indices
 from .options import Options
@@ -88,22 +88,75 @@ class Vertex(_FrozenOptions):
     is_fixed: StrictBool = False
 
 
+class Particle(_FrozenOptions):
+    """Quantities of the particles of a material point method (MPM) entity, set on a selection of its particles.
+
+    Parameters
+    ----------
+    attached_link : RigidLink | gs.indices.Link | None, optional
+        The link of a rigid entity the selected particles are attached to, as a skin on a skeleton. Each particle is
+        pulled toward the point of the link it stands at as the scene builds, and the link takes the reaction force, so
+        the skin weighs on the link and drags it. Particles inside a collision geom of the link get pushed out of it by
+        the contacts of the rigid entity, against that pull, so keep them outside the geoms (see
+        ``genesis.utils.morph_generator.link_shell``) or disable the contacts of the rigid entity with every MPM entity
+        by ``needs_coup=False`` of its material. If None, the particles are attached to no link. Default is None.
+    stiffness : float, optional
+        The stiffness (N/m) of the critically damped spring pulling each attached particle toward its point of the link
+        (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
+        lets it lag and sway behind the link as it moves. A skin much heavier than its links makes a stiff spring
+        unstable, since the links then take a reaction larger than they can follow within a substep: lower the stiffness
+        or the substep size if the rigid entity blows up. Default is 1e3.
+    """
+
+    attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
+    stiffness: PositiveFloat = 1e3
+
+
+def resolve_patch_positions(patch: "Patch", parts_data: np.ndarray, *match_args: Any) -> np.ndarray:
+    """Return the parts of an entity that the selection of a patch holds, for selectors matching on per-part data.
+
+    Each selector resolves among the parts the selectors before it hold, through its ``match`` given the rows of
+    'parts_data' of those parts followed by 'match_args', such as ``gs.indices.Vertex`` and ``gs.indices.Particle``.
+
+    Parameters
+    ----------
+    patch : Patch
+        The patch.
+    parts_data : np.ndarray
+        The data each selector matches on, one row per part of the entity.
+    match_args : Any
+        The other arguments of ``match``.
+
+    Returns
+    -------
+    parts_idx : np.ndarray
+        The indices of the parts the selection holds, in their order.
+    """
+    parts_idx = np.arange(len(parts_data))
+    for selector in patch.selectors:
+        if parts_idx.size == 0:
+            break
+        parts_idx = parts_idx[selector.match(parts_data[parts_idx], *match_args)]
+    return parts_idx
+
+
 class Patch(_FrozenOptions):
     """Options set on a selection of parts of an entity, as ``select`` records it.
 
     Parameters
     ----------
-    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex, ...]
+    selectors : tuple[gs.indices.Link | gs.indices.Geom | gs.indices.VGeom | gs.indices.Vertex | gs.indices.Particle]
         The selector of each level leading to the parts, from the coarsest to the finest, each resolving among the
         parts the previous one holds.
-    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex
+    options : gs.options.Geom | gs.options.VGeom | gs.options.Vertex | gs.options.Particle
         The options set on the parts, of which the fields given explicitly apply.
     """
 
     selectors: Annotated[
-        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex, ...], Field(min_length=1, strict=False)
+        tuple[indices.Link | indices.Geom | indices.VGeom | indices.Vertex | indices.Particle, ...],
+        Field(min_length=1, strict=False),
     ]
-    options: Geom | VGeom | Vertex
+    options: Geom | VGeom | Vertex | Particle
 
     @model_validator(mode="after")
     def _check_patch(self) -> Self:
@@ -115,7 +168,7 @@ class Patch(_FrozenOptions):
     def selection_repr(self) -> str:
         """The selection of the patch on one line, for error messages."""
         return " then ".join(
-            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True)}"
+            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True, serialize_as_any=True)}"
             for selector in self.selectors
         )
 

@@ -27,9 +27,6 @@ from genesis.utils.tools import StepTimer
 from genesis.utils.warnings import warn_once
 
 from .couplers import IPCCoupler, LegacyCoupler, SAPCoupler
-from .couplers.rigid_mpm_hybrid import RigidMPMHybrid
-from .entities import HybridEntity
-from .entities.hybrid_entity import HybridEntityDescription
 from .render_context import RenderContext
 from .sensors import SensorManager
 from .solvers import FEMSolver, KinematicSolver, MPMSolver, PBDSolver, RigidSolver, SPHSolver
@@ -148,8 +145,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._active_solvers: list["Solver"] = gs.List()
         # What runs in the scene in its own right: the active solvers, then the coupler when one is active
         self._active_systems: list["ErrnoMixin | CheckpointMixin"] = []
-        # The soft parts of the hybrid entities following their rigid links, updated after the coupling of every substep
-        self._rigid_mpm_hybrid: RigidMPMHybrid | None = None
 
         # coupler
         if isinstance(options.coupler, SAPCouplerOptions):
@@ -181,23 +176,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
     ) -> "Entity":
         if desc is not None:
             spec = desc.spec
-        # FIXME: Kill this please >:( need to rework how we define HybridEntity.
-        if isinstance(spec, gs.entities.Hybrid):
-            # A hybrid entity adds its parts to the scene as entities of their own, before itself
-            if desc is None:
-                desc = HybridEntityDescription.resolve(spec, surface, self.scene.add_entity)
-            entity = HybridEntity(self.n_entities, self.scene, desc, self.get_entity)
-        else:
-            solver = next(
-                (
-                    self._solvers_by_spec_cls[spec_cls]
-                    for spec_cls in type(spec).__mro__
-                    if spec_cls in self._solvers_by_spec_cls
-                ),
-                None,
-            )
-            assert solver is not None
-            entity = solver.add_entity(self.n_entities, surface, spec, desc)
+        solver = next(
+            (
+                self._solvers_by_spec_cls[spec_cls]
+                for spec_cls in type(spec).__mro__
+                if spec_cls in self._solvers_by_spec_cls
+            ),
+            None,
+        )
+        assert solver is not None
+        entity = solver.add_entity(self.n_entities, surface, spec, desc)
         self._entities.append(entity)
         self.scene._desc.entities.append(entity.desc)
         return entity
@@ -324,16 +312,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Differentiable simulation ('requires_grad=True') is not supported by {unsupported_names}."
                 )
 
-        # hybrid
-        hybrid_entities = [
-            entity
-            for entity in self._entities
-            if isinstance(entity, HybridEntity) and entity.mpm_hybrid_part is not None
-        ]
-        if hybrid_entities:
-            self._rigid_mpm_hybrid = RigidMPMHybrid(hybrid_entities, self.mpm_solver, self.rigid_solver)
-            self._rigid_mpm_hybrid.build()
-
         # A change of the model invalidates every operation of the rollout (see 'RolloutGraph.invalidate'), while a
         # change of the state is a call the graph records (see 'mutates'). The invalidation runs inside the setter: a
         # backward pass may follow it with no other call, and torch checks the saved tensors of a node before its code
@@ -369,8 +347,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for solver in self._solvers:
             solver.destroy()
         self._coupler.destroy()
-        if self._rigid_mpm_hybrid is not None:
-            self._rigid_mpm_hybrid.destroy()
 
         # The ndarrays of a solver are freed with its scene, whatever still references them, or else by 'qd.reset'.
         # They are gathered first, since 'data' reads the gradient of an array after yielding it, and once each, since
@@ -620,9 +596,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self.substep_pre_coupling()
         self._coupler.couple()
         self.substep_post_coupling()
-        # The soft parts of the hybrid entities follow their rigid links once the soft particles left the grid
-        if self._rigid_mpm_hybrid is not None:
-            self._rigid_mpm_hybrid.update_soft_parts()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').
