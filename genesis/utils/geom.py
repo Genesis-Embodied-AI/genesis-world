@@ -2070,7 +2070,7 @@ def _tc_z_up_to_R(z: torch.Tensor, up: torch.Tensor | None, eps: float) -> torch
     if up is not None:
         x = torch.cross(torch.broadcast_to(up, z.shape), z, dim=-1)
         x_norm = torch.linalg.vector_norm(x, ord=2, dim=-1, keepdim=True)
-        x = torch.where(x_norm < eps, x_fallback, x)
+        x = torch.where(x_norm <= eps, x_fallback, x)
     else:
         x = x_fallback
     x_norm = torch.linalg.vector_norm(x, ord=2, dim=-1, keepdim=True)

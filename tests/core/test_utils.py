@@ -279,6 +279,45 @@ def test_geom_numpy_vs_torch_consistency(batch_shape, tol):
         vec_rotated_true = gu.transform_by_quat(vec_mixed.astype(gs.np_float), quat_mixed.astype(gs.np_float))
         assert_allclose(vec_rotated, vec_rotated_true, tol=tol)
 
+    # Colinear (z, up) pairs must preserve the requested z axis and a valid SO(3) frame
+    if not batch_shape:
+        pos = np.array([0.0, 0.0, 0.5], dtype=gs.np_float)
+        up = np.array([0.0, 0.0, 1.0], dtype=gs.np_float)
+        for lookat, expected_view in (
+            (np.array([0.0, 0.0, 0.0], dtype=gs.np_float), np.array([0.0, 0.0, -1.0], dtype=gs.np_float)),
+            (np.array([0.0, 0.0, 3.0], dtype=gs.np_float), np.array([0.0, 0.0, 1.0], dtype=gs.np_float)),
+        ):
+            T_np = gu.pos_lookat_up_to_T(pos, lookat, up)
+            assert_allclose(-T_np[:3, 2], expected_view, tol=tol)
+            T_tc = gu.pos_lookat_up_to_T(
+                torch.as_tensor(pos, device=gs.device),
+                torch.as_tensor(lookat, device=gs.device),
+                torch.as_tensor(up, device=gs.device),
+            )
+            assert_allclose(-T_tc[:3, 2], expected_view, tol=tol)
+
+        zs = np.array(
+            [
+                [1.0, 0.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, -1.0],
+                [1.0, 2.0, 3.0],
+            ],
+            dtype=gs.np_float,
+        )
+        zs_unit = zs / np.linalg.norm(zs, axis=-1, keepdims=True)
+        for scale in (1.0, -1.0, 0.0):
+            ups = (scale * zs).astype(gs.np_float)
+            R_np = gu.z_up_to_R(zs, ups)
+            R_tc = gu.z_up_to_R(torch.as_tensor(zs, device=gs.device), torch.as_tensor(ups, device=gs.device))
+            assert_allclose(R_np[..., :, 2], zs_unit, tol=tol)
+            assert_allclose(R_tc[..., :, 2], zs_unit, tol=tol)
+            assert_allclose(R_np @ np.swapaxes(R_np, -1, -2), np.broadcast_to(np.eye(3), R_np.shape), tol=tol)
+            assert_allclose(np.linalg.det(R_np), np.ones(len(zs)), tol=tol)
+            assert_allclose(R_tc, R_np, tol=tol)
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("batch_shape", [(10, 40, 25), ()])
@@ -554,49 +593,6 @@ def test_geom_torch_nested_compile(tol):
         for value_true, value in zip(fn(*args), fn_compiled(*args)):
             assert value.shape == value_true.shape
             assert_allclose(value, value_true, tol=tol)
-
-
-@pytest.mark.required
-def test_z_up_to_R_colinear(tol):
-    pos = np.array([0.0, 0.0, 0.5], dtype=gs.np_float)
-    up = np.array([0.0, 0.0, 1.0], dtype=gs.np_float)
-    for lookat, expected_view in (
-        (np.array([0.0, 0.0, 0.0], dtype=gs.np_float), np.array([0.0, 0.0, -1.0], dtype=gs.np_float)),
-        (np.array([0.0, 0.0, 3.0], dtype=gs.np_float), np.array([0.0, 0.0, 1.0], dtype=gs.np_float)),
-    ):
-        T_np = gu.pos_lookat_up_to_T(pos, lookat, up)
-        assert_allclose(-T_np[:3, 2], expected_view, tol=tol)
-        T_tc = gu.pos_lookat_up_to_T(
-            torch.tensor(pos, dtype=gs.tc_float, device=gs.device),
-            torch.tensor(lookat, dtype=gs.tc_float, device=gs.device),
-            torch.tensor(up, dtype=gs.tc_float, device=gs.device),
-        )
-        assert_allclose(-T_tc[:3, 2], expected_view, tol=tol)
-
-    zs = np.array(
-        [
-            [1.0, 0.0, 0.0],
-            [-1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.0, 0.0, -1.0],
-            [1.0, 2.0, 3.0],
-        ],
-        dtype=gs.np_float,
-    )
-    zs_unit = zs / np.linalg.norm(zs, axis=-1, keepdims=True)
-    for scale in (1.0, -1.0, 0.0):
-        ups = scale * zs
-        R_np = gu.z_up_to_R(zs, ups)
-        R_tc = gu.z_up_to_R(
-            torch.tensor(zs, dtype=gs.tc_float, device=gs.device),
-            torch.tensor(ups, dtype=gs.tc_float, device=gs.device),
-        )
-        assert_allclose(R_np[..., :, 2], zs_unit, tol=tol)
-        assert_allclose(R_tc[..., :, 2], zs_unit, tol=tol)
-        assert_allclose(R_np @ np.swapaxes(R_np, -1, -2), np.broadcast_to(np.eye(3), R_np.shape), tol=tol)
-        assert_allclose(np.linalg.det(R_np), np.ones(len(zs)), tol=tol)
-        assert_allclose(R_tc, R_np, tol=tol)
 
 
 @pytest.mark.required
