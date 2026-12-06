@@ -21,10 +21,9 @@ For more technical details, refer to our [blog post](https://genesis.ai/blog/the
 1. [What is Genesis World?](#what-is-genesis-world)
 2. [Catalogue](#catalogue)
 3. [Quick Installation](#quick-installation)
-4. [Contribution](#contributing-to-genesis)
-5. [Support](#support)
-6. [License and Acknowledgments](#license-and-acknowledgments)
-7. [Citation](#citation)
+4. [Contributing](#contributing-to-genesis-world)
+5. [License and Acknowledgments](#license-and-acknowledgments)
+6. [Citation](#citation)
 
 ## What is Genesis World?
 
@@ -167,20 +166,12 @@ Run an example:
 uv run examples/rigid/single_franka.py
 ```
 
-## Contributing to Genesis
+## Contributing to Genesis World
 
-The Genesis project is an open and collaborative effort. We welcome all forms of contributions from the community, including:
+Every issue and pull request is read by a human maintainer. We value contributions which demonstrate thorough human effort.
+At a minimum, we require all contributors to read the [contribution guide](CONTRIBUTING.md) before opening an [issue](https://github.com/Genesis-Embodied-AI/genesis-world/issues/new/choose) or [pull request](https://github.com/Genesis-Embodied-AI/genesis-world/pulls).
 
-- **Pull requests** for new features or bug fixes.
-- **Bug reports** through GitHub Issues.
-- **Suggestions** to improve Genesis's usability.
-
-Refer to our [contribution guide](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/.github/contributing/PULL_REQUESTS.md) for more details.
-
-## Support
-
-- Report bugs or request features via GitHub [Issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues).
-- Join discussions or ask questions on GitHub [Discussions](https://github.com/Genesis-Embodied-AI/genesis-world/discussions).
+We welcome community discussions and questions on GitHub [Discussions](https://github.com/Genesis-Embodied-AI/genesis-world/discussions).
 
 ## License and Acknowledgments
 
@@ -224,24 +215,3 @@ If you use Genesis in your research, please consider citing:
   url = {https://github.com/Genesis-Embodied-AI/genesis-world}
 }
 ```
-<!--
-Catalogue entries pruned from the Physics grid. Kept here as a reference so
-they can be reinstated later. The links and thumbnail paths are all still
-valid in the repo; just paste any pair of rows back into the Physics table.
-
-| [Rigid: grasp bottle](./examples/rigid/grasp_bottle.py) | [Rigid: collision pyramid](./examples/collision/pyramid.py) | [FEM: elastic dragon](./examples/deformable/elastic_dragon.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/rigid_grasp_bottle.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/collision_pyramid.png" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/elastic_dragon.webp" width="240"> |
-| [FEM: SAP fixed constraint](./examples/sap_coupling/fem_fixed_constraint.py) | [SPH: liquid](./examples/tutorials/sph_liquid.py) | [Coupler: grasp soft cube](./examples/coupling/grasp_soft_cube.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/sap_fem_fixed_constraint.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_sph_liquid.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/coupling_grasp_soft_cube.webp" width="240"> |
-| [Coupler: cloth + rigid](./examples/coupling/cloth_attached_to_rigid.py) | [SAP: Franka grasp FEM sphere](./examples/sap_coupling/franka_grasp_fem_sphere.py) | [SAP: FEM sphere + cube](./examples/sap_coupling/fem_sphere_and_cube.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/coupling_cloth_attached_to_rigid.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/sap_franka_grasp_fem_sphere.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/sap_fem_sphere_and_cube.webp" width="240"> |
-
-Pruned from Simulation Interface (same logic — labels/paths still valid):
-
-| [Entity name](./examples/tutorials/entity_name.py) | [Select rendered envs](./examples/tutorials/selecting_rendered_envs.py) | [GUI: keyboard teleop](./examples/viewer_plugin/keyboard_teleop.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_entity_name.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_selecting_rendered_envs.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/keyboard_teleop.webp" width="240"> |
-| [Control franka](./examples/rigid/control_franka.py) | [Position control comparison](./examples/tutorials/position_control_comparison.py) | [IK + motion planning](./examples/tutorials/IK_motion_planning_grasp.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/rigid_control_franka.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_position_control_comparison.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_IK_motion_planning_grasp.webp" width="240"> |
-| [Close kinematic chain](./examples/rigid/closed_loop.py) | [Advanced: muscle](./examples/tutorials/advanced_muscle.py) | [Advanced: hybrid robot](./examples/tutorials/advanced_hybrid_robot.py) |
-| <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/rigid_closed_loop.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_advanced_muscle.webp" width="240"> | <img src="https://raw.githubusercontent.com/Genesis-Embodied-AI/genesis-world/readme-assets/videos/tutorials_advanced_hybrid_robot.webp" width="240"> |
--->
