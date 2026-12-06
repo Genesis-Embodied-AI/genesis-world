@@ -36,7 +36,7 @@ from genesis.engine.entities.base_entity import Entity
 from genesis.typing import IndexType
 from genesis.utils.data import ArrayItem, DataItem, DataKind
 from genesis.utils.kernel_access import get_accessed_paths
-from genesis.utils.misc import indices_to_mask, qd_to_torch
+from genesis.utils.misc import indices_to_mask
 
 
 class StateChange(gs.IntEnum):
@@ -192,37 +192,53 @@ class Tracker:
 
 
 class TrackedCache:
-    """The zero-copy torch views of some tracked arrays, made once and read only while every one of them is readable.
+    """Values computed from some tracked arrays, kept until a change of the arrays makes them stale.
 
-    A read refreshes first the arrays that are refreshable, and returns None in place of the views while one of them is
-    neither fresh nor refreshable, as a copy to the host does (see 'qd_to_torch'). It returns the arrays themselves
-    where the backend offers no zero-copy view, for a caller computing from them with a kernel.
+    The values are dropped after a write of one of the arrays, a commit, or a change of a category one of them is
+    invalidated by (see 'field'). They are read as None while one of the arrays is neither fresh nor refreshable, as a
+    copy to the host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand.
 
     Parameters
     ----------
     *arrays : qd.Tensor
-        The arrays, viewed environment first.
+        The arrays the values are computed from, tracked by one change log, the refresh computing any of them being
+        registered first (see 'ChangeLog.register_refresh').
     """
 
     def __init__(self, *arrays: Any) -> None:
         self._arrays = arrays
-        self._views: tuple[torch.Tensor, ...] | None = None
+        changes: set[int] = set()
+        for array in arrays:
+            self._log, entry = _tracked_entry(array)
+            # A refreshable array follows every array its refresh reads, whatever its category (see 'is_fresh')
+            invalidated_by = None if entry in self._log._entries_refresh else self._log._entries_invalidated_by[entry]
+            changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
+        self._tracker = self._log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
+        # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
+        self._n_commits = self._log._n_commits
+        self._values: dict[Any, Any] = {}
 
-    def get(self) -> tuple[torch.Tensor, ...] | tuple[Any, ...] | None:
-        """Return the views of the arrays, None while one of them is neither fresh nor refreshable."""
-        if _IS_READ_GUARDED.get():
-            for array in self._arrays:
-                read = _ARRAY_READERS.get(array)
-                if read is not None and not read():
-                    return None
-        if not gs.use_zerocopy:
-            return self._arrays
-        if self._views is None:
-            self._views = tuple(qd_to_torch(array, transpose=True, copy=False) for array in self._arrays)
-        # The views read the arrays as the last kernel left them once it is done (see 'qd_to_torch')
-        elif gs.backend == gs.metal:
-            qd.sync()
-        return self._views
+    def get(self) -> dict[Any, Any] | None:
+        """Return the values kept since the arrays last changed, by key, None while one of the arrays is stale.
+
+        The values stored in the dict are kept until the next change of the arrays.
+        """
+        log = self._log
+        if self._tracker.pull() is not None or self._n_commits != log._n_commits:
+            self._values.clear()
+            self._n_commits = log._n_commits
+        # A read past the guard computes from the arrays as they stand, stale or not, so nothing it stores is kept
+        if not _IS_READ_GUARDED.get():
+            return {}
+        # The values were stored while the arrays were fresh, which they stay until a change the tracker reports
+        if self._values and not _LAUNCH_TRACKER.is_suspended:
+            return self._values
+        for array in self._arrays:
+            read = _ARRAY_READERS.get(array)
+            if read is not None and not read():
+                return None
+        # The launches of an untracked block write the arrays without recording it (see 'untracked_launches')
+        return {} if _LAUNCH_TRACKER.is_suspended else self._values
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:

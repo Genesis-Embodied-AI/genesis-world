@@ -8,7 +8,7 @@ terrain), and contact management.
 
 from collections.abc import Iterator
 from itertools import product
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import torch
@@ -67,6 +67,12 @@ if TYPE_CHECKING:
 
 # The fields of the contacts 'get_contacts' returns that follow the geometry and the model alone
 _CONTACT_POINT_KEYS = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal")
+
+
+class _ContactsCache(NamedTuple):
+    keys: tuple[str, ...]
+    arrays: tuple[qd.Tensor, ...]
+    cache: TrackedCache
 
 
 NEUTRAL_COLLISION_RES_ABS = 0.01
@@ -130,11 +136,11 @@ class Collider:
         self.clear()
 
         rigid_solver.changelog.register_arrays(self.data)
-        # The views 'get_contacts' reads the contact points and their forces through, the count and the order of the
-        # contacts first.
+        # The results of 'get_contacts' by layout, the contact points apart from their forces, which also follow the
+        # dynamics (see 'invalidated_by' in collider/data.py).
         contact_data = self.collider_state.contact_data
         n_contacts, contact_sort_idx = self.collider_state.n_contacts, self.collider_state.contact_sort_idx
-        self._contact_points_cache = TrackedCache(
+        contact_points_arrays = (
             n_contacts,
             contact_sort_idx,
             contact_data.link_a,
@@ -145,7 +151,11 @@ class Collider:
             contact_data.pos,
             contact_data.normal,
         )
-        self._contact_forces_cache = TrackedCache(n_contacts, contact_sort_idx, contact_data.force)
+        contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force)
+        self._contacts_caches = (
+            _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, TrackedCache(*contact_points_arrays)),
+            _ContactsCache(("force",), contact_forces_arrays, TrackedCache(*contact_forces_arrays)),
+        )
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -929,29 +939,51 @@ class Collider:
         )
 
     def get_contacts(
-        self, as_tensor: bool = True, to_torch: bool = True, keep_batch_dim: bool = False, is_padded: bool = False
+        self,
+        as_tensor: bool = True,
+        to_torch: bool = True,
+        keep_batch_dim: bool = False,
+        is_padded: bool = False,
+        *,
+        copy: bool | None = True,
     ):
-        # The points follow the geometry and the model, their forces the dynamics too (see 'invalidated_by' in
-        # collider/data.py), so the forces alone are None after a change of the velocities.
+        # The forces alone are None after a change of the velocities (see 'invalidated_by' in collider/data.py)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
-        contact_points = self._get_contacts_fields(self._contact_points_cache, _CONTACT_POINT_KEYS, *layout)
+        contacts_results = []
+        for keys, arrays, cache in self._contacts_caches:
+            results = cache.get()
+            if results is not None and layout not in results:
+                results[layout] = self._get_contacts_fields(arrays, keys, *layout)
+            contacts_results.append(None if results is None else results[layout])
+        contact_points, contact_forces = contacts_results
         if contact_points is None:
             return None
-        contact_forces = self._get_contacts_fields(self._contact_forces_cache, ("force",), *layout)
-        return contact_points | (contact_forces or {"force": None})
+        contact_data = contact_points | (contact_forces or {"force": None})
+        if copy:
+            copy_value = torch.clone if to_torch else np.copy
+            # The ragged layout holds one entry per environment, in a tuple or in a list as the split returns it
+            for key, value in contact_data.items():
+                if isinstance(value, (tuple, list)):
+                    contact_data[key] = type(value)(map(copy_value, value))
+                elif value is not None:
+                    contact_data[key] = copy_value(value)
+        elif not to_torch:
+            # The reads asking for no copy share the result, which numpy alone can protect from their writes
+            for value in contact_data.values():
+                if value is not None:
+                    for array in value if isinstance(value, (tuple, list)) else (value,):
+                        array.flags.writeable = False
+        return contact_data
 
     def _get_contacts_fields(
         self,
-        cache: TrackedCache,
+        arrays: tuple[qd.Tensor, ...],
         keys: tuple[str, ...],
         as_tensor: bool,
         to_torch: bool,
         keep_batch_dim: bool,
         is_padded: bool,
-    ) -> dict[str, Any] | None:
-        views = cache.get()
-        if views is None:
-            return None
+    ) -> dict[str, Any]:
         contact_data = {}
         n_envs = self._solver.n_envs
         # When pruning and spatial sort are both statically disabled, contact_sort_idx is guaranteed to stay at the
@@ -964,7 +996,8 @@ class Collider:
             not self.collider_config.has_prunable_contacts and not self.collider_config.has_non_box_plane_convex_convex
         )
         if gs.use_zerocopy:
-            n_contacts, sort_idx_view, *fields = views
+            # The cache of the results checked the freshness of the arrays (see 'TrackedCache')
+            n_contacts, sort_idx_view, *fields = [qd_to_torch(array, transpose=True, copy=False) for array in arrays]
             # 'is_padded' returns fixed-capacity tensors (plus per-env 'n_contacts'), skipping the
             # 'n_contacts.max().item()' device->host sync that trimming to the live count needs.
             padded = is_padded

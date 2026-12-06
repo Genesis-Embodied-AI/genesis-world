@@ -3892,7 +3892,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         normals_marker, forces_marker = self._contacts_markers
         # The contacts are drawn anew once the solver changed, or as the arrows are made, for every environment at once
         if self._contacts_tracker.pull() is not None or is_created:
-            contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True)
+            contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, copy=None)
             if contacts is None:
                 n_contacts, has_forces = 0, False
             else:
