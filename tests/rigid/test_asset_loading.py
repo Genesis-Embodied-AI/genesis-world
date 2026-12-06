@@ -227,6 +227,7 @@ def test_parsing_inertia_defaults(
     undefined_inertia_arm,
     degenerate_inertials,
     zero_density_marker_mjcf,
+    offset_zero_density_mjcf,
     implicit_inertial_origin_chain,
     show_viewer,
     tol,
@@ -293,6 +294,13 @@ def test_parsing_inertia_defaults(
         ),
     )
     entity_mounted.attach(carrier_welded, parent_link_name=carrier_welded.base_link.name, pos=(0.0, 0.0, 0.2))
+    attached_zero_density = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=offset_zero_density_mjcf,
+            batch_fixed_verts=True,
+        ),
+    )
+    attached_zero_density.attach(carrier_welded, parent_link_name=carrier_welded.base_link.name)
     entity_zero_density = scene.add_entity(
         morph=gs.morphs.MJCF(
             file=zero_density_marker_mjcf,
@@ -440,6 +448,7 @@ def test_parsing_inertia_defaults(
         # The geom of 'marker' has a zero density and 'hull' carries the mass, so the marker keeps a zero mass.
         (entity_zero_density.get_link("hull"), 8.0, (0.0, 0.0, 0.0), BOX_INERTIA_PER_MASS),
         (entity_zero_density.get_link("marker"), gs.EPS, (0.0, 0.0, 0.0), 0.0),
+        (attached_zero_density.get_link("marker"), gs.EPS, (0.02, 0.0, 0.0), 0.0),
     ):
         assert_allclose(link.desc.mass, expected_mass, rtol=1e-6, err_msg=link.name)
         assert_allclose(link.desc.inertial_pos, expected_com, tol=tol, err_msg=link.name)

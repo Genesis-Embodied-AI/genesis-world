@@ -1258,6 +1258,16 @@ def welded_to_world_mjcf():
 
 
 @pytest.fixture(scope="session")
+def offset_zero_density_mjcf():
+    """Generate an MJCF model with a jointless offset body whose geom has zero density."""
+    mjcf = ET.Element("mujoco", model="offset_zero_density")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    marker = ET.SubElement(worldbody, "body", name="marker", pos="0.02 0.0 0.0")
+    ET.SubElement(marker, "geom", type="sphere", size="0.05", density="0")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
 def freeflyer_urdf():
     robot = ET.Element("robot", name="freeflyer")
     ET.SubElement(robot, "link", name="world")

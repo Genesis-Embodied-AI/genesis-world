@@ -981,7 +981,9 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         ("inside_target", 2),
     ],
 )
-def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
+def test_merged_vs_attached_entities_consistency(
+    merged_arm_hand_models, welded_to_world_mjcf, box_position, n_envs, show_viewer, tol
+):
     # A tree merged across several entities by attach() - a hand on the arm tip, a second chained onto that hand's
     # palm, a third on another branch - has the same mass matrix, LTDL factor, and one-step dynamics as the single
     # equivalent entity, and a free body stays block-diagonal from it. Layouts interleaving the free body's DOFs
@@ -1032,6 +1034,13 @@ def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_pos
     )
     if box_position == "after":
         box = scene.add_entity(box_morph)
+        welded = scene.add_entity(
+            morph=gs.morphs.MJCF(
+                file=welded_to_world_mjcf,
+                batch_fixed_verts=True,
+            ),
+        )
+        welded.attach(box, box.base_link.name)
     # Chained attach runs before its own parent is attached: re-rooting is transitive, so the order is free.
     hand_chained.attach(hand, "palm")
     if box_position == "between":
@@ -1077,6 +1086,8 @@ def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_pos
     assert hand_branch.base_link.parent_idx == arm.get_link("a2").idx
     for child in (hand, hand_chained, hand_branch):
         assert_equal([link.root_idx for link in child.links], tip_link.root_idx)
+    assert not any(link.is_fixed for link in welded.links)
+    assert_equal([link.root_idx for link in welded.links], box.base_link.root_idx)
     assert all(link.is_fixed for link in mounted.links)
     assert mounted.n_dofs == 0
     mounted_verts = mounted.get_verts()
@@ -1118,6 +1129,12 @@ def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_pos
         h.set_dofs_position(q[i_q : i_q + h.n_dofs])
         h.set_dofs_damping(DAMPING)
         i_q += h.n_dofs
+    box_pos_0, box_quat_0 = box.get_pos(), box.get_quat()
+    welded_rel_poses = [
+        gu.inv_transform_pos_quat_by_trans_quat(geom.get_pos(), geom.get_quat(), box_pos_0, box_quat_0)
+        for geom in welded.geoms
+    ]
+    box.set_dofs_velocity([0.0, 0.0, 0.0, 2.0, -3.0, 1.5])
     scene.step()
 
     pair_vel = torch.cat([arm.get_dofs_velocity(), *(h.get_dofs_velocity() for h in hands)], dim=-1)
@@ -1127,6 +1144,16 @@ def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_pos
     # block-root entity, so they cannot lag one recompute behind when the configuration changes.
     mass_mat = solver.get_mass_mat(decompose=False)
     assert_allclose(mass_mat[..., pair_dofs[:, None], pair_dofs], mass_mat[..., mono_dofs[:, None], mono_dofs], tol=tol)
+
+    # Offset bodies hanging from an MJCF worldbody with no joint follow the moving carrier rigidly across steps.
+    for _ in range(19):
+        scene.step()
+    box_pos, box_quat = box.get_pos(), box.get_quat()
+    for geom, (rel_pos, rel_quat) in zip(welded.geoms, welded_rel_poses):
+        expected_pos, expected_quat = gu.transform_pos_quat_by_trans_quat(rel_pos, rel_quat, box_pos, box_quat)
+        assert_allclose(geom.get_pos(), expected_pos, tol=tol)
+        assert_allclose(geom.get_quat(), expected_quat, tol=tol)
+        assert_allclose(geom.get_AABB().mean(dim=-2), expected_pos, tol=tol)
 
 
 @pytest.mark.slow  # ~500s

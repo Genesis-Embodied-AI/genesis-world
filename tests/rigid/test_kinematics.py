@@ -1169,6 +1169,13 @@ def test_host_forward_kinematics(
         ),
     )
     fixed_box.attach(box, box.base_link.name, pos=(0.04, -0.01, 0.02), quat=(0.7, 0.2, 0.4, -0.1))
+    welded = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=welded_to_world_mjcf,
+            batch_fixed_verts=True,
+        ),
+    )
+    welded.attach(fixed_box, fixed_box.base_link.name)
     scene.add_entity(
         morph=[
             gs.morphs.Box(
@@ -1229,7 +1236,7 @@ def test_host_forward_kinematics(
             qpos[:, qs_quat] /= np.linalg.norm(qpos[:, qs_quat], axis=-1, keepdims=True)
     for entities, qpos_host in (
         (solver.entities, None),
-        ([trees, robot, box, fixed_box], None),
+        ([trees, robot, box, fixed_box, welded], None),
         (solver.entities, qpos),
     ):
         if qpos_host is not None:

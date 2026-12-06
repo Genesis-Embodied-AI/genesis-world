@@ -1733,10 +1733,8 @@ class RigidEntity(KinematicEntity):
         The slots of its collision vertices follow the fixed flags the attach leaves. The parameters are those of
         ``KinematicEntity.attach``.
         """
-        # The links the attach re-roots, scene-wide since entities attached beneath this one share its root, among
-        # which those fixed so far.
-        base_link = self.links[0]
-        links_fixed = [link for link in self._solver.links if link.root_idx == base_link.idx and link.is_fixed]
+        # Collect every fixed link before super().attach re-roots the base link and any trees hanging from it.
+        links_fixed = [link for link in self._solver.links if link.is_fixed]
         super().attach(parent_entity, parent_link_name, pos, quat)
 
         # Inertial resolution skips the geometry estimate for a world-carried link (see '_describe_link'), so a link
