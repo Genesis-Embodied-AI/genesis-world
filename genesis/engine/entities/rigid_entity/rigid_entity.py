@@ -3074,7 +3074,11 @@ class RigidEntity(KinematicEntity):
             added or removed included, until the next step or detection, which finds the contacts anew. 'force_a' and
             'force_b' are None after any other change or a detection, until the next step.
         """
-        contact_data = self._solver.collider.get_contacts(as_tensor=True, to_torch=True, is_padded=is_padded)
+        # The masking of the trimmed contacts of a scene without parallel environments makes new tensors
+        is_passed_through = self._solver.n_envs > 0 or is_padded
+        contact_data = self._solver.collider.get_contacts(
+            as_tensor=True, to_torch=True, is_padded=is_padded, copy=is_passed_through
+        )
         if contact_data is None:
             return None
         n_contacts = contact_data["n_contacts"] if is_padded else None

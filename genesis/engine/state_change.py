@@ -9,7 +9,7 @@ log (see 'ChangeLog.commit').
 An array a launch writes is fresh by contract, computed from the arrays the launch read, until one of them is written
 again (see 'ChangeLog.is_fresh'). An array that a refresh of its trackable computes is refreshable: a read refreshes it
 first, whether it is a launch or a copy to the host. A copy to the host of an array that is neither fresh nor
-refreshable returns None in its place (see 'maybe_refresh').
+refreshable returns None in its place, and so does a read of a cache of values computed from one (see 'TrackedCache').
 
 The consumers follow the changes through trackers, which report what was modified since they last pulled it (see
 'ChangeLog.track').
@@ -189,6 +189,65 @@ class Tracker:
             return None
         changes_state = frozenset(_STATE_CHANGES[change] for change in changes if change < _ANY_STATE)
         return ChangeRecord(changes_state, log.n_envs, None if is_all else selections, log._true)
+
+
+class TrackedCache:
+    """Values computed from some tracked arrays, each kept until a change of the arrays makes it stale.
+
+    A value is computed anew after a write of one of the arrays, a commit, or a change of a category one of them is
+    invalidated by (see 'field'). A read returns None in place of the value while one of the arrays is neither fresh nor
+    refreshable, as a copy to the host does (see 'qd_to_torch'), so that the computation reads the arrays as they stand.
+
+    Parameters
+    ----------
+    log : ChangeLog
+        The change log tracking the arrays.
+    *arrays : qd.Tensor
+        The arrays the values are computed from.
+    """
+
+    def __init__(self, log: "ChangeLog", *arrays: Any) -> None:
+        self._log, self._arrays = log, arrays
+        changes: set[int] = set()
+        for array in arrays:
+            invalidated_by = log._entries_invalidated_by[_tracked_entry(array)[1]]
+            changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
+        self._tracker = log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
+        # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
+        self._n_commits = log._n_commits
+        self._values: dict[Any, Any] = {}
+
+    def get(self, key: Any, compute: Callable[[], Any]) -> Any:
+        """Return the value of a key, computed if none is kept for it, None while one of the arrays is stale.
+
+        Parameters
+        ----------
+        key : Any
+            The key of the value, such as the layout of a result.
+        compute : Callable[[], Any]
+            The function computing the value from the arrays.
+        """
+        log = self._log
+        if self._tracker.pull() is not None or self._n_commits != log._n_commits:
+            self._values.clear()
+            self._n_commits = log._n_commits
+        # A read past the guard may compute from stale arrays, and the launches of an untracked block write them without
+        # recording it (see 'untracked_launches'), so the value is computed anew there, and never kept.
+        is_read_guarded = _IS_READ_GUARDED.get()
+        is_kept = is_read_guarded and not _LAUNCH_TRACKER.is_suspended
+        if is_kept:
+            value = self._values.get(key)
+            if value is not None:
+                return value
+        if is_read_guarded:
+            for array in self._arrays:
+                read = _ARRAY_READERS.get(array)
+                if read is not None and not read():
+                    return None
+        value = compute()
+        if is_kept:
+            self._values[key] = value
+        return value
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:

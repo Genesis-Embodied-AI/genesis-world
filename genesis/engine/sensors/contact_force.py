@@ -186,7 +186,7 @@ class ContactSensor(LinkAttachedSensorMixin, SimpleSensor[ContactSensorOptions, 
     @classmethod
     def _update_raw_data(cls, shared_context: None, shared_metadata: ContactSensorMetadata, raw_data_T: torch.Tensor):
         assert shared_metadata.solver is not None
-        all_contacts = shared_metadata.solver.collider.get_contacts(as_tensor=True, to_torch=True)
+        all_contacts = shared_metadata.solver.collider.get_contacts(as_tensor=True, to_torch=True, copy=None)
         link_a, link_b = all_contacts["link_a"], all_contacts["link_b"]
         if link_a.shape[-1] == 0:
             raw_data_T.zero_()
@@ -295,7 +295,7 @@ class ContactForceSensor(
         assert shared_metadata.solver is not None
 
         # Note that forcing GPU sync to operate on `slice(0, max(n_contacts))` is usually faster overall.
-        all_contacts = shared_metadata.solver.collider.get_contacts(as_tensor=True, to_torch=True)
+        all_contacts = shared_metadata.solver.collider.get_contacts(as_tensor=True, to_torch=True, copy=None)
         force, link_a, link_b = all_contacts["force"], all_contacts["link_a"], all_contacts["link_b"]
         if shared_metadata.solver.n_envs == 0:
             force, link_a, link_b = force[None], link_a[None], link_b[None]
