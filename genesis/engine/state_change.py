@@ -201,7 +201,8 @@ class TrackedCache:
     Parameters
     ----------
     *arrays : qd.Tensor
-        The arrays the values are computed from, tracked by one change log.
+        The arrays the values are computed from, tracked by one change log, the refresh computing any of them being
+        registered first (see 'ChangeLog.register_refresh').
     """
 
     def __init__(self, *arrays: Any) -> None:
@@ -209,7 +210,8 @@ class TrackedCache:
         changes: set[int] = set()
         for array in arrays:
             self._log, entry = _tracked_entry(array)
-            invalidated_by = self._log._entries_invalidated_by[entry]
+            # A refreshable array follows every array its refresh reads, whatever its category (see 'is_fresh')
+            invalidated_by = None if entry in self._log._entries_refresh else self._log._entries_invalidated_by[entry]
             changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
         self._tracker = self._log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
         # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
@@ -228,6 +230,9 @@ class TrackedCache:
         # A read past the guard computes from the arrays as they stand, stale or not, so nothing it stores is kept
         if not _IS_READ_GUARDED.get():
             return {}
+        # The values were stored while the arrays were fresh, which they stay until a change the tracker reports
+        if self._values and not _LAUNCH_TRACKER.is_suspended:
+            return self._values
         for array in self._arrays:
             read = _ARRAY_READERS.get(array)
             if read is not None and not read():
