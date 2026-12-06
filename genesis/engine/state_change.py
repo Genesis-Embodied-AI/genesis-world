@@ -192,62 +192,48 @@ class Tracker:
 
 
 class TrackedCache:
-    """Values computed from some tracked arrays, each kept until a change of the arrays makes it stale.
+    """Values computed from some tracked arrays, kept until a change of the arrays makes them stale.
 
-    A value is computed anew after a write of one of the arrays, a commit, or a change of a category one of them is
-    invalidated by (see 'field'). A read returns None in place of the value while one of the arrays is neither fresh nor
-    refreshable, as a copy to the host does (see 'qd_to_torch'), so that the computation reads the arrays as they stand.
+    The values are dropped after a write of one of the arrays, a commit, or a change of a category one of them is
+    invalidated by (see 'field'). They are read as None while one of the arrays is neither fresh nor refreshable, as a
+    copy to the host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand.
 
     Parameters
     ----------
-    log : ChangeLog
-        The change log tracking the arrays.
     *arrays : qd.Tensor
-        The arrays the values are computed from.
+        The arrays the values are computed from, tracked by one change log.
     """
 
-    def __init__(self, log: "ChangeLog", *arrays: Any) -> None:
-        self._log, self._arrays = log, arrays
+    def __init__(self, *arrays: Any) -> None:
+        self._arrays = arrays
         changes: set[int] = set()
         for array in arrays:
-            invalidated_by = log._entries_invalidated_by[_tracked_entry(array)[1]]
+            self._log, entry = _tracked_entry(array)
+            invalidated_by = self._log._entries_invalidated_by[entry]
             changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
-        self._tracker = log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
+        self._tracker = self._log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
         # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
-        self._n_commits = log._n_commits
+        self._n_commits = self._log._n_commits
         self._values: dict[Any, Any] = {}
 
-    def get(self, key: Any, compute: Callable[[], Any]) -> Any:
-        """Return the value of a key, computed if none is kept for it, None while one of the arrays is stale.
+    def get(self) -> dict[Any, Any] | None:
+        """Return the values kept since the arrays last changed, by key, None while one of the arrays is stale.
 
-        Parameters
-        ----------
-        key : Any
-            The key of the value, such as the layout of a result.
-        compute : Callable[[], Any]
-            The function computing the value from the arrays.
+        The values stored in the dict are kept until the next change of the arrays.
         """
         log = self._log
         if self._tracker.pull() is not None or self._n_commits != log._n_commits:
             self._values.clear()
             self._n_commits = log._n_commits
-        # A read past the guard may compute from stale arrays, and the launches of an untracked block write them without
-        # recording it (see 'untracked_launches'), so the value is computed anew there, and never kept.
-        is_read_guarded = _IS_READ_GUARDED.get()
-        is_kept = is_read_guarded and not _LAUNCH_TRACKER.is_suspended
-        if is_kept:
-            value = self._values.get(key)
-            if value is not None:
-                return value
-        if is_read_guarded:
-            for array in self._arrays:
-                read = _ARRAY_READERS.get(array)
-                if read is not None and not read():
-                    return None
-        value = compute()
-        if is_kept:
-            self._values[key] = value
-        return value
+        # A read past the guard computes from the arrays as they stand, stale or not, so nothing it stores is kept
+        if not _IS_READ_GUARDED.get():
+            return {}
+        for array in self._arrays:
+            read = _ARRAY_READERS.get(array)
+            if read is not None and not read():
+                return None
+        # The launches of an untracked block write the arrays without recording it (see 'untracked_launches')
+        return {} if _LAUNCH_TRACKER.is_suspended else self._values
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:

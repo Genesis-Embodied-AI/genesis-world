@@ -6,7 +6,6 @@ including broad-phase (sweep-and-prune), narrow-phase (convex-convex, SDF-based,
 terrain), and contact management.
 """
 
-import functools
 from collections.abc import Iterator
 from itertools import product
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -73,7 +72,7 @@ _CONTACT_POINT_KEYS = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "p
 class _ContactsCache(NamedTuple):
     keys: tuple[str, ...]
     arrays: tuple[qd.Tensor, ...]
-    results: TrackedCache
+    cache: TrackedCache
 
 
 NEUTRAL_COLLISION_RES_ABS = 0.01
@@ -153,10 +152,9 @@ class Collider:
             contact_data.normal,
         )
         contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force)
-        changelog = rigid_solver.changelog
         self._contacts_caches = (
-            _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, TrackedCache(changelog, *contact_points_arrays)),
-            _ContactsCache(("force",), contact_forces_arrays, TrackedCache(changelog, *contact_forces_arrays)),
+            _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, TrackedCache(*contact_points_arrays)),
+            _ContactsCache(("force",), contact_forces_arrays, TrackedCache(*contact_forces_arrays)),
         )
 
     @property
@@ -951,10 +949,13 @@ class Collider:
     ):
         # The forces alone are None after a change of the velocities (see 'invalidated_by' in collider/data.py)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
-        contact_points, contact_forces = [
-            results.get(layout, functools.partial(self._get_contacts_fields, arrays, keys, *layout))
-            for keys, arrays, results in self._contacts_caches
-        ]
+        contacts_results = []
+        for keys, arrays, cache in self._contacts_caches:
+            results = cache.get()
+            if results is not None and layout not in results:
+                results[layout] = self._get_contacts_fields(arrays, keys, *layout)
+            contacts_results.append(None if results is None else results[layout])
+        contact_points, contact_forces = contacts_results
         if contact_points is None:
             return None
         contact_data = contact_points | (contact_forces or {"force": None})
@@ -982,7 +983,7 @@ class Collider:
         to_torch: bool,
         keep_batch_dim: bool,
         is_padded: bool,
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any]:
         contact_data = {}
         n_envs = self._solver.n_envs
         # When pruning and spatial sort are both statically disabled, contact_sort_idx is guaranteed to stay at the
