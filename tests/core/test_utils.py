@@ -557,6 +557,49 @@ def test_geom_torch_nested_compile(tol):
 
 
 @pytest.mark.required
+def test_z_up_to_R_colinear(tol):
+    pos = np.array([0.0, 0.0, 0.5], dtype=gs.np_float)
+    up = np.array([0.0, 0.0, 1.0], dtype=gs.np_float)
+    for lookat, expected_view in (
+        (np.array([0.0, 0.0, 0.0], dtype=gs.np_float), np.array([0.0, 0.0, -1.0], dtype=gs.np_float)),
+        (np.array([0.0, 0.0, 3.0], dtype=gs.np_float), np.array([0.0, 0.0, 1.0], dtype=gs.np_float)),
+    ):
+        T_np = gu.pos_lookat_up_to_T(pos, lookat, up)
+        assert_allclose(-T_np[:3, 2], expected_view, tol=tol)
+        T_tc = gu.pos_lookat_up_to_T(
+            torch.tensor(pos, dtype=gs.tc_float, device=gs.device),
+            torch.tensor(lookat, dtype=gs.tc_float, device=gs.device),
+            torch.tensor(up, dtype=gs.tc_float, device=gs.device),
+        )
+        assert_allclose(-T_tc[:3, 2], expected_view, tol=tol)
+
+    zs = np.array(
+        [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+            [1.0, 2.0, 3.0],
+        ],
+        dtype=gs.np_float,
+    )
+    zs_unit = zs / np.linalg.norm(zs, axis=-1, keepdims=True)
+    for scale in (1.0, -1.0, 0.0):
+        ups = scale * zs
+        R_np = gu.z_up_to_R(zs, ups)
+        R_tc = gu.z_up_to_R(
+            torch.tensor(zs, dtype=gs.tc_float, device=gs.device),
+            torch.tensor(ups, dtype=gs.tc_float, device=gs.device),
+        )
+        assert_allclose(R_np[..., :, 2], zs_unit, tol=tol)
+        assert_allclose(R_tc[..., :, 2], zs_unit, tol=tol)
+        assert_allclose(R_np @ np.swapaxes(R_np, -1, -2), np.broadcast_to(np.eye(3), R_np.shape), tol=tol)
+        assert_allclose(np.linalg.det(R_np), np.ones(len(zs)), tol=tol)
+        assert_allclose(R_tc, R_np, tol=tol)
+
+
+@pytest.mark.required
 def test_compose_inertial_properties():
     mass1, com1 = 1.0, np.array([1.0, 0.0, 0.0])
     inertia1 = np.array([[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
