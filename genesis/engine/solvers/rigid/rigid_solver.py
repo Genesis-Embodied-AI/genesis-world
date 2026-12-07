@@ -1800,8 +1800,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Write back the state 'get_state' returned, in some environments.
 
-        A restored state resumes fully awake (see kernel_reset_hibernation), its contacts and constraints cleared, with
-        the warm starts of the collision detection and of the constraint solve as saved.
+        A restored state resumes fully awake (see kernel_reset_hibernation), with the warm starts of the collision
+        detection and of the constraint solve as saved. Its contacts and constraints, which follow the configuration,
+        read as unavailable until the next step finds them.
 
         Parameters
         ----------
@@ -1845,8 +1846,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_info,
                 self.rigid_config,
             )
-        self.collider.clear(envs_idx, reset_warm_start=False)
-        self.constraint_solver.clear(envs_idx)
         self._restart()
 
     @property
