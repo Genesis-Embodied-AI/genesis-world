@@ -4,6 +4,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.rigid.data import BACKWARD, DOFS, LINKS, TREES
+from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
 
 
@@ -131,7 +132,9 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. They occupy
     # [ne + n_frictionloss, ne + n_frictionloss + n_cone), the start of the collision segment.
     n_constraints_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    is_warmstart: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE)
+    # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
+    # leaves stale (see 'ChangeLog.register_cleaner')
+    is_warmstart: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     improved: qd.Tensor = field(bool, shape=(ENVS,))
     cost_ws: qd.Tensor = field(float, shape=(ENVS,))
     cost: qd.Tensor = field(float, shape=(ENVS,))
@@ -149,7 +152,9 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     search: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE_ROWS)
     qfrc_constraint: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE_ROWS)
     qacc: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE_ROWS)
-    qacc_ws: qd.Tensor = field(float, shape=(DOFS, ENVS), kind=DataKind.STATE, labels=COOPERATIVE_ROWS)
+    qacc_ws: qd.Tensor = field(
+        float, shape=(DOFS, ENVS), kind=DataKind.STATE, labels=COOPERATIVE_ROWS, invalidated_by=(StateChange.GEOMETRY,)
+    )
     mv: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE_ROWS)
     cg_prev_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE_ROWS)
     cg_prev_Mgrad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE_ROWS)

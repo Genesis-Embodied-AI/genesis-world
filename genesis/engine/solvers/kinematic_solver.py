@@ -1,5 +1,3 @@
-import functools
-import weakref
 from collections.abc import Iterator, Sequence
 from dataclasses import asdict
 from typing import TYPE_CHECKING, ClassVar
@@ -404,7 +402,7 @@ class KinematicSolver(Solver):
         self._is_built = True
 
         self.changelog.register_arrays(self.data)
-        self.changelog.register_refresh(functools.partial(type(self).refresh_forward_kinematics, weakref.proxy(self)))
+        self.changelog.register_refresh(self.refresh_forward_kinematics)
 
     def refresh_forward_kinematics(self, envs_idx: torch.Tensor | None) -> None:
         """Compute the poses and the velocities of the links from the configuration and the velocities of the dofs.

@@ -1272,7 +1272,11 @@ class Trajectory:
         solvers_is_modified = {
             solver_name: sim_values.get(f"{solver_name}.is_modified", True) for solver_name in solvers
         }
-        sim = SimulatorCheckpoint(sim_values["steps"], solvers, solvers_is_modified)
+        # A frame without the flag holds inputs written since the last step (see 'Simulator.data')
+        solvers_is_input_stale = {
+            solver_name: sim_values.get(f"{solver_name}.is_input_stale", False) for solver_name in solvers
+        }
+        sim = SimulatorCheckpoint(sim_values["steps"], solvers, solvers_is_modified, solvers_is_input_stale)
         self._scene.__setstate__(
             self._checkpoint_class(scene=self._scene.desc, digest=self._digest, layout=self._layout, sim=sim)
         )

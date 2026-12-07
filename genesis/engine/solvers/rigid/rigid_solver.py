@@ -569,7 +569,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         solver = weakref.proxy(self)
         self.changelog.register_refresh(functools.partial(refresh_mass_mat, solver))
         self.changelog.register_refresh(functools.partial(refresh_mass_mat_factor, solver))
+        # The external wrench applied to the links holds over the next step, then stays as the step left it until the
+        # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
+        self.changelog.register_cleaner(self.clear_external_force)
         if self._use_hibernation:
+            self.changelog.register_cleaner(
+                self.wake_up_entities,
+                items_args=("links_idx", "dofs_idx", "qs_idx"),
+                items_changes=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT),
+            )
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
 
     def refresh_forward_kinematics(self, envs_idx: torch.Tensor | None) -> None:
@@ -1699,17 +1707,36 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        # A wrench on a sleeping body must revive it, otherwise the input is silently dropped.
-        if self._use_hibernation:
-            kernel_wake_up_entities_by_links(
-                links_idx,
-                envs_idx,
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-            )
+        # The recording of a step needs the kernel, which the backward pass of the step reverses
+        if gs.use_zerocopy and not is_recording_launches():
+            # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
+            # from the root COM to its application point, while a torque is a free couple (see
+            # func_apply_link_external_wrench).
+            links_state = self.dyn_state.links
+            root_com = qd_to_torch(links_state.root_COM, envs_idx, links_idx, transpose=True)
+            if ref_frame == gs.link_ref_frame.link_COM:
+                frame_quat = qd_to_torch(links_state.i_quat, envs_idx, links_idx, transpose=True)
+                arm = qd_to_torch(links_state.i_pos, envs_idx, links_idx, transpose=True)
+            else:
+                frame_quat = qd_to_torch(links_state.quat, envs_idx, links_idx, transpose=True)
+                arm = qd_to_torch(links_state.pos, envs_idx, links_idx, transpose=True) - root_com
+            if local:
+                force, torque = gu.transform_by_quat(force, frame_quat), gu.transform_by_quat(torque, frame_quat)
+            if pos is not None:
+                # A local point is an offset from the origin of the reference frame, while a world point locates the
+                # application point on its own
+                arm = arm + gu.transform_by_quat(pos, frame_quat) if local else pos - root_com
+            # The same link may come several times in one call, the wrenches then adding up
+            envs_links_idx = (envs_idx[:, None], links_idx[None, :])
+            for tensor, value in (
+                (links_state.cfrc_input_vel, force),
+                (links_state.cfrc_input_ang, torque + torch.linalg.cross(arm, force, dim=-1)),
+            ):
+                wrench = qd_to_torch(tensor, transpose=True, copy=False)
+                wrench.index_put_(envs_links_idx, -value, accumulate=True)
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            return
 
         if pos is None:
             kernel_apply_links_external_wrench(
@@ -1851,9 +1878,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_base_links_pos(self, pos, links_idx=None, envs_idx=None, *, relative=False):
-        if self.constraint_solver is not None:
-            self.constraint_solver.reset(envs_idx)
-
         if links_idx is None:
             links_idx = self._base_links_idx
 
@@ -1932,47 +1956,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     "option 'batch_fixed_verts=True'."
                 )
 
-            # Wake up the entities of the links before moving them, and for a fixed link, which never sleeps, the links
-            # resting on or constrained to it, which would stay asleep where it was otherwise
-            if self._use_hibernation:
-                if not all(self.links[i_l].is_fixed for i_l in links_idx):
-                    kernel_wake_up_entities_by_links(
-                        links_idx,
-                        envs_idx,
-                        self.dyn_state,
-                        self.constraint_solver.constraint_state,
-                        self.dyn_info,
-                        self.rigid_info,
-                        self.rigid_config,
-                    )
-                if any(self.links[i_l].is_fixed for i_l in links_idx):
-                    kernel_wake_up_entities_held_by_links(
-                        links_idx,
-                        envs_idx,
-                        self.dyn_state,
-                        self.collider.collider_state,
-                        self.constraint_solver.constraint_state,
-                        self.dyn_info,
-                        self.rigid_info,
-                        self.rigid_config,
-                    )
-
             kernel_set_links_pos(
                 links_idx, envs_idx, pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-
-        # See 'set_qpos'
-        if self.collider is not None:
-            self.collider.reset(envs_idx if self.n_envs > 0 else None, cache_only=False)
 
     def set_links_quat(self, quat, links_idx=None, envs_idx=None):
         raise DeprecationError("This method has been removed. Please use 'set_base_links_quat' instead.")
 
     @mutates
     def set_base_links_quat(self, quat, links_idx=None, envs_idx=None, *, relative=False):
-        if self.constraint_solver is not None:
-            self.constraint_solver.reset(envs_idx)
-
         if links_idx is None:
             links_idx = self._base_links_idx
 
@@ -2062,37 +2054,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if has_fixed_verts and not (set_all_envs and (torch.diff(quat, dim=0).abs() < gs.EPS).all()):
                 gs.raise_exception("Impossible to set env-specific quat for fixed links with at least one geometry.")
 
-            # Wake up the entities of the links before rotating them (see 'set_base_links_pos')
-            if self._use_hibernation:
-                if not all(self.links[i_l].is_fixed for i_l in links_idx):
-                    kernel_wake_up_entities_by_links(
-                        links_idx,
-                        envs_idx,
-                        self.dyn_state,
-                        self.constraint_solver.constraint_state,
-                        self.dyn_info,
-                        self.rigid_info,
-                        self.rigid_config,
-                    )
-                if any(self.links[i_l].is_fixed for i_l in links_idx):
-                    kernel_wake_up_entities_held_by_links(
-                        links_idx,
-                        envs_idx,
-                        self.dyn_state,
-                        self.collider.collider_state,
-                        self.constraint_solver.constraint_state,
-                        self.dyn_info,
-                        self.rigid_info,
-                        self.rigid_config,
-                    )
-
             kernel_set_links_quat(
                 links_idx, envs_idx, quat, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-
-        # See 'set_qpos'
-        if self.collider is not None:
-            self.collider.reset(envs_idx if self.n_envs > 0 else None, cache_only=False)
 
     @mutates
     def _set_links_info(self, values, links_idx, name, envs_idx=None, *, scale_inertia=False):
@@ -2275,9 +2239,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         qs_idx: IndexType | None = None,
         envs_idx: IndexType | None = None,
     ) -> None:
-        if self.constraint_solver is not None:
-            self.constraint_solver.reset(envs_idx)
-
         if gs.use_zerocopy:
             data = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
@@ -2293,25 +2254,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if self.n_envs == 0:
                 qpos = qpos[None]
 
-            # Teleporting a sleeping body must revive it, otherwise the new pose is silently dropped
-            if self._use_hibernation:
-                kernel_wake_up_entities_by_qs(
-                    qs_idx,
-                    envs_idx,
-                    self.dyn_state,
-                    self.constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                )
-
             kernel_set_qpos(qs_idx, envs_idx, qpos, self.rigid_info, self.rigid_config)
         self.clear_errno(envs_idx)
-
-        # The warm start of the detection was found at the previous pose. The contacts found there are not fresh until
-        # the next detection, which the getters reading them tell (see 'Collider.get_contacts').
-        if self.collider is not None:
-            self.collider.reset(envs_idx if self.n_envs > 0 else None, cache_only=False)
 
     @mutates
     def set_global_sol_params(self, sol_params):
@@ -2494,15 +2438,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_dofs_position(self, position, dofs_idx=None, envs_idx=None):
-        self.constraint_solver.reset(envs_idx)
-
         position, dofs_idx, envs_idx = self._sanitize_io_variables(
             position, dofs_idx, self.n_dofs, "dofs_idx", envs_idx, skip_allocation=True
         )
         if self.n_envs == 0:
             position = position[None]
-
-        self._wake_dofs(dofs_idx, envs_idx)
 
         positions = self._read_data(self.dyn_state.dofs.pos, envs_idx, None, copy=True)
         positions[:, dofs_idx] = position
@@ -2512,34 +2452,48 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         self.clear_errno(envs_idx)
 
-        # See 'set_qpos'
-        if self.collider is not None:
-            self.collider.reset(envs_idx if self.n_envs > 0 else None, cache_only=False)
+    def wake_up_entities(self, writes) -> None:
+        """Wake up the entities, with their hibernated islands, whose links, dofs or coordinates some writes reached.
 
-    def _wake_dofs(self, dofs_idx, envs_idx):
-        # Revive any hibernated entity owning these (already sanitized) dofs before a state is written to them;
-        # forward dynamics and integration act only on awake dofs, so a state written to a sleeping body would
-        # otherwise be silently dropped until it is woken by some other means.
-        if self._use_hibernation:
-            kernel_wake_up_entities_by_dofs(
-                dofs_idx,
-                envs_idx,
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
+        Each write holds the name of the argument holding the indices it reached, None for every link, the indices
+        and the environments (see 'ChangeLog.register_cleaner'). The step acts on awake bodies alone, so a state written
+        to a sleeping body counts once it wakes, before the next step reads it. A fixed link never sleeps: a write of it
+        wakes the links resting on or constrained to it, which would stay asleep where it was otherwise.
+        """
+        for name, items_idx, envs_idx in writes:
+            name = name or "links_idx"
+            kernel_wake_up, n_items = {
+                "links_idx": (kernel_wake_up_entities_by_links, self.n_links),
+                "dofs_idx": (kernel_wake_up_entities_by_dofs, self.n_dofs),
+                "qs_idx": (kernel_wake_up_entities_by_qs, self.n_qs),
+            }[name]
+            _, items_idx, envs_idx = self._sanitize_io_variables(
+                None, items_idx, n_items, name, envs_idx, skip_allocation=True
             )
-
-    @mutates
-    def set_dofs_velocity(self, velocity, dofs_idx=None, envs_idx=None):
-        # Wake the owning entities before delegating to the base setter, which re-sanitizes and applies the write.
-        if self._use_hibernation:
-            _, wake_dofs_idx, wake_envs_idx = self._sanitize_io_variables(
-                velocity, dofs_idx, self.n_dofs, "dofs_idx", envs_idx, skip_allocation=True
+            links_is_fixed = (
+                [self.links[i_l].is_fixed for i_l in items_idx.tolist()] if name == "links_idx" else [False]
             )
-            self._wake_dofs(wake_dofs_idx, wake_envs_idx)
-        super().set_dofs_velocity(velocity, dofs_idx, envs_idx)
+            if not all(links_is_fixed):
+                kernel_wake_up(
+                    items_idx,
+                    envs_idx,
+                    self.dyn_state,
+                    self.constraint_solver.constraint_state,
+                    self.dyn_info,
+                    self.rigid_info,
+                    self.rigid_config,
+                )
+            if any(links_is_fixed):
+                kernel_wake_up_entities_held_by_links(
+                    items_idx,
+                    envs_idx,
+                    self.dyn_state,
+                    self.collider.collider_state,
+                    self.constraint_solver.constraint_state,
+                    self.dyn_info,
+                    self.rigid_info,
+                    self.rigid_config,
+                )
 
     @mutates
     def control_dofs_force(self, force, dofs_idx=None, envs_idx=None):

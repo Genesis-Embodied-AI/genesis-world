@@ -99,8 +99,11 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
     is_max: qd.Tensor = field(bool)
 
 
-class ContactCache(Data, kind=DataKind.STATE, shape=(POSSIBLE_PAIRS, ENVS)):
-    """The contact normal and penetration of each geom pair at the previous step, in each environment."""
+class ContactCache(Data, kind=DataKind.STATE, shape=(POSSIBLE_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
+    """The contact normal and penetration of each geom pair at the previous step, in each environment.
+
+    It warm-starts the next detection, until a write of the configuration leaves it stale (see 'Collider.reset').
+    """
 
     normal: qd.Tensor = field((float, 3))
     # Penetration of each pair at the previous step, 0 out of contact, which gates the fallback from MPR to GJK
@@ -167,7 +170,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE)
+    first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     contact_cache: ContactCache = field(labels=CONTACT_CACHE)
     broad_collision_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData

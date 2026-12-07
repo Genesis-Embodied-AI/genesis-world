@@ -237,6 +237,7 @@ class ConstraintSolver:
         )
 
         rigid_solver.changelog.register_arrays(self.data)
+        rigid_solver.changelog.register_cleaner(self.reset)
 
         cs = self.constraint_state
         self.qd_n_equalities = cs.qd_n_equalities
@@ -309,6 +310,10 @@ class ConstraintSolver:
         yield from iter_data(self, "constraint_state")
 
     def reset(self, envs_idx=None):
+        """Cold-start the constraint solve in the environments of a mask or of indices, all of them for None.
+
+        The warm start is reset where it is stale before the next step reads it (see 'ChangeLog.register_cleaner').
+        """
         if gs.use_zerocopy:
             envs_mask = indices_to_mask(envs_idx)
             dofs_mask = (slice(None), *envs_mask)
@@ -320,8 +325,11 @@ class ConstraintSolver:
                 torch.mps.synchronize()
             return
 
-        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        constraint_solver_kernel_reset(envs_idx, self.constraint_state, self._solver.rigid_config)
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+            reset_fn = constraint_solver_kernel_masked_reset
+        else:
+            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), constraint_solver_kernel_reset
+        reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
         """Remove the constraints of the environments 'envs_idx' (None for all of them), their warm start aside."""
@@ -621,19 +629,33 @@ def kernel_get_equality_constraints(
 # ====================================== Reset and Clear Constraint Solver State ======================================
 
 
+@qd.func
+def func_reset_warm_start(i_b: int, constraint_state: ConstraintState):
+    constraint_state.is_warmstart[i_b] = False
+    for i_d in range(constraint_state.qacc_ws.shape[0]):
+        constraint_state.qacc_ws[i_d, i_b] = 0.0
+
+
 @no_grad
 @qd.kernel(fastcache=True)
 def constraint_solver_kernel_reset(
     envs_idx: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    n_dofs = constraint_state.qacc_ws.shape[0]
-
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        constraint_state.is_warmstart[i_b] = False
-        for i_d in range(n_dofs):
-            constraint_state.qacc_ws[i_d, i_b] = 0.0
+        func_reset_warm_start(i_b, constraint_state)
+
+
+@no_grad
+@qd.kernel(fastcache=True)
+def constraint_solver_kernel_masked_reset(
+    envs_mask: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
+):
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b in range(envs_mask.shape[0]):
+        if envs_mask[i_b]:
+            func_reset_warm_start(i_b, constraint_state)
 
 
 @qd.func

@@ -1045,7 +1045,9 @@ def func_apply_link_external_wrench(
 def func_clear_external_force(dyn_state: DynState, rigid_config: qd.template()):
     # Every link, a sleeping one included: a wrench wakes the link it is applied to, so a sleeper carries none
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.cfrc_input_ang))):
+    for i_l, i_b in qd.ndrange(
+        *dyn_state.links.cfrc_input_ang.shape, axes=qd.static(eoa(dyn_state.links.cfrc_input_ang))
+    ):
         dyn_state.links.cfrc_input_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
         dyn_state.links.cfrc_input_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
