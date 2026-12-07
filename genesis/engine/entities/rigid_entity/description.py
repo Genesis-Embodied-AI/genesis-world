@@ -738,7 +738,7 @@ class KinematicEntityDescription(EntityDescription):
 
     def _load_primitive(
         self, morph: Primitive, resolution: Resolution, load_geom_only_for_heterogeneous: bool = False
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         if morph.fixed:
             joint_type = gs.JOINT_TYPE.FIXED
             n_qs = 0
