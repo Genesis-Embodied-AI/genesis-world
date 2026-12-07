@@ -1784,6 +1784,60 @@ def test_camera_follow_entity(n_envs, renderer, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_rod_cube_contact_arrows(renderer, png_snapshot, show_viewer):
+    # The contact arrows of a slender rod scale with its thickness, those of a cube with its diagonal. Both start a
+    # ten-thousandth into the ground, so that they touch it from the first step.
+    PENETRATION = 1e-4
+    ROD_RADIUS = 0.02
+    CUBE_SIZE = 0.05
+
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        renderer=renderer,
+        show_viewer=False,
+        show_FPS=False,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(
+            # Software rendering backends misrasterize geometry reaching outside the frustum
+            plane_size=(0.46, 0.26),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Cylinder(
+            height=0.4,
+            radius=ROD_RADIUS,
+            pos=(0.0, -0.05, ROD_RADIUS - PENETRATION),
+            euler=(0.0, 90.0, 0.0),
+        ),
+        visualize_contact=True,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE),
+            pos=(0.0, 0.08, 0.5 * CUBE_SIZE - PENETRATION),
+        ),
+        visualize_contact=True,
+    )
+    cam = scene.add_camera(
+        res=(512, 288),
+        pos=(0.3, -0.4, 0.3),
+        lookat=(0.02, -0.03, 0.0),
+        fov=40,
+        GUI=show_viewer,
+        debug=True,
+    )
+    scene.build()
+    scene.step()
+
+    rgb, *_ = cam.render()
+    assert rgb_array_to_png_bytes(rgb) == png_snapshot
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
 def test_camera_gimbal_lock_singularity(renderer, show_viewer):
     # Minimal scene
     scene = gs.Scene(
