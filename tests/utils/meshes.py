@@ -54,11 +54,13 @@ def build_random_convex_mesh(core, n_verts, bulge=1e-4, seed=0):
 def build_random_cylinder_mesh(radius, height, n_verts, bulge=1e-4, seed=0):
     """Build the mesh of a cylinder along z with vertices at random places over its surface, as a scanned object has.
 
-    Each end holds vertices at random over it, its rim among them at random angles of its own, and the side holds
-    vertices at random over it between the rims. The ends and the side bulge outward in their middle by 'bulge' so that
-    their vertices stay vertices of the convex hull. Both rims hold a vertex half a sector either side of the angles 0 and
-    pi, past the radius so that the middle of the strip between them lies on it, on which the cylinder rests when lying
-    with the first one down, or which it reaches along the x axis standing. The side keeps clear of these strips.
+    The side holds columns of vertices at random angles, each at random heights of its own between both rims, which the
+    convex hull joins by triangles about as wide as the gap between neighboring columns: a side straight along its length
+    joins scattered vertices by triangles running from end to end. Each end holds vertices at random over it. The ends
+    and the side bulge outward in their middle by 'bulge' so that their vertices stay vertices of the convex hull. Both
+    rims hold a vertex half a sector either side of the angles 0 and pi, past the radius so that the middle of the strip
+    between them lies on it, on which the cylinder rests when lying with the first one down, or which it reaches along
+    the x axis standing. The columns keep clear of these strips.
 
     Parameters
     ----------
@@ -79,45 +81,42 @@ def build_random_cylinder_mesh(radius, height, n_verts, bulge=1e-4, seed=0):
         The convex mesh.
     """
     rng = np.random.default_rng(seed)
-    # The vertices lie about as far apart from each other over the surface as along the rims, which shares them between
-    # the area of the ends and of the side and the length of the rims:
-    # n_verts = 2 * pi * (1 + height / radius) * (radius / spacing)^2 + 4 * pi * radius / spacing
-    area_ratio = 1.0 + height / radius
-    discriminant = 16.0 * np.pi**2 + 8.0 * np.pi * area_ratio * n_verts
-    radius_per_spacing = (-4.0 * np.pi + np.sqrt(discriminant)) / (4.0 * np.pi * area_ratio)
+    # The vertices lie about as far apart from each other over the ends as between the columns and along them. With
+    # k = radius / spacing, the 2 * pi * k columns but the 4 the strips displace hold height / spacing + 1 vertices each,
+    # the ends 2 * pi * k^2 and the strips 8: n_verts = 2 * pi * (1 + h / r) * k^2 + (2 * pi - 4 * h / r) * k + 4
+    quad_a = 2.0 * np.pi * (1.0 + height / radius)
+    quad_b = 2.0 * np.pi - 4.0 * height / radius
+    radius_per_spacing = (-quad_b + np.sqrt(quad_b**2 - 4.0 * quad_a * (4.0 - n_verts))) / (2.0 * quad_a)
     spacing = radius / radius_per_spacing
-    n_rim = round(2.0 * np.pi * radius_per_spacing)
-    half_width = np.pi / n_rim
-    points = []
+    n_columns = round(2.0 * np.pi * radius_per_spacing)
+    half_width = np.pi / n_columns
+    # The angles of the columns and the heights along them are jittered within most of their share, which keeps
+    # neighbors apart, the rims staying at the ends
+    angles = (np.arange(n_columns) + 0.5 + rng.uniform(-0.4, 0.4, n_columns)) * (2.0 * half_width)
+    angles = angles[np.abs(np.sin(angles)) > np.sin(2.0 * half_width)]
+    n_rows = max(round(height / spacing), 1)
+    rows_z = (np.arange(n_rows + 1) / n_rows - 0.5) * height
+    columns_z = rows_z + rng.uniform(-0.4, 0.4, (len(angles), n_rows + 1)) * (height / n_rows)
+    columns_z[:, (0, -1)] = rows_z[[0, -1]]
+    columns_radii = radius + bulge * (1.0 - (2.0 * columns_z / height) ** 2)
+    columns_angles = np.broadcast_to(angles[:, None], columns_z.shape)
+    points = [np.stack((columns_radii * np.cos(columns_angles), columns_radii * np.sin(columns_angles), columns_z), -1)]
+    strips_angles = np.array((-half_width, half_width, np.pi - half_width, np.pi + half_width))
     for z in (-0.5 * height, 0.5 * height):
-        # The angles along each rim are jittered within most of their share, which keeps neighbors apart, the strips at
-        # the angles 0 and pi being kept clear for the vertices bounding them
-        angles = (np.arange(n_rim) + 0.5 + rng.uniform(-0.45, 0.45, n_rim)) * (2.0 * np.pi / n_rim)
-        angles = angles[np.abs(np.sin(angles)) > np.sin(2.0 * half_width)]
-        radii = np.full(len(angles), radius)
-        angles = np.concatenate((angles, (-half_width, half_width, np.pi - half_width, np.pi + half_width)))
-        radii = np.concatenate((radii, np.full(4, radius / np.cos(half_width))))
-        points.append(np.stack((radii * np.cos(angles), radii * np.sin(angles), np.full(len(angles), z)), axis=-1))
-    # The surface is sampled on a polygonal cylinder whose sides are short enough to leave no gap, keeping off the rims,
-    # the bulge a paraboloid zero on them. The samples of the side are moved out to the circle, and kept off the strips.
+        strips_radius = radius / np.cos(half_width)
+        points.append(
+            np.stack((strips_radius * np.cos(strips_angles), strips_radius * np.sin(strips_angles), np.full(4, z)), -1)
+        )
+    # The ends are sampled on a polygonal cylinder whose sides are short enough to leave no gap, keeping off the rims,
+    # the bulge a paraboloid zero on them
     core = trimesh.creation.cylinder(radius=radius, height=height, sections=128)
-    # The share of the samples kept off the rims and the strips, by area of the ends and of the side
-    kept_end = (1.0 - 0.5 * spacing / radius) ** 2
-    kept_side = (1.0 - spacing / height) * (1.0 - 4.0 * half_width / np.pi)
-    kept = (kept_end * radius + kept_side * height) / (radius + height)
-    n_core = max(round(2.0 * np.pi * area_ratio * radius_per_spacing**2 / kept), 1)
+    n_core = max(
+        round(2.0 * np.pi * radius_per_spacing**2 * (radius + height) / (radius - 0.5 * spacing) ** 2 * radius), 1
+    )
     points_core, faces_idx = trimesh.sample.sample_surface(core, n_core, seed=seed)
     normals_z = core.face_normals[faces_idx, 2]
     radii_core = np.linalg.norm(points_core[:, :2], axis=-1)
-    angles_core = np.arctan2(points_core[:, 1], points_core[:, 0])
     is_end = (np.abs(normals_z) > 0.5) & (radii_core < radius - 0.5 * spacing)
-    is_side = (
-        (np.abs(normals_z) < 0.5)
-        & (np.abs(points_core[:, 2]) < 0.5 * height - 0.5 * spacing)
-        & (np.abs(np.sin(angles_core)) > np.sin(2.0 * half_width))
-    )
     points_core[is_end, 2] += normals_z[is_end] * bulge * (1.0 - (radii_core[is_end] / radius) ** 2)
-    radii_side = radius + bulge * (1.0 - (2.0 * points_core[is_side, 2] / height) ** 2)
-    points_core[is_side, :2] *= (radii_side / radii_core[is_side])[:, None]
-    points.append(points_core[is_end | is_side])
-    return trimesh.convex.convex_hull(np.vstack(points))
+    points.append(points_core[is_end])
+    return trimesh.convex.convex_hull(np.vstack([point.reshape(-1, 3) for point in points]))
