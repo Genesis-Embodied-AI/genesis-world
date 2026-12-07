@@ -3852,8 +3852,10 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
 
         if self._links_init_aabb_size is None:
             # The arrows scale with the size of the link rather than of the contacting geom, so that they stay legible
-            # on links made of many small convex pieces. The box of each geom is in its own frame, so its corners are
-            # placed on the link first. The last entry stands for no link.
+            # on links made of many small convex pieces. The size of a link is the middle extent of its box, the
+            # thickness of a rod and the width of a plate: its length or its diagonal would oversize the arrows on a
+            # slender link. A plane gets its width, which leaves the scale to the link it touches. The box of each geom
+            # is in its own frame, so its corners are placed on the link first. The last entry stands for no link.
             geoms_aabb = qd_to_numpy(solver.rigid_info.geoms_init_AABB)
             links_init_aabb_size = np.zeros(solver.n_links + 1, dtype=gs.np_float)
             for link in solver.links:
@@ -3864,7 +3866,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                             for geom in link.geoms
                         ]
                     )
-                    links_init_aabb_size[link.idx] = np.linalg.norm(corners.max(axis=0) - corners.min(axis=0))
+                    links_init_aabb_size[link.idx] = np.sort(corners.max(axis=0) - corners.min(axis=0))[1]
             self._links_init_aabb_size = torch.as_tensor(links_init_aabb_size, dtype=gs.tc_float, device=gs.device)
         is_created = self._contacts_markers is None
         if is_created:
