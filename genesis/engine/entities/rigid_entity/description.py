@@ -773,13 +773,13 @@ class KinematicEntityDescription(EntityDescription):
             link_name_prefix = "cylinder"
         elif isinstance(morph, gs.options.morphs.Capsule):
             tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
-            cmesh = tmesh
+            cmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=mu.COARSE_CAPSULE_COUNT)
             geom_data = np.array([morph.radius, morph.height])
             geom_type = gs.GEOM_TYPE.CAPSULE
             link_name_prefix = "capsule"
         elif isinstance(morph, gs.options.morphs.Ellipsoid):
             tmesh = mu.create_ellipsoid(radii=morph.radii)
-            cmesh = tmesh
+            cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
             geom_data = np.array(morph.radii)
             geom_type = gs.GEOM_TYPE.ELLIPSOID
             link_name_prefix = "ellipsoid"
