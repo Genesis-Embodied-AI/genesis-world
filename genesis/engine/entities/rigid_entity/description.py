@@ -2058,8 +2058,7 @@ class TerrainEntityDescription(RigidEntityDescription):
     """Describe one terrain, which is a rigid entity beside the heights its surface is made of.
 
     The heights give the elevation of every sample of the grid in meters, and the cell size gives the distance
-    between two samples. The collider reads them at build and the height query reads them at runtime. They stand here
-    because no link describes them.
+    between two samples. The collider reads them at build and the height query reads them at runtime.
     """
 
     heights: np.ndarray | None = None
