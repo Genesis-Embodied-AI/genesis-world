@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from dataclasses import dataclass, field, fields
 from itertools import chain
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import numpy as np
 
@@ -2064,6 +2064,14 @@ class TerrainEntityDescription(RigidEntityDescription):
 
     heights: np.ndarray | None = None
     cell_size: float | None = None
+
+    # The fields of a file written before the heights and the cell size took their names (see 'serialization.load')
+    _legacy_fields: ClassVar[dict[str, Any]] = {"terrain_hf": np.ndarray, "terrain_scale": np.ndarray}
+
+    @classmethod
+    def _migrate_legacy_fields(cls, legacy_values: dict[str, Any]) -> dict[str, Any]:
+        # The heights were already in meters, and the scale held the cell size before the vertical scale
+        return dict(heights=legacy_values["terrain_hf"], cell_size=float(legacy_values["terrain_scale"][0]))
 
     def _load_morph(self, morph, resolution: Resolution):
         """Sample the height field of a terrain morph, with its spacing and the meshes standing for it."""

@@ -640,6 +640,7 @@ from .options import morphs
 from .options import sensors
 from .options import renderers
 from .options import surfaces
+from .options import terrain
 from .options import textures
 
 from .datatypes import List

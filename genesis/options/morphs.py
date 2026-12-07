@@ -8,7 +8,7 @@ rigid object / MPM object / FEM object.
 import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self
 
 import numpy as np
 
@@ -1374,6 +1374,20 @@ class Terrain(Morph):
     )
     seed: NonNegativeInt | None = 0
 
+    _size_default: ClassVar[tuple[float, float]] = (36.0, 36.0)
+    # The fields of a file written before the height fields, which '_migrate_subterrains' converts as a load rebuilds
+    # the morph (see 'serialization.load')
+    _legacy_fields: ClassVar[dict[str, Any]] = {
+        "n_subterrains": tuple[int, int],
+        "subterrain_size": tuple[float, float],
+        "subterrain_types": Any,
+        "subterrain_parameters": dict[str, dict] | None,
+        "horizontal_scale": float,
+        "randomize": bool,
+        "name": str | None,
+        "height_field": np.ndarray | None,
+    }
+
     @model_validator(mode="before")
     @classmethod
     def _migrate_subterrains(cls, data: Any) -> Any:
@@ -1487,14 +1501,12 @@ class Terrain(Morph):
         super().model_post_init(context)
         if isinstance(self.height_field, terrain.SampledHeightField):
             size_samples = tuple(((np.array(self.height_field.heights.shape) - 1) * self.cell_size).tolist())
-            if self.size is None:
-                self.size = size_samples
-            elif not np.allclose(self.size, size_samples, atol=gs.EPS):
+            if self.size is not None and not np.allclose(self.size, size_samples, atol=gs.EPS):
                 gs.raise_exception(f"'size' ({self.size}) differs from the extent of the samples ({size_samples}).")
-        elif self.size is None:
-            self.size = (36.0, 36.0)
-        if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in self.size):
-            gs.raise_exception(f"'size' ({self.size}) is no multiple of 'cell_size' ({self.cell_size}).")
+        else:
+            size = self.size or self._size_default
+            if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in size):
+                gs.raise_exception(f"'size' ({size}) is no multiple of 'cell_size' ({self.cell_size}).")
         self.height_field.check(self.n_samples, self.cell_size)
         if self.seed is None:
             self.seed = int(np.random.randint(2**31))
@@ -1507,7 +1519,9 @@ class Terrain(Morph):
     @property
     def n_samples(self) -> tuple[int, int]:
         """The number of samples of the grid along x and y."""
-        return tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size)
+        if self.size is None and isinstance(self.height_field, terrain.SampledHeightField):
+            return self.height_field.heights.shape
+        return tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size or self._size_default)
 
 
 class USD(FileMorph):
