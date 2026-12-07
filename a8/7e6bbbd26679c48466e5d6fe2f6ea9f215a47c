@@ -1,0 +1,21 @@
+tests/rigid/test_collision_nonconvex.py
+  s_ce49dd17b5f689::t_1808ddd81e4eb5 277
+tests/rigid/test_collision.py
+  s_ce49dd17b5f689::t_1808ddd81e4eb5 156,295,298-300,302-304,310-311
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a87e6bbbd26679c48466e5d6fe2f6ea9f215a47c",
+  "prompts": {},
+  "sessions": {
+    "s_ce49dd17b5f689": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "3fd41f35-24ad-4435-b100-4ed7b90848aa",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
