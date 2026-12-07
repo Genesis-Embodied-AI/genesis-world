@@ -2,6 +2,7 @@ import os
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -516,7 +517,9 @@ def parse_links(mj, scale):
     return l_infos, j_infos
 
 
-def parse_geom(mj: mujoco.MjModel, i_g: int, scale: float, surface: "gs.surfaces.Surface", xml_path: str) -> list[dict]:
+def parse_geom(
+    mj: mujoco.MjModel, i_g: int, scale: float, surface: "gs.surfaces.Surface", xml_path: str
+) -> list[dict[str, Any]]:
     mj_geom = mj.geom(i_g)
 
     geom_size = mj_geom.size
