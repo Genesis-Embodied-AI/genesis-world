@@ -1153,6 +1153,53 @@ def test_per_solver_gravity():
     assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
 
 
+def test_rigid_component_options(show_viewer):
+    # A field of a component given both by keyword and through its component options is contradictory, and so is a
+    # component options class given twice
+    with pytest.raises(gs.GenesisException, match="both by keyword"):
+        gs.options.RigidOptions(gs.options.ColliderOptions(max_collision_pairs=10), max_collision_pairs=20)
+    with pytest.raises(gs.GenesisException, match="given twice"):
+        gs.options.RigidOptions(gs.options.GJKOptions(), gs.options.GJKOptions())
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            gs.options.ColliderOptions(
+                max_contacts=1,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.25, -1.5, 0.5),
+            camera_lookat=(0.25, 0.0, 0.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    for i in range(2):
+        scene.add_entity(
+            morph=gs.morphs.Sphere(
+                pos=(0.5 * i, 0.0, 0.0999),
+                radius=0.1,
+            ),
+        )
+    scene.build()
+
+    # An option nothing resolves after the creation of the scene is final from then on
+    with pytest.raises(gs.GenesisException, match="'enable_mujoco_compatibility' is frozen"):
+        scene.options.rigid.enable_mujoco_compatibility = True
+
+    # Two spheres resting on the plane against a budget of one contact, which the collider received through its
+    # component options. An error flagged by a step raises at the next step on CPU, and at worst at the one after it on
+    # GPU, where the check may not block.
+    with pytest.raises(gs.GenesisException, match="max number of post-pruning contact points"):
+        for _ in range(3):
+            scene.step()
+
+
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 3])
 def test_per_env_time(show_viewer, n_envs, tol):

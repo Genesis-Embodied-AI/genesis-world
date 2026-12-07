@@ -721,11 +721,11 @@ class RigidData(Data):
             link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
             entity_dofs=max_entity_dofs,
         )
-        if not options.batch_dofs_info:
+        if not solver._is_dofs_info_batched:
             sizes[RigidData.dyn_info.dofs] = dict(envs=())
-        if not options.batch_links_info:
+        if not solver._is_links_info_batched:
             sizes[RigidData.dyn_info.links] = dict(envs=())
-        if not options.batch_joints_info:
+        if not solver._is_joints_info_batched:
             sizes[RigidData.dyn_info.joints] = dict(envs=())
         values = dict(EPS=gs.EPS)
         if is_dynamic:
@@ -742,13 +742,13 @@ class RigidData(Data):
             )
             values.update(
                 substep_dt=solver._substep_dt,
-                iterations=options.iterations,
-                tolerance=options.tolerance,
-                ls_iterations=options.ls_iterations,
-                ls_tolerance=options.ls_tolerance,
-                noslip_iterations=options.noslip_iterations,
-                noslip_tolerance=options.noslip_tolerance,
-                impratio=options.impratio,
+                iterations=options.constraint_solver.iterations,
+                tolerance=options.constraint_solver.tolerance,
+                ls_iterations=options.constraint_solver.ls_iterations,
+                ls_tolerance=options.constraint_solver.ls_tolerance,
+                noslip_iterations=options.constraint_solver.noslip_iterations,
+                noslip_tolerance=options.constraint_solver.noslip_tolerance,
+                impratio=options.constraint_solver.impratio,
                 n_equalities=solver.n_equalities,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )

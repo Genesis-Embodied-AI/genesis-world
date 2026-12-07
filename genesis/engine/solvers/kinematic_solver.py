@@ -193,6 +193,11 @@ class KinematicSolver(Solver):
         # See 'is_differentiable' above
         self._requires_grad = False
         self._has_heterogeneous_entities = False
+        # Whether the info of the links, joints and dofs is stored per environment, resolved at build from the options
+        # and the entities
+        self._is_links_info_batched: bool | None = None
+        self._is_joints_info_batched: bool | None = None
+        self._is_dofs_info_batched: bool | None = None
 
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._links: list[KinematicLink] = gs.List()
@@ -381,11 +386,10 @@ class KinematicSolver(Solver):
         self._links_tree_level = np.where(links_tree_root_idx >= 0, links_depth - links_depth[links_tree_root_idx], -1)
 
         # Heterogeneous simulation stores the link, joint and dof info per environment, every variant stating its own
-        # (see '_dispatch_heterogeneous_kinematics'). We must update options because the getters read from them.
-        if self._has_heterogeneous_entities:
-            self._options.batch_links_info = True
-            self._options.batch_joints_info = True
-            self._options.batch_dofs_info = True
+        # (see '_dispatch_heterogeneous_kinematics')
+        self._is_links_info_batched = self._options.batch_links_info or self._has_heterogeneous_entities
+        self._is_joints_info_batched = self._options.batch_joints_info or self._has_heterogeneous_entities
+        self._is_dofs_info_batched = self._options.batch_dofs_info or self._has_heterogeneous_entities
 
         self._build_config()
         self._create_data_manager()
@@ -428,9 +432,9 @@ class KinematicSolver(Solver):
             para_level=self.sim.para_level,
             requires_grad=False,
             use_hibernation=False,
-            batch_links_info=self._options.batch_links_info,
-            batch_dofs_info=self._options.batch_dofs_info,
-            batch_joints_info=self._options.batch_joints_info,
+            batch_links_info=self._is_links_info_batched,
+            batch_dofs_info=self._is_dofs_info_batched,
+            batch_joints_info=self._is_joints_info_batched,
             enable_mujoco_compatibility=False,
             enable_elliptic_friction=False,
             enable_signorini_contact=False,
@@ -1089,10 +1093,10 @@ class KinematicSolver(Solver):
         return pos[0] if self.n_envs == 0 else pos
 
     def get_dofs_limit(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        if not self._options.batch_dofs_info and envs_idx is not None:
+        if not self._is_dofs_info_batched and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
         limit = qd_to_torch(self.dyn_info.dofs.limit, envs_idx, dofs_idx, transpose=True, copy=copy)
-        if self.n_envs == 0 and self._options.batch_dofs_info:
+        if self.n_envs == 0 and self._is_dofs_info_batched:
             limit = limit[0]
         return limit[..., 0], limit[..., 1]
 
@@ -1360,6 +1364,21 @@ class KinematicSolver(Solver):
     @property
     def n_dofs(self) -> int:
         return self._n_dofs
+
+    @property
+    def is_links_info_batched(self) -> bool:
+        """Whether the inertial properties of a link are stored per environment rather than shared by the batch."""
+        return self._is_links_info_batched
+
+    @property
+    def is_joints_info_batched(self) -> bool:
+        """Whether the parameters of a joint are stored per environment rather than shared by the batch."""
+        return self._is_joints_info_batched
+
+    @property
+    def is_dofs_info_batched(self) -> bool:
+        """Whether the parameters of a degree of freedom are stored per environment rather than shared by the batch."""
+        return self._is_dofs_info_batched
 
     @property
     def init_qpos(self):
