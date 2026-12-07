@@ -7,6 +7,7 @@ rigid object / MPM object / FEM object.
 
 import os
 import xml.etree.ElementTree as ET
+import zlib
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
 
@@ -1320,7 +1321,7 @@ class Terrain(Morph):
             )),
         )
 
-    The random numbers the height field draws come from 'seed', so the same morph gives the same surface. A scene export
+    The random numbers the height field draws come from 'seed', so the same seed gives the same surface. A scene export
     holds the sampled heights, so loading it gives back the surface it was exported with. Loading a terrain built on a
     height field of your own needs its class defined.
 
@@ -1355,7 +1356,7 @@ class Terrain(Morph):
         sample, such as a height map loaded from a file. Defaults to a grid of 3x3 tiles of the built-in height fields.
     seed : int or None, optional
         The seed of the random numbers the height field draws. None draws a seed from the global random generator of
-        numpy as the morph is created, and stores it. Defaults to 0.
+        numpy each time the terrain is sampled, so that every terrain made from the morph differs. Defaults to 0.
     """
 
     batch_fixed_verts: StrictBool = False
@@ -1382,12 +1383,14 @@ class Terrain(Morph):
         if not isinstance(data, dict):
             return data
         data = dict(data)
-        for name in ("name", "from_stored"):
-            if data.pop(name, None) is not None:
-                gs.logger.warning(f"'{name}' is deprecated and has no effect, the terrain being sampled from 'seed'.")
+        terrain_name = data.pop("name", None)
+        for name, value in (("name", terrain_name), ("from_stored", data.pop("from_stored", None))):
+            if value is not None:
+                gs.logger.warning(f"'{name}' is deprecated, the terrain being sampled from 'seed'.")
         if data.pop("randomize", False):
             gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
-            data.setdefault("seed", None)
+            # A named random terrain was cached under its name, so it kept one surface from run to run
+            data.setdefault("seed", None if terrain_name is None else zlib.crc32(terrain_name.encode()))
         if "height_field" in data and data["height_field"] is None:
             del data["height_field"]
         if "horizontal_scale" in data:
@@ -1495,9 +1498,7 @@ class Terrain(Morph):
             size = self.size or self._size_default
             if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in size):
                 gs.raise_exception(f"'size' ({size}) is no multiple of 'cell_size' ({self.cell_size}).")
-        self.height_field.check(self.n_samples, self.cell_size)
-        if self.seed is None:
-            self.seed = int(np.random.randint(2**31))
+        self.height_field.check(self._n_samples, self.cell_size)
 
     @property
     def horizontal_scale(self) -> float:
@@ -1505,8 +1506,7 @@ class Terrain(Morph):
         return self.cell_size
 
     @property
-    def n_samples(self) -> tuple[int, int]:
-        """The number of samples of the grid along x and y."""
+    def _n_samples(self) -> tuple[int, int]:
         if self.size is None and isinstance(self.height_field, terrain.SampledHeightField):
             return self.height_field.heights.shape
         return tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size or self._size_default)

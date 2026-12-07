@@ -23,9 +23,10 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     heights : np.ndarray
         The height (m) of every sample of the grid, one row per sample along x.
     """
-    x, y = np.meshgrid(*(np.arange(n) * morph.cell_size for n in morph.n_samples), indexing="ij")
+    x, y = np.meshgrid(*(np.arange(n) * morph.cell_size for n in morph._n_samples), indexing="ij")
     grid = HeightFieldGrid(x, y, morph.cell_size)
-    heights = morph.height_field.sample(grid, np.random.default_rng(morph.seed))
+    seed = morph.seed if morph.seed is not None else np.random.randint(2**31)
+    heights = morph.height_field.sample(grid, np.random.default_rng(seed))
     if heights.shape != x.shape:
         gs.raise_exception(
             f"{type(morph.height_field).__name__} sampled heights of shape {heights.shape} on a grid of shape "

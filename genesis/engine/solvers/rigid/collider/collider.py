@@ -845,20 +845,21 @@ class Collider:
                 entity_idx = entity_idx[0]
             entity = solver._entities[entity_idx]
 
-            rc = np.array(entity.heights.shape, dtype=gs.np_int)
+            heights = entity.heights
+            rc = np.array(heights.shape, dtype=gs.np_int)
             xyz_maxmin = np.array(
                 [
                     rc[0] * entity.cell_size,
                     rc[1] * entity.cell_size,
-                    entity.heights.max(),
+                    heights.max(),
                     0,
                     0,
-                    entity.heights.min() - 1.0,
+                    heights.min() - 1.0,
                 ],
                 dtype=gs.np_float,
             )
 
-            self.collider_info.terrain_heights.from_numpy(entity.heights)
+            self.collider_info.terrain_heights.from_numpy(heights)
             self.collider_info.terrain_rc.from_numpy(rc)
             self.collider_info.terrain_xyz_maxmin.from_numpy(xyz_maxmin)
 
