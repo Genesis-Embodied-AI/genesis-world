@@ -28,18 +28,16 @@ def main():
         show_viewer=args.vis,
     )
 
-    horizontal_scale = 0.25
-    vertical_scale = 0.005
     terrain = scene.add_entity(
         morph=gs.morphs.Terrain(
-            n_subterrains=(2, 2),
-            subterrain_size=(6.0, 6.0),
-            horizontal_scale=horizontal_scale,
-            vertical_scale=vertical_scale,
-            subterrain_types=[
-                ["flat_terrain", "random_uniform_terrain"],
-                ["pyramid_sloped_terrain", "discrete_obstacles_terrain"],
-            ],
+            size=(12.0, 12.0),
+            cell_size=0.25,
+            height_field=gs.options.terrain.TiledHeightField(
+                (
+                    (gs.options.terrain.Flat(), gs.options.terrain.RandomUniform()),
+                    (gs.options.terrain.PyramidSloped(), gs.options.terrain.DiscreteObstacles()),
+                )
+            ),
         ),
     )
     ball = scene.add_entity(
@@ -52,11 +50,9 @@ def main():
 
     ball.set_pos(torch.cartesian_prod(*(torch.arange(1, 11),) * 2, torch.tensor((1,))))
 
-    (terrain_geom,) = terrain.geoms
-    height_field = terrain_geom.metadata["height_field"]
-    rows = (horizontal_scale * torch.arange(height_field.shape[0])).reshape((-1, 1)).expand(height_field.shape)
-    cols = (horizontal_scale * torch.arange(height_field.shape[1])).reshape((1, -1)).expand(height_field.shape)
-    heights = vertical_scale * torch.as_tensor(height_field)
+    heights = torch.as_tensor(terrain.heights)
+    rows = (terrain.cell_size * torch.arange(heights.shape[0])).reshape((-1, 1)).expand(heights.shape)
+    cols = (terrain.cell_size * torch.arange(heights.shape[1])).reshape((1, -1)).expand(heights.shape)
     poss = torch.stack((rows, cols, heights), dim=-1).reshape((-1, 3))
 
     scene.draw_debug_spheres(poss=poss, radius=0.05, color=(0.0, 0.0, 1.0, 0.7))
