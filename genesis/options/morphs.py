@@ -1375,18 +1375,6 @@ class Terrain(Morph):
     seed: NonNegativeInt | None = 0
 
     _size_default: ClassVar[tuple[float, float]] = (36.0, 36.0)
-    # The fields of a file written before the height fields, which '_migrate_subterrains' converts as a load rebuilds
-    # the morph (see 'serialization.load')
-    _legacy_fields: ClassVar[dict[str, Any]] = {
-        "n_subterrains": tuple[int, int],
-        "subterrain_size": tuple[float, float],
-        "subterrain_types": Any,
-        "subterrain_parameters": dict[str, dict] | None,
-        "horizontal_scale": float,
-        "randomize": bool,
-        "name": str | None,
-        "height_field": np.ndarray | None,
-    }
 
     @model_validator(mode="before")
     @classmethod

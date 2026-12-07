@@ -20,7 +20,7 @@ import zipfile
 from collections.abc import Iterable, Mapping, Sequence, Set
 from enum import IntEnum, StrEnum
 from functools import lru_cache, partial
-from typing import BinaryIO, Callable, ClassVar, NamedTuple
+from typing import BinaryIO, Callable, NamedTuple
 
 import numpy as np
 
@@ -175,7 +175,7 @@ def _declared_fields(cls: type) -> dict[str, type]:
     """Return the declared type of each field of a class. Those types drive how a value loads back."""
     if issubclass(cls, Options):
         return {name: _bind_self(info.annotation, cls) for name, info in cls.model_fields.items()}
-    return {name: hint for name, hint in typing.get_type_hints(cls).items() if typing.get_origin(hint) is not ClassVar}
+    return typing.get_type_hints(cls)
 
 
 def _unwrap_annotation(expect):
@@ -292,9 +292,7 @@ def declared_schema(expect: dict) -> dict:
                     if cls in seen and cls is not declared:
                         continue
                     seen.add(cls)
-                    # A class still loads the fields it names as legacy, which a file written before it renamed
-                    # them holds
-                    layout[get_public_name(cls)] = sorted({*_layout(cls), *getattr(cls, "_legacy_fields", ())})
+                    layout[get_public_name(cls)] = _layout(cls)
                     declarations.extend(_declared_fields(cls).values())
     return layout
 
@@ -511,15 +509,7 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
         else:
             cls = _accepted_classes(expect)[0]
         declared = _declared_fields(cls)
-        legacy_fields = getattr(cls, "_legacy_fields", {})
         if issubclass(cls, Options):
-            # An option written with fields it no longer declares is rebuilt from the fields its author gave, through
-            # its constructor, whose validation migrates them. A legacy field holds a value of its former type.
-            if not set(legacy_fields).isdisjoint(set(raw["values"]) - set(declared)):
-                fields_type = {**declared, **legacy_fields}
-                return cls(
-                    **{name: _load_value(raw["values"][name], fields_type[name], loaded) for name in raw["given"]}
-                )
             values = {name: _load_value(raw["values"][name], declared[name], loaded) for name in raw["values"]}
             # A file arrives from wherever it was written, so each value it states is put through what its field
             # admits. The class itself is built past its own validation: an option resolves what it was authored
@@ -536,16 +526,7 @@ def _load_value(raw, expect, loaded: list[np.ndarray]):
                 except ValidationError as e:
                     gs.raise_exception_from(f"A Genesis file states a '{name}' that {cls.__name__} rejects.", e)
             return cls.model_construct(_fields_set=set(raw["given"]), **values)
-        values = {name: _load_value(raw[name], declared[name], loaded) for name in declared if name in raw}
-        # A dataclass migrates the values of its legacy fields into the fields that replace them
-        legacy_values = {
-            name: _load_value(raw[name], field_type, loaded)
-            for name, field_type in legacy_fields.items()
-            if name in raw
-        }
-        if legacy_values:
-            values.update(cls._migrate_legacy_fields(legacy_values))
-        return cls(**values)
+        return cls(**{name: _load_value(raw[name], declared[name], loaded) for name in declared if name in raw})
     # See '_export_value' for a union mixing an option with a sequence of them
     deduced = _deduce_union(expect, raw)
     if deduced is not expect:
