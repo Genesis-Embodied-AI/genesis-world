@@ -675,6 +675,10 @@ class Mesh(RBC, serialization.SerializationMixin):
             tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
         elif isinstance(morph, gs.options.morphs.Sphere):
             tmesh = mu.create_sphere(radius=morph.radius)
+        elif isinstance(morph, gs.options.morphs.Capsule):
+            tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
+        elif isinstance(morph, gs.options.morphs.Ellipsoid):
+            tmesh = mu.create_ellipsoid(radii=morph.radii)
         else:
             gs.raise_exception(f"Morph {morph} not supported by this method.")
 

@@ -769,6 +769,18 @@ class KinematicEntityDescription(EntityDescription):
             geom_data = np.array([morph.radius, morph.height])
             geom_type = gs.GEOM_TYPE.CYLINDER
             link_name_prefix = "cylinder"
+        elif isinstance(morph, gs.options.morphs.Capsule):
+            tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
+            cmesh = tmesh
+            geom_data = np.array([morph.radius, morph.height])
+            geom_type = gs.GEOM_TYPE.CAPSULE
+            link_name_prefix = "capsule"
+        elif isinstance(morph, gs.options.morphs.Ellipsoid):
+            tmesh = mu.create_ellipsoid(radii=morph.radii)
+            cmesh = tmesh
+            geom_data = np.array(morph.radii)
+            geom_type = gs.GEOM_TYPE.ELLIPSOID
+            link_name_prefix = "ellipsoid"
         elif isinstance(morph, gs.options.morphs.Plane):
             metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
             tmesh, cmesh = mu.create_plane(

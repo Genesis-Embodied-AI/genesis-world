@@ -508,7 +508,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
-def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, monkeypatch, show_viewer):
+def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
     ANGLE = np.deg2rad(15.0)
     N_STEPS = 80
 
@@ -553,8 +553,7 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
     tan_angle = np.tan(ANGLE)
     capsule_radius, capsule_half_length = 0.03, 0.1
     cylinder_radius, cylinder_half_height = 0.02, 0.06
-    spheroid_a, _, spheroid_c = map(float, ellipsoid.find(".//geom").get("size").split())
-    quat_along = gu.rotvec_to_quat(np.array([0.0, 0.0, 0.5 * np.pi]))
+    spheroid_a, spheroid_c = 0.05, 0.02
     entities = []
     for y, morph, height in (
         (
@@ -566,15 +565,17 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
         ),
         (
             -0.6,
-            gs.morphs.MJCF(
-                file=ET.tostring(ellipsoid, encoding="unicode"),
+            gs.morphs.Ellipsoid(
+                radii=(spheroid_a, spheroid_a, spheroid_c),
             ),
             np.hypot(spheroid_a * np.sin(ANGLE), spheroid_c * np.cos(ANGLE)) / np.cos(ANGLE),
         ),
         (
             0.0,
-            gs.morphs.MJCF(
-                file=free_capsule,
+            gs.morphs.Capsule(
+                euler=(0.0, 90.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
             ),
             tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE),
         ),
@@ -589,9 +590,10 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
         ),
         (
             1.2,
-            gs.morphs.MJCF(
-                quat=quat_along,
-                file=free_capsule,
+            gs.morphs.Capsule(
+                euler=(90.0, 0.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
             ),
             capsule_radius / np.cos(ANGLE),
         ),

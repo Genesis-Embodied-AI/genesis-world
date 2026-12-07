@@ -628,6 +628,10 @@ class FEMEntity(DynamicTextureMixin, Entity):
             return "fem_sphere"
         if isinstance(morph, gs.morphs.Cylinder):
             return "fem_cylinder"
+        if isinstance(morph, gs.morphs.Capsule):
+            return "fem_capsule"
+        if isinstance(morph, gs.morphs.Ellipsoid):
+            return "fem_ellipsoid"
         if isinstance(morph, gs.morphs.Mesh):
             return f"fem_{Path(morph.file).stem}"
         return "fem_entity"

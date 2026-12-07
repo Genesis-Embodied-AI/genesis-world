@@ -486,6 +486,10 @@ class ParticleEntity(Entity):
             return "sphere"
         if isinstance(morph, gs.morphs.Cylinder):
             return "cylinder"
+        if isinstance(morph, gs.morphs.Capsule):
+            return "capsule"
+        if isinstance(morph, gs.morphs.Ellipsoid):
+            return "ellipsoid"
         if isinstance(morph, gs.morphs.Mesh):
             return Path(morph.file).stem
         if isinstance(morph, gs.morphs.Nowhere):
