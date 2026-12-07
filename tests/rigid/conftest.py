@@ -386,6 +386,30 @@ def box_box():
     return mjcf
 
 
+@pytest.fixture(scope="session")
+def ridged_pads():
+    """Generate an MJCF model of the two pads of a parallel gripper, ridged with box nubs, sliding along y.
+
+    Each pad carries two rows of narrow box nubs along x, 5 mm apart either side of a groove, on a backing plate. The
+    faces of the nubs of both pads stand 7 mm away from the x axis at height 0.5 m, and each pad slides towards it.
+    """
+    N_COLUMNS = 160
+    PITCH = 5e-4
+    nub_size = f"{0.25 * PITCH} 0.002 0.003"
+    plate_size = f"{0.5 * N_COLUMNS * PITCH} 0.004 0.0085"
+    mjcf = ET.Element("mujoco", model="ridged_pads")
+    base = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="base", pos="0 0 0.5")
+    for side, sign in (("left", 1.0), ("right", -1.0)):
+        pad = ET.SubElement(base, "body", name=side, pos=f"0 {sign * 0.007} 0")
+        ET.SubElement(pad, "joint", name=f"{side}_slide", type="slide", axis=f"0 {-sign} 0", damping="100")
+        ET.SubElement(pad, "inertial", pos="0 0 0", mass="0.1", diaginertia="1e-5 1e-5 1e-5")
+        for x in (np.arange(N_COLUMNS) - 0.5 * (N_COLUMNS - 1)) * PITCH:
+            for z in (0.0055, -0.0055):
+                ET.SubElement(pad, "geom", type="box", size=nub_size, pos=f"{x} {sign * 0.002} {z}")
+        ET.SubElement(pad, "geom", type="box", size=plate_size, pos=f"0 {sign * 0.0055} 0")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
 @pytest.fixture
 def collision_edge_cases(asset_tmp_path, mode):
     assets = {}
