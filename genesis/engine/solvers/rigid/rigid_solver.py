@@ -439,6 +439,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
         self.collider = Collider(self)
+        self.changelog.aggregate(self.collider.changelog)
 
         # The islands of the kinematic trees, rebuilt every substep once the contacts are detected (see
         # func_build_islands in abd/island.py), whose neighbor lists of the trees hold two entries per contact the
@@ -457,6 +458,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
         self.changelog.register_arrays(iter_data(self, "island_state"))
         self.constraint_solver = ConstraintSolver(self)
+        self.changelog.aggregate(self.constraint_solver.changelog)
         # A static link belongs to no tree, so the partition build labels it with no island (see
         # func_build_islands_per_env): its slot of links_island_idx holds -1 for the life of the scene. The daisy chain
         # of the sleeping islands starts empty (-1, no successor). It persists across steps, written when an island

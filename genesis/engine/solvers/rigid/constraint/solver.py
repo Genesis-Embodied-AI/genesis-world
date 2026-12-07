@@ -18,7 +18,7 @@ from genesis.engine.solvers.rigid.abd.misc import (
 )
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, IslandState, LinksState, RigidInfo
-from genesis.engine.state_change import untracked_launches
+from genesis.engine.state_change import ChangeLog, untracked_launches
 from genesis.grad.bridge import no_grad, replayed_by
 from genesis.utils.data import DataItem, eoa, iter_data
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, qd_to_numpy, qd_to_torch
@@ -202,8 +202,11 @@ class ConstraintSolver:
             if config.enable_register_tiled_mass
             else None,
         )
-        rigid_solver.changelog.register_arrays(self.data)
-        rigid_solver.changelog.register_cleaner(self.reset)
+        # The changes of the arrays of the constraint solver, which the rigid solver aggregates (see
+        # 'ChangeLog.aggregate')
+        self.changelog = ChangeLog(rigid_solver.n_envs_)
+        self.changelog.register_arrays(self.data)
+        self.changelog.register_cleaner(self.reset)
 
         cs = self.constraint_state
         self.jac = cs.jac
