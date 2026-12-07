@@ -24,7 +24,7 @@ class TerrainEntity(RigidEntity):
     @property
     def heights(self) -> np.ndarray:
         """Elevation of every sample of the grid in meters, one row per sample along x."""
-        return self._desc.heights
+        return self._desc.heights.copy()
 
     @property
     def cell_size(self) -> float:

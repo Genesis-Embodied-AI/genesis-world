@@ -262,7 +262,7 @@ class Wave(HeightField):
     Parameters
     ----------
     num_waves : float, optional
-        The number of waves across the extent. Defaults to 2.0.
+        The number of waves across the extent along y, the waves along x keeping the same wavelength. Defaults to 2.0.
     amplitude : float, optional
         The amplitude of the waves in meters. Defaults to 0.1.
     """
