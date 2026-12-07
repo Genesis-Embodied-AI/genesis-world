@@ -249,6 +249,8 @@ class MeshGeometry:
     """Whether the ray casting on visual geoms hits the mesh (see ``gs.entities.Rigid.use_visual_raycasting``)."""
     is_smooth: bool = dataclasses.field(default=False, kw_only=True)
     """Whether a marker is drawn smooth, the surface of another mesh deciding."""
+    is_wireframe: bool = dataclasses.field(default=False, kw_only=True)
+    """Whether the mesh is drawn as the edges of its triangles."""
     textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
     """The dynamic textures of the mesh, one per map its surface fills with one."""
 

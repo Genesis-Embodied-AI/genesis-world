@@ -86,6 +86,7 @@ GL_SRC1_COLOR = load_const("GL_SRC1_COLOR")
 GL_FRONT_AND_BACK = load_const("GL_FRONT_AND_BACK")
 GL_LINE = load_const("GL_LINE")
 GL_FILL = load_const("GL_FILL")
+GL_POLYGON_OFFSET_LINE = load_const("GL_POLYGON_OFFSET_LINE")
 GL_CULL_FACE = load_const("GL_CULL_FACE")
 GL_BACK = load_const("GL_BACK")
 GL_FRONT = load_const("GL_FRONT")
@@ -1276,11 +1277,17 @@ class JITRenderer:
                         is_wireframe_drawn = not is_wireframe_drawn
                     if is_wireframe_drawn or flags & RenderFlags_ALL_WIREFRAME:
                         gl.glPolygonMode(GL_FRONT_AND_BACK, GL_LINE)
+                        # The edges are pulled toward the camera, so that edges drawn over the faces of the same mesh
+                        # win the depth test against them rather than fighting it
+                        gl.glEnable(GL_POLYGON_OFFSET_LINE)
+                        gl.glPolygonOffset(-1.0, -1.0)
                     else:
                         gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                        gl.glDisable(GL_POLYGON_OFFSET_LINE)
                 else:
                     gl.glDisable(GL_BLEND)
                     gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                    gl.glDisable(GL_POLYGON_OFFSET_LINE)
                 gl.glEnable(GL_CULL_FACE)
                 gl.glCullFace(GL_BACK if det_reflection > 0 else GL_FRONT)
 
@@ -1473,6 +1480,7 @@ class JITRenderer:
                     gl.glCullFace(GL_BACK)
                     gl.glDisable(GL_BLEND)
                 gl.glPolygonMode(GL_FRONT_AND_BACK, GL_FILL)
+                gl.glDisable(GL_POLYGON_OFFSET_LINE)
                 gl.glDisable(GL_PROGRAM_POINT_SIZE)
 
                 if (is_env_filtered[i_p] or is_layer_set) and env_idx == -1:

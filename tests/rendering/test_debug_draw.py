@@ -470,6 +470,101 @@ def test_islands_and_hibernation_colors(n_envs, renderer, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_collision_wireframe(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            vis=gs.options.RigidVisOptions(
+                collision_wireframe=True,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -0.8, 0.6),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, -0.2, 0.1),
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 0.2, 0.1),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(1.0, -0.8, 0.6),
+        lookat=(0.0, 0.0, 0.1),
+        fov=40,
+        debug=True,
+    )
+    scene.build()
+
+    # The edges are a pixel wide, which each renderer rasterizes slightly differently
+    png_snapshot.extension._blurred_kernel_size = 3
+    rgb, *_ = cam.render(rgb=True)
+    assert rgb_array_to_png_bytes(rgb) == png_snapshot
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, 0.0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            vis=gs.options.RigidVisOptions(
+                external_forces=True,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            split_envs=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.0, 0.3),
+            camera_lookat=(0.0, 0.0, 0.0),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(0.0, -1.0, 0.3),
+        lookat=(0.0, 0.0, 0.0),
+        fov=40,
+        debug=True,
+    )
+    scene.build(n_envs=2)
+
+    # A force pushes the box of the first environment alone over one step. Its arrow is drawn after the step, through
+    # the commands that follow, and is gone after a step without it.
+    box.base_link.apply_external_force((20.0, 0.0, 0.0), envs_idx=[0])
+    scene.step()
+    box.control_dofs_force(0.0)
+    for _ in range(2):
+        rgb, *_ = cam.render(rgb=True)
+        for rgb_env in rgb:
+            assert rgb_array_to_png_bytes(rgb_env) == png_snapshot
+        scene.step()
+
+
+@pytest.mark.required
 def test_islands_colors_single_tree(renderer, show_viewer):
     RES = (160, 120)
     BOX_COLOR = (0.85, 0.45, 0.2, 1.0)
