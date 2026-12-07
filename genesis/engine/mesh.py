@@ -676,7 +676,9 @@ class Mesh(RBC, serialization.SerializationMixin):
         elif isinstance(morph, gs.options.morphs.Sphere):
             tmesh = mu.create_sphere(radius=morph.radius)
         elif isinstance(morph, gs.options.morphs.Capsule):
-            tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
+            # The default tessellation crowds tiny triangles at the poles, whose tetrahedra make explicit FEM diverge at
+            # time steps a sphere of the same size withstands. This count matches the vertex density of the sphere.
+            tmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=(16, 16))
         elif isinstance(morph, gs.options.morphs.Ellipsoid):
             tmesh = mu.create_ellipsoid(radii=morph.radii)
         else:
