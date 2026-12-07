@@ -23,6 +23,7 @@ from PIL import Image
 
 import genesis as gs
 from genesis.constants import TEXTURE_MAP_TYPE
+from genesis.typing import PositiveVec2IType, PositiveVec3FType, UnitIntervalVec4Type
 
 from . import geom as gu, serialization
 from .cache import (
@@ -1557,13 +1558,13 @@ def _create_unit_sphere_impl(subdivisions):
 
 
 def create_sphere(
-    radius: float, subdivisions: int = 3, color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0)
+    radius: float, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
 ) -> trimesh.Trimesh:
     return create_ellipsoid(radii=(radius, radius, radius), subdivisions=subdivisions, color=color)
 
 
 def create_ellipsoid(
-    radii: np.ndarray | Sequence[float], subdivisions: int = 3, color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0)
+    radii: PositiveVec3FType, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
 ) -> trimesh.Trimesh:
     vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
     vertices = vertices * radii
@@ -1583,8 +1584,8 @@ def create_ellipsoid(
 def create_capsule(
     radius: float,
     height: float,
-    count: tuple[int, int] | None = None,
-    color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0),
+    count: PositiveVec2IType | None = None,
+    color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0),
 ) -> trimesh.Trimesh:
     mesh = trimesh.creation.capsule(height=height, radius=radius, count=count)
     if color is not None:
