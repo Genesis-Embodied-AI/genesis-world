@@ -217,8 +217,9 @@ class Collider:
             n_contacts_per_convex_pair = 8
         else:
             n_contacts_per_convex_pair = 5
-        # A terrain pair holds a contact patch on each face of a crease, as a pair of planes would
-        n_contacts_per_terrain_pair = 2 * n_contacts_per_convex_pair
+        # A terrain pair holds the contacts that best carry the wrench of the patches of all the faces it rests on, a
+        # cap that sizes the buffers (see func_reduce_contacts_by_wrench)
+        n_contacts_per_terrain_pair = 8
 
         # Nonconvex pairs and box-box pairs emit a whole contact ring or face patch, so they share a cap of their own,
         # which keeps the buffer of ordinary convex pairs small. Fewer points let parts of an extended patch drop out

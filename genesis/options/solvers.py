@@ -654,9 +654,10 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         Tolerance for the noslip solver. Defaults to 1e-6.
     friction_cone : gs.friction_cone, optional
         Contact friction cone model, trading numerical robustness for physical accuracy. 'gs.friction_cone.pyramidal'
-        (default) is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve
-        but paired with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone'
-        for the description of each model. Unsupported with the noslip solver or differentiable simulation.
+        is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve but paired
+        with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone' for the
+        description of each model. Unsupported with the noslip solver or differentiable simulation. Defaults to None,
+        resolving to 'elliptic' when 'contact_resolution' is 'signorini', which requires it, and 'pyramidal' otherwise.
     contact_resolution : gs.contact_resolution, optional
         How a contact's normal force and friction force are resolved against each other.
         'gs.contact_resolution.signorini' bounds friction against the normal force the contact has developed, so sliding
@@ -761,7 +762,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     ls_tolerance: PositiveFloat = 1e-2
     noslip_iterations: NonNegativeInt = 0
     noslip_tolerance: PositiveFloat = 1e-6
-    friction_cone: gs.friction_cone = gs.friction_cone.pyramidal
+    friction_cone: gs.friction_cone | None = None
     contact_resolution: gs.contact_resolution | None = None
     enable_torsional_friction: StrictBool = False
     enable_rolling_friction: StrictBool = False
@@ -812,6 +813,12 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
                 )
             # User did not explicitly request pruning, silently disable to guarantee mujoco compatibility
             self.contact_pruning_tolerance = None
+        if self.friction_cone is None:
+            self.friction_cone = (
+                gs.friction_cone.elliptic
+                if self.contact_resolution == gs.contact_resolution.signorini
+                else gs.friction_cone.pyramidal
+            )
         if self.friction_cone == gs.friction_cone.elliptic and self.noslip_iterations > 0:
             gs.raise_exception("The elliptic friction cone is not supported with the noslip solver.")
         if self.enable_rolling_friction and not self.enable_torsional_friction:

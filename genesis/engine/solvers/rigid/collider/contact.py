@@ -710,6 +710,175 @@ def func_contact_orthogonals(
 
 
 @qd.func
+def func_wrench_transfer(
+    pos: qd.types.vector(3),
+    normal: qd.types.vector(3),
+    pos_0: qd.types.vector(3),
+    normal_0: qd.types.vector(3),
+    pos_1: qd.types.vector(3),
+    normal_1: qd.types.vector(3),
+    origin: qd.types.vector(3),
+    metric: qd.types.matrix(3, 3),
+):
+    """Return the share of the second of two contacts carrying the force of a third, and the wrench this changes.
+
+    The force of the contact moves onto the segment between the other two, at its point nearest the contact, which
+    splits the force between them. Positions are measured relative to 'origin' in 'metric', the inverse of the second
+    moment of the support about it, so that the nearest point counts distances relative to the extent of the support
+    along them. A single other contact is passed twice. The changes of the force and of its moment about 'origin' that
+    carrying it so makes come after the share.
+    """
+    edge = pos_1 - pos_0
+    weight = gs.qd_float(0.0)
+    length_sqr = edge.dot(metric @ edge)
+    if length_sqr > 0.0:
+        weight = qd.min(1.0, qd.max(0.0, (pos - pos_0).dot(metric @ edge) / length_sqr))
+    force_error = normal - (1.0 - weight) * normal_0 - weight * normal_1
+    torque_error = (pos - origin).cross(normal) - (1.0 - weight) * (pos_0 - origin).cross(normal_0)
+    torque_error = torque_error - weight * (pos_1 - origin).cross(normal_1)
+    return weight, force_error, torque_error
+
+
+@qd.func
+def func_reduce_contacts_by_wrench(
+    tid: int,
+    n_con: int,
+    n_con_max: int,
+    contacts: qd.template(),
+    length_tolerance: float,
+    block_dim: qd.template(),
+):
+    """Remove the contacts whose removal loses the least wrench, down to a cap.
+
+    The contacts are the rows of a buffer spread over the lanes of a block (see su.qd_lane_vector_get), each holding the
+    position, the unit normal and the depth of a contact. Past 'n_con_max', the contact whose removal loses the least
+    goes next, its force carried by one or two of the contacts around it (see func_wrench_transfer): the least change of
+    the total wrench of the contacts removed so far, relative to the extent of the support of all the contacts along
+    each direction but never below 'length_tolerance', and the least depth that those miss, relative to the deepest
+    contact. The contacts left keep their order at the front of the buffer, and their number is returned.
+
+    The contacts left withstand the wrenches that all of them did as closely as their number allows. The total wrench
+    pairs the removals whose changes cancel, the two ends of a line of contact say, so that the contacts left stay
+    balanced. Contacts of zero depth carry no load at rest, so that they go before any contact pressed into the surface.
+    Every lane of the block calls it with the same arguments but 'tid'.
+    """
+    N_DONORS = qd.static(6)
+    # Costs closer than this to the least one tie, broken by the order of the contacts
+    TIE_BAND = qd.static(0.01)
+    n_rows = qd.static(contacts.n)
+
+    # The second moment of the contacts about their centroid, floored by the tolerance along every direction, measures
+    # the extent of the support along each direction, and its counterpart the extent across each axis, which a moment
+    # about that axis acts over, as the inertia of the contacts would
+    origin = qd.Vector.zero(gs.qd_float, 3)
+    depth_max = length_tolerance
+    for k in range(n_con):
+        contact = su.qd_lane_slot_read(contacts, k, block_dim)
+        origin = origin + qd.Vector([contact[0], contact[1], contact[2]]) / n_con
+        depth_max = qd.max(depth_max, contact[6])
+    moment = length_tolerance**2 * qd.Matrix.identity(gs.qd_float, 3)
+    for k in range(n_con):
+        contact = su.qd_lane_slot_read(contacts, k, block_dim)
+        arm = qd.Vector([contact[0], contact[1], contact[2]]) - origin
+        moment = moment + arm.outer_product(arm) / n_con
+    metric = moment.inverse()
+    metric_torque = (moment.trace() * qd.Matrix.identity(gs.qd_float, 3) - moment).inverse()
+
+    # The total change of the force and of its moment that the removed contacts made
+    force_removed = qd.Vector.zero(gs.qd_float, 3)
+    torque_removed = qd.Vector.zero(gs.qd_float, 3)
+    # The costs of the contacts each lane holds, and the changes of the wrench their removals make. A cost of 1e30
+    # stands for none, a finite sentinel under fast math.
+    costs = qd.Vector([1e30] * n_rows, dt=gs.qd_float)
+    changes = qd.Matrix.zero(gs.qd_float, n_rows, 6)
+    is_reducing = n_con > n_con_max
+    # The loop runs over the capacity of the buffer rather than over 'n_con', which it decrements: Metal reads a bound
+    # set from a local that the loop then changes at its latest value, so that a loop over 'n_con' stops halfway
+    for _ in range(n_rows * block_dim):
+        # The rows past the contacts left hold none on any lane, which every lane skips alike
+        n_live_rows = (n_con + block_dim - 1) // block_dim
+        if is_reducing:
+            # Each contact a lane holds is tried against its nearest contacts in position and normal, at the cost of the
+            # total change of the wrench and of its depth shortfall
+            for i_row in range(n_live_rows):
+                k_c = i_row * block_dim + tid
+                contact = su.qd_lane_local_get(contacts, i_row, block_dim)
+                pos = qd.Vector([contact[0], contact[1], contact[2]])
+                normal = qd.Vector([contact[3], contact[4], contact[5]])
+                donors = qd.Vector([0] * N_DONORS, dt=gs.qd_int)
+                distances = qd.Vector([1e30] * N_DONORS, dt=gs.qd_float)
+                for k in range(n_con):
+                    other = su.qd_lane_slot_read(contacts, k, block_dim)
+                    gap = qd.Vector([other[0], other[1], other[2]]) - pos
+                    distance = gap.dot(metric @ gap) + (qd.Vector([other[3], other[4], other[5]]) - normal).norm_sqr()
+                    k_insert = k
+                    if k != k_c:
+                        for i_d in qd.static(range(N_DONORS)):
+                            if distance < distances[i_d]:
+                                distance, distances[i_d] = distances[i_d], distance
+                                k_insert, donors[i_d] = donors[i_d], k_insert
+                # Every lane reads the donors of its own contact, which a shuffle hands out from the lanes holding them
+                # as they are needed, rather than copies of their rows that would spill to local memory
+                cost_row = gs.qd_float(1e30)
+                change_row = qd.Vector.zero(gs.qd_float, 6)
+                for i_d0 in range(N_DONORS):
+                    row_0 = su.qd_lane_slot_gather(contacts, donors[i_d0], block_dim)
+                    for i_d1 in range(i_d0, N_DONORS):
+                        row_1 = su.qd_lane_slot_gather(contacts, donors[i_d1], block_dim)
+                        if k_c < n_con and distances[i_d1] < 1e30:
+                            weight, force_error, torque_error = func_wrench_transfer(
+                                pos,
+                                normal,
+                                qd.Vector([row_0[0], row_0[1], row_0[2]]),
+                                qd.Vector([row_0[3], row_0[4], row_0[5]]),
+                                qd.Vector([row_1[0], row_1[1], row_1[2]]),
+                                qd.Vector([row_1[3], row_1[4], row_1[5]]),
+                                origin,
+                                metric,
+                            )
+                            shortfall = qd.max(0.0, contact[6] - (1.0 - weight) * row_0[6] - weight * row_1[6])
+                            force_total = force_removed + force_error
+                            torque_total = torque_removed + torque_error
+                            change = qd.sqrt(force_total.norm_sqr() + torque_total.dot(metric_torque @ torque_total))
+                            cost = change + shortfall / depth_max
+                            if cost < cost_row:
+                                cost_row = cost
+                                change_row = qd.Vector(
+                                    [force_error[j] for j in qd.static(range(3))]
+                                    + [torque_error[j] for j in qd.static(range(3))]
+                                )
+                su.qd_lane_local_set(costs, i_row, cost_row, block_dim)
+                su.qd_lane_local_set(changes, i_row, change_row, block_dim)
+
+            # The first contact whose cost ties with the least one goes. The tie band keeps the choice between contacts
+            # removed at nearly the same cost from switching with the rounding from one step to the next, which would
+            # move a contact back and forth and turn a geom at rest.
+            cost_min = gs.qd_float(1e30)
+            for i_row in range(n_live_rows):
+                cost_min = qd.min(cost_min, su.qd_lane_local_get(costs, i_row, block_dim))
+            if qd.static(block_dim > 1):
+                cost_min = su.qd_block_min(cost_min)
+            k_min = n_con
+            for i_row in range(n_live_rows):
+                k_c = i_row * block_dim + tid
+                if k_c < k_min and su.qd_lane_local_get(costs, i_row, block_dim) <= cost_min + TIE_BAND:
+                    k_min = k_c
+            if qd.static(block_dim > 1):
+                k_min = su.qd_block_min(k_min)
+            is_reducing = k_min < n_con
+            if is_reducing:
+                change = su.qd_lane_slot_read(changes, k_min, block_dim)
+                force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
+                torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
+                for k in range(k_min, n_con - 1):
+                    row = su.qd_lane_slot_read(contacts, k + 1, block_dim)
+                    su.qd_lane_slot_write(contacts, k, row, tid, block_dim)
+                n_con = n_con - 1
+                is_reducing = n_con > n_con_max
+    return n_con
+
+
+@qd.func
 def func_rotate_frame(
     pos: qd.types.vector(3), quat: qd.types.vector(4), contact_pos: qd.types.vector(3), qrot: qd.types.vector(4)
 ) -> tuple[qd.types.vector(3), qd.types.vector(4)]:
