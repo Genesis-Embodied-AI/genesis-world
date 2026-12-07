@@ -274,7 +274,7 @@ def test_smooth_primitive_rest_depth(show_viewer):
         capsule = scene.add_entity(
             gs.morphs.Capsule(
                 pos=(-0.8, 0.0, z + 0.03),
-                euler=(-77.0, 73.0, 90.0),
+                euler=(90.0, 77.0, 107.0),
                 height=0.2,
                 radius=0.03,
             ),

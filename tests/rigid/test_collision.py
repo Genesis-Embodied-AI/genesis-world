@@ -16,23 +16,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
-from .conftest import ellipsoid_mjcf
-
-
-def _capsule_mjcf_path(tmp_path, radius, length, name="capsule"):
-    mjcf = ET.Element("mujoco", model=name)
-    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body")
-    ET.SubElement(body, "geom", type="capsule", size=f"{radius} {0.5 * length}")
-    ET.SubElement(body, "joint", type="free")
-    path = tmp_path / f"{name}.xml"
-    ET.ElementTree(mjcf).write(path)
-    return str(path)
-
-
-def _ellipsoid_mjcf_path(tmp_path, semi_axes):
-    path = tmp_path / "ellipsoid.xml"
-    ET.ElementTree(ellipsoid_mjcf(semi_axes)).write(path)
-    return str(path)
 
 
 @pytest.mark.required("sparse")
@@ -170,7 +153,7 @@ def test_ellipsoid(xml_path, show_viewer):
     ],
 )
 @pytest.mark.parametrize("gjk_collision", [False, True])
-def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer, tmp_path):
+def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer):
     WORLD_TILT_ANGLE = 50.0
     HEIGHT = 0.02
     # The smooth-primitive characteristic length must be small enough to amplify the bias and make drift evident
@@ -309,21 +292,23 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
         # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
         # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
         # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
-        # contact). MuJoCo rejects an exact zero length so we use a tiny positive value.
+        # contact). The height of a capsule must be positive, so we use a tiny positive value.
         entity = scene.add_entity(
             morph=(
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, gs.EPS, name="capsule_v"),
+                gs.morphs.Capsule(
+                    height=gs.EPS,
+                    radius=SMOOTH_RADIUS,
                 ),
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, CYLINDER_HEIGHT, name="capsule_h"),
+                gs.morphs.Capsule(
+                    height=CYLINDER_HEIGHT,
+                    radius=SMOOTH_RADIUS,
                 ),
             )
         )
     else:  # if entity_kind == "ellipsoid":
         entity = scene.add_entity(
-            morph=gs.morphs.MJCF(
-                file=_ellipsoid_mjcf_path(tmp_path, ELLIPSOID_SEMI_AXES),
+            morph=gs.morphs.Ellipsoid(
+                radii=ELLIPSOID_SEMI_AXES,
             ),
         )
     scene.build(n_envs=N_ENVS)

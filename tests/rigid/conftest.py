@@ -1011,16 +1011,6 @@ def hinge_slide():
     return mjcf
 
 
-def ellipsoid_mjcf(semi_axes, body_name="obj", joint_name="root"):
-    a, b, c = semi_axes
-    mjcf = ET.Element("mujoco", model="ellipsoid")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name=body_name, pos="0 0 0.0")
-    ET.SubElement(body, "joint", name=joint_name, type="free")
-    ET.SubElement(body, "geom", type="ellipsoid", size=f"{a} {b} {c}")
-    return mjcf
-
-
 @pytest.fixture(scope="session")
 def general_actuator():
     """Generate an MJCF model with mixed actuator types: PD, general, and non-actuated."""
