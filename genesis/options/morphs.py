@@ -582,7 +582,7 @@ class Plane(Primitive):
     Parameters
     ----------
     pos : tuple, shape (3,), optional
-        The center position of the plane in meters. Defaults to (0.0, 0.0, 0.0).
+        A point the plane passes through, in meters. Defaults to (0.0, 0.0, 0.0).
     euler : tuple, shape (3,), optional
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
