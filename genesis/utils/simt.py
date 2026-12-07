@@ -193,6 +193,35 @@ def qd_lane_slot_read(values: qd.template(), k: int, block_dim: qd.template()):
 
 
 @qd.func
+def qd_lane_slot_gather(values: qd.template(), k: int, block_dim: qd.template()):
+    """Read a slot of a buffer spread over the lanes of a block, each lane naming a slot of its own.
+
+    The slot read is k, a scalar for a vector and a row for a matrix (see qd_lane_local_get). See qd_lane_vector_get for
+    the layout. Every lane of the block must call it, unlike qd_lane_slot_read, whose slot is the same on every lane.
+    """
+    if qd.static(len(values.get_shape()) == 2):
+        row = values[0, :]
+        if qd.static(block_dim > 1):
+            for i_k in qd.static(range(values.n)):
+                row_k = qd.Vector([qd_block_shuffle(values[i_k, j], k % block_dim) for j in qd.static(range(values.m))])
+                if i_k == k // block_dim:
+                    row = row_k
+        else:
+            row = qd.Vector([values[k, j] for j in qd.static(range(values.m))])
+        return row
+    else:
+        value = values[0]
+        if qd.static(block_dim > 1):
+            for i_k in qd.static(range(values.n)):
+                value_k = qd_block_shuffle(values[i_k], k % block_dim)
+                if i_k == k // block_dim:
+                    value = value_k
+        else:
+            value = values[k]
+        return value
+
+
+@qd.func
 def qd_lane_slot_write(values: qd.template(), k: int, value, tid: int, block_dim: qd.template()):
     """Replace in place a slot of a buffer spread over the lanes of a block, on the lane holding it.
 
