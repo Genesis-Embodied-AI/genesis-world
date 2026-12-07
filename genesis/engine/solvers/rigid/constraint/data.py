@@ -41,8 +41,6 @@ NOSLIP_COOPERATIVE = "noslip_cooperative"
 HIBERNATION = "hibernation"
 # The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_slot_idx)
 RCM = "rcm"
-# The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
-CONTACT_GROUPING = "contact_grouping"
 # The work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
 # The graph-mode cursor of the multi-block above-cap Cholesky factor (see _kernel_solve_above_cap_graph)
@@ -91,10 +89,9 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # sweep. It has no safe uncomputed default (0 truncates), so only the CPU per-island path reads it.
     dofs_envelope_col_start: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dofs_envelope_row_last: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # Contact lists of the islands, for the CPU skyline reorder (see rcm_trees_slot_idx). contacts_idx also carries the
-    # input order of the cooperative contact sort (see func_sort_contacts_coop_per_env in island.py).
+    # Contact lists of the islands, for the CPU skyline reorder (see rcm_trees_slot_idx)
     contact_slices: IslandSlices = field(labels=RCM)
-    contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, CONTACT_GROUPING))
+    contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=RCM)
     row_slices: IslandSlices
     rows_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Island of each row, -1 for one touching no island

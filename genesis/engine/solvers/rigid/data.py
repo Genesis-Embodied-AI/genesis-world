@@ -310,7 +310,6 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # The wrench the other solvers apply the links during a substep, which the next substep consumes
     cfrc_external_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
     cfrc_external_vel: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
-    contact_force: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     # Hibernation: is_hibernated flags a sleeping link, n_settled_steps counts the consecutive substeps an awake link
     # has spent below the hibernation speed tolerance, up to hibernation_min_steps (see func_count_settled_step), zero
     # again the step it exceeds the tolerance or wakes.

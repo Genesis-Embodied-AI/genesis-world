@@ -2707,6 +2707,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
         return links_acc
 
+    def get_links_net_contact_force(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
+        """Return the net force the contacts apply to each link, the sum of the forces of the contacts it takes part in.
+
+        None after a change of the state or of the model in one of the environments read, until the next step solves the
+        contact forces anew. The forces of every link are computed once between two changes of the contacts, and shared
+        by the reads asking for no copy.
+        """
+        tensor = self.collider.get_links_net_contact_force(envs_idx if self.n_envs > 0 else None)
+        if tensor is None:
+            return None
+        if self.n_envs == 0:
+            tensor = tensor[(0, *indices_to_mask(links_idx, boolean_mask=False))]
+        else:
+            tensor = tensor[indices_to_mask(envs_idx, links_idx, boolean_mask=False)]
+        return tensor.clone() if copy else tensor
+
     def get_links_acc_ang(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         tensor = qd_to_torch(self.dyn_state.links.cacc_ang, envs_idx, links_idx, transpose=True, copy=copy)
         return tensor if tensor is None or self.n_envs > 0 else tensor[0]

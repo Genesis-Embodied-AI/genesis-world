@@ -1390,13 +1390,12 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 for geom in self.rigid_solver.geoms
                 if (geom.contype or geom.conaffinity) and geom.idx != ground_geom_idx
             ]
-            geom_pair_idx = qd_to_numpy(self.rigid_solver.collider.collider_info.geom_pair_idx, transpose=True)
+            geom_pair_idx = self.rigid_solver.collider.geom_pair_idx
             # An empty selection keeps its integer type to index the table
             geoms_idx = np.array([geom.idx for geom in volume_geoms], dtype=gs.np_int)
             pairs_idx = geom_pair_idx[np.ix_(geoms_idx, geoms_idx)]
             assert (np.diagonal(pairs_idx) == -1).all()
-            # The table only fills the entry of each pair whose first geom is the lower one
-            is_paired = ((pairs_idx >= 0) | (pairs_idx.T >= 0)).any(axis=-1)
+            is_paired = (pairs_idx >= 0).any(axis=-1)
             rigid_rigid_geoms = [geom for geom, is_geom_paired in zip(volume_geoms, is_paired) if is_geom_paired]
             self._has_rigid_rigid_contact = len(rigid_rigid_geoms) > 0
             has_tet_contact |= self._has_rigid_rigid_contact
@@ -7285,7 +7284,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         geoms_n_tets = np.zeros(rigid_solver.n_geoms, dtype=gs.np_int)
         for volume in rigid_volumes:
             geoms_n_tets[volume.geom_idx] = len(volume.elems)
-        geoms_is_pair = (geom_pair_idx >= 0) | (geom_pair_idx.T >= 0)
+        geoms_is_pair = geom_pair_idx >= 0
         n_pairs_max = int(np.triu(np.outer(geoms_n_tets, geoms_n_tets) * geoms_is_pair, k=1).sum())
         max_contacts, max_candidates = get_contact_capacities(options, n_pairs_max, n_pairs_max)
         self.max_contact_candidates_batch = max_candidates * rigid_solver.n_envs_

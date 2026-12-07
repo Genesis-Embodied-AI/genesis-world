@@ -203,11 +203,13 @@ class Tracker:
 
 
 class TrackedCache:
-    """Values computed from some tracked arrays, kept until a change of the arrays makes them stale.
+    """Values computed from some tracked arrays in every environment, kept until a change of the arrays.
 
     The values are dropped after a write of one of the arrays, a commit, or a change of a category one of them is
-    invalidated by (see 'field'). They are read as None while one of the arrays is neither fresh nor refreshable, as a
-    copy to the host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand.
+    invalidated by (see 'field'), whatever the environments it reaches. A read names the environments it reads, and the
+    values are read as None while one of the arrays is neither fresh nor refreshable in one of them, as a copy to the
+    host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand. The values are kept
+    only while the arrays are fresh in every environment.
 
     Parameters
     ----------
@@ -229,10 +231,18 @@ class TrackedCache:
         self._n_commits = self._log._n_commits
         self._values: dict[Any, Any] = {}
 
-    def get(self) -> dict[Any, Any] | None:
+    def get(self, envs_idx: IndexType | None = None) -> dict[Any, Any] | None:
         """Return the values kept since the arrays last changed, by key, None while one of the arrays is stale.
 
-        The values stored in the dict are kept until the next change of the arrays.
+        The values stored in the dict are kept until the next change of the arrays, and the dict is new at each read
+        while one of the arrays is stale in some environment.
+
+        Parameters
+        ----------
+        envs_idx : IndexType | None, optional
+            The environments read, in which the arrays must be fresh, all of them for None. A read of some environments
+            alone synchronizes the device while one of the arrays is stale in some environment (see
+            'ChangeLog.is_fresh'). Defaults to None.
         """
         log = self._log
         if self._tracker.pull() is not None or self._n_commits != log._n_commits:
@@ -244,12 +254,16 @@ class TrackedCache:
         # The values were stored while the arrays were fresh, which they stay until a change the tracker reports
         if self._values and not _LAUNCH_TRACKER.is_suspended:
             return self._values
+        is_fresh = True
         for array in self._arrays:
             read = _ARRAY_READERS.get(array)
             if read is not None and not read():
-                return None
-        # The launches of an untracked block write the arrays without recording it (see 'untracked_launches')
-        return {} if _LAUNCH_TRACKER.is_suspended else self._values
+                if envs_idx is None or not read(envs_idx):
+                    return None
+                is_fresh = False
+        # The values computed while some environment is stale hold for the environments read alone, and the launches of
+        # an untracked block write the arrays without recording it (see 'untracked_launches'), so neither is kept.
+        return self._values if is_fresh and not _LAUNCH_TRACKER.is_suspended else {}
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:

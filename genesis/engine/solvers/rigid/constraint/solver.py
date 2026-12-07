@@ -23,7 +23,6 @@ from genesis.grad.bridge import no_grad, replayed_by
 from genesis.utils.data import DataItem, eoa, iter_data
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, qd_to_numpy, qd_to_torch
 
-from ..collider.contact import func_add_contacts_force_to_links_per_env
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
 from .island import (
@@ -34,8 +33,6 @@ from .island import (
     func_group_rows_by_island_coop_per_env,
     func_group_rows_by_island_per_env,
     func_reorder_island_dofs_per_env,
-    func_sort_contacts_coop_per_env,
-    func_sort_contacts_per_env,
 )
 
 
@@ -223,7 +220,6 @@ class ConstraintSolver:
                 noslip_cooperative=not config.enable_cooperative_noslip,
                 hibernation=not solver._use_hibernation,
                 rcm=not config.sparse_solve,
-                contact_grouping=not (config.sparse_solve or config.enable_cooperative_constraint_kernels),
                 tiled_island_seed=not (config.enable_tiled_island_seed and not config.is_single_island),
                 multiblock_above_cap=not config.enable_multiblock_island_factor,
                 backward=not solver._requires_grad,
@@ -1605,7 +1601,7 @@ def kernel_add_equality_constraints(
 
 
 @qd.func
-def _func_sort_contacts_and_build_islands(
+def _func_build_islands(
     dyn_state: DynState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
@@ -1613,15 +1609,13 @@ def _func_sort_contacts_and_build_islands(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Build the island partition of every env and order its live contacts (see add_inequality_constraints) in one
-    launch.
+    """Build the island partition of every env.
 
-    Where the cooperative kernels run, a block serves each env: the lanes build the partition together
-    (func_build_islands_coop_per_env), then sort together (func_sort_contacts_coop_per_env); elsewhere one thread per
-    env does both. Both ways give the same partition and order. The build comes first: waking a struck sleeper promotes
-    its kept contacts among the live ones, which the sort then orders with the rest. A single-island scene writes its
-    partition outright (func_build_single_island_per_env), off the CPU skyline path and in every env where
-    nothing sleeps.
+    Where the cooperative kernels run, a block serves each env and its lanes build the partition together
+    (func_build_islands_coop_per_env). Elsewhere one thread per env builds it. Both ways give the same partition.
+    Waking a struck sleeper promotes its kept contacts among the live ones (see func_promote_woken_contacts_per_env). A
+    single-island scene writes its partition outright (func_build_single_island_per_env), off the CPU skyline path and
+    in every env where nothing sleeps.
     """
     B = constraint_state.jac.shape[2]
     # Under hibernation the trivial partition serves the envs where nothing sleeps, the full build the others
@@ -1636,7 +1630,7 @@ def _func_sort_contacts_and_build_islands(
             constraint_state.island.factor_worklist_n_islands[i_class] = 0
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         BLOCK_DIM = qd.static(32)
-        qd.loop_config(name="sort_contacts_and_build_islands", block_dim=BLOCK_DIM)
+        qd.loop_config(name="build_islands", block_dim=BLOCK_DIM)
         for i_b, tid in qd.ndrange(B, BLOCK_DIM):
             if qd.static(has_trivial_partition):
                 is_partition_trivial = True
@@ -1653,18 +1647,13 @@ def _func_sort_contacts_and_build_islands(
                 func_build_islands_coop_per_env(
                     i_b, tid, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
-            qd.simt.block.sync()
-            func_sort_contacts_coop_per_env(i_b, tid, dyn_state, collider_state, constraint_state)
-            qd.simt.block.sync()
             if qd.static(not rigid_config.is_single_island):
                 i_island = tid
                 while i_island < constraint_state.island.n_islands[i_b]:
                     func_append_factor_worklist_per_island(i_b, i_island, constraint_state, rigid_config)
                     i_island = i_island + BLOCK_DIM
     else:
-        qd.loop_config(
-            name="sort_contacts_and_build_islands", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        )
+        qd.loop_config(name="build_islands", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
         for i_b in range(B):
             if qd.static(has_trivial_partition):
                 is_partition_trivial = True
@@ -1681,13 +1670,6 @@ def _func_sort_contacts_and_build_islands(
                 func_build_islands_per_env(
                     i_b, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
-            func_sort_contacts_per_env(
-                i_b,
-                collider_state.n_contacts_hibernated[i_b],
-                collider_state.n_contacts[i_b],
-                dyn_state,
-                collider_state,
-            )
             if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
                 func_reorder_island_dofs_per_env(i_b, collider_state, constraint_state, rigid_info)
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
@@ -1732,15 +1714,11 @@ def func_add_inequality_constraints(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    # Order the contacts deterministically BEFORE assembling the contact constraints below: the rows of a contact follow
-    # its position i_c_ in contact_sort_idx, so fixing that order here makes both the solve order and get_contacts
-    # deterministic despite the racy atomic_add narrowphase layout. Done here rather than in the collider (which has no
-    # notion of constraints) or in kernel_solve_init (too late, the contacts being consumed just below). The collider's
-    # compacted contact_sort_idx is sorted in place. The island partition of the env rides the same launch (see
-    # _func_sort_contacts_and_build_islands), the row grouping it feeds waiting for the rows, in kernel_solve_init.
-    _func_sort_contacts_and_build_islands(
-        dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
-    )
+    # The rows of a contact follow its position i_c_ in contact_sort_idx, which the detection fixed (see
+    # func_clamp_prune_contacts), so the solve order is deterministic despite the racy atomic_add narrowphase layout.
+    # The island partition comes first, since its wake-ups promote the kept contacts of the sleepers among the live
+    # ones. The row grouping it feeds waits for the rows, in kernel_solve_init.
+    _func_build_islands(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     func_add_frictionloss_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
     if qd.static(rigid_config.enable_collision):
@@ -6259,13 +6237,7 @@ def func_update_contact_force(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    B = dyn_state.links.contact_force.shape[1]
-
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(
-        *dyn_state.links.contact_force.shape, axes=qd.static(eoa(dyn_state.links.contact_force))
-    ):
-        dyn_state.links.contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+    B = collider_state.n_contacts.shape[0]
 
     # A kept contact of a sleeper (see n_contacts_hibernated in collider/data.py) has no row and keeps the force of the
     # last solve it took part in, so a resting sleeper keeps reporting the support force it is at rest under. Each awake
@@ -6297,13 +6269,11 @@ def func_update_contact_force(
                 if qd.static(rigid_config.enable_torsional_friction):
                     collider_state.contact_data.torque[i_c, i_b] = torque
 
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(B):
-        func_add_contacts_force_to_links_per_env(i_b, dyn_state, collider_state)
-
-        # The settled islands fall asleep here, once the solve has written the forces their contacts and dofs keep
-        # reporting for as long as they sleep, and before the integration skips their dofs.
-        if qd.static(rigid_config.use_hibernation):
+    # The settled islands fall asleep here, once the solve has written the forces their contacts and dofs keep reporting
+    # for as long as they sleep, and before the integration skips their dofs.
+    if qd.static(rigid_config.use_hibernation):
+        qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+        for i_b in range(B):
             for i_island in range(constraint_state.island.n_islands[i_b]):
                 func_hibernate_island_if_settled(
                     i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config

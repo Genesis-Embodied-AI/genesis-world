@@ -49,6 +49,7 @@ from .contact import (
     kernel_collider_get_contact_points_padded,
     kernel_collider_get_contacts,
     kernel_collider_reset,
+    kernel_get_links_net_contact_force,
     kernel_masked_collider_clear,
     kernel_masked_collider_reset,
     kernel_set_upstream_grad,
@@ -164,6 +165,20 @@ class Collider:
             _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, TrackedCache(*contact_points_arrays)),
             _ContactsCache(contact_forces_keys, contact_forces_arrays, TrackedCache(*contact_forces_arrays)),
         )
+        # The net contact force of every link (see 'get_links_net_contact_force'), which follows the forces of the
+        # contacts and the links they pair
+        self._links_net_contact_force_cache = TrackedCache(
+            n_contacts, contact_sort_idx, contact_data.link_a_idx, contact_data.link_b_idx, contact_data.force
+        )
+
+    @property
+    def geom_pair_idx(self) -> np.ndarray:
+        """The index of the valid geom pair of every two geoms, -1 for the geoms that never collide, read-only.
+
+        The table is symmetric, so a pair finds its index in whichever order its geoms come. It is computed on the host
+        from the descriptions alone, so that it is known before anything is allocated on the device.
+        """
+        return self._geom_pair_idx
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -249,8 +264,9 @@ class Collider:
         # one of 3 collinear points being the smallest case, so the pass is compiled in whenever some pair of links can
         # emit 3 contacts, and leaves every contact as it is otherwise. Nonconvex geoms and terrain emit many contacts
         # per pair through their vertex-based narrowphase. A convex pair emits several through multi-contact detection
-        # or a box specialization, unless it holds a sphere or an ellipsoid, which leaves it a single point. Outside
-        # performance mode the pass is always compiled in, being a no-op wherever it would be left out.
+        # or a box specialization, unless it holds a sphere or an ellipsoid, which leaves it a single point. A disabled
+        # prune leaves the pass out too. Outside performance mode the pass is always compiled in, being a no-op wherever
+        # it would be left out.
         self._geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=gs.np_int)
         self._geoms_type = np.array([geom.type for geom in self._solver.geoms])
         self._links_n_geoms = np.bincount(self._geoms_link_idx, minlength=self._solver.n_links_)
@@ -266,6 +282,9 @@ class Collider:
             _, _, links_pair_idx, _ = unique_rows(pairs_link_idx)
             links_pair_n_contacts = np.bincount(links_pair_idx, weights=np.where(is_multi_point_pair, 3, 1))
             has_prunable_contacts = bool(links_pair_n_contacts.max() >= 3)
+        has_prunable_contacts = has_prunable_contacts and (
+            gs.use_ndarray or self._solver._options.contact_pruning_tolerance is not None
+        )
 
         self.collider_config = ColliderConfig(
             n_gpu_cores=get_gpu_core_count(),
@@ -402,6 +421,11 @@ class Collider:
         self._init_verts_spatial_grid()
         self._init_terrain_state()
 
+        # The cooperative kernel, a block of warps per env, beats the kernel of one thread per env only while the GPU
+        # keeps spare occupancy: past half the cores in envs, the launch oversubscribes the SMs and the other one wins.
+        # It runs whether the contacts are pruned or not, for the sort of the contacts of each env it ends with.
+        self._is_coop_prune = gs.backend != gs.cpu and self._solver.n_envs_ <= 0.5 * self.collider_config.n_gpu_cores
+
         # Initialize [state], which stores every data that are may be updated at every single simulation step
         config = self._solver.rigid_config
         self.collider_state = ColliderState(
@@ -420,6 +444,7 @@ class Collider:
                 (ColliderState.contact_sort_key, ColliderState.diff_contact_input): True,
                 "warm_start": True,
                 "pruning": True,
+                "coop_sort": True,
             },
             unused=dict(
                 box_box=not config.box_box_detection,
@@ -429,18 +454,10 @@ class Collider:
                 perturbed=not (self._is_split_narrowphase and not self._solver._options.enable_contact_patch),
                 pruning=not self.collider_config.has_prunable_contacts,
                 torsional_friction=not config.enable_torsional_friction,
+                # The cooperative kernel alone runs the cooperative sort (see func_clamp_prune_contacts_coop)
+                coop_sort=not self._is_coop_prune,
             ),
             requires_grad=config.requires_grad,
-        )
-
-        # The warp-per-env cooperative dedup kernel beats the one-env-per-thread fused kernel only while the GPU keeps
-        # spare occupancy: past half the cores in envs, the launch oversubscribes the SMs and the fused kernel wins.
-        self._use_coop_dedup = (
-            gs.backend != gs.cpu
-            and not self._solver.rigid_config.requires_grad
-            and self.collider_config.has_prunable_contacts
-            and (self._solver._options.contact_pruning_tolerance or 0.0) > 0.0
-            and self._solver.n_envs_ <= 0.5 * self.collider_config.n_gpu_cores
         )
 
     def _compute_geom_pair_idx(self):
@@ -723,6 +740,7 @@ class Collider:
         geom_pair_idx = np.full((n_geoms, n_geoms), fill_value=-1, dtype=gs.np_int)
         geom_pair_idx[row[valid_indices], col[valid_indices]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
         geom_pair_idx[col[valid_indices], row[valid_indices]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
+        geom_pair_idx.flags.writeable = False
 
         valid_geom_pairs = np.stack([row[valid_indices], col[valid_indices]], axis=1).astype(gs.np_int)
 
@@ -989,7 +1007,7 @@ class Collider:
             self.gjk.gjk_config,
             self._n_valid_geom_pairs > 0,
             self._is_split_narrowphase,
-            self._use_coop_dedup,
+            self._is_coop_prune,
             self._solver._errno,
         )
 
@@ -1045,6 +1063,22 @@ class Collider:
                     for array in value if isinstance(value, (tuple, list)) else (value,):
                         array.flags.writeable = False
         return contact_data
+
+    def get_links_net_contact_force(self, envs_idx=None) -> torch.Tensor | None:
+        """Return the net force the contacts apply to every link in every environment, None while the forces are stale.
+
+        The forces must be fresh in the environments 'envs_idx' alone, all of them for None, those of the others being
+        left as the contacts stand. The tensor is shared by every read until the contacts change, so a caller handing it
+        out copies it first.
+        """
+        results = self._links_net_contact_force_cache.get(envs_idx)
+        if results is None:
+            return None
+        if "force" not in results:
+            tensor = torch.empty((self._solver.n_envs_, self._solver.n_links_, 3), dtype=gs.tc_float, device=gs.device)
+            kernel_get_links_net_contact_force(tensor, self.collider_state, self._solver.rigid_config)
+            results["force"] = tensor
+        return results["force"]
 
     def _get_contacts_fields(
         self,
@@ -1290,14 +1324,14 @@ def func_detection(
     gjk_config: qd.template(),
     has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
-    coop_dedup: qd.template(),
+    coop_prune: qd.template(),
     errno: qd.Tensor,
 ):
     """Run the broad phase, the narrow phase and the contact pruning on the geom boxes of the forward kinematics.
 
     has_valid_geom_pairs is False when no geom pair can collide, in which case nothing runs. split_narrowphase runs the
-    convex narrow phase as a contact 0 pass followed by a multi-contact pass, on their own scratch states. coop_dedup
-    prunes the contacts cooperatively.
+    convex narrow phase as a contact 0 pass followed by a multi-contact pass, on their own scratch states. coop_prune
+    clamps, prunes and sorts the contacts of each env cooperatively.
     """
     if qd.static(has_valid_geom_pairs):
         func_broad_phase(
@@ -1398,8 +1432,10 @@ def func_detection(
                 collider_config,
                 errno,
             )
-        if qd.static(coop_dedup):
-            func_clamp_prune_contacts_coop(dyn_state, collider_state, dyn_info, rigid_info, collider_info, errno)
+        if qd.static(coop_prune):
+            func_clamp_prune_contacts_coop(
+                dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+            )
         else:
             func_clamp_prune_contacts(
                 dyn_state, collider_state, rigid_info, collider_info, rigid_config, collider_config, errno
@@ -1469,7 +1505,7 @@ def kernel_detection(
     gjk_config: qd.template(),
     has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
-    coop_dedup: qd.template(),
+    coop_prune: qd.template(),
     errno: qd.Tensor,
 ):
     """Detect the collisions of every environment, captured as one graph."""
@@ -1496,6 +1532,6 @@ def kernel_detection(
         gjk_config=gjk_config,
         has_valid_geom_pairs=has_valid_geom_pairs,
         split_narrowphase=split_narrowphase,
-        coop_dedup=coop_dedup,
+        coop_prune=coop_prune,
         errno=errno,
     )

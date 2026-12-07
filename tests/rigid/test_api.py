@@ -158,6 +158,7 @@ def test_data_accessor(n_envs, batched, tol):
     scene.step()
     for arg1_max, arg2_max, getter_or_spec, setter, qd_data in (
         (gs_s.n_links, n_envs, gs_s.get_links_acc, None, None),
+        (gs_s.n_links, n_envs, gs_s.get_links_net_contact_force, None, None),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_control_force, None, gs_s.dyn_state.dofs.qf_applied),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_force, None, gs_s.dyn_state.dofs.force),
         (gs_robot.n_links, n_envs, gs_robot.get_links_acc, None, None),

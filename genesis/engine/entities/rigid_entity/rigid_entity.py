@@ -3154,11 +3154,11 @@ class RigidEntity(KinematicEntity):
         -------
         entity_links_force : torch.Tensor | None, shape (n_links, 3) or (n_envs, n_links, 3)
             The net force applied on each links due to direct external contacts.
-            None after a change of the state or of the model, until the next step computes it anew.
+            None after a change of the state or of the model in one of the environments read, until the next step
+            computes it anew.
         """
-        links_idx = slice(self.link_start, self.link_end)
-        tensor = qd_to_torch(self._solver.dyn_state.links.contact_force, envs_idx, links_idx, transpose=True, copy=True)
-        return tensor if tensor is None or self._solver.n_envs > 0 else tensor[0]
+        links_idx = self._get_global_idx(None, self.n_links, self._link_start, unsafe=True)
+        return self._solver.get_links_net_contact_force(links_idx, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- friction ---------------------------------------
