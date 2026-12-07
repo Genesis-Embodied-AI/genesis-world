@@ -547,7 +547,8 @@ class ReplayRecord:
         self._i_call = 0
         token = _REPLAY_RECORD.set(self)
         try:
-            with recorded_cleanings(self._substeps_cleanings[i_substep], run_replayed=_run_unrecorded):
+            # A replay consumes the cleanings it runs, and the backward pass replays a substep twice
+            with recorded_cleanings(dict(self._substeps_cleanings[i_substep]), run_replayed=_run_unrecorded):
                 yield
         finally:
             _REPLAY_RECORD.reset(token)

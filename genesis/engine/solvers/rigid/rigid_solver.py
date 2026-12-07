@@ -2457,8 +2457,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         Each write holds the name of the argument holding the indices it reached, None for every link, the indices
         and the environments (see 'ChangeLog.register_cleaner'). The step acts on awake bodies alone, so a state written
-        to a sleeping body counts once it wakes, before the next step reads it. A fixed link never sleeps: a write of it
-        wakes the links resting on or constrained to it, which would stay asleep where it was otherwise.
+        to a sleeping body counts once it wakes, before the next step reads it. A write of a link also wakes the links
+        resting on or constrained to it, which would stay asleep where it was otherwise, such as those a fixed link holds,
+        which never sleeps.
         """
         for name, items_idx, envs_idx in writes:
             name = name or "links_idx"
@@ -2470,20 +2471,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             _, items_idx, envs_idx = self._sanitize_io_variables(
                 None, items_idx, n_items, name, envs_idx, skip_allocation=True
             )
-            links_is_fixed = (
-                [self.links[i_l].is_fixed for i_l in items_idx.tolist()] if name == "links_idx" else [False]
+            kernel_wake_up(
+                items_idx,
+                envs_idx,
+                self.dyn_state,
+                self.constraint_solver.constraint_state,
+                self.dyn_info,
+                self.rigid_info,
+                self.rigid_config,
             )
-            if not all(links_is_fixed):
-                kernel_wake_up(
-                    items_idx,
-                    envs_idx,
-                    self.dyn_state,
-                    self.constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                )
-            if any(links_is_fixed):
+            if name == "links_idx":
                 kernel_wake_up_entities_held_by_links(
                     items_idx,
                     envs_idx,
