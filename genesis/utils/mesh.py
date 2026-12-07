@@ -1557,14 +1557,7 @@ def _create_unit_sphere_impl(subdivisions):
 
 
 def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
-    vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
-    vertices = vertices * radius
-    visual = trimesh.visual.ColorVisuals()
-    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
-    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
-    mesh._cache.id_set()
-    mesh._cache.cache.update(attrs)
-    return mesh
+    return create_ellipsoid(radii=(radius, radius, radius), subdivisions=subdivisions, color=color)
 
 
 def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
@@ -1582,8 +1575,8 @@ def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
     return mesh
 
 
-def create_capsule(radius, height, color=(1.0, 1.0, 1.0, 1.0)):
-    mesh = trimesh.creation.capsule(height=height, radius=radius)
+def create_capsule(radius, height, count=None, color=(1.0, 1.0, 1.0, 1.0)):
+    mesh = trimesh.creation.capsule(height=height, radius=radius, count=count)
     mesh.visual.vertex_colors = color_f32_to_u8(color)
     return mesh
 

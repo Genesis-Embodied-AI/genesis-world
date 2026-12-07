@@ -181,10 +181,10 @@ class Primitive(Morph):
     """
     Base class of the parametric shapes: box, sphere, cylinder, capsule, ellipsoid and plane.
 
-    A primitive is centered on `pos`, and the axis of a cylinder or a capsule is its local z-axis. A rigid entity
-    collides with the exact shape, and its mass and inertia come from closed-form expressions, so a primitive is both
-    cheaper and more accurate than a mesh of the same shape. The FEM solver tetrahedralizes a primitive, and the
-    particle solvers fill its volume with particles.
+    A primitive is centered on `pos`, and the axis of a cylinder or a capsule is its local z-axis. A rigid entity takes
+    the mass and inertia of a primitive from closed-form expressions, and collides with its exact surface wherever the
+    other geom is convex. The FEM solver tetrahedralizes a primitive, and the particle solvers fill its volume with
+    particles.
 
     Note
     ----
