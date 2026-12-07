@@ -75,7 +75,6 @@ def test_generation(geom_mode, show_viewer):
         cell_size=TERRAIN_SIZE / len(TERRAIN_PATTERN) / SUBTERRAIN_GRID_SIZE,
         height_field=terrain.TiledHeightField(TERRAIN_PATTERN),
     )
-    # FIXME: Collision detection is very unstable for 'stepping_stones' pattern.
     terrain_entity = scene.add_entity(
         morph=gs.morphs.Terrain(**terrain_kwargs),
     )
