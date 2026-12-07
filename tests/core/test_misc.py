@@ -580,6 +580,18 @@ def test_solver_state_change_trackers(show_viewer):
     scene.step()
     assert not solver.changelog.is_modified()
     assert geometry_tracker.pull().envs is None
+    dynamics_tracker.pull()
+
+    # The external wrench changes INPUT alone, and leaves the quantities derived from the state as they were
+    links_acc = cube.get_links_acc()
+    input_tracker = solver.changelog.track(StateChange.INPUT)
+    input_tracker.pull()
+    cube.base_link.apply_external_wrench(force=[0.0, 0.0, 1.0], torque=[0.0, 0.0, 1.0])
+    assert input_tracker.pull().changes == frozenset({StateChange.INPUT})
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull() is None
+    assert_equal(cube.get_links_acc(), links_acc)
+    assert not solver.changelog.is_modified()
 
     # A whole-state restore reaches every environment
     scene.reset()

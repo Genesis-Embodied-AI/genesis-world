@@ -1,3 +1,4 @@
+import contextlib
 import dataclasses
 import operator
 import weakref
@@ -14,7 +15,7 @@ with lazy_imports():
     import quadrants as qd
 
     import genesis as gs
-    from genesis.engine.state_change import no_read_guard
+    from genesis.engine.state_change import _LaunchTracker, no_read_guard
     from genesis.grad.bridge import LaunchRecorder
     from genesis.utils.misc import qd_to_torch
 
@@ -31,13 +32,22 @@ def step_overwrites(backend, monkeypatch):
         yield
         return
 
-    insert, entry, reverse, exit_ = operator.attrgetter("insert", "entry", "reverse", "__exit__")(LaunchRecorder)
+    insert, entry, reverse, exit_, paused = operator.attrgetter("insert", "entry", "reverse", "__exit__", "paused")(
+        LaunchRecorder
+    )
     # Per recorder, released with it since a later one may take its identity: the arrays its closed entries used, the
     # values before its open entry, the launches of that entry, and the entry itself.
     arrays_used, values_before, launches_open, entry_open = (weakref.WeakKeyDictionary() for _ in range(4))
     overwrites = set()
-    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record
+    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record, nor
+    # the launches a recorder leaves out of its entries (see 'LaunchRecorder.paused')
     is_copying = False
+    recorders_paused = weakref.WeakSet()
+    # The reversal of a recorder puts the arrays back as its launches found them, which the change log takes as they
+    # are, so a launch it tracks during the reversal is reported (see 'LaunchRecorder.reverse')
+    tracker_insert = _LaunchTracker.insert
+    n_reversals = 0
+    launches_tracked = set()
 
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
@@ -85,6 +95,9 @@ def step_overwrites(backend, monkeypatch):
         nonlocal is_copying
         if is_copying:
             return
+        if recorder in recorders_paused:
+            insert(recorder, kernel, args)
+            return
         # A launch may trigger launches of its own as it is inserted, such as the refresh of a derived array it reads,
         # which run before it as entries of their own (see 'genesis.engine.state_change'), so the values before it are
         # taken once they are done, and its entry is the one its insertion leaves last.
@@ -102,13 +115,32 @@ def step_overwrites(backend, monkeypatch):
         is_copying = False
         launches_open.setdefault(recorder, []).append((kernel, args))
 
+    @contextlib.contextmanager
+    def checked_paused(recorder):
+        recorders_paused.add(recorder)
+        try:
+            with paused(recorder):
+                yield
+        finally:
+            recorders_paused.discard(recorder)
+
     def checked_entry(recorder, *args, **kwargs):
         close_entry(recorder)
         return entry(recorder, *args, **kwargs)
 
     def checked_reverse(recorder, *args, **kwargs):
+        nonlocal n_reversals
         close_entry(recorder)
-        return reverse(recorder, *args, **kwargs)
+        n_reversals += 1
+        try:
+            return reverse(recorder, *args, **kwargs)
+        finally:
+            n_reversals -= 1
+
+    def checked_tracker_insert(tracker, kernel, args):
+        if n_reversals and (not tracker.is_suspended or tracker.is_refreshing):
+            launches_tracked.add(kernel.func.__name__)
+        return tracker_insert(tracker, kernel, args)
 
     # A recorder of the calls between two steps is exited after each call, before the step runs unrecorded
     def checked_exit(recorder, *args):
@@ -119,8 +151,11 @@ def step_overwrites(backend, monkeypatch):
     monkeypatch.setattr(LaunchRecorder, "entry", checked_entry)
     monkeypatch.setattr(LaunchRecorder, "reverse", checked_reverse)
     monkeypatch.setattr(LaunchRecorder, "__exit__", checked_exit)
+    monkeypatch.setattr(LaunchRecorder, "paused", checked_paused)
+    monkeypatch.setattr(_LaunchTracker, "insert", checked_tracker_insert)
     yield
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
+    assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
 
 
 def _add_hinge_arm(parent, body_name, pos, axis="0 1 0", joint_pos=None, **joint_kwargs):

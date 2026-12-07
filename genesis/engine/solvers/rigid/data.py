@@ -228,7 +228,7 @@ class DofsState(Data, kind=DataKind.DERIVED, shape=(DOFS, ENVS)):
     ctrl_pos: qd.Tensor = field(float, kind=DataKind.STATE, grad=True)
     ctrl_vel: qd.Tensor = field(float, kind=DataKind.STATE, grad=True)
     ctrl_mode: qd.Tensor = field(int, kind=DataKind.STATE)
-    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE)
+    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
 
 
 class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, LINKS_INFO_ENVS)):
@@ -306,8 +306,8 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     cacc_lin: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    cfrc_input_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
-    cfrc_input_vel: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
+    cfrc_input_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True, change=StateChange.INPUT)
+    cfrc_input_vel: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True, change=StateChange.INPUT)
     # The wrench the other solvers apply the links during a substep, which the next substep consumes
     cfrc_external_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
     cfrc_external_vel: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
@@ -315,7 +315,8 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # Hibernation: is_hibernated flags a sleeping link, awake_steps counts the consecutive substeps an awake link has
     # spent below the hibernation speed tolerance, up to hibernation_min_steps (see func_count_settled_step), zero
     # again the step it exceeds the tolerance or wakes.
-    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE)
+    # Whether the link sleeps, which a write reaching it wakes before the next step reads it (see 'wake_up_entities')
+    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
     awake_steps: qd.Tensor = field(int, kind=DataKind.STATE)
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
     # 6 i_l + i_c holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
@@ -382,7 +383,7 @@ class GeomsState(Data, kind=DataKind.DERIVED, shape=(GEOMS, ENVS)):
     aabb_min: qd.Tensor = field((float, 3))
     aabb_max: qd.Tensor = field((float, 3))
     verts_updated: qd.Tensor = field(bool)
-    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE)
+    is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
     friction_ratio: qd.Tensor = field(float, kind=DataKind.INFO)
 
 
@@ -452,7 +453,7 @@ class FixedRootsState(Data, kind=DataKind.STATE, shape=(FIXED_ROOTS, ENVS)):
 class EntitiesState(Data, kind=DataKind.STATE, shape=(ENTITIES, ENVS)):
     """The hibernation flag of each entity of the rigid solver in each environment."""
 
-    is_hibernated: qd.Tensor = field(int)
+    is_hibernated: qd.Tensor = field(int, invalidated_by=())
 
 
 class DynInfo(Data):

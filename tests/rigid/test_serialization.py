@@ -956,6 +956,9 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         times.append(scene.get_time())
         contacts.append(box.get_contacts())
         dofs_accs.append(scene.rigid_solver.get_dofs_acc())
+        # The last frame follows the step consuming this wrench, so a replay from it steps without
+        if i_step == N_STEPS - 2:
+            box.base_link.apply_external_force((0.0, 0.0, 5.0))
         scene.step()
     final_state = scene.rigid_solver.get_state()
     final_force = box.get_contacts()["force_a"]

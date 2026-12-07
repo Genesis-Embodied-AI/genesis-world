@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint import solver as constraint_solver
 from genesis.engine.solvers.rigid.data import RigidConfig
-from genesis.utils.misc import qd_to_numpy, tensor_to_array
+from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -220,9 +220,11 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
 @pytest.mark.parametrize("model_name", ["double_ball_pendulum"])
 def test_apply_external_wrench(xml_path, show_viewer, tol):
     GRAVITY = 2.0
+    DT = 0.01
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
+            dt=DT,
             substeps=2,
             gravity=(0, 0, -GRAVITY),
         ),
@@ -252,8 +254,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
             collision=False,
         ),
     )
-    scene.build()
+    scene.build(n_envs=2)
     rigid_solver = scene.rigid_solver
+    links_state = rigid_solver.dyn_state.links
 
     end_effector_link = robot.links[-1]
     duck_link_idx = duck.links[0].idx
@@ -264,7 +267,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # so that the moment arm of 'pos' is exercised: the spurious torque it generates is undone by an opposite torque
     # about the very same frame, hence any error in the arm leaves the duck accelerating.
     duck_lever_arm = (0.2, -0.15, 0.1)
-    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[2])
+    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[..., 2, :])
     for step in range(801):
         ee_pos = end_effector_link.get_pos()
         duck_pos = duck.base_link.get_pos(relative=False)
@@ -301,9 +304,31 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
         end_effector_link.apply_external_wrench(force=force, torque=torque)
         scene.step()
 
+    # A step consumes the wrench applied before it, so the duck falls through the next step. A checkpoint holds what
+    # the next step reads, and the reset of an environment leaves the others as the last step left them.
+    for i, envs_steps_falling in enumerate(((1, 1), (2, 2), (3, 1))):
+        duck.base_link.apply_external_force((0.0, 0.0, duck_mass * GRAVITY), ref=gs.link_ref_frame.link_COM)
+        scene.step()
+        # The wrench stays as the step left it, until the next write of it or the next step
+        assert_allclose(
+            qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx],
+            (0.0, 0.0, -duck_mass * GRAVITY),
+            tol=gs.EPS,
+        )
+        if i == 1:
+            scene.__setstate__(scene.__getstate__())
+        elif i == 2:
+            scene.reset(envs_idx=[1])
+        scene.step()
+        assert_allclose(duck.get_vel()[..., 2], -GRAVITY * DT * np.array(envs_steps_falling), tol=tol)
+
     duck.base_link.apply_external_torque((0, 1, 0), ref=gs.link_ref_frame.link_COM, local=True)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[duck_link_idx, 0], 0, tol=gs.EPS)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_ang[duck_link_idx, 0], -duck_init_link_R[:, 1], tol=gs.EPS)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx], 0, tol=gs.EPS)
+    assert_allclose(
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, duck_link_idx],
+        -duck_init_link_R[..., :, 1],
+        tol=gs.EPS,
+    )
 
     # A local force and a local application point are both expressed in the frame that 'ref' designates, which only
     # shows on a link whose inertial frame is rotated with respect to its own frame. The kernel rotates by quaternion
@@ -325,9 +350,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_origin, local=True)
     force_world = base_link_R @ force_local
     point_world = base_link_pos + base_link_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -335,9 +360,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # A world application point locates the point on its own, so it reproduces the local one it is derived from.
     rigid_solver.clear_external_force()
     base_link.apply_external_force(force_world, pos=point_world)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -346,9 +371,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_COM, local=True)
     force_world = base_inertial_R @ force_local
     point_world = base_link_COM + base_inertial_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -366,12 +391,12 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     ARMATURE, TORQUE = 0.002, (0.02, -0.01, 0.015)
     duck_inertia = duck.base_link.desc.inertia + ARMATURE * np.eye(3)
     duck_inertial_R = gu.quat_to_R(duck.base_link.desc.inertial_quat)
-    duck_ang = duck.get_dofs_velocity()[3:]
+    duck_ang = duck.get_dofs_velocity()[..., 3:]
     duck.set_dofs_armature(ARMATURE, dofs_idx_local=[3, 4, 5])
     duck.base_link.apply_external_torque(TORQUE, ref=gs.link_ref_frame.link_COM, local=True)
     scene.step()
     duck_spin = duck_inertial_R @ np.linalg.solve(duck_inertia, np.array(TORQUE) * scene.dt)
-    assert_allclose(duck.get_dofs_velocity()[3:] - duck_ang, duck_spin, tol=1e-4)
+    assert_allclose(duck.get_dofs_velocity()[..., 3:] - duck_ang, duck_spin, tol=1e-4)
 
 
 @pytest.mark.required

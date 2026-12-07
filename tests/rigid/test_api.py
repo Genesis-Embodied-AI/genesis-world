@@ -1348,6 +1348,14 @@ def test_reset(
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand
+        scene.reset(state=fallen_state)
+        box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
+        scene.step()
+        envs_idx_untouched = [0, 2, 3]
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
     # A restored state reads as captured. Under MuJoCo compatibility, the quantities derived from the state were
     # captured as the last step left them, that is derived from the state it started from, while a restored state
     # derives them from itself.
