@@ -179,7 +179,12 @@ class Nowhere(Morph):
 
 class Primitive(Morph):
     """
-    This is the base class for all shape-primitive morphs.
+    Base class of the parametric shapes: box, sphere, cylinder, capsule, ellipsoid and plane.
+
+    A primitive is centered on `pos`, and the axis of a cylinder or a capsule is its local z-axis. A rigid entity
+    collides with the exact shape, and its mass and inertia come from closed-form expressions, so a primitive is both
+    cheaper and more accurate than a mesh of the same shape. The FEM solver tetrahedralizes a primitive, and the
+    particle solvers fill its volume with particles.
 
     Note
     ----
@@ -223,7 +228,7 @@ class Primitive(Morph):
 
 class Box(Primitive, TetGenMixin):
     """
-    Morph defined by a box shape.
+    Rectangular box, given by its size around `pos` or by its lower and upper corners.
 
     Note
     ----
@@ -318,7 +323,10 @@ class Box(Primitive, TetGenMixin):
 
 class Cylinder(Primitive, TetGenMixin):
     """
-    Morph defined by a cylinder shape.
+    Solid cylinder along its local z-axis, with flat caps at `height / 2` on either side of `pos`.
+
+    Its flat caps let it stand upright on a surface, while its rim edges make its contacts less smooth than those of a
+    capsule.
 
     Parameters
     ----------
@@ -382,7 +390,7 @@ class Cylinder(Primitive, TetGenMixin):
 
 class Sphere(Primitive, TetGenMixin):
     """
-    Morph defined by a sphere shape.
+    Sphere of a given radius, centered on `pos`.
 
     Parameters
     ----------
@@ -443,7 +451,11 @@ class Sphere(Primitive, TetGenMixin):
 
 class Capsule(Primitive, TetGenMixin):
     """
-    Morph defined by a capsule shape, a cylinder along the z-axis capped by two hemispheres.
+    Cylinder along its local z-axis, capped by two hemispheres.
+
+    `height` spans the centers of the hemispheres, so the capsule is `height + 2 * radius` long. Its surface has no
+    edges, which keeps its contacts smooth as it rolls or slides. Prefer it to a cylinder for limbs and fingers, and
+    use a cylinder for a part that must stand on its end.
 
     Parameters
     ----------
@@ -455,8 +467,7 @@ class Capsule(Primitive, TetGenMixin):
     quat : tuple, shape (4,), optional
         The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
     height : float, optional
-        The distance between the centers of the two hemispheres in meters. The capsule spans `height + 2 * radius`
-        along the z-axis. Defaults to 1.0.
+        The distance between the centers of the two hemispheres in meters. Defaults to 1.0.
     radius : float, optional
         The radius of the capsule in meters. Defaults to 0.5.
     visualization : bool, optional
@@ -508,7 +519,7 @@ class Capsule(Primitive, TetGenMixin):
 
 class Ellipsoid(Primitive, TetGenMixin):
     """
-    Morph defined by an ellipsoid shape.
+    Ellipsoid with semi-axes `radii` along its local x, y and z axes.
 
     Parameters
     ----------
@@ -569,12 +580,9 @@ class Ellipsoid(Primitive, TetGenMixin):
 
 class Plane(Primitive):
     """
-    Morph defined by a plane shape.
+    Infinite plane through `pos`, facing along `normal`.
 
-    Note
-    ----
-    Plane is a primitive with infinite size. Note that the `pos` is the center of the plane,
-    but essentially only defines a point where the plane passes through.
+    A plane is always fixed. `plane_size` bounds only what is drawn, and collision covers the whole plane.
 
     Parameters
     ----------
