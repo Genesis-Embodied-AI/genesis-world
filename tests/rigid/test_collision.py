@@ -462,6 +462,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
         ),
         vis_options=gs.options.VisOptions(
             debug=True,
+            rendered_envs_idx=range(0, N_ENVS, 4),
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.12, -0.2, 0.6),
