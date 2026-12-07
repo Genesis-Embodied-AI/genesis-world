@@ -444,6 +444,69 @@ def test_convex_primitive_rest(show_viewer, tol):
 
 
 @pytest.mark.required
+def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
+    # Two ridged pads pressed into a cylinder touch it along the edges of their nubs, at any tilt of the cylinder and
+    # any press depth: every contact lies within the depth of a nub into the cylinder. The many narrow nubs give each
+    # environment hundreds of detections, which probe the edge cases of the penetration search.
+    N_ENVS = 128
+    RADIUS = 0.007
+    EDGE_Z = 0.0025
+    PRESS_MIN = 1e-4
+    PRESS_MAX = 7e-4
+    TILT_MAX = 1.0
+    DEPTH_TOL = 2e-3
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            use_gjk_collision=True,
+            max_collision_pairs=640,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            rendered_envs_idx=range(0, N_ENVS, 4),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.12, -0.2, 0.6),
+            camera_lookat=(0.0, 0.0, 0.5),
+            camera_fov=22,
+        ),
+        show_viewer=show_viewer,
+    )
+    pads = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ridged_pads,
+        ),
+    )
+    cylinder = scene.add_entity(
+        gs.morphs.Cylinder(
+            height=0.08,
+            radius=RADIUS,
+            pos=(0.0, 0.0, 0.5),
+            euler=(0.0, 90.0, 0.0),
+        ),
+        visualize_contact=True,
+    )
+    scene.build(n_envs=N_ENVS)
+
+    tilt = np.random.uniform(-TILT_MAX, TILT_MAX, (N_ENVS, 2))
+    euler = np.stack((np.zeros(N_ENVS), 90.0 + tilt[:, 0], tilt[:, 1]), axis=-1)
+    cylinder.set_quat(gu.xyz_to_quat(euler, degrees=True))
+    # The axial offset spans the pitch of the nubs
+    offset = np.random.uniform(-2.5e-4, 2.5e-4, N_ENVS)
+    cylinder.set_pos(np.stack((offset, np.zeros(N_ENVS), np.full(N_ENVS, 0.5)), axis=-1))
+    # The edges of the nubs next to the groove touch the cylinder once the pads slide in by 'RADIUS - edge_y'
+    edge_y = np.sqrt(RADIUS**2 - EDGE_Z**2)
+    press = RADIUS - edge_y + np.random.uniform(PRESS_MIN, PRESS_MAX, (N_ENVS, 1))
+    pads.set_dofs_position(np.tile(press, (1, 2)))
+    pads.control_dofs_force(35.0)
+    scene.step()
+
+    contacts = cylinder.get_contacts(with_entity=pads)
+    assert contacts["valid_mask"].any(dim=-1).all()
+    assert (contacts["penetration"][contacts["valid_mask"]] < DEPTH_TOL).all()
+
+
+@pytest.mark.required
 @pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
 def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, monkeypatch, show_viewer):
     ANGLE = np.deg2rad(15.0)
