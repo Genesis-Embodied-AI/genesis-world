@@ -841,10 +841,12 @@ class ChangeLog:
         # change log tells of the state the replay restored (see 'recorded_cleanings')
         recorded_cleanings = _RECORDED_CLEANINGS.get()
         if recorded_cleanings is not None and recorded_cleanings.run_replayed is not None:
-            if clean in recorded_cleanings.envs_by_cleaner:
+            # The block ran each cleaner once at most (see 'clean'), which its replay runs as many times
+            clean_args = recorded_cleanings.envs_by_cleaner.pop(clean, None)
+            if clean_args is not None:
                 _refresh_depth += 1
                 try:
-                    recorded_cleanings.run_replayed(clean, recorded_cleanings.envs_by_cleaner[clean])
+                    recorded_cleanings.run_replayed(clean, clean_args)
                 finally:
                     _refresh_depth -= 1
             return
@@ -1541,7 +1543,8 @@ def recorded_cleanings(
 
     The replay of a block, as the backward pass of a differentiable rollout runs it, restores the state from a copy,
     from which the change log cannot tell what was stale as the block first ran (see 'ChangeLog.register_cleaner').
-    'run_replayed', given for a replay, runs a cleaner on its saved arguments.
+    'run_replayed', given for a replay, runs a cleaner on its saved arguments the first time the replay asks for it,
+    taking it out of the dict.
     """
     token = _RECORDED_CLEANINGS.set(_RecordedCleanings(envs_by_cleaner, run_replayed))
     try:
@@ -1720,8 +1723,9 @@ class _LaunchTracker:
 
         # A launch within a block lifting the read guard reads the arrays as they stand (see 'no_read_guard')
         is_read_guarded = _IS_READ_GUARDED.get()
-        # An array of the state that a cleaner puts back is read as an array a refresh computes (see 'register_cleaner')
-        if is_read_guarded and _refresh_depth == 0:
+        # An array of the state that a cleaner puts back is read as an array a refresh computes (see 'register_cleaner'),
+        # while the launches of an untracked block run none, its reader putting the arrays back first (see 'clean')
+        if is_read_guarded and _refresh_depth == 0 and not self.is_suspended:
             for log_ref, clean in effect.cleaners:
                 log = log_ref()
                 if log is not None:
