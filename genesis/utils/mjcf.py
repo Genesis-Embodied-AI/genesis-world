@@ -516,7 +516,7 @@ def parse_links(mj, scale):
     return l_infos, j_infos
 
 
-def parse_geom(mj, i_g, scale, surface, xml_path):
+def parse_geom(mj: mujoco.MjModel, i_g: int, scale: float, surface: "gs.surfaces.Surface", xml_path: str) -> list[dict]:
     mj_geom = mj.geom(i_g)
 
     geom_size = mj_geom.size

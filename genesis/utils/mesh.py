@@ -1556,11 +1556,15 @@ def _create_unit_sphere_impl(subdivisions):
     return vertices, faces, attrs
 
 
-def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
+def create_sphere(
+    radius: float, subdivisions: int = 3, color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0)
+) -> trimesh.Trimesh:
     return create_ellipsoid(radii=(radius, radius, radius), subdivisions=subdivisions, color=color)
 
 
-def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
+def create_ellipsoid(
+    radii: np.ndarray | Sequence[float], subdivisions: int = 3, color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0)
+) -> trimesh.Trimesh:
     vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
     vertices = vertices * radii
     # The normal of a surface scaled by 'radii' is scaled by its inverse
@@ -1576,7 +1580,12 @@ def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
     return mesh
 
 
-def create_capsule(radius, height, count=None, color=(1.0, 1.0, 1.0, 1.0)):
+def create_capsule(
+    radius: float,
+    height: float,
+    count: tuple[int, int] | None = None,
+    color: Sequence[float] | None = (1.0, 1.0, 1.0, 1.0),
+) -> trimesh.Trimesh:
     mesh = trimesh.creation.capsule(height=height, radius=radius, count=count)
     if color is not None:
         mesh.visual.vertex_colors = color_f32_to_u8(color)

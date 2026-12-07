@@ -644,7 +644,7 @@ class Mesh(RBC, serialization.SerializationMixin):
         )
 
     @classmethod
-    def from_morph_surface(cls, morph, surface=None) -> "list[gs.Mesh]":
+    def from_morph_surface(cls, morph: "gs.morphs.Morph", surface: Surface | None = None) -> "list[gs.Mesh]":
         """
         Create genesis.Mesh objects from morph and surface options.
 

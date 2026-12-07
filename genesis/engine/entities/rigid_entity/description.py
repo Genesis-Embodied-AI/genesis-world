@@ -25,7 +25,7 @@ import genesis as gs
 from genesis.constants import EQUALITY_TYPE, GEOM_TYPE, JOINT_TYPE
 from genesis.engine.materials.base import Material
 from genesis.engine.mesh import InertialProperties
-from genesis.options.morphs import Morph
+from genesis.options.morphs import Morph, Primitive
 from genesis.options.options import Options
 from genesis.options.patches import resolve_patches_fields
 from genesis.options.surfaces import DynamicVertices, Surface
@@ -736,7 +736,9 @@ class KinematicEntityDescription(EntityDescription):
             vgeoms=[description_from_info(RigidVisGeomDescription, vg_info) for vg_info in vg_infos],
         )
 
-    def _load_primitive(self, morph, resolution: Resolution, load_geom_only_for_heterogeneous=False):
+    def _load_primitive(
+        self, morph: Primitive, resolution: Resolution, load_geom_only_for_heterogeneous: bool = False
+    ) -> list[dict]:
         if morph.fixed:
             joint_type = gs.JOINT_TYPE.FIXED
             n_qs = 0
