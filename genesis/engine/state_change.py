@@ -315,7 +315,7 @@ class _WarmStart:
 
     Unlike a derived array (see '_Production'), a warm start is part of the state: it stays valid in every environment
     until a change of one of its invalidating categories reaches that environment, regardless of unrelated state
-    changes or the roots a writer happened to read. A commit updates every environment of the state consistently, so
+    changes or the sources a writer happened to read. A commit updates every environment of the state consistently, so
     '_sync_commit' advances the mark lazily from 'log._commit_mark' without touching warm starts inside 'commit'.
     """
 
@@ -394,82 +394,82 @@ class _WarmStart:
         self.mark.update(log)
 
 
-class _RootSet:
-    """Some roots of a change log, with the clock as their latest write left it (see 'ChangeLog._root_set')."""
+class _SourceSet:
+    """Some sources of a change log, with the clock as their latest write left it (see 'ChangeLog._source_set')."""
 
     __slots__ = ("clock", "has_committed")
 
     def __init__(self, clock: int, has_committed: bool) -> None:
         self.clock = clock
-        # Whether a commit writes one of the roots, which no clock records (see 'ChangeLog.commit')
+        # Whether a commit writes one of the sources, which no clock records (see 'ChangeLog.commit')
         self.has_committed = has_committed
 
 
 class _Production:
     """The derived arrays a launch, a refresh or a commit last wrote together, and the state they were computed from.
 
-    The roots are the arrays of the state and of the model the writer read, directly or through the derived arrays it
-    read. The production is fresh until a root is written again, and in the environments the writer refreshed alone
+    The sources are the arrays of the state and of the model the writer read, directly or through the derived arrays it
+    read. The production is fresh until a source is written again, and in the environments the writer refreshed alone
     while it left some of them pending (see 'pending').
     """
 
-    __slots__ = ("roots", "logs_mark", "pending", "checks")
+    __slots__ = ("sources", "logs_mark", "pending", "checks")
 
     def __init__(self) -> None:
-        # The entries of the roots, by change log
-        self.roots: dict[ChangeLog, tuple[int, ...]] = {}
+        # The entries of the sources, by change log
+        self.sources: dict[ChangeLog, tuple[int, ...]] = {}
         # Each change log as the production was made
         self.logs_mark: dict[ChangeLog, _LogMark] = {}
         # The environments to refresh that the writer skipped, None for none
         self.pending: torch.Tensor | None = None
-        # The check of each selection of the roots, by excluded entries and categories (see 'check')
+        # The check of each selection of the sources, by excluded entries and categories (see 'check')
         self.checks: dict[tuple, Callable[[], bool]] = {}
 
-    def bind(self, roots: dict["ChangeLog", tuple[int, ...]], logs_mark: dict["ChangeLog", _LogMark]) -> None:
+    def bind(self, sources: dict["ChangeLog", tuple[int, ...]], logs_mark: dict["ChangeLog", _LogMark]) -> None:
         # A writer reads the same arrays from one production to the next and updates its marks in place, so the checks
         # resolved for them are kept until they differ (see 'check').
-        if roots != self.roots or logs_mark is not self.logs_mark:
-            self.roots, self.logs_mark = roots, logs_mark
+        if sources != self.sources or logs_mark is not self.logs_mark:
+            self.sources, self.logs_mark = sources, logs_mark
             self.checks.clear()
 
     def check(self, excluded: tuple[int, ...] = (), changes: tuple[int, ...] | None = None) -> Callable[[], bool]:
-        """Return the function telling whether a root changed since the production was made (see 'ChangeLog.is_fresh').
+        """Return the function telling whether a source changed since the production was made (see 'is_fresh').
 
-        The writes of the excluded entries do not count, nor those of the roots outside the given categories, all of
-        them counting for None. The selection of the roots, the root sets it reaches and the marks of their change logs
-        are resolved once, since the structure of the change logs stays fixed between two registrations of arrays, so
-        that the function reads a few counters alone.
+        The writes of the excluded entries do not count, nor those of the sources outside the given categories, all of
+        them counting for None. The selection of the sources, the source sets it reaches and the marks of their change
+        logs are resolved once, since the structure of the change logs stays fixed between two registrations of arrays,
+        so that the function reads a few counters alone.
         """
         key = (excluded, changes)
         check = self.checks.get(key)
         if check is not None:
             return check
-        logs_root_set_mark = tuple(
+        logs_source_set_mark = tuple(
             (
                 log,
-                log._root_set(
+                log._source_set(
                     tuple(
-                        root
-                        for root in roots
-                        if root not in excluded and (changes is None or log._entries_change[root] in changes)
+                        source
+                        for source in sources
+                        if source not in excluded and (changes is None or log._entries_change[source] in changes)
                     )
                 ),
                 self.logs_mark[log],
             )
-            for log, roots in self.roots.items()
+            for log, sources in self.sources.items()
         )
         # A production of a single change log, the common case, reads its counters without the loop, every substep
         # asking it several times
-        if len(logs_root_set_mark) == 1:
-            ((log, root_set, log_mark),) = logs_root_set_mark
+        if len(logs_source_set_mark) == 1:
+            ((log, source_set, log_mark),) = logs_source_set_mark
 
             def is_changed() -> bool:
                 if self.pending is not None:
                     return True
                 if log._state_total == log_mark.state_total:
                     return False
-                return root_set.clock > log_mark.clock or (
-                    root_set.has_committed and log._n_commits != log_mark.n_commits
+                return source_set.clock > log_mark.clock or (
+                    source_set.has_committed and log._n_commits != log_mark.n_commits
                 )
 
         else:
@@ -477,10 +477,10 @@ class _Production:
             def is_changed() -> bool:
                 if self.pending is not None:
                     return True
-                for log, root_set, log_mark in logs_root_set_mark:
+                for log, source_set, log_mark in logs_source_set_mark:
                     if log._state_total != log_mark.state_total and (
-                        root_set.clock > log_mark.clock
-                        or (root_set.has_committed and log._n_commits != log_mark.n_commits)
+                        source_set.clock > log_mark.clock
+                        or (source_set.has_committed and log._n_commits != log_mark.n_commits)
                     ):
                         return True
                 return False
@@ -491,7 +491,7 @@ class _Production:
     def envs_to_refresh(self) -> torch.Tensor | None:
         """Return the mask of the environments to refresh, on the device, None for all of them.
 
-        They are those where a root changed since the production was made, and those the writer left pending.
+        They are those where a source changed since the production was made, and those the writer left pending.
         """
         envs_to_refresh = self.pending
         for log, log_mark in self.logs_mark.items():
@@ -542,7 +542,7 @@ class ChangeLog:
         self.n_envs = n_envs
         self._run_refresh = run_refresh
         # The version of each entry, the value of the clock of the change log as it last changed, which every change
-        # advances, so that a production compares the versions of its roots with the clock as it was made. A commit
+        # advances, so that a production compares the versions of its sources with the clock as it was made. A commit
         # stamps its own clock alone, which stands for the versions of the categories it changes (see 'commit').
         self._versions = [0] * _N_FIXED_ENTRIES
         self._clock = 0
@@ -575,15 +575,15 @@ class ChangeLog:
         self._entries_kind: list[DataKind | None] = [None] * _N_FIXED_ENTRIES
         self._entries_change: list[int | None] = [None] * _N_FIXED_ENTRIES
         self._entries_invalidated_by: list[tuple[int, ...] | None] = [None] * _N_FIXED_ENTRIES
-        self._root_entries: tuple[int, ...] = ()
+        self._source_entries: tuple[int, ...] = ()
         self._entries_owner: list[_Production | None] = [None] * _N_FIXED_ENTRIES
         self._entries_owner_commit: list[int] = [-1] * _N_FIXED_ENTRIES
-        # The root sets of the productions by their entries, and the root sets each entry belongs to (see '_root_set')
-        self._root_sets: dict[tuple[int, ...], _RootSet] = {}
-        self._entries_root_sets: list[list[_RootSet]] = [[] for _ in range(_N_FIXED_ENTRIES)]
+        # The source sets of the productions by their entries, and those each entry belongs to (see '_source_set')
+        self._source_sets: dict[tuple[int, ...], _SourceSet] = {}
+        self._entries_source_sets: list[list[_SourceSet]] = [[] for _ in range(_N_FIXED_ENTRIES)]
         # The production of every derived array as a commit leaves it, None before the first commit, depending on every
         # array of the state and of the model, and those of the derived arrays a refresh computes, depending on what the
-        # refresh reads alone, by their roots (see 'register_refresh').
+        # refresh reads alone, by their sources (see 'register_refresh').
         self._commit_production: _Production | None = None
         self._commit_productions: dict[tuple[int, ...], _Production] = {}
         # The change log as the last commit left it, which every production of a commit shares, updated in place
@@ -597,12 +597,12 @@ class ChangeLog:
         # The production of the derived arrays each launch writes, by key of the launch (see '_produce'), owned by the
         # change log so that the module-level records of the launches reach no change log but weakly.
         self._productions: dict[object, _Production] = {}
-        # The refresh computing each derived array, the entries each refresh writes, and the roots and the computed
+        # The refresh computing each derived array, the entries each refresh writes, and the sources and the computed
         # arrays it reads (see 'register_refresh'). Only the change log holds the refreshes, which capture the
         # trackable, so that the module-level records of the launches and the reads reach no trackable.
         self._entries_refresh: dict[int, Callable[[torch.Tensor | None], None]] = {}
         self._refresh_entries: dict[Callable[[torch.Tensor | None], None], tuple[int, ...]] = {}
-        self._refreshes_roots: dict[Callable[[torch.Tensor | None], None], set[int]] = {}
+        self._refreshes_sources: dict[Callable[[torch.Tensor | None], None], set[int]] = {}
         self._refreshes_reads: dict[Callable[[torch.Tensor | None], None], set[int]] = {}
         # The cleaner of each array of the state it puts back, and the arrays each one writes (see 'register_cleaner').
         # The change log holds the cleaners for the reason it holds the refreshes.
@@ -686,7 +686,7 @@ class ChangeLog:
                 self._follow(invalidated_by)
             self._entries_owner.append(None)
             self._entries_owner_commit.append(-1)
-            self._entries_root_sets.append([])
+            self._entries_source_sets.append([])
             # A kernel taking the array alone receives it unwrapped
             arrays = (item.array, item.array._unwrap()) if isinstance(item.array, qd.Tensor) else (item.array,)
             for array in arrays:
@@ -694,13 +694,13 @@ class ChangeLog:
             self._arrays += arrays
             self._entries_arrays[entry] = arrays
             self._entries_envs_axis[entry] = item.envs_axis
-        self._root_entries = tuple(
+        self._source_entries = tuple(
             entry
             for entry, kind in enumerate(self._entries_kind)
-            if kind in (DataKind.INFO, DataKind.STATE) and self._is_root(entry)
+            if kind in (DataKind.INFO, DataKind.STATE) and self._is_source(entry)
         )
         if self._commit_production is not None:
-            self._commit_production.bind({self: self._root_entries}, self._commit_logs_mark)
+            self._commit_production.bind({self: self._source_entries}, self._commit_logs_mark)
         self._set_readers()
 
     def register_refresh(self, refresh: Callable[[torch.Tensor | None], None]) -> None:
@@ -728,27 +728,27 @@ class ChangeLog:
             assert entry not in self._entries_refresh, "Two refreshes compute the same array."
             self._entries_refresh[entry] = refresh
         used = [entry for log, entry in _resolve_paths(access.paths_used, objects) if log is self]
-        self._refreshes_roots[refresh] = {entry for entry in used if self._entries_kind[entry] not in _COMPUTED_KINDS}
+        self._refreshes_sources[refresh] = {entry for entry in used if self._entries_kind[entry] not in _COMPUTED_KINDS}
         self._refreshes_reads[refresh] = {entry for entry in used if self._entries_kind[entry] in _COMPUTED_KINDS}
-        # A derived array a refresh computes depends on the roots of the refresh, through the derived arrays it reads
+        # A derived array a refresh computes depends on the sources of the refresh, through the derived arrays it reads
         # as well, computed by the refreshes registered so far, which a commit leaves fresh until one of them is written
         # (see 'commit').
         for refresh, entries in self._refresh_entries.items():
-            roots, pending, refreshes_visited = set(), [refresh], set()
+            sources, pending, refreshes_visited = set(), [refresh], set()
             while pending:
                 refresh_read = pending.pop()
                 if refresh_read in refreshes_visited:
                     continue
                 refreshes_visited.add(refresh_read)
-                roots |= self._refreshes_roots[refresh_read]
+                sources |= self._refreshes_sources[refresh_read]
                 for entry in self._refreshes_reads[refresh_read]:
                     if entry in self._entries_refresh:
                         pending.append(self._entries_refresh[entry])
-            roots = tuple(sorted(roots))
-            production = self._commit_productions.get(roots)
+            sources = tuple(sorted(sources))
+            production = self._commit_productions.get(sources)
             if production is None:
-                production = self._commit_productions[roots] = _Production()
-                production.bind({self: roots}, self._commit_logs_mark)
+                production = self._commit_productions[sources] = _Production()
+                production.bind({self: sources}, self._commit_logs_mark)
             for entry in entries:
                 self._entries_commit_production[entry] = production
         self._set_readers()
@@ -880,7 +880,7 @@ class ChangeLog:
         else:
             self._items_writes += [(name, call_args[name], envs_idx) for name in names]
 
-    def _is_root(self, entry: int) -> bool:
+    def _is_source(self, entry: int) -> bool:
         """Whether a write of an array of the state or of the model counts as a change of what is derived from them.
 
         A command records its category alone, and an array of the state declaring the categories it is invalidated by,
@@ -1072,17 +1072,17 @@ class ChangeLog:
 
         return read
 
-    def _root_set(self, roots: tuple[int, ...]) -> _RootSet:
-        """Return the root set of some roots, made on its first request and kept up to date by every write since."""
-        root_set = self._root_sets.get(roots)
-        if root_set is None:
-            root_set = self._root_sets[roots] = _RootSet(
-                max([self._versions[root] for root in roots], default=0),
-                any([self._entries_is_committed[root] for root in roots]),
+    def _source_set(self, sources: tuple[int, ...]) -> _SourceSet:
+        """Return the source set of some sources, made on its first request and kept up to date by every write since."""
+        source_set = self._source_sets.get(sources)
+        if source_set is None:
+            source_set = self._source_sets[sources] = _SourceSet(
+                max([self._versions[source] for source in sources], default=0),
+                any([self._entries_is_committed[source] for source in sources]),
             )
-            for root in roots:
-                self._entries_root_sets[root].append(root_set)
-        return root_set
+            for source in sources:
+                self._entries_source_sets[source].append(source_set)
+        return source_set
 
     def _production_of(self, entry: int) -> _Production | None:
         """Return the production that last wrote a derived or scratch array, None if none did.
@@ -1230,10 +1230,10 @@ class ChangeLog:
         self,
         production_key: object,
         entries: tuple[int, ...],
-        roots: dict["ChangeLog", tuple[int, ...]],
+        sources: dict["ChangeLog", tuple[int, ...]],
         envs_idx: IndexType | None,
     ) -> None:
-        """Make derived arrays fresh in some environments, all of them for None, as computed from some roots.
+        """Make derived arrays fresh in some environments, all of them for None, as computed from some sources.
 
         The production is the one of the given key, that of a launch, made on its first use.
         """
@@ -1259,12 +1259,12 @@ class ChangeLog:
             production.pending = envs_to_refresh
         # The marks of a production are updated in place, which keeps its checks resolved (see '_Production.bind')
         logs_mark = production.logs_mark
-        if logs_mark.keys() == roots.keys():
+        if logs_mark.keys() == sources.keys():
             for log, log_mark in logs_mark.items():
                 log_mark.update(log)
         else:
-            logs_mark = {log: _LogMark(log) for log in roots}
-        production.bind(roots, logs_mark)
+            logs_mark = {log: _LogMark(log) for log in sources}
+        production.bind(sources, logs_mark)
         for entry in entries:
             self._entries_owner[entry] = production
             self._entries_owner_commit[entry] = self._n_commits
@@ -1328,7 +1328,9 @@ class ChangeLog:
                 previous, production = production, productions.get(production)
                 if production is None:
                     production = productions[previous] = _Production()
-                    production.bind(previous.roots, {log: copy.copy(mark) for log, mark in previous.logs_mark.items()})
+                    production.bind(
+                        previous.sources, {log: copy.copy(mark) for log, mark in previous.logs_mark.items()}
+                    )
                     production.pending = _selections_mask(self.n_envs, (envs_idx,), self._true)
                     if previous.pending is not None:
                         production.pending |= previous.pending
@@ -1380,10 +1382,10 @@ class ChangeLog:
 
     def _mark_committed(self) -> None:
         self._commit_mark.update(self)
-        # The productions of a commit share its mark of the change log, fixing their roots (see 'register_refresh').
+        # The productions of a commit share its mark of the change log, fixing their sources (see 'register_refresh').
         if self._commit_production is None:
             self._commit_production = _Production()
-            self._commit_production.bind({self: self._root_entries}, self._commit_logs_mark)
+            self._commit_production.bind({self: self._source_entries}, self._commit_logs_mark)
 
     def add(self, *items: StateChange | Any, envs_idx: IndexType | None = None) -> None:
         """Record changes of some categories and writes of some tracked arrays outside any tagged method or launch.
@@ -1415,15 +1417,15 @@ class ChangeLog:
             self._mark_warm_starts_fresh(entries_warm_start, envs_idx, stale_before)
         entries_derived = tuple(entry for entry in entries if self._entries_kind[entry] == DataKind.DERIVED)
         if entries_derived:
-            self._produce(_ADD_PRODUCTION_KEY, entries_derived, {self: self._root_entries}, envs_idx)
+            self._produce(_ADD_PRODUCTION_KEY, entries_derived, {self: self._source_entries}, envs_idx)
 
     def _log_write(self, entries: tuple[int, ...]) -> "_LogWrite":
         """Return the record of a write of some tracked arrays, which resolves once what such a write records."""
         entries_kind, entries_change = self._entries_kind, self._entries_change
         entries_state = tuple(entry for entry in entries if entries_kind[entry] not in _COMPUTED_KINDS)
         changes = {entries_change[entry] for entry in entries_state if entries_change[entry] is not None}
-        entries_roots = tuple(entry for entry in entries_state if self._is_root(entry))
-        if entries_roots:
+        entries_sources = tuple(entry for entry in entries_state if self._is_source(entry))
+        if entries_sources:
             changes.add(_ANY_STATE)
         entries_computed = tuple(entry for entry in entries if entries_kind[entry] in _COMPUTED_KINDS)
         entries_warm_start = tuple(entry for entry in entries_state if entry in self._entries_warm_start)
@@ -1433,8 +1435,8 @@ class ChangeLog:
             entries_computed,
             entries_warm_start,
             tuple(changes),
-            entries_roots,
-            _WriteRootSets(),
+            entries_sources,
+            _WriteSourceSets(),
         )
 
     def _record_write(self, write: "_LogWrite", envs_idx: IndexType | None) -> None:
@@ -1453,15 +1455,15 @@ class ChangeLog:
             self._state_total += 1
         self._record(*changes, *entries, envs_idx=envs_idx)
         if changes:
-            write_root_sets = write.root_sets
-            if write_root_sets.n_root_sets != len(self._root_sets):
-                write_root_sets.n_root_sets = len(self._root_sets)
-                write_root_sets.root_sets = tuple(
-                    root_set for entry in write.entries_roots for root_set in self._entries_root_sets[entry]
+            write_source_sets = write.source_sets
+            if write_source_sets.n_source_sets != len(self._source_sets):
+                write_source_sets.n_source_sets = len(self._source_sets)
+                write_source_sets.source_sets = tuple(
+                    source_set for entry in write.entries_sources for source_set in self._entries_source_sets[entry]
                 )
             clock = self._clock
-            for root_set in write_root_sets.root_sets:
-                root_set.clock = clock
+            for source_set in write_source_sets.source_sets:
+                source_set.clock = clock
 
     def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
         """Record a change of some categories and tracked arrays in some environments, all of them for None.
@@ -1756,7 +1758,7 @@ def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
 
 def _resolve_paths(
     paths: Iterable[tuple[str, ...]],
-    roots: dict[str, Any],
+    objects: dict[str, Any],
     flat_names_used: set[str] | None = None,
 ) -> list[tuple[ChangeLog, int]]:
     """Return the tracked arrays some paths reach from the objects their first names stand for.
@@ -1767,7 +1769,7 @@ def _resolve_paths(
     """
     arrays = {}
     for path in paths:
-        value = roots.get(path[0])
+        value = objects.get(path[0])
         is_dataclass_root = dataclasses.is_dataclass(value) and not isinstance(value, type)
         cur_path = [path[0]]
         for name in path[1:]:
@@ -1813,15 +1815,15 @@ def _tracked_entry(value: Any) -> tuple[ChangeLog, int] | None:
     return None if log is None else (log, tracked[1])
 
 
-class _WriteRootSets:
-    """The root sets the roots of a write belong to, with the number of root sets of the change log they were resolved
-    at, which grows as productions ask for new ones (see 'ChangeLog._root_set')."""
+class _WriteSourceSets:
+    """The source sets the sources of a write belong to, with the number of source sets of the change log they were
+    resolved at, which grows as productions ask for new ones (see 'ChangeLog._source_set')."""
 
-    __slots__ = ("n_root_sets", "root_sets")
+    __slots__ = ("n_source_sets", "source_sets")
 
     def __init__(self) -> None:
-        self.n_root_sets = -1
-        self.root_sets: tuple[_RootSet, ...] = ()
+        self.n_source_sets = -1
+        self.source_sets: tuple[_SourceSet, ...] = ()
 
 
 class _LogWrite(NamedTuple):
@@ -1834,10 +1836,10 @@ class _LogWrite(NamedTuple):
     entries_warm_start: tuple[int, ...]
     """The warm starts among them, which a launch writing them computes as it does a derived array."""
     changes: tuple[int, ...]
-    """The categories a write of the roots records, every change of the state included."""
-    entries_roots: tuple[int, ...]
+    """The categories a write of the sources records, every change of the state included."""
+    entries_sources: tuple[int, ...]
     """The arrays of the state and of the model among them."""
-    root_sets: _WriteRootSets
+    source_sets: _WriteSourceSets
 
 
 class _LaunchEffect(NamedTuple):
@@ -1850,7 +1852,7 @@ class _LaunchEffect(NamedTuple):
     # The cleaners of the arrays of the state the launch reads or writes, which it runs first (see 'register_cleaner')
     cleaners: tuple[tuple["weakref.ref[ChangeLog]", Callable[[torch.Tensor | None], None]], ...]
     # The arrays of the state and of the model the launch reads, by change log
-    roots: dict["weakref.ref[ChangeLog]", tuple[int, ...]]
+    sources: dict["weakref.ref[ChangeLog]", tuple[int, ...]]
     # The key of the production of the computed arrays the launch writes (see 'ChangeLog._produce'), and the position
     # of its argument selecting the environments, 'envs_idx' or the mask 'envs_mask'.
     production_key: object | None
@@ -1979,16 +1981,16 @@ class _LaunchTracker:
             for log, (entries_ws, stale_before) in warm_start_stale.items():
                 log._mark_warm_starts_fresh(entries_ws, envs_idx, stale_before)
         if effect.production_key is not None:
-            # The roots of the computed arrays read are roots of the arrays computed from them. An array read while it
-            # is not fresh leaves them fresh all the same, since the analysis may report reads a static branch never
+            # The sources of the computed arrays read are sources of the arrays computed from them. An array read while
+            # it is not fresh leaves them fresh all the same, since the analysis may report reads a static branch never
             # makes (see 'get_accessed_paths'), of arrays only a commit delivers in practice.
-            roots = {log_ref(): entries for log_ref, entries in effect.roots.items() if log_ref() is not None}
+            sources = {log_ref(): entries for log_ref, entries in effect.sources.items() if log_ref() is not None}
             for log_ref, entry in effect.reads_computed:
                 log = log_ref()
                 production = None if log is None else log._production_of(entry)
                 if production is not None:
-                    for root_log, root_entries in production.roots.items():
-                        roots[root_log] = tuple(sorted(set(roots.get(root_log, ())) | set(root_entries)))
+                    for source_log, source_entries in production.sources.items():
+                        sources[source_log] = tuple(sorted(set(sources.get(source_log, ())) | set(source_entries)))
             for write in effect.writes:
                 log, entries_computed = write.log(), write.entries_computed
                 if entries_computed and log is not None:
@@ -2002,7 +2004,7 @@ class _LaunchTracker:
                     log._invalidate_entries(entries_scratch, envs_idx)
                     entries_produced = tuple(entry for entry in entries_computed if entry not in entries_scratch)
                     if entries_produced:
-                        log._produce(effect.production_key, entries_produced, roots, envs_idx)
+                        log._produce(effect.production_key, entries_produced, sources, envs_idx)
 
 
 def _template_entry(arg: Any) -> Any:
@@ -2029,17 +2031,17 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
     is_moving_data = kernel.func.__module__.startswith("quadrants.")
     owner = args[0] if kernel.is_classkernel else None
     access = get_accessed_paths(kernel.func, owner)
-    roots_objects = {names[i]: args[i] for i in positions}
+    paths_objects = {names[i]: args[i] for i in positions}
     if owner is not None:
-        roots_objects[names[0]] = owner
+        paths_objects[names[0]] = owner
     # Filter dataclass fields against the compiled kernel's used parameter set so dead qd.static(False) branches do not
     # register spurious reads, writes, or cleaner triggers.
     flat_names_used = None
     if not is_moving_data and any([dataclasses.is_dataclass(args[i]) for i in positions]):
         key = kernel.ensure_compiled(*args)
         flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
-    used = _resolve_paths(access.paths_used, roots_objects, flat_names_used)
-    written = set(_resolve_paths(access.paths_written, roots_objects, flat_names_used))
+    used = _resolve_paths(access.paths_used, paths_objects, flat_names_used)
+    written = set(_resolve_paths(access.paths_written, paths_objects, flat_names_used))
     if not used:
         return None
     writes = []
@@ -2067,15 +2069,15 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
             }
         )
     reads_computed = tuple((weakref.ref(log), entry) for log, entry in reads_computed)
-    roots = {}
+    sources = {}
     for log, entry in used:
-        if log._entries_kind[entry] not in _COMPUTED_KINDS and log._is_root(entry):
-            roots.setdefault(log, []).append(entry)
-    roots = {weakref.ref(log): tuple(entries) for log, entries in roots.items()}
+        if log._entries_kind[entry] not in _COMPUTED_KINDS and log._is_source(entry):
+            sources.setdefault(log, []).append(entry)
+    sources = {weakref.ref(log): tuple(entries) for log, entries in sources.items()}
     is_producing = any([write.entries_computed for write in writes])
     i_envs = next((i for i, name in enumerate(names) if name in ("envs_idx", "envs_mask")), None)
     return _LaunchEffect(
-        tuple(writes), reads_computed, reads_refreshed, cleaners, roots, object() if is_producing else None, i_envs
+        tuple(writes), reads_computed, reads_refreshed, cleaners, sources, object() if is_producing else None, i_envs
     )
 
 
