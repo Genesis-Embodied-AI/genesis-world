@@ -70,8 +70,8 @@ PLANE_MAX_CELL_SIZE = 50.0
 # Number of rays cast to estimate the wall thickness of a mesh, whatever its number of faces. The fraction of the
 # surface thinner than the estimate departs from the quantile asked by an error decreasing as its inverse square root.
 WALL_THICKNESS_N_RAYS = 4096
-# Latitude and longitude sections of the coarse collision mesh of a capsule.
-COARSE_CAPSULE_COUNT = (8, 12)
+# Latitude and longitude sections of the collision mesh of a capsule.
+COLLISION_CAPSULE_COUNT = (8, 12)
 # Number of triangles per leaf of the bounding volume hierarchy of 'cast_rays'
 BVH_LEAF_SIZE = 4
 
