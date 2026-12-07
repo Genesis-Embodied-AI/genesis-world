@@ -510,6 +510,14 @@ class ChangeLog:
         self._entries_warm_start: set[int] = set()
         self._cleaners_marked_only: list[Callable[[], None]] = []
         self._marked_cleaners: set[Callable[..., None]] = set()
+        # The count of records of the state at which every warm start was last found fresh, -1 for none, which a commit
+        # carries over since it leaves them fresh (see 'clean')
+        self._warm_starts_fresh_total = -1
+        # The versions of the categories of the arrays of each cleaner only a mark leaves stale, as it last ran, whose
+        # arrays hold what it left until they move (see '_clean')
+        self._cleaners_versions: dict[Callable[[], None], tuple[int, ...]] = {}
+        # The cleaners of the categories given to 'mark_stale' and 'is_stale', by categories (see '_cleaners_of')
+        self._cleaners_by_changes: dict[tuple[StateChange, ...], set[Callable[..., None]]] = {}
         # The cleaner of the items of the trackable, the arguments naming the items a write reaches, the categories it
         # follows, and the writes reaching items since it last ran, each with the argument naming them, their indices
         # and the environments (see 'register_cleaner').
@@ -718,6 +726,8 @@ class ChangeLog:
                 for array in self._entries_arrays[entry]:
                     _ARRAY_READERS[array] = read
         self._cleaners_entries[clean] = entries
+        self._cleaners_by_changes.clear()
+        self._warm_starts_fresh_total = -1
         # The launches and the tagged methods find the cleaner as they are next tracked (see '_LaunchTracker.insert')
         _LAUNCH_TRACKER.clear()
         for owners_writes in _METHODS_WRITES:
@@ -817,21 +827,32 @@ class ChangeLog:
 
     def _cleaners_of(self, items: tuple[StateChange | Any, ...]) -> set[Callable[..., None]]:
         """Return the cleaners of the arrays and categories given, of every array a cleaner writes for none."""
+        # A trackable marks its arrays stale by category at every step, which looks them up once
+        is_by_changes = all([isinstance(item, StateChange) for item in items])
+        cleaners = self._cleaners_by_changes.get(items) if is_by_changes else None
+        if cleaners is not None:
+            return cleaners
         if not items:
-            return set(self._cleaners_entries) - {self._items_cleaner}
+            cleaners = self._cleaners_by_changes[items] = set(self._cleaners_entries) - {self._items_cleaner}
+            return cleaners
         changes = {int(item) for item in items if isinstance(item, StateChange)}
         arrays = [_tracked_entry(item) for item in items if not isinstance(item, StateChange)]
         entries = {entry for log, entry in [tracked or (None, None) for tracked in arrays] if log is self}
-        return {
+        cleaners = {
             clean
             for entry, clean in self._entries_cleaner.items()
             if clean is not self._items_cleaner and (entry in entries or self._entries_change[entry] in changes)
         }
+        if is_by_changes:
+            self._cleaners_by_changes[items] = cleaners
+        return cleaners
 
     def clean(self) -> None:
         """Put back every array a cleaner writes where it is stale, for a reader whose launches go untracked."""
         for clean in self._cleaners_entries:
             self._clean(clean)
+        # Every warm start is fresh now, until the state changes or a launch writes one (see '_clean')
+        self._warm_starts_fresh_total = self._state_total
 
     def _clean(self, clean: Callable[[torch.Tensor | None], None]) -> None:
         """Run a cleaner in the environments where one of its arrays is stale, if any."""
@@ -857,10 +878,17 @@ class ChangeLog:
             envs_to_clean = tuple(self._items_writes)
             self._items_writes.clear()
         elif clean in self._marked_cleaners:
-            # An array marked stale is put back in every environment
+            # An array marked stale is put back in every environment, unless nothing wrote it since the cleaner ran
             self._marked_cleaners.discard(clean)
+            if clean in self._cleaners_marked_only:
+                versions = tuple([self._versions[self._entries_change[entry]] for entry in entries])
+                if self._cleaners_versions.get(clean) == versions:
+                    return
+                self._cleaners_versions[clean] = versions
             envs_to_clean = None
         elif clean in self._cleaners_marked_only:
+            return
+        elif self._warm_starts_fresh_total == self._state_total:
             return
         else:
             # The warm starts are put back in the environments the changes of their categories reached
@@ -1153,6 +1181,9 @@ class ChangeLog:
         # The arrays a cleaner writes are stale as the state restored says, which its owner marks again (see
         # 'mark_stale')
         self._marked_cleaners.clear()
+        # The arrays restored hold the values of the state recorded, whatever the cleaners last left in them
+        self._warm_starts_fresh_total = -1
+        self._cleaners_versions.clear()
         if is_modified:
             self._n_commits += 1
             self._state_total += 1
@@ -1198,10 +1229,14 @@ class ChangeLog:
         # A step commits at every substep, so the commit writes the fields of the change log alone. Its clock stands for
         # the versions of the categories it changes, read by the trackers, and the selections of these categories are
         # dropped, which leaves its mark with none.
+        is_warm_starts_fresh = self._warm_starts_fresh_total == self._state_total
         self._clock += 1
         self._n_commits += 1
         self._state_total += 1
         self._commit_clock = self._clock
+        # A commit leaves the warm starts as fresh as it found them (see 'clean')
+        if is_warm_starts_fresh:
+            self._warm_starts_fresh_total = self._state_total
         for selections in self._commit_selections:
             selections.clear()
         self._commit_mark.update(self)
@@ -1247,6 +1282,8 @@ class ChangeLog:
             if self._entries_kind[entry] == DataKind.DERIVED or entry in self._entries_warm_start
         )
         if entries_derived:
+            if not self._entries_warm_start.isdisjoint(entries_derived):
+                self._warm_starts_fresh_total = -1
             self._produce(_ADD_PRODUCTION_KEY, entries_derived, {self: self._root_entries}, envs_idx)
 
     def _log_write(self, entries: tuple[int, ...]) -> "_LogWrite":
@@ -1768,6 +1805,8 @@ class _LaunchTracker:
             for write in effect.writes:
                 log, entries_computed = write.log(), write.entries_computed
                 if write.entries_warm_start and log is not None:
+                    # A launch writing a warm start in some environments alone leaves the others as they stood
+                    log._warm_starts_fresh_total = -1
                     log._produce(effect.production_key, write.entries_warm_start, roots, envs_idx)
                 if entries_computed and log is not None:
                     # A launch leaves no result in a scratch array, whereas a refresh computes one (see 'scoped_kind').
