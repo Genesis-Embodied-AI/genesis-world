@@ -1,0 +1,21 @@
+tests/rigid/test_terrain.py
+  s_171be664603271::t_1feb9e4aad1054 80,120,127,137,143,154,176,201,210,213-214,216-217,227,236,239,242-244,247,250,255-257,262,264-265,268-269,305
+  s_171be664603271::t_eefb5e31600f9d 15,33-34,36-40,44-48,50,77,147,182,191,275,296-300,323,328,330,332,334,336,338-340,381,1409
+  s_171be664603271::t_dce1cbd4643c29 290,477,1274
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "a2e17af1bb5c55675de4b91c5fb9fef8d36c4f20",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
