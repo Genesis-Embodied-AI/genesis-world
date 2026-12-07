@@ -91,18 +91,6 @@ class SceneOptions(Options):
             )
 
         # Validate rigid_options against sim_options
-        if self.rigid.box_box_detection is None:
-            self.rigid.box_box_detection = not self.sim.requires_grad
-        elif self.rigid.box_box_detection and self.sim.requires_grad:
-            gs.raise_exception(
-                "`rigid_options.box_box_detection` cannot be True when `sim_options.requires_grad` is True."
-            )
-        if self.rigid.use_gjk_collision is None:
-            self.rigid.use_gjk_collision = self.sim.requires_grad
-        elif not self.rigid.use_gjk_collision and self.sim.requires_grad:
-            gs.raise_exception(
-                "`rigid_options.use_gjk_collision` cannot be False when `sim_options.requires_grad` is True."
-            )
         if self.rigid.enable_mujoco_compatibility and self.sim.requires_grad:
             gs.raise_exception(
                 "`rigid_options.enable_mujoco_compatibility` cannot be True when `sim_options.requires_grad` is True."

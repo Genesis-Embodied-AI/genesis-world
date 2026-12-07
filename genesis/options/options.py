@@ -1,13 +1,58 @@
-from typing import Any, Self
+from typing import Any, ClassVar, NamedTuple, Self
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic.fields import FieldInfo
 
 import genesis as gs
 from genesis.repr_base import RBC, brief
 from genesis.styles import colors, formats
 
 
-class Options(RBC, BaseModel):
+class OptionsField(NamedTuple):
+    """A field of an options class, named at class level (see 'Bind')."""
+
+    options_cls: type["Options"]
+    """The options class declaring the field."""
+    name: str
+    """The name of the field."""
+
+
+class OptionsMetaclass(type(BaseModel)):
+    # The number of options classes under construction. Pydantic probes the attributes of the bases of a class it
+    # builds, and takes one named after a field it redeclares for a shadowed class attribute.
+    n_classes_building: ClassVar[int] = 0
+
+    def __new__(mcs, *args, **kwargs):
+        OptionsMetaclass.n_classes_building += 1
+        try:
+            return super().__new__(mcs, *args, **kwargs)
+        finally:
+            OptionsMetaclass.n_classes_building -= 1
+
+    def __getattr__(cls, name: str) -> Any:
+        # A field of an options class reads at class level as a reference to it, the target of a 'Bind'
+        if not OptionsMetaclass.n_classes_building and name in cls.__dict__.get("__pydantic_fields__", ()):
+            return OptionsField(cls, name)
+        return super().__getattr__(name)
+
+
+def Bind(target: OptionsField) -> Any:
+    """Declare an options field as an alias of a field of the options another field of its class holds.
+
+    The value given to the alias goes to the field it binds as the options are created, and reading the alias returns
+    the value of that field. The alias holds no value, default or documentation of its own, and serializes nowhere.
+
+    Parameters
+    ----------
+    target : OptionsField
+        The field the alias binds, named at class level, e.g. ``ColliderOptions.max_contacts``.
+    """
+    field_info = FieldInfo(default=None, exclude=True, repr=False, frozen=True, validate_default=False)
+    field_info.metadata.append(target)
+    return field_info
+
+
+class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
     """
     This is the base class for all `gs.options.*` classes. An `Options` object is a group of parameters for setting a
     specific component in the scene.
@@ -25,12 +70,77 @@ class Options(RBC, BaseModel):
 
     model_config = ConfigDict(strict=True, extra="forbid", validate_default=True)
 
-    def __init__(self, /, **data: Any) -> None:
+    # Each field declared with 'Bind', with the field holding the options it binds into and the field it binds there
+    _bindings: ClassVar[dict[str, tuple[str, str]]] = {}
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        bindings = {}
+        for name, field_info in cls.model_fields.items():
+            for target in field_info.metadata:
+                if isinstance(target, OptionsField):
+                    (holder_name,) = (
+                        holder_name
+                        for holder_name, holder_info in cls.model_fields.items()
+                        if holder_info.annotation is target.options_cls
+                    )
+                    bindings[name] = (holder_name, target.name)
+        cls._bindings = bindings
+
+    def __init__(self, /, *members: "Options", **data: Any) -> None:
+        # An options object given positionally goes to the one field holding its class
+        for member in members:
+            holders_name = [name for name, info in type(self).model_fields.items() if info.annotation is type(member)]
+            if not holders_name:
+                gs.raise_exception(f"{RBC.__repr_name__(self)} holds no '{type(member).__name__}'.")
+            (holder_name,) = holders_name
+            if holder_name in data:
+                gs.raise_exception(f"'{type(member).__name__}' is given twice.")
+            data[holder_name] = member
         # format pydantic error message to be more informative yet concise
         try:
             super().__init__(**data)
         except ValidationError as e:
             self._validation_error(e)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bind_aliases(cls, data: Any) -> Any:
+        # The value of each alias goes to the options holding the field it binds, which are rebuilt with it
+        if not cls._bindings or not isinstance(data, dict):
+            return data
+        holders_values: dict[str, dict[str, Any]] = {}
+        for name, (holder_name, target_name) in cls._bindings.items():
+            if name in data:
+                holders_values.setdefault(holder_name, {})[target_name] = data.pop(name)
+        for holder_name, values in holders_values.items():
+            # The holder takes options or the dict of their fields, any other value being left for validation to refuse
+            holder = data.get(holder_name, {})
+            if isinstance(holder, Options):
+                holder = {name: value for name, value in dict(holder).items() if name in holder.model_fields_set}
+            if isinstance(holder, dict):
+                holder_cls = cls.model_fields[holder_name].annotation
+                names_both = sorted(holder.keys() & values.keys())
+                if names_both:
+                    gs.raise_exception(
+                        f"Options {names_both} are given both by keyword and through '{holder_cls.__name__}'."
+                    )
+                data[holder_name] = holder_cls(**holder, **values)
+        return data
+
+    def model_post_init(self, context: Any) -> None:
+        # An alias holds no value: reading it returns the field it binds (see '__getattr__')
+        for name in self._bindings:
+            self.__dict__.pop(name, None)
+        super().model_post_init(context)
+
+    def __getattr__(self, name: str) -> Any:
+        binding = type(self)._bindings.get(name)
+        if binding is None:
+            return super().__getattr__(name)
+        holder_name, target_name = binding
+        return getattr(self.__dict__[holder_name], target_name)
 
     def __setattr__(self, name: str, value) -> None:
         try:
@@ -67,7 +177,9 @@ class Options(RBC, BaseModel):
                 continue
             if err_type == "extra_forbidden":
                 trace = f"Unrecognized attribute '{attr}'."
-            elif err_type in ("frozen_instance", "frozen_field"):
+            elif err_type == "frozen_field":
+                trace = f"Attribute '{attr}' is frozen."
+            elif err_type == "frozen_instance":
                 trace = f"{msg[0].lower()}{msg[1:]}."
             elif err_type == "missing" and attr in err_too_short_lengths:
                 filtered_attrs.add(attr)
@@ -118,6 +230,9 @@ class Options(RBC, BaseModel):
             if value is None and field not in self.model_fields_set:
                 del self_dump[field]
         merged = {**self_dump, **other_dump} if override else {**other_dump, **self_dump}
+        # The options held in fields are copied too, so that resolving one of their defaults in place leaves the
+        # options of the caller untouched
+        merged = {name: value.model_copy() if isinstance(value, Options) else value for name, value in merged.items()}
         # Constructing the copy would mark every merged field as set, including the ones filled in from 'other',
         # while 'model_fields_set' tells a value the user gave from a default. 'model_construct' takes that set
         # explicitly and still runs 'model_post_init'. It performs no validation, which the merged values have no need

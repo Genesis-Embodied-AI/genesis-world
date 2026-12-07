@@ -5,6 +5,8 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.options.solvers import GJKOptions
+
 from .constants import EPA_POLY_INIT_RETURN_CODE, GJK_RETURN_CODE, GJK_STAGE, RETURN_CODE
 from .data import ColliderState, GJKConfig, GJKInfo, GJKScratch, GJKState
 from .epa import (
@@ -23,11 +25,11 @@ from .utils import func_det3, func_is_discrete_geoms
 
 
 class GJK:
-    def __init__(self, rigid_solver):
+    def __init__(self, rigid_solver, options: GJKOptions):
         self._solver = rigid_solver
 
-        # Resolved by the collider (see '_init_config')
-        enable_contact_patch = rigid_solver._options.enable_contact_patch
+        # Resolved by the rigid solver (see 'RigidSolver.__init__')
+        enable_contact_patch = options.enable_contact_patch
         gjk_max_iterations = 50
         epa_max_iterations = 50
         # 6 * epa_max_iterations is the maximum number of faces in the polytope.

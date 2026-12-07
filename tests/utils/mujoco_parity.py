@@ -365,9 +365,9 @@ def check_mujoco_model_consistency(
     if mj_solver.name == "mjSOL_PGS":
         assert False
     elif mj_solver.name == "mjSOL_CG":
-        assert gs_sim.rigid_solver.options.constraint_solver == gs.constraint_solver.CG
+        assert gs_sim.rigid_solver.options.constraint_solver.solver_type == gs.constraint_solver.CG
     elif mj_solver.name == "mjSOL_NEWTON":
-        assert gs_sim.rigid_solver.options.constraint_solver == gs.constraint_solver.Newton
+        assert gs_sim.rigid_solver.options.constraint_solver.solver_type == gs.constraint_solver.Newton
     else:
         assert False
 

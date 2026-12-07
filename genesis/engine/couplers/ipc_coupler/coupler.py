@@ -17,7 +17,7 @@ from genesis.engine.materials.FEM.cloth import Cloth
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import LinksState
-from genesis.options.solvers import IPCCouplerOptions, RigidOptions
+from genesis.options.solvers import IPCCouplerOptions
 from genesis.repr_base import RBC
 from genesis.utils.data import ENVS, Data, DataKind, field
 from genesis.utils.misc import (
@@ -236,8 +236,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # identical geometry topology (links, joints, geoms) across environments.
         # Batched info options allow per-env topology which is incompatible.
         if self.rigid_solver.is_active:
-            rigid_options = cast(RigidOptions, self.rigid_solver.options)
-            if rigid_options.batch_links_info or rigid_options.batch_dofs_info or rigid_options.batch_joints_info:
+            solver = self.rigid_solver
+            if solver.is_links_info_batched or solver.is_dofs_info_batched or solver.is_joints_info_batched:
                 gs.raise_exception(
                     "IPC coupler does not support batched rigid info (batch_links_info, batch_dofs_info, "
                     "batch_joints_info). Please disable these options when using IPC coupling."

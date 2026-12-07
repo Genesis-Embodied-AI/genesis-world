@@ -282,18 +282,22 @@ def parse_xml(morph, surface, rigid_options=None):
     # absence in the simulation is no surprise. rigid_options is None on the secondary URDF parse, whose compiled
     # model only carries MuJoCo defaults.
     if rigid_options is not None:
-        if mj.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC and rigid_options.friction_cone != gs.friction_cone.elliptic:
+        constraint_solver_options = rigid_options.constraint_solver
+        if (
+            mj.opt.cone == mujoco.mjtCone.mjCONE_ELLIPTIC
+            and constraint_solver_options.friction_cone != gs.friction_cone.elliptic
+        ):
             gs.logger.warning(
                 "(MJCF) The model declares the elliptic friction cone; set 'friction_cone' to "
                 "'gs.friction_cone.elliptic' to honor it."
             )
         geoms_max_condim = mj.geom_condim.max() if mj.ngeom else 3
-        if geoms_max_condim >= 4 and not rigid_options.enable_torsional_friction:
+        if geoms_max_condim >= 4 and not constraint_solver_options.enable_torsional_friction:
             gs.logger.warning(
                 "(MJCF) The model declares torsional friction (geom condim >= 4); enable "
                 "'enable_torsional_friction' to honor the parsed coefficients."
             )
-        if geoms_max_condim >= 6 and not rigid_options.enable_rolling_friction:
+        if geoms_max_condim >= 6 and not constraint_solver_options.enable_rolling_friction:
             gs.logger.warning(
                 "(MJCF) The model declares rolling friction (geom condim >= 6); enable "
                 "'enable_rolling_friction' to honor the parsed coefficients."
