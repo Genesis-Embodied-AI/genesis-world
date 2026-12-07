@@ -812,7 +812,7 @@ class KinematicSolver(Solver):
 
     @mutates
     def __setstate__(self, state: SolverCheckpoint) -> None:
-        self.load_checkpoint(state)
+        super().__setstate__(state)
 
     @property
     def is_active(self):

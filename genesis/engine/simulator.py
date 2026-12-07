@@ -412,6 +412,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 system.set_state(state.solvers[type(system).__name__], envs_idx)
         assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
         self._restart(envs_idx)
+        # The flags restored with the state raise at the next step (see 'ErrnoMixin.restore_errno')
+        self._has_errno_flags = True
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
 
@@ -513,6 +515,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver.changelog.restore(state.solvers_is_modified[name])
             if state.solvers_is_input_stale.get(name, False):
                 solver.changelog.mark_stale(StateChange.INPUT)
+        # See 'reset'
+        self._has_errno_flags = True
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
