@@ -1383,10 +1383,12 @@ class Terrain(Morph):
         if not isinstance(data, dict):
             return data
         data = dict(data)
-        terrain_name = data.pop("name", None)
-        for name, value in (("name", terrain_name), ("from_stored", data.pop("from_stored", None))):
+        terrain_name, from_stored = data.pop("name", None), data.pop("from_stored", None)
+        for name, value in (("name", terrain_name), ("from_stored", from_stored)):
             if value is not None:
                 gs.logger.warning(f"'{name}' is deprecated, the terrain being sampled from 'seed'.")
+        # 'from_stored' was a deprecated alias of 'name'
+        terrain_name = terrain_name or from_stored
         if data.pop("randomize", False):
             gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
             # A named random terrain was cached under its name, so it kept one surface from run to run
