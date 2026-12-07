@@ -1,0 +1,23 @@
+.gitignore
+  s_4a58cb42cfd754::t_8830936faf58d3 160
+README.md
+  s_4a58cb42cfd754::t_fd8cd09a4258d3 3
+genesis/utils/misc.py
+  s_4a58cb42cfd754::t_3b9215d55bee72 1755-1762
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "996d4a5523795d013ae53776391ee256f2b5eee4",
+  "prompts": {},
+  "sessions": {
+    "s_4a58cb42cfd754": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c1ec51fa-347f-403a-84d6-804d2716550d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
