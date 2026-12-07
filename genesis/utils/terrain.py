@@ -50,11 +50,7 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
         mesh=tmesh,
         surface=gs.surfaces.Collision(),
         metadata={
-            # Deprecated in favor of 'TerrainEntity.cell_size'
-            "horizontal_scale": morph.cell_size,
             "sdf_mesh": sdf_tmesh,
-            # Deprecated in favor of 'TerrainEntity.heights', in units of the deprecated 'vertical_scale'
-            "height_field": heights / morph.vertical_scale,
         },
     )
     return vmesh, mesh, heights
