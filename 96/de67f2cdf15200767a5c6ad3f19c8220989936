@@ -1,0 +1,34 @@
+genesis/utils/serialization.py
+  s_171be664603271::t_cf62323e89dd3e 23
+  s_171be664603271::t_b3fcec4c1afb91 514,518-519,521,541-545
+  s_171be664603271::t_def7a0b070ec03 295-297,516-517,520,522,539-540,546-548
+  s_171be664603271::t_64cd55c79d92df 178
+genesis/__init__.py
+  s_171be664603271::t_97ce478dc568ae 643
+genesis/options/morphs.py
+  s_171be664603271::t_def7a0b070ec03 11,1378-1379
+  s_171be664603271::t_b3fcec4c1afb91 1380-1389
+  s_171be664603271::t_77ea817f87eefa 1504,1506-1509,1522-1524
+  s_171be664603271::t_5be5241a3add76 1377
+  s_171be664603271::t_826cb17991c3c4 1390
+genesis/engine/entities/rigid_entity/description.py
+  s_171be664603271::t_b3fcec4c1afb91 2069
+  s_171be664603271::t_def7a0b070ec03 18,2068,2070-2074
+  s_171be664603271::t_eba5e3aab03c11 2075
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "96de67f2cdf15200767a5c6ad3f19c8220989936",
+  "prompts": {},
+  "sessions": {
+    "s_171be664603271": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "b9bb8398-4c94-4c06-98cb-acd68aa8753f",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
