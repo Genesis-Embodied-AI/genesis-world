@@ -438,7 +438,7 @@ def _get_terrain_surface(terrain, terrain_pos, points):
     delta = 1e-4
     offsets = np.array(((0.0, 0.0), (delta, 0.0), (0.0, delta), (-delta, 0.0), (0.0, -delta)))
     queries = (points[:, None, :2] + offsets - terrain_pos[:2]).reshape((-1, 2))
-    heights = _get_height_field_heights(queries, terrain.terrain_hf, terrain.terrain_scale[0]) + terrain_pos[2]
+    heights = _get_height_field_heights(queries, terrain.heights, terrain.cell_size) + terrain_pos[2]
     heights = heights.reshape((len(points), len(offsets)))
     slopes = np.stack(((heights[:, 1:3] - heights[:, :1]) / delta, (heights[:, :1] - heights[:, 3:5]) / delta), axis=1)
     normals = np.concatenate((-slopes, np.ones((len(points), 2, 1))), axis=-1)

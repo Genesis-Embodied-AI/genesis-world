@@ -501,7 +501,7 @@ def test_geoms_on_face_or_edge_rest(cell_size, profiles, geom_mode, precision, f
         ),
         show_viewer=show_viewer,
     )
-    terrain = scene.add_entity(
+    terrain_entity = scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], terrain_y, 0.0),
             cell_size=cell_size,
@@ -746,7 +746,7 @@ def test_geoms_on_face_or_edge_rest(cell_size, profiles, geom_mode, precision, f
             for coverage_min, support_min, (entity, *_), verts in zip(
                 coverages_min, supports_min, entities, entities_verts
             ):
-                coverage, support = get_terrain_contacts_quality(entity, terrain, verts)
+                coverage, support = get_terrain_contacts_quality(entity, terrain_entity, verts)
                 np.minimum(coverage_min, coverage, out=coverage_min)
                 np.minimum(support_min, support, out=support_min)
         if cubes:
@@ -853,8 +853,7 @@ def test_pyramid_corner_rest(geom_mode, show_viewer):
         morph=gs.morphs.Terrain(
             pos=(samples[0], samples[0], 0.0),
             cell_size=CELL_SIZE,
-            vertical_scale=1.0,
-            height_field=height_field,
+            height_field=terrain.SampledHeightField(heights=height_field),
         ),
         material=gs.materials.Rigid(
             friction=FRICTION,
@@ -927,8 +926,7 @@ def test_box_edge_wall_rest(show_viewer):
         morph=gs.morphs.Terrain(
             pos=(10.0 + 26.0 * CELL_SIZE, -10.0 + 53.0 * CELL_SIZE, -1.0),
             cell_size=CELL_SIZE,
-            vertical_scale=VERTICAL_SCALE,
-            height_field=height_field,
+            height_field=terrain.SampledHeightField(heights=VERTICAL_SCALE * height_field),
         ),
     )
     cube = scene.add_entity(
@@ -1001,8 +999,7 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
         morph=gs.morphs.Terrain(
             pos=(samples_x[0], samples_y[0], 0.0),
             cell_size=cell_size,
-            vertical_scale=1.0,
-            height_field=height_field,
+            height_field=terrain.SampledHeightField(heights=height_field),
         ),
     )
     # The cylinder comes as a primitive, as the mesh of its 16 sections, or as a mesh with hundreds of vertices at
@@ -1095,12 +1092,11 @@ def test_contact_patch_quality(cell_size, geom_mode, show_viewer):
         show_viewer=show_viewer,
     )
     n_cells = max(round(2.0 / cell_size), 1)
-    terrain = scene.add_entity(
+    terrain_entity = scene.add_entity(
         morph=gs.morphs.Terrain(
             pos=(-1.0, -1.0, 0.0),
             cell_size=cell_size,
-            vertical_scale=1.0,
-            height_field=np.zeros((n_cells + 1, n_cells + 1)),
+            height_field=terrain.SampledHeightField(heights=np.zeros((n_cells + 1, n_cells + 1))),
         ),
     )
     geoms = []
@@ -1148,7 +1144,7 @@ def test_contact_patch_quality(cell_size, geom_mode, show_viewer):
     geoms_verts = [geom.get_verts() for geom in geoms]
     scene.step()
     for geom, verts in zip(geoms, geoms_verts):
-        coverage, support = get_terrain_contacts_quality(geom, terrain, verts)
+        coverage, support = get_terrain_contacts_quality(geom, terrain_entity, verts)
         assert (coverage > COVERAGE_MIN).all()
         assert (support > SUPPORT_MIN).all()
 
@@ -1200,8 +1196,7 @@ def test_box_rough_terrain_rest(geom_mode, show_viewer):
     scene.add_entity(
         morph=gs.morphs.Terrain(
             cell_size=CELL_SIZE,
-            vertical_scale=1.0,
-            height_field=height_field,
+            height_field=terrain.SampledHeightField(heights=height_field),
         ),
     )
     # Each box starts level over the middle of its sub-terrain, touching the highest bump under it
