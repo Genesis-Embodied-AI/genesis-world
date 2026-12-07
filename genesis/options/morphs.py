@@ -87,7 +87,7 @@ class Morph(Options):
         rotation convention. Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
         The initial quaternion (w-x-y-z convention) of the entity at creation time.
-        If specified, `euler` will be ignored. Defaults to None.
+        Mutually exclusive with `euler`. Defaults to None.
     offset_pos : tuple, shape (3,), optional
         A fixed pose offset applied in the entity's own body frame on top of the `pos`/`euler` (or `pos`/`quat`) pose.
         It shifts the world pose used internally by the solver but is stripped back out by the relative getters, so
@@ -193,7 +193,7 @@ class Primitive(Morph):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     visualization : bool, optional
         Whether the entity needs to be visualized. Set it to False if you need a invisible object only for collision
         purposes. Defaults to True. `visualization` and `collision` cannot both be False.
@@ -223,7 +223,9 @@ class Primitive(Morph):
 
 class Box(Primitive, TetGenMixin):
     """
-    Rectangular box, given by its size around `pos` or by its lower and upper corners.
+    Rectangular box in the local frame of the entity.
+
+    The box is given by its size around `pos`, or by its lower and upper corners.
 
     Note
     ----
@@ -237,7 +239,7 @@ class Box(Primitive, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     lower : tuple, shape (3,), optional
         The lower corner of the box in meters. Defaults to None.
     upper : tuple, shape (3,), optional
@@ -263,7 +265,7 @@ class Box(Primitive, TetGenMixin):
         The 32-bit integer bitmasks used for contact filtering of contact pairs. When the conaffinity of one geom and
         the contype of the other geom share a common bit set to 1, two geoms can collide. Defaults to 0xFFFF.
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -318,10 +320,10 @@ class Box(Primitive, TetGenMixin):
 
 class Cylinder(Primitive, TetGenMixin):
     """
-    Solid cylinder along its local z-axis, with flat caps at `height / 2` on either side of `pos`.
+    Solid cylinder along its local z-axis, with flat caps.
 
-    Its flat caps let it stand upright on a surface, while its rim edges make its contacts less smooth than those of a
-    capsule.
+    The caps lie at `height / 2` on either side of `pos`. They let the cylinder stand upright on a surface, while its
+    rim edges make its contacts less smooth than those of a capsule.
 
     Parameters
     ----------
@@ -331,7 +333,7 @@ class Cylinder(Primitive, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     height : float, optional
         The height of the cylinder in meters. Defaults to 1.0.
     radius : float, optional
@@ -355,7 +357,7 @@ class Cylinder(Primitive, TetGenMixin):
         The 32-bit integer bitmasks used for contact filtering of contact pairs. When the conaffinity of one geom and
         the contype of the other geom share a common bit set to 1, two geoms can collide. Defaults to 0xFFFF.
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -385,7 +387,7 @@ class Cylinder(Primitive, TetGenMixin):
 
 class Sphere(Primitive, TetGenMixin):
     """
-    Sphere of a given radius, centered on `pos`.
+    Sphere centered on the entity position.
 
     Parameters
     ----------
@@ -395,7 +397,7 @@ class Sphere(Primitive, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     radius : float, optional
         The radius of the sphere in meters. Defaults to 0.5.
     visualization : bool, optional
@@ -417,7 +419,7 @@ class Sphere(Primitive, TetGenMixin):
         The 32-bit integer bitmasks used for contact filtering of contact pairs. When the conaffinity of one geom and
         the contype of the other geom share a common bit set to 1, two geoms can collide. Defaults to 0xFFFF.
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -460,7 +462,7 @@ class Capsule(Primitive, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     height : float, optional
         The distance between the centers of the two hemispheres in meters. Defaults to 1.0.
     radius : float, optional
@@ -484,7 +486,7 @@ class Capsule(Primitive, TetGenMixin):
         The 32-bit integer bitmasks used for contact filtering of contact pairs. When the conaffinity of one geom and
         the contype of the other geom share a common bit set to 1, two geoms can collide. Defaults to 0xFFFF.
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -514,7 +516,7 @@ class Capsule(Primitive, TetGenMixin):
 
 class Ellipsoid(Primitive, TetGenMixin):
     """
-    Ellipsoid with semi-axes `radii` along its local x, y and z axes.
+    Ellipsoid aligned with the local axes of the entity.
 
     Parameters
     ----------
@@ -524,7 +526,7 @@ class Ellipsoid(Primitive, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     radii : tuple, shape (3,), optional
         The semi-axes of the ellipsoid along x, y and z in meters. Defaults to (0.5, 0.5, 0.5).
     visualization : bool, optional
@@ -546,7 +548,7 @@ class Ellipsoid(Primitive, TetGenMixin):
         The 32-bit integer bitmasks used for contact filtering of contact pairs. When the conaffinity of one geom and
         the contype of the other geom share a common bit set to 1, two geoms can collide. Defaults to 0xFFFF.
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -575,9 +577,10 @@ class Ellipsoid(Primitive, TetGenMixin):
 
 class Plane(Primitive):
     """
-    Infinite plane through `pos`, facing along `normal`.
+    Infinite fixed plane.
 
-    A plane is always fixed. `plane_size` bounds only what is drawn, and collision covers the whole plane.
+    The plane passes through `pos` and faces along `normal`. `plane_size` bounds only what is drawn, and collision
+    covers the whole plane.
 
     Parameters
     ----------
@@ -587,7 +590,7 @@ class Plane(Primitive):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     normal : tuple, shape (3,), optional
         The normal normal of the plane in its local frame. Defaults to (0, 0, 1).
     visualization : bool, optional
@@ -648,7 +651,7 @@ class FileMorph(Morph):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
         since decimation removes the surface detail a non-convex collision mesh is kept for. **This is only used for
@@ -850,7 +853,7 @@ class Mesh(FileMorph, TetGenMixin):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
         since decimation removes the surface detail a non-convex collision mesh is kept for. **This is only used for
@@ -928,7 +931,7 @@ class Mesh(FileMorph, TetGenMixin):
         aligned with the principal axes of inertia. This makes the inertia tensor diagonal, which improves
         numerical stability. Defaults to True. **This is only used for RigidEntity.**
     order : int, optional
-        The order of the FEM mesh. Defaults to 1. **This is only used for FEMEntity.**
+        The order of the finite element method (FEM) mesh. Defaults to 1. **This is only used for FEMEntity.**
     mindihedral : int, optional
         The minimum dihedral angle in degrees during tetraheralization. Defaults to 10.
         **This is only used for Volumetric Entity that requires tetraheralization.**
@@ -1040,7 +1043,7 @@ class MJCF(FileMorph):
         The euler angles of the entity in degrees as a rotational offset. This follows scipy's extrinsic x-y-z rotation
         convention. See 'pos' option documentation for details. Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity's baselink. If specified, `euler` will be ignored.
+        The quaternion (w-x-y-z convention) of the entity's baselink. Mutually exclusive with `euler`.
         Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
@@ -1178,7 +1181,7 @@ class URDF(FileMorph):
         The euler angles of the entity in degrees as a rotational offset. This follows scipy's extrinsic x-y-z rotation
         convention. See 'pos' option documentation for details. Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
         since decimation removes the surface detail a non-convex collision mesh is kept for. **This is only used for
@@ -1317,7 +1320,7 @@ class Drone(FileMorph):
         The euler angles of the entity in degrees as a rotational offset. This follows scipy's extrinsic x-y-z rotation
         convention. See 'pos' option documentation for details. Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
         since decimation removes the surface detail a non-convex collision mesh is kept for. **This is only used for
@@ -1683,7 +1686,7 @@ class USD(FileMorph):
         The euler angle of the entity in degrees. This follows scipy's extrinsic x-y-z rotation convention.
         Defaults to (0.0, 0.0, 0.0).
     quat : tuple, shape (4,), optional
-        The quaternion (w-x-y-z convention) of the entity. If specified, `euler` will be ignored. Defaults to None.
+        The quaternion (w-x-y-z convention) of the entity. Mutually exclusive with `euler`. Defaults to None.
     decimate : bool, optional
         Whether to decimate (simplify) the collision mesh. Defaults to True when convexify is True and False otherwise,
         since decimation removes the surface detail a non-convex collision mesh is kept for. **This is only used for

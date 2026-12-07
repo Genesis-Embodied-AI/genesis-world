@@ -1,11 +1,12 @@
 import itertools
 import os
 
-import igl
 import numpy as np
 import pytest
 import torch
 import trimesh
+
+import igl
 
 import genesis as gs
 import genesis.utils.geom as gu
