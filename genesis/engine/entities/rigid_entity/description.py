@@ -777,7 +777,7 @@ class KinematicEntityDescription(EntityDescription):
             link_name_prefix = "capsule"
         elif isinstance(morph, gs.options.morphs.Ellipsoid):
             tmesh = mu.create_ellipsoid(radii=morph.radii)
-            cmesh = tmesh
+            cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
             geom_data = np.array(morph.radii)
             geom_type = gs.GEOM_TYPE.ELLIPSOID
             link_name_prefix = "ellipsoid"
