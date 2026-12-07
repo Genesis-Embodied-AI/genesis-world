@@ -451,6 +451,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
     N_ENVS = 128
     RADIUS = 0.007
     EDGE_Z = 0.0025
+    PRESS_MIN = 1e-4
     PRESS_MAX = 7e-4
     TILT_MAX = 1.0
     DEPTH_TOL = 2e-3
@@ -495,12 +496,13 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
     cylinder.set_pos(np.stack((offset, np.zeros(N_ENVS), np.full(N_ENVS, 0.5)), axis=-1))
     # The edges of the nubs next to the groove touch the cylinder once the pads slide in by 'RADIUS - edge_y'
     edge_y = np.sqrt(RADIUS**2 - EDGE_Z**2)
-    press = RADIUS - edge_y + np.random.uniform(0.0, PRESS_MAX, (N_ENVS, 1))
+    press = RADIUS - edge_y + np.random.uniform(PRESS_MIN, PRESS_MAX, (N_ENVS, 1))
     pads.set_dofs_position(np.tile(press, (1, 2)))
     pads.control_dofs_force(35.0)
     scene.step()
 
     contacts = cylinder.get_contacts(with_entity=pads)
+    assert contacts["valid_mask"].any(dim=-1).all()
     assert (contacts["penetration"][contacts["valid_mask"]] < DEPTH_TOL).all()
 
 
