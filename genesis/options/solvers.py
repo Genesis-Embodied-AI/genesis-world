@@ -452,12 +452,22 @@ class RigidVisOptions(KinematicVisOptions):
     hibernation : bool, optional
         Whether to fade the links that sleep toward grey (see ``RigidOptions.use_hibernation``, which it requires).
         With ``islands``, a sleeping link keeps a faded version of the hue of its island. Defaults to False.
+    external_forces : bool, optional
+        Whether to draw the external forces applied to each link over the last step (see
+        ``RigidLink.apply_external_force``) as yellow arrows, scaled as the contact forces, that point at the line along
+        which each force acts, torques being left out. Defaults to False.
+    collision_wireframe : bool, optional
+        Whether the debug views draw the edges of the triangles of the collision geoms over them, which shows how finely
+        each one is tessellated, at the cost of cluttering the view of finely tessellated geoms. The rasterizer alone
+        draws them. Defaults to False.
     """
 
     constraints: StrictBool = False
     contact_force_scale: PositiveFloat = 0.01
     islands: StrictBool = False
     hibernation: StrictBool = False
+    external_forces: StrictBool = False
+    collision_wireframe: StrictBool = False
 
 
 class ParticleVisOptions(Options):

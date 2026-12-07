@@ -1,3 +1,4 @@
+import dataclasses
 import functools
 import weakref
 from collections.abc import Callable, Iterator, Sequence
@@ -3476,10 +3477,15 @@ def kernel_substep_post(
 
 # The colors of the arrows of the force and of the normal of a contact
 CONTACT_FORCE_COLOR = (0.0, 0.9, 0.8, 1.0)
+# The color and the radius of the arrows of the external forces, which stand out of those of the contacts
+EXTERNAL_FORCE_COLOR = (1.0, 0.85, 0.0, 1.0)
+EXTERNAL_FORCE_RADIUS = 0.006
 CONTACT_NORMAL_COLOR = (0.9, 0.0, 0.8, 1.0)
 # The tint of a sleeping link: a grey, weighted by the alpha. A sleeping link colored by its island blends that color
 # toward the grey by the same weight.
 HIBERNATION_TINT = (0.35, 0.35, 0.38, 0.7)
+# The color of the edges of the collision geoms in the debug views (see ``RigidVisOptions.collision_wireframe``)
+COLLISION_EDGES_COLOR = (0.05, 0.05, 0.05, 0.4)
 
 
 class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext[RigidSolver]):
@@ -3541,6 +3547,8 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             )
         # The size of each link, which scales the arrows of its contacts, computed once they are first drawn
         self._links_init_aabb_size: torch.Tensor | None = None
+        # The arrows of the external forces, made as they are first drawn
+        self._external_forces_marker: Arrows | None = None
         # The arrows of the normals and of the forces of the contacts, made as they are first drawn
         self._contacts_markers: tuple[Arrows, Arrows] | None = None
         # The changes of the solver since the arrows were last drawn
@@ -3603,6 +3611,15 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     )
                 )
             self._shapes += (self._get_geoms_batch("collision", tuple(self._geoms_collision), is_looks=False),)
+            # The edges of the triangles of the collision geoms are drawn over them in one dark color, which stands out
+            # on the surface of any geom
+            if solver.options.vis.collision_wireframe:
+                surface_edges = gs.surfaces.Default(color=COLLISION_EDGES_COLOR)
+                geoms_edges = tuple(
+                    dataclasses.replace(geometry, surface=surface_edges, visual=None, is_wireframe=True)
+                    for geometry in self._geoms_collision
+                )
+                self._shapes += (self._get_geoms_batch("collision", geoms_edges, is_looks=False),)
             # The scene as it looks shows the collision geoms of the entities a deprecated 'vis_mode' asks for
             for entity in solver.entities:
                 if entity.surface.vis_mode == "collision" and entity.n_geoms > 0:
@@ -3798,6 +3815,35 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     markers.append(marker)
         else:
             markers += link_frames
+        # The arrows show the external wrench of the links as it stands, that of the last step until the next
+        # application or step (see 'ChangeLog.mark_stale'). It is about the center of mass of the kinematic tree of each
+        # link, stored negated (see func_apply_link_external_wrench).
+        if solver.options.vis.external_forces:
+            if self._external_forces_marker is None:
+                vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
+                self._external_forces_marker = Arrows(
+                    vec,
+                    vec.clone(),
+                    EXTERNAL_FORCE_RADIUS,
+                    EXTERNAL_FORCE_COLOR,
+                    torch.zeros(vec.shape[:-1], dtype=torch.bool, device=gs.device),
+                    invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT)},
+                )
+            # Each force points at the point of its line of action nearest the origin of its link, its moment about the
+            # center of mass of the kinematic tree being moved there first. A pure torque draws no arrow.
+            links = solver.dyn_state.links
+            links_pos = qd_to_torch(links.pos, envs_idx, transpose=True)
+            links_root_com = qd_to_torch(links.root_COM, envs_idx, transpose=True)
+            force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
+            torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
+            torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
+            force_sqr = (force * force).sum(dim=-1, keepdim=True)
+            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
+            vec = force * solver.options.vis.contact_force_scale
+            self._external_forces_marker.pos[envs_idx] = links_pos + arm - vec
+            self._external_forces_marker.vec[envs_idx] = vec
+            self._external_forces_marker.is_active[envs_idx] = force_sqr[..., 0] > gs.EPS
+            markers.append(self._external_forces_marker)
         if self._geoms_is_contact_shown is None:
             return tuple(markers)
 

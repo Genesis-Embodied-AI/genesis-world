@@ -495,15 +495,15 @@ class RasterizerContext(BuildableMixin):
                 self._remove_nodes(shape_nodes)
                 is_new = True
             if is_new:
-                # One node per mesh, holding one instance per rendered environment holding it. A single pyrender
-                # material is reused per genesis surface, and per trimesh material among the textured meshes (see
+                # One node per mesh, holding one instance per rendered environment holding it. Among the textured
+                # meshes, a single pyrender material is reused per genesis surface and per trimesh material (see
                 # 'surface_uvs_to_trimesh_visual'), so that meshes sharing either one (e.g. the many textured submeshes
                 # of a GLB, kept separate to preserve baked convex decompositions) expose the same Texture instances, of
-                # which the renderer keeps a single host copy and GPU upload. A surface keys its textured meshes and its
-                # untextured ones (without uvs) apart, since each kind is drawn with a material of its own. A horizontal
-                # plane wider than the environment spacing is one shared floor: one instance where the plane stands, in
-                # place of one copy per environment fighting over the same depth once laid out on the grid, which lies
-                # under every environment in a pass drawing one environment as well.
+                # which the renderer keeps a single host copy and GPU upload. An untextured mesh (without uvs) is drawn
+                # with a material of its own, its color being in its vertices, which a mesh given a material drops. A
+                # horizontal plane wider than the environment spacing is one shared floor: one instance where the plane
+                # stands, in place of one copy per environment fighting over the same depth once laid out on the grid,
+                # which lies under every environment in a pass drawing one environment as well.
                 # The pyrender material of each surface and of each trimesh material made so far, found by identity
                 vis_materials: list[tuple[tuple, "pyrender.Material"]] = []
                 envs_mask = self._get_envs_mask(shape_nodes)
@@ -549,11 +549,12 @@ class RasterizerContext(BuildableMixin):
                     # A marker is drawn with the colors its visual states alone, and a mesh showing a dynamic texture
                     # binds the texture arrays it is drawn from to a material of its own.
                     material_keys = []
-                    if geometry.surface is not None and not geometry.textures:
-                        is_textured = isinstance(mesh.visual, trimesh.visual.TextureVisuals)
-                        material_keys.append((geometry.surface, is_textured))
-                        if is_textured:
-                            material_keys.append((mesh.visual.material,))
+                    if (
+                        geometry.surface is not None
+                        and not geometry.textures
+                        and isinstance(mesh.visual, trimesh.visual.TextureVisuals)
+                    ):
+                        material_keys += [(geometry.surface,), (mesh.visual.material,)]
                     keys_material = [
                         next(
                             (
@@ -579,6 +580,7 @@ class RasterizerContext(BuildableMixin):
                         inst_tints=mesh_tints,
                         **_get_material_factors(geometry.surface)._asdict(),
                     )
+                    mesh_node.primitives[0].material.wireframe = geometry.is_wireframe
                     vis_materials += [
                         (key, mesh_node.primitives[0].material)
                         for key, material in zip(material_keys, keys_material)
