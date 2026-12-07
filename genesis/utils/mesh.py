@@ -1568,7 +1568,8 @@ def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
     for normals in attrs.values():
         normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
     visual = trimesh.visual.ColorVisuals()
-    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    if color is not None:
+        visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)
@@ -1577,7 +1578,8 @@ def create_ellipsoid(radii, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
 
 def create_capsule(radius, height, count=None, color=(1.0, 1.0, 1.0, 1.0)):
     mesh = trimesh.creation.capsule(height=height, radius=radius, count=count)
-    mesh.visual.vertex_colors = color_f32_to_u8(color)
+    if color is not None:
+        mesh.visual.vertex_colors = color_f32_to_u8(color)
     return mesh
 
 

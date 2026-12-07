@@ -586,11 +586,7 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
         geom_data = np.array([radius * scale])
 
     elif mj_geom.type == mujoco.mjtGeom.mjGEOM_ELLIPSOID:
-        if is_col:
-            tmesh = trimesh.creation.icosphere(radius=1.0, subdivisions=2)
-        else:
-            tmesh = trimesh.creation.icosphere(radius=1.0)
-        tmesh.apply_transform(np.diag([*geom_size, 1]))
+        tmesh = mu.create_ellipsoid(radii=geom_size, subdivisions=2 if is_col else 3, color=None)
         mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
         uv = None
         gs_type = gs.GEOM_TYPE.ELLIPSOID
@@ -599,10 +595,7 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
     elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CAPSULE:
         radius = geom_size[0]
         height = geom_size[1] * 2
-        if is_col:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height, count=(8, 12))
-        else:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height)
+        tmesh = mu.create_capsule(radius, height, count=(8, 12) if is_col else None, color=None)
         mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
         uv = None
         gs_type = gs.GEOM_TYPE.CAPSULE
