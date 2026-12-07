@@ -1,0 +1,25 @@
+genesis/engine/entities/rigid_entity/description.py
+  s_68b546d4aad14d::t_db36589e28ae26 776
+genesis/utils/mesh.py
+  s_68b546d4aad14d::t_f8710f4f46e08e 73-74
+genesis/utils/mjcf.py
+  s_68b546d4aad14d::t_42787f6f88da83 601
+genesis/utils/usd/usd_geometry.py
+  s_68b546d4aad14d::t_44cfbcb4354b98 312
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3ab10a052f579ed3cd018757ae754f121c3a1b9b",
+  "prompts": {},
+  "sessions": {
+    "s_68b546d4aad14d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf71fa88-34f0-4b79-bd46-8824cc604a9a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
