@@ -651,7 +651,7 @@ def test_sparsity(show_viewer, n_envs, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
+def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol, fixed_tower):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
     # body's dofs are skipped by forward dynamics and integration, so the motion checks catch a body that wakes but
     # stays frozen (e.g. gravity cancelled by a neighbour's stale constraint force). Each box is separated from the
@@ -757,11 +757,26 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
             pos=(10.0, 0.4, 0.6),
         )
     )
+    box_on_tower = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(12.0, 0.0, 0.35),
+        )
+    )
     platform = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.1),
             pos=(10.0, 0.0, 0.25),
             fixed=True,
+        )
+    )
+    # The slab the box rests on is a fixed link below the base link of its entity, which a setter moves
+    tower = scene.add_entity(
+        gs.morphs.URDF(
+            file=fixed_tower,
+            pos=(12.0, 0.0, 0.15),
+            fixed=True,
+            merge_fixed_links=False,
         )
     )
     scene.build(n_envs=n_envs)
@@ -786,8 +801,8 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
 
     for _ in range(90):
         scene.step()
-    # Every box sleeps, the plane and the platform aside
-    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, [box.idx for box in scene.entities[1:-1]]).all()
+    # Every box sleeps, the plane, the platform and the tower aside
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, [box.idx for box in scene.entities[1:-2]]).all()
 
     z0 = box_force.get_pos()[..., 2]
     for _ in range(6):
@@ -881,17 +896,22 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
         assert_equal(box_quat.get_quat(envs_idx=[0]), unselected_quat)
 
     # A fixed link has no state to wake, but a box resting on it or welded to it wakes when it moves rather than float
-    # where it was. The weld pulls its box down faster than gravity alone, without overshooting the platform drop.
+    # where it was, and so does a box resting on a link it carries. The weld pulls its box down faster than gravity
+    # alone, without overshooting the platform drop.
     z0_platform = platform.get_pos()[..., 2]
     z0_held = box_held_by_platform.get_pos()[..., 2]
     platform.set_pos((10.0, 0.0, -0.15))
+    tower.set_pos((12.0, 0.0, -0.25))
     assert not qd_to_numpy(
-        solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_on_platform, box_held_by_platform)]
+        solver.dyn_state.entities.is_hibernated,
+        [box.idx for box in (box_on_platform, box_held_by_platform, box_on_tower)],
     ).any()
-    z0 = box_on_platform.get_pos()[..., 2]
+    z0_on_platform = box_on_platform.get_pos()[..., 2]
+    z0_on_tower = box_on_tower.get_pos()[..., 2]
     for _ in range(n_fall):
         scene.step()
-    assert_allclose(z0 - box_on_platform.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(z0_on_platform - box_on_platform.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(z0_on_tower - box_on_tower.get_pos()[..., 2], free_fall_drop, tol=tol)
     held_drop = z0_held - box_held_by_platform.get_pos()[..., 2]
     assert ((free_fall_drop < held_drop) & (held_drop < z0_platform - platform.get_pos()[..., 2])).all()
     assert qd_to_numpy(

@@ -21,7 +21,7 @@ from genesis.engine.interactive_scene import InteractiveScene
 from genesis.engine.sensors.camera import RasterizerCameraSensor
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
-from genesis.engine.state_change import ChangeLog, StateChange, Subscriber
+from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, Tracker
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.data import Data, DataKind, Size, field, iter_data
 from genesis.utils.misc import (
@@ -832,6 +832,18 @@ def test_solver_state_change_trackers(show_viewer):
     assert dynamics_tracker.pull() is None
     assert_equal(cube.get_links_acc(), links_acc)
     assert not solver.changelog.is_modified()
+
+    # A tracker of the items reports the environments and the items each write names, as given, a step reaching every
+    # one of them
+    items_tracker = Tracker(solver.changelog, StateChange.GEOMETRY, report_items=True)
+    assert items_tracker.pull().selections is None
+    cube.set_dofs_position([0.5], dofs_idx_local=[2], envs_idx=[1])
+    ((envs_idx, ((name, dofs_idx),)),) = items_tracker.pull().selections
+    assert name == "dofs_idx"
+    assert_equal(envs_idx, [1])
+    assert_equal(dofs_idx, [cube.dof_start + 2])
+    scene.step()
+    assert items_tracker.pull().selections is None
 
     # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
     model_tracker = solver.changelog.track(StateChange.MODEL)

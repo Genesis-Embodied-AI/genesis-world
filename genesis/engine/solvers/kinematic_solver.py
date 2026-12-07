@@ -185,6 +185,9 @@ class KinematicSolver(Solver):
     # The kinds of entity this solver builds, each with the morph class it is built from, the most specific first
     _entity_classes = ((Morph, KinematicEntity),)
 
+    # A write reaches the links, the dofs and the configuration entries its tagged method names (see 'ChangeLog')
+    _items_args = ("links_idx", "dofs_idx", "qs_idx")
+
     def __init__(self, sim: "Simulator", options: "KinematicOptions") -> None:
         super().__init__(sim, options)
 

@@ -48,6 +48,8 @@ TILED_MASS = "tiled_mass"
 SPARSE_SOLVE = "sparse_solve"
 # The buffers of the backward pass of the dynamics and of the constraint solve
 BACKWARD = "backward"
+# The arrays hibernation alone reads, such as the links of the islands and their sleeping flags
+HIBERNATION = "hibernation"
 
 
 class RigidInfo(Data, kind=DataKind.CONSTANT):
@@ -90,6 +92,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     trees_dof_start: qd.Tensor = field(int, shape=(TREES,))
     trees_n_dofs: qd.Tensor = field(int, shape=(TREES,))
     links_tree_idx: qd.Tensor = field(int, shape=(LINKS,))
+    # The link holding each dof and each configuration entry, that of its joint
+    dofs_link_idx: qd.Tensor = field(int, shape=(DOFS,), labels=HIBERNATION)
+    qs_link_idx: qd.Tensor = field(int, shape=(QS,), labels=HIBERNATION)
     # The links of every tree level by level, for the level sweep (see func_sweep_links_by_level). The levels of tree
     # i_t start at entry trees_level_start[i_t] and number trees_n_levels[i_t], and the level of entry i_l_ ends before
     # entry trees_levels_links_end[i_l_]. The root tables list the links of every root the same way, the level of entry
@@ -165,6 +170,8 @@ class KinematicsScratch(Data, kind=DataKind.SCRATCH):
 
     jacobian: qd.Tensor = field(float, shape=(6, ENTITY_DOFS, ENVS), labels=KINEMATICS)
     qpos_cache: qd.Tensor = field(float, shape=(QS, ENVS), labels=KINEMATICS)
+    # Whether a write reaches each link, naming it or one of its ancestors (see kernel_wake_up_entities)
+    links_is_reached: qd.Tensor = field(bool, shape=(LINKS, ENVS), labels=HIBERNATION)
 
 
 # Sizes of the elements of the rigid solver, and of the environments of the model parameters the options batch (see
@@ -493,8 +500,6 @@ CONTACTS = Size("contacts")
 # The arrays of the islands and of the constraint state the cooperative kernels read, one env per block, which they
 # read from consecutive addresses once stored environment-first
 COOPERATIVE = "cooperative"
-# The links of the islands and their sleeping flags, which hibernation alone reads
-HIBERNATION = "hibernation"
 # The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_sort_idx)
 RCM = "rcm"
 
@@ -760,6 +765,7 @@ class RigidData(Data):
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
                 backward=not solver._requires_grad,
                 kinematics=max_entity_dofs == 0,
+                hibernation=not config.use_hibernation,
             ),
             requires_grad=solver._requires_grad,
         )

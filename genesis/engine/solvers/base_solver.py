@@ -592,6 +592,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
+    # The names of the arguments of the tagged methods holding the indices of the items a write reaches (see
+    # 'ChangeLog')
+    _items_args: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, sim: "Simulator", options):
         self._uid = gs.UID()
@@ -738,7 +741,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 refresh(envs_idx)
 
         full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh)
+        self.changelog = ChangeLog(
+            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self._items_args
+        )
         self.build_errno(self.n_envs_)
         if self._requires_grad:
             self._error_reports = {

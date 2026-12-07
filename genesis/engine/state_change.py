@@ -89,27 +89,37 @@ _COMPUTED_KINDS = (DataKind.DERIVED, DataKind.SCRATCH)
 _TRACKED_KINDS = (DataKind.INFO, DataKind.STATE, *_COMPUTED_KINDS)
 
 
+class Selection(NamedTuple):
+    """What a change reached: its environments, and the items its tagged call names (see 'ChangeLog')."""
+
+    envs_idx: IndexType | None
+    """The environments, None for every one of them."""
+    items: tuple[tuple[str, IndexType], ...] | None
+    """The indices of the items, each with the name of the argument holding them, None for every item."""
+
+
 class ChangeRecord:
-    """The categories of the changes a tracker pulled, and the environments they reached.
+    """The categories of the changes a tracker pulled, and the environments and items they reached.
 
     The environments are resolved on the device as they are first read, so that a consumer reading the categories alone
     does no work on the device.
     """
 
-    __slots__ = ("changes", "_n_envs", "_selections", "_true", "_envs")
+    __slots__ = ("changes", "_n_envs", "_selections", "_true", "_envs", "_is_envs_resolved")
 
     def __init__(
         self,
         changes: frozenset[StateChange],
         n_envs: int,
-        selections: list[IndexType] | None,
+        selections: list[Selection | IndexType] | None,
         true: torch.Tensor,
     ) -> None:
         # The categories of the changes, empty for a change of the state of no category
         self.changes = changes
-        # The selections of environments the changes reached, None for every environment (see '_Counters')
+        # What the changes reached, None for every environment and item (see '_Counters')
         self._n_envs, self._selections, self._true = n_envs, selections, true
         self._envs: torch.Tensor | None = None
+        self._is_envs_resolved = selections is None
 
     @property
     def envs(self) -> torch.Tensor | None:
@@ -117,24 +127,52 @@ class ChangeRecord:
 
         A scene without parallel environments counts as a single one.
         """
-        if self._envs is None and self._selections is not None:
+        if not self._is_envs_resolved:
             self._envs = _selections_mask(self._n_envs, self._selections, self._true)
+            self._is_envs_resolved = True
         return self._envs
+
+    @property
+    def selections(self) -> tuple[Selection, ...] | None:
+        """The environments and the items each change reached, as given, None for every one of them.
+
+        The items are the indices the tagged call held in the arguments naming them (see 'ChangeLog'), recorded once a
+        tracker reporting them exists (see 'Tracker'). A change naming none of them reached every item.
+        """
+        if self._selections is None:
+            return None
+        return tuple(
+            [
+                selection if isinstance(selection, Selection) else Selection(selection, None)
+                for selection in self._selections
+            ]
+        )
 
 
 class _Counters:
-    """The changes of one category since the last one reaching every environment.
+    """The changes of one category since the last one reaching every environment and item.
 
-    A change of every environment stamps the counters with the clock of the change log and drops the selections recorded
-    before it. Any other change appends its selection as given, which a tracker resolves into a mask on the device as it
-    is read, so that a setter does no work on the device. Past a few selections, every environment counts as changed.
+    A change of every environment and item stamps the counters with the clock of the change log and drops the
+    selections recorded before it. Any other change appends its selection as given, which a tracker resolves on the
+    device as it is read, so that a setter does no work on the device. A change naming no item, or of a category no
+    tracker reporting the items follows, keeps its environments alone in place of a selection. Past a few selections,
+    every environment and item counts as changed. The selections dropped are counted, so that a tracker finds where it
+    left off.
     """
 
-    __slots__ = ("all_clock", "selections")
+    __slots__ = ("all_clock", "selections", "n_dropped", "is_items_reported")
 
     def __init__(self) -> None:
         self.all_clock = 0
-        self.selections: list[IndexType] = []
+        self.selections: list[Selection | IndexType] = []
+        self.n_dropped = 0
+        # Whether a tracker reporting the items follows the category, whose selections hold the items then
+        self.is_items_reported = False
+
+    def drop(self) -> None:
+        """Drop the selections recorded, which a change of every environment and item stands for."""
+        self.n_dropped += len(self.selections)
+        self.selections.clear()
 
 
 class Tracker:
@@ -142,15 +180,40 @@ class Tracker:
 
     A tracker reports everything it follows as modified in every environment until its first pull, so that a consumer
     computes its results once before it relies on the tracker.
+
+    Parameters
+    ----------
+    log : ChangeLog
+        The change log of the trackable.
+    *items : StateChange | qd.Tensor
+        The categories and the arrays the tracker reports, every category if none. An array counts as written by the
+        launches, the refreshes, the additions and the restores writing it, a commit leaving it as it is.
+    follow_commits : bool, optional
+        Whether a commit counts as a change of every environment and item, as for a consumer of what the state holds.
+        Without, the tracker follows the writes from outside a step alone, such as a cleaner putting back the state of
+        the items they reached (see 'ChangeLog.register_cleaner'). Defaults to True.
+    report_items : bool, optional
+        Whether the records tell the items the changes reached (see 'ChangeRecord.selections'), which costs every tagged
+        call naming items a record of them from then on. Defaults to False.
     """
 
-    def __init__(self, log: "ChangeLog", changes: frozenset[int]) -> None:
+    def __init__(
+        self, log: "ChangeLog", *items: StateChange | Any, follow_commits: bool = True, report_items: bool = False
+    ) -> None:
         self._log = log
+        changes = frozenset(
+            [int(item) if isinstance(item, StateChange) else _tracked_entry(item)[1] for item in items]
+        ) or frozenset(_ALL_CHANGES)
+        log._follow(changes)
+        if report_items:
+            log._is_items_recorded = True
+            for change in changes:
+                log._counters[change].is_items_reported = True
         self._changes = tuple(changes)
         # Whether a commit changes each category in every environment (see 'ChangeLog.commit')
-        self._changes_is_committed = tuple(change in _COMMIT_CHANGES for change in self._changes)
-        # The clock of the change log, and per category the number of selections, as the tracker last pulled them (see
-        # '_Counters'), before any clock value for a tracker never pulled.
+        self._changes_is_committed = tuple(follow_commits and change in _COMMIT_CHANGES for change in self._changes)
+        # The clock of the change log, and per category the number of selections recorded, dropped ones included, as
+        # the tracker last pulled them (see '_Counters'), before any clock value for a tracker never pulled.
         self._seen_clock = -1
         self._seen_n_selections = (0,) * len(self._changes)
 
@@ -181,7 +244,7 @@ class Tracker:
             return None
         versions, has_commit_since = log._versions, log._commit_clock > seen_clock
         changes: list[int] = []
-        # Whether the changes reached every environment, and the selections they reached otherwise
+        # Whether the changes reached every environment and item, and the selections they reached otherwise
         is_all, selections = False, []
         for change, is_committed, seen_n_selections in zip(
             self._changes, self._changes_is_committed, self._seen_n_selections
@@ -191,12 +254,15 @@ class Tracker:
                 continue
             changes.append(change)
             counters = log._counters[change]
-            if is_change_all or counters.all_clock > seen_clock:
+            # Selections dropped before the tracker read them stand for every environment and item
+            if is_change_all or counters.all_clock > seen_clock or seen_n_selections < counters.n_dropped:
                 is_all = True
             elif not is_all:
-                selections += counters.selections[seen_n_selections:]
+                selections += counters.selections[seen_n_selections - counters.n_dropped :]
         self._seen_clock = log._clock
-        self._seen_n_selections = tuple(len(log._counters[change].selections) for change in self._changes)
+        self._seen_n_selections = tuple(
+            [log._counters[change].n_dropped + len(log._counters[change].selections) for change in self._changes]
+        )
         if not changes:
             return None
         changes_state = frozenset(_STATE_CHANGES[change] for change in changes if change < _ANY_STATE)
@@ -267,13 +333,20 @@ class TrackedCache:
         return self._values if is_fresh and not _LAUNCH_TRACKER.is_suspended else {}
 
 
-def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:
-    """Return the mask of the environments some selections name (see '_Counters').
+def _selections_mask(
+    n_envs: int, selections: Iterable[Selection | IndexType], true: torch.Tensor
+) -> torch.Tensor | None:
+    """Return the mask of the environments some selections reach (see '_Counters'), None for every one of them.
 
     The mask is of torch booleans, which the refreshes tell from indices by its dtype.
     """
+    selections_envs_idx = [
+        selection.envs_idx if isinstance(selection, Selection) else selection for selection in selections
+    ]
+    if any([envs_idx is None for envs_idx in selections_envs_idx]):
+        return None
     envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
-    for envs_idx in selections:
+    for envs_idx in selections_envs_idx:
         (envs_mask,) = indices_to_mask(envs_idx)
         # The environments are set in place, a write of a scalar through an index tensor synchronizing the device
         if not isinstance(envs_mask, torch.Tensor):
@@ -368,6 +441,8 @@ class _WarmStart:
         if not selections:
             return envs_stale
         envs_is_selected = _selections_mask(log.n_envs, selections, log._true)
+        if envs_is_selected is None:
+            return None
         return envs_is_selected if envs_stale is None else envs_stale | envs_is_selected
 
     def mark_fresh(self, log: "ChangeLog", envs_idx: IndexType | None, was_stale: bool) -> None:
@@ -504,6 +579,8 @@ class _Production:
             if not selections:
                 continue
             envs_is_changed = _selections_mask(log.n_envs, selections, log._true)
+            if envs_is_changed is None:
+                return None
             envs_to_refresh = envs_is_changed if envs_to_refresh is None else envs_to_refresh | envs_is_changed
         return envs_to_refresh
 
@@ -511,9 +588,11 @@ class _Production:
 class ChangeLog:
     """The changes of the state of a trackable, which it reports to its consumers.
 
-    A change bumps the versions of its categories, and records the environments it reached: every environment as a host
-    count, some of them as the selection given, which a tracker resolves on the device as it is read (see '_Counters').
-    The memory is bounded whatever the number of changes recorded in between.
+    A change bumps the versions of its categories, and records the environments and the items it reached: every one of
+    them as a host count, some of them as the selection given, which a tracker resolves on the device as it is read (see
+    '_Counters'). The items are those the arguments of a tagged method name (see 'mutates'), kept as given by the name
+    of the argument, which the trackable alone maps onto an index space of its own (see 'ChangeRecord.selections'). The
+    memory is bounded whatever the number of changes recorded in between.
 
     The arrays the trackable registers are tracked one by one (see 'register_arrays'): each write of one of them bumps
     its version and records the category of the array, and each derived array knows the production that last wrote it
@@ -530,6 +609,9 @@ class ChangeLog:
     run_refresh : Callable[[Callable[[torch.Tensor | None], None], torch.Tensor | None], None] | None, optional
         The function running a refresh on the environments to refresh, such as the trackable recording it as one
         operation of a differentiable rollout. None runs it as it is. Defaults to None.
+    items_args : tuple[str, ...], optional
+        The names of the arguments of the tagged methods holding the indices of the items a write reaches, such as
+        'links_idx'. A write naming none of them reaches every item. Defaults to ().
     """
 
     def __init__(
@@ -538,9 +620,15 @@ class ChangeLog:
         *,
         envs_idx: Iterable[torch.Tensor] = (),
         run_refresh: Callable[[Callable[[torch.Tensor | None], None], torch.Tensor | None], None] | None = None,
+        items_args: tuple[str, ...] = (),
     ) -> None:
         self.n_envs = n_envs
         self._run_refresh = run_refresh
+        self._items_args = items_args
+        # Whether a tracker reports the items a change reached, and the items the innermost tagged call writing the
+        # change log names then, None for every item (see 'mutates')
+        self._is_items_recorded = False
+        self._call_items: tuple[tuple[str, IndexType], ...] | None = None
         # The version of each entry, the value of the clock of the change log as it last changed, which every change
         # advances, so that a production compares the versions of its sources with the clock as it was made. A commit
         # stamps its own clock alone, which stands for the versions of the categories it changes (see 'commit').
@@ -552,8 +640,8 @@ class ChangeLog:
         # The changes of each category some tracker follows, made with its first tracker. The arrays have none.
         self._counters: list[_Counters | None] = [None] * _N_FIXED_ENTRIES
         self._counters[_ANY_STATE] = _Counters()
-        # The selections of the categories a commit changes, which it drops (see 'commit')
-        self._commit_selections = [self._counters[_ANY_STATE].selections]
+        # The counters of the categories a commit changes, whose selections it drops (see 'commit')
+        self._commit_counters = [self._counters[_ANY_STATE]]
         # The eager subscribers, called back inside the outermost tagged call, whose nested tagged calls accumulate
         # their changes here.
         self._subscribers: list[Subscriber] = []
@@ -621,13 +709,8 @@ class ChangeLog:
         self._cleaners_versions: dict[Callable[[], None], tuple[int, ...]] = {}
         # The cleaners of the categories given to 'mark_stale' and 'is_stale', by categories (see '_cleaners_of')
         self._cleaners_by_changes: dict[tuple[StateChange, ...], set[Callable[..., None]]] = {}
-        # The cleaner of the items of the trackable, the arguments naming the items a write reaches, the categories it
-        # follows, and the writes reaching items since it last ran, each with the argument naming them, their indices
-        # and the environments (see 'register_cleaner').
-        self._items_cleaner: Callable[[tuple], None] | None = None
-        self._items_args: tuple[str, ...] = ()
-        self._items_changes: frozenset[int] = frozenset()
-        self._items_writes: list[tuple[str | None, Any, Any]] = []
+        # The tracker of the writes each cleaner of items follows (see 'register_cleaner')
+        self._cleaners_tracker: dict[Callable[[ChangeRecord], None], Tracker] = {}
         # The arrays the change log tracks, which leave the module-level records as it is collected, and those of each
         # entry (see 'register_arrays').
         self._arrays: list[Any] = []
@@ -753,20 +836,14 @@ class ChangeLog:
                 self._entries_commit_production[entry] = production
         self._set_readers()
 
-    def register_cleaner(
-        self,
-        clean: Callable[[Any], None],
-        *,
-        items_args: tuple[str, ...] = (),
-        items_changes: tuple[StateChange, ...] = (),
-    ) -> None:
+    def register_cleaner(self, clean: Callable[[Any], None], *, tracker: Tracker | None = None) -> None:
         """Register a function putting back some arrays of the state that no refresh computes, run where they are stale.
 
         A warm start, an array of the state declaring the categories it is invalidated by (see 'field'), is stale where
         a change of these categories reached what it was computed from, as a derived array. Any other array of the
         state, such as an input, is stale once marked so (see 'mark_stale'), which a warm start may be as well. The
-        state of the items of the trackable, such as the sleep of its links, is stale where a write of some categories
-        reached some of them through a tagged method (see 'mutates'), until the function runs on these writes. A launch
+        state of the items of the trackable, such as the sleep of its links, is stale where the writes a tracker follows
+        reached some of them, until the function runs on what the tracker reports. A launch
         reading or writing such an array runs the function first where it is stale, as it refreshes a derived array, and
         so does a reader whose launches go untracked (see 'clean'). A copy of a warm start or of the state of the items
         to the host does too, while a copy of an array only a mark leaves stale takes it as it stands. The arrays start
@@ -782,13 +859,12 @@ class ChangeLog:
             held through a weak reference to its object (see '_weakly_bound'). It writes the arrays of the state its
             kernels may write through the objects it captures or a partial binds to its leading parameters (see
             'get_accessed_paths'). A cleaner of arrays only a mark leaves stale takes no argument, putting them back in
-            every environment, and a cleaner of items takes the writes that reached them, each as the name of the
-            argument holding their indices, None for every item, the indices and the environments.
-        items_args : tuple[str, ...], optional
-            The names of the arguments of the tagged methods holding the indices of the items a write reaches, which
-            make the function a cleaner of items. Defaults to ().
-        items_changes : tuple[StateChange, ...], optional
-            The categories of the writes a cleaner of items follows. Defaults to ().
+            every environment, and a cleaner of items takes the record of the changes its tracker pulled, which tells
+            the environments and the items they reached (see 'ChangeRecord').
+        tracker : Tracker | None, optional
+            The tracker of the writes reaching the items, which makes the function a cleaner of items. It follows no
+            commit, a step putting back the state of the items itself, and reports the items (see 'Tracker'), what was
+            written from its registration on. None for a cleaner of other arrays. Defaults to None.
         """
         clean = _weakly_bound(clean)
         fn, objects = _bound_objects(clean)
@@ -798,11 +874,11 @@ class ChangeLog:
             if log is self and self._entries_kind[entry] == DataKind.STATE
         )
         assert entries, "A cleaner writes no array of the state."
-        is_marked_only = not items_args and all([self._entries_invalidated_by[entry] is None for entry in entries])
-        if items_args:
-            assert self._items_cleaner is None, "A trackable has one cleaner of items."
-            self._items_cleaner, self._items_args = clean, items_args
-            self._items_changes = frozenset(map(int, items_changes))
+        is_marked_only = tracker is None and all([self._entries_invalidated_by[entry] is None for entry in entries])
+        if tracker is not None:
+            assert not any(tracker._changes_is_committed), "A cleaner of items follows no commit."
+            tracker.pull()
+            self._cleaners_tracker[clean] = tracker
         elif is_marked_only:
             self._cleaners_marked_only.append(clean)
         else:
@@ -822,7 +898,7 @@ class ChangeLog:
         for entry in entries:
             assert entry not in self._entries_cleaner, "Two cleaners write the same array."
             self._entries_cleaner[entry] = clean
-            if not items_args and not is_marked_only:
+            if tracker is None and not is_marked_only:
                 invalidated_by = self._entries_invalidated_by[entry]
                 # The environments a warm start is stale in follow the changes of its categories (see '_WarmStart')
                 self._follow(invalidated_by)
@@ -864,22 +940,6 @@ class ChangeLog:
         envs_is_selected = _selections_mask(self.n_envs, selections, self._true)
         return envs_is_selected if envs_is_changed is None else envs_is_changed | envs_is_selected
 
-    def _record_items(self, call_args: dict[str, Any], envs_idx: IndexType | None, changes: Iterable[int]) -> None:
-        """Record the items a call of a tagged method reached in some categories, for the cleaner of items.
-
-        A call naming none of the items reaches every one of them. Past a few writes, every item counts as reached in
-        every environment.
-        """
-        if self._items_cleaner is None or not self._items_changes.intersection(changes):
-            return
-        names = [name for name in self._items_args if name in call_args]
-        if len(self._items_writes) + len(names) >= _MAX_SELECTIONS:
-            self._items_writes[:] = [(None, None, None)]
-        elif not names:
-            self._items_writes.append((None, None, envs_idx))
-        else:
-            self._items_writes += [(name, call_args[name], envs_idx) for name in names]
-
     def _is_source(self, entry: int) -> bool:
         """Whether a write of an array of the state or of the model counts as a change of what is derived from them.
 
@@ -918,8 +978,9 @@ class ChangeLog:
 
     def _is_cleaner_stale(self, clean: Callable[..., None]) -> bool:
         """Whether one of the arrays a cleaner writes is stale in some environment (see 'register_cleaner')."""
-        if clean is self._items_cleaner:
-            return bool(self._items_writes)
+        tracker = self._cleaners_tracker.get(clean)
+        if tracker is not None:
+            return tracker.is_modified()
         if clean in self._marked_cleaners:
             return True
         if clean in self._cleaners_marked_only:
@@ -934,7 +995,7 @@ class ChangeLog:
         if cleaners is not None:
             return cleaners
         if not items:
-            cleaners = self._cleaners_by_changes[items] = set(self._cleaners_entries) - {self._items_cleaner}
+            cleaners = self._cleaners_by_changes[items] = set(self._cleaners_entries) - set(self._cleaners_tracker)
             return cleaners
         changes = {int(item) for item in items if isinstance(item, StateChange)}
         arrays = [_tracked_entry(item) for item in items if not isinstance(item, StateChange)]
@@ -942,7 +1003,7 @@ class ChangeLog:
         cleaners = {
             clean
             for entry, clean in self._entries_cleaner.items()
-            if clean is not self._items_cleaner and (entry in entries or self._entries_change[entry] in changes)
+            if clean not in self._cleaners_tracker and (entry in entries or self._entries_change[entry] in changes)
         }
         if is_by_changes:
             self._cleaners_by_changes[items] = cleaners
@@ -969,12 +1030,12 @@ class ChangeLog:
                 with _cleaning():
                     recorded_cleanings.run_replayed(clean, clean_args)
             return
-        if clean is self._items_cleaner:
-            if not self._items_writes:
+        tracker = self._cleaners_tracker.get(clean)
+        if tracker is not None:
+            # A cleaner of items takes what the writes since it last ran reached in place of the environments
+            envs_to_clean = tracker.pull()
+            if envs_to_clean is None:
                 return
-            # A cleaner of items takes the writes since it last ran in place of the environments to put back
-            envs_to_clean = tuple(self._items_writes)
-            self._items_writes.clear()
         elif clean in self._marked_cleaners:
             # An array marked stale is put back in every environment, unless nothing wrote it since the cleaner ran
             self._marked_cleaners.discard(clean)
@@ -1020,7 +1081,7 @@ class ChangeLog:
             else:
                 self._run_refresh(lambda envs_idx: clean(*clean_args), None)
         # The warm starts are as valid in every environment as computed from the state as it stands
-        if clean is not self._items_cleaner and clean not in self._cleaners_marked_only:
+        if tracker is None and clean not in self._cleaners_marked_only:
             self._mark_warm_starts_fresh(entries, None, ())
 
     def _mark_warm_starts_fresh(
@@ -1372,8 +1433,8 @@ class ChangeLog:
         # A commit leaves the warm starts as fresh as it found them (see 'clean')
         if is_warm_starts_fresh:
             self._warm_starts_fresh_clock = self._clock
-        for selections in self._commit_selections:
-            selections.clear()
+        for counters in self._commit_counters:
+            counters.drop()
         self._commit_mark.update(self)
         self._commit_mark.n_selections = 0
         # A restore of a state recorded modified drops the production of the commit (see 'restore')
@@ -1468,7 +1529,8 @@ class ChangeLog:
     def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
         """Record a change of some categories and tracked arrays in some environments, all of them for None.
 
-        A category no tracker follows only bumps its version, its environments left unresolved.
+        The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
+        follows only bumps its version, its environments and items left unresolved.
         """
         self._clock += 1
         clock = self._clock
@@ -1481,16 +1543,19 @@ class ChangeLog:
         # None does.
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
             envs_idx = None
+        items = self._call_items
+        items_selection = None if items is None else Selection(envs_idx, items)
         for change in changes:
             counters = self._counters[change]
             if counters is None:
                 continue
-            selections = counters.selections
-            if envs_idx is None or len(selections) >= _MAX_SELECTIONS:
+            # A category no tracker reporting the items follows keeps the environments alone
+            selection = items_selection if counters.is_items_reported else None
+            if (envs_idx is None and selection is None) or len(counters.selections) >= _MAX_SELECTIONS:
                 counters.all_clock = clock
-                selections.clear()
+                counters.drop()
             else:
-                selections.append(envs_idx)
+                counters.selections.append(envs_idx if selection is None else selection)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- consumers --------------------------------------
@@ -1515,11 +1580,7 @@ class ChangeLog:
             The categories and the arrays the tracker reports, every category if none. An array counts as written by
             the launches, the refreshes, the additions and the restores writing it, a commit leaving it as it is.
         """
-        changes_int = frozenset(
-            [int(item) if isinstance(item, StateChange) else _tracked_entry(item)[1] for item in items]
-        ) or frozenset(_ALL_CHANGES)
-        self._follow(changes_int)
-        return Tracker(self, changes_int)
+        return Tracker(self, *items)
 
     def _follow(self, changes: Iterable[int]) -> None:
         """Keep the environments the changes of some categories and arrays reach, which a commit drops for its own."""
@@ -1527,7 +1588,7 @@ class ChangeLog:
             if self._counters[change] is None:
                 self._counters[change] = _Counters()
                 if change in _COMMIT_CHANGES:
-                    self._commit_selections.append(self._counters[change].selections)
+                    self._commit_counters.append(self._counters[change])
 
 
 class SubscriberCallback(Protocol):
@@ -2154,6 +2215,8 @@ class _MethodWrites(NamedTuple):
     """Whether one of them is an array of the model."""
     cleaners: tuple[tuple["weakref.ref[ChangeLog]", Callable[..., None]], ...]
     """The cleaners of the arrays among them that a cleaner puts back, by change log (see 'register_cleaner')."""
+    logs_items_names: tuple[tuple["weakref.ref[ChangeLog]", tuple[str, ...]], ...]
+    """The arguments of the method naming the items a write reaches, by change log with items it may write."""
 
 
 # What each tagged method writes, by object, cleared by a registration of arrays (see 'ChangeLog.register_arrays').
@@ -2176,7 +2239,13 @@ def _method_writes(method: Callable[..., Any], owner: Any) -> _MethodWrites:
             if entry in log._entries_cleaner
         }
     )
-    return _MethodWrites(tuple(writes), is_model, cleaners)
+    owner_log = (owner._solver if isinstance(owner, Entity) else owner).changelog
+    logs_items_names = []
+    for log in {owner_log: None, **{log: None for log, _ in written}}:
+        # A call naming none of the items reaches every one of them, whichever items the calls around it name
+        if log._items_args:
+            logs_items_names.append((weakref.ref(log), tuple(name for name in log._items_args if name in names)))
+    return _MethodWrites(tuple(writes), is_model, cleaners, tuple(logs_items_names))
 
 
 class scoped_kind:
@@ -2292,16 +2361,26 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                 log._mutation_changes.clear()
             call_args = dict(zip(names, args)) | kwargs
             envs_idx = call_args.get("envs_idx")
+            # The items a call reaches are named by its arguments, whichever path its writes take, those of the
+            # innermost tagged call standing for the calls around it, recorded once a tracker reports them (see
+            # 'ChangeLog._record')
+            logs_call_items = []
+            for log_ref, items_names in method_writes.logs_items_names:
+                log = log_ref()
+                if log is not None and log._is_items_recorded:
+                    logs_call_items.append((log, log._call_items))
+                    items = [(name, call_args[name]) for name in items_names if call_args.get(name) is not None]
+                    log._call_items = tuple(items) or None
             try:
                 result = method(self, *args, **kwargs)
                 for (log, write), n_records in zip(writes, n_launches_records):
                     if log._n_launches_records == n_records:
                         log._record_write(write, envs_idx)
-                    # The items a call reaches are named by its arguments, whichever path its writes took
-                    log._record_items(call_args, envs_idx, write.changes)
             finally:
                 for log in logs_outermost:
                     log._is_mutating = False
+                for log, call_items in logs_call_items:
+                    log._call_items = call_items
             for log in logs_outermost:
                 for subscriber in log._subscribers:
                     for changed in log._mutation_changes & subscriber.to:
