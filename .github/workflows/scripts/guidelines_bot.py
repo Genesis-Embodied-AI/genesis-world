@@ -8,6 +8,7 @@ again the warned items past their deadline and closes those still in violation. 
 import argparse
 import collections
 import datetime as dt
+import enum
 import functools
 import json
 import os
@@ -21,7 +22,7 @@ from typing import NamedTuple
 import anthropic
 
 HERE = Path(__file__).resolve().parent
-REPO_ROOT = HERE.parents[1]
+REPO_ROOT = HERE.parents[2]
 MARKER = "<!-- guidelines-bot"
 DEADLINE = re.compile(r"<!-- guidelines-bot close-after=(\S+) -->")
 API_REPOS = "https://api.github.com/repos/"
@@ -37,52 +38,134 @@ PR_TEMPLATE = (
     "[pull request template]"
     "(https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/.github/pull_request_template.md)"
 )
-# A severe violation closes the item at once, since no edit of the item fixes it. A fixable one closes it once the
-# grace period is over, and a minor one never closes it.
-SEVERE, FIXABLE, MINOR = "severe", "fixable", "minor"
 # Fewer violations of the coding guidelines go unreported, and the code review catches them.
 CODING_VIOLATIONS_FIXABLE = 3
+
+
+class Severity(enum.StrEnum):
+    """What a violation does to the item it is found in."""
+
+    SEVERE = "severe"
+    """Closes the item at once, since no edit of the item fixes it."""
+    FIXABLE = "fixable"
+    """Warns, then closes the item if it remains once the grace period is over."""
+    MINOR = "minor"
+    """Is reported, and never closes the item."""
+
+
+class Outcome(enum.StrEnum):
+    """What the bot does with a reviewed item."""
+
+    CLOSE = "close"
+    WARN = "warn"
+    NEEDS_CHANGES = "needs_changes"
+    PASS = "pass"
+
+
+class Violation(NamedTuple):
+    """A rule of the contributor guidelines that the bot checks."""
+
+    message: str
+    """Bullet of the comment on an item that commits the violation."""
+    severity: Severity
+    criterion: str
+    """Definition of the violation for Claude, which decides whether the item commits it."""
+
+
 VIOLATIONS = {
     "issue": {
-        "issue_template": (f"Issue does not follow the issue template, violating the {CONTRIBUTING}", FIXABLE),
-        "issue_no_reproduction": (f"Bug report has no standalone reproduction, violating the {CONTRIBUTING}", FIXABLE),
-        "issue_no_application": (f"Issue states no practical application, violating the {CONTRIBUTING}", FIXABLE),
-        "issue_no_video": (
+        "issue_template": Violation(
+            f"Issue does not follow the issue template, violating the {CONTRIBUTING}",
+            Severity.FIXABLE,
+            "the issue follows no issue template, is empty, or leaves a required field of its template missing or too "
+            "thin to act on (for a bug report, the expected behavior, the OS, backend or version).",
+        ),
+        "issue_no_reproduction": Violation(
+            f"Bug report has no standalone reproduction, violating the {CONTRIBUTING}",
+            Severity.FIXABLE,
+            "a bug report has no standalone reproduction that someone else can run, nor a snippet of the application "
+            "code.",
+        ),
+        "issue_no_application": Violation(
+            f"Issue states no practical application, violating the {CONTRIBUTING}",
+            Severity.FIXABLE,
+            "the issue states no practical application: a concrete use case of its author, what they run or build with "
+            'Genesis World ("I train locomotion policies with RL", "I simulate my lab\'s gripper for grasp planning"), '
+            "and what fails in it. A reproducer, a scenario built to exhibit the defect, or an analysis of the code is "
+            'not one. Neither is a "use case" that restates the content of the reproducer as something they do ("I '
+            'load models with spring-loaded joints and check Genesis against MuJoCo"), or an impact stated for '
+            'hypothetical users ("any robot whose ...").\n\n'
+            "  Judge the application against the common user. A core physics defect that a basic scene with default "
+            "options hits (a box falling through the ground plane, a resting object gaining energy, a wrong free fall) "
+            "blocks every user, and needs no application. A defect that only a specific kind of asset, option or input "
+            "reaches (an MJCF attribute the parser ignores, the colors of one asset format) needs the author to name "
+            'the asset they use and why: "I am trying to use the MJCF model that X provides, and Genesis World does '
+            'not support its Y yet". An asset written for the report, or a description of the feature in general, is '
+            "no such application.",
+        ),
+        "issue_no_video": Violation(
             f"Bug report of a physics or rendering defect shows no video or screenshot, violating the {CONTRIBUTING}",
-            FIXABLE,
+            Severity.FIXABLE,
+            "a bug report of a physics or rendering defect attaches no video or screenshot showing it.",
         ),
     },
     "pr": {
-        "pr_issue_not_planned": (
+        "pr_issue_not_planned": Violation(
             f"The issue this pull request resolves was closed as not planned, violating the {CONTRIBUTING}",
-            SEVERE,
+            Severity.SEVERE,
+            "the only issue it resolves was closed as not planned.",
         ),
-        "pr_not_accepted": (
+        "pr_not_accepted": Violation(
             f"Typo, formatting and documentation-only pull requests are not accepted, per the {CONTRIBUTING}",
-            SEVERE,
+            Severity.SEVERE,
+            "it is a typo, formatting or documentation-only change.",
         ),
-        "pr_no_issue": (f"Pull request resolves no issue, violating the {CONTRIBUTING}", FIXABLE),
-        "pr_issue_no_application": (
+        "pr_no_issue": Violation(
+            f"Pull request resolves no issue, violating the {CONTRIBUTING}",
+            Severity.FIXABLE,
+            "the pull request resolves no issue.",
+        ),
+        "pr_issue_no_application": Violation(
             f"The issue this pull request resolves states no practical application, violating the {CONTRIBUTING}",
-            FIXABLE,
+            Severity.FIXABLE,
+            "the issue it resolves commits `issue_no_application`. When that issue has `opened_by_pr_author` false, "
+            "the author of the pull request must state a concrete use case of their own, in their comments on the "
+            "issue (`pr_author_comments`) or in the description of the pull request: what they run with Genesis World "
+            '("I train locomotion policies with RL on 4096 environments", "I build a grasping benchmark on these '
+            'assets") and how the issue blocks it. Report the violation when they state none, whatever the issue '
+            "itself says: the application of the issue author does not count for them, nor does a restatement of the "
+            "issue.",
         ),
-        "pr_empty_description": (f"Pull request description violates the {CONTRIBUTING}", FIXABLE),
-        "pr_scope": (
+        "pr_empty_description": Violation(
+            f"Pull request description violates the {CONTRIBUTING}",
+            Severity.FIXABLE,
+            "the description is empty or the bare template.",
+        ),
+        "pr_template": Violation(
+            f"Pull request title or description does not follow the {PR_TEMPLATE}",
+            Severity.MINOR,
+            "the title lacks its tag or does not state the benefit to users, or a section of the description template "
+            "other than Tests and validation is left empty.",
+        ),
+        "pr_scope": Violation(
             f"Pull request covers more than one orthogonal objective, violating the {CONTRIBUTING}",
-            FIXABLE,
+            Severity.FIXABLE,
+            "it covers more than one orthogonal objective.",
         ),
-        "pr_template": (f"Pull request title or description does not follow the {PR_TEMPLATE}", MINOR),
-        "pr_validation": (
+        "pr_validation": Violation(
             f"Pull request lacks the validation that the Tests and validation section of the {PR_TEMPLATE} asks for",
-            FIXABLE,
+            Severity.FIXABLE,
+            "the pull request lacks the validation that the Tests and validation section of its template asks for (the "
+            "tests run and their environment, a screenshot or video for a physics or rendering change, a performance "
+            "comparison for a physics or rendering change, an accuracy comparison for a physics change), or it fixes a "
+            "bug without the regression test that `AGENTS.md` asks for.",
         ),
     },
 }
 
 
 class Verdict(NamedTuple):
-    outcome: str
-    """'close', 'warn', 'needs_changes' or 'pass'."""
+    outcome: Outcome
     violations: list[str]
     """Ids of the violations found, keys of VIOLATIONS."""
     coding_violations: int
@@ -101,15 +184,21 @@ def gh_json(*args):
     return json.loads(gh(*args))
 
 
+def gh_unless(statuses, *args):
+    """Run gh, and return its output, or None if the request fails with one of the HTTP statuses expected."""
+    request = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if request.returncode == 0:
+        return request.stdout
+    if not any(f"HTTP {status}" in request.stderr for status in statuses):
+        request.check_returncode()
+    return None
+
+
 @functools.cache
 def is_collaborator(repo, login):
     # The association of an item misses the organization members whose membership is private, so the collaborator
-    # list is asked of the API instead. It answers 404 for a user who is no collaborator, and any other failure is
-    # raised, so that an outage never strips a collaborator of the exemption.
-    check = subprocess.run(["gh", "api", f"repos/{repo}/collaborators/{login}"], capture_output=True, text=True)
-    if check.returncode != 0 and "HTTP 404" not in check.stderr:
-        check.check_returncode()
-    return check.returncode == 0
+    # list is asked of the API instead, which answers 404 for a user who is no collaborator.
+    return gh_unless([404], "api", f"repos/{repo}/collaborators/{login}") is not None
 
 
 @functools.cache
@@ -168,23 +257,26 @@ def item_context(repo, number, kind):
     if kind == "issue":
         return context
     # GitHub answers 406 for the diff of a pull request that changes more than 300 files.
-    fetch = ["gh", "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff"]
-    diff_request = subprocess.run(fetch, capture_output=True, text=True)
-    if diff_request.returncode != 0 and "HTTP 406" not in diff_request.stderr:
-        diff_request.check_returncode()
-    diff = diff_request.stdout if diff_request.returncode == 0 else "[diff too large for GitHub to render]"
+    diff = gh_unless([406], "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
+    diff = diff if diff is not None else "[diff too large for GitHub to render]"
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + f"\n[diff truncated after {MAX_DIFF_CHARS} characters]"
     context["diff"] = diff
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
     context["changed_files"] = [f"{f['filename']} (+{f['additions']} -{f['deletions']})" for f in files]
-    issues_numbers = sorted({int(n) for n in re.findall(r"(?:#|/issues/)(\d+)", item["body"] or "")} - {number})
+    # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
+    # of another repository says nothing about this one.
+    name = re.escape(repo)
+    link = rf"(?:(?<![\w/.-])|{name})#(\d+)|github\.com/{name}/issues/(\d+)"
+    links = re.findall(link, item["body"] or "", re.IGNORECASE)
+    issues_numbers = sorted({int(a or b) for a, b in links} - {number})
     context["linked_issues"] = []
     for issue_number in issues_numbers:
-        try:
-            issue = gh_json("api", f"repos/{repo}/issues/{issue_number}")
-        except subprocess.CalledProcessError:
+        # A number naming no issue, or a deleted one, links nothing.
+        issue = gh_unless([404, 410], "api", f"repos/{repo}/issues/{issue_number}")
+        if issue is None:
             continue
+        issue = json.loads(issue)
         issue_comments = gh_json("api", f"repos/{repo}/issues/{issue_number}/comments", "--paginate")
         context["linked_issues"].append(
             {
@@ -203,7 +295,7 @@ def item_context(repo, number, kind):
 
 
 def ask_claude(prompt, schema):
-    """Return the verdict of Claude on the prompt, and the cost of the request in USD."""
+    """Return the verdict of Claude on the prompt, and the usage of the request for the log."""
     # Without an API key, a local test runs on the Claude Code login of the developer instead.
     if not os.environ.get("ANTHROPIC_API_KEY"):
         cmd = [
@@ -228,7 +320,7 @@ def ask_claude(prompt, schema):
         result = json.loads(claude.stdout)
         if result.get("is_error"):
             raise RuntimeError(f"claude failed: {result.get('result')}")
-        return result["structured_output"], result.get("total_cost_usd")
+        return result["structured_output"], f"${result['total_cost_usd']:.2f}"
 
     response = anthropic.Anthropic().beta.messages.create(
         model=MODEL,
@@ -241,9 +333,7 @@ def ask_claude(prompt, schema):
     if response.stop_reason != "end_turn":
         raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
     text = next(block.text for block in response.content if block.type == "text")
-    # Sonnet 5.5 costs $2 per million input tokens and $10 per million output tokens.
-    cost = (2 * response.usage.input_tokens + 10 * response.usage.output_tokens) / 1e6
-    return json.loads(text), cost
+    return json.loads(text), f"{response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
 
 
 def review(repo, number, kind):
@@ -255,12 +345,18 @@ def review(repo, number, kind):
         f"=== {REPO_ROOT.joinpath(path).relative_to(REPO_ROOT)} ===\n{REPO_ROOT.joinpath(path).read_text()}"
         for path in guideline_paths
     )
+    criteria = {
+        k: "\n".join(f"- `{violation_id}`: {v.criterion}" for violation_id, v in VIOLATIONS[k].items())
+        for k in VIOLATIONS
+    }
     prompt = (
-        (HERE / "prompt.md")
+        (HERE / "guidelines_bot_prompt.md")
         .read_text()
         .format(
             kind_name="pull request" if kind == "pr" else "issue",
             repo=repo,
+            issue_violations=criteria["issue"],
+            pr_violations=criteria["pr"],
             guidelines=guidelines,
             item=json.dumps(context, indent=1),
         )
@@ -276,35 +372,36 @@ def review(repo, number, kind):
             "coding_guidelines_violations": {"type": "integer"},
         },
     }
-    output, cost = ask_claude(prompt, schema)
+    output, usage = ask_claude(prompt, schema)
     violations = list(dict.fromkeys(output["violations"]))
     coding_violations = output["coding_guidelines_violations"] if kind == "pr" else 0
-    severities = {VIOLATIONS[kind][v][1] for v in violations}
-    if SEVERE in severities:
-        outcome = "close"
-    elif FIXABLE in severities or coding_violations >= CODING_VIOLATIONS_FIXABLE:
-        outcome = "warn"
+    severities = {VIOLATIONS[kind][v].severity for v in violations}
+    if Severity.SEVERE in severities:
+        outcome = Outcome.CLOSE
+    elif Severity.FIXABLE in severities or coding_violations >= CODING_VIOLATIONS_FIXABLE:
+        outcome = Outcome.WARN
     elif violations:
-        outcome = "needs_changes"
+        outcome = Outcome.NEEDS_CHANGES
     else:
-        outcome = "pass"
-    return Verdict(outcome, violations, coding_violations), cost
+        outcome = Outcome.PASS
+    return Verdict(outcome, violations, coding_violations), usage
 
 
 def render(kind, verdict, deadline):
     noun = "pull request" if kind == "pr" else "issue"
-    if verdict.outcome == "pass":
+    if verdict.outcome == Outcome.PASS:
         lines = [f"{MARKER} -->", "Thank you for your contribution!", ""]
         return "\n".join([*lines, f"<sub>I am a bot who checks for {CONTRIBUTING} violations.</sub>"])
     # A close lists only the violations that close the item, since a minor one never does.
-    violations = [v for v in verdict.violations if verdict.outcome != "close" or VIOLATIONS[kind][v][1] != MINOR]
-    bullets = [f"- {VIOLATIONS[kind][v][0]}." for v in violations]
+    is_close = verdict.outcome == Outcome.CLOSE
+    violations = [v for v in verdict.violations if not is_close or VIOLATIONS[kind][v].severity != Severity.MINOR]
+    bullets = [f"- {VIOLATIONS[kind][v].message}." for v in violations]
     count = verdict.coding_violations if verdict.coding_violations >= CODING_VIOLATIONS_FIXABLE else 0
     if count:
         bullets.append(f"- {count} violations of the {CODING}.")
-    if verdict.outcome == "close":
+    if is_close:
         # An item closes for a severe violation, or for fixable ones still there past the deadline of its warning.
-        if any(VIOLATIONS[kind][v][1] == SEVERE for v in verdict.violations):
+        if any(VIOLATIONS[kind][v].severity == Severity.SEVERE for v in verdict.violations):
             headline = f"I'm closing this {noun} due to unfixable violations of contributor guidelines:"
         else:
             headline = (
@@ -319,7 +416,7 @@ def render(kind, verdict, deadline):
         "",
         *bullets,
     ]
-    if verdict.outcome == "warn":
+    if verdict.outcome == Outcome.WARN:
         hours = max(round((deadline - now()).total_seconds() / 3600), 1)
         warning = f"This is a warning that your {noun} will be closed in {hours} hour{'s' * (hours != 1)} if the "
         warning += "violations remain."
@@ -355,18 +452,21 @@ def deadline_of(repo, number, comment, grace):
 
 def apply(repo, number, kind, verdict, grace):
     comment = bot_comment(repo, number)
-    body = render(kind, verdict, deadline_of(repo, number, comment, grace))
+    deadline = deadline_of(repo, number, comment, grace)
+    if verdict.outcome == Outcome.WARN and deadline <= now():
+        verdict = verdict._replace(outcome=Outcome.CLOSE)
+    body = render(kind, verdict, deadline)
     if comment is not None:
         gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "-F", "body=@-", input=body)
     else:
         gh("api", f"repos/{repo}/issues/{number}/comments", "-F", "body=@-", input=body)
 
     labels = {label["name"] for label in gh_json("api", f"repos/{repo}/issues/{number}/labels")}
-    if verdict.outcome != "pass" and LABEL not in labels:
+    if verdict.outcome != Outcome.PASS and LABEL not in labels:
         gh("api", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={LABEL}")
-    if verdict.outcome == "pass" and LABEL in labels:
+    if verdict.outcome == Outcome.PASS and LABEL in labels:
         gh("api", "-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(LABEL)}")
-    if verdict.outcome == "close":
+    if verdict.outcome == Outcome.CLOSE:
         gh(
             "api",
             "-X",
@@ -408,8 +508,8 @@ def review_item(repo, number, include_collaborators, dry_run, grace):
     if is_overridden(repo, number):
         print(f"#{number}: skipped, a collaborator reopened it or removed its label")
         return
-    verdict, cost = review(repo, number, kind)
-    print(f"#{number} ({kind}): {verdict}, ${cost or 0:.2f}")
+    verdict, usage = review(repo, number, kind)
+    print(f"#{number} ({kind}): {verdict}, {usage}")
     grace = grace if grace is not None else GRACE[kind]
     if dry_run:
         print(render(kind, verdict, now() + grace))
@@ -425,16 +525,18 @@ def close_overdue(repo, dry_run):
         # A draft is left alone until it is marked ready for review, which gets it a new review and deadline.
         if item.get("draft"):
             continue
+        kind = "pr" if "pull_request" in item else "issue"
         comment = bot_comment(repo, number)
-        match = DEADLINE.match(comment["body"]) if comment is not None else None
-        if match is None or match[1] > now().strftime("%Y-%m-%dT%H:%M:%SZ") or is_overridden(repo, number):
+        if comment is None or DEADLINE.match(comment["body"]) is None:
+            continue
+        deadline = deadline_of(repo, number, comment, GRACE[kind])
+        if deadline > now() or is_overridden(repo, number):
             continue
         # The item may be fixed without an update of its own, by a comment of its author on the issue it resolves.
-        kind = "pr" if "pull_request" in item else "issue"
         # A failed review leaves the item for the next run, without blocking the others.
         try:
-            verdict, cost = review(repo, number, kind)
-        except (subprocess.CalledProcessError, RuntimeError) as error:
+            verdict, usage = review(repo, number, kind)
+        except (subprocess.CalledProcessError, RuntimeError, anthropic.APIError) as error:
             print(f"#{number}: review failed, retried on the next run: {error}")
             failed.append(number)
             continue
@@ -442,11 +544,10 @@ def close_overdue(repo, dry_run):
         if gh_json("api", f"repos/{repo}/issues/{number}")["updated_at"] != item["updated_at"]:
             print(f"#{number}: updated during the review, left to the review of that update")
             continue
-        if verdict.outcome == "warn":
-            verdict = verdict._replace(outcome="close")
-        print(f"#{number} ({kind}): past its deadline {match[1]}, {verdict}, ${cost or 0:.2f}")
+        # A warning past its deadline turns into a close in apply.
+        print(f"#{number} ({kind}): past its deadline {deadline:%Y-%m-%d %H:%M} UTC, {verdict}, {usage}")
         if not dry_run:
-            apply(repo, number, kind, verdict, grace=dt.timedelta(0))
+            apply(repo, number, kind, verdict, GRACE[kind])
     if failed:
         raise SystemExit(f"Review failed for {failed}")
 
@@ -460,7 +561,6 @@ def main():
     parser.add_argument(
         "--include-collaborators",
         action="store_true",
-        default=os.environ.get("GUIDELINES_BOT_INCLUDE_COLLABORATORS") == "true",
         help="also check the items of collaborators, for testing on a fork",
     )
     parser.add_argument("--grace-minutes", type=float, help="time a warned item gets before it is closed, for testing")
