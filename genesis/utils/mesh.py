@@ -23,7 +23,7 @@ from PIL import Image
 
 import genesis as gs
 from genesis.constants import TEXTURE_MAP_TYPE
-from genesis.typing import PositiveVec2IType, PositiveVec3FType, UnitIntervalVec4Type
+from genesis.typing import PositiveVec3FType, UnitIntervalVec4Type
 
 from . import geom as gu, serialization
 from .cache import (
@@ -1392,7 +1392,7 @@ def create_frame(
     head_length: float = 0.03,
     sections: int = 12,
 ) -> trimesh.Trimesh:
-    origin = create_sphere(radius=origin_radius, subdivisions=2)
+    origin = create_ellipsoid(radii=origin_radius, subdivisions=2)
 
     # The arrows point along z, then rotate onto x and y
     axes = []
@@ -1559,14 +1559,8 @@ def _create_unit_sphere_impl(subdivisions):
     return vertices, faces, attrs
 
 
-def create_sphere(
-    radius: float, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
-) -> trimesh.Trimesh:
-    return create_ellipsoid(radii=(radius, radius, radius), subdivisions=subdivisions, color=color)
-
-
 def create_ellipsoid(
-    radii: PositiveVec3FType, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
+    radii: PositiveVec3FType | float, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
 ) -> trimesh.Trimesh:
     vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
     vertices = vertices * radii
@@ -1580,18 +1574,6 @@ def create_ellipsoid(
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)
-    return mesh
-
-
-def create_capsule(
-    radius: float,
-    height: float,
-    count: PositiveVec2IType | None = None,
-    color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0),
-) -> trimesh.Trimesh:
-    mesh = trimesh.creation.capsule(height=height, radius=radius, count=count)
-    if color is not None:
-        mesh.visual.vertex_colors = color_f32_to_u8(color)
     return mesh
 
 

@@ -760,7 +760,7 @@ class KinematicEntityDescription(EntityDescription):
             geom_type = gs.GEOM_TYPE.BOX
             link_name_prefix = "box"
         elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_sphere(radius=morph.radius)
+            tmesh = mu.create_ellipsoid(radii=morph.radius)
             cmesh = tmesh
             geom_data = np.array([morph.radius])
             geom_type = gs.GEOM_TYPE.SPHERE
@@ -772,8 +772,8 @@ class KinematicEntityDescription(EntityDescription):
             geom_type = gs.GEOM_TYPE.CYLINDER
             link_name_prefix = "cylinder"
         elif isinstance(morph, gs.options.morphs.Capsule):
-            tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
-            cmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
+            tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height)
+            cmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
             geom_data = np.array([morph.radius, morph.height])
             geom_type = gs.GEOM_TYPE.CAPSULE
             link_name_prefix = "capsule"

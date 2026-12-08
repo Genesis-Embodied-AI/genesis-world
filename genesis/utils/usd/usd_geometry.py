@@ -309,7 +309,7 @@ def parse_prim_geoms(
                 radius = capsule_prim.GetRadiusAttr().Get()
                 height = capsule_prim.GetHeightAttr().Get()
                 axis_T = AXES_T[capsule_prim.GetAxisAttr().Get() or "Z"]
-                tmesh = mu.create_capsule(radius, height, count=mu.COLLISION_CAPSULE_COUNT, color=None)
+                tmesh = trimesh.creation.capsule(radius=radius, height=height, count=mu.COLLISION_CAPSULE_COUNT)
                 geom_data = np.array([radius * geom_scale, height * geom_scale])
                 gs_type = gs.GEOM_TYPE.CAPSULE
 
