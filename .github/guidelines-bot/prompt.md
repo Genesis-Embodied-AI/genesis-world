@@ -10,7 +10,8 @@ optional fields, or for fields that could only be more detailed.
 
 ## Issues
 
-- `issue_template`: the issue follows no issue template, or is empty.
+- `issue_template`: the issue follows no issue template, is empty, or leaves a required field of its template missing
+  or too thin to act on (for a bug report, the expected behavior, the OS, backend or version).
 - `issue_no_reproduction`: a bug report has no standalone reproduction that someone else can run, nor a snippet of the
   application code.
 - `issue_no_application`: the issue states no practical application: a concrete use case of its author, what they run
@@ -27,8 +28,6 @@ optional fields, or for fields that could only be more detailed.
   use the MJCF model that X provides, and Genesis World does not support its Y yet". An asset written for the report,
   or a description of the feature in general, is no such application.
 - `issue_no_video`: a bug report of a physics or rendering defect attaches no video or screenshot showing it.
-- `issue_missing_fields`: a required field of the template is missing or too thin to act on (for a bug report, the
-  expected behavior, the OS, backend or version).
 
 ## Pull requests
 
