@@ -22,7 +22,7 @@ Examples of irresponsible and disrespectful behavior:
 
 ### Enforcement of guidelines
 
-We run an automated check on new issues and pull requests against these guidelines.
+We run an automated check on new issues and pull requests from external contributors against these guidelines.
 The bot posts a warning listing the violations, and automatically closes the issues and pull requests that still contain them.
 Issues are re-checked after 24 hours, and pull requests after 1 hour if still marked ready for review. Draft pull requests are not checked.
 An unfixable violation (e.g. a documentation-only pull request) results in automatic closure without a warning.
