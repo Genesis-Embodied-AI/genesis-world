@@ -147,8 +147,8 @@ def func_group_constraints_by_island(i_b: int, constraint_state: ConstraintState
                     constraint_state.island.constraint_slices.curr[i_island, i_b] + 1
                 )
 
-    # Every awake island starts iterating, a constraint-free one included: a warm start leaves its acceleration at the
-    # previous step's, which its own iteration brings back to the unconstrained one.
+    # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
+    # the backward pass reads. It stands still from the seed on (see func_solve_init in solver.py).
     for i_island in range(n_islands):
         is_awake = n_con > 0
         if qd.static(rigid_config.use_hibernation):
