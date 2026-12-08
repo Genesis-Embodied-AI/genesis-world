@@ -96,7 +96,7 @@ class GJK:
         # its own sizes (see GJKScratch). A state detecting overlaps alone runs neither EPA nor differentiable contacts.
         requires_grad = rigid_solver.rigid_config.requires_grad
         unused_contact_patch = not enable_contact_patch
-        unused_intersect = not rigid_solver._enable_mujoco_compatibility
+        unused_intersect = not rigid_solver.sim.options.enable_mujoco_compatibility
         full = dict(
             diff_contacts=not requires_grad,
             contact_patch=unused_contact_patch,

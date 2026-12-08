@@ -242,6 +242,22 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             para_level = gs.PARA_LEVEL.ALL
         self._para_level = int(os.environ.get("GS_PARA_LEVEL", para_level))
 
+        # MuJoCo compatibility reproduces rigid dynamics alone. The kinematic entities stand beside it, being no
+        # physics.
+        if self.options.enable_mujoco_compatibility:
+            unsupported_names = [
+                type(solver).__name__
+                for solver in self._solvers
+                if solver.is_active and not isinstance(solver, KinematicSolver)
+            ]
+            if isinstance(self._coupler, (SAPCoupler, IPCCoupler)):
+                unsupported_names.append(type(self._coupler).__name__)
+            if unsupported_names:
+                gs.raise_exception(
+                    f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "
+                    f"{unsupported_names}."
+                )
+
         # Settled before any solver builds: a solver fills its own buffers with the interval it holds, so a rate
         # settled afterwards would leave those buffers describing an interval the loop does not run at. Whether a
         # solver is active follows from the entities added to it, which is already known at this point. A solver that

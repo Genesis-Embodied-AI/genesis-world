@@ -1153,8 +1153,8 @@ def test_rigid_component_options(show_viewer):
     scene.build()
 
     # An option nothing resolves after the creation of the scene is final from then on
-    with pytest.raises(gs.GenesisException, match="'enable_mujoco_compatibility' is frozen"):
-        scene.options.rigid.enable_mujoco_compatibility = True
+    with pytest.raises(gs.GenesisException, match="'enable_collision' is frozen"):
+        scene.options.rigid.enable_collision = False
 
     # Two spheres resting on the plane against a budget of one contact, which the collider received through its
     # component options. An error flagged by a step raises at the next step on CPU, and at worst at the one after it on

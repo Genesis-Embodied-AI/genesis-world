@@ -90,12 +90,6 @@ class SceneOptions(Options):
                 "Set the solver options alone."
             )
 
-        # Validate rigid_options against sim_options
-        if self.rigid.enable_mujoco_compatibility and self.sim.requires_grad:
-            gs.raise_exception(
-                "`rigid_options.enable_mujoco_compatibility` cannot be True when `sim_options.requires_grad` is True."
-            )
-
         # Each option inherits from the simulation options the values it leaves unset, on fields it declares.
         # 'model_copy_from' fills only fields both sides declare, so one loop covers every option by name.
         for name, option in dict(self).items():

@@ -189,7 +189,6 @@ class KinematicSolver(Solver):
         super().__init__(sim, options)
 
         self._enable_collision = False
-        self._enable_mujoco_compatibility = False
         # See 'is_differentiable' above
         self._requires_grad = False
         self._has_heterogeneous_entities = False
@@ -236,7 +235,8 @@ class KinematicSolver(Solver):
         """
         if desc is None:
             entity_cls = next(cls for morph_cls, cls in self._entity_classes if isinstance(spec.morphs[0], morph_cls))
-            desc = entity_cls._description_cls.resolve(spec, surface, self._options, self._enable_mujoco_compatibility)
+            enable_mujoco_compatibility = self._sim.options.enable_mujoco_compatibility
+            desc = entity_cls._description_cls.resolve(spec, surface, self._options, enable_mujoco_compatibility)
         else:
             for _, entity_cls in self._entity_classes:
                 if entity_cls._description_cls is type(desc):

@@ -42,12 +42,23 @@ class SimOptions(Options):
         Whether to enable differentiable mode. Defaults to False.
     use_hydroelastic_contact : bool, optional
         Whether to use hydroelastic contact. Defaults to False.
+    enable_mujoco_compatibility : bool, optional
+        Whether the rigid solver reproduces the dynamics of MuJoCo to floating-point tolerance, which validates a scene
+        against that reference at the cost of the speed and the robustness Genesis adds beyond it. It serves validation
+        and debugging, never production. A scene enabling it holds rigid and kinematic entities alone, refuses the SAP
+        and IPC couplers, and is not differentiable. Defaults to False.
     """
 
-    dt: PositiveFloat = 1e-2
-    substeps: PositiveInt = 1
-    gravity: Vec3FType = (0.0, 0.0, -9.81)
-    requires_grad: StrictBool = False
+    dt: PositiveFloat = Field(default=1e-2, frozen=True)
+    substeps: PositiveInt = Field(default=1, frozen=True)
+    gravity: Vec3FType = Field(default=(0.0, 0.0, -9.81), frozen=True)
+    requires_grad: StrictBool = Field(default=False, frozen=True)
+    enable_mujoco_compatibility: StrictBool = Field(default=False, frozen=True)
+
+    def model_post_init(self, context: Any) -> None:
+        super().model_post_init(context)
+        if self.enable_mujoco_compatibility and self.requires_grad:
+            gs.raise_exception("'enable_mujoco_compatibility' cannot be True when 'requires_grad' is True.")
 
 
 class BaseCouplerOptions(Options):
@@ -86,14 +97,14 @@ class LegacyCouplerOptions(BaseCouplerOptions):
         Moving liquid inside a coupled body afterwards, for instance by setting its position, is unsupported.
     """
 
-    rigid_mpm: StrictBool = True
-    rigid_sph: StrictBool = True
-    rigid_pbd: StrictBool = True
-    rigid_fem: StrictBool = True
-    mpm_sph: StrictBool = True
-    mpm_pbd: StrictBool = True
-    fem_mpm: StrictBool = True
-    fem_sph: StrictBool = True
+    rigid_mpm: StrictBool = Field(default=True, frozen=True)
+    rigid_sph: StrictBool = Field(default=True, frozen=True)
+    rigid_pbd: StrictBool = Field(default=True, frozen=True)
+    rigid_fem: StrictBool = Field(default=True, frozen=True)
+    mpm_sph: StrictBool = Field(default=True, frozen=True)
+    mpm_pbd: StrictBool = Field(default=True, frozen=True)
+    fem_mpm: StrictBool = Field(default=True, frozen=True)
+    fem_sph: StrictBool = Field(default=True, frozen=True)
 
 
 class SAPCouplerOptions(BaseCouplerOptions):
@@ -189,24 +200,24 @@ class SAPCouplerOptions(BaseCouplerOptions):
         error naming this option. Defaults to 4096.
     """
 
-    n_sap_iterations: PositiveInt = 100
-    n_pcg_iterations: PositiveInt = 100
-    n_linesearch_iterations: PositiveInt = 100
-    sap_convergence_atol: PositiveFloat | None = None
-    sap_convergence_rtol: PositiveFloat | None = None
-    sap_taud: PositiveFloat = 0.1
-    sap_beta: PositiveFloat = 0.125
-    sap_sigma: PositiveFloat = 1e-3
-    enable_lagged_friction: StrictBool = True
-    stiction_tolerance: PositiveFloat = 1e-4
-    pcg_threshold: PositiveFloat = 1e-2
-    linesearch_ftol: PositiveFloat = 1e-6
-    linesearch_max_step_size: PositiveFloat = 1.5
-    hydroelastic_stiffness: PositiveFloat = 1e8
-    enable_fem_self_collision: StrictBool = True
-    enable_fem_neutral_collision: StrictBool = False
-    max_collision_pairs: NonNegativeInt = 32768
-    max_contacts: NonNegativeInt = 4096
+    n_sap_iterations: PositiveInt = Field(default=100, frozen=True)
+    n_pcg_iterations: PositiveInt = Field(default=100, frozen=True)
+    n_linesearch_iterations: PositiveInt = Field(default=100, frozen=True)
+    sap_convergence_atol: PositiveFloat | None = Field(default=None, frozen=True)
+    sap_convergence_rtol: PositiveFloat | None = Field(default=None, frozen=True)
+    sap_taud: PositiveFloat = Field(default=0.1, frozen=True)
+    sap_beta: PositiveFloat = Field(default=0.125, frozen=True)
+    sap_sigma: PositiveFloat = Field(default=1e-3, frozen=True)
+    enable_lagged_friction: StrictBool = Field(default=True, frozen=True)
+    stiction_tolerance: PositiveFloat = Field(default=1e-4, frozen=True)
+    pcg_threshold: PositiveFloat = Field(default=1e-2, frozen=True)
+    linesearch_ftol: PositiveFloat = Field(default=1e-6, frozen=True)
+    linesearch_max_step_size: PositiveFloat = Field(default=1.5, frozen=True)
+    hydroelastic_stiffness: PositiveFloat = Field(default=1e8, frozen=True)
+    enable_fem_self_collision: StrictBool = Field(default=True, frozen=True)
+    enable_fem_neutral_collision: StrictBool = Field(default=False, frozen=True)
+    max_collision_pairs: NonNegativeInt = Field(default=32768, frozen=True)
+    max_contacts: NonNegativeInt = Field(default=4096, frozen=True)
 
 
 class IPCCouplerOptions(BaseCouplerOptions):
@@ -318,48 +329,48 @@ class IPCCouplerOptions(BaseCouplerOptions):
     """
 
     # Newton solver options (None = use libuipc default)
-    newton_max_iterations: PositiveInt | None = None
-    newton_min_iterations: PositiveInt | None = None
-    newton_tolerance: PositiveFloat | None = None
-    newton_ccd_tolerance: PositiveFloat | None = None
-    newton_use_adaptive_tolerance: StrictBool | None = None
-    newton_translation_tolerance: PositiveFloat | None = None
-    newton_semi_implicit_enable: StrictBool | None = None
-    newton_semi_implicit_beta_tolerance: PositiveFloat | None = None
+    newton_max_iterations: PositiveInt | None = Field(default=None, frozen=True)
+    newton_min_iterations: PositiveInt | None = Field(default=None, frozen=True)
+    newton_tolerance: PositiveFloat | None = Field(default=None, frozen=True)
+    newton_ccd_tolerance: PositiveFloat | None = Field(default=None, frozen=True)
+    newton_use_adaptive_tolerance: StrictBool | None = Field(default=None, frozen=True)
+    newton_translation_tolerance: PositiveFloat | None = Field(default=None, frozen=True)
+    newton_semi_implicit_enable: StrictBool | None = Field(default=None, frozen=True)
+    newton_semi_implicit_beta_tolerance: PositiveFloat | None = Field(default=None, frozen=True)
 
     # Line search options (None = use libuipc default)
-    n_linesearch_iterations: PositiveInt | None = None
-    linesearch_report_energy: StrictBool | None = None
+    n_linesearch_iterations: PositiveInt | None = Field(default=None, frozen=True)
+    linesearch_report_energy: StrictBool | None = Field(default=None, frozen=True)
 
     # Linear system options (None = use libuipc default)
-    linear_system_solver: Literal["linear_pcg", "direct"] | None = None
-    linear_system_tolerance: PositiveFloat | None = None
+    linear_system_solver: Literal["linear_pcg", "direct"] | None = Field(default=None, frozen=True)
+    linear_system_tolerance: PositiveFloat | None = Field(default=None, frozen=True)
 
     # Contact options
-    contact_enable: StrictBool | None = None
-    contact_d_hat: PositiveFloat | None = None
-    contact_friction_enable: StrictBool | None = None
-    contact_resistance: PositiveFloat = 1e9
-    contact_eps_velocity: PositiveFloat | None = None
-    contact_constitution: Literal["ipc", "isometric"] | None = None
+    contact_enable: StrictBool | None = Field(default=None, frozen=True)
+    contact_d_hat: PositiveFloat | None = Field(default=None, frozen=True)
+    contact_friction_enable: StrictBool | None = Field(default=None, frozen=True)
+    contact_resistance: PositiveFloat = Field(default=1e9, frozen=True)
+    contact_eps_velocity: PositiveFloat | None = Field(default=None, frozen=True)
+    contact_constitution: Literal["ipc", "isometric"] | None = Field(default=None, frozen=True)
 
     # Collision detection options
-    collision_detection_method: Literal["linear_bvh", "spatial_hash"] | None = None
+    collision_detection_method: Literal["linear_bvh", "spatial_hash"] | None = Field(default=None, frozen=True)
 
     # CFL options
-    cfl_enable: StrictBool | None = None
+    cfl_enable: StrictBool | None = Field(default=None, frozen=True)
 
     # Sanity check options
-    sanity_check_enable: StrictBool | None = None
+    sanity_check_enable: StrictBool | None = Field(default=None, frozen=True)
 
     # Genesis coupling options
-    constraint_strength_translation: PositiveFloat = 100.0
-    constraint_strength_rotation: PositiveFloat = 100.0
-    enable_rigid_ground_contact: StrictBool = True
-    enable_rigid_rigid_contact: StrictBool = True
-    two_way_coupling: StrictBool = True
-    enable_rigid_dofs_sync: StrictBool = False
-    free_base_driven_by_ipc: StrictBool = False
+    constraint_strength_translation: PositiveFloat = Field(default=100.0, frozen=True)
+    constraint_strength_rotation: PositiveFloat = Field(default=100.0, frozen=True)
+    enable_rigid_ground_contact: StrictBool = Field(default=True, frozen=True)
+    enable_rigid_rigid_contact: StrictBool = Field(default=True, frozen=True)
+    two_way_coupling: StrictBool = Field(default=True, frozen=True)
+    enable_rigid_dofs_sync: StrictBool = Field(default=False, frozen=True)
+    free_base_driven_by_ipc: StrictBool = Field(default=False, frozen=True)
 
     _show_ipc_gui: bool = PrivateAttr(default=False)
 
@@ -883,9 +894,6 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     use_hibernation: StrictBool = Field(default=False, frozen=True)
     hibernation_thresh_vel: PositiveFloat | None = Field(default=None, frozen=True)
 
-    # Experimental option mainly intended for debug purpose and unit tests
-    enable_mujoco_compatibility: StrictBool = Field(default=False, frozen=True)
-
     # The scene options resolve the deprecated visualization options into it (see 'SceneOptions')
     vis: RigidVisOptions = Field(default_factory=RigidVisOptions)
 
@@ -925,6 +933,11 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         use_contact_island: bool | None = None,
         **data,
     ):
+        if "enable_mujoco_compatibility" in data:
+            gs.raise_exception(
+                "'enable_mujoco_compatibility' is an option of the simulator. Set it through "
+                "'gs.options.SimOptions(enable_mujoco_compatibility=...)'."
+            )
         # The keyword 'constraint_solver' takes the options of the constraint solver or, flat, the type of the solver.
         # The flat value shares its name with the field holding these options, which no alias can bind (see 'Bind').
         solver_type = data.get("constraint_solver")
@@ -979,13 +992,14 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
         How the entities of the solver are drawn and the markers it draws (see ``gs.options.MPMVisOptions``).
     """
 
-    particle_size: PositiveFloat | None = None  # in meters. Will be computed automatically if it's None.
-    grid_density: PositiveFloat = 64
-    enable_CPIC: StrictBool = False
+    # in meters. Will be computed automatically if it's None.
+    particle_size: PositiveFloat | None = Field(default=None, frozen=True)
+    grid_density: PositiveFloat = Field(default=64, frozen=True)
+    enable_CPIC: StrictBool = Field(default=False, frozen=True)
 
     # These will later be converted to discrete grid bound. The actual grid boundary could be slightly tighter.
-    lower_bound: Vec3FType = (-1.0, -1.0, 0.0)
-    upper_bound: Vec3FType = (1.0, 1.0, 1.0)
+    lower_bound: Vec3FType = Field(default=(-1.0, -1.0, 0.0), frozen=True)
+    upper_bound: Vec3FType = Field(default=(1.0, 1.0, 1.0), frozen=True)
     vis: MPMVisOptions = Field(default_factory=MPMVisOptions)
 
     def __init__(self, *, use_sparse_grid: bool = False, leaf_block_size: int = 8, **data):
@@ -1048,20 +1062,22 @@ class SPHOptions(GravityMixin, TimeBasedMixin):
         How the entities of the solver are drawn and the markers it draws (see ``gs.options.ParticleVisOptions``).
     """
 
-    particle_size: PositiveFloat = 0.02
+    particle_size: PositiveFloat = Field(default=0.02, frozen=True)
 
-    lower_bound: Vec3FType = (-100.0, -100.0, 0.0)
-    upper_bound: Vec3FType = (100.0, 100.0, 100.0)
+    lower_bound: Vec3FType = Field(default=(-100.0, -100.0, 0.0), frozen=True)
+    upper_bound: Vec3FType = Field(default=(100.0, 100.0, 100.0), frozen=True)
 
     # spatial hashing
-    hash_grid_res: Vec3FType | None = None  # size of the spatially-repetitive hash grid in meters
-    hash_grid_cell_size: PositiveFloat | None = None  # size of the cubic cell in meters
+    # size of the spatially-repetitive hash grid in meters
+    hash_grid_res: Vec3FType | None = Field(default=None, frozen=True)
+    # size of the cubic cell in meters
+    hash_grid_cell_size: PositiveFloat | None = Field(default=None, frozen=True)
 
     # DFSPH parameters
-    max_divergence_error: PositiveFloat = 0.1
-    max_density_error_percent: PositiveFloat = 0.01
-    max_divergence_solver_iterations: PositiveInt = 100
-    max_density_solver_iterations: PositiveInt = 100
+    max_divergence_error: PositiveFloat = Field(default=0.1, frozen=True)
+    max_density_error_percent: PositiveFloat = Field(default=0.01, frozen=True)
+    max_divergence_solver_iterations: PositiveInt = Field(default=100, frozen=True)
+    max_density_solver_iterations: PositiveInt = Field(default=100, frozen=True)
 
     vis: ParticleVisOptions = Field(default_factory=ParticleVisOptions)
 
@@ -1130,21 +1146,23 @@ class PBDOptions(GravityMixin, TimeBasedMixin):
     """
 
     # constraints solving iterations
-    max_stretch_solver_iterations: PositiveInt = 4
-    max_bending_solver_iterations: PositiveInt = 1
-    max_volume_solver_iterations: PositiveInt = 1
-    max_density_solver_iterations: PositiveInt = 1
-    max_viscosity_solver_iterations: PositiveInt = 1
+    max_stretch_solver_iterations: PositiveInt = Field(default=4, frozen=True)
+    max_bending_solver_iterations: PositiveInt = Field(default=1, frozen=True)
+    max_volume_solver_iterations: PositiveInt = Field(default=1, frozen=True)
+    max_density_solver_iterations: PositiveInt = Field(default=1, frozen=True)
+    max_viscosity_solver_iterations: PositiveInt = Field(default=1, frozen=True)
 
     # self collision
-    particle_size: PositiveFloat = 1e-2
+    particle_size: PositiveFloat = Field(default=1e-2, frozen=True)
 
     # spatial hashing
-    hash_grid_res: Vec3FType | None = None  # size of the spatially-repetitive hash grid in meters
-    hash_grid_cell_size: PositiveFloat | None = None  # size of the cubic cell in meters
+    # size of the spatially-repetitive hash grid in meters
+    hash_grid_res: Vec3FType | None = Field(default=None, frozen=True)
+    # size of the cubic cell in meters
+    hash_grid_cell_size: PositiveFloat | None = Field(default=None, frozen=True)
 
-    lower_bound: Vec3FType = (-100.0, -100.0, 0.0)
-    upper_bound: Vec3FType = (100.0, 100.0, 100.0)
+    lower_bound: Vec3FType = Field(default=(-100.0, -100.0, 0.0), frozen=True)
+    upper_bound: Vec3FType = Field(default=(100.0, 100.0, 100.0), frozen=True)
 
     vis: PBDVisOptions = Field(default_factory=PBDVisOptions)
 
@@ -1247,16 +1265,16 @@ class FEMOptions(GravityMixin, TimeBasedMixin):
         The markers the solver draws (see ``gs.options.FEMVisOptions``).
     """
 
-    damping: NonNegativeFloat = 0.0
-    use_implicit_solver: StrictBool = False
-    n_newton_iterations: PositiveInt = 1
-    n_pcg_iterations: PositiveInt = 500
-    n_linesearch_iterations: NonNegativeInt = 0
-    newton_dx_threshold: PositiveFloat = 1e-6
-    pcg_threshold: PositiveFloat | None = None
-    linesearch_c: PositiveFloat = 1e-4
-    linesearch_tau: PositiveFloat = 0.5
-    damping_alpha: NonNegativeFloat = 0.5
-    damping_beta: NonNegativeFloat = 5e-4
-    max_vertex_constraints: NonNegativeInt = 64
+    damping: NonNegativeFloat = Field(default=0.0, frozen=True)
+    use_implicit_solver: StrictBool = Field(default=False, frozen=True)
+    n_newton_iterations: PositiveInt = Field(default=1, frozen=True)
+    n_pcg_iterations: PositiveInt = Field(default=500, frozen=True)
+    n_linesearch_iterations: NonNegativeInt = Field(default=0, frozen=True)
+    newton_dx_threshold: PositiveFloat = Field(default=1e-6, frozen=True)
+    pcg_threshold: PositiveFloat | None = Field(default=None, frozen=True)
+    linesearch_c: PositiveFloat = Field(default=1e-4, frozen=True)
+    linesearch_tau: PositiveFloat = Field(default=0.5, frozen=True)
+    damping_alpha: NonNegativeFloat = Field(default=0.5, frozen=True)
+    damping_beta: NonNegativeFloat = Field(default=5e-4, frozen=True)
+    max_vertex_constraints: NonNegativeInt = Field(default=64, frozen=True)
     vis: FEMVisOptions = Field(default_factory=FEMVisOptions)
