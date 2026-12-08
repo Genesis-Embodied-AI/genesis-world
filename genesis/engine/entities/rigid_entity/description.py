@@ -2055,21 +2055,17 @@ class RigidEntityDescription(KinematicEntityDescription):
 
 @dataclass
 class TerrainEntityDescription(RigidEntityDescription):
-    """Describe one terrain, which is a rigid entity beside the height field its surface is made of.
+    """Describe one terrain, which is a rigid entity beside the heights its surface is made of."""
 
-    The field holds the elevation of every grid cell in meters, vertical scale applied, and the scale gives the
-    horizontal size of a cell and the vertical factor. The collider reads them at build and the height query reads
-    them at runtime. They stand here because no link describes them.
-    """
-
-    terrain_hf: np.ndarray | None = None
-    terrain_scale: np.ndarray | None = None
+    heights: np.ndarray | None = None
+    """The elevation (m) of every sample of the grid, its first axis along x."""
+    cell_size: float | None = None
+    """The distance (m) between two neighbouring samples along x or y."""
 
     def _load_morph(self, morph, resolution: Resolution):
-        """Load the height field a terrain morph describes, with its scales and the meshes standing for it."""
-        vmesh, mesh, terrain_hf = tu.parse_terrain(morph, self.surface)
-        self.terrain_scale = np.array((morph.horizontal_scale, morph.vertical_scale), dtype=gs.np_float)
-        self.terrain_hf = terrain_hf * self.terrain_scale[1]
+        """Sample the height field of a terrain morph, with its spacing and the meshes standing for it."""
+        vmesh, mesh, self.heights = tu.parse_terrain(morph, self.surface)
+        self.cell_size = morph.cell_size
 
         g_infos = []
         if morph.visualization:
