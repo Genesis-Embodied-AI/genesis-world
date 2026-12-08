@@ -102,14 +102,14 @@ class TimeBasedMixin:
     _substeps: int
     _substep_dt: float
 
-    def __init__(self, sim, options):
+    def __init__(self, sim, options, **kwargs):
         """Compute how many substeps this solver runs per scene step, from the interval it integrates over.
 
         The count is `SimOptions.dt` divided by the interval the options of this solver ask for. A solver whose `dt`
         was left unset takes `SimOptions.substeps` instead. Since the substep loop advances every solver together,
         `Simulator.build` then checks that the active solvers all end up on the same count.
         """
-        super().__init__(sim, options)
+        super().__init__(sim, options, **kwargs)
         self._substeps = max(1, round(sim.dt / options.dt)) if "dt" in options.model_fields_set else sim.substeps
         self._substep_dt = sim.dt / self._substeps
 

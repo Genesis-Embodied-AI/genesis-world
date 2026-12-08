@@ -1753,7 +1753,7 @@ class RigidEntity(KinematicEntity):
             # rather than from this one.
             rho = link.entity.material.rho
             if rho is None:
-                if self._solver.sim.options.enable_mujoco_compatibility:
+                if self._solver._sim_options.enable_mujoco_compatibility:
                     rho = RHO_MUJOCO
                 else:
                     rho = RHO_ROBOT if desc.is_robot else RHO_OBJECT

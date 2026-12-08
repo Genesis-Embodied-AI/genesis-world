@@ -60,7 +60,7 @@ from genesis.engine.state_change import (
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
-from genesis.options.solvers import RigidOptions
+from genesis.options.solvers import RigidOptions, SimOptions
 from genesis.options.surfaces import Surface
 from genesis.typing import FArrayType, IndexType, Vec2FType, Vec3FType
 from genesis.utils.data import ConfigItem, DataItem, DataKind, is_opted_in, iter_data
@@ -263,19 +263,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     # --------------------------------- Initialization -----------------------------------
     # ------------------------------------------------------------------------------------
 
-    def __init__(self, sim: "Simulator", options: RigidOptions) -> None:
-        super().__init__(sim, options)
+    def __init__(self, sim: "Simulator", options: RigidOptions, *, sim_options: SimOptions) -> None:
+        super().__init__(sim, options, sim_options=sim_options)
         collider_options, gjk_options, constraint_solver_options = (
             options.collider,
             options.gjk,
             options.constraint_solver,
         )
+        is_mujoco_compatible = sim_options.enable_mujoco_compatibility
 
         self._enable_collision = options.enable_collision
         self._enable_joint_limit = options.enable_joint_limit
         self._disable_constraint = options.disable_constraint
         self._integrator = options.integrator
-        self._requires_grad = self._sim.options.requires_grad
+        self._requires_grad = sim_options.requires_grad
 
         # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see the
         # use_hibernation option).
@@ -284,7 +285,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
 
-        if self._sim.options.enable_mujoco_compatibility and collider_options.contact_pruning_tolerance is not None:
+        if is_mujoco_compatible and collider_options.contact_pruning_tolerance is not None:
             if "contact_pruning_tolerance" in collider_options.model_fields_set:
                 gs.raise_exception(
                     "'contact_pruning_tolerance' is not supported when 'enable_mujoco_compatibility' is True"
@@ -296,7 +297,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # use a coarser floor that a link reliably settles below across float precisions and dense contact piles, where
         # the contact solve leaves a larger residual resting-velocity jitter.
         if options.hibernation_thresh_vel is None:
-            self._hibernation_thresh_vel = 1e-4 if self._sim.options.enable_mujoco_compatibility else 2e-3
+            self._hibernation_thresh_vel = 1e-4 if is_mujoco_compatible else 2e-3
         else:
             self._hibernation_thresh_vel = options.hibernation_thresh_vel
 
@@ -323,7 +324,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # behaviour being reproduced. The constraint solver options refuse the bounded friction where it is otherwise
         # unsupported (see 'ConstraintSolverOptions').
         is_signorini_supported = (
-            not self._sim.options.enable_mujoco_compatibility
+            not is_mujoco_compatible
             and constraint_solver_options.friction_cone == gs.friction_cone.elliptic
             and constraint_solver_options.solver_type == gs.constraint_solver.Newton
         )
@@ -331,10 +332,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             constraint_solver_options.contact_resolution = (
                 gs.contact_resolution.signorini if is_signorini_supported else gs.contact_resolution.convex
             )
-        elif (
-            constraint_solver_options.contact_resolution == gs.contact_resolution.signorini
-            and self._sim.options.enable_mujoco_compatibility
-        ):
+        elif constraint_solver_options.contact_resolution == gs.contact_resolution.signorini and is_mujoco_compatible:
             gs.raise_exception(
                 "'contact_resolution' cannot be 'gs.contact_resolution.signorini' when 'enable_mujoco_compatibility' "
                 "is True."
@@ -346,10 +344,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # behavioral parity with MuJoCo (whose own default is 1) takes priority. The pyramidal cone mixes the normal
         # direction into every row, so it always keeps the neutral default of 1.
         if constraint_solver_options.impratio is None:
-            if (
-                constraint_solver_options.friction_cone == gs.friction_cone.elliptic
-                and not self._sim.options.enable_mujoco_compatibility
-            ):
+            if constraint_solver_options.friction_cone == gs.friction_cone.elliptic and not is_mujoco_compatible:
                 constraint_solver_options.impratio = 100.0
             else:
                 constraint_solver_options.impratio = 1.0
@@ -360,7 +355,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # they stood. Reproducing the reference behaviour compares against the inertia and keeps its value.
         if constraint_solver_options.tolerance is None:
             constraint_solver_options.tolerance = 1e-5 if gs.qd_float == qd.f32 else 1e-8
-            if not self._sim.options.enable_mujoco_compatibility:
+            if not is_mujoco_compatible:
                 constraint_solver_options.tolerance *= 0.1
 
         # The contact patch (polygon clipping over the touching faces) skips perturbation whenever it ran (see
@@ -371,9 +366,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # 'RigidOptions'), and its requirement of GJK is checked here, once 'use_gjk_collision' is resolved.
         if gjk_options.enable_contact_patch is None:
             gjk_options.enable_contact_patch = (
-                self._sim.options.enable_mujoco_compatibility
-                and collider_options.use_gjk_collision
-                and collider_options.enable_multi_contact
+                is_mujoco_compatible and collider_options.use_gjk_collision and collider_options.enable_multi_contact
             )
         elif gjk_options.enable_contact_patch and not collider_options.use_gjk_collision:
             gs.raise_exception("'enable_contact_patch' requires 'use_gjk_collision'.")
@@ -758,6 +751,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     def _build_config(self):
         constraint_solver_options = self._options.constraint_solver
+        is_mujoco_compatible = self._sim_options.enable_mujoco_compatibility
 
         # The scene has sparse structure when it holds several independent dof-carrying entities or free joints
         # (multi-island block structure), or when a branched kinematic tree leaves more than half of the lower triangle
@@ -786,7 +780,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if constraint_solver_options.sparse_solve is None:
             sparse_solve = (
                 gs.backend == gs.cpu
-                and not self._sim.options.enable_mujoco_compatibility
+                and not is_mujoco_compatible
                 and (has_multi_island_structure or has_sparse_tree_structure)
             )
         else:
@@ -869,12 +863,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         rigid_config = dict(
             backend=gs.backend,
             para_level=self.sim.para_level,
-            requires_grad=self.sim.options.requires_grad,
+            requires_grad=self._requires_grad,
             use_hibernation=self._use_hibernation,
             batch_links_info=self._is_links_info_batched,
             batch_dofs_info=self._is_dofs_info_batched,
             batch_joints_info=self._is_joints_info_batched,
-            enable_mujoco_compatibility=self._sim.options.enable_mujoco_compatibility,
+            enable_mujoco_compatibility=is_mujoco_compatible,
             enable_elliptic_friction=constraint_solver_options.friction_cone == gs.friction_cone.elliptic,
             enable_signorini_contact=constraint_solver_options.contact_resolution == gs.contact_resolution.signorini,
             enable_torsional_friction=constraint_solver_options.enable_torsional_friction,
@@ -900,7 +894,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
         # Prefer the monolith solver on CPU (always faster there, perf dispatch is a waste of effort)
-        if gs.backend == gs.cpu or self.sim.options.requires_grad:
+        if gs.backend == gs.cpu or self._requires_grad:
             rigid_config["prefer_decomposed_solver"] = 0
 
         # Per-DOF mass-block bounds (see dofs_mass_block_start in rigid/data.py), computed here because the tiled
@@ -1061,7 +1055,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # headroom over single, past any scene built from physical units.
         mass_spread_threshold = 1e4 if gs.qd_float == qd.f32 else 5e12
         rigid_config["enable_jacobi_equilibration"] = (
-            not self._sim.options.enable_mujoco_compatibility
+            not is_mujoco_compatible
             and rigid_config["solver_type"] == gs.constraint_solver.Newton
             and self._jacobi_mass_spread_bound() > mass_spread_threshold
         )
@@ -1615,7 +1609,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     else:
                         envs_idx = self._envs_idx if record.envs is None else self._envs_idx[record.envs]
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
-        if self._sim.options.enable_mujoco_compatibility:
+        is_mujoco_compatible = self._sim_options.enable_mujoco_compatibility
+        if is_mujoco_compatible:
             substep_status &= ~FORWARD_UPDATED
         enable_constraint = not self._disable_constraint
         is_noslip = self._options.constraint_solver.noslip_iterations > 0
@@ -1651,7 +1646,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
             )
-            if not self._sim.options.enable_mujoco_compatibility:
+            if not is_mujoco_compatible:
                 kernel_forward_kinematics_links_geoms(
                     envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
