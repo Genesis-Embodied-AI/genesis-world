@@ -26,7 +26,7 @@ We run an automated check on new issues and pull requests against these guidelin
 The bot posts a warning listing the violations, and automatically closes the issues and pull requests that still contain them.
 Issues are re-checked after 24 hours, and pull requests after 1 hour if still marked ready for review. Draft pull requests are not checked.
 An unfixable violation (e.g. a documentation-only pull request) results in automatic closure without a warning.
-If you believe the bot is wrong, say so in a comment: a maintainer can override it by removing the `guidelines violation` label or reopening the item.
+Maintainers may override the automatic check by removing the `guidelines violation` label or reopening the item.
 
 ## Reporting a bug
 
