@@ -472,30 +472,29 @@ def close_overdue(repo, dry_run):
         if item.get("draft"):
             continue
         kind = "pr" if "pull_request" in item else "issue"
-        comment = bot_comment(repo, number)
-        if comment is None or DEADLINE.match(comment["body"]) is None:
-            continue
-        deadline = deadline_of(repo, number, comment, GRACE[kind])
-        if deadline > now() or is_overridden(repo, number):
-            continue
-        # The item may be fixed without an update of its own, by a comment of its author on the issue it resolves.
-        # A failed review leaves the item for the next run, without blocking the others.
+        # A failed request leaves the item for the next run, without blocking the others.
         try:
+            comment = bot_comment(repo, number)
+            if comment is None or DEADLINE.match(comment["body"]) is None:
+                continue
+            deadline = deadline_of(repo, number, comment, GRACE[kind])
+            if deadline > now() or is_overridden(repo, number):
+                continue
+            # The item may be fixed without an update of its own, by a comment of its author on the issue it resolves.
             verdict, usage = review(repo, number, kind)
+            # An item updated during the review gets a review of its own from the workflow run of that update.
+            if gh_json("api", f"repos/{repo}/issues/{number}")["updated_at"] != item["updated_at"]:
+                print(f"#{number}: updated during the review, left to the review of that update")
+                continue
+            # A warning past its deadline turns into a close in apply.
+            print(f"#{number} ({kind}): past its deadline {deadline:%Y-%m-%d %H:%M} UTC, {verdict}, {usage}")
+            if not dry_run:
+                apply(repo, number, kind, verdict, GRACE[kind])
         except (subprocess.CalledProcessError, RuntimeError, anthropic.APIError) as error:
-            print(f"#{number}: review failed, retried on the next run: {error}")
+            print(f"#{number}: failed, retried on the next run: {error}")
             failed.append(number)
-            continue
-        # An item updated during the review gets a review of its own from the workflow run of that update.
-        if gh_json("api", f"repos/{repo}/issues/{number}")["updated_at"] != item["updated_at"]:
-            print(f"#{number}: updated during the review, left to the review of that update")
-            continue
-        # A warning past its deadline turns into a close in apply.
-        print(f"#{number} ({kind}): past its deadline {deadline:%Y-%m-%d %H:%M} UTC, {verdict}, {usage}")
-        if not dry_run:
-            apply(repo, number, kind, verdict, GRACE[kind])
     if failed:
-        raise SystemExit(f"Review failed for {failed}")
+        raise SystemExit(f"Failed for {failed}")
 
 
 def main():
