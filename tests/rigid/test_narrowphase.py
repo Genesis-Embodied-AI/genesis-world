@@ -112,24 +112,6 @@ def _check_expected_values(contacts, description, exp_pen, exp_normal, method_na
             )
 
 
-def create_capsule_mjcf(name, pos, euler, radius, half_length):
-    """Helper function to create an MJCF file with a single capsule."""
-    mjcf = ET.Element("mujoco", model=name)
-    ET.SubElement(mjcf, "compiler", angle="degree")
-    ET.SubElement(mjcf, "option", timestep="0.01")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(
-        worldbody,
-        "body",
-        name=name,
-        pos=" ".join(map(str, pos)),
-        euler=" ".join(map(str, euler)),
-    )
-    ET.SubElement(body, "geom", type="capsule", size=f"{radius} {half_length}")
-    ET.SubElement(body, "joint", name=f"{name}_joint", type="free")
-    return mjcf
-
-
 def find_and_disable_condition(lines, function_name):
     """Find function call, look back for if/elif, and disable the entire multi-line condition.
 
@@ -344,14 +326,11 @@ def scene_add_sphere(tmp_path: Path, scene: gs.Scene, radius: float) -> "RigidEn
     return cast("RigidEntity", entity_sphere)
 
 
-def scene_add_capsule(tmp_path: Path, scene: gs.Scene, half_length: float, radius: float) -> "RigidEntity":
-    capsule_mjcf = create_capsule_mjcf("capsule", (0, 0, 0), (0, 0, 0), radius, half_length)
-    capsule_path = tmp_path / "sphere.xml"
-    ET.ElementTree(capsule_mjcf).write(capsule_path)
+def scene_add_capsule(scene: gs.Scene, half_length: float, radius: float) -> "RigidEntity":
     entity_capsule = scene.add_entity(
-        gs.morphs.MJCF(
-            file=capsule_path,
-            align=False,
+        gs.morphs.Capsule(
+            height=2.0 * half_length,
+            radius=radius,
         ),
         visualize_contact=True,
     )
@@ -465,12 +444,6 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
     quat_y_pos = gu.xyz_to_quat(np.array((-HALF_PI, 0.0, 0.0)))
     quat_tilted = gu.xyz_to_quat(np.array((0.0, HALF_PI - TILT, 0.0)))
 
-    capsule_xml = {}
-    for radius, half_length in ((0.1, 0.25), (0.15, 0.25), (0.1, 2.5), (0.1, 2.5e-4), (0.1, 0.2)):
-        capsule_xml[(radius, half_length)] = ET.tostring(
-            create_capsule_mjcf("capsule", (0, 0, 0), (0, 0, 0), radius, half_length), encoding="unicode"
-        )
-
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             debug=True,
@@ -484,60 +457,68 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
 
     # Vertical parallel capsules offset along x (y = 0)
     cap_vert_a = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 0.0, 0.0),
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
     scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.15, 0.0, 0.0),
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
 
     # Three pairs of parallel horizontal capsules with unequal radii (0.1 and 0.15) and partial overlap along x:
     # nominal orientation (y = 1), flipped lower capsule (y = 2), and swapped geom order with upper added first (y = 3)
     cap_par_0_low = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 1.0, 0.0),
             quat=quat_x_pos,
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
     scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.1, 1.0, 0.2),
             quat=quat_x_pos,
-            file=capsule_xml[(0.15, 0.25)],
+            height=0.5,
+            radius=0.15,
         ),
     )
     cap_par_1_low = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 2.0, 0.0),
             quat=quat_x_neg,
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
     scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.1, 2.0, 0.2),
             quat=quat_x_pos,
-            file=capsule_xml[(0.15, 0.25)],
+            height=0.5,
+            radius=0.15,
         ),
     )
     scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.1, 3.0, 0.2),
             quat=quat_x_pos,
-            file=capsule_xml[(0.15, 0.25)],
+            height=0.5,
+            radius=0.15,
         ),
     )
     cap_par_2_low = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 3.0, 0.0),
             quat=quat_x_pos,
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
     parallel_pairs = (
@@ -551,17 +532,19 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
     nearly_parallel_pairs = []
     for x_off, y, quat_low in ((0.0, 4.0, quat_x_pos), (0.0, 5.0, quat_x_neg), (100.0, 6.0, quat_x_pos)):
         cap_level = scene.add_entity(
-            gs.morphs.MJCF(
+            gs.morphs.Capsule(
                 pos=(x_off, y, 0.0),
                 quat=quat_low,
-                file=capsule_xml[(0.1, 0.25)],
+                height=0.5,
+                radius=0.1,
             ),
         )
         scene.add_entity(
-            gs.morphs.MJCF(
+            gs.morphs.Capsule(
                 pos=(x_off, y, 0.19999 + 0.25 * np.sin(TILT)),
                 quat=quat_tilted,
-                file=capsule_xml[(0.1, 0.25)],
+                height=0.5,
+                radius=0.1,
             ),
         )
         nearly_parallel_pairs.append((cap_level, x_off, y))
@@ -570,42 +553,47 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
     mixed_length_pairs = []
     for y, quat_short in ((7.0, quat_x_pos), (8.0, quat_x_neg)):
         cap_long = scene.add_entity(
-            gs.morphs.MJCF(
+            gs.morphs.Capsule(
                 pos=(0.0, y, 0.0),
                 quat=quat_x_pos,
-                file=capsule_xml[(0.1, 2.5)],
+                height=5.0,
+                radius=0.1,
             ),
         )
         scene.add_entity(
-            gs.morphs.MJCF(
+            gs.morphs.Capsule(
                 pos=(0.0, y, 0.15),
                 quat=quat_short,
-                file=capsule_xml[(0.1, 2.5e-4)],
+                height=5e-4,
+                radius=0.1,
             ),
         )
         mixed_length_pairs.append((cap_long, y))
 
     # Disjoint parallel capsules touching cap-to-cap (y = 9)
     cap_end_a = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 9.0, 0.0),
             quat=quat_x_pos,
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
     scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.65, 9.0, 0.0),
             quat=quat_x_pos,
-            file=capsule_xml[(0.1, 0.25)],
+            height=0.5,
+            radius=0.1,
         ),
     )
 
     # Sphere deeply overlapping a capsule's round cap so the contact midpoint projects inside the axis segment (y = 10)
     cap_deep = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 10.0, 0.0),
-            file=capsule_xml[(0.1, 0.2)],
+            height=0.4,
+            radius=0.1,
         ),
     )
     scene.add_entity(
@@ -875,9 +863,9 @@ def test_analytical_vs_gjk(backend, monkeypatch, tmp_path: Path, show_viewer: bo
 
     def build_scene(scene: gs.Scene, tmp_path: Path, entities: list) -> None:
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_radius))
-        entities.append(scene_add_capsule(tmp_path, scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(scene_add_capsule(scene, half_length=capsule_half_length, radius=capsule_radius))
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_b_radius))
-        entities.append(scene_add_capsule(tmp_path, scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(scene_add_capsule(scene, half_length=capsule_half_length, radius=capsule_radius))
         entities.append(scene_add_box(tmp_path, scene, size=box_size))
         scene.build()
 
@@ -1021,8 +1009,8 @@ def test_split_vs_monolithic_narrowphase(
         ),
         show_viewer=show_viewer,
     )
-    capsule_a = scene_add_capsule(tmp_path, scene, half_length=half_length, radius=radius)
-    capsule_b = scene_add_capsule(tmp_path, scene, half_length=half_length, radius=radius)
+    capsule_a = scene_add_capsule(scene, half_length=half_length, radius=radius)
+    capsule_b = scene_add_capsule(scene, half_length=half_length, radius=radius)
     box = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.3),

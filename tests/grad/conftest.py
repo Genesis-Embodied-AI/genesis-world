@@ -266,26 +266,6 @@ def grad_spherical():
 
 
 @pytest.fixture(scope="session")
-def grad_capsule():
-    mjcf = ET.Element("mujoco", model="capsule")
-    ET.SubElement(mjcf, "compiler", angle="degree")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name="capsule", pos="0 0 0")
-    ET.SubElement(body, "geom", type="capsule", size="0.1 0.2")
-    ET.SubElement(body, "joint", name="capsule_joint", type="free")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
-def grad_capsule_ground():
-    mjcf = ET.Element("mujoco", model="capsule_ground")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    ET.SubElement(worldbody, "geom", type="capsule", fromto="1.3 0 -0.1 1.7 0 -0.1", size="0.1")
-    ET.SubElement(worldbody, "geom", type="capsule", fromto="1.7 0.5 -0.1 1.3 0.5 -0.1", size="0.1")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
 def grad_free_with_revolute():
     mjcf = ET.Element("mujoco", model="free_with_child")
     worldbody = ET.SubElement(mjcf, "worldbody")

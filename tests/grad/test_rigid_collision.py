@@ -25,8 +25,8 @@ from ..utils.assertions import assert_allclose
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
     ],
 )
-def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, precision, show_viewer):
-    def _build_contact_scene(shape, mjcf_capsule, mjcf_capsule_ground, *, requires_grad, show_viewer=False):
+def test_contact_per_step_force_grad(shape, precision, show_viewer):
+    def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
         scene = gs.Scene(
             sim_options=gs.options.SimOptions(
                 substeps=2,
@@ -61,11 +61,16 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
                     fixed=True,
                 ),
             )
-            scene.add_entity(
-                gs.morphs.MJCF(
-                    file=mjcf_capsule_ground,
-                ),
-            )
+            for y, pitch in ((0.0, 90.0), (0.5, -90.0)):
+                scene.add_entity(
+                    gs.morphs.Capsule(
+                        pos=(1.5, y, -0.1),
+                        euler=(0.0, pitch, 0.0),
+                        height=0.4,
+                        radius=0.1,
+                        fixed=True,
+                    ),
+                )
             entities = (
                 scene.add_entity(
                     gs.morphs.Box(
@@ -82,10 +87,11 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
                 ),
                 *(
                     scene.add_entity(
-                        gs.morphs.MJCF(
-                            file=mjcf_capsule,
+                        gs.morphs.Capsule(
                             pos=(1.5, y, 0.1),
                             euler=(0.0, 90.0, 0.0),
+                            height=0.4,
+                            radius=0.1,
                         ),
                     )
                     for y in (0.0, 0.5)
@@ -109,9 +115,10 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
                 )
             elif shape == "capsule":
                 entity = scene.add_entity(
-                    gs.morphs.MJCF(
-                        file=mjcf_capsule,
+                    gs.morphs.Capsule(
                         pos=(0.0, 0.0, 0.3),
+                        height=0.4,
+                        radius=0.1,
                     ),
                 )
             else:
@@ -161,9 +168,7 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
             scene.step()
             _n_contacts(entities)
 
-    scene_ana, entities_ana, ground_ana = _build_contact_scene(
-        shape, grad_capsule, grad_capsule_ground, requires_grad=True, show_viewer=show_viewer
-    )
+    scene_ana, entities_ana, ground_ana = _build_contact_scene(shape, requires_grad=True, show_viewer=show_viewer)
     init_force = np.broadcast_to(base_force, (n_steps, len(entities_ana), 6)).copy()
     scene_ana.reset()
     settle(scene_ana, entities_ana)
@@ -197,9 +202,7 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
     # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
     # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would
     # measure that forward gap instead of the gradient.
-    scene_fd, entities_fd, ground_fd = _build_contact_scene(
-        shape, grad_capsule, grad_capsule_ground, requires_grad=True
-    )
+    scene_fd, entities_fd, ground_fd = _build_contact_scene(shape, requires_grad=True)
 
     # The finite differences need no autograd graph of the rollout, so it is left unrecorded
     @torch.no_grad()
@@ -295,7 +298,7 @@ def test_contact_no_tunneling_forward(show_viewer):
 @pytest.mark.required
 @pytest.mark.precision("64")
 @pytest.mark.debug(False)
-def test_contact_detection_jacobian(grad_capsule):
+def test_contact_detection_jacobian():
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             requires_grad=True,
@@ -346,10 +349,11 @@ def test_contact_detection_jacobian(grad_capsule):
         ),
     )
     capsule0 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(6.0, 0.0, 0.0),
             euler=(80.0, 10.0, 0.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     sphere3 = scene.add_entity(
@@ -359,31 +363,35 @@ def test_contact_detection_jacobian(grad_capsule):
         ),
     )
     capsule1 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(8.0, 0.0, 0.0),
             euler=(90.0, 0.0, 0.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     capsule2 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(8.02, 0.03, 0.17),
             euler=(0.0, 80.0, 20.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     capsule3 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(10.0, 0.0, 0.0),
             euler=(0.0, 90.0, 0.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     capsule4 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(10.01, 0.02, 0.19),
             euler=(0.0, 89.9, 0.1),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     # A capsule lying on a plane below the other entities with one end lifted, where multi-contact adds a contact that
@@ -394,17 +402,19 @@ def test_contact_detection_jacobian(grad_capsule):
         ),
     )
     capsule5 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(12.0, 0.0, -4.9002),
             euler=(0.0, 89.8, 0.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     # A larger sphere deeply overlapping a capsule's round cap so the contact midpoint projects inside the axis segment
     capsule6 = scene.add_entity(
-        gs.morphs.MJCF(
+        gs.morphs.Capsule(
             pos=(0.0, 2.0, 0.0),
-            file=grad_capsule,
+            height=0.4,
+            radius=0.1,
         ),
     )
     sphere4 = scene.add_entity(
