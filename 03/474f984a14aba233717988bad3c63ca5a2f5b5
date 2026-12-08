@@ -1,0 +1,22 @@
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_c7dc9ac664f754::t_384c3d49a3476d 4700,4705-4707,4711,4714,4718
+tests/rigid/test_friction.py
+  s_c7dc9ac664f754::t_4bf620649b1508 7-8,11,538-559
+  s_c7dc9ac664f754::t_2f2a9ca333f841 560
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "03474f984a14aba233717988bad3c63ca5a2f5b5",
+  "prompts": {},
+  "sessions": {
+    "s_c7dc9ac664f754": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec3a0744-ddee-4814-b6fe-500fedc3ae01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
