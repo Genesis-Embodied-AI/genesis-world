@@ -522,11 +522,6 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
         sim_options=gs.options.SimOptions(
             gravity=(0.0, 0.0, 0.0),
         ),
-        rigid_options=gs.options.RigidOptions(
-            vis=gs.options.RigidVisOptions(
-                external_forces=True,
-            ),
-        ),
         vis_options=gs.options.VisOptions(
             debug=True,
             split_envs=True,
