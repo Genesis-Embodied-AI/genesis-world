@@ -1,6 +1,6 @@
 name: Guidelines Bot
 
-# Checks every new issue and pull request of an outside contributor against the contributor guidelines (see
+# Checks every new issue and pull request of an external contributor against the contributor guidelines (see
 # .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App
 # and an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
 # guidelines in its prompt, without any tool. The workflow does nothing until the variable GUIDELINES_BOT_APP_ID is set.
