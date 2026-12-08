@@ -5,6 +5,7 @@ import torch
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.render_context import Lines
+from genesis.recorders.trajectory import TRAJECTORY_FORMAT, Trajectory
 from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -472,37 +473,87 @@ def test_dynamic_screw(swinging_spindle, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_dynamic_weld_scene_reset():
+def test_dynamic_constraints_reset_and_checkpoint(tmp_path, show_viewer, tol):
+    DT = 0.01
+    GRAVITY = 9.81
+    BOX_Z = 0.5
+    N_STEPS = 10
+
     scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
-            max_dynamic_constraints=10,
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, -GRAVITY),
         ),
-        show_viewer=False,
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.0, -1.0, 0.8),
+            camera_lookat=(0.1, 0.0, 0.4),
+        ),
+        show_viewer=show_viewer,
     )
-    box1 = scene.add_entity(
+    fixed_box = scene.add_entity(
         gs.morphs.Box(
+            pos=(0.0, 0.0, BOX_Z + 0.2),
+            fixed=True,
             size=(0.1, 0.1, 0.1),
-            pos=(0, 0, 0.5),
-        )
+        ),
     )
-    box2 = scene.add_entity(
+    box = scene.add_entity(
         gs.morphs.Box(
+            pos=(0.0, 0.0, BOX_Z),
             size=(0.1, 0.1, 0.1),
-            pos=(0.2, 0, 0.5),
-        )
+        ),
+    )
+    trajectory_path = tmp_path / f"run{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(trajectory_path),
+            mode="exact",
+        ),
     )
     scene.build(n_envs=2)
+    rigid = scene.rigid_solver
 
-    solver = scene.rigid_solver
-    n_eq_base = solver.rigid_info.n_equalities[None]
+    rigid.add_weld_constraint(fixed_box.base_link.idx, box.base_link.idx)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(box.get_pos()[..., 2], BOX_Z, atol=1e-3)
 
-    solver.add_weld_constraint(box1.base_link_idx, box2.base_link_idx)
-    assert solver.constraint_solver.constraint_state.n_equalities[0] == n_eq_base + 1
-    assert solver.constraint_solver.constraint_state.n_equalities[1] == n_eq_base + 1
+    # The checkpoint of a state holding the weld, and the run that follows it
+    checkpoint = scene.__getstate__()
+    for _ in range(N_STEPS):
+        scene.step()
+    links_pos = rigid.get_links_pos()
 
-    scene.reset(state=scene.get_state(), envs_idx=[0])
-    assert solver.constraint_solver.constraint_state.n_equalities[0] == n_eq_base
-    assert solver.constraint_solver.constraint_state.n_equalities[1] == n_eq_base + 1
+    # A reset removes the dynamic constraints of the environments it resets alone: the box falls in the first one, and
+    # stays held in the second.
+    scene.reset(envs_idx=[0])
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(box.get_vel(envs_idx=[0])[..., 2], -GRAVITY * N_STEPS * DT, tol=tol)
+    assert_allclose(box.get_pos(envs_idx=[1])[..., 2], BOX_Z, atol=1e-3)
+    links_pos_recorded = rigid.get_links_pos()
+    scene.stop_recording()
+
+    # A recording replays the reset too: the run from the frame following it lands where the recorded run did
+    trajectory = Trajectory(trajectory_path, scene=scene)
+    trajectory.seek(2 * N_STEPS)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_equal(rigid.get_links_pos(), links_pos_recorded)
+
+    # A checkpoint restores the dynamic constraints held when it was saved, whatever was added or removed since: the
+    # slider added in the first environment would let the box fall, as would the weld removed in the second.
+    rigid.add_screw_constraint(
+        fixed_box.base_link.idx, box.base_link.idx, axis=(0.0, 0.0, 1.0), pitch=np.inf, envs_idx=[0]
+    )
+    rigid.delete_weld_constraint(fixed_box.base_link.idx, box.base_link.idx, envs_idx=[1])
+    scene.__setstate__(checkpoint)
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_equal(rigid.get_links_pos(), links_pos)
 
 
 @pytest.mark.required

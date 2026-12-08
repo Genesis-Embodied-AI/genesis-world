@@ -141,6 +141,12 @@ class TrajectoryFile(BaseFileWriterOptions):
     previous one, so recording slows the simulation only when the disk cannot keep up, and a crash keeps every completed
     chunk.
 
+    The first frame also stores the model parameters of the scene (masses, friction coefficients, the weld and screw
+    constraints added at runtime...), and so does the first frame following any change of them. A reset of any
+    environment counts as such a change, whether the scene holds runtime constraints or not, since it removes those of
+    the environments it resets (see 'RigidSolver.add_weld_constraint'). The recording of a scene reset often therefore
+    stores the model parameters many times over, and grows accordingly.
+
     Exact mode replays bit-for-bit, and the simulation resumes from any frame exactly as it ran, but recording slows the
     simulation down significantly for large batch sizes. Minimal mode stores only the bare minimum state, which makes
     its frames far smaller: everything else is recovered by running a full simulation step, and may differ at the last

@@ -94,11 +94,11 @@ LAST_MAGIC = b"LAST"
 # The record a trajectory ends with: payload length, payload checksum.
 LAST_HEADER = struct.Struct("<QI")
 LENGTH = struct.Struct("<Q")
-# What a frame holds in each mode (see TrajectoryFile). The model parameters change through setters alone, so they go in
-# a record of their own whenever one changes them (see INFO_MAGIC). A checkpoint file and the record a trajectory ends
-# with hold every array but the static configs and constants, the scratch of the solvers included. They serve the
-# analysis of a failure, and a failure may depend on the platform and never reproduce once shared. What the last step
-# computed is therefore kept whole.
+# What a frame holds in each mode (see TrajectoryFile). The model parameters change through setters and resets alone
+# (see 'RigidSolver.set_state'), so they go in a record of their own whenever one changes them (see INFO_MAGIC). A
+# checkpoint file and the record a trajectory ends with hold every array but the static configs and constants, the
+# scratch of the solvers included. They serve the analysis of a failure, and a failure may depend on the platform and
+# never reproduce once shared. What the last step computed is therefore kept whole.
 MODES_KINDS = {
     "exact": frozenset((DataKind.STATE, DataKind.DERIVED)),
     "minimal": frozenset((DataKind.STATE,)),
@@ -520,8 +520,8 @@ class TrajectoryFileWriter(BaseFileWriter):
     which appends it to the file. A step costs one copy of the frame, issued without waiting for a GPU to finish the
     step: the compression thread waits for the copy to land instead. The step waits only when every slot is taken,
     which happens when the frames are compressed slower than the scene steps. The model parameters change through
-    setters alone, so they are recorded ahead of the first frame and of the first frame after a setter changed them, in
-    a record of their own.
+    setters and resets alone, so they are recorded ahead of the first frame and of the first frame after a setter or a
+    reset changed them, in a record of their own.
     """
 
     @gs.assert_unbuilt
@@ -548,7 +548,8 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._kinds = MODES_KINDS[self._mode]
         self._fields, self._frame_size = _frame_fields(sim, self._kinds, drop_unused=True)
         self._last_fields, self._last_frame_size = _frame_fields(sim, CHECKPOINT_FILE_KINDS, drop_unused=False)
-        # The model parameters are recorded with the first frame, then with the first frame after a setter changes them
+        # The model parameters are recorded with the first frame, then with the first frame after a setter or a reset
+        # changes them
         self._info_fields = _arrays_fields(sim, INFO_KINDS, drop_unused=True)
         self._info_scalars_fields = _scalars_fields(sim, INFO_KINDS, sum(field.nbytes for field in self._info_fields))
         self._info_fields += self._info_scalars_fields
@@ -746,7 +747,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         """Copy the frame of the current state into the slot being filled and return the slot.
 
         The model parameters go to the compression thread ahead of the slot of the frame, when it is the first or a
-        setter changed them since the previous one.
+        setter or a reset changed them since the previous one.
         """
         sim = self._source.sim
         # A full slot goes to the compression thread when the next frame comes, so that the stop can drop the frame it

@@ -22,7 +22,6 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
-from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind, untracked_launches
 from genesis.grad.bridge import register_custom_backward
@@ -993,7 +992,6 @@ class Collider:
             self.gjk.contact_0_gjk_state,
             self.mpr.multicontact_mpr_state,
             self.gjk.multicontact_gjk_state,
-            self._solver.constraint_solver.constraint_state,
             self._solver.dyn_info,
             self._solver.rigid_info,
             self.collider_info,
@@ -1202,7 +1200,6 @@ def func_detection(
     contact_0_gjk_state: GJKState,
     multicontact_mpr_state: MPRState,
     multicontact_gjk_state: GJKState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -1226,15 +1223,7 @@ def func_detection(
     """
     if qd.static(has_valid_geom_pairs):
         func_broad_phase(
-            dyn_state,
-            collider_state,
-            constraint_state,
-            dyn_info,
-            rigid_info,
-            collider_info,
-            rigid_config,
-            collider_config,
-            errno,
+            dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
         )
         if qd.static(split_narrowphase):
             func_narrowphase_contact_0(
@@ -1383,7 +1372,6 @@ def kernel_detection(
     contact_0_gjk_state: GJKState,
     multicontact_mpr_state: MPRState,
     multicontact_gjk_state: GJKState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
@@ -1410,7 +1398,6 @@ def kernel_detection(
         contact_0_gjk_state=contact_0_gjk_state,
         multicontact_mpr_state=multicontact_mpr_state,
         multicontact_gjk_state=multicontact_gjk_state,
-        constraint_state=constraint_state,
         dyn_info=dyn_info,
         rigid_info=rigid_info,
         collider_info=collider_info,

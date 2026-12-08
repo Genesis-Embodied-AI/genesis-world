@@ -223,15 +223,10 @@ class ConstraintSolver:
             if config.enable_register_tiled_mass
             else None,
         )
-        self.constraint_state.n_equalities.from_numpy(
-            np.full((self._solver.n_envs_,), self._solver.n_equalities, dtype=gs.np_int)
-        )
-
         rigid_solver.changelog.register_arrays(self.data)
         rigid_solver.changelog.register_cleaner(self.reset)
 
         cs = self.constraint_state
-        self.n_equalities = cs.n_equalities
         self.jac = cs.jac
         self.diag = cs.diag
         self.aref = cs.aref
@@ -324,34 +319,29 @@ class ConstraintSolver:
         reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
-        """Remove the constraints of the environments 'envs_idx' (None for all of them), their warm start aside."""
+        """Remove the constraint rows of the environments 'envs_idx' (None for all of them), their warm start aside."""
 
         if gs.use_zerocopy:
             n_rows = qd_to_torch(self.constraint_state.n_rows, copy=False)
             n_rows_equality = qd_to_torch(self.constraint_state.n_rows_equality, copy=False)
             n_rows_frictionloss = qd_to_torch(self.constraint_state.n_rows_frictionloss, copy=False)
             n_rows_cone = qd_to_torch(self.constraint_state.n_rows_cone, copy=False)
-            n_equalities = qd_to_torch(self.constraint_state.n_equalities, copy=False)
-            n_equalities_model = self._solver.n_equalities
             if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
                 n_rows.masked_fill_(envs_idx, 0)
                 n_rows_equality.masked_fill_(envs_idx, 0)
                 n_rows_frictionloss.masked_fill_(envs_idx, 0)
                 n_rows_cone.masked_fill_(envs_idx, 0)
-                n_equalities.masked_fill_(envs_idx, n_equalities_model)
             elif isinstance(envs_idx, torch.Tensor):
                 n_rows.scatter_(0, envs_idx, 0)
                 n_rows_equality.scatter_(0, envs_idx, 0)
                 n_rows_frictionloss.scatter_(0, envs_idx, 0)
                 n_rows_cone.scatter_(0, envs_idx, 0)
-                n_equalities.scatter_(0, envs_idx, n_equalities_model)
             else:
                 env_mask = indices_to_mask(envs_idx)
                 assign_indexed_tensor(n_rows, env_mask, 0)
                 assign_indexed_tensor(n_rows_equality, env_mask, 0)
                 assign_indexed_tensor(n_rows_frictionloss, env_mask, 0)
                 assign_indexed_tensor(n_rows_cone, env_mask, 0)
-                assign_indexed_tensor(n_equalities, env_mask, n_equalities_model)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -362,7 +352,7 @@ class ConstraintSolver:
             fn = kernel_masked_constraint_solver_clear
         else:
             fn = kernel_constraint_solver_clear
-        fn(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
+        fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def add_equality_constraints(self):
         kernel_add_equality_constraints(
@@ -407,7 +397,8 @@ class ConstraintSolver:
         )
 
     def get_equality_constraints(self, as_tensor: bool = True, to_torch: bool = True):
-        n_eqs = tuple(self.constraint_state.n_equalities.to_numpy())
+        n_dynamic_constraints = qd_to_numpy(self._solver.dyn_info.equalities.n_dynamic_constraints, transpose=True)
+        n_eqs = tuple(self._solver.n_equalities + n_dynamic_constraints)
         n_envs = len(n_eqs)
         n_eqs_max = max(n_eqs)
 
@@ -429,6 +420,7 @@ class ConstraintSolver:
                 equalities_force,
                 self.constraint_state,
                 self._solver.dyn_info,
+                self._solver.rigid_info,
                 self._solver.rigid_config,
                 as_tensor,
             )
@@ -503,8 +495,8 @@ class ConstraintSolver:
                 f"Links {link1_idx} and {link2_idx} are already coupled by a {eq_type.name.lower()} constraint."
             )
         # Checked before any env is written, so a constraint is either added to every selected env or to none.
-        n_equalities = (eq_const_info["type"] >= 0).sum(dim=-1)
-        if (n_equalities[envs_idx] >= self._solver.n_equalities + self._solver._options.max_dynamic_constraints).any():
+        n_dynamic_constraints = qd_to_torch(self._solver.dyn_info.equalities.n_dynamic_constraints, transpose=True)
+        if (n_dynamic_constraints[envs_idx] >= self._solver._options.max_dynamic_constraints).any():
             gs.raise_exception(
                 "No room left for another dynamic constraint. Please increase the value of "
                 f"{type(self._solver).__name__}'s option 'max_dynamic_constraints' "
@@ -525,7 +517,6 @@ class ConstraintSolver:
             anchor_pos,
             eq_data_tail_padded,
             self._solver.dyn_state,
-            self.constraint_state,
             self._solver.dyn_info,
             self._solver.rigid_info,
             self._solver.rigid_config,
@@ -578,17 +569,18 @@ def kernel_get_equality_constraints(
     equalities_force: qd.types.ndarray(),
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
+    rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_padded: qd.template(),
 ):
-    B = constraint_state.n_equalities.shape[0]
+    B = dyn_info.equalities.n_dynamic_constraints.shape[0]
     n_equalities_max = gs.qd_int(0)
 
     # this is a reduction operation (global max), we have to serialize it
     # TODO: a good unittest and a better implementation from Quadrants for this kind of reduction
     qd.loop_config(serialize=True)
     for i_b in range(B):
-        n_equalities = constraint_state.n_equalities[i_b]
+        n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
         if n_equalities > n_equalities_max:
             n_equalities_max = n_equalities
 
@@ -600,9 +592,11 @@ def kernel_get_equality_constraints(
             i_eq_out_start = i_b * n_equalities_max
         else:
             for j_b in range(i_b):
-                i_eq_out_start = i_eq_out_start + constraint_state.n_equalities[j_b]
+                n_equalities_j = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[j_b]
+                i_eq_out_start = i_eq_out_start + n_equalities_j
 
-        for i_eq in range(constraint_state.n_equalities[i_b]):
+        n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
+        for i_eq in range(n_equalities):
             i_eq_out = i_eq_out_start + i_eq
 
             equalities_type_obj[i_eq_out, 0] = dyn_info.equalities.eq_type[i_eq, i_b]
@@ -659,18 +653,17 @@ def kernel_masked_constraint_solver_reset(
 
 
 @qd.func
-def func_clear_row_counts_per_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
-    """Reset the row counts and the equality count of env i_b (see kernel_constraint_solver_clear)."""
+def func_clear_row_counts_per_env(i_b: int, constraint_state: ConstraintState):
+    """Reset the row counts of env i_b (see kernel_constraint_solver_clear)."""
     constraint_state.n_rows[i_b] = 0
     constraint_state.n_rows_equality[i_b] = 0
     constraint_state.n_rows_frictionloss[i_b] = 0
     constraint_state.n_rows_cone[i_b] = 0
-    constraint_state.n_equalities[i_b] = rigid_info.n_equalities[None]
 
 
 @qd.kernel(fastcache=True)
 def kernel_constraint_solver_clear(
-    envs_idx: qd.types.ndarray(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+    envs_idx: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Clear the constraints of the given envs, every row of their Jacobian included (see _func_clear_jac_row)."""
     n_dofs = constraint_state.qacc_ws.shape[0]
@@ -679,7 +672,7 @@ def kernel_constraint_solver_clear(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_clear_row_counts_per_env(i_b, constraint_state, rigid_info)
+        func_clear_row_counts_per_env(i_b, constraint_state)
 
     # One thread per row of an env, consecutive threads following the memory order of the layout so that their writes
     # coalesce (see enable_constraint_env_first)
@@ -695,7 +688,7 @@ def kernel_constraint_solver_clear(
 
 @qd.kernel(fastcache=True)
 def kernel_masked_constraint_solver_clear(
-    envs_mask: qd.types.ndarray(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+    envs_mask: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Clear the constraints of the envs the mask selects (see kernel_constraint_solver_clear)."""
     n_dofs = constraint_state.qacc_ws.shape[0]
@@ -704,7 +697,7 @@ def kernel_masked_constraint_solver_clear(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
-            func_clear_row_counts_per_env(i_b, constraint_state, rigid_info)
+            func_clear_row_counts_per_env(i_b, constraint_state)
 
     # See kernel_constraint_solver_clear
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -1571,7 +1564,8 @@ def func_add_equality_constraints(
         constraint_state.n_rows[i_b] = 0
         constraint_state.n_rows_equality[i_b] = 0
 
-        for i_eq in range(constraint_state.n_equalities[i_b]):
+        n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
+        for i_eq in range(n_equalities):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
                 func_add_joint_equality(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
             else:
@@ -1913,7 +1907,7 @@ def func_add_dynamic_constraint_rows_per_env(
     )
     EPS = rigid_info.EPS[None]
     i_eq_start = rigid_info.n_equalities[None]
-    i_eq_end = constraint_state.n_equalities[i_b]
+    i_eq_end = i_eq_start + dyn_info.equalities.n_dynamic_constraints[i_b]
     n_chunks = (i_eq_end - i_eq_start + BLOCK_DIM - 1) // BLOCK_DIM
 
     # The number of reserved friction rows sets where they start
@@ -2157,7 +2151,8 @@ def func_add_frictionloss_constraints(
 
         # The dry friction rows of the screw constraints close the block, written by
         # func_add_dynamic_constraint_rows_per_env.
-        for i_eq in range(rigid_info.n_equalities[None], constraint_state.n_equalities[i_b]):
+        i_eq_start = rigid_info.n_equalities[None]
+        for i_eq in range(i_eq_start, i_eq_start + dyn_info.equalities.n_dynamic_constraints[i_b]):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.SCREW:
                 if dyn_info.equalities.eq_data[i_eq, i_b][17] > EPS:
                     qd.atomic_add(constraint_state.n_rows[i_b], 1)
@@ -2177,7 +2172,6 @@ def kernel_add_dynamic_constraint(
     anchor_pos: qd.types.ndarray(),
     eq_data_tail: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -2195,7 +2189,7 @@ def kernel_add_dynamic_constraint(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        i_eq = constraint_state.n_equalities[i_b]
+        i_eq = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
         anchor = gu.qd_transform_by_trans_quat(
             gs.qd_vec3([anchor_pos[i_b_, 0], anchor_pos[i_b_, 1], anchor_pos[i_b_, 2]]),
             dyn_state.links.pos[i_l_anchor, i_b],
@@ -2224,7 +2218,7 @@ def kernel_add_dynamic_constraint(
             [2 * rigid_info.substep_dt[None], 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]
         )
 
-        constraint_state.n_equalities[i_b] = constraint_state.n_equalities[i_b] + 1
+        dyn_info.equalities.n_dynamic_constraints[i_b] = dyn_info.equalities.n_dynamic_constraints[i_b] + 1
 
 
 @qd.kernel(fastcache=True)
@@ -2242,7 +2236,8 @@ def kernel_delete_dynamic_constraint(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        for i_eq in range(rigid_info.n_equalities[None], constraint_state.n_equalities[i_b]):
+        i_eq_start = rigid_info.n_equalities[None]
+        for i_eq in range(i_eq_start, i_eq_start + dyn_info.equalities.n_dynamic_constraints[i_b]):
             i_l1_eq = dyn_info.equalities.eq_obj1id[i_eq, i_b]
             i_l2_eq = dyn_info.equalities.eq_obj2id[i_eq, i_b]
             if dyn_info.equalities.eq_type[i_eq, i_b] == eq_type and (
@@ -2260,16 +2255,16 @@ def kernel_delete_dynamic_constraint(
                             func_wake_up_island(
                                 i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
                             )
-                if i_eq < constraint_state.n_equalities[i_b] - 1:
+                i_eq_last = i_eq_start + dyn_info.equalities.n_dynamic_constraints[i_b] - 1
+                if i_eq < i_eq_last:
                     # Swap-remove must move the whole constraint record, not just its type,
                     # otherwise the surviving slot keeps the deleted constraint's links/data.
-                    i_eq_last = constraint_state.n_equalities[i_b] - 1
                     dyn_info.equalities.eq_type[i_eq, i_b] = dyn_info.equalities.eq_type[i_eq_last, i_b]
                     dyn_info.equalities.eq_obj1id[i_eq, i_b] = dyn_info.equalities.eq_obj1id[i_eq_last, i_b]
                     dyn_info.equalities.eq_obj2id[i_eq, i_b] = dyn_info.equalities.eq_obj2id[i_eq_last, i_b]
                     dyn_info.equalities.eq_data[i_eq, i_b] = dyn_info.equalities.eq_data[i_eq_last, i_b]
                     dyn_info.equalities.sol_params[i_eq, i_b] = dyn_info.equalities.sol_params[i_eq_last, i_b]
-                constraint_state.n_equalities[i_b] = constraint_state.n_equalities[i_b] - 1
+                dyn_info.equalities.n_dynamic_constraints[i_b] = dyn_info.equalities.n_dynamic_constraints[i_b] - 1
 
 
 # =====================================================================================================================

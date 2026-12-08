@@ -751,8 +751,8 @@ class Scene(BuildableMixin, RBC):
         """Record the state of the scene at every step to a trajectory file, which 'load_trajectory' opens to seek and
         replay.
 
-        Recording starts with the build and stops with 'stop_recording'. See 'TrajectoryFile' for what a frame holds
-        and how the file is written.
+        Recording starts with the build and stops with 'stop_recording'. See 'TrajectoryFile' for what a frame holds,
+        how the file is written and what makes it grow.
 
         Parameters
         ----------
