@@ -290,8 +290,15 @@ def render(kind, verdict, deadline):
     if count:
         bullets.append(f"- {count} violations of the {CODING}.")
     if verdict.outcome == "close":
-        headline = f"This {noun} is closed, since it has these violations of contributor guidelines:"
-        return "\n".join([f"{MARKER} -->", headline, "", *bullets])
+        # An item closes for a severe violation, or for fixable ones still there past the deadline of its warning.
+        if any(VIOLATIONS[kind][v][1] == SEVERE for v in verdict.violations):
+            headline = f"I'm closing this {noun} due to unfixable violations of contributor guidelines:"
+        else:
+            headline = (
+                f"I'm closing this {noun} due to violations of contributor guidelines that remain past the deadline:"
+            )
+        footer = f"Please be considerate of our community. {noun.capitalize()}s are welcome as long as they follow the guidelines."
+        return "\n".join([f"{MARKER} -->", headline, "", *bullets, "", footer])
     total = len(verdict.violations) + count
     lines = [
         f"{MARKER} -->",
