@@ -1,0 +1,23 @@
+tests/rigid/test_narrowphase.py
+  s_7d2d38b4a77f7f::t_fc35ab19deed78 329,331-333,454-455,614,616,760-761
+tests/grad/test_rigid_collision.py
+  s_7d2d38b4a77f7f::t_b80d484aed43c2 65-70
+  s_7d2d38b4a77f7f::t_63aa3bd476ea4a 167,196
+  s_7d2d38b4a77f7f::t_34de6fbacde00d 28-29,88,91-92,114,116-117,290,341,344-345,355,358-359,363,366-367,371,374-375,379,382-383,394,397-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e9073452deff40e44c8f02b398004f08085f98e8",
+  "prompts": {},
+  "sessions": {
+    "s_7d2d38b4a77f7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81300afd-ec2c-4d2c-a50e-9281873570cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
