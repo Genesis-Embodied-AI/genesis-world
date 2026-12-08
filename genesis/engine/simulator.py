@@ -122,8 +122,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._is_forward_ready = True
 
         # solvers
-        self.rigid_solver = RigidSolver(self, options.rigid)
-        self.kinematic_solver = KinematicSolver(self, options.kinematic)
+        self.rigid_solver = RigidSolver(self, options.rigid, sim_options=options.sim)
+        self.kinematic_solver = KinematicSolver(self, options.kinematic, sim_options=options.sim)
         self.mpm_solver = MPMSolver(self, options.mpm)
         self.sph_solver = SPHSolver(self, options.sph)
         self.pbd_solver = PBDSolver(self, options.pbd)

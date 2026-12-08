@@ -38,7 +38,7 @@ from genesis.engine.solvers.rigid.abd.inverse_kinematics import (
 from genesis.engine.solvers.rigid.data import RigidConfig, RigidData
 from genesis.engine.state_change import StateChange, mutates
 from genesis.options.morphs import Morph
-from genesis.options.solvers import KinematicOptions
+from genesis.options.solvers import KinematicOptions, SimOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data
 from genesis.utils.misc import (
@@ -185,10 +185,11 @@ class KinematicSolver(Solver):
     # The kinds of entity this solver builds, each with the morph class it is built from, the most specific first
     _entity_classes = ((Morph, KinematicEntity),)
 
-    def __init__(self, sim: "Simulator", options: "KinematicOptions") -> None:
+    def __init__(self, sim: "Simulator", options: "KinematicOptions", *, sim_options: SimOptions) -> None:
         super().__init__(sim, options)
 
         self._enable_collision = False
+        self._sim_options = sim_options
         # See 'is_differentiable' above
         self._requires_grad = False
         self._has_heterogeneous_entities = False
@@ -235,8 +236,9 @@ class KinematicSolver(Solver):
         """
         if desc is None:
             entity_cls = next(cls for morph_cls, cls in self._entity_classes if isinstance(spec.morphs[0], morph_cls))
-            enable_mujoco_compatibility = self._sim.options.enable_mujoco_compatibility
-            desc = entity_cls._description_cls.resolve(spec, surface, self._options, enable_mujoco_compatibility)
+            desc = entity_cls._description_cls.resolve(
+                spec, surface, self._options, self._sim_options.enable_mujoco_compatibility
+            )
         else:
             for _, entity_cls in self._entity_classes:
                 if entity_cls._description_cls is type(desc):
