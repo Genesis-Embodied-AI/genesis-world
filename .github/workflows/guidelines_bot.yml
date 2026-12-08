@@ -1,0 +1,80 @@
+name: Guidelines Bot
+
+# Checks every new issue and pull request of an outside contributor against the contributor guidelines (see
+# .github/guidelines-bot/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App and
+# an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
+# guidelines in its prompt, without any tool. The workflow does nothing until the variable GUIDELINES_BOT_APP_ID is set.
+on:
+  issues:
+    types: [opened, edited, reopened]
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  # Closes the warned items whose deadline has passed and that still fail.
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+    inputs:
+      number:
+        description: 'Issue or pull request to review, all overdue warned items if empty'
+        required: false
+
+permissions:
+  contents: read
+
+# A newer event on an item supersedes a review still running on its older version.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || inputs.number || 'overdue' }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+
+jobs:
+  check:
+    name: guidelines-bot-check
+
+    if: vars.GUIDELINES_BOT_APP_ID != '' && !github.event.pull_request.draft
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Create a token of the bot's GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ vars.GUIDELINES_BOT_APP_ID }}
+          private-key: ${{ secrets.GUIDELINES_BOT_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Checkout the guidelines
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            AGENTS.md
+            CODING_GUIDELINES.md
+            CONTRIBUTING.md
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install the Anthropic SDK
+        run: python -m pip install anthropic==2.18.0
+
+      - name: Check the item against the guidelines
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
+          GUIDELINES_BOT_INCLUDE_COLLABORATORS: ${{ vars.GUIDELINES_BOT_INCLUDE_COLLABORATORS }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
+        run: |
+          if [ -n "$NUMBER" ]; then
+            python .github/guidelines-bot/guidelines_bot.py review "$NUMBER"
+          else
+            python .github/guidelines-bot/guidelines_bot.py close-overdue
+          fi
