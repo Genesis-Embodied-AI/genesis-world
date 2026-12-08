@@ -1340,9 +1340,9 @@ class Terrain(Morph):
         Whether to batch fixed vertices. This will allow setting env-specific poses to fixed geometries, at the cost of
         significantly increasing memory usage. Default to false. **This is only used for RigidEntity.**
     size : tuple of float, optional
-        The extent (m) of the terrain along x and y, each a multiple of 'cell_size', and of the tile side for a
-        ``TiledHeightField``. Defaults to the extent of the samples of a ``SampledHeightField``, and to (36.0, 36.0)
-        otherwise.
+        The extent (m) of the terrain along x and y, each a multiple of 'cell_size'. For a ``TiledHeightField``, the
+        number of cells along each axis must also divide evenly by the number of tiles along it. Defaults to the
+        extent of the samples of a ``SampledHeightField``, and to (36.0, 36.0) otherwise.
     cell_size : float, optional
         The distance (m) between two neighbouring samples. A finer grid follows the height field more closely, at the
         cost of memory and collision checking growing with the number of samples. Defaults to 0.25.
