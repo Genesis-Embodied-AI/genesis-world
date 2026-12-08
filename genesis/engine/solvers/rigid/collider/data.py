@@ -201,8 +201,8 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # Permutation of the (u, v) lexicographic sort of the cooperative contact deduplication (see
     # func_clamp_prune_contacts_coop)
     contact_lex_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
-    # The contact at each logical position before the cooperative contact sort, which the threads read while the ranks
-    # scatter into contact_sort_idx (see func_sort_contacts_coop_per_env)
+    # The position of each contact in the input of the cooperative contact sort, which orders the contacts the sort ties
+    # (see func_sort_contacts_coop_per_env)
     contact_sort_input_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=COOP_SORT)
 
 

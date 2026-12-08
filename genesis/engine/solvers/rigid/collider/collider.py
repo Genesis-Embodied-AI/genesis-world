@@ -421,9 +421,10 @@ class Collider:
         self._init_verts_spatial_grid()
         self._init_terrain_state()
 
-        # The cooperative kernel, a block of warps per env, beats the kernel of one thread per env only while the GPU
-        # keeps spare occupancy: past half the cores in envs, the launch oversubscribes the SMs and the other one wins.
-        # It runs whether the contacts are pruned or not, for the sort of the contacts of each env it ends with.
+        # The cooperative kernel, a warp or a block of warps per env (see func_clamp_prune_contacts_coop), beats the
+        # kernel of one thread per env only while the GPU keeps spare occupancy: past half the cores in envs, the launch
+        # oversubscribes the SMs and the other one wins. It runs whether the contacts are pruned or not, for the sort of
+        # the contacts of each env it ends with.
         self._is_coop_prune = gs.backend != gs.cpu and self._solver.n_envs_ <= 0.5 * self.collider_config.n_gpu_cores
 
         # Initialize [state], which stores every data that are may be updated at every single simulation step

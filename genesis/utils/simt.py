@@ -104,6 +104,20 @@ def qd_block_any(predicate):
 
 
 @qd.func
+def qd_warps_sync(n_warps: int):
+    """Synchronize the warps running one job of a thread block, with a barrier of the whole block if there are several.
+
+    A job running on a single warp syncs that warp alone, so that the warps of a block may each run a job of their own,
+    such as one environment per warp, whose barriers fall at different points. Every warp running the job must call it
+    with the same count.
+    """
+    if n_warps > 1:
+        qd.simt.block.sync()
+    else:
+        qd.simt.subgroup.sync()
+
+
+@qd.func
 def qd_lane_vector_get(v, i, block_dim: qd.template()):
     """Read entry i of a vector spread over the lanes of a block, every lane receiving it.
 
