@@ -1,0 +1,26 @@
+genesis/engine/solvers/rigid/collider/utils.py
+  s_7d2d38b4a77f7f::t_d093c458782d62 40-47,49
+genesis/engine/solvers/rigid/collider/contact.py
+  s_7d2d38b4a77f7f::t_424976052150b6 122-151,153-155
+  s_7d2d38b4a77f7f::t_ec505f2ab66cf0 105,108-111,121
+  s_7d2d38b4a77f7f::t_aae4dae935827c 44
+tests/grad/test_rigid_collision.py
+  s_7d2d38b4a77f7f::t_cea34bbcabef91 197-205
+  s_7d2d38b4a77f7f::t_367293288b62d4 55-56,64-73,88-97,181-183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "52ed73f8dae9127575a4dd3ded17a34fb1eae909",
+  "prompts": {},
+  "sessions": {
+    "s_7d2d38b4a77f7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81300afd-ec2c-4d2c-a50e-9281873570cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
