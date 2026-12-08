@@ -1001,9 +1001,9 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
         scene.step()
     quat_delta = gu.transform_quat_by_quat(tensor_to_array(cylinder.get_quat()), gu.inv_quat(quat_settled))
     assert_allclose(cylinder.get_pos(), pos_settled, atol=1e-3)
-    assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=1e-1)
-    assert_allclose(cylinder.get_dofs_velocity()[:, :3], 0.0, atol=5e-3)
-    assert_allclose(cylinder.get_dofs_velocity()[:, 3:], 0.0, atol=8e-2)
+    assert_allclose(gu.quat_to_rotvec(quat_delta), 0.0, atol=5e-2)
+    assert_allclose(cylinder.get_dofs_velocity()[:, :3], 0.0, atol=2e-3)
+    assert_allclose(cylinder.get_dofs_velocity()[:, 3:], 0.0, atol=5e-2)
 
 
 @pytest.mark.required

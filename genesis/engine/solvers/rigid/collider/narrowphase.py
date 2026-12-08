@@ -2215,16 +2215,18 @@ def func_contact_mpr_terrain(
                             collider_config,
                         )
                     if is_col:
-                        # MPR's normal at the edges of a cell picks up a bias from the edges of the prism, which the
-                        # normal of a face close to it removes, while a contact on a real cliff edge keeps MPR's normal.
-                        # On an edge or a corner shared by several faces, MPR finds the normal of the face of geom A
-                        # lying on it, so the contact snaps to whichever of the face of the prism and the faces sharing
-                        # a corner with it is closest to it: the face geom A rests on. A face whose plane passes within
-                        # the tolerance of the contact comes first, which tells the top of a step from the parallel face
-                        # at its foot.
+                        # MPR's normal at a cell edge picks up a bias from the prism edges. Snapping to a face close to
+                        # MPR's normal removes that bias, while a contact on a cliff edge keeps MPR's normal. A neighbor
+                        # face qualifies only when the terrain witness point lies on its triangle and within tolerance
+                        # of its plane, with the contact midpoint under that plane. This keeps a contact from snapping
+                        # to a non-incident face such as an adjacent curved facet or the foot of a step.
+                        terrain_pos = contact_pos + 0.5 * penetration * normal
+                        cell_tol = qd.min(tolerance / sh, pruning_tolerance)
+                        cell_r = (terrain_pos[0] - x_origin) / sh
+                        cell_c = (terrain_pos[1] - y_origin) / sh
                         face_normal = top_normal
                         face_offset = top_offset
-                        is_face_near = qd.abs(top_normal.dot(contact_pos) - top_offset) <= tolerance
+                        is_face_near = qd.abs(top_normal.dot(terrain_pos) - top_offset) <= tolerance
                         # The faces sharing a corner with the top face of the prism are triangles of the cells around
                         # its cell (see func_terrain_triangle)
                         n_neighbors = 0 if is_half_space else 18
@@ -2248,13 +2250,25 @@ def func_contact_mpr_terrain(
                                 and c_n >= 0
                                 and c_n <= collider_info.terrain_rc[1] - 2
                             ):
-                                _, normal_n, offset_n = func_terrain_triangle(r_n, c_n, i_sub_n, collider_info)
-                                is_near_n = qd.abs(normal_n.dot(contact_pos) - offset_n) <= tolerance
-                                is_closer = normal_n.dot(normal) > face_normal.dot(normal)
-                                if is_near_n != is_face_near:
-                                    is_closer = is_near_n
-                                if is_closer:
-                                    face_normal, face_offset, is_face_near = normal_n, offset_n, is_near_n
+                                u_n = cell_r - r_n
+                                v_n = cell_c - c_n
+                                is_in_tri = (
+                                    (u_n >= -cell_tol and v_n >= -cell_tol and u_n + v_n <= 1.0 + cell_tol)
+                                    if i_sub_n == 0
+                                    else (
+                                        u_n <= 1.0 + cell_tol and v_n <= 1.0 + cell_tol and u_n + v_n >= 1.0 - cell_tol
+                                    )
+                                )
+                                if is_in_tri:
+                                    _, normal_n, offset_n = func_terrain_triangle(r_n, c_n, i_sub_n, collider_info)
+                                    is_near_n = (
+                                        qd.abs(normal_n.dot(terrain_pos) - offset_n) <= tolerance
+                                        and normal_n.dot(contact_pos) <= offset_n + depth_rounding
+                                    )
+                                    if is_near_n and (
+                                        not is_face_near or normal_n.dot(normal) > face_normal.dot(normal)
+                                    ):
+                                        face_normal, face_offset, is_face_near = normal_n, offset_n, True
                         if face_normal.dot(normal) > FACE_COS_MIN:
                             normal = face_normal
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
