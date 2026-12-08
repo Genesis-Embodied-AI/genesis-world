@@ -356,7 +356,7 @@ class RigidJoint(BuildableMixin, RBC):
                     radius[active_envs_mask] = np.maximum(radius[active_envs_mask], geom_radius)
             return radius
 
-        if self._solver._enable_mujoco_compatibility:
+        if self._solver.sim.options.enable_mujoco_compatibility:
             # MuJoCo's dof_length: one link radius shared by every rotational dof, the largest geom bounding radius
             # plus its COM-to-geom-origin distance.
             com = self.link.desc.inertial_pos

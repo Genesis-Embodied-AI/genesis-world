@@ -119,6 +119,7 @@ def build_genesis_sim(
             dt=mj_sim.model.opt.timestep,
             substeps=1,
             gravity=mj_sim.model.opt.gravity,
+            enable_mujoco_compatibility=mujoco_compatibility,
         ),
         rigid_options=gs.options.RigidOptions(
             enable_self_collision=True,
@@ -134,7 +135,6 @@ def build_genesis_sim(
             enable_rolling_friction=friction_rolling,
             box_box_detection=True,
             enable_multi_contact=multi_contact,
-            enable_mujoco_compatibility=mujoco_compatibility,
             use_gjk_collision=gjk_collision,
             enable_collision=enable_collision,
             disable_constraint=disable_constraint,

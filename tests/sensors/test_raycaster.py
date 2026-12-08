@@ -29,7 +29,7 @@ def test_hits(show_viewer, n_envs, enable_mujoco_compatibility, tol):
     GRAZE_RANGE = 1.0
 
     scene = gs.Scene(
-        rigid_options=gs.options.RigidOptions(
+        sim_options=gs.options.SimOptions(
             enable_mujoco_compatibility=enable_mujoco_compatibility,
         ),
         vis_options=gs.options.VisOptions(

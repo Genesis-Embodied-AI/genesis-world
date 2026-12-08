@@ -471,3 +471,56 @@ def test_jacobian_compound_joints(gs_sim, mj_sim, tol):
         mujoco.mj_jacBody(mj_sim.model, mj_sim.data, jacp, jacr, end_body_id)
 
         assert_allclose(gs_robot.get_jacobian(end_link), np.concatenate([jacp, jacr]), tol=tol)
+
+
+@pytest.mark.required
+def test_mujoco_compatibility_rigid_only(show_viewer, tol):
+    DT = 0.01
+    GRAVITY = -9.81
+    N_STEPS = 10
+
+    # The mode reproduces rigid dynamics alone, so it refuses any other physics in the scene
+    scene_with_mpm = gs.Scene(sim_options=gs.options.SimOptions(enable_mujoco_compatibility=True))
+    scene_with_mpm.add_entity(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)))
+    scene_with_mpm.add_entity(
+        morph=gs.morphs.Sphere(pos=(0.0, 0.0, 0.5), radius=0.1), material=gs.materials.MPM.Elastic()
+    )
+    with pytest.raises(gs.GenesisException, match="rigid and kinematic entities alone"):
+        scene_with_mpm.build()
+
+    # A kinematic entity is no physics, so it stands beside the rigid ones
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+            gravity=(0.0, 0.0, GRAVITY),
+            enable_mujoco_compatibility=True,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.25, -2.0, 1.0),
+            camera_lookat=(0.25, 0.0, 1.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 1.0),
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    kinematic_box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.5, 0.0, 1.0),
+            size=(0.1, 0.1, 0.1),
+        ),
+        material=gs.materials.Kinematic(),
+    )
+    scene.build()
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # Free fall integrated with the velocity updated first, the kinematic box staying where it was put
+    assert_allclose(box.get_qpos()[2], 1.0 + GRAVITY * DT**2 * N_STEPS * (N_STEPS + 1) / 2, tol=tol)
+    assert_allclose(kinematic_box.get_pos(), (0.5, 0.0, 1.0), tol=tol)

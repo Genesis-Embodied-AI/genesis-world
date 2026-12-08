@@ -109,8 +109,8 @@ class Collider:
         # (see '_init_collision_fields'). The constraint solver sizes its contact rows from it.
         self.max_contacts: int | None = None
 
-        self._mc_perturbation = 1e-3 if self._solver._enable_mujoco_compatibility else 5e-3
-        self._mc_tolerance = 1e-3 if self._solver._enable_mujoco_compatibility else 1.5e-2
+        self._mc_perturbation = 1e-3 if self._solver.sim.options.enable_mujoco_compatibility else 5e-3
+        self._mc_tolerance = 1e-3 if self._solver.sim.options.enable_mujoco_compatibility else 1.5e-2
         self._max_box_pair_contacts = 16
         self._diff_pos_tolerance = 1e-2
         self._diff_normal_tolerance = 1e-2
@@ -265,12 +265,12 @@ class Collider:
     def _init_config(self) -> None:
         # Identify the convex collision detection (ccd) algorithm
         if self._options.use_gjk_collision:
-            if self._solver._enable_mujoco_compatibility:
+            if self._solver.sim.options.enable_mujoco_compatibility:
                 ccd_algorithm = CCD_ALGORITHM_CODE.MJ_GJK
             else:
                 ccd_algorithm = CCD_ALGORITHM_CODE.GJK
         else:
-            if self._solver._enable_mujoco_compatibility:
+            if self._solver.sim.options.enable_mujoco_compatibility:
                 ccd_algorithm = CCD_ALGORITHM_CODE.MJ_MPR
             else:
                 ccd_algorithm = CCD_ALGORITHM_CODE.MPR
