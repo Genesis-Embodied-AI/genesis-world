@@ -938,21 +938,21 @@ def kernel_get_terrain_height(
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
         hf_x = local_pos[0] / xy_scale
         hf_y = local_pos[1] / xy_scale
-        i_hf_x_max = height_field.shape[0] - 1
-        i_hf_y_max = height_field.shape[1] - 1
+        i_hf_x_end = height_field.shape[0] - 1
+        i_hf_y_end = height_field.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
             and hf_x >= -1.0
-            and hf_x <= i_hf_x_max + 1
+            and hf_x <= i_hf_x_end + 1
             and hf_y >= -1.0
-            and hf_y <= i_hf_y_max + 1
+            and hf_y <= i_hf_y_end + 1
         )
         if is_valid:
-            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_max, gs.qd_float))
-            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_max, gs.qd_float))
-            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_max - 1)
-            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_max - 1)
+            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_end, gs.qd_float))
+            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_end, gs.qd_float))
+            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_end - 1)
+            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_end - 1)
             frac_x = hf_x - i_hf_x
             frac_y = hf_y - i_hf_y
 

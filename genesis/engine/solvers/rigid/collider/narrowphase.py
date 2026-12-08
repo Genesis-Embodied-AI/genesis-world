@@ -1944,30 +1944,30 @@ def func_contact_mpr_terrain(
             is_return = True
 
     if not is_return:
-        # The samples under the bounds span height-field indices i_hf_x_min..i_hf_x_max along X and
-        # i_hf_y_min..i_hf_y_max along Y, both included, leaving no cell when the bounds lie past the last sample
+        # The samples under the bounds span height-field indices i_hf_x_start..i_hf_x_end along X and
+        # i_hf_y_start..i_hf_y_end along Y, both included, leaving no cell when the bounds lie past the last sample
         xy_scale = collider_info.terrain_scale[0]
-        i_hf_x_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
-        i_hf_x_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
-        i_hf_y_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
-        i_hf_y_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
+        i_hf_x_start = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
+        i_hf_x_end = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
+        i_hf_y_start = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
+        i_hf_y_end = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
         # The bounds of the terrain reach one cell past its last sample
-        i_hf_x_max = qd.min(collider_info.terrain_rc[0] - 1, i_hf_x_max)
-        i_hf_y_max = qd.min(collider_info.terrain_rc[1] - 1, i_hf_y_max)
-        i_hf_x_min = qd.min(qd.max(0, i_hf_x_min), i_hf_x_max)
-        i_hf_y_min = qd.min(qd.max(0, i_hf_y_min), i_hf_y_max)
-        n_cells_x = qd.max(i_hf_x_max - i_hf_x_min, 0)
-        n_cells_y = qd.max(i_hf_y_max - i_hf_y_min, 0)
+        i_hf_x_end = qd.min(collider_info.terrain_rc[0] - 1, i_hf_x_end)
+        i_hf_y_end = qd.min(collider_info.terrain_rc[1] - 1, i_hf_y_end)
+        i_hf_x_start = qd.min(qd.max(0, i_hf_x_start), i_hf_x_end)
+        i_hf_y_start = qd.min(qd.max(0, i_hf_y_start), i_hf_y_end)
+        n_cells_x = qd.max(i_hf_x_end - i_hf_x_start, 0)
+        n_cells_y = qd.max(i_hf_y_end - i_hf_y_start, 0)
         n_cells = n_cells_x * n_cells_y
 
         # The samples under the bounds are scanned for a height of their own once their corners share one
         EPS = rigid_info.EPS[None]
-        height_corner = collider_info.terrain_hf[i_hf_x_min, i_hf_y_min]
+        height_corner = collider_info.terrain_hf[i_hf_x_start, i_hf_y_start]
         is_flat = (
             n_cells > 0
-            and qd.abs(collider_info.terrain_hf[i_hf_x_max, i_hf_y_min] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_min, i_hf_y_max] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_max, i_hf_y_max] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_end, i_hf_y_start] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_start, i_hf_y_end] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_end, i_hf_y_end] - height_corner) <= EPS
         )
         n_samples = (n_cells_x + 1) * (n_cells_y + 1)
         n_scanned = n_samples if is_flat else 0
@@ -1976,7 +1976,7 @@ def func_contact_mpr_terrain(
             is_uneven = False
             if i_sample < n_samples:
                 height = collider_info.terrain_hf[
-                    i_hf_x_min + i_sample // (n_cells_y + 1), i_hf_y_min + i_sample % (n_cells_y + 1)
+                    i_hf_x_start + i_sample // (n_cells_y + 1), i_hf_y_start + i_sample % (n_cells_y + 1)
                 ]
                 is_uneven = qd.abs(height - height_corner) > EPS
             if qd.static(block_dim > 1):
@@ -2112,8 +2112,8 @@ def func_contact_mpr_terrain(
                 for i_batch_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
                     i_prism = i_batch_ * block_dim + tid
                     i_cell = i_prism // 2
-                    i_hf_x = i_hf_x_min + i_cell // n_cells_y
-                    i_hf_y = i_hf_y_min + i_cell % n_cells_y
+                    i_hf_x = i_hf_x_start + i_cell // n_cells_y
+                    i_hf_y = i_hf_y_start + i_cell % n_cells_y
                     i_sub = i_prism % 2
                     is_reachable = False
                     top_normal = qd.Vector.zero(gs.qd_float, 3)
@@ -2578,7 +2578,7 @@ def func_contact_mpr_terrain(
                 # clipping a piece out of them are those of the cells under their projection.
                 pieces = qd.Matrix.zero(gs.qd_float, n_piece_rows, 3)
                 n_patch_prisms = 0
-                i_hf_x_lo, i_hf_y_lo, n_patch_cells_y = i_hf_x_min, i_hf_y_min, 1
+                i_hf_x_lo, i_hf_y_lo, n_patch_cells_y = i_hf_x_start, i_hf_y_start, 1
                 if n_outlines[1] > 0:
                     x_lo, y_lo = gs.qd_float(1e30), gs.qd_float(1e30)
                     x_hi, y_hi = gs.qd_float(-1e30), gs.qd_float(-1e30)
@@ -2603,13 +2603,13 @@ def func_contact_mpr_terrain(
                     # The prism tops joining the patch lie off its plane by the pruning tolerance of their distance from
                     # the contact of the face, which their projection along the normal moves them by at most
                     footprint_tol = pruning_tol * (footprint_radius + 2.0 * xy_scale) + depth_rounding
-                    i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / xy_scale)), i_hf_x_min)
+                    i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / xy_scale)), i_hf_x_start)
                     i_hf_x_hi = qd.min(
-                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)), i_hf_x_max - 1
+                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)), i_hf_x_end - 1
                     )
-                    i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / xy_scale)), i_hf_y_min)
+                    i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / xy_scale)), i_hf_y_start)
                     i_hf_y_hi = qd.min(
-                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)), i_hf_y_max - 1
+                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)), i_hf_y_end - 1
                     )
                     n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo + 1, 0)
                     n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo + 1, 0) * n_patch_cells_y
