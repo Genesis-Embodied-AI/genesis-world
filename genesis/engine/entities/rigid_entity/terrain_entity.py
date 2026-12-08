@@ -39,7 +39,8 @@ class TerrainEntity(RigidEntity):
     @property
     def terrain_scale(self) -> np.ndarray:
         gs.logger.warning("'terrain_scale' is deprecated. Use 'cell_size' instead.")
-        return np.array((self.cell_size, self.morph.vertical_scale), dtype=gs.np_float)
+        # The heights are in meters, so their vertical scale is one
+        return np.array((self.cell_size, 1.0), dtype=gs.np_float)
 
     @gs.assert_built
     def get_terrain_height(self, positions, envs_idx=None):

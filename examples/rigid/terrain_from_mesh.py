@@ -25,9 +25,9 @@ def main():
         show_viewer=args.vis,
     )
 
-    horizontal_scale = 2.0
+    cell_size = 2.0
     path_terrain = "meshes/terrain_45.obj"
-    hf_terrain, xs, ys = mesh_to_heightfield(path_terrain, spacing=horizontal_scale, oversample=1)
+    hf_terrain, xs, ys = mesh_to_heightfield(path_terrain, spacing=cell_size, oversample=1)
     print("hf_terrain", path_terrain, hf_terrain.shape, np.max(hf_terrain))
 
     # default heightfield starts at 0, 0, 0
@@ -36,10 +36,11 @@ def main():
 
     terrain_heightfield = scene.add_entity(
         morph=gs.morphs.Terrain(
-            horizontal_scale=horizontal_scale,
-            vertical_scale=1.0,
-            height_field=hf_terrain,
             pos=translation,
+            cell_size=cell_size,
+            height_field=gs.options.terrain.SampledHeightField(
+                heights=hf_terrain,
+            ),
         ),
     )
 
