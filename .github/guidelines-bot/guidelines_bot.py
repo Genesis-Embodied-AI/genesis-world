@@ -15,7 +15,6 @@ import re
 import subprocess
 import time
 import urllib.parse
-import zoneinfo
 from pathlib import Path
 from typing import NamedTuple
 
@@ -29,13 +28,15 @@ API_REPOS = "https://api.github.com/repos/"
 LABEL = "guidelines violation"
 MAX_DIFF_CHARS = 200_000
 MODEL = "claude-sonnet-5-5"
-# GitHub exposes no timezone of its users, so the deadline is shown in Central European Time.
-DEADLINE_ZONE = zoneinfo.ZoneInfo("Europe/Paris")
 # A pull request gets less time than an issue, since its author can mark it as draft to keep working on it.
 GRACE = {"pr": dt.timedelta(hours=1), "issue": dt.timedelta(hours=24)}
 GUIDELINES_URL = "https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md"
 CONTRIBUTING = f"[contributor guidelines]({GUIDELINES_URL})"
 CODING = "[coding guidelines](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CODING_GUIDELINES.md)"
+PR_TEMPLATE = (
+    "[pull request template]"
+    "(https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/.github/pull_request_template.md)"
+)
 # A severe violation closes the item at once, since no edit of the item fixes it. A fixable one closes it once the
 # grace period is over, and a minor one never closes it.
 SEVERE, FIXABLE, MINOR = "severe", "fixable", "minor"
@@ -43,17 +44,19 @@ SEVERE, FIXABLE, MINOR = "severe", "fixable", "minor"
 CODING_VIOLATIONS_FIXABLE = 3
 VIOLATIONS = {
     "issue": {
-        "issue_template": (f"Issue follows no issue template, violating the {CONTRIBUTING}", FIXABLE),
+        "issue_template": (f"Issue does not follow the issue template, violating the {CONTRIBUTING}", FIXABLE),
         "issue_no_reproduction": (f"Bug report has no standalone reproduction, violating the {CONTRIBUTING}", FIXABLE),
         "issue_no_application": (f"Issue states no practical application, violating the {CONTRIBUTING}", FIXABLE),
         "issue_no_video": (
             f"Bug report of a physics or rendering defect shows no video or screenshot, violating the {CONTRIBUTING}",
             FIXABLE,
         ),
-        "issue_missing_fields": ("Issue leaves required fields of its template empty", MINOR),
     },
     "pr": {
-        "pr_issue_not_planned": ("The issue this pull request resolves was closed as not planned", SEVERE),
+        "pr_issue_not_planned": (
+            f"The issue this pull request resolves was closed as not planned, violating the {CONTRIBUTING}",
+            SEVERE,
+        ),
         "pr_not_accepted": (
             f"Typo, formatting and documentation-only pull requests are not accepted, per the {CONTRIBUTING}",
             SEVERE,
@@ -64,10 +67,13 @@ VIOLATIONS = {
             FIXABLE,
         ),
         "pr_empty_description": (f"Pull request description violates the {CONTRIBUTING}", FIXABLE),
-        "pr_scope": ("Pull request scope covers more than one orthogonal objective", FIXABLE),
-        "pr_template": ("Pull request title or description does not follow the pull request template", MINOR),
+        "pr_scope": (
+            f"Pull request covers more than one orthogonal objective, violating the {CONTRIBUTING}",
+            FIXABLE,
+        ),
+        "pr_template": (f"Pull request title or description does not follow the {PR_TEMPLATE}", MINOR),
         "pr_validation": (
-            "Pull request lacks the validation its template asks for under Tests and validation",
+            f"Pull request lacks the validation that the Tests and validation section of the {PR_TEMPLATE} asks for",
             FIXABLE,
         ),
     },
@@ -285,7 +291,9 @@ def render(kind, verdict, deadline):
     if verdict.outcome == "pass":
         lines = [f"{MARKER} -->", "Thank you for your contribution!", ""]
         return "\n".join([*lines, f"<sub>I am a bot who checks for {CONTRIBUTING} violations.</sub>"])
-    bullets = [f"- {VIOLATIONS[kind][v][0]}." for v in verdict.violations]
+    # A close lists only the violations that close the item, since a minor one never does.
+    violations = [v for v in verdict.violations if verdict.outcome != "close" or VIOLATIONS[kind][v][1] != MINOR]
+    bullets = [f"- {VIOLATIONS[kind][v][0]}." for v in violations]
     count = verdict.coding_violations if verdict.coding_violations >= CODING_VIOLATIONS_FIXABLE else 0
     if count:
         bullets.append(f"- {count} violations of the {CODING}.")
@@ -311,13 +319,13 @@ def render(kind, verdict, deadline):
         warning = f"This is a warning that your {noun} will be closed in {hours} hour{'s' * (hours != 1)} if the "
         warning += "violations remain."
         if kind == "pr":
-            warning += " (If marked as draft, this review will be skipped, and triggered once marked ready again.)"
+            warning += " A draft pull request is checked once marked ready for review."
         lines[0] = f"{MARKER} close-after={deadline:%Y-%m-%dT%H:%M:%SZ} -->"
         lines += [
             "",
             warning,
             "",
-            f"<sub>The automated check will run at {deadline.astimezone(DEADLINE_ZONE):%Y-%m-%d %H:%M %Z}.</sub>",
+            f"<sub>The automated check will run at {deadline:%Y-%m-%d %H:%M} UTC.</sub>",
         ]
     return "\n".join(lines)
 
