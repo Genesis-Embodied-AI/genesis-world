@@ -2632,7 +2632,10 @@ def func_contact_mpr_terrain(
                             n_piece = n_outlines[i_outline]
                             for i_row in range(n_piece_rows):
                                 i_k = i_row * block_dim + tid
-                                row = su.qd_lane_slot_gather(outlines, i_outline * n_piece_max + i_k, block_dim)
+                                # Every lane gathers a slot, the rows past the outline included, so the slot stays in
+                                # the half of the outline for the buffer to hold it
+                                i_slot = i_outline * n_piece_max + qd.min(i_k, n_piece_max - 1)
+                                row = su.qd_lane_slot_gather(outlines, i_slot, block_dim)
                                 if i_k < n_piece:
                                     su.qd_lane_local_set(pieces, i_row, row, block_dim)
                             i_src = 0
