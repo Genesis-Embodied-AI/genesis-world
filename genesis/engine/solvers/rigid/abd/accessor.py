@@ -916,17 +916,17 @@ def kernel_get_links_acc(
 def kernel_get_terrain_height(
     envs_idx: qd.types.ndarray(),
     i_l: qd.i32,
-    horizontal_scale: float,
+    xy_scale: float,
     positions: qd.types.ndarray(),
     height_field: qd.types.ndarray(),
     heights: qd.types.ndarray(),
     dyn_state: DynState,
     rigid_config: qd.template(),
-    tilt_tolerance: float,
+    tilt_tol: float,
     is_per_env: qd.template(),
 ):
     # For a normalized quaternion, qx^2 + qy^2 equals sin(tilt / 2)^2, independent of yaw
-    tilt_sin_half = qd.sin(0.5 * tilt_tolerance)
+    tilt_sin_half = qd.sin(0.5 * tilt_tol)
     tilt_sin_half_sq = tilt_sin_half * tilt_sin_half
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_b_, i_p in qd.ndrange(*heights.shape):
@@ -936,34 +936,34 @@ def kernel_get_terrain_height(
         link_quat = dyn_state.links.quat[i_l, i_b]
         query_pos = qd.Vector([positions[i_b_pos, i_p, 0], positions[i_b_pos, i_p, 1], link_pos[2]], dt=gs.qd_float)
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
-        row = local_pos[0] / horizontal_scale
-        col = local_pos[1] / horizontal_scale
-        row_max = height_field.shape[0] - 1
-        col_max = height_field.shape[1] - 1
+        hf_x = local_pos[0] / xy_scale
+        hf_y = local_pos[1] / xy_scale
+        i_hf_x_end = height_field.shape[0] - 1
+        i_hf_y_end = height_field.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
-            and row >= -1.0
-            and row <= row_max + 1
-            and col >= -1.0
-            and col <= col_max + 1
+            and hf_x >= -1.0
+            and hf_x <= i_hf_x_end + 1
+            and hf_y >= -1.0
+            and hf_y <= i_hf_y_end + 1
         )
         if is_valid:
-            row = qd.math.clamp(row, 0.0, qd.cast(row_max, gs.qd_float))
-            col = qd.math.clamp(col, 0.0, qd.cast(col_max, gs.qd_float))
-            i_row = qd.min(qd.cast(qd.floor(row), gs.qd_int), row_max - 1)
-            i_col = qd.min(qd.cast(qd.floor(col), gs.qd_int), col_max - 1)
-            frac_row = row - i_row
-            frac_col = col - i_col
+            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_end, gs.qd_float))
+            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_end, gs.qd_float))
+            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_end - 1)
+            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_end - 1)
+            frac_x = hf_x - i_hf_x
+            frac_y = hf_y - i_hf_y
 
-            h00 = height_field[i_row, i_col]
-            h10 = height_field[i_row + 1, i_col]
-            h01 = height_field[i_row, i_col + 1]
-            h11 = height_field[i_row + 1, i_col + 1]
-            if frac_row + frac_col <= 1.0:
-                heights[i_b_, i_p] = h00 + frac_row * (h10 - h00) + frac_col * (h01 - h00) + link_pos[2]
+            h00 = height_field[i_hf_x, i_hf_y]
+            h10 = height_field[i_hf_x + 1, i_hf_y]
+            h01 = height_field[i_hf_x, i_hf_y + 1]
+            h11 = height_field[i_hf_x + 1, i_hf_y + 1]
+            if frac_x + frac_y <= 1.0:
+                heights[i_b_, i_p] = h00 + frac_x * (h10 - h00) + frac_y * (h01 - h00) + link_pos[2]
             else:
-                heights[i_b_, i_p] = h11 + (1.0 - frac_col) * (h10 - h11) + (1.0 - frac_row) * (h01 - h11) + link_pos[2]
+                heights[i_b_, i_p] = h11 + (1.0 - frac_y) * (h10 - h11) + (1.0 - frac_x) * (h01 - h11) + link_pos[2]
         else:
             heights[i_b_, i_p] = qd.math.nan
 

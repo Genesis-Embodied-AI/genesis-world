@@ -969,7 +969,7 @@ class KinematicSolver(Solver):
             heights,
             self.dyn_state,
             self.rigid_config,
-            tilt_tolerance=TERRAIN_HEIGHT_QUERY_TILT_TOLERANCE,
+            tilt_tol=TERRAIN_HEIGHT_QUERY_TILT_TOLERANCE,
             is_per_env=is_per_env,
         )
 
