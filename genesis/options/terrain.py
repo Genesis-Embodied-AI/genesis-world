@@ -23,7 +23,10 @@ class HeightFieldGrid(NamedTuple):
 
 
 class HeightField(Options):
-    """Base class of the height fields a terrain is made of."""
+    """Base class of the height fields a terrain is made of.
+
+    Loading an exported scene whose terrain uses a height field of your own needs its class defined first.
+    """
 
     # Frozen, since assigning a field skips the validators
     model_config = ConfigDict(frozen=True)

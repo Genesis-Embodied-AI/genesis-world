@@ -1321,10 +1321,6 @@ class Terrain(Morph):
             )),
         )
 
-    The random numbers the height field draws come from 'seed', so the same seed gives the same surface. A scene export
-    holds the sampled heights, so loading it gives back the surface it was exported with. Loading a terrain built on a
-    height field of your own needs its class defined.
-
     Note
     ----
     Rigid terrain will also be represented as SDF for collision checking, but its resolution is auto-computed and
@@ -1356,8 +1352,9 @@ class Terrain(Morph):
         The height field the surface is made of. ``gs.options.terrain.SampledHeightField`` takes the height of every
         sample, such as a height map loaded from a file. Defaults to a grid of 3x3 tiles of the built-in height fields.
     seed : int or None, optional
-        The seed of the random numbers the height field draws. None draws a seed from the global random generator of
-        numpy each time the terrain is sampled, so that every terrain made from the morph differs. Defaults to 0.
+        The seed of the random numbers the height field draws, the same seed giving the same surface. None draws a
+        seed from the global random generator of numpy each time the terrain is sampled, so that every terrain made
+        from the morph differs. Defaults to 0.
     """
 
     batch_fixed_verts: StrictBool = False

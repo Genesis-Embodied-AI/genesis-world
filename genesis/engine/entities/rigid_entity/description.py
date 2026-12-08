@@ -2055,14 +2055,12 @@ class RigidEntityDescription(KinematicEntityDescription):
 
 @dataclass
 class TerrainEntityDescription(RigidEntityDescription):
-    """Describe one terrain, which is a rigid entity beside the heights its surface is made of.
-
-    The heights give the elevation of every sample of the grid in meters, and the cell size gives the distance
-    between two samples. The collider reads them at build and the height query reads them at runtime.
-    """
+    """Describe one terrain, which is a rigid entity beside the heights its surface is made of."""
 
     heights: np.ndarray | None = None
+    """The elevation (m) of every sample of the grid, its first axis along x."""
     cell_size: float | None = None
+    """The distance (m) between two neighbouring samples along x or y."""
 
     def _load_morph(self, morph, resolution: Resolution):
         """Sample the height field of a terrain morph, with its spacing and the meshes standing for it."""
