@@ -1,8 +1,8 @@
 name: Guidelines Bot
 
 # Checks every new issue and pull request of an outside contributor against the contributor guidelines (see
-# .github/guidelines-bot/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App and
-# an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
+# .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App
+# and an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
 # guidelines in its prompt, without any tool. The workflow does nothing until the variable GUIDELINES_BOT_APP_ID is set.
 on:
   issues:
@@ -71,11 +71,10 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
           GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
-          GUIDELINES_BOT_INCLUDE_COLLABORATORS: ${{ vars.GUIDELINES_BOT_INCLUDE_COLLABORATORS }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
         run: |
           if [ -n "$NUMBER" ]; then
-            python .github/guidelines-bot/guidelines_bot.py review "$NUMBER"
+            python .github/workflows/scripts/guidelines_bot.py review "$NUMBER"
           else
-            python .github/guidelines-bot/guidelines_bot.py close-overdue
+            python .github/workflows/scripts/guidelines_bot.py close-overdue
           fi

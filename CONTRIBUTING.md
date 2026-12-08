@@ -27,6 +27,7 @@ Edit the issue or pull request to address them, and the bot checks it again.
 A violation that no edit can fix, such as a documentation-only pull request, closes the item at once.
 Otherwise the bot warns, and closes an issue that still fails after 24 hours, and a pull request after 1 hour.
 A pull request marked as draft is only checked once it is marked ready for review.
+To judge how credible a stated use case is, the bot also reads the issues and pull requests that the author opened in other public repositories over the last 30 days.
 If you believe the bot is wrong, say so in a comment: a maintainer who removes the `guidelines violation` label or reopens the item overrides it.
 
 ## Reporting a bug
