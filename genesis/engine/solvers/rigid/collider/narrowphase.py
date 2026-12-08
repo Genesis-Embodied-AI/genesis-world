@@ -1478,25 +1478,26 @@ def func_contact_convex_convex_sdf(
 
 
 @qd.func
-def func_terrain_triangle(r: int, c: int, i_sub: int, collider_info: ColliderInfo):
+def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: ColliderInfo):
     """Return the corners of a triangle of the height field, then the upward normal and the offset of its plane.
 
-    Cell (r, c) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has the corners
-    (r, c), (r + 1, c), (r, c + 1) and triangle 1 the corners (r + 1, c), (r, c + 1), (r + 1, c + 1).
+    Cell (i_hf_x, i_hf_y) is cut along the diagonal of the visual mesh (see genesis/utils/terrain.py): triangle 0 has
+    the corners (i_hf_x, i_hf_y), (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1) and triangle 1 the corners
+    (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1), (i_hf_x + 1, i_hf_y + 1).
     """
-    sh = collider_info.terrain_scale[0]
+    horizontal_scale = collider_info.terrain_scale[0]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_p in qd.static(range(3)):
-        r_v = r + (i_sub + i_p) % 2
-        c_v = c + (i_sub + i_p) // 2
-        corners[i_p, 0] = sh * r_v + collider_info.terrain_xyz_maxmin[3]
-        corners[i_p, 1] = sh * c_v + collider_info.terrain_xyz_maxmin[4]
-        corners[i_p, 2] = collider_info.terrain_hf[r_v, c_v]
+        i_vert_x = i_hf_x + (i_sub + i_p) % 2
+        i_vert_y = i_hf_y + (i_sub + i_p) // 2
+        corners[i_p, 0] = horizontal_scale * i_vert_x + collider_info.terrain_xyz_maxmin[3]
+        corners[i_p, 1] = horizontal_scale * i_vert_y + collider_info.terrain_xyz_maxmin[4]
+        corners[i_p, 2] = collider_info.terrain_hf[i_vert_x, i_vert_y]
     # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
     # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
-    slope_r = collider_info.terrain_hf[r + 1, c + i_sub] - collider_info.terrain_hf[r, c + i_sub]
-    slope_c = collider_info.terrain_hf[r + i_sub, c + 1] - collider_info.terrain_hf[r + i_sub, c]
-    normal = qd.Vector([-slope_r, -slope_c, sh]).normalized()
+    slope_x = collider_info.terrain_hf[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_hf[i_hf_x, i_hf_y + i_sub]
+    slope_y = collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y + 1] - collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y]
+    normal = qd.Vector([-slope_x, -slope_y, horizontal_scale]).normalized()
     return corners, normal, normal.dot(corners[0, :])
 
 
@@ -1506,14 +1507,14 @@ def func_terrain_height(point: qd.types.vector(3), collider_info: ColliderInfo) 
 
     A point past the samples takes the height of the plane of the nearest triangle.
     """
-    sh = collider_info.terrain_scale[0]
-    cell_r = (point[0] - collider_info.terrain_xyz_maxmin[3]) / sh
-    cell_c = (point[1] - collider_info.terrain_xyz_maxmin[4]) / sh
-    i_r = qd.max(qd.min(gs.qd_int(qd.floor(cell_r)), collider_info.terrain_rc[0] - 2), 0)
-    i_c = qd.max(qd.min(gs.qd_int(qd.floor(cell_c)), collider_info.terrain_rc[1] - 2), 0)
-    # The triangles of a cell part along the diagonal from corner (r + 1, c) to corner (r, c + 1)
-    i_sub = 1 if cell_r - i_r + cell_c - i_c > 1.0 else 0
-    _, normal, offset = func_terrain_triangle(i_r, i_c, i_sub, collider_info)
+    horizontal_scale = collider_info.terrain_scale[0]
+    hf_x = (point[0] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale
+    hf_y = (point[1] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale
+    i_hf_x = qd.max(qd.min(gs.qd_int(qd.floor(hf_x)), collider_info.terrain_rc[0] - 2), 0)
+    i_hf_y = qd.max(qd.min(gs.qd_int(qd.floor(hf_y)), collider_info.terrain_rc[1] - 2), 0)
+    # The triangles of a cell part along the diagonal from corner (i_hf_x + 1, i_hf_y) to corner (i_hf_x, i_hf_y + 1)
+    i_sub = 1 if hf_x - i_hf_x + hf_y - i_hf_y > 1.0 else 0
+    _, normal, offset = func_terrain_triangle(i_hf_x, i_hf_y, i_sub, collider_info)
     return (offset - normal[0] * point[0] - normal[1] * point[1]) / normal[2]
 
 
@@ -1943,52 +1944,54 @@ def func_contact_mpr_terrain(
             is_return = True
 
     if not is_return:
-        # The samples under the bounds span rows r_min to r_max and columns c_min to c_max, both included, which leaves
-        # no cell when the bounds lie entirely past the last sample
-        sh = collider_info.terrain_scale[0]
-        r_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / sh))
-        r_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / sh))
-        c_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / sh))
-        c_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / sh))
+        # The samples under the bounds span height-field indices i_hf_x_min..i_hf_x_max along X and
+        # i_hf_y_min..i_hf_y_max along Y, both included, leaving no cell when the bounds lie past the last sample
+        horizontal_scale = collider_info.terrain_scale[0]
+        i_hf_x_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale))
+        i_hf_x_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale))
+        i_hf_y_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale))
+        i_hf_y_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale))
         # The bounds of the terrain reach one cell past its last sample
-        r_max = qd.min(collider_info.terrain_rc[0] - 1, r_max)
-        c_max = qd.min(collider_info.terrain_rc[1] - 1, c_max)
-        r_min = qd.min(qd.max(0, r_min), r_max)
-        c_min = qd.min(qd.max(0, c_min), c_max)
-        n_rows = qd.max(r_max - r_min, 0)
-        n_cols = qd.max(c_max - c_min, 0)
-        n_cells = n_rows * n_cols
+        i_hf_x_max = qd.min(collider_info.terrain_rc[0] - 1, i_hf_x_max)
+        i_hf_y_max = qd.min(collider_info.terrain_rc[1] - 1, i_hf_y_max)
+        i_hf_x_min = qd.min(qd.max(0, i_hf_x_min), i_hf_x_max)
+        i_hf_y_min = qd.min(qd.max(0, i_hf_y_min), i_hf_y_max)
+        n_cells_x = qd.max(i_hf_x_max - i_hf_x_min, 0)
+        n_cells_y = qd.max(i_hf_y_max - i_hf_y_min, 0)
+        n_cells = n_cells_x * n_cells_y
 
         # The samples under the bounds are scanned for a height of their own once their corners share one
         EPS = rigid_info.EPS[None]
-        h_corner = collider_info.terrain_hf[r_min, c_min]
+        height_corner = collider_info.terrain_hf[i_hf_x_min, i_hf_y_min]
         is_flat = (
             n_cells > 0
-            and qd.abs(collider_info.terrain_hf[r_max, c_min] - h_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[r_min, c_max] - h_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[r_max, c_max] - h_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_max, i_hf_y_min] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_min, i_hf_y_max] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_max, i_hf_y_max] - height_corner) <= EPS
         )
-        n_samples = (n_rows + 1) * (n_cols + 1)
+        n_samples = (n_cells_x + 1) * (n_cells_y + 1)
         n_scanned = n_samples if is_flat else 0
         for i_batch_ in range((n_scanned + block_dim - 1) // block_dim):
             i_sample = i_batch_ * block_dim + tid
             is_uneven = False
             if i_sample < n_samples:
-                h = collider_info.terrain_hf[r_min + i_sample // (n_cols + 1), c_min + i_sample % (n_cols + 1)]
-                is_uneven = qd.abs(h - h_corner) > EPS
+                height = collider_info.terrain_hf[
+                    i_hf_x_min + i_sample // (n_cells_y + 1), i_hf_y_min + i_sample % (n_cells_y + 1)
+                ]
+                is_uneven = qd.abs(height - height_corner) > EPS
             if qd.static(block_dim > 1):
                 is_uneven = su.qd_block_any(is_uneven)
             if is_uneven:
                 is_flat = False
 
         # Under bounds over samples of one height, the half-space under that height stands for every prism, its contact
-        # being the lowest point of the geom along the normal. Bounds reaching past the last row or column of samples by
-        # more than the tolerance are left to the prisms, whose walls MPR sees.
+        # being the lowest point of the geom along the normal. Bounds reaching past the last height-field sample along
+        # X or Y by more than the tolerance are left to the prisms, whose walls MPR sees.
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
-        extent_x = sh * (collider_info.terrain_rc[0] - 1) + tolerance
-        extent_y = sh * (collider_info.terrain_rc[1] - 1) + tolerance
+        extent_x = horizontal_scale * (collider_info.terrain_rc[0] - 1) + tolerance
+        extent_y = horizontal_scale * (collider_info.terrain_rc[1] - 1) + tolerance
         is_half_space = (
             is_flat
             and xyz_max_min[3] >= x_origin - tolerance
@@ -2038,7 +2041,7 @@ def func_contact_mpr_terrain(
         # registers, and every prism on CPU.
         N_HELD = qd.static(2 if block_dim > 1 else 8)
         held_depth = qd.Vector([-qd.math.inf] * N_HELD)
-        held_item = qd.Vector([n_prisms] * N_HELD)
+        held_prism = qd.Vector([n_prisms] * N_HELD)
         held_normal = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
         held_pos = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
         held_plane = qd.Matrix.zero(gs.qd_float, N_HELD, 4)
@@ -2055,7 +2058,7 @@ def func_contact_mpr_terrain(
         DEPTH_FAR = qd.static(1e10)
         for i_pass in range(N_PASSES):
             depth_best = gs.qd_float(-qd.math.inf)
-            i_item_best = n_prisms
+            i_prism_best = n_prisms
             normal_best = qd.Vector.zero(gs.qd_float, 3)
             contact_pos_best = qd.Vector.zero(gs.qd_float, 3)
             plane_best = qd.Vector.zero(gs.qd_float, 4)
@@ -2087,11 +2090,11 @@ def func_contact_mpr_terrain(
                     for j in qd.static(range(N_HELD)):
                         if j == k:
                             if is_redundant:
-                                held_item[j] = n_prisms
-                            if not is_found and held_item[j] < n_prisms:
+                                held_prism[j] = n_prisms
+                            if not is_found and held_prism[j] < n_prisms:
                                 is_found = True
                                 depth_best = held_depth[j]
-                                i_item_best = held_item[j]
+                                i_prism_best = held_prism[j]
                                 normal_best = held_normal[j, :]
                                 contact_pos_best = held_pos[j, :]
                                 plane_best = held_plane[j, :]
@@ -2100,31 +2103,31 @@ def func_contact_mpr_terrain(
                 is_any_scanning = is_scanning
                 if qd.static(block_dim > 1):
                     is_any_scanning = su.qd_block_any(is_scanning)
-                n_items = n_prisms if is_any_scanning else 0
+                n_prisms_scanned = n_prisms if is_any_scanning else 0
                 n_found = 0
                 if is_scanning:
                     for k in qd.static(range(N_HELD)):
                         held_depth[k] = -qd.math.inf
-                        held_item[k] = n_prisms
-                for i_batch_ in range((n_items + block_dim - 1) // block_dim):
-                    i_item = i_batch_ * block_dim + tid
-                    i_cell = i_item // 2
-                    r_item = r_min + i_cell // n_cols
-                    c_item = c_min + i_cell % n_cols
-                    i_sub = i_item % 2
+                        held_prism[k] = n_prisms
+                for i_batch_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
+                    i_prism = i_batch_ * block_dim + tid
+                    i_cell = i_prism // 2
+                    i_hf_x = i_hf_x_min + i_cell // n_cells_y
+                    i_hf_y = i_hf_y_min + i_cell % n_cells_y
+                    i_sub = i_prism % 2
                     is_reachable = False
                     top_normal = qd.Vector.zero(gs.qd_float, 3)
                     top_offset = gs.qd_float(0.0)
                     point_far = qd.Vector([0.0, 0.0, -DEPTH_FAR])
-                    if i_item < n_items and is_scanning:
+                    if i_prism < n_prisms_scanned and is_scanning:
                         if is_half_space:
                             top_normal = qd.Vector([0.0, 0.0, 1.0])
-                            top_offset = h_corner
+                            top_offset = height_corner
                             is_reachable = True
                         else:
                             # A prism all of whose top corners lie below the geom cannot touch it
                             triangle, top_normal, top_offset = func_terrain_triangle(
-                                r_item, c_item, i_sub, collider_info
+                                i_hf_x, i_hf_y, i_sub, collider_info
                             )
                             for i_p in qd.static(range(3)):
                                 collider_state.prism[i_p, i_scratch] = qd.Vector(
@@ -2221,9 +2224,9 @@ def func_contact_mpr_terrain(
                         # of its plane, with the contact midpoint under that plane. This keeps a contact from snapping
                         # to a non-incident face such as an adjacent curved facet or the foot of a step.
                         terrain_pos = contact_pos + 0.5 * penetration * normal
-                        cell_tol = qd.min(tolerance / sh, pruning_tolerance)
-                        cell_r = (terrain_pos[0] - x_origin) / sh
-                        cell_c = (terrain_pos[1] - y_origin) / sh
+                        cell_tolerance = qd.min(tolerance / horizontal_scale, pruning_tolerance)
+                        hf_x = (terrain_pos[0] - x_origin) / horizontal_scale
+                        hf_y = (terrain_pos[1] - y_origin) / horizontal_scale
                         face_normal = top_normal
                         face_offset = top_offset
                         is_face_near = qd.abs(top_normal.dot(terrain_pos) - top_offset) <= tolerance
@@ -2231,44 +2234,55 @@ def func_contact_mpr_terrain(
                         # its cell (see func_terrain_triangle)
                         n_neighbors = 0 if is_half_space else 18
                         for i_neighbor in range(n_neighbors):
-                            r_n = r_item + i_neighbor // 6 - 1
-                            c_n = c_item + (i_neighbor // 2) % 3 - 1
-                            i_sub_n = i_neighbor % 2
+                            j_hf_x = i_hf_x + i_neighbor // 6 - 1
+                            j_hf_y = i_hf_y + (i_neighbor // 2) % 3 - 1
+                            j_sub = i_neighbor % 2
                             is_sharing = False
                             for i_p in qd.static(range(3)):
-                                r_v = r_n + (i_sub_n + i_p) % 2
-                                c_v = c_n + (i_sub_n + i_p) // 2
+                                j_vert_x = j_hf_x + (j_sub + i_p) % 2
+                                j_vert_y = j_hf_y + (j_sub + i_p) // 2
                                 for i_q in qd.static(range(3)):
-                                    if r_v == r_item + (i_sub + i_q) % 2 and c_v == c_item + (i_sub + i_q) // 2:
+                                    if (
+                                        j_vert_x == i_hf_x + (i_sub + i_q) % 2
+                                        and j_vert_y == i_hf_y + (i_sub + i_q) // 2
+                                    ):
                                         is_sharing = True
-                            if r_n == r_item and c_n == c_item and i_sub_n == i_sub:
+                            if j_hf_x == i_hf_x and j_hf_y == i_hf_y and j_sub == i_sub:
                                 is_sharing = False
                             if (
                                 is_sharing
-                                and r_n >= 0
-                                and r_n <= collider_info.terrain_rc[0] - 2
-                                and c_n >= 0
-                                and c_n <= collider_info.terrain_rc[1] - 2
+                                and j_hf_x >= 0
+                                and j_hf_x <= collider_info.terrain_rc[0] - 2
+                                and j_hf_y >= 0
+                                and j_hf_y <= collider_info.terrain_rc[1] - 2
                             ):
-                                u_n = cell_r - r_n
-                                v_n = cell_c - c_n
-                                is_in_tri = (
-                                    (u_n >= -cell_tol and v_n >= -cell_tol and u_n + v_n <= 1.0 + cell_tol)
-                                    if i_sub_n == 0
+                                frac_x = hf_x - j_hf_x
+                                frac_y = hf_y - j_hf_y
+                                is_in_triangle = (
+                                    (
+                                        frac_x >= -cell_tolerance
+                                        and frac_y >= -cell_tolerance
+                                        and frac_x + frac_y <= 1.0 + cell_tolerance
+                                    )
+                                    if j_sub == 0
                                     else (
-                                        u_n <= 1.0 + cell_tol and v_n <= 1.0 + cell_tol and u_n + v_n >= 1.0 - cell_tol
+                                        frac_x <= 1.0 + cell_tolerance
+                                        and frac_y <= 1.0 + cell_tolerance
+                                        and frac_x + frac_y >= 1.0 - cell_tolerance
                                     )
                                 )
-                                if is_in_tri:
-                                    _, normal_n, offset_n = func_terrain_triangle(r_n, c_n, i_sub_n, collider_info)
-                                    is_near_n = (
-                                        qd.abs(normal_n.dot(terrain_pos) - offset_n) <= tolerance
-                                        and normal_n.dot(contact_pos) <= offset_n + depth_rounding
+                                if is_in_triangle:
+                                    _, neighbor_normal, neighbor_offset = func_terrain_triangle(
+                                        j_hf_x, j_hf_y, j_sub, collider_info
                                     )
-                                    if is_near_n and (
-                                        not is_face_near or normal_n.dot(normal) > face_normal.dot(normal)
+                                    is_neighbor_near = (
+                                        qd.abs(neighbor_normal.dot(terrain_pos) - neighbor_offset) <= tolerance
+                                        and neighbor_normal.dot(contact_pos) <= neighbor_offset + depth_rounding
+                                    )
+                                    if is_neighbor_near and (
+                                        not is_face_near or neighbor_normal.dot(normal) > face_normal.dot(normal)
                                     ):
-                                        face_normal, face_offset, is_face_near = normal_n, offset_n, True
+                                        face_normal, face_offset, is_face_near = neighbor_normal, neighbor_offset, True
                         if face_normal.dot(normal) > FACE_COS_MIN:
                             normal = face_normal
                             plane_face = qd.Vector([face_normal[0], face_normal[1], face_normal[2], face_offset])
@@ -2299,27 +2313,27 @@ def func_contact_mpr_terrain(
                         n_found = n_found + 1
                         for k in qd.static(range(N_HELD)):
                             if rank > held_depth[k]:
-                                depth_k, i_item_k = held_depth[k], held_item[k]
+                                depth_k, i_prism_k = held_depth[k], held_prism[k]
                                 normal_k, contact_pos_k = held_normal[k, :], held_pos[k, :]
                                 plane_k, top_k = held_plane[k, :], held_top[k, :]
-                                held_depth[k], held_item[k] = rank, i_item
+                                held_depth[k], held_prism[k] = rank, i_prism
                                 held_normal[k, :], held_pos[k, :] = normal, contact_pos
                                 held_plane[k, :], held_top[k, :] = plane_face, top_plane
-                                rank, i_item = depth_k, i_item_k
+                                rank, i_prism = depth_k, i_prism_k
                                 normal, contact_pos = normal_k, contact_pos_k
                                 plane_face, top_plane = plane_k, top_k
                 if is_scanning:
                     has_dropped = n_found > N_HELD
 
             # The deepest contact of the block, a tie going to the lowest prism whatever the number of lanes
-            i_item_win = i_item_best
+            i_prism_win = i_prism_best
             if qd.static(block_dim > 1):
                 depth_max = su.qd_block_max(depth_best)
-                i_item_tie = qd.select(depth_best >= depth_max, i_item_best, n_prisms)
-                i_item_win = su.qd_block_min(i_item_tie)
-            is_searching = i_item_win < n_prisms
+                i_prism_tie = qd.select(depth_best >= depth_max, i_prism_best, n_prisms)
+                i_prism_win = su.qd_block_min(i_prism_tie)
+            is_searching = i_prism_win < n_prisms
             if is_searching:
-                i_lane = i_item_win % block_dim
+                i_lane = i_prism_win % block_dim
                 normal_win = normal_best
                 contact_pos_win = contact_pos_best
                 plane_win = plane_best
@@ -2568,8 +2582,8 @@ def func_contact_mpr_terrain(
                 # onto its plane, which the prism tops joining the patch lie in within the tolerance, so that the prisms
                 # clipping a piece out of them are those of the cells under their projection.
                 pieces = qd.Matrix.zero(gs.qd_float, n_piece_rows, 3)
-                n_items_patch = 0
-                r_lo, c_lo, n_cols_patch = r_min, c_min, 1
+                n_patch_prisms = 0
+                i_hf_x_lo, i_hf_y_lo, n_patch_cells_y = i_hf_x_min, i_hf_y_min, 1
                 if n_outlines[1] > 0:
                     x_lo, y_lo = gs.qd_float(1e30), gs.qd_float(1e30)
                     x_hi, y_hi = gs.qd_float(-1e30), gs.qd_float(-1e30)
@@ -2593,14 +2607,24 @@ def func_contact_mpr_terrain(
                         footprint_radius = su.qd_block_max(footprint_radius)
                     # The prism tops joining the patch lie off its plane by the pruning tolerance of their distance from
                     # the contact of the face, which their projection along the normal moves them by at most
-                    footprint_tolerance = pruning_tolerance * (footprint_radius + 2.0 * sh) + depth_rounding
-                    r_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tolerance - x_origin) / sh)), r_min)
-                    r_hi = qd.min(gs.qd_int(qd.floor((x_hi + footprint_tolerance - x_origin) / sh)), r_max - 1)
-                    c_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tolerance - y_origin) / sh)), c_min)
-                    c_hi = qd.min(gs.qd_int(qd.floor((y_hi + footprint_tolerance - y_origin) / sh)), c_max - 1)
-                    n_cols_patch = qd.max(c_hi - c_lo + 1, 0)
-                    n_items_patch = 1 if is_half_space else 2 * qd.max(r_hi - r_lo + 1, 0) * n_cols_patch
-                for i_item in range(n_items_patch):
+                    footprint_tolerance = (
+                        pruning_tolerance * (footprint_radius + 2.0 * horizontal_scale) + depth_rounding
+                    )
+                    i_hf_x_lo = qd.max(
+                        gs.qd_int(qd.floor((x_lo - footprint_tolerance - x_origin) / horizontal_scale)), i_hf_x_min
+                    )
+                    i_hf_x_hi = qd.min(
+                        gs.qd_int(qd.floor((x_hi + footprint_tolerance - x_origin) / horizontal_scale)), i_hf_x_max - 1
+                    )
+                    i_hf_y_lo = qd.max(
+                        gs.qd_int(qd.floor((y_lo - footprint_tolerance - y_origin) / horizontal_scale)), i_hf_y_min
+                    )
+                    i_hf_y_hi = qd.min(
+                        gs.qd_int(qd.floor((y_hi + footprint_tolerance - y_origin) / horizontal_scale)), i_hf_y_max - 1
+                    )
+                    n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo + 1, 0)
+                    n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo + 1, 0) * n_patch_cells_y
+                for i_prism in range(n_patch_prisms):
                     n_clip = 0
                     triangle_face = qd.Matrix.zero(gs.qd_float, 3, 2)
                     # The face of the terrain the points of the pieces lie over, which their depth is measured to
@@ -2608,9 +2632,12 @@ def func_contact_mpr_terrain(
                     face_offset = plane_win[3]
                     is_joined = True
                     if not is_half_space:
-                        i_cell = i_item // 2
+                        i_cell = i_prism // 2
                         triangle, top_normal, top_offset = func_terrain_triangle(
-                            r_lo + i_cell // n_cols_patch, c_lo + i_cell % n_cols_patch, i_item % 2, collider_info
+                            i_hf_x_lo + i_cell // n_patch_cells_y,
+                            i_hf_y_lo + i_cell % n_patch_cells_y,
+                            i_prism % 2,
+                            collider_info,
                         )
                         face_normal = top_normal
                         face_offset = top_offset
