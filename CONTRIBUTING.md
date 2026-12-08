@@ -20,14 +20,12 @@ Examples of irresponsible and disrespectful behavior:
 - Pressuring maintainers to review, merge or prioritize your pull request. Repeated pings and mentions, or the same request posted in several places, are not acceptable.
 - Closing or abandoning your pull request without follow-up after a maintainer has reviewed it thoughtfully.
 
-## Automated check
+### Enforcement of guidelines
 
-A bot checks the new issues and pull requests of outside contributors against these guidelines, and comments with the violations it finds.
-Edit the issue or pull request to address them, and the bot checks it again.
-A violation that no edit can fix, such as a documentation-only pull request, closes the item at once.
-Otherwise the bot warns, and closes an issue that still fails after 24 hours, and a pull request after 1 hour.
-A pull request marked as draft is only checked once it is marked ready for review.
-If you believe the bot is wrong, say so in a comment: a maintainer who removes the `guidelines violation` label or reopens the item overrides it.
+We run an automated check on new issues and pull requests against these guidelines.
+The bot will post a warning of the violations, and automatically close issues that still contain violations
+Issues are re-checked after 24 hours, and pull requests after 1 hour if still marked ready for review. Draft pull requests are not checked.
+An unfixable violation (e.g. the premise of the issue is invalid) will result in automatic closure.
 
 ## Reporting a bug
 
