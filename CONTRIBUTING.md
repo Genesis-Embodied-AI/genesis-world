@@ -22,10 +22,12 @@ Examples of irresponsible and disrespectful behavior:
 
 ## Automated check
 
-A bot checks every new issue and pull request against these guidelines, and comments with the violations it finds.
+A bot checks the new issues and pull requests of outside contributors against these guidelines, and comments with the violations it finds.
 Edit the issue or pull request to address them, and the bot checks it again.
-It closes an issue that still has a closing violation after 24 hours, and a pull request after 1 hour, while a pull request marked as draft is only checked once it is marked ready for review.
-If you believe the bot is wrong, say so in a comment: a maintainer who removes the `guidelines violation` label overrides it.
+A violation that no edit can fix, such as a documentation-only pull request, closes the item at once.
+Otherwise the bot warns, and closes an issue that still fails after 24 hours, and a pull request after 1 hour.
+A pull request marked as draft is only checked once it is marked ready for review.
+If you believe the bot is wrong, say so in a comment: a maintainer who removes the `guidelines violation` label or reopens the item overrides it.
 
 ## Reporting a bug
 

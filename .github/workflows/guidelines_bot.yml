@@ -21,10 +21,11 @@ on:
 permissions:
   contents: read
 
-# A newer event on an item supersedes a review still running on its older version.
+# A newer event on an item supersedes a review still running on its older version, while a sweep of the overdue items
+# always runs to its end.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || inputs.number || 'overdue' }}
-  cancel-in-progress: ${{ github.event_name != 'schedule' }}
+  cancel-in-progress: ${{ !!(github.event.issue.number || github.event.pull_request.number || inputs.number) }}
 
 jobs:
   check:

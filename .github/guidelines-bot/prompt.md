@@ -45,9 +45,9 @@ optional fields, or for fields that could only be more detailed.
   template other than Tests and validation is left empty.
 - `pr_scope`: it covers more than one orthogonal objective.
 - `pr_validation`: the pull request lacks the validation that the Tests and validation section of its template asks
-  for: the tests run and their environment, a screenshot or video for a physics or rendering change, a performance
-  comparison for a physics or rendering change, an accuracy comparison for a physics change, and a regression test
-  added by a bug fix.
+  for (the tests run and their environment, a screenshot or video for a physics or rendering change, a performance
+  comparison for a physics or rendering change, an accuracy comparison for a physics change), or it fixes a bug
+  without the regression test that `AGENTS.md` asks for.
 
 Count in `coding_guidelines_violations` the clear violations of `AGENTS.md` and `CODING_GUIDELINES.md` in the added
 lines of a pull request, 0 for an issue.
@@ -55,7 +55,7 @@ lines of a pull request, 0 for an issue.
 ## Author profile
 
 `author_profile` gives the issues and pull requests the author opened in the last 30 days in the repositories of others,
-with the top ones, sampled from the 100 most recent. Issues or pull requests sprayed across dozens of unrelated projects
+with the top ones, counted from the 100 most recent. Issues or pull requests sprayed across dozens of unrelated projects
 (LLM frameworks, web apps and CLIs side by side) mark a bug hunter. High volume on a few projects, on one field or on
 the author's employer is a contributor at work. An author asking to be assigned is a reason to check that spread. For a
 bug hunter, treat a use case as absent unless it is specific and credible on its own.
