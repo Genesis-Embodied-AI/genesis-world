@@ -4304,43 +4304,40 @@ def func_hessian_and_cholesky_factor_incremental_batch(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     is_degenerated = False
-    # An env holding one island maintains its factor as the whole env, through the changed-row list; the per-island
-    # blocks serve the envs holding several, except under the elliptic cone, whose coupled block update
-    # (func_cone_rank_update_whole_env) maintains the whole env's dense factor only.
-    is_whole_env = constraint_state.island.n_islands[i_b] == 1
     if qd.static(rigid_config.enable_elliptic_friction and rigid_config.backend != gs.cpu):
         # The elliptic cone rides the incremental factor via a per-iteration block update backed by cone_prev_jaref,
         # which only the CPU backend allocates; a GPU scalar factor here instead rebuilds with the cone baked in each
         # iteration.
         func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
-    elif is_whole_env:
+    elif qd.static(rigid_config.is_single_island):
+        # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
+        # taking a dof count the compiler knows.
         func_build_changed_constraint_list(i_b, constraint_state)
         is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_batch(
             i_b, constraint_state, rigid_info, rigid_config
         )
         # The active-set update above maintains the per-row J^T D J of the flipped rows; the coupled middle-zone cone
         # block varies with the residual each iteration, so it rides the same factor via its block update here. Only
-        # the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above); the static
-        # backend guard also keeps func_cone_rank_update_whole_env (which indexes the CPU-only cone_prev_jaref) out of
-        # the GPU compilation of this runtime branch.
-        if qd.static(rigid_config.enable_elliptic_friction and rigid_config.backend == gs.cpu):
+        # the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above).
+        if qd.static(rigid_config.enable_elliptic_friction):
             if not is_degenerated:
                 if func_cone_rank_update_whole_env(i_b, constraint_state, rigid_info, rigid_config):
                     is_degenerated = True
-    elif qd.static(rigid_config.enable_elliptic_friction):
-        # Several islands under the elliptic cone: every island still iterating refactors directly, cone baked in
-        for i_island in range(constraint_state.island.n_islands[i_b]):
-            if constraint_state.island.improved[i_island, i_b]:
-                func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-                func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-    elif qd.static(not rigid_config.is_single_island):
+    else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
-        # dof list, refactored directly where a downdate went indefinite. An island standing still keeps its factor (see
-        # improved in IslandState). A scene holding one island per env always takes the whole-env branch above, so
-        # this one stays out of its kernels.
+        # dof list, then of its middle-zone cone blocks, refactored directly where a downdate went indefinite, however
+        # many islands the env holds. An island standing still keeps its factor (see improved in IslandState).
         for i_island in range(constraint_state.island.n_islands[i_b]):
             if constraint_state.island.improved[i_island, i_b]:
-                if func_factor_island_incremental_batch(i_b, i_island, constraint_state, rigid_info, rigid_config):
+                is_island_degenerated = func_factor_island_incremental_batch(
+                    i_b, i_island, constraint_state, rigid_info, rigid_config
+                )
+                if qd.static(rigid_config.enable_elliptic_friction):
+                    if not is_island_degenerated:
+                        is_island_degenerated = func_cone_rank_update_island(
+                            i_b, i_island, constraint_state, rigid_info, rigid_config
+                        )
+                if is_island_degenerated:
                     func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
                     func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
     return is_degenerated
@@ -5193,18 +5190,12 @@ def func_update_constraint_batch(
                 i_c = func_list_item(constraint_state.island.constraint_id, i_pos, row_lo, row_base, i_b)
                 cost_i = cost_i + _func_update_efc_force_body(i_c, i_b, constraint_state, rigid_config)
 
-    # qfrc_constraint = J^T @ efc_force. The CPU skyline solve scatters each row over its sparse support, and so does an
-    # env holding several islands, its cost following the islands' sizes, while one island spanning the env gathers
-    # every dof over every row, whose loads carry no dependent index.
-    if qd.static(rigid_config.sparse_solve):
-        func_qfrc_scatter_sparse(i_b, constraint_state, walk_islands)
-    elif qd.static(rigid_config.is_single_island):
+    # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
+    # sizes. A scene holding one island per env gathers every dof over every row, whose loads carry no dependent index.
+    if qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve):
         func_qfrc_gather_dense(i_b, constraint_state)
     else:
-        if constraint_state.island.n_islands[i_b] == 1:
-            func_qfrc_gather_dense(i_b, constraint_state)
-        else:
-            func_qfrc_scatter_sparse(i_b, constraint_state, walk_islands)
+        func_qfrc_scatter_sparse(i_b, constraint_state, walk_islands)
 
     # (Mx - Mx') * (x - x') over the dofs, D * (Jx - aref) ** 2 over the rows
     for i_group in range(n_groups):
@@ -5616,6 +5607,26 @@ def func_solve_init(
         ):
             constraint_state.cone_latch[i_cone, i_b] = -1.0
 
+    # The island partition itself (links_island_idx / dof_id) is built earlier, in add_inequality_constraints, before
+    # the contact constraints are assembled; grouping the constraints by island needs the assembled jac alone, so it
+    # runs first, ahead of the starting point, which follows the constraints of each island, and of every per-island
+    # consumer below: by the lanes of the env's block where the cooperative kernels run, serially otherwise.
+    if qd.static(rigid_config.enable_cooperative_constraint_kernels):
+        _K = qd.static(32)
+        qd.loop_config(name="init_improved", block_dim=_K)
+        for i_flat in range(_B * _K):
+            tid = i_flat % _K
+            i_b = i_flat // _K
+            sh_chunk = qd.simt.block.SharedArray((_K,), gs.qd_int)
+            if tid == 0:
+                constraint_state.improved[i_b] = constraint_state.n_constraints[i_b] > 0
+            func_group_constraints_by_island_coop(i_b, tid, sh_chunk, constraint_state, rigid_config)
+    else:
+        qd.loop_config(name="init_improved", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+        for i_b in qd.ndrange(_B):
+            constraint_state.improved[i_b] = constraint_state.n_constraints[i_b] > 0
+            func_group_constraints_by_island(i_b, constraint_state, rigid_config)
+
     if qd.static(keep_qacc):
         initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
     elif qd.static(rigid_config.enable_mujoco_compatibility):
@@ -5645,10 +5656,15 @@ def func_solve_init(
             rigid_config,
         )
 
-        # Pick the best starting point between current state and warmstart
+        # Pick the best starting point between current state and warmstart, an island free of constraints taking its
+        # unconstrained acceleration, see below
         qd.loop_config(name="solve_init_pick_warmstart", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.qacc))):
-            if constraint_state.cost_ws[i_b] < constraint_state.cost[i_b]:
+            i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
+            is_constrained = False
+            if i_island >= 0:
+                is_constrained = constraint_state.island.constraint_slices.n[i_island, i_b] > 0
+            if is_constrained and constraint_state.cost_ws[i_b] < constraint_state.cost[i_b]:
                 constraint_state.qacc[i_d, i_b] = constraint_state.qacc_ws[i_d, i_b]
                 constraint_state.Ma[i_d, i_b] = constraint_state.Ma_ws[i_d, i_b]
             else:
@@ -5662,7 +5678,13 @@ def func_solve_init(
         for i_d, i_b in qd.ndrange(
             n_dofs, _B, axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None)
         ):
-            if constraint_state.n_constraints[i_b] > 0 and constraint_state.is_warmstart[i_b]:
+            # An island free of constraints starts from its unconstrained acceleration, which solves it exactly, so it
+            # never iterates, whatever constrains the other islands of the env.
+            i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
+            is_constrained = False
+            if i_island >= 0:
+                is_constrained = constraint_state.island.constraint_slices.n[i_island, i_b] > 0
+            if is_constrained and constraint_state.is_warmstart[i_b]:
                 constraint_state.qacc[i_d, i_b] = constraint_state.qacc_ws[i_d, i_b]
             else:
                 constraint_state.qacc[i_d, i_b] = dyn_state.dofs.acc_smooth[i_d, i_b]
@@ -5675,25 +5697,6 @@ def func_solve_init(
         constraint_state.qacc, constraint_state.Ma, constraint_state.cost, dyn_state, constraint_state, rigid_config
     )
 
-    # The island partition itself (links_island_idx / dof_id) is built earlier, in add_inequality_constraints, before
-    # the contact constraints are assembled; grouping the constraints by island needs the assembled jac, so it rides
-    # this per-env loop, ahead of every per-island consumer below: by the lanes of the env's block where the
-    # cooperative kernels run, serially otherwise.
-    if qd.static(rigid_config.enable_cooperative_constraint_kernels):
-        _K = qd.static(32)
-        qd.loop_config(name="init_improved", block_dim=_K)
-        for i_flat in range(_B * _K):
-            tid = i_flat % _K
-            i_b = i_flat // _K
-            sh_chunk = qd.simt.block.SharedArray((_K,), gs.qd_int)
-            if tid == 0:
-                constraint_state.improved[i_b] = constraint_state.n_constraints[i_b] > 0
-            func_group_constraints_by_island_coop(i_b, tid, sh_chunk, constraint_state, rigid_config)
-    else:
-        qd.loop_config(name="init_improved", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b in qd.ndrange(_B):
-            constraint_state.improved[i_b] = constraint_state.n_constraints[i_b] > 0
-            func_group_constraints_by_island(i_b, constraint_state, rigid_config)
     constraint_state.solver_iter_counter[()] = 0
     # The decomposed graph iterates while its counter is positive (see _kernel_solve_graph in solver_breakdown.py)
     constraint_state.graph_counter[()] = rigid_info.iterations[None]
@@ -5788,6 +5791,19 @@ def func_solve_init(
                 func_solve_seed_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
             else:
                 constraint_state.improved[i_b] = False
+
+    # An island free of constraints starts from its unconstrained acceleration, its exact solution, so it stands still
+    # from the seed on, the seed having factored its block for the backward pass.
+    qd.loop_config(name="settle_free_islands", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b in range(_B):
+        is_improved_any = False
+        for i_island in range(constraint_state.island.n_islands[i_b]):
+            if constraint_state.island.constraint_slices.n[i_island, i_b] == 0:
+                constraint_state.island.improved[i_island, i_b] = False
+            if constraint_state.island.improved[i_island, i_b]:
+                is_improved_any = True
+        if not is_improved_any:
+            constraint_state.improved[i_b] = False
 
 
 @qd.func

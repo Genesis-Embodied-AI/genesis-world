@@ -632,27 +632,40 @@ def func_mv_jv_dense(i_b: int, constraint_state: ConstraintState, rigid_info: Ri
 
 
 @qd.func
-def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
-    """mv and jv of the islands of one env still iterating, each row read over its sparse support, so the cost follows
-    the islands' sizes."""
+def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()):
+    """mv = M @ search and jv = J @ search of the islands of one env still iterating, so the cost follows the islands'
+    sizes."""
     for i_island in range(constraint_state.island.n_islands[i_b]):
         if constraint_state.island.improved[i_island, i_b]:
+            n_island_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
             dof_lo = constraint_state.island.dof_slices.start[i_island, i_b]
-            dof_hi = dof_lo + constraint_state.island.dof_slices.n[i_island, i_b]
+            dof_hi = dof_lo + n_island_dofs
+            dof_base = constraint_state.island.dof_range_start[i_island, i_b]
+            # Without the sparse solve, a row of an island whose dofs are consecutive is read densely over the island's
+            # dof range (zero outside its support), whose loads carry no dependent index. The sparse solve reads every
+            # row over its support, which is short against the island it belongs to.
+            is_dense_read = False
+            if qd.static(not rigid_config.sparse_solve):
+                is_dense_read = dof_base >= 0
             for i_pos in range(dof_lo, dof_hi):
-                i_d1 = constraint_state.island.dof_id[i_pos, i_b]
+                i_d1 = func_list_item(constraint_state.island.dof_id, i_pos, dof_lo, dof_base, i_b)
                 mv = gs.qd_float(0.0)
                 for i_d2 in range(rigid_info.dofs_mass_block_start[i_d1], rigid_info.dofs_mass_block_end[i_d1]):
                     mv = mv + rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.search[i_d2, i_b]
                 constraint_state.mv[i_d1, i_b] = mv
             row_lo = constraint_state.island.constraint_slices.start[i_island, i_b]
             row_hi = row_lo + constraint_state.island.constraint_slices.n[i_island, i_b]
+            row_base = func_list_range_start(constraint_state.island.constraint_id, row_lo, row_hi, i_b)
             for i_pos in range(row_lo, row_hi):
-                i_c = constraint_state.island.constraint_id[i_pos, i_b]
+                i_c = func_list_item(constraint_state.island.constraint_id, i_pos, row_lo, row_base, i_b)
                 jv = gs.qd_float(0.0)
-                for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
-                    i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
-                    jv = jv + constraint_state.jac[i_c, i_d, i_b] * constraint_state.search[i_d, i_b]
+                if is_dense_read:
+                    for i_d in range(dof_base, dof_base + n_island_dofs):
+                        jv = jv + constraint_state.jac[i_c, i_d, i_b] * constraint_state.search[i_d, i_b]
+                else:
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
+                        jv = jv + constraint_state.jac[i_c, i_d, i_b] * constraint_state.search[i_d, i_b]
                 constraint_state.jv[i_c, i_b] = jv
 
 
@@ -956,9 +969,9 @@ def func_linesearch_islands_serial(
 ):
     """Line search of every island of one env by a single thread, then the step applied.
 
-    mv and jv are formed over the env, then each awake island is searched in turn, its state in registers, its sums and
-    evaluations sweeping its own dofs and rows through the island-ordered dof_id / constraint_id lists. A single-island
-    scene searches its one island by index (func_search_single_island).
+    mv and jv are formed over the islands still moving, then each of them is searched in turn, its state in registers,
+    its sums and evaluations sweeping its own dofs and rows through the island-ordered dof_id / constraint_id lists. A
+    single-island scene forms them over the env and searches its one island by index (func_search_single_island).
 
     Returns whether any island moved.
     """
@@ -976,12 +989,7 @@ def func_linesearch_islands_serial(
             i_b, 0, 1, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=False
         )
     else:
-        # mv = M @ search and jv = J @ search over the islands still moving, through the island lists. An env holding
-        # one island reads every row densely, whose loads carry no dependent index.
-        if n_islands == 1:
-            func_mv_jv_dense(i_b, constraint_state, rigid_info)
-        else:
-            func_mv_jv_islands(i_b, constraint_state, rigid_info)
+        func_mv_jv_islands(i_b, constraint_state, rigid_info, rigid_config)
         for i_island in range(n_islands):
             if constraint_state.island.improved[i_island, i_b]:
                 dof_lo = constraint_state.island.dof_slices.start[i_island, i_b]
