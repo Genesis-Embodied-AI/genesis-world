@@ -212,7 +212,7 @@ class MPMParticleConstraints(Data, kind=DataKind.INFO, shape=(PARTICLES, ENVS)):
     The critically damped springs pulling some particles toward their targets, one per particle and environment.
 
     A constrained particle is pulled toward `target_pos`, or toward the point `link_local_pos` of the rigid link of
-    index `link_idx` when it is not -1, the link taking the reaction of the pull when `has_link_reaction` holds.
+    index `link_idx` when it is not -1, the link taking the reaction of the pull when `is_two_way_coupled` holds.
     """
 
     is_constrained: qd.Tensor = field(bool)
@@ -220,7 +220,7 @@ class MPMParticleConstraints(Data, kind=DataKind.INFO, shape=(PARTICLES, ENVS)):
     stiffness: qd.Tensor = field(float)
     link_idx: qd.Tensor = field(int)
     link_local_pos: qd.Tensor = field((float, 3))
-    has_link_reaction: qd.Tensor = field(bool)
+    is_two_way_coupled: qd.Tensor = field(bool)
 
 
 class MPMConfig(Config):
@@ -498,7 +498,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
             for i_g, (link_idx, stiffness) in enumerate(groups):
                 particles_mask = np.zeros(entity.n_particles, dtype=np.bool_)
                 particles_mask[desc.attached_particles_idx[particles_group == i_g]] = True
-                entity.set_particle_constraints(particles_mask, int(link_idx), float(stiffness), apply_reaction=True)
+                entity.set_particle_constraints(
+                    particles_mask, int(link_idx), float(stiffness), enable_two_way_coupling=True
+                )
 
     def reset_grad(self) -> None:
         if self._requires_grad:
@@ -737,7 +739,13 @@ Please decrease the simulation timestep or adjust the material parameters."""
     @gs.assert_built
     @mutates
     def set_particle_constraints(
-        self, particles_mask, link_idx: int, stiffness: float, *, particles_start: int = 0, apply_reaction: bool = False
+        self,
+        particles_mask,
+        link_idx: int,
+        stiffness: float,
+        *,
+        particles_start: int = 0,
+        enable_two_way_coupling: bool = False,
     ) -> None:
         """
         Attach some particles to a rigid link with critically damped springs.
@@ -756,9 +764,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
             Stiffness of the springs.
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
-        apply_reaction : bool, optional
-            Whether the link takes the reaction of the force of the springs, so that the particles weigh on it and drag
-            it. Defaults to False.
+        enable_two_way_coupling : bool, optional
+            Whether the link also takes the opposite of the spring forces, so that the particles weigh on it and drag
+            it. Otherwise the link moves the particles alone. Defaults to False.
         """
         if not isinstance(link_idx, int):
             gs.raise_exception("link_idx must be an integer.")
@@ -779,7 +787,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             link_quat,
             self.mpm_state,
             self.particle_constraints,
-            apply_reaction,
+            enable_two_way_coupling,
         )
         self._is_constrained = True
 
@@ -1661,7 +1669,7 @@ def kernel_set_particle_constraints(
     link_quat: qd.types.ndarray(),
     mpm_state: MPMState,
     particle_constraints: MPMParticleConstraints,
-    apply_reaction: bool,
+    enable_two_way_coupling: bool,
 ):
     """Attach the particles a mask selects to a link, pulled toward where they are now, in the frame of the link."""
     for i_p_, i_b in qd.ndrange(
@@ -1679,7 +1687,7 @@ def kernel_set_particle_constraints(
             particle_constraints.stiffness[i_p, i_b] = stiffness
             particle_constraints.link_idx[i_p, i_b] = i_l
             particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
-            particle_constraints.has_link_reaction[i_p, i_b] = apply_reaction
+            particle_constraints.is_two_way_coupled[i_p, i_b] = enable_two_way_coupling
 
 
 @qd.kernel(fastcache=True)
@@ -1748,7 +1756,7 @@ def kernel_apply_particle_constraints(
             # its entity holds inactive in the environment weighing on no link
             if (
                 i_l >= 0
-                and particle_constraints.has_link_reaction[i_p, i_b]
+                and particle_constraints.is_two_way_coupled[i_p, i_b]
                 and mpm_state.particles.is_active[i_p, i_b]
             ):
                 func_add_external_wrench(
