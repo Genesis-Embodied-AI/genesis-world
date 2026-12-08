@@ -563,7 +563,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 with untracked_launches():
                     for _ in range(self._substeps):
                         # See 'substep'
-                        self.rigid_solver.changelog.clean()
+                        self.rigid_solver.changelog.refresh_states()
                         self.rigid_solver.substep()
                         self._cur_substep_global += 1
                 self.rigid_solver.changelog.mark_stale(StateChange.INPUT)
@@ -644,9 +644,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._steps.copy_(steps_start)
 
     def substep(self):
-        # The launches of the substep go untracked, which run no cleaner first (see 'ChangeLog.clean')
+        # The launches of the substep go untracked, which run no refresh first (see 'ChangeLog.refresh_states')
         for solver in self._active_solvers:
-            solver.changelog.clean()
+            solver.changelog.refresh_states()
         # The kernels read the time of each environment from the simulator state, which keeps their launch context
         # cacheable
         i_substep = self._cur_substep_global % self._substeps

@@ -891,16 +891,13 @@ def test_changelog_warm_start_and_static_branches():
     changelog = ChangeLog(n_envs)
     changelog.register_arrays(iter_data(SimpleNamespace(data=data), "data"))
 
-    all_envs = torch.arange(n_envs, dtype=gs.tc_int, device=gs.device)
+    all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
     sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
 
     def clean_warm_start(envs_mask=None):
-        if envs_mask is None:
-            kernel_clear_warm_start(all_envs, data, True)
-        else:
-            kernel_masked_clear_warm_start(envs_mask, data)
+        kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, data)
 
-    changelog.register_cleaner(clean_warm_start)
+    changelog.register_refresh(clean_warm_start)
     qd_from_torch(data.warm_start, sentinel)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
@@ -916,13 +913,13 @@ def test_changelog_warm_start_and_static_branches():
     kernel_optional_write(env_0, data, False)
     assert geom_tracker.pull() is None
     assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # Enabling the static branch on the same kernel must record the GEOMETRY write and warm-start update.
     kernel_optional_write(env_0, data, True)
     assert_equal(geom_tracker.pull().envs, [True, False, False])
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
 
     # Re-invoking with False must hit the False specialization and remain silent on GEOMETRY.
@@ -937,16 +934,16 @@ def test_changelog_warm_start_and_static_branches():
     changelog.commit()
     changelog.add(data.vel, envs_idx=[1])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # GEOMETRY change in env 2 followed by partial warm-start restore in env 0 must clean env 2 alone.
     changelog.add(data.pos, envs_idx=[2])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [1.0, 2.0, 0.0])
 
-    # A warm-start write reading no roots (e.g. a clear kernel) must still be invalidated by a later GEOMETRY change.
+    # A warm-start write reading no sources (e.g. a clear kernel) must still be invalidated by a later GEOMETRY change.
     qd_from_torch(data.warm_start, sentinel)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
@@ -956,7 +953,7 @@ def test_changelog_warm_start_and_static_branches():
     if gs.backend == gs.metal:
         torch.mps.synchronize()
     changelog.add(data.pos, envs_idx=[0])
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
 
     # A clear kernel with reset_ws=False must not trigger the warm-start cleaner or mask staleness.
@@ -965,7 +962,7 @@ def test_changelog_warm_start_and_static_branches():
         torch.mps.synchronize()
     changelog.add(data.pos, envs_idx=[1])
     kernel_clear_warm_start(env_0, data, False)
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
 
     # Restoring a modified checkpoint invalidates warm starts in every env; an unmodified restore leaves them fresh.
@@ -973,14 +970,14 @@ def test_changelog_warm_start_and_static_branches():
     if gs.backend == gs.metal:
         torch.mps.synchronize()
     changelog.restore(is_modified=True)
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 0.0, 0.0])
 
     qd_from_torch(data.warm_start, sentinel)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
     changelog.restore(is_modified=False)
-    changelog.clean()
+    changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # Partial is_fresh checks must respect invalidated_by categories rather than flagging unrelated state changes.

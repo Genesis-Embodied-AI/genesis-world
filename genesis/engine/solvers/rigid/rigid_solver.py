@@ -631,7 +631,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.register_refresh(functools.partial(refresh_mass_mat_factor, solver))
         # The external wrench applied to the links holds over the next step, then stays as the step left it until the
         # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
-        self.changelog.register_cleaner(self.clear_external_force)
+        self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
             if self.n_dofs > 0:
                 joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
@@ -648,7 +648,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 follow_commits=False,
                 report_items=True,
             )
-            self.changelog.register_cleaner(self.wake_up_entities, tracker=tracker)
+            self.changelog.register_refresh(self.wake_up_entities, tracker=tracker)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
         self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
         self._dynamic_constraints_tracker.pull()

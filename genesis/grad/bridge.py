@@ -38,7 +38,7 @@ from quadrants.lang import impl
 from quadrants.lang._quadrants_callable import QuadrantsCallable
 
 import genesis as gs
-from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recorded_cleanings, untracked_launches
+from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recorded_state_refreshes, untracked_launches
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
@@ -591,8 +591,9 @@ class ReplayRecord:
 
     def __init__(self, n_substeps: int):
         self._substeps_outputs: list[list[list[torch.Tensor]]] = [[] for _ in range(n_substeps)]
-        # The cleaners each substep ran and their environments, which its replay runs again (see 'recorded_cleanings')
-        self._substeps_cleanings: list[dict] = [{} for _ in range(n_substeps)]
+        # The refreshes of the state each substep ran and their environments, which its replay runs again (see
+        # 'recorded_state_refreshes')
+        self._substeps_state_refreshes: list[dict] = [{} for _ in range(n_substeps)]
         # The outputs of the calls of the substep being run, and the index of the next call while it is replayed
         self._outputs: list[list[torch.Tensor]] = []
         self._i_call: int | None = None
@@ -603,11 +604,11 @@ class ReplayRecord:
         self._outputs = self._substeps_outputs[i_substep]
         self._outputs.clear()
         self._i_call = None
-        envs_by_cleaner = self._substeps_cleanings[i_substep]
-        envs_by_cleaner.clear()
+        args_by_refresh = self._substeps_state_refreshes[i_substep]
+        args_by_refresh.clear()
         token = _REPLAY_RECORD.set(self)
         try:
-            with recorded_cleanings(envs_by_cleaner):
+            with recorded_state_refreshes(args_by_refresh):
                 yield
         finally:
             _REPLAY_RECORD.reset(token)
@@ -619,8 +620,10 @@ class ReplayRecord:
         self._i_call = 0
         token = _REPLAY_RECORD.set(self)
         try:
-            # A replay consumes the cleanings it runs, and the backward pass replays a substep twice
-            with recorded_cleanings(dict(self._substeps_cleanings[i_substep]), run_replayed=_run_unrecorded):
+            # A replay consumes the refreshes of the state it runs, and the backward pass replays a substep twice
+            with recorded_state_refreshes(
+                dict(self._substeps_state_refreshes[i_substep]), run_replayed=_run_unrecorded
+            ):
                 yield
         finally:
             _REPLAY_RECORD.reset(token)
@@ -647,8 +650,8 @@ class ReplayRecord:
             torch.mps.synchronize()
 
 
-def _run_unrecorded(clean: Callable[..., None], args: tuple) -> None:
-    """Run a cleaner the replay of a step runs again, as the forward pass of the step left the state.
+def _run_unrecorded(refresh: Callable[..., None], args: tuple) -> None:
+    """Run a refresh of the state the replay of a step runs again, as the forward pass of the step left the state.
 
     It writes what the replay restores, which its reversal leaves alone: the adjoints of the arrays it writes are those
     the backward pass of the step before cleared, as its forward pass ended (see 'Simulator._reverse'). Its launches go
@@ -656,7 +659,7 @@ def _run_unrecorded(clean: Callable[..., None], args: tuple) -> None:
     """
     recorder = impl.get_runtime().target_tape
     with recorder.paused() if isinstance(recorder, LaunchRecorder) else contextlib.nullcontext(), untracked_launches():
-        clean(*args)
+        refresh(*args)
 
 
 class ReplayedFunction:
