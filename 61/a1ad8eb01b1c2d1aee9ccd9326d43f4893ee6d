@@ -1,0 +1,19 @@
+CONTRIBUTING.md
+  s_4a58cb42cfd754::t_2eb4890715df0d 26,28-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "61a1ad8eb01b1c2d1aee9ccd9326d43f4893ee6d",
+  "prompts": {},
+  "sessions": {
+    "s_4a58cb42cfd754": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c1ec51fa-347f-403a-84d6-804d2716550d",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
