@@ -89,8 +89,7 @@ def test_plane_convex(show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("model_name", ["ellipsoid"])
-def test_ellipsoid(xml_path, show_viewer):
+def test_ellipsoid(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -106,9 +105,9 @@ def test_ellipsoid(xml_path, show_viewer):
     )
     scene.add_entity(gs.morphs.Plane())
     entity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=xml_path,
+        gs.morphs.Ellipsoid(
             pos=(0, 0, 0.2),
+            radii=(0.05, 0.05, 0.02),
         ),
         visualize_contact=True,
     )
