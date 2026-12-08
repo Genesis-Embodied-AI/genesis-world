@@ -1485,19 +1485,19 @@ def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: C
     the corners (i_hf_x, i_hf_y), (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1) and triangle 1 the corners
     (i_hf_x + 1, i_hf_y), (i_hf_x, i_hf_y + 1), (i_hf_x + 1, i_hf_y + 1).
     """
-    horizontal_scale = collider_info.terrain_scale[0]
+    xy_scale = collider_info.terrain_scale[0]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_p in qd.static(range(3)):
         i_vert_x = i_hf_x + (i_sub + i_p) % 2
         i_vert_y = i_hf_y + (i_sub + i_p) // 2
-        corners[i_p, 0] = horizontal_scale * i_vert_x + collider_info.terrain_xyz_maxmin[3]
-        corners[i_p, 1] = horizontal_scale * i_vert_y + collider_info.terrain_xyz_maxmin[4]
+        corners[i_p, 0] = xy_scale * i_vert_x + collider_info.terrain_xyz_maxmin[3]
+        corners[i_p, 1] = xy_scale * i_vert_y + collider_info.terrain_xyz_maxmin[4]
         corners[i_p, 2] = collider_info.terrain_hf[i_vert_x, i_vert_y]
     # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
     # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
     slope_x = collider_info.terrain_hf[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_hf[i_hf_x, i_hf_y + i_sub]
     slope_y = collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y + 1] - collider_info.terrain_hf[i_hf_x + i_sub, i_hf_y]
-    normal = qd.Vector([-slope_x, -slope_y, horizontal_scale]).normalized()
+    normal = qd.Vector([-slope_x, -slope_y, xy_scale]).normalized()
     return corners, normal, normal.dot(corners[0, :])
 
 
@@ -1507,9 +1507,9 @@ def func_terrain_height(point: qd.types.vector(3), collider_info: ColliderInfo) 
 
     A point past the samples takes the height of the plane of the nearest triangle.
     """
-    horizontal_scale = collider_info.terrain_scale[0]
-    hf_x = (point[0] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale
-    hf_y = (point[1] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale
+    xy_scale = collider_info.terrain_scale[0]
+    hf_x = (point[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale
+    hf_y = (point[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale
     i_hf_x = qd.max(qd.min(gs.qd_int(qd.floor(hf_x)), collider_info.terrain_rc[0] - 2), 0)
     i_hf_y = qd.max(qd.min(gs.qd_int(qd.floor(hf_y)), collider_info.terrain_rc[1] - 2), 0)
     # The triangles of a cell part along the diagonal from corner (i_hf_x + 1, i_hf_y) to corner (i_hf_x, i_hf_y + 1)
@@ -1946,11 +1946,11 @@ def func_contact_mpr_terrain(
     if not is_return:
         # The samples under the bounds span height-field indices i_hf_x_min..i_hf_x_max along X and
         # i_hf_y_min..i_hf_y_max along Y, both included, leaving no cell when the bounds lie past the last sample
-        horizontal_scale = collider_info.terrain_scale[0]
-        i_hf_x_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale))
-        i_hf_x_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / horizontal_scale))
-        i_hf_y_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale))
-        i_hf_y_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / horizontal_scale))
+        xy_scale = collider_info.terrain_scale[0]
+        i_hf_x_min = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
+        i_hf_x_max = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
+        i_hf_y_min = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
+        i_hf_y_max = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
         # The bounds of the terrain reach one cell past its last sample
         i_hf_x_max = qd.min(collider_info.terrain_rc[0] - 1, i_hf_x_max)
         i_hf_y_max = qd.min(collider_info.terrain_rc[1] - 1, i_hf_y_max)
@@ -1990,8 +1990,8 @@ def func_contact_mpr_terrain(
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
-        extent_x = horizontal_scale * (collider_info.terrain_rc[0] - 1) + tol
-        extent_y = horizontal_scale * (collider_info.terrain_rc[1] - 1) + tol
+        extent_x = xy_scale * (collider_info.terrain_rc[0] - 1) + tol
+        extent_y = xy_scale * (collider_info.terrain_rc[1] - 1) + tol
         is_half_space = (
             is_flat
             and xyz_max_min[3] >= x_origin - tol
@@ -2224,9 +2224,9 @@ def func_contact_mpr_terrain(
                         # of its plane, with the contact midpoint under that plane. This keeps a contact from snapping
                         # to a non-incident face such as an adjacent curved facet or the foot of a step.
                         terrain_pos = contact_pos + 0.5 * penetration * normal
-                        cell_tol = qd.min(tol / horizontal_scale, pruning_tol)
-                        hf_x = (terrain_pos[0] - x_origin) / horizontal_scale
-                        hf_y = (terrain_pos[1] - y_origin) / horizontal_scale
+                        cell_tol = qd.min(tol / xy_scale, pruning_tol)
+                        hf_x = (terrain_pos[0] - x_origin) / xy_scale
+                        hf_y = (terrain_pos[1] - y_origin) / xy_scale
                         face_normal = top_normal
                         face_offset = top_offset
                         is_face_near = qd.abs(top_normal.dot(terrain_pos) - top_offset) <= tol
@@ -2602,18 +2602,14 @@ def func_contact_mpr_terrain(
                         footprint_radius = su.qd_block_max(footprint_radius)
                     # The prism tops joining the patch lie off its plane by the pruning tolerance of their distance from
                     # the contact of the face, which their projection along the normal moves them by at most
-                    footprint_tol = pruning_tol * (footprint_radius + 2.0 * horizontal_scale) + depth_rounding
-                    i_hf_x_lo = qd.max(
-                        gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / horizontal_scale)), i_hf_x_min
-                    )
+                    footprint_tol = pruning_tol * (footprint_radius + 2.0 * xy_scale) + depth_rounding
+                    i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / xy_scale)), i_hf_x_min)
                     i_hf_x_hi = qd.min(
-                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / horizontal_scale)), i_hf_x_max - 1
+                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)), i_hf_x_max - 1
                     )
-                    i_hf_y_lo = qd.max(
-                        gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / horizontal_scale)), i_hf_y_min
-                    )
+                    i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / xy_scale)), i_hf_y_min)
                     i_hf_y_hi = qd.min(
-                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / horizontal_scale)), i_hf_y_max - 1
+                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)), i_hf_y_max - 1
                     )
                     n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo + 1, 0)
                     n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo + 1, 0) * n_patch_cells_y
