@@ -1,0 +1,24 @@
+tests/rigid/test_narrowphase.py
+  s_7d2d38b4a77f7f::t_fc35ab19deed78 329,331-333,454-455,614,616,760-761
+tests/grad/test_rigid_collision.py
+  s_7d2d38b4a77f7f::t_b80d484aed43c2 67-72
+  s_7d2d38b4a77f7f::t_9e385860c2976f 64-65
+  s_7d2d38b4a77f7f::t_34de6fbacde00d 28-29,90,93-94,116,118-119,292,343,346-347,357,360-361,365,368-369,373,376-377,381,384-385,396,399-400
+  s_7d2d38b4a77f7f::t_63aa3bd476ea4a 169,198
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2bdf71fe220d92cd8ccdedcd9233e144bc1aebd4",
+  "prompts": {},
+  "sessions": {
+    "s_7d2d38b4a77f7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81300afd-ec2c-4d2c-a50e-9281873570cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
