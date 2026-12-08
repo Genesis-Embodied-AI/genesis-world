@@ -6,7 +6,6 @@ again the warned items past their deadline and closes those still in violation. 
 """
 
 import argparse
-import collections
 import datetime as dt
 import enum
 import functools
@@ -14,7 +13,6 @@ import json
 import os
 import re
 import subprocess
-import time
 import urllib.parse
 from pathlib import Path
 from typing import NamedTuple
@@ -25,7 +23,6 @@ HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 MARKER = "<!-- guidelines-bot"
 DEADLINE = re.compile(r"<!-- guidelines-bot close-after=(\S+) -->")
-API_REPOS = "https://api.github.com/repos/"
 LABEL = "guidelines violation"
 MAX_DIFF_CHARS = 200_000
 MODEL = "claude-sonnet-5-5"
@@ -38,8 +35,9 @@ PR_TEMPLATE = (
     "[pull request template]"
     "(https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/.github/pull_request_template.md)"
 )
-# Fewer violations of the coding guidelines go unreported, and the code review catches them.
-CODING_VIOLATIONS_FIXABLE = 3
+# A few violations of the coding guidelines go unreported, since the count of Claude is unsteady at that scale, and the
+# code review catches them.
+CODING_VIOLATIONS_UNREPORTED = 3
 
 
 class Severity(enum.StrEnum):
@@ -68,8 +66,9 @@ class Violation(NamedTuple):
     message: str
     """Bullet of the comment on an item that commits the violation."""
     severity: Severity
-    criterion: str
-    """Definition of the violation for Claude, which decides whether the item commits it."""
+    criterion: str | None
+    """Definition of the violation for Claude, which decides whether the item commits it, or None for a violation that
+    the script decides from the facts it fetches."""
 
 
 VIOLATIONS = {
@@ -113,7 +112,7 @@ VIOLATIONS = {
         "pr_issue_not_planned": Violation(
             f"The issue this pull request resolves was closed as not planned, violating the {CONTRIBUTING}",
             Severity.SEVERE,
-            "the only issue it resolves was closed as not planned.",
+            None,
         ),
         "pr_not_accepted": Violation(
             f"Typo, formatting and documentation-only pull requests are not accepted, per the {CONTRIBUTING}",
@@ -168,8 +167,8 @@ class Verdict(NamedTuple):
     outcome: Outcome
     violations: list[str]
     """Ids of the violations found, keys of VIOLATIONS."""
-    coding_violations: int
-    """Count of the violations of the coding guidelines in the added lines of a pull request."""
+    has_coding_violations: bool
+    """Whether the added lines of a pull request break the coding guidelines in more places than go unreported."""
 
 
 def now():
@@ -207,39 +206,6 @@ def bot_login():
     return os.environ.get("GUIDELINES_BOT_LOGIN") or gh_json("api", "user")["login"]
 
 
-def author_profile(login):
-    user = gh_json("api", f"users/{login}")
-    since = (now() - dt.timedelta(days=30)).strftime("%Y-%m-%d")
-    profile = {
-        "account_created_at": user["created_at"],
-        "public_repos": user["public_repos"],
-        "followers": user["followers"],
-        "company": user["company"],
-        "bio": user["bio"],
-    }
-    # Only the repositories of others count, since activity in one's own repositories says nothing about drive-by
-    # reports.
-    for kind in ("issue", "pr"):
-        query = f"search/issues?q=author:{login}+-user:{login}+is:{kind}+created:>={since}&sort=created&order=desc&per_page=100"
-        # The search API allows 30 requests a minute, so a rate-limited query waits out the window once.
-        for i_try in range(2):
-            search = subprocess.run(["gh", "api", query], capture_output=True, text=True)
-            if search.returncode == 0 or "rate limit" not in search.stderr or i_try == 1:
-                break
-            time.sleep(61)
-        # GitHub refuses to search the activity of an account it has flagged.
-        if "cannot be searched" in search.stdout:
-            profile["activity_search"] = "refused by GitHub, which hides the activity of flagged accounts"
-            return profile
-        search.check_returncode()
-        found = json.loads(search.stdout)
-        profile[f"{kind}s_opened_in_others_repos_last_30_days"] = found["total_count"]
-        repos = collections.Counter(i["repository_url"].removeprefix(API_REPOS) for i in found["items"])
-        profile[f"others_repos_with_{kind}s_last_30_days"] = len(repos)
-        profile[f"top_others_repos_with_{kind}s"] = [f"{name} ({count})" for name, count in repos.most_common(8)]
-    return profile
-
-
 def item_context(repo, number, kind):
     # 'gh pr view' and 'gh issue view' fail on genesis-world with a projectCards GraphQL error, so the item is read
     # over REST. Only the comments of its author are kept, since a maintainer's reply is not the contributor's work.
@@ -252,7 +218,6 @@ def item_context(repo, number, kind):
         "author_association": item["author_association"],
         "body": item["body"],
         "author_comments": [c["body"] for c in comments if c["user"]["login"] == author],
-        "author_profile": author_profile(author),
     }
     if kind == "issue":
         return context
@@ -294,48 +259,6 @@ def item_context(repo, number, kind):
     return context
 
 
-def ask_claude(prompt, schema):
-    """Return the verdict of Claude on the prompt, and the usage of the request for the log."""
-    # Without an API key, a local test runs on the Claude Code login of the developer instead.
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        cmd = [
-            "claude",
-            "-p",
-            "--model",
-            MODEL,
-            "--output-format",
-            "json",
-            "--json-schema",
-            json.dumps(schema),
-            "--tools",
-            "",
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-            "--no-session-persistence",
-            "--max-turns",
-            "5",
-        ]
-        claude = subprocess.run(cmd, input=prompt, capture_output=True, text=True, check=True, timeout=900)
-        result = json.loads(claude.stdout)
-        if result.get("is_error"):
-            raise RuntimeError(f"claude failed: {result.get('result')}")
-        return result["structured_output"], f"${result['total_cost_usd']:.2f}"
-
-    response = anthropic.Anthropic().beta.messages.create(
-        model=MODEL,
-        max_tokens=16000,
-        betas=["server-side-fallback-2026-07-01"],
-        fallbacks="default",
-        output_config={"format": {"type": "json_schema", "schema": schema}},
-        messages=[{"role": "user", "content": prompt}],
-    )
-    if response.stop_reason != "end_turn":
-        raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
-    text = next(block.text for block in response.content if block.type == "text")
-    return json.loads(text), f"{response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
-
-
 def review(repo, number, kind):
     context = item_context(repo, number, kind)
     guideline_paths = ["CONTRIBUTING.md", *sorted(REPO_ROOT.glob(".github/ISSUE_TEMPLATE/*.yml"))]
@@ -345,9 +268,11 @@ def review(repo, number, kind):
         f"=== {REPO_ROOT.joinpath(path).relative_to(REPO_ROOT)} ===\n{REPO_ROOT.joinpath(path).read_text()}"
         for path in guideline_paths
     )
+    asked = {
+        k: {violation_id: v for violation_id, v in VIOLATIONS[k].items() if v.criterion is not None} for k in VIOLATIONS
+    }
     criteria = {
-        k: "\n".join(f"- `{violation_id}`: {v.criterion}" for violation_id, v in VIOLATIONS[k].items())
-        for k in VIOLATIONS
+        k: "\n".join(f"- `{violation_id}`: {v.criterion}" for violation_id, v in asked[k].items()) for k in asked
     }
     prompt = (
         (HERE / "guidelines_bot_prompt.md")
@@ -365,26 +290,44 @@ def review(repo, number, kind):
     # injection in the item has nothing to act on, and can only pick violations from the fixed list.
     schema = {
         "type": "object",
-        "required": ["violations", "coding_guidelines_violations"],
+        "required": ["violations", "high_confidence_coding_guidelines_violations"],
         "additionalProperties": False,
         "properties": {
-            "violations": {"type": "array", "items": {"type": "string", "enum": list(VIOLATIONS[kind])}},
-            "coding_guidelines_violations": {"type": "integer"},
+            "violations": {"type": "array", "items": {"type": "string", "enum": list(asked[kind])}},
+            "high_confidence_coding_guidelines_violations": {"type": "integer"},
         },
     }
-    output, usage = ask_claude(prompt, schema)
+    response = anthropic.Anthropic().beta.messages.create(
+        model=MODEL,
+        max_tokens=16000,
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",
+        output_config={"format": {"type": "json_schema", "schema": schema}},
+        messages=[{"role": "user", "content": prompt}],
+    )
+    if response.stop_reason != "end_turn":
+        raise RuntimeError(f"Claude stopped on {response.stop_reason}: {response.stop_details}")
+    output = json.loads(next(block.text for block in response.content if block.type == "text"))
+    usage = f"{response.usage.input_tokens} input and {response.usage.output_tokens} output tokens"
     violations = list(dict.fromkeys(output["violations"]))
-    coding_violations = output["coding_guidelines_violations"] if kind == "pr" else 0
+    if kind == "pr":
+        issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
+        if not issues and "pr_no_issue" not in violations:
+            violations.append("pr_no_issue")
+        if issues and all(issue["state_reason"] == "not_planned" for issue in issues):
+            violations.append("pr_issue_not_planned")
+    coding_violations = output["high_confidence_coding_guidelines_violations"]
+    has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
     severities = {VIOLATIONS[kind][v].severity for v in violations}
     if Severity.SEVERE in severities:
         outcome = Outcome.CLOSE
-    elif Severity.FIXABLE in severities or coding_violations >= CODING_VIOLATIONS_FIXABLE:
+    elif Severity.FIXABLE in severities:
         outcome = Outcome.WARN
-    elif violations:
+    elif violations or has_coding_violations:
         outcome = Outcome.NEEDS_CHANGES
     else:
         outcome = Outcome.PASS
-    return Verdict(outcome, violations, coding_violations), usage
+    return Verdict(outcome, violations, has_coding_violations), usage
 
 
 def render(kind, verdict, deadline):
@@ -396,9 +339,6 @@ def render(kind, verdict, deadline):
     is_close = verdict.outcome == Outcome.CLOSE
     violations = [v for v in verdict.violations if not is_close or VIOLATIONS[kind][v].severity != Severity.MINOR]
     bullets = [f"- {VIOLATIONS[kind][v].message}." for v in violations]
-    count = verdict.coding_violations if verdict.coding_violations >= CODING_VIOLATIONS_FIXABLE else 0
-    if count:
-        bullets.append(f"- {count} violations of the {CODING}.")
     if is_close:
         # An item closes for a severe violation, or for fixable ones still there past the deadline of its warning.
         if any(VIOLATIONS[kind][v].severity == Severity.SEVERE for v in verdict.violations):
@@ -409,13 +349,17 @@ def render(kind, verdict, deadline):
             )
         footer = f"Please be considerate of our community. {noun.capitalize()}s are welcome as long as they follow the guidelines."
         return "\n".join([f"{MARKER} -->", headline, "", *bullets, "", footer])
-    total = len(verdict.violations) + count
-    lines = [
-        f"{MARKER} -->",
-        f"This {noun} has {total} violation{'s' * (total > 1)} of contributor guidelines:",
-        "",
-        *bullets,
-    ]
+    total = len(verdict.violations)
+    lines = [f"{MARKER} -->"]
+    if total:
+        lines += [f"This {noun} has {total} violation{'s' * (total > 1)} of contributor guidelines:", "", *bullets, ""]
+    if verdict.has_coding_violations:
+        lines += [
+            f"The added code {'also ' * bool(total)}appears to break the {CODING} in several places. The automated "
+            "reviews of cubic and Codex on this pull request point them out.",
+            "",
+        ]
+    lines.pop()
     if verdict.outcome == Outcome.WARN:
         hours = max(round((deadline - now()).total_seconds() / 3600), 1)
         warning = f"This is a warning that your {noun} will be closed in {hours} hour{'s' * (hours != 1)} if the "
@@ -494,12 +438,14 @@ def review_item(repo, number, include_collaborators, dry_run, grace):
     item = gh_json("api", f"repos/{repo}/issues/{number}")
     kind = "pr" if "pull_request" in item else "issue"
     author = item["user"]["login"]
+    # The items opened before the bot started were never held to these rules, so it refuses to run without the date.
     since = os.environ.get("GUIDELINES_BOT_SINCE")
+    if not since:
+        raise SystemExit("Set GUIDELINES_BOT_SINCE to the time the bot starts, e.g. 2026-12-08T00:00:00Z")
     if item["state"] != "open" or item.get("draft") or item["user"]["type"] == "Bot":
         print(f"#{number}: skipped, closed, draft or opened by a bot")
         return
-    # The items opened before the bot started were never held to these rules.
-    if since and item["created_at"] < since:
+    if item["created_at"] < since:
         print(f"#{number}: skipped, opened before {since}")
         return
     if is_collaborator(repo, author) and not include_collaborators:
