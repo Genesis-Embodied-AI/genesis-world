@@ -104,8 +104,12 @@ def gh_json(*args):
 @functools.cache
 def is_collaborator(repo, login):
     # The association of an item misses the organization members whose membership is private, so the collaborator
-    # list is asked of the API instead.
-    return subprocess.run(["gh", "api", f"repos/{repo}/collaborators/{login}"], capture_output=True).returncode == 0
+    # list is asked of the API instead. It answers 404 for a user who is no collaborator, and any other failure is
+    # raised, so that an outage never strips a collaborator of the exemption.
+    check = subprocess.run(["gh", "api", f"repos/{repo}/collaborators/{login}"], capture_output=True, text=True)
+    if check.returncode != 0 and "HTTP 404" not in check.stderr:
+        check.check_returncode()
+    return check.returncode == 0
 
 
 @functools.cache
@@ -127,7 +131,7 @@ def author_profile(login):
     # Only the repositories of others count, since activity in one's own repositories says nothing about drive-by
     # reports.
     for kind in ("issue", "pr"):
-        query = f"search/issues?q=author:{login}+-user:{login}+is:{kind}+created:>={since}&per_page=100"
+        query = f"search/issues?q=author:{login}+-user:{login}+is:{kind}+created:>={since}&sort=created&order=desc&per_page=100"
         # The search API allows 30 requests a minute, so a rate-limited query waits out the window once.
         for i_try in range(2):
             search = subprocess.run(["gh", "api", query], capture_output=True, text=True)
@@ -163,11 +167,12 @@ def item_context(repo, number, kind):
     }
     if kind == "issue":
         return context
-    try:
-        diff = gh("api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff")
-    except subprocess.CalledProcessError:
-        # GitHub refuses to render the diff of a pull request that changes more than 300 files.
-        diff = "[diff too large for GitHub to render]"
+    # GitHub answers 406 for the diff of a pull request that changes more than 300 files.
+    fetch = ["gh", "api", f"repos/{repo}/pulls/{number}", "-H", "Accept: application/vnd.github.diff"]
+    diff_request = subprocess.run(fetch, capture_output=True, text=True)
+    if diff_request.returncode != 0 and "HTTP 406" not in diff_request.stderr:
+        diff_request.check_returncode()
+    diff = diff_request.stdout if diff_request.returncode == 0 else "[diff too large for GitHub to render]"
     if len(diff) > MAX_DIFF_CHARS:
         diff = diff[:MAX_DIFF_CHARS] + f"\n[diff truncated after {MAX_DIFF_CHARS} characters]"
     context["diff"] = diff
@@ -432,6 +437,10 @@ def close_overdue(repo, dry_run):
         except (subprocess.CalledProcessError, RuntimeError) as error:
             print(f"#{number}: review failed, retried on the next run: {error}")
             failed.append(number)
+            continue
+        # An item updated during the review gets a review of its own from the workflow run of that update.
+        if gh_json("api", f"repos/{repo}/issues/{number}")["updated_at"] != item["updated_at"]:
+            print(f"#{number}: updated during the review, left to the review of that update")
             continue
         if verdict.outcome == "warn":
             verdict = verdict._replace(outcome="close")
