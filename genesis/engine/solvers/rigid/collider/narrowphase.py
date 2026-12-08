@@ -2057,11 +2057,11 @@ def func_contact_mpr_terrain(
         # undefined under the fast math the kernels compile with.
         DEPTH_FAR = qd.static(1e10)
         for i_pass in range(N_PASSES):
-            depth_best = gs.qd_float(-qd.math.inf)
-            i_prism_best = n_prisms
-            normal_best = qd.Vector.zero(gs.qd_float, 3)
-            contact_pos_best = qd.Vector.zero(gs.qd_float, 3)
-            plane_best = qd.Vector.zero(gs.qd_float, 4)
+            depth_lane = gs.qd_float(-qd.math.inf)
+            i_prism_lane = n_prisms
+            normal_lane = qd.Vector.zero(gs.qd_float, 3)
+            contact_pos_lane = qd.Vector.zero(gs.qd_float, 3)
+            plane_lane = qd.Vector.zero(gs.qd_float, 4)
             for i_try in range(2):
                 # Every held contact is tested in turn by every lane, which reads its rows by a static unroll that keeps
                 # them in registers on GPU (see su.qd_lane_local_get)
@@ -2093,11 +2093,11 @@ def func_contact_mpr_terrain(
                                 held_prism[j] = n_prisms
                             if not is_found and held_prism[j] < n_prisms:
                                 is_found = True
-                                depth_best = held_depth[j]
-                                i_prism_best = held_prism[j]
-                                normal_best = held_normal[j, :]
-                                contact_pos_best = held_pos[j, :]
-                                plane_best = held_plane[j, :]
+                                depth_lane = held_depth[j]
+                                i_prism_lane = held_prism[j]
+                                normal_lane = held_normal[j, :]
+                                contact_pos_lane = held_pos[j, :]
+                                plane_lane = held_plane[j, :]
                 n_con_tested = n_con
                 is_scanning = i_try == 0 and not is_found and has_dropped
                 is_any_scanning = is_scanning
@@ -2326,32 +2326,31 @@ def func_contact_mpr_terrain(
                     has_dropped = n_found > N_HELD
 
             # The deepest contact of the block, a tie going to the lowest prism whatever the number of lanes
-            i_prism_win = i_prism_best
+            i_prism_best = i_prism_lane
             if qd.static(block_dim > 1):
-                depth_max = su.qd_block_max(depth_best)
-                i_prism_tie = qd.select(depth_best >= depth_max, i_prism_best, n_prisms)
-                i_prism_win = su.qd_block_min(i_prism_tie)
-            is_searching = i_prism_win < n_prisms
+                depth_max = su.qd_block_max(depth_lane)
+                i_prism_best = su.qd_block_min(qd.select(depth_lane >= depth_max, i_prism_lane, n_prisms))
+            is_searching = i_prism_best < n_prisms
             if is_searching:
-                i_lane = i_prism_win % block_dim
-                normal_win = normal_best
-                contact_pos_win = contact_pos_best
-                plane_win = plane_best
-                penetration_win = depth_best
+                i_lane = i_prism_best % block_dim
+                normal_best = normal_lane
+                contact_pos_best = contact_pos_lane
+                plane_best = plane_lane
+                penetration_best = depth_lane
                 if qd.static(block_dim > 1):
-                    penetration_win = su.qd_block_shuffle(depth_best, i_lane)
-                    normal_win = qd.Vector([su.qd_block_shuffle(normal_best[k], i_lane) for k in qd.static(range(3))])
-                    contact_pos_win = qd.Vector(
-                        [su.qd_block_shuffle(contact_pos_best[k], i_lane) for k in qd.static(range(3))]
+                    penetration_best = su.qd_block_shuffle(depth_lane, i_lane)
+                    normal_best = qd.Vector([su.qd_block_shuffle(normal_lane[k], i_lane) for k in qd.static(range(3))])
+                    contact_pos_best = qd.Vector(
+                        [su.qd_block_shuffle(contact_pos_lane[k], i_lane) for k in qd.static(range(3))]
                     )
-                    plane_win = qd.Vector([su.qd_block_shuffle(plane_best[k], i_lane) for k in qd.static(range(4))])
-                if plane_win[0] ** 2 + plane_win[1] ** 2 + plane_win[2] ** 2 < 0.25:
-                    penetration_win = penetration_win + edge_rank_offset
+                    plane_best = qd.Vector([su.qd_block_shuffle(plane_lane[k], i_lane) for k in qd.static(range(4))])
+                if plane_best[0] ** 2 + plane_best[1] ** 2 + plane_best[2] ** 2 < 0.25:
+                    penetration_best = penetration_best + edge_rank_offset
 
                 # The first contact on a face spans the patch of that face, the part of geom A under its plane over the
                 # prism tops in that plane, its corners standing for it. The samples follow directions fixed to geom A.
-                normal_0 = qd.Vector([plane_win[0], plane_win[1], plane_win[2]])
-                origin = contact_pos_win
+                normal_0 = qd.Vector([plane_best[0], plane_best[1], plane_best[2]])
+                origin = contact_pos_best
                 n_dirs = 0
                 axis_0 = qd.Vector.zero(gs.qd_float, 3)
                 axis_1 = qd.Vector.zero(gs.qd_float, 3)
@@ -2432,7 +2431,7 @@ def func_contact_mpr_terrain(
                                 collider_config,
                             )
                             point = point - capsule_radius * (direction + normal_0)
-                            is_under = plane_win[3] - normal_0.dot(point) >= -depth_rounding
+                            is_under = plane_best[3] - normal_0.dot(point) >= -depth_rounding
                             if is_under:
                                 slope_in = slope
                                 has_sample = 1
@@ -2593,7 +2592,7 @@ def func_contact_mpr_terrain(
                         n_outline = n_outlines[0] if i_k < n_piece_max else n_outlines[1]
                         if i_k < 2 * n_piece_max and i_k % n_piece_max < n_outline:
                             point = su.qd_lane_local_get(outlines, i_row, block_dim)
-                            point = point + (plane_win[3] - normal_0.dot(point)) * normal_0
+                            point = point + (plane_best[3] - normal_0.dot(point)) * normal_0
                             x_lo = qd.min(x_lo, point[0])
                             x_hi = qd.max(x_hi, point[0])
                             y_lo = qd.min(y_lo, point[1])
@@ -2629,7 +2628,7 @@ def func_contact_mpr_terrain(
                     triangle_face = qd.Matrix.zero(gs.qd_float, 3, 2)
                     # The face of the terrain the points of the pieces lie over, which their depth is measured to
                     face_normal = normal_0
-                    face_offset = plane_win[3]
+                    face_offset = plane_best[3]
                     is_joined = True
                     if not is_half_space:
                         i_cell = i_prism // 2
@@ -2649,16 +2648,16 @@ def func_contact_mpr_terrain(
                         triangle_center = (triangle[0, :] + triangle[1, :] + triangle[2, :]) / 3.0
                         center_offset = triangle_center - origin
                         center_along = (center_offset - center_offset.dot(normal_0) * normal_0).norm()
-                        center_gap = qd.abs(plane_win[3] - normal_0.dot(triangle_center))
+                        center_gap = qd.abs(plane_best[3] - normal_0.dot(triangle_center))
                         is_joined = (
                             top_normal.dot(normal_0) > normal_cos_tol
                             and center_gap <= pruning_tolerance * center_along + depth_rounding
                         )
                         if is_joined:
-                            midpoint = 0.5 * (triangle_center + contact_pos_win)
+                            midpoint = 0.5 * (triangle_center + contact_pos_best)
                             height_mid = func_terrain_height(midpoint, collider_info)
                             terrain_mid = qd.Vector([midpoint[0], midpoint[1], height_mid])
-                            is_joined = normal_0.dot(terrain_mid) - plane_win[3] > -penetration_win
+                            is_joined = normal_0.dot(terrain_mid) - plane_best[3] > -penetration_best
                         for i_p in qd.static(range(3)):
                             corner_offset = triangle[i_p, :] - origin
                             triangle_face[i_p, 0] = corner_offset.dot(axis_0)
@@ -2740,7 +2739,7 @@ def func_contact_mpr_terrain(
                 # contact of a point sits half its depth under it, so that the contacts lie along the normal at half
                 # the depths of their points.
                 deepest_offset = point_deepest - origin
-                deepest_depth = plane_win[3] - normal_0.dot(point_deepest)
+                deepest_depth = plane_best[3] - normal_0.dot(point_deepest)
                 deepest_u = deepest_offset.dot(axis_0)
                 deepest_v = deepest_offset.dot(axis_1)
                 # The vertices of the patch in the plane of the face, and their depths, spread over the lanes like it
@@ -2842,10 +2841,10 @@ def func_contact_mpr_terrain(
                         # as a wall, as long as it presses it at all: a contact of no depth touching a prism along a
                         # wall between two cells carries no load, along a normal no face has
                         if not is_deepest_on_face and n_points_face == 0:
-                            normal = normal_win
-                            depth = penetration_win
-                            point = contact_pos_win - 0.5 * depth * normal_win
-                            is_added = penetration_win > depth_rounding
+                            normal = normal_best
+                            depth = penetration_best
+                            point = contact_pos_best - 0.5 * depth * normal_best
+                            is_added = penetration_best > depth_rounding
                     if is_added:
                         contact_pos = point + 0.5 * depth * normal
                         candidate = qd.Vector(
@@ -2856,8 +2855,8 @@ def func_contact_mpr_terrain(
                         su.qd_lane_slot_write(candidates, n_candidates, candidate, tid, block_dim)
                         n_candidates = n_candidates + 1
                         n_points_face = n_points_face + 1
-                su.qd_lane_slot_write(contacts_pos, n_con, contact_pos_win, tid, block_dim)
-                su.qd_lane_slot_write(contacts_plane, n_con, plane_win, tid, block_dim)
+                su.qd_lane_slot_write(contacts_pos, n_con, contact_pos_best, tid, block_dim)
+                su.qd_lane_slot_write(contacts_plane, n_con, plane_best, tid, block_dim)
                 n_con = n_con + 1
                 if n_con >= N_PASSES:
                     is_searching = False
