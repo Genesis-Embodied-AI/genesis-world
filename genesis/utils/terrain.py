@@ -6,7 +6,6 @@ import fast_simplification
 import trimesh
 
 import genesis as gs
-from genesis.options.terrain import HeightFieldGrid
 
 from .mesh import Y_UP_TRANSFORM, load_trimesh
 
@@ -23,14 +22,13 @@ def parse_terrain(morph: "gs.morphs.Terrain", surface):
     heights : np.ndarray
         The height (m) of every sample of the grid, one row per sample along x.
     """
-    x, y = np.meshgrid(*(np.arange(n) * morph.cell_size for n in morph._n_samples), indexing="ij")
-    grid = HeightFieldGrid(x, y, morph.cell_size)
+    grid = morph.grid
     seed = morph.seed if morph.seed is not None else np.random.randint(2**31)
     heights = morph.height_field.sample(grid, np.random.default_rng(seed))
-    if heights.shape != x.shape:
+    if heights.shape != grid.x.shape:
         gs.raise_exception(
             f"{type(morph.height_field).__name__} sampled heights of shape {heights.shape} on a grid of shape "
-            f"{x.shape}."
+            f"{grid.x.shape}."
         )
     # A copy of its own, since the sampler may return a buffer the caller keeps writing, and torch takes no array of
     # negative strides, such as a flipped height map

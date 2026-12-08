@@ -1344,8 +1344,9 @@ class Terrain(Morph):
         Whether to batch fixed vertices. This will allow setting env-specific poses to fixed geometries, at the cost of
         significantly increasing memory usage. Default to false. **This is only used for RigidEntity.**
     size : tuple of float, optional
-        The extent (m) of the terrain along x and y, each a multiple of 'cell_size'. Defaults to the extent of
-        the samples of a ``SampledHeightField``, and to (36.0, 36.0) otherwise.
+        The extent (m) of the terrain along x and y, each a multiple of 'cell_size', and of the tile side for a
+        ``TiledHeightField``. Defaults to the extent of the samples of a ``SampledHeightField``, and to (36.0, 36.0)
+        otherwise.
     cell_size : float, optional
         The distance (m) between two neighbouring samples. A finer grid follows the height field more closely, at the
         cost of memory and collision checking growing with the number of samples. Defaults to 0.25.
@@ -1362,7 +1363,6 @@ class Terrain(Morph):
     batch_fixed_verts: StrictBool = False
     size: PositiveVec2FType | None = None
     cell_size: PositiveFloat = 0.25
-    vertical_scale: PositiveFloat = 0.005
     uv_scale: PositiveFloat = 1.0
     height_field: terrain.HeightField = Field(
         default_factory=lambda: terrain.TiledHeightField(
@@ -1376,6 +1376,8 @@ class Terrain(Morph):
     seed: NonNegativeInt | None = 0
 
     _size_default: ClassVar[tuple[float, float]] = (36.0, 36.0)
+    # The unit of the heights of an array 'height_field' when 'vertical_scale' is not given
+    _vertical_scale_default: ClassVar[float] = 0.005
 
     @model_validator(mode="before")
     @classmethod
@@ -1388,6 +1390,8 @@ class Terrain(Morph):
             if value is not None:
                 gs.logger.warning(f"'{name}' is deprecated, the terrain being sampled from 'seed'.")
         # 'from_stored' was a deprecated alias of 'name'
+        if terrain_name is not None and from_stored is not None and terrain_name != from_stored:
+            gs.raise_exception("'from_stored' and 'name' cannot both be set to different values.")
         terrain_name = terrain_name or from_stored
         if data.pop("randomize", False):
             gs.logger.warning("'randomize' is deprecated. Use 'seed=None' instead.")
@@ -1400,7 +1404,7 @@ class Terrain(Morph):
             if "cell_size" in data:
                 gs.raise_exception("'horizontal_scale' is a deprecated alias of 'cell_size', so give only one of them.")
             data["cell_size"] = data.pop("horizontal_scale")
-        vertical_scale = data.get("vertical_scale")
+        vertical_scale = data.pop("vertical_scale", None)
         if vertical_scale is not None:
             gs.logger.warning("'vertical_scale' is deprecated. Give every height in meters instead.")
         height_field = data.get("height_field")
@@ -1412,7 +1416,7 @@ class Terrain(Morph):
             )
             heights = terrain.SampledHeightField(heights=height_field).heights
             data["height_field"] = terrain.SampledHeightField(
-                heights=(vertical_scale or cls.model_fields["vertical_scale"].default) * heights
+                heights=(vertical_scale or cls._vertical_scale_default) * heights
             )
         subterrain_keys = ("n_subterrains", "subterrain_size", "subterrain_types", "subterrain_parameters")
         if any(key in data for key in subterrain_keys):
@@ -1479,7 +1483,7 @@ class Terrain(Morph):
                 unknown_parameters = sorted(set(parameters) - parameters_known)
                 if unknown_parameters:
                     gs.logger.warning(
-                        f"Ignoring the parameters {unknown_parameters} of '{name}', which it does not take."
+                        f"Ignoring the parameters {unknown_parameters} of '{name}', which the deprecated subterrains do not take."
                     )
                 height_fields_by_type[name] = height_field_cls(
                     **{key: value for key, value in parameters.items() if key in parameters_known}
@@ -1500,7 +1504,7 @@ class Terrain(Morph):
             size = self.size or self._size_default
             if not all(mu.is_approx_multiple(size_axis, self.cell_size) for size_axis in size):
                 gs.raise_exception(f"'size' ({size}) is no multiple of 'cell_size' ({self.cell_size}).")
-        self.height_field.check(self._n_samples, self.cell_size)
+        self.height_field.check(self.grid)
 
     @property
     def horizontal_scale(self) -> float:
@@ -1508,10 +1512,14 @@ class Terrain(Morph):
         return self.cell_size
 
     @property
-    def _n_samples(self) -> tuple[int, int]:
+    def grid(self) -> terrain.HeightFieldGrid:
+        """The grid the height field is sampled on, its origin at a corner of the terrain."""
         if self.size is None and isinstance(self.height_field, terrain.SampledHeightField):
-            return self.height_field.heights.shape
-        return tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size or self._size_default)
+            n_samples = self.height_field.heights.shape
+        else:
+            n_samples = tuple(round(size_axis / self.cell_size) + 1 for size_axis in self.size or self._size_default)
+        x, y = np.meshgrid(*(self.cell_size * np.arange(n) for n in n_samples), indexing="ij")
+        return terrain.HeightFieldGrid(x, y, self.cell_size)
 
 
 class USD(FileMorph):

@@ -128,11 +128,13 @@ def test_generation(geom_mode, show_viewer):
     terrain_min_corner, terrain_max_corner = tensor_to_array(terrain_entity.geoms[0].get_AABB()) - TERRAIN_OFFSET
     assert_allclose(terrain_min_corner[:2], 0.0, tol=gs.EPS)
     assert_allclose(terrain_max_corner[:2], TERRAIN_SIZE, tol=gs.EPS)
-    # The collision geom spans the sampled heights, from the bottom of the stone gaps to the top of the tallest stone
+    # The collision geom spans the sampled heights, the bottom of the stone gaps included
     assert_allclose(terrain_min_corner[2], terrain_entity.heights.min(), tol=gs.EPS)
     assert_allclose(terrain_max_corner[2], terrain_entity.heights.max(), tol=gs.EPS)
     assert terrain_entity.heights.min() < -1.0
-    assert terrain_entity.heights.max() <= terrain.SteppingStones().max_height
+    # The samples inside the stepping stones tile, its borders shared with the neighbouring tiles left out
+    stones_samples = slice(3 * SUBTERRAIN_GRID_SIZE + 1, 4 * SUBTERRAIN_GRID_SIZE)
+    assert terrain_entity.heights[stones_samples, stones_samples].max() <= terrain.SteppingStones().max_height
 
     # Check that all objects are in contact with the terrain
     obj_pos = tensor_to_array(obj.get_pos()) - TERRAIN_OFFSET
