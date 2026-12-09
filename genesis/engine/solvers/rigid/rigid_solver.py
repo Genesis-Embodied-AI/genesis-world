@@ -3547,8 +3547,10 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             )
         # The size of each link, which scales the arrows of its contacts, computed once they are first drawn
         self._links_init_aabb_size: torch.Tensor | None = None
-        # The arrows of the external forces, made as they are first drawn
+        # The arrows of the external forces, made once an external force is applied
         self._external_forces_marker: Arrows | None = None
+        self._external_forces_tracker = solver.changelog.track(solver.dyn_state.links.cfrc_input_vel)
+        self._external_forces_tracker.pull()
         # The arrows of the normals and of the forces of the contacts, made as they are first drawn
         self._contacts_markers: tuple[Arrows, Arrows] | None = None
         # The changes of the solver since the arrows were last drawn
@@ -3818,8 +3820,14 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         # The arrows show the external wrench of the links as it stands, that of the last step until the next
         # application or step (see 'ChangeLog.mark_stale'). It is about the center of mass of the kinematic tree of each
         # link, stored negated (see func_apply_link_external_wrench).
-        if solver.options.vis.external_forces:
-            if self._external_forces_marker is None:
+        if solver.options.vis.external_forces and (
+            self._external_forces_marker is not None or self._external_forces_tracker.is_modified()
+        ):
+            links = solver.dyn_state.links
+            force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
+            force_sqr = (force * force).sum(dim=-1, keepdim=True)
+            is_active = force_sqr[..., 0] > gs.EPS
+            if self._external_forces_marker is None and is_active.any():
                 vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
                 self._external_forces_marker = Arrows(
                     vec,
@@ -3829,21 +3837,21 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     torch.zeros(vec.shape[:-1], dtype=torch.bool, device=gs.device),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT)},
                 )
-            # Each force points at the point of its line of action nearest the origin of its link, its moment about the
-            # center of mass of the kinematic tree being moved there first. A pure torque draws no arrow.
-            links = solver.dyn_state.links
-            links_pos = qd_to_torch(links.pos, envs_idx, transpose=True)
-            links_root_com = qd_to_torch(links.root_COM, envs_idx, transpose=True)
-            force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
-            torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
-            torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
-            force_sqr = (force * force).sum(dim=-1, keepdim=True)
-            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
-            vec = force * solver.options.vis.contact_force_scale
-            self._external_forces_marker.pos[envs_idx] = links_pos + arm - vec
-            self._external_forces_marker.vec[envs_idx] = vec
-            self._external_forces_marker.is_active[envs_idx] = force_sqr[..., 0] > gs.EPS
-            markers.append(self._external_forces_marker)
+            if self._external_forces_marker is not None:
+                # Each force points at the point of its line of action nearest the origin of its link, its moment about
+                # the center of mass of the kinematic tree being moved there first. A pure torque draws no arrow.
+                links_pos = qd_to_torch(links.pos, envs_idx, transpose=True)
+                links_root_com = qd_to_torch(links.root_COM, envs_idx, transpose=True)
+                torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
+                torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
+                arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
+                vec = force * solver.options.vis.contact_force_scale
+                self._external_forces_marker.pos[envs_idx] = links_pos + arm - vec
+                self._external_forces_marker.vec[envs_idx] = vec
+                self._external_forces_marker.is_active[envs_idx] = is_active
+                markers.append(self._external_forces_marker)
+            elif len(envs_idx) == solver.n_envs_:
+                self._external_forces_tracker.pull()
         if self._geoms_is_contact_shown is None:
             return tuple(markers)
 

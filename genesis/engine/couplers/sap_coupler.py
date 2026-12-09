@@ -3112,8 +3112,11 @@ def func_compute_link_wrench(
         for k in qd.static(range(6)):
             wrench[k] = su.qd_block_sum(wrench[k])
         if qd.static(op == VertexDofOp.GRADIENT):
-            for k, l in qd.static(qd.ndrange(6, 6)):
-                hessian[k, l] = su.qd_block_sum(hessian[k, l])
+            for k in qd.static(range(6)):
+                for l in qd.static(range(k, 6)):
+                    hessian[k, l] = su.qd_block_sum(hessian[k, l])
+                    if qd.static(l > k):
+                        hessian[l, k] = hessian[k, l]
     if qd.static(op == VertexDofOp.GRADIENT):
         if i_lane == 0 and envs_is_active[i_b]:
             sap_state.constraint_order.links_wrench_hessian[i_l * N_SHARES + i_w, i_b] = hessian
@@ -3278,8 +3281,11 @@ def func_update_envs_active(
                                             if i_e_c == i_e:
                                                 A = A + H
                     if qd.static(N_LANES > 1):
-                        for k, l in qd.static(qd.ndrange(6, 6)):
-                            A[k, l] = su.qd_block_sum(A[k, l])
+                        for k in qd.static(range(6)):
+                            for l in qd.static(range(k, 6)):
+                                A[k, l] = su.qd_block_sum(A[k, l])
+                                if qd.static(l > k):
+                                    A[l, k] = A[k, l]
                     if i_lane == 0:
                         # The inertia of the rigid motions, from the moments of the vertices about x_ref
                         mass = sap_state.fem_coarse.mass[i_e, i_b]
