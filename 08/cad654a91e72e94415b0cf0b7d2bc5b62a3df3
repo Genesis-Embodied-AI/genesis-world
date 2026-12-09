@@ -1,0 +1,27 @@
+genesis/utils/mesh.py
+  s_fda14aa83cb99b::t_b3205d0eb69d1b 1395
+genesis/engine/entities/rigid_entity/description.py
+  s_fda14aa83cb99b::t_b3205d0eb69d1b 761
+genesis/engine/scene.py
+  s_fda14aa83cb99b::t_b3205d0eb69d1b 1463
+genesis/vis/rasterizer_context.py
+  s_fda14aa83cb99b::t_b3205d0eb69d1b 728,730
+genesis/engine/mesh.py
+  s_fda14aa83cb99b::t_b3205d0eb69d1b 678
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "08cad654a91e72e94415b0cf0b7d2bc5b62a3df3",
+  "prompts": {},
+  "sessions": {
+    "s_fda14aa83cb99b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25d07-9d7c-75a1-9e43-f30f4989f5f1",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
