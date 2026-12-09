@@ -1767,16 +1767,16 @@ def transform_arrows_verts(starts, vecs, radii, is_active=None):
     vecs_f32 = vecs.astype(np.float32, copy=False)
     lengths = np.linalg.norm(vecs_f32, axis=-1)
     # Hide arrows whose shaft is shorter than their diameter, head included
-    active = lengths > np.maximum(np.float32(2.0) * r, np.float32(gs.EPS))
+    active = lengths > np.maximum(2.0 * r, gs.EPS)
     if is_active is not None:
         active = active & is_active
 
     # Collapse inactive arrows to zero size at an active arrow's start so bounds and centroids stay invariant to
     # buffer padding; move to nowhere only when the whole environment has no active arrows.
-    l_body_g = np.where(active, lengths, np.float32(0.0))
-    l_head_g = np.where(active, l_head, np.float32(0.0))
-    r_body_g = np.where(active, r, np.float32(0.0))
-    r_head_g = np.where(active, r_head, np.float32(0.0))
+    l_body_g = np.where(active, lengths, 0.0)
+    l_head_g = np.where(active, l_head, 0.0)
+    r_body_g = np.where(active, r, 0.0)
+    r_head_g = np.where(active, r_head, 0.0)
     starts_f32 = starts.astype(np.float32, copy=False)
     fallback_pos = np.where(
         active.any(axis=1)[:, None],
@@ -1831,15 +1831,15 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None, up=Non
     vecs_f32 = vecs.astype(np.float32, copy=False)
     norms = np.linalg.norm(vecs_f32, axis=-1)
     # Hide rings whose radius is smaller than their tube diameter, head and axis included
-    active = norms > np.maximum(np.float32(2.0) * r, np.float32(gs.EPS))
+    active = norms > np.maximum(2.0 * r, gs.EPS)
     if is_active is not None:
         active = active & is_active
 
     r_eff = np.minimum(r, 0.15 * norms)
     # Collapse inactive arrows to zero size at an active arrow's center so bounds and centroids stay invariant to
     # buffer padding; move to nowhere only when the whole environment has no active arrows.
-    norms_g = np.where(active, norms, np.float32(0.0))
-    r_g = np.where(active, r_eff, np.float32(0.0))
+    norms_g = np.where(active, norms, 0.0)
+    r_g = np.where(active, r_eff, 0.0)
     centers_f32 = centers.astype(np.float32, copy=False)
     fallback_pos = np.where(
         active.any(axis=1)[:, None],
@@ -1850,8 +1850,8 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None, up=Non
     R = gu.z_up_to_R(vecs_f32)
     if up is not None:
         up_f32 = up.astype(np.float32, copy=False)
-        vecs_unit = vecs_f32 / np.maximum(norms[..., None], np.float32(gs.EPS))
-        has_up = np.linalg.norm(np.cross(up_f32, vecs_unit), axis=-1) > np.float32(gs.EPS)
+        vecs_unit = vecs_f32 / np.maximum(norms[..., None], gs.EPS)
+        has_up = np.linalg.norm(np.cross(up_f32, vecs_unit), axis=-1) > gs.EPS
         if has_up.any():
             R_up = gu.z_up_to_R(vecs_f32, up=up_f32)
             R = np.where(has_up[..., None, None], R_up, R)
