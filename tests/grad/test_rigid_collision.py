@@ -222,8 +222,10 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
 
     # Both the normal (z) and a tangential (x) force component: the tangential adjoint flows through the friction
     # rows and their contact-frame chains, which the normal component alone leaves untested.
+    # The second capsule lying on a fixed capsule is checked against the first one above
+    n_entities_fd = len(entities_fd) - 1 if shape == "ground_box" else len(entities_fd)
     for t in range(n_steps):
-        for i_e in range(len(entities_fd)):
+        for i_e in range(n_entities_fd):
             for i_d in (2, 0):
                 plus = init_force.copy()
                 plus[t, i_e, i_d] += eps

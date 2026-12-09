@@ -501,7 +501,7 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
     for cap_low in caps_low:
         contacts_pair = cap_low.get_contacts()
         assert len(contacts_pair["geom_a"]) > 0
-        assert_allclose(contacts_pair["penetration"], 0.05, atol=ANALYTICAL_PEN_TOL)
+        assert_allclose(contacts_pair["penetration"], 0.05, atol=2e-7)
         assert_allclose(contacts_pair["normal"][..., 2].abs(), 1.0, atol=ANALYTICAL_NORMAL_TOL)
 
 
