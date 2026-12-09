@@ -481,16 +481,8 @@ class ParticleEntity(Entity):
         morph = self._morph
 
         match morph:
-            case gs.morphs.Box():
-                return "box"
-            case gs.morphs.Sphere():
-                return "sphere"
-            case gs.morphs.Cylinder():
-                return "cylinder"
-            case gs.morphs.Capsule():
-                return "capsule"
-            case gs.morphs.Ellipsoid():
-                return "ellipsoid"
+            case gs.morphs.Primitive():
+                return morph._identifier()
             case gs.morphs.Mesh():
                 return Path(morph.file).stem
             case gs.morphs.Nowhere():

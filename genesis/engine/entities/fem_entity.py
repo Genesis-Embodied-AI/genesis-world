@@ -623,16 +623,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
         morph = self._morph
 
         match morph:
-            case gs.morphs.Box():
-                return "fem_box"
-            case gs.morphs.Sphere():
-                return "fem_sphere"
-            case gs.morphs.Cylinder():
-                return "fem_cylinder"
-            case gs.morphs.Capsule():
-                return "fem_capsule"
-            case gs.morphs.Ellipsoid():
-                return "fem_ellipsoid"
+            case gs.morphs.Primitive():
+                return f"fem_{morph._identifier()}"
             case gs.morphs.Mesh():
                 return f"fem_{Path(morph.file).stem}"
             case _:
