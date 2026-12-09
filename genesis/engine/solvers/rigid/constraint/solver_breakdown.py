@@ -214,10 +214,8 @@ def _func_islands_linesearch_and_apply(
     _K = qd.static(32)
     _B = constraint_state.grad.shape[1]
     qd.loop_config(name="islands_linesearch", block_dim=_K)
-    for i_flat in range(_B * _K):
-        tid = i_flat % _K
-        i_b = i_flat // _K
-        if i_flat == 0:
+    for i_b, tid in qd.ndrange(_B, _K):
+        if i_b == 0 and tid == 0:
             constraint_state.solver_iter_counter[()] = constraint_state.solver_iter_counter[()] + 1
             constraint_state.graph_counter_next[()] = graph_counter[()] - 1
             graph_counter[()] = 0
@@ -282,9 +280,7 @@ def _func_islands_update_search_direction(
     _K = qd.static(32)
     _B = constraint_state.grad.shape[1]
     qd.loop_config(name="islands_update_search_direction", block_dim=_K)
-    for i_flat in range(_B * _K):
-        tid = i_flat % _K
-        i_b = i_flat // _K
+    for i_b, tid in qd.ndrange(_B, _K):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 improved = linesearch.func_exit_single_island(

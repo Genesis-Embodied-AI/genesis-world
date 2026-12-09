@@ -276,8 +276,8 @@ def kernel_accumulate_constraint_solver_grads(
 #   n_rows_frictionloss = constraint_state.n_rows_frictionloss[i_b]
 #   equality     : seed counter at 0
 #   frictionloss : seed counter at n_rows_equality
-#   contact      : i_row = n_rows_equality + n_rows_frictionloss + i_c_ * rows_per_contact + i, with i_c_ the logical
-#                  (sorted) contact index
+#   contact      : i_row = n_rows_equality + n_rows_frictionloss + i_c_ * rows_per_contact + i_friction, with i_c_
+#                  the logical (sorted) contact index
 #   joint-limit  : seed counter at n_rows_equality + n_rows_frictionloss (+ rows_per_contact * n_contacts when
 #                  collision is on)
 # ---------------------------------------------------------------------------
@@ -424,8 +424,8 @@ def kernel_manual_add_contact_constraints_bw(
     (cdof / root_COM / vel grads feed the COM / forward-dynamics reverse chain;
     contact_data grads feed `collider.backward`.)
 
-    Forward recap (per contact `i_c`, per friction-pyramid row `i` in 0..3):
-        d1, d2 = qd_orthogonals(normal);  d = s_i * (d1 if i<2 else d2),  s_i = 2*(i%2)-1
+    Forward recap (per contact `i_c`, per friction-pyramid row `i_friction` in 0..3):
+        d1, d2 = qd_orthogonals(normal);  d = s_i * (d1 if i_friction<2 else d2),  s_i = 2*(i_friction%2)-1
         n      = d * friction - normal
         jac[i_row, i_d] = sum_chain (sign * vel_motion(i_d)) . n
             vel_motion = cdof_vel - t_pos x cdof_ang,  t_pos = contact_pos - root_COM[i_l]
@@ -443,9 +443,7 @@ def kernel_manual_add_contact_constraints_bw(
         # per-contact assembly in solver.py.
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for flat_idx in range(max_raw_contacts * _B):
-        i_b = flat_idx % _B
-        i_c_ = flat_idx // _B
+    for i_c_, i_b in qd.ndrange(max_raw_contacts, _B):
         n_hib = collider_state.n_contacts_hibernated[i_b]
         if i_c_ < collider_state.n_contacts[i_b] - n_hib:
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
@@ -508,11 +506,11 @@ def kernel_manual_add_contact_constraints_bw(
             # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
             # Offset past equality + frictionloss.
             i_row_contact = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
-            for i in range(qd.static(rigid_config.rows_per_contact)):
-                s_i = gs.qd_float(2 * (i % 2) - 1)
-                d = s_i * d1 if i < 2 else s_i * d2
+            for i_friction in range(qd.static(rigid_config.rows_per_contact)):
+                s_i = gs.qd_float(2 * (i_friction % 2) - 1)
+                d = s_i * d1 if i_friction < 2 else s_i * d2
                 n = d * friction - normal
-                i_row = i_row_contact + i_c_ * qd.static(rigid_config.rows_per_contact) + i
+                i_row = i_row_contact + i_c_ * qd.static(rigid_config.rows_per_contact) + i_friction
 
                 g_aref = constraint_state.dL_daref[i_row, i_b]
                 g_efc_D = constraint_state.dL_defc_D[i_row, i_b]
@@ -576,7 +574,7 @@ def kernel_manual_add_contact_constraints_bw(
                 # n = d*friction - normal
                 g_normal += -dL_dn
                 g_d = dL_dn * friction
-                if i < 2:
+                if i_friction < 2:
                     g_d1 += s_i * g_d
                 else:
                     g_d2 += s_i * g_d

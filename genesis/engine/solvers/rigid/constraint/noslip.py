@@ -69,23 +69,23 @@ def func_apply_Minv_rows(
     per pass. Working at block granularity (not entity granularity) keeps the touched dof range within the row's own
     island, which makes concurrent per-island sweeps of the same env race-free.
     """
-    tree_start_prev = gs.qd_int(-1)
+    i_d_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row0, i_b]):
         i_d = jac_dofs_idx[i_row0, i_d_, i_b]
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
-        if i_d_start != tree_start_prev:
+        if i_d_start != i_d_start_prev:
             for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
                 vec[j_d, i_slot] = gs.qd_float(0.0)
-            tree_start_prev = i_d_start
+            i_d_start_prev = i_d_start
         vec[i_d, i_slot] = coef_0 * jac[i_row0, i_d, i_b] + coef_1 * jac[i_row1, i_d, i_b]
 
-    tree_start_prev = gs.qd_int(-1)
+    i_d_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row0, i_b]):
         i_d = jac_dofs_idx[i_row0, i_d_, i_b]
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
-        if i_d_start != tree_start_prev:
+        if i_d_start != i_d_start_prev:
             func_solve_mass_block(i_d, i_b, i_slot, vec, rigid_info)
-            tree_start_prev = i_d_start
+            i_d_start_prev = i_d_start
 
 
 @qd.func
@@ -104,14 +104,14 @@ def func_accumulate_row_blocks(
 ):
     """Add coef_0 * vec_src[:, i_slot0] + coef_1 * vec_src[:, i_slot1] to vec_dst[:, i_b] over the mass blocks touched
     by constraint row i_row."""
-    tree_start_prev = gs.qd_int(-1)
+    i_d_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
-        if i_d_start != tree_start_prev:
+        if i_d_start != i_d_start_prev:
             for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
                 vec_dst[j_d, i_b] = vec_dst[j_d, i_b] + coef_0 * vec_src[j_d, i_slot0] + coef_1 * vec_src[j_d, i_slot1]
-            tree_start_prev = i_d_start
+            i_d_start_prev = i_d_start
 
 
 @qd.func
@@ -575,10 +575,7 @@ def func_noslip(
         qd.loop_config(name="noslip", block_dim=_K)
     else:
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_flat in range(max_islands * _B * _K):
-        tid = i_flat % _K
-        i_b = (i_flat // _K) % _B
-        i_island = i_flat // (_K * _B)
+    for i_island, i_b, tid in qd.ndrange(max_islands, _B, _K):
         if i_island < constraint_state.island.n_islands[i_b]:
             run_island = True
             if qd.static(rigid_config.use_hibernation):
@@ -599,7 +596,7 @@ def func_noslip(
 @qd.func
 def func_cost_change(
     i_b: int,
-    force_start: int,
+    i_row_start: int,
     Ac: qd.types.vector(4),
     old_force: qd.types.vector(2),
     res: qd.types.vector(2),
@@ -609,18 +606,18 @@ def func_cost_change(
 ):
     change = gs.qd_float(0.0)
     if dim == 1:
-        delta = force[force_start, i_b] - old_force[0]
+        delta = force[i_row_start, i_b] - old_force[0]
         change = 0.5 * Ac[0] * delta * delta + delta * res[0]
     else:
         delta = qd.Vector.zero(gs.qd_float, 2)
         for i in range(dim):
-            delta[i] = force[force_start + i, i_b] - old_force[i]
+            delta[i] = force[i_row_start + i, i_b] - old_force[i]
         for i in range(dim):
             for j in range(dim):
                 change += 0.5 * Ac[i * dim + j] * delta[i] * delta[j]
             change += delta[i] * res[i]
     if change > eps:
         for i in range(dim):
-            force[force_start + i, i_b] = old_force[i]
+            force[i_row_start + i, i_b] = old_force[i]
         change = 0.0
     return change
