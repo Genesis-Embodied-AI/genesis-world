@@ -1850,7 +1850,8 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None, up=Non
     R = gu.z_up_to_R(vecs_f32)
     if up is not None:
         up_f32 = up.astype(np.float32, copy=False)
-        has_up = np.linalg.norm(np.cross(up_f32, vecs_f32), axis=-1) > np.float32(gs.EPS)
+        vecs_unit = vecs_f32 / np.maximum(norms[..., None], np.float32(gs.EPS))
+        has_up = np.linalg.norm(np.cross(up_f32, vecs_unit), axis=-1) > np.float32(gs.EPS)
         if has_up.any():
             R_up = gu.z_up_to_R(vecs_f32, up=up_f32)
             R = np.where(has_up[..., None, None], R_up, R)
