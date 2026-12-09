@@ -126,7 +126,7 @@ def func_apply_smooth_refinement(
         penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
         # The contact lies on the normal through the surface point of the smooth side, or halfway between both surface
         # points when both sides are smooth, so that it stays the same whichever geom of the pair is A
-        contact_pos = 0.5 * (surface_a + surface_b) + 0.5 * (penetration - depth_refined) * normal
+        contact_pos = 0.5 * (surface_a + surface_b)
         if not is_b_smooth:
             contact_pos = surface_a + 0.5 * penetration * normal
         elif not is_a_smooth:

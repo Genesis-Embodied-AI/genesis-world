@@ -498,11 +498,15 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
     assert_allclose(contacts["normal"][0], (-1.0, 0.0, 0.0), tol=tol)
 
     # A capsule has the same shape whichever way it points, so that both pairs get the full depth with a vertical normal
-    for cap_low in caps_low:
-        contacts_pair = cap_low.get_contacts()
+    contacts_pairs = [cap_low.get_contacts() for cap_low in caps_low]
+    for contacts_pair in contacts_pairs:
         assert len(contacts_pair["geom_a"]) > 0
         assert_allclose(contacts_pair["penetration"], 0.05, atol=2e-7)
         assert_allclose(contacts_pair["normal"][..., 2].abs(), 1.0, atol=ANALYTICAL_NORMAL_TOL)
+    positions_0, positions_1 = (
+        contacts_pair["position"][contacts_pair["position"][:, 0].argsort()] for contacts_pair in contacts_pairs
+    )
+    assert_allclose(positions_0 + positions_0.new_tensor((0.0, 1.0, 0.0)), positions_1, atol=1e-7)
 
 
 def create_sphere_mjcf(name, pos, radius):
