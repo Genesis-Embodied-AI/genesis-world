@@ -8,51 +8,51 @@ from .data import ConstraintState
 
 
 @qd.func
-def func_solve_mass_block(i_d0: int, i_b: int, i_col: int, vec: qd.Tensor, rigid_info: RigidInfo):
-    """LDL^T forward-backward substitution on column i_col of vec, restricted to the mass block containing dof i_d0.
+def func_solve_mass_block(i_d0: int, i_b: int, j_slot: int, vec: qd.Tensor, rigid_info: RigidInfo):
+    """LDL^T forward-backward substitution on column j_slot of vec, restricted to the mass block containing dof i_d0.
 
     The factor is block-diagonal per mass block (see dofs_mass_block_start in rigid/data.py), with constant block
     bounds shared by every member dof, so a block is solvable independently from any member dof. The column is the env
     for a dof vector, the lane slot for the per-lane scratch of the cooperative noslip sweep (see func_noslip).
     """
-    block_start = rigid_info.dofs_mass_block_start[i_d0]
-    block_end = rigid_info.dofs_mass_block_end[i_d0]
+    i_d_start = rigid_info.dofs_mass_block_start[i_d0]
+    i_d_end = rigid_info.dofs_mass_block_end[i_d0]
 
     # Each substitution walks the chain of mass parents of a dof (see func_solve_mass_block in forward_dynamics.py)
-    n_block = block_end - block_start
+    n_block = i_d_end - i_d_start
     # Step 1: Solve w s.t. L^T @ w = y (backward substitution)
     for i_d_ in range(n_block):
-        i_d = block_end - i_d_ - 1
-        w = vec[i_d, i_col]
+        i_d = i_d_end - i_d_ - 1
+        w = vec[i_d, j_slot]
         j_d = i_d
         for _ in range(n_block - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            vec[j_d, i_col] = vec[j_d, i_col] - rigid_info.mass_mat_L[i_d, j_d, i_b] * w
+            vec[j_d, j_slot] = vec[j_d, j_slot] - rigid_info.mass_mat_L[i_d, j_d, i_b] * w
 
     # Step 2: z = D^{-1} @ w
-    for i_d in range(block_start, block_end):
-        vec[i_d, i_col] = vec[i_d, i_col] * rigid_info.mass_mat_D_inv[i_d, i_b]
+    for i_d in range(i_d_start, i_d_end):
+        vec[i_d, j_slot] = vec[i_d, j_slot] * rigid_info.mass_mat_D_inv[i_d, i_b]
 
     # Step 3: Solve x s.t. L @ x = z (forward substitution)
-    for i_d in range(block_start, block_end):
-        curr = vec[i_d, i_col]
+    for i_d in range(i_d_start, i_d_end):
+        curr = vec[i_d, j_slot]
         j_d = i_d
         for _ in range(n_block - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            curr = curr - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, i_col]
-        vec[i_d, i_col] = curr
+            curr = curr - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, j_slot]
+        vec[i_d, j_slot] = curr
 
 
 @qd.func
 def func_apply_Minv_rows(
-    i_row_0: int,
-    i_row_1: int,
+    i_row0: int,
+    i_row1: int,
     i_b: int,
-    i_col: int,
+    j_slot: int,
     jac_dofs_idx: qd.Tensor,
     coef_0: float,
     coef_1: float,
@@ -61,39 +61,39 @@ def func_apply_Minv_rows(
     jac_n_dofs: qd.Tensor,
     rigid_info: RigidInfo,
 ):
-    """Compute vec[:, i_col] = M^{-1} (coef_0 * J[i_row_0]^T + coef_1 * J[i_row_1]^T) over the touched mass blocks.
+    """Compute vec[:, j_slot] = M^{-1} (coef_0 * J[i_row0]^T + coef_1 * J[i_row1]^T) over the touched mass blocks.
 
     Both rows must share the same dof support (e.g. the two edges of a friction-pyramid pair); the walk is driven by
-    i_row_0. The mass matrix is block-diagonal per kinematic tree, so scattering into fully-zeroed blocks and solving
+    i_row0. The mass matrix is block-diagonal per kinematic tree, so scattering into fully-zeroed blocks and solving
     only those blocks is exact. Row dofs are sorted, so same-block dofs are contiguous and each block is visited once
     per pass. Working at block granularity (not entity granularity) keeps the touched dof range within the row's own
     island, which makes concurrent per-island sweeps of the same env race-free.
     """
     tree_start_prev = gs.qd_int(-1)
-    for i_d_ in range(jac_n_dofs[i_row_0, i_b]):
-        i_d = jac_dofs_idx[i_row_0, i_d_, i_b]
-        block_start = rigid_info.dofs_mass_block_start[i_d]
-        if block_start != tree_start_prev:
-            for j_d in range(block_start, rigid_info.dofs_mass_block_end[i_d]):
-                vec[j_d, i_col] = gs.qd_float(0.0)
-            tree_start_prev = block_start
-        vec[i_d, i_col] = coef_0 * jac[i_row_0, i_d, i_b] + coef_1 * jac[i_row_1, i_d, i_b]
+    for i_d_ in range(jac_n_dofs[i_row0, i_b]):
+        i_d = jac_dofs_idx[i_row0, i_d_, i_b]
+        i_d_start = rigid_info.dofs_mass_block_start[i_d]
+        if i_d_start != tree_start_prev:
+            for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
+                vec[j_d, j_slot] = gs.qd_float(0.0)
+            tree_start_prev = i_d_start
+        vec[i_d, j_slot] = coef_0 * jac[i_row0, i_d, i_b] + coef_1 * jac[i_row1, i_d, i_b]
 
     tree_start_prev = gs.qd_int(-1)
-    for i_d_ in range(jac_n_dofs[i_row_0, i_b]):
-        i_d = jac_dofs_idx[i_row_0, i_d_, i_b]
-        block_start = rigid_info.dofs_mass_block_start[i_d]
-        if block_start != tree_start_prev:
-            func_solve_mass_block(i_d, i_b, i_col, vec, rigid_info)
-            tree_start_prev = block_start
+    for i_d_ in range(jac_n_dofs[i_row0, i_b]):
+        i_d = jac_dofs_idx[i_row0, i_d_, i_b]
+        i_d_start = rigid_info.dofs_mass_block_start[i_d]
+        if i_d_start != tree_start_prev:
+            func_solve_mass_block(i_d, i_b, j_slot, vec, rigid_info)
+            tree_start_prev = i_d_start
 
 
 @qd.func
 def func_accumulate_row_blocks(
     i_row: int,
     i_b: int,
-    i_col_0: int,
-    i_col_1: int,
+    j_slot0: int,
+    j_slot1: int,
     coef_0: float,
     coef_1: float,
     jac_dofs_idx: qd.Tensor,
@@ -102,27 +102,27 @@ def func_accumulate_row_blocks(
     jac_n_dofs: qd.Tensor,
     rigid_info: RigidInfo,
 ):
-    """Add coef_0 * vec_src[:, i_col_0] + coef_1 * vec_src[:, i_col_1] to vec_dst[:, i_b] over the mass blocks touched
+    """Add coef_0 * vec_src[:, j_slot0] + coef_1 * vec_src[:, j_slot1] to vec_dst[:, i_b] over the mass blocks touched
     by constraint row i_row."""
     tree_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
-        block_start = rigid_info.dofs_mass_block_start[i_d]
-        if block_start != tree_start_prev:
-            for j_d in range(block_start, rigid_info.dofs_mass_block_end[i_d]):
-                vec_dst[j_d, i_b] = vec_dst[j_d, i_b] + coef_0 * vec_src[j_d, i_col_0] + coef_1 * vec_src[j_d, i_col_1]
-            tree_start_prev = block_start
+        i_d_start = rigid_info.dofs_mass_block_start[i_d]
+        if i_d_start != tree_start_prev:
+            for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
+                vec_dst[j_d, i_b] = vec_dst[j_d, i_b] + coef_0 * vec_src[j_d, j_slot0] + coef_1 * vec_src[j_d, j_slot1]
+            tree_start_prev = i_d_start
 
 
 @qd.func
 def func_dot_row(
-    i_row: int, i_b: int, i_col: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
+    i_row: int, i_b: int, j_slot: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
 ):
-    """Sparse dot product J[i_row] * vec[:, i_col] over the row dof support."""
+    """Sparse dot product J[i_row] * vec[:, j_slot] over the row dof support."""
     s = gs.qd_float(0.0)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
-        s += jac[i_row, i_d, i_b] * vec[i_d, i_col]
+        s += jac[i_row, i_d, i_b] * vec[i_d, j_slot]
     return s
 
 
@@ -145,7 +145,7 @@ def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: C
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n[i_island, i_b]
     dof_start = constraint_state.island.dof_slices.start[i_island, i_b]
-    row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk * _K + tid
@@ -156,18 +156,18 @@ def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: C
 
     if tid == 0:
         n_colors = 0
-        for i_c_ in range(n_rows):
-            i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
+        for i_row_ in range(n_rows):
+            i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
             color = 0
-            for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 i_d0 = rigid_info.dofs_mass_block_start[i_d]
                 color = qd.max(color, constraint_state.noslip_blocks_n_colors[i_d0, i_b])
-            for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 i_d0 = rigid_info.dofs_mass_block_start[i_d]
                 constraint_state.noslip_blocks_n_colors[i_d0, i_b] = color + 1
-            constraint_state.noslip_rows_color[i_c, i_b] = color
+            constraint_state.noslip_rows_color[i_row, i_b] = color
             n_colors = qd.max(n_colors, color + 1)
         constraint_state.noslip_islands_n_colors[i_island, i_b] = n_colors
     qd.simt.block.sync()
@@ -196,7 +196,7 @@ def func_refresh_qacc_batch(
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n[i_island, i_b]
     dof_start = constraint_state.island.dof_slices.start[i_island, i_b]
-    row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk * _K + tid
@@ -209,18 +209,18 @@ def func_refresh_qacc_batch(
 
     for i_color in range(n_colors):
         for i_chunk in range((n_rows + _K - 1) // _K):
-            i_c_ = i_chunk * _K + tid
-            if i_c_ < n_rows:
-                i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
+            i_row_ = i_chunk * _K + tid
+            if i_row_ < n_rows:
+                i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
                 is_own_row = True
                 if qd.static(rigid_config.enable_cooperative_noslip):
-                    is_own_row = constraint_state.noslip_rows_color[i_c, i_b] == i_color
+                    is_own_row = constraint_state.noslip_rows_color[i_row, i_b] == i_color
                 if is_own_row:
-                    force = constraint_state.efc_force[i_c, i_b]
-                    for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
+                    force = constraint_state.efc_force[i_row, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         constraint_state.qfrc_constraint[i_d, i_b] = (
-                            constraint_state.qfrc_constraint[i_d, i_b] + constraint_state.jac[i_c, i_d, i_b] * force
+                            constraint_state.qfrc_constraint[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * force
                         )
         if qd.static(rigid_config.enable_cooperative_noslip):
             qd.simt.block.sync()
@@ -250,13 +250,13 @@ def func_refresh_qacc_batch(
 
 @qd.func
 def func_noslip_update_row(
-    i_c: int,
+    i_row: int,
     i_b: int,
-    i_col: int,
-    ne: int,
-    nf: int,
-    const_start: int,
-    const_end: int,
+    i_lane: int,
+    n_rows_equality: int,
+    n_rows_frictionloss: int,
+    i_row_contact: int,
+    i_row_contact_end: int,
     eps: float,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -264,9 +264,9 @@ def func_noslip_update_row(
     """Project the force of one constraint row and propagate the change to qacc, returning the change of the cost.
 
     A dry-friction (dof frictionloss) row gets a 1-dof update and a contact row that is the base of an opposing
-    pyramid-edge pair (i_c, i_c + 1) the 2-dof update of the pair with the normal force fixed. Every other row keeps
-    its force, with a zero cost change. M^{-1} J^T of the rows is computed in the columns 2 * i_col and 2 * i_col + 1 of
-    noslip_MinvJT, which the force change then reuses: M^{-1} J^T is linear in the coefficients of the rows.
+    pyramid-edge pair (i_row, i_row + 1) the 2-dof update of the pair with the normal force fixed. Every other row keeps
+    its force, with a zero cost change. M^{-1} J^T of the rows is computed in the columns 2 * i_lane and 2 * i_lane + 1
+    of noslip_MinvJT, which the force change then reuses: M^{-1} J^T is linear in the coefficients of the rows.
     """
     # temp variables
     res = qd.Vector.zero(gs.qd_float, 2)
@@ -276,12 +276,12 @@ def func_noslip_update_row(
 
     cost_change = gs.qd_float(0.0)
 
-    if i_c >= ne and i_c < ne + nf:
+    if i_row >= n_rows_equality and i_row < n_rows_equality + n_rows_frictionloss:
         func_apply_Minv_rows(
-            i_c,
-            i_c,
+            i_row,
+            i_row,
             i_b,
-            2 * i_col,
+            2 * i_lane,
             constraint_state.jac_dofs_idx,
             1.0,
             0.0,
@@ -291,9 +291,9 @@ def func_noslip_update_row(
             rigid_info,
         )
         A_diag = func_dot_row(
-            i_c,
+            i_row,
             i_b,
-            2 * i_col,
+            2 * i_lane,
             constraint_state.jac_dofs_idx,
             constraint_state.noslip_MinvJT,
             constraint_state.jac,
@@ -301,7 +301,7 @@ def func_noslip_update_row(
         )
         res[0] = (
             func_dot_row(
-                i_c,
+                i_row,
                 i_b,
                 i_b,
                 constraint_state.jac_dofs_idx,
@@ -309,23 +309,23 @@ def func_noslip_update_row(
                 constraint_state.jac,
                 constraint_state.jac_n_dofs,
             )
-            - constraint_state.aref[i_c, i_b]
+            - constraint_state.aref[i_row, i_b]
         )
 
-        old_force[0] = constraint_state.efc_force[i_c, i_b]
-        constraint_state.efc_force[i_c, i_b] -= res[0] / A_diag
-        if constraint_state.efc_force[i_c, i_b] < -constraint_state.efc_frictionloss[i_c, i_b]:
-            constraint_state.efc_force[i_c, i_b] = -constraint_state.efc_frictionloss[i_c, i_b]
-        elif constraint_state.efc_force[i_c, i_b] > constraint_state.efc_frictionloss[i_c, i_b]:
-            constraint_state.efc_force[i_c, i_b] = constraint_state.efc_frictionloss[i_c, i_b]
-        delta = constraint_state.efc_force[i_c, i_b] - old_force[0]
+        old_force[0] = constraint_state.efc_force[i_row, i_b]
+        constraint_state.efc_force[i_row, i_b] -= res[0] / A_diag
+        if constraint_state.efc_force[i_row, i_b] < -constraint_state.efc_frictionloss[i_row, i_b]:
+            constraint_state.efc_force[i_row, i_b] = -constraint_state.efc_frictionloss[i_row, i_b]
+        elif constraint_state.efc_force[i_row, i_b] > constraint_state.efc_frictionloss[i_row, i_b]:
+            constraint_state.efc_force[i_row, i_b] = constraint_state.efc_frictionloss[i_row, i_b]
+        delta = constraint_state.efc_force[i_row, i_b] - old_force[0]
         cost_change = 0.5 * delta**2 * A_diag + delta * res[0]
         if delta != 0.0:
             func_accumulate_row_blocks(
-                i_c,
+                i_row,
                 i_b,
-                2 * i_col,
-                2 * i_col,
+                2 * i_lane,
+                2 * i_lane,
                 delta,
                 0.0,
                 constraint_state.jac_dofs_idx,
@@ -334,8 +334,8 @@ def func_noslip_update_row(
                 constraint_state.jac_n_dofs,
                 rigid_info,
             )
-    elif i_c >= const_start and i_c < const_end and (i_c - const_start) % 2 == 0:
-        j_efc = i_c
+    elif i_row >= i_row_contact and i_row < i_row_contact_end and (i_row - i_row_contact) % 2 == 0:
+        j_efc = i_row
 
         # Two phases through the single func_apply_Minv_rows call site, each solving M^{-1} J^T of one row of the pair
         # into its own column: together they give the symmetric 2x2 block of A (both rows share the same dof support,
@@ -348,7 +348,7 @@ def func_noslip_update_row(
                 j_efc,
                 j_efc + 1,
                 i_b,
-                2 * i_col + i_phase,
+                2 * i_lane + i_phase,
                 constraint_state.jac_dofs_idx,
                 1.0 - i_phase,
                 i_phase,
@@ -362,7 +362,7 @@ def func_noslip_update_row(
                     s = func_dot_row(
                         j_efc + i2,
                         i_b,
-                        2 * i_col + i_phase,
+                        2 * i_lane + i_phase,
                         constraint_state.jac_dofs_idx,
                         constraint_state.noslip_MinvJT,
                         constraint_state.jac,
@@ -420,8 +420,8 @@ def func_noslip_update_row(
             func_accumulate_row_blocks(
                 j_efc,
                 i_b,
-                2 * i_col,
-                2 * i_col + 1,
+                2 * i_lane,
+                2 * i_lane + 1,
                 delta_0,
                 delta_1,
                 constraint_state.jac_dofs_idx,
@@ -464,16 +464,16 @@ def func_noslip_batch(
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     EPS = rigid_info.EPS[None]
 
-    ne = constraint_state.n_rows_equality[i_b]
-    nf = constraint_state.n_rows_frictionloss[i_b]
-    const_start = ne + nf
-    const_end = const_start + qd.static(rigid_config.rows_per_contact) * (
+    n_rows_equality = constraint_state.n_rows_equality[i_b]
+    n_rows_frictionloss = constraint_state.n_rows_frictionloss[i_b]
+    i_row_contact = n_rows_equality + n_rows_frictionloss
+    i_row_contact_end = i_row_contact + qd.static(rigid_config.rows_per_contact) * (
         collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b]
     )
 
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n[i_island, i_b]
-    row_start = constraint_state.island.row_slices.start[i_island, i_b]
+    i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     scale = 1.0 / (rigid_info.meaninertia[i_b] * qd.max(1.0, n_dofs))
 
@@ -485,19 +485,28 @@ def func_noslip_batch(
         # Equality and joint limit rows only contribute to the iter-0 improvement correction.
         for i_color in range(n_colors):
             for i_chunk in range((n_rows + _K - 1) // _K):
-                i_c_ = i_chunk * _K + tid
-                if i_c_ < n_rows:
-                    i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
+                i_row_ = i_chunk * _K + tid
+                if i_row_ < n_rows:
+                    i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
                     is_own_row = True
                     if qd.static(rigid_config.enable_cooperative_noslip):
-                        is_own_row = constraint_state.noslip_rows_color[i_c, i_b] == i_color
+                        is_own_row = constraint_state.noslip_rows_color[i_row, i_b] == i_color
                     if is_own_row:
                         if i_iter == 0:
                             improvement += (
-                                0.5 * constraint_state.efc_force[i_c, i_b] ** 2 * constraint_state.diag[i_c, i_b]
+                                0.5 * constraint_state.efc_force[i_row, i_b] ** 2 * constraint_state.diag[i_row, i_b]
                             )
                         improvement -= func_noslip_update_row(
-                            i_c, i_b, i_b * _K + tid, ne, nf, const_start, const_end, EPS, constraint_state, rigid_info
+                            i_row,
+                            i_b,
+                            i_b * _K + tid,
+                            n_rows_equality,
+                            n_rows_frictionloss,
+                            i_row_contact,
+                            i_row_contact_end,
+                            EPS,
+                            constraint_state,
+                            rigid_info,
                         )
             if qd.static(rigid_config.enable_cooperative_noslip):
                 qd.simt.block.sync()

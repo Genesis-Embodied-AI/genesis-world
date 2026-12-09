@@ -65,9 +65,9 @@ def func_edge_trees(
     i_la = -1
     i_lb = -1
     if i_e < n_contacts:
-        i_col = collider_state.contact_sort_idx[i_first_contact + i_e, i_b]
-        i_la = collider_state.contact_data.link_a[i_col, i_b]
-        i_lb = collider_state.contact_data.link_b[i_col, i_b]
+        i_c = collider_state.contact_sort_idx[i_first_contact + i_e, i_b]
+        i_la = collider_state.contact_data.link_a[i_c, i_b]
+        i_lb = collider_state.contact_data.link_b[i_c, i_b]
     elif i_e < n_contacts + n_equalities:
         i_la, i_lb = func_equality_links(i_e - n_contacts, i_b, n_links, dyn_info, rigid_config)
     else:
@@ -86,13 +86,13 @@ def func_edge_trees(
 
 
 @qd.func
-def func_row_island(i_c: int, i_b: int, constraint_state: ConstraintState):
+def func_row_island(i_row: int, i_b: int, constraint_state: ConstraintState):
     # A row couples dofs of a single island, so its island is that of any dof of its support, read from the
     # sparse dof list every assembly site fills (jac_dofs_idx, see _append_relevant_dof in solver.py); a row with an
     # empty support belongs to no island.
     i_island = -1
-    if constraint_state.jac_n_dofs[i_c, i_b] > 0:
-        i_d = constraint_state.jac_dofs_idx[i_c, 0, i_b]
+    if constraint_state.jac_n_dofs[i_row, i_b] > 0:
+        i_d = constraint_state.jac_dofs_idx[i_row, 0, i_b]
         i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
     return i_island
 
@@ -109,38 +109,38 @@ def func_group_rows_by_island(i_b: int, constraint_state: ConstraintState, rigid
     constraint.
     """
     n_islands = constraint_state.island.n_islands[i_b]
-    n_con = constraint_state.n_rows[i_b]
+    n_rows = constraint_state.n_rows[i_b]
     if n_islands == 1:
         # A single island spans the whole env, so every row belongs to island 0 in index order and the grouping
         # is the identity. A row touching no dof carries jac == 0, so listing it in island 0 is harmless.
         constraint_state.island.row_slices.start[0, i_b] = 0
-        constraint_state.island.row_slices.n[0, i_b] = n_con
-        constraint_state.island.row_slices.curr[0, i_b] = n_con
-        for i_c in range(n_con):
-            constraint_state.island.row_id[i_c, i_b] = i_c
-            constraint_state.island.rows_island_idx[i_c, i_b] = 0
+        constraint_state.island.row_slices.n[0, i_b] = n_rows
+        constraint_state.island.row_slices.curr[0, i_b] = n_rows
+        for i_row in range(n_rows):
+            constraint_state.island.row_id[i_row, i_b] = i_row
+            constraint_state.island.rows_island_idx[i_row, i_b] = 0
     else:
         for i_island in range(n_islands):
             constraint_state.island.row_slices.n[i_island, i_b] = 0
 
-        for i_c in range(n_con):
-            i_island = func_row_island(i_c, i_b, constraint_state)
-            constraint_state.island.rows_island_idx[i_c, i_b] = i_island
+        for i_row in range(n_rows):
+            i_island = func_row_island(i_row, i_b, constraint_state)
+            constraint_state.island.rows_island_idx[i_row, i_b] = i_island
             if i_island >= 0:
                 constraint_state.island.row_slices.n[i_island, i_b] = (
                     constraint_state.island.row_slices.n[i_island, i_b] + 1
                 )
 
-        con_list_start = 0
+        i_row_start = 0
         for i_island in range(n_islands):
-            constraint_state.island.row_slices.start[i_island, i_b] = con_list_start
-            constraint_state.island.row_slices.curr[i_island, i_b] = con_list_start
-            con_list_start = con_list_start + constraint_state.island.row_slices.n[i_island, i_b]
+            constraint_state.island.row_slices.start[i_island, i_b] = i_row_start
+            constraint_state.island.row_slices.curr[i_island, i_b] = i_row_start
+            i_row_start = i_row_start + constraint_state.island.row_slices.n[i_island, i_b]
 
-        for i_c in range(n_con):
-            i_island = constraint_state.island.rows_island_idx[i_c, i_b]
+        for i_row in range(n_rows):
+            i_island = constraint_state.island.rows_island_idx[i_row, i_b]
             if i_island >= 0:
-                constraint_state.island.row_id[constraint_state.island.row_slices.curr[i_island, i_b], i_b] = i_c
+                constraint_state.island.row_id[constraint_state.island.row_slices.curr[i_island, i_b], i_b] = i_row
                 constraint_state.island.row_slices.curr[i_island, i_b] = (
                     constraint_state.island.row_slices.curr[i_island, i_b] + 1
                 )
@@ -148,7 +148,7 @@ def func_group_rows_by_island(i_b: int, constraint_state: ConstraintState, rigid
     # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
     # the backward pass reads. It stands still from the seed on (see func_solve_init in solver.py).
     for i_island in range(n_islands):
-        is_awake = n_con > 0
+        is_awake = n_rows > 0
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.improved[i_island, i_b] = is_awake
@@ -178,30 +178,30 @@ def func_group_rows_by_island_coop(
     """
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
-    n_con = constraint_state.n_rows[i_b]
+    n_rows = constraint_state.n_rows[i_b]
     if n_islands == 1:
         if tid == 0:
             constraint_state.island.row_slices.start[0, i_b] = 0
-            constraint_state.island.row_slices.n[0, i_b] = n_con
-            constraint_state.island.row_slices.curr[0, i_b] = n_con
-        i_c = tid
-        while i_c < n_con:
-            constraint_state.island.row_id[i_c, i_b] = i_c
-            constraint_state.island.rows_island_idx[i_c, i_b] = 0
-            i_c = i_c + _K
+            constraint_state.island.row_slices.n[0, i_b] = n_rows
+            constraint_state.island.row_slices.curr[0, i_b] = n_rows
+        i_row = tid
+        while i_row < n_rows:
+            constraint_state.island.row_id[i_row, i_b] = i_row
+            constraint_state.island.rows_island_idx[i_row, i_b] = 0
+            i_row = i_row + _K
     else:
         i_island = tid
         while i_island < n_islands:
             constraint_state.island.row_slices.n[i_island, i_b] = 0
             i_island = i_island + _K
         qd.simt.block.sync()
-        i_c = tid
-        while i_c < n_con:
-            i_island = func_row_island(i_c, i_b, constraint_state)
-            constraint_state.island.rows_island_idx[i_c, i_b] = i_island
+        i_row = tid
+        while i_row < n_rows:
+            i_island = func_row_island(i_row, i_b, constraint_state)
+            constraint_state.island.rows_island_idx[i_row, i_b] = i_island
             if i_island >= 0:
                 qd.atomic_add(constraint_state.island.row_slices.n[i_island, i_b], 1)
-            i_c = i_c + _K
+            i_row = i_row + _K
         qd.simt.block.sync()
         carry = 0
         for i_chunk in range((n_islands + _K - 1) // _K):
@@ -215,17 +215,17 @@ def func_group_rows_by_island_coop(
                 constraint_state.island.row_slices.curr[i_island, i_b] = carry + count_incl - count
             carry = carry + count_total
         qd.simt.block.sync()
-        for i_chunk in range((n_con + _K - 1) // _K):
-            i_c = i_chunk * _K + tid
+        for i_chunk in range((n_rows + _K - 1) // _K):
+            i_row = i_chunk * _K + tid
             i_island = -1
-            if i_c < n_con:
-                i_island = constraint_state.island.rows_island_idx[i_c, i_b]
+            if i_row < n_rows:
+                i_island = constraint_state.island.rows_island_idx[i_row, i_b]
             sh_chunk[tid] = i_island
             qd.simt.block.sync()
             if i_island >= 0:
                 i_pos = constraint_state.island.row_slices.curr[i_island, i_b]
                 i_pos = i_pos + func_chunk_island_rank(tid, i_island, sh_chunk)
-                constraint_state.island.row_id[i_pos, i_b] = i_c
+                constraint_state.island.row_id[i_pos, i_b] = i_row
             qd.simt.block.sync()
             if i_island >= 0:
                 qd.atomic_add(constraint_state.island.row_slices.curr[i_island, i_b], 1)
@@ -234,7 +234,7 @@ def func_group_rows_by_island_coop(
     # Every awake island starts iterating, a constraint-free one included, see func_group_rows_by_island
     i_island = tid
     while i_island < n_islands:
-        is_awake = n_con > 0
+        is_awake = n_rows > 0
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.improved[i_island, i_b] = is_awake
@@ -248,12 +248,12 @@ def func_dof_range_start(i_island: int, i_b: int, constraint_state: ConstraintSt
 
     The lists of the build ascend, so the first and last entries decide.
     """
-    dof_lo = constraint_state.island.dof_slices.start[i_island, i_b]
+    i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
     n_dofs_island = constraint_state.island.dof_slices.n[i_island, i_b]
-    range_start = constraint_state.island.dof_id[dof_lo, i_b]
-    if constraint_state.island.dof_id[dof_lo + n_dofs_island - 1, i_b] - range_start + 1 != n_dofs_island:
-        range_start = -1
-    return range_start
+    i_d_range_start = constraint_state.island.dof_id[i_d_start, i_b]
+    if constraint_state.island.dof_id[i_d_start + n_dofs_island - 1, i_b] - i_d_range_start + 1 != n_dofs_island:
+        i_d_range_start = -1
+    return i_d_range_start
 
 
 @qd.func
@@ -340,16 +340,16 @@ def func_build_islands(
             constraint_state.island.dof_slices.n[i_island, i_b] = (
                 constraint_state.island.dof_slices.n[i_island, i_b] + rigid_info.trees_n_dofs[i_t]
             )
-    link_list_start = 0
-    dof_list_start = 0
+    i_l_start = 0
+    i_d_start = 0
     for i_island in range(n_islands):
         if qd.static(rigid_config.use_hibernation):
-            constraint_state.island.link_slices.start[i_island, i_b] = link_list_start
-            constraint_state.island.link_slices.curr[i_island, i_b] = link_list_start
-            link_list_start = link_list_start + constraint_state.island.link_slices.n[i_island, i_b]
-        constraint_state.island.dof_slices.start[i_island, i_b] = dof_list_start
-        constraint_state.island.dof_slices.curr[i_island, i_b] = dof_list_start
-        dof_list_start = dof_list_start + constraint_state.island.dof_slices.n[i_island, i_b]
+            constraint_state.island.link_slices.start[i_island, i_b] = i_l_start
+            constraint_state.island.link_slices.curr[i_island, i_b] = i_l_start
+            i_l_start = i_l_start + constraint_state.island.link_slices.n[i_island, i_b]
+        constraint_state.island.dof_slices.start[i_island, i_b] = i_d_start
+        constraint_state.island.dof_slices.curr[i_island, i_b] = i_d_start
+        i_d_start = i_d_start + constraint_state.island.dof_slices.n[i_island, i_b]
 
     for i_t in range(n_trees):
         i_island = constraint_state.island.trees_island_idx[i_t, i_b]
@@ -364,8 +364,8 @@ def func_build_islands(
         # FIXME: quadrants debug builds check a loop-invariant access before the loop runs, so the empty dof loop of a
         # dof-less tree trips on its island of -1. The guard skips that loop, which iterates over no dof anyway.
         if i_island >= 0:
-            dof_start_tree = rigid_info.trees_dof_start[i_t]
-            for i_d in range(dof_start_tree, dof_start_tree + rigid_info.trees_n_dofs[i_t]):
+            i_d_tree_start = rigid_info.trees_dof_start[i_t]
+            for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
                 i_pos = constraint_state.island.dof_slices.curr[i_island, i_b]
                 constraint_state.island.dof_id[i_pos, i_b] = i_d
                 constraint_state.island.dof_local_pos[i_d, i_b] = (
@@ -609,13 +609,13 @@ def func_build_islands_coop(
         links_incl, links_total = su.qd_block_scan(n_links_island)
         dofs_incl, dofs_total = su.qd_block_scan(n_dofs_island)
         if i_island < n_islands:
-            link_list_start = links_carry + links_incl - n_links_island
-            dof_list_start = dofs_carry + dofs_incl - n_dofs_island
+            i_l_start = links_carry + links_incl - n_links_island
+            i_d_start = dofs_carry + dofs_incl - n_dofs_island
             if qd.static(rigid_config.use_hibernation):
-                constraint_state.island.link_slices.start[i_island, i_b] = link_list_start
-                constraint_state.island.link_slices.curr[i_island, i_b] = link_list_start
-            constraint_state.island.dof_slices.start[i_island, i_b] = dof_list_start
-            constraint_state.island.dof_slices.curr[i_island, i_b] = dof_list_start
+                constraint_state.island.link_slices.start[i_island, i_b] = i_l_start
+                constraint_state.island.link_slices.curr[i_island, i_b] = i_l_start
+            constraint_state.island.dof_slices.start[i_island, i_b] = i_d_start
+            constraint_state.island.dof_slices.curr[i_island, i_b] = i_d_start
             constraint_state.island.inertia[i_island, i_b] = 0.0
             if qd.static(rigid_config.use_hibernation):
                 constraint_state.island.is_hibernated[i_island, i_b] = 1
@@ -650,11 +650,11 @@ def func_build_islands_coop(
                             constraint_state.island.link_id[i_link_pos, i_b] = i_tl
                             i_link_pos = i_link_pos + 1
             if i_island >= 0:
-                dof_start_tree = rigid_info.trees_dof_start[i_t]
-                dof_list_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                for i_d in range(dof_start_tree, dof_start_tree + rigid_info.trees_n_dofs[i_t]):
+                i_d_tree_start = rigid_info.trees_dof_start[i_t]
+                i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
+                for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
                     constraint_state.island.dof_id[i_dof_pos, i_b] = i_d
-                    constraint_state.island.dof_local_pos[i_d, i_b] = i_dof_pos - dof_list_start
+                    constraint_state.island.dof_local_pos[i_d, i_b] = i_dof_pos - i_d_start
                     constraint_state.island.dofs_island_idx[i_d, i_b] = i_island
                     i_dof_pos = i_dof_pos + 1
         qd.simt.block.sync()
@@ -714,24 +714,24 @@ def func_build_islands_coop(
 
 
 @qd.func
-def func_contact_island(i_col: int, i_b: int, collider_state: ColliderState, constraint_state: ConstraintState):
+def func_contact_island(i_c: int, i_b: int, collider_state: ColliderState, constraint_state: ConstraintState):
     # A contact belongs to the island of its dof-carrying endpoint: both endpoints share an island when both carry dofs,
     # since the contact unioned them, otherwise one side is a fixed body.
-    i_la = collider_state.contact_data.link_a[i_col, i_b]
+    i_la = collider_state.contact_data.link_a[i_c, i_b]
     i_island = constraint_state.island.links_island_idx[i_la, i_b]
     if i_island < 0:
-        i_lb = collider_state.contact_data.link_b[i_col, i_b]
+        i_lb = collider_state.contact_data.link_b[i_c, i_b]
         i_island = constraint_state.island.links_island_idx[i_lb, i_b]
     return i_island
 
 
 @qd.func
 def func_contact_tree_slots(
-    i_col: int, i_b: int, collider_state: ColliderState, constraint_state: ConstraintState, rigid_info: RigidInfo
+    i_c: int, i_b: int, collider_state: ColliderState, constraint_state: ConstraintState, rigid_info: RigidInfo
 ):
     """Island-local tree slots (rcm_tree_pos) of a contact's two endpoints, -1 for a fixed / dof-less side."""
-    i_la = collider_state.contact_data.link_a[i_col, i_b]
-    i_lb = collider_state.contact_data.link_b[i_col, i_b]
+    i_la = collider_state.contact_data.link_a[i_c, i_b]
+    i_lb = collider_state.contact_data.link_b[i_c, i_b]
     i_ta = rigid_info.links_tree_idx[i_la]
     i_tb = rigid_info.links_tree_idx[i_lb]
     if i_ta >= 0 and constraint_state.island.trees_island_idx[i_ta, i_b] >= 0:
@@ -767,22 +767,24 @@ def func_reorder_island_dofs(
     # order
     for i_island in range(n_islands):
         constraint_state.island.contact_slices.n[i_island, i_b] = 0
-    for i_c in range(n_first_contact, n_contacts):
-        i_island = func_contact_island(collider_state.contact_sort_idx[i_c, i_b], i_b, collider_state, constraint_state)
+    for i_c_ in range(n_first_contact, n_contacts):
+        i_island = func_contact_island(
+            collider_state.contact_sort_idx[i_c_, i_b], i_b, collider_state, constraint_state
+        )
         if i_island >= 0:
             constraint_state.island.contact_slices.n[i_island, i_b] = (
                 constraint_state.island.contact_slices.n[i_island, i_b] + 1
             )
-    contact_list_start = 0
+    i_c_start = 0
     for i_island in range(n_islands):
-        constraint_state.island.contact_slices.start[i_island, i_b] = contact_list_start
-        constraint_state.island.contact_slices.curr[i_island, i_b] = contact_list_start
-        contact_list_start = contact_list_start + constraint_state.island.contact_slices.n[i_island, i_b]
-    for i_c in range(n_first_contact, n_contacts):
-        i_col = collider_state.contact_sort_idx[i_c, i_b]
-        i_island = func_contact_island(i_col, i_b, collider_state, constraint_state)
+        constraint_state.island.contact_slices.start[i_island, i_b] = i_c_start
+        constraint_state.island.contact_slices.curr[i_island, i_b] = i_c_start
+        i_c_start = i_c_start + constraint_state.island.contact_slices.n[i_island, i_b]
+    for i_c_ in range(n_first_contact, n_contacts):
+        i_c = collider_state.contact_sort_idx[i_c_, i_b]
+        i_island = func_contact_island(i_c, i_b, collider_state, constraint_state)
         if i_island >= 0:
-            constraint_state.island.contact_id[constraint_state.island.contact_slices.curr[i_island, i_b], i_b] = i_col
+            constraint_state.island.contact_id[constraint_state.island.contact_slices.curr[i_island, i_b], i_b] = i_c
             constraint_state.island.contact_slices.curr[i_island, i_b] = (
                 constraint_state.island.contact_slices.curr[i_island, i_b] + 1
             )
@@ -790,7 +792,7 @@ def func_reorder_island_dofs(
     # The per-island scratch rows live side by side: island i_island's slots start where the earlier islands' end
     tree_base = 0
     for i_island in range(n_islands):
-        con_base = constraint_state.island.contact_slices.start[i_island, i_b]
+        i_c_start = constraint_state.island.contact_slices.start[i_island, i_b]
         n_island_contacts = constraint_state.island.contact_slices.n[i_island, i_b]
 
         # Island-local tree slots, in ascending tree order
@@ -811,8 +813,8 @@ def func_reorder_island_dofs(
             constraint_state.island.rcm_tree_degree[tree_base + i_slot, i_b] = 0
             constraint_state.island.rcm_tree_is_ordered[tree_base + i_slot, i_b] = False
         for i_c_ in range(n_island_contacts):
-            i_col = constraint_state.island.contact_id[con_base + i_c_, i_b]
-            i_ta, i_tb = func_contact_tree_slots(i_col, i_b, collider_state, constraint_state, rigid_info)
+            i_c = constraint_state.island.contact_id[i_c_start + i_c_, i_b]
+            i_ta, i_tb = func_contact_tree_slots(i_c, i_b, collider_state, constraint_state, rigid_info)
             if i_ta >= 0 and i_tb >= 0 and i_ta != i_tb:
                 constraint_state.island.rcm_tree_degree[tree_base + i_ta, i_b] = (
                     constraint_state.island.rcm_tree_degree[tree_base + i_ta, i_b] + 1
@@ -840,8 +842,8 @@ def func_reorder_island_dofs(
                 i_slot_head = constraint_state.island.rcm_tree_order[tree_base + i_head, i_b]
                 n_frontier_start = n_ordered
                 for i_c_ in range(n_island_contacts):
-                    i_col = constraint_state.island.contact_id[con_base + i_c_, i_b]
-                    i_ta, i_tb = func_contact_tree_slots(i_col, i_b, collider_state, constraint_state, rigid_info)
+                    i_c = constraint_state.island.contact_id[i_c_start + i_c_, i_b]
+                    i_ta, i_tb = func_contact_tree_slots(i_c, i_b, collider_state, constraint_state, rigid_info)
                     i_slot_next = -1
                     if i_ta == i_slot_head and i_tb >= 0:
                         i_slot_next = i_tb
@@ -881,8 +883,8 @@ def func_reorder_island_dofs(
                     constraint_state.island.trees_island_idx[i_t, i_b] == i_island
                     and constraint_state.island.rcm_tree_pos[i_t, i_b] == i_slot
                 ):
-                    dof_start_tree = rigid_info.trees_dof_start[i_t]
-                    for i_d in range(dof_start_tree, dof_start_tree + rigid_info.trees_n_dofs[i_t]):
+                    i_d_tree_start = rigid_info.trees_dof_start[i_t]
+                    for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
                         constraint_state.island.dof_id[i_dof_curr, i_b] = i_d
                         constraint_state.island.dof_local_pos[i_d, i_b] = (
                             i_dof_curr - constraint_state.island.dof_slices.start[i_island, i_b]
@@ -906,40 +908,40 @@ def func_sort_contacts_coop(
     _K = qd.static(32)
     n = collider_state.n_contacts[i_b]
     n_first = collider_state.n_contacts_hibernated[i_b]
-    i_c = n_first + tid
-    while i_c < n:
-        i_col = collider_state.contact_sort_idx[i_c, i_b]
-        geom_b = collider_state.contact_data.geom_b[i_col, i_b]
+    i_c_ = n_first + tid
+    while i_c_ < n:
+        i_c = collider_state.contact_sort_idx[i_c_, i_b]
+        geom_b = collider_state.contact_data.geom_b[i_c, i_b]
         pos = gu.qd_inv_transform_by_quat(
-            collider_state.contact_data.pos[i_col, i_b] - dyn_state.geoms.pos[geom_b, i_b],
+            collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[geom_b, i_b],
             dyn_state.geoms.quat[geom_b, i_b],
         )
-        constraint_state.island.contact_id[i_c, i_b] = i_col
-        collider_state.contact_sort_key[i_c, i_b] = func_contact_order_key(pos)
-        i_c = i_c + _K
+        constraint_state.island.contact_id[i_c_, i_b] = i_c
+        collider_state.contact_sort_key[i_c_, i_b] = func_contact_order_key(pos)
+        i_c_ = i_c_ + _K
     qd.simt.block.sync()
-    i_c = n_first + tid
-    while i_c < n:
-        i_col = constraint_state.island.contact_id[i_c, i_b]
-        geom_a = collider_state.contact_data.geom_a[i_col, i_b]
-        geom_b = collider_state.contact_data.geom_b[i_col, i_b]
-        key = collider_state.contact_sort_key[i_c, i_b]
+    i_c_ = n_first + tid
+    while i_c_ < n:
+        i_c = constraint_state.island.contact_id[i_c_, i_b]
+        geom_a = collider_state.contact_data.geom_a[i_c, i_b]
+        geom_b = collider_state.contact_data.geom_b[i_c, i_b]
+        key = collider_state.contact_sort_key[i_c_, i_b]
         rank = n_first
-        for j_c in range(n_first, n):
-            j_col = constraint_state.island.contact_id[j_c, i_b]
-            geom_a_j = collider_state.contact_data.geom_a[j_col, i_b]
+        for j_c_ in range(n_first, n):
+            j_c = constraint_state.island.contact_id[j_c_, i_b]
+            geom_a_j = collider_state.contact_data.geom_a[j_c, i_b]
             precedes = geom_a_j < geom_a
             if not precedes and geom_a_j == geom_a:
-                geom_b_j = collider_state.contact_data.geom_b[j_col, i_b]
+                geom_b_j = collider_state.contact_data.geom_b[j_c, i_b]
                 if geom_b_j < geom_b:
                     precedes = True
                 elif geom_b_j == geom_b:
-                    key_j = collider_state.contact_sort_key[j_c, i_b]
-                    precedes = key_j < key or (key_j == key and j_c < i_c)
+                    key_j = collider_state.contact_sort_key[j_c_, i_b]
+                    precedes = key_j < key or (key_j == key and j_c_ < i_c_)
             if precedes:
                 rank = rank + 1
-        collider_state.contact_sort_idx[rank, i_b] = i_col
-        i_c = i_c + _K
+        collider_state.contact_sort_idx[rank, i_b] = i_c
+        i_c_ = i_c_ + _K
 
 
 @qd.func

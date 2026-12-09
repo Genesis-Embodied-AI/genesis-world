@@ -130,7 +130,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. They occupy
-    # [ne + n_frictionloss, ne + n_frictionloss + n_cone), the start of the contact segment.
+    # [n_rows_equality + n_rows_frictionloss, n_rows_equality + n_rows_frictionloss + n_rows_cone), the start of the
+    # contact segment.
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
     # leaves stale (see 'ChangeLog.register_cleaner')
@@ -222,7 +223,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Diagonal of the Hessian without its cone blocks (see nt_H)
     nt_H_cone_free_diag: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=CONE_FREE_REUSE)
     # M^-1 J^T of the two rows of the pair the noslip sweep updates, in the two columns of the env, or of the lane of
-    # the cooperative sweep at [i_d, 2 * (i_b * 32 + tid) + i_r] (see func_noslip_update_row in noslip.py)
+    # the cooperative sweep at [i_d, 2 * (i_b * 32 + tid) + i_row_] (see func_noslip_update_row in noslip.py)
     noslip_MinvJT: qd.Tensor = field(float, shape=(DOFS, 2 * NOSLIP_LANES * ENVS), labels=NOSLIP)
     # Row coloring of the cooperative noslip sweep (see func_color_rows_batch in noslip.py): the color of each row, the
     # color count of each island and the next free color of the mass block starting at each dof

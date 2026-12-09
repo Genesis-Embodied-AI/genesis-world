@@ -19,57 +19,59 @@ LS_ALPHA_MAX = 1e4
 
 @qd.func
 def _func_update_constraint_forces_body(
-    i_c: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Per-element body for ``_func_update_constraint_forces``. Factored out so the two
     ndrange orderings (coalescing-optimal for each layout) share a single implementation."""
-    ne = constraint_state.n_rows_equality[i_b]
-    nef = ne + constraint_state.n_rows_frictionloss[i_b]
-    ncone = nef
+    n_rows_equality = constraint_state.n_rows_equality[i_b]
+    i_row_contact = n_rows_equality + constraint_state.n_rows_frictionloss[i_b]
+    i_row_cone_end = i_row_contact
     if qd.static(rigid_config.enable_elliptic_friction):
-        ncone = ncone + constraint_state.n_rows_cone[i_b]
+        i_row_cone_end = i_row_cone_end + constraint_state.n_rows_cone[i_b]
 
-    if qd.static(rigid_config.enable_elliptic_friction) and (nef <= i_c and i_c < ncone):
+    if qd.static(rigid_config.enable_elliptic_friction) and (i_row_contact <= i_row and i_row < i_row_cone_end):
         # Elliptic cone (one-thread-per-row): only the head thread resolves the coupled rows and writes all of
         # them; the friction-row threads are no-ops (race-free). The coupled middle-zone cost is discarded here; the
         # linesearch evaluates the cone cost delta directly.
-        if (i_c - nef) % qd.static(rigid_config.rows_per_contact) == 0:
-            solver.func_cone_update_rows(i_c, i_b, constraint_state, rigid_config)
+        if (i_row - i_row_contact) % qd.static(rigid_config.rows_per_contact) == 0:
+            solver.func_cone_update_rows(i_row, i_b, constraint_state, rigid_config)
     else:
         if qd.static(
             rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
         ):
-            constraint_state.prev_active[i_c, i_b] = constraint_state.active[i_c, i_b]
-        constraint_state.active[i_c, i_b] = True
+            constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
+        constraint_state.active[i_row, i_b] = True
         floss_force = gs.qd_float(0.0)
 
-        if ne <= i_c and i_c < nef:
-            f = constraint_state.efc_frictionloss[i_c, i_b]
-            r = constraint_state.diag[i_c, i_b]
+        if n_rows_equality <= i_row and i_row < i_row_contact:
+            f = constraint_state.efc_frictionloss[i_row, i_b]
+            r = constraint_state.diag[i_row, i_b]
             rf = r * f
-            linear_neg = constraint_state.Jaref[i_c, i_b] <= -rf
-            linear_pos = constraint_state.Jaref[i_c, i_b] >= rf
-            constraint_state.active[i_c, i_b] = not (linear_neg or linear_pos)
+            linear_neg = constraint_state.Jaref[i_row, i_b] <= -rf
+            linear_pos = constraint_state.Jaref[i_row, i_b] >= rf
+            constraint_state.active[i_row, i_b] = not (linear_neg or linear_pos)
             floss_force = linear_neg * f + linear_pos * -f
-        elif nef <= i_c:
-            constraint_state.active[i_c, i_b] = constraint_state.Jaref[i_c, i_b] < 0
+        elif i_row_contact <= i_row:
+            constraint_state.active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
-        constraint_state.efc_force[i_c, i_b] = floss_force + (
-            -constraint_state.Jaref[i_c, i_b] * constraint_state.efc_D[i_c, i_b] * constraint_state.active[i_c, i_b]
+        constraint_state.efc_force[i_row, i_b] = floss_force + (
+            -constraint_state.Jaref[i_row, i_b]
+            * constraint_state.efc_D[i_row, i_b]
+            * constraint_state.active[i_row, i_b]
         )
 
 
 @qd.func
 def _func_update_constraint_forces_row(
-    i_c: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Update the active flag and the force of one row of an iterating env, a row standing still keeping both."""
-    if solver.func_is_row_moving(i_c, i_b, constraint_state, skip_settled_islands=True):
-        _func_update_constraint_forces_body(i_c, i_b, constraint_state, rigid_config)
+    if solver.func_is_row_moving(i_row, i_b, constraint_state, skip_settled_islands=True):
+        _func_update_constraint_forces_body(i_row, i_b, constraint_state, rigid_config)
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
     ):
-        constraint_state.prev_active[i_c, i_b] = constraint_state.active[i_c, i_b]
+        constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
 
 
 @qd.func
@@ -86,16 +88,16 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
     # prev_active. Pyramidal threads only write their own row, so they snapshot inline in the body (no extra pass).
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
         qd.loop_config(name="snapshot_prev_active", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_c, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.prev_active))):
-            if i_c < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
-                constraint_state.prev_active[i_c, i_b] = constraint_state.active[i_c, i_b]
+        for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.prev_active))):
+            if i_row < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
+                constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
 
     # A row of an island standing still keeps its values and shows no flip to the incremental factor, see
     # func_update_constraint_batch.
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_c, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.active))):
-        if i_c < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
-            _func_update_constraint_forces_row(i_c, i_b, constraint_state, rigid_config)
+    for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.active))):
+        if i_row < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
+            _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
 
 
 @qd.func
@@ -109,18 +111,18 @@ def _func_update_constraint_forces_batch(
     before any is recomputed, see _func_update_constraint_forces.
     """
     _K = qd.static(32)
-    n_con = constraint_state.n_rows[i_b]
+    n_rows = constraint_state.n_rows[i_b]
     qd.simt.block.sync()
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
-        for i_chunk_ in range((n_con + _K - 1) // _K):
-            i_c = i_chunk_ * _K + tid
-            if i_c < n_con:
-                constraint_state.prev_active[i_c, i_b] = constraint_state.active[i_c, i_b]
+        for i_chunk_ in range((n_rows + _K - 1) // _K):
+            i_row = i_chunk_ * _K + tid
+            if i_row < n_rows:
+                constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
         qd.simt.block.sync()
-    for i_chunk_ in range((n_con + _K - 1) // _K):
-        i_c = i_chunk_ * _K + tid
-        if i_c < n_con:
-            _func_update_constraint_forces_row(i_c, i_b, constraint_state, rigid_config)
+    for i_chunk_ in range((n_rows + _K - 1) // _K):
+        i_row = i_chunk_ * _K + tid
+        if i_row < n_rows:
+            _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
 
 
 @qd.func
@@ -132,8 +134,8 @@ def _func_update_qfrc_constraint_per_dof(
     Under update_gradient the thread also forms the gradient of its dof from it, see func_update_gradient_no_solve.
 
     A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so
-    the sum runs over that island's constraints (row_id) rather than all n_con - identical result, but O(nnz)
-    instead of O(n_dofs * n_con). The per-step constraint order is fixed, so the sum stays deterministic.
+    the sum runs over that island's constraints (row_id) rather than all n_rows - identical result, but O(nnz)
+    instead of O(n_dofs * n_rows). The per-step constraint order is fixed, so the sum stays deterministic.
 
     Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so adjacent lanes vary i_d: the
     qfrc_constraint write coalesces under the flipped DOF-vec layout.
@@ -149,20 +151,20 @@ def _func_update_qfrc_constraint_per_dof(
             # A dof of an island standing still keeps its value, see func_update_constraint_batch. A single-island
             # scene sums the env's rows by index, its one island holding every row in order.
             is_island_moving = True
-            con_base = 0
-            con_n = constraint_state.n_rows[i_b]
+            i_row_start = 0
+            n_rows = constraint_state.n_rows[i_b]
             if qd.static(not rigid_config.is_single_island):
                 i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
                 is_island_moving = constraint_state.island.improved[i_island, i_b]
-                con_base = constraint_state.island.row_slices.start[i_island, i_b]
-                con_n = constraint_state.island.row_slices.n[i_island, i_b]
+                i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
+                n_rows = constraint_state.island.row_slices.n[i_island, i_b]
             if is_island_moving:
                 qfrc = gs.qd_float(0.0)
-                for i_lcon in range(con_n):
-                    i_c = con_base + i_lcon
+                for i_row_ in range(n_rows):
+                    i_row = i_row_start + i_row_
                     if qd.static(not rigid_config.is_single_island):
-                        i_c = constraint_state.island.row_id[con_base + i_lcon, i_b]
-                    qfrc += constraint_state.jac[i_c, i_d, i_b] * constraint_state.efc_force[i_c, i_b]
+                        i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
+                    qfrc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.efc_force[i_row, i_b]
                 constraint_state.qfrc_constraint[i_d, i_b] = qfrc
                 if qd.static(update_gradient):
                     constraint_state.grad[i_d, i_b] = (
