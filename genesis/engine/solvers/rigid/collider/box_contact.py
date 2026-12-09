@@ -150,7 +150,7 @@ def func_plane_box_contact(
         )
 
         if qd.static(rigid_config.enable_multi_contact):
-            n_con = 1
+            n_contacts = 1
             contact_pos_0 = contact_pos
             tolerance = collider_info.mc_tolerance[None] * func_compute_geom_pair_scale(
                 i_ga, i_gb, dyn_info, rigid_info
@@ -158,7 +158,7 @@ def func_plane_box_contact(
             for i_v in range(dyn_info.geoms.vert_start[i_gb], dyn_info.geoms.vert_end[i_gb]):
                 # Plane-box pairs are sized with the convex cap (they are not in the large-contact mask), so the
                 # emission must stay within it to avoid overflowing a buffer allocated as a convex pair.
-                if n_con < qd.static(collider_config.n_contacts_per_convex_pair):
+                if n_contacts < qd.static(collider_config.n_contacts_per_convex_pair):
                     pos_corner = gu.qd_transform_by_trans_quat_fast(dyn_info.verts.init_pos[i_v], gb_pos, gb_quat)
                     penetration = normal.dot(pos_corner - ga_pos)
                     if penetration > 0.0:
@@ -180,7 +180,7 @@ def func_plane_box_contact(
                                 use_atomic=False,
                                 errno=errno,
                             )
-                            n_con = n_con + 1
+                            n_contacts = n_contacts + 1
 
 
 @qd.func

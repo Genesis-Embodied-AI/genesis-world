@@ -133,9 +133,9 @@ def _func_update_qfrc_constraint_per_dof(
 
     Under update_gradient the thread also forms the gradient of its dof from it, see func_update_gradient_no_solve.
 
-    A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so
-    the sum runs over that island's constraints (row_id) rather than all n_rows - identical result, but O(nnz)
-    instead of O(n_dofs * n_rows). The per-step constraint order is fixed, so the sum stays deterministic.
+    A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so the sum runs over
+    that island's rows (row_id) rather than all n_rows - identical result, but O(nnz) instead of O(n_dofs * n_rows).
+    The per-step row order is fixed, so the sum stays deterministic.
 
     Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so adjacent lanes vary i_d: the
     qfrc_constraint write coalesces under the flipped DOF-vec layout.

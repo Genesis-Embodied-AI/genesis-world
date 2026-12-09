@@ -2777,8 +2777,8 @@ def func_hessian_direct_batch(
     for i_d_local in range(n):
         i_d = constraint_state.island.dof_id[i_d_start + i_d_local, i_b]
         env_start = constraint_state.island.dof_env_start_local[i_d_start + i_d_local, i_b]
-        j_lo = env_start if qd.static(rigid_config.sparse_solve) else 0
-        for j_d_local in range(j_lo, i_d_local + 1):
+        j_d_local_lo = env_start if qd.static(rigid_config.sparse_solve) else 0
+        for j_d_local in range(j_d_local_lo, i_d_local + 1):
             j_d = constraint_state.island.dof_id[i_d_start + j_d_local, i_b]
             constraint_state.nt_H[i_b, i_d, j_d] = gs.qd_float(0.0)
     # H += J.T @ D @ J by blocks: the rows_per_contact consecutive rows sharing one support (a contact) scatter
@@ -3031,10 +3031,10 @@ def func_island_assemble_factor_solve_tiled(
         # Forward substitution L y = grad, then backward substitution L^T x = y, the direction resolved at compile time
         # so that each step carries a single update.
         for i_pass in qd.static(range(2)):
-            for j_step in range(n):
-                j_d_local = j_step
+            for i_step in range(n):
+                j_d_local = i_step
                 if qd.static(i_pass == 1):
-                    j_d_local = n - 1 - j_step
+                    j_d_local = n - 1 - i_step
                 i_tile, j_tile = func_packed_tile_pos(j_d_local, j_d_local, T, max_dofs)
                 x_j = su.qd_lane_vector_get(v, j_d_local, T) / sh_L[i_tile, j_tile]
                 for k in qd.static(range(N_DOFS_PER_LANE)):
@@ -3243,7 +3243,7 @@ def func_island_hessian_assemble_block(
     Every lane owns entries of the block's lower triangle at the island's global dof rows and columns, the dofs and rows
     indexed directly in a single-island scene (whose lists are the identity), by offset where the island's list holds
     consecutive dofs (see dof_range_start in IslandState) and read from the list otherwise. The mass block is written
-    first, then active rows are compacted in constraint order within each tile. Each staged Jacobian row is scaled by
+    first, then active rows are compacted in row order within each tile. Each staged Jacobian row is scaled by
     the square root of its weight. An island wider than the cap stages a pair of dof chunks in the two halves of sh_jac.
 
     Under Jacobi equilibration the block is scaled to unit diagonal afterwards, see nt_jacobi in constraint/data.py.
@@ -3273,8 +3273,8 @@ def func_island_hessian_assemble_block(
     is_staged = True
     if qd.static(rigid_config.has_island_above_tile_cap):
         is_staged = n <= qd.static(rigid_config.island_tile_cap_last)
-    for i_chunk in range((n_rows + row_tile - 1) // row_tile):
-        i_row_local_start = i_chunk * row_tile
+    for i_chunk_ in range((n_rows + row_tile - 1) // row_tile):
+        i_row_local_start = i_chunk_ * row_tile
         n_rows_staged = qd.min(row_tile, n_rows - i_row_local_start)
         qd.simt.block.sync()
         i_row = 0
@@ -3442,7 +3442,7 @@ def func_island_hessian_patch_block(
     """Patch the maintained Hessian block of island i_island with its flipped rows, by the block_dim lanes of a block.
 
     The J^T D J of a row whose active state flipped since the previous iteration is added where the row turned active
-    and subtracted where it turned inactive. The flipped rows are listed first, in constraint order, in the island's own
+    and subtracted where it turned inactive. The flipped rows are listed first, in row order, in the island's own
     slice of incr_changed_idx: the lanes stride over the island's rows in chunks, each chunk ranked by a prefix sum over
     the flip flags, per subgroup then across the subgroups through sh_scan (one slot per subgroup). The list is then
     taken row_tile rows at a time: the rows are staged dense over the island's dofs in sh_jac and their D, signed by
@@ -3820,7 +3820,7 @@ def func_build_changed_row_list(i_b: int, constraint_state: ConstraintState):
     """Build a compact list of the rows whose active state changed.
 
     This reduces GPU thread divergence in the subsequent incremental Cholesky update by ensuring threads iterate
-    only over constraints that need processing, rather than branching over all constraints.
+    only over rows that need processing, rather than branching over all rows.
     """
     n_changed = 0
     for i_row in range(constraint_state.n_rows[i_b]):

@@ -532,9 +532,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # The particles kept in every environment are selected on the device and copied at once, then split per
         # environment on the host, which spares a synchronization and a copy per environment.
         particles_pos = tensor_to_array(points.pos[particles_is_kept])
-        envs_n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
+        n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
         meshes = []
-        for i_r, positions in enumerate(np.split(particles_pos, np.cumsum(envs_n_kept)[:-1])):
+        for i_r, positions in enumerate(np.split(particles_pos, np.cumsum(n_kept)[:-1])):
             mesh = pu.particles_to_mesh(
                 positions=positions,
                 radius=solver.particle_radius,

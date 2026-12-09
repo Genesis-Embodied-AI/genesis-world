@@ -609,9 +609,10 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     multiplier_collision_broad_phase : int, optional
         Ratio of the maximum number of geom pairs whose bounding boxes overlap at once in an environment to
         'max_collision_pairs'. Overlapping bounding boxes do not imply contact, so this budget must exceed the number of
-        pairs in contact. A larger value costs memory alone. Raise it when the simulation halts with an error reporting
-        too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each other.
-        Defaults to 8.
+        pairs in contact. A larger value increases memory usage and can add extra collision-detection work on terrain
+        (capped by the number of colliding geom pairs in the scene). Raise it when the simulation halts with an error
+        reporting too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each
+        other. Defaults to 8.
     integrator : gs.integrator, optional
         Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
         'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco

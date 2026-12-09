@@ -1212,9 +1212,9 @@ def test_cholesky_tiling(monkeypatch, tol):
 
         scene.step()
         assert not scene.get_error_envs_mask().any()
-        assert (scene.rigid_solver.constraint_solver.constraint_state.n_rows.to_numpy() > 0).all()
+        assert (qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.n_rows) > 0).all()
 
-        Mgrad = scene.rigid_solver.constraint_solver.constraint_state.Mgrad.to_numpy()
+        Mgrad = qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.Mgrad)
         assert np.linalg.norm(Mgrad) > 5.0
         values.append(Mgrad)
 

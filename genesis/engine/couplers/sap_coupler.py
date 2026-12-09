@@ -6452,8 +6452,8 @@ class FEMSelfContactHandler(BaseContactHandler):
 
         # The candidates, the pairs of tets crossing their equal-pressure plane
         self.contact_candidates.n_candidates_total[None] = 0
-        for i_pair_ in range(self.broad_pairs.count[0]):
-            i_b, i_sa, i_sq = self.broad_pairs.triplets[i_pair_]
+        for i_pair in range(self.broad_pairs.count[0]):
+            i_b, i_sa, i_sq = self.broad_pairs.triplets[i_pair]
             i_a = fem_info.surface_elements[i_sa]
             i_q = fem_info.surface_elements[i_sq]
             if not (
@@ -6494,7 +6494,7 @@ class FEMSelfContactHandler(BaseContactHandler):
                 or intersection_code1 == 15
             ):
                 continue
-            j_pair_ = func_add_slot(
+            j_pair = func_add_slot(
                 i_b,
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_total,
@@ -6502,24 +6502,24 @@ class FEMSelfContactHandler(BaseContactHandler):
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
-            if j_pair_ >= 0:
-                self.contact_candidates.batch_idx[j_pair_] = i_b
-                self.contact_candidates.normal[j_pair_] = normal
-                self.contact_candidates.x[j_pair_] = x
-                self.contact_candidates.geom_idx0[j_pair_] = i_a
-                self.contact_candidates.intersection_code0[j_pair_] = intersection_code0
-                self.contact_candidates.distance0[j_pair_] = distance0
-                self.contact_candidates.geom_idx1[j_pair_] = i_q
+            if j_pair >= 0:
+                self.contact_candidates.batch_idx[j_pair] = i_b
+                self.contact_candidates.normal[j_pair] = normal
+                self.contact_candidates.x[j_pair] = x
+                self.contact_candidates.geom_idx0[j_pair] = i_a
+                self.contact_candidates.intersection_code0[j_pair] = intersection_code0
+                self.contact_candidates.distance0[j_pair] = distance0
+                self.contact_candidates.geom_idx1[j_pair] = i_q
 
         # The pairs, the polygon of the plane in tet 0 clipped by tet 1. Intersection code reference:
         # https://github.com/RobotLocomotion/drake/blob/8c3a249184ed09f0faab3c678536d66d732809ce/geometry/proximity/field_intersection.cc#L87
         self.contact_pairs.n_pairs_total[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
-            i_b = self.contact_candidates.batch_idx[i_pair_]
-            i_e0 = self.contact_candidates.geom_idx0[i_pair_]
-            i_e1 = self.contact_candidates.geom_idx1[i_pair_]
-            distance0 = self.contact_candidates.distance0[i_pair_]
-            intersection_code0 = self.contact_candidates.intersection_code0[i_pair_]
+        for i_pair in range(self.contact_candidates.n_candidates_total[None]):
+            i_b = self.contact_candidates.batch_idx[i_pair]
+            i_e0 = self.contact_candidates.geom_idx0[i_pair]
+            i_e1 = self.contact_candidates.geom_idx1[i_pair]
+            distance0 = self.contact_candidates.distance0[i_pair]
+            intersection_code0 = self.contact_candidates.intersection_code0[i_pair]
             intersected_edges0 = sap_info.marching_tets_edge_table[intersection_code0]
 
             tet_vertices0 = qd.Matrix.zero(gs.qd_float, 3, 4)  # 4 vertices of tet 0
@@ -6556,7 +6556,7 @@ class FEMSelfContactHandler(BaseContactHandler):
             centroid = total_area_weighted_centroid / total_area
             barycentric0 = func_tet_barycentric(centroid, tet_vertices0)
             barycentric1 = func_tet_barycentric(centroid, tet_vertices1)
-            normal = self.contact_candidates.normal[i_pair_]
+            normal = self.contact_candidates.normal[i_pair]
             tangent0 = polygon_vertices[:, 0] - centroid
             tangent0 = tangent0 / tangent0.norm()
             tangent1 = normal.cross(tangent0)
@@ -7004,8 +7004,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
 
         # The candidates, the pairs of a rigid triangle and a FEM surface tet crossing its plane
         self.contact_candidates.n_candidates_total[None] = 0
-        for i_pair_ in range(self.broad_pairs.count[0]):
-            i_b, i_a, i_sq = self.broad_pairs.triplets[i_pair_]
+        for i_pair in range(self.broad_pairs.count[0]):
+            i_b, i_a, i_sq = self.broad_pairs.triplets[i_pair]
             i_q = fem_info.surface_elements[i_sq]
             i_g = faces_info.geom_idx[i_a]
             i_l = geoms_info.link_idx[i_g]
@@ -7045,7 +7045,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             if intersection_code == 0 or intersection_code == 15:
                 continue
 
-            j_pair_ = func_add_slot(
+            j_pair = func_add_slot(
                 i_b,
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_total,
@@ -7053,26 +7053,26 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
-            if j_pair_ >= 0:
-                self.contact_candidates.batch_idx[j_pair_] = i_b
-                self.contact_candidates.normal[j_pair_] = normal
-                self.contact_candidates.x[j_pair_] = pos_v0
-                self.contact_candidates.geom_idx0[j_pair_] = i_q
-                self.contact_candidates.geom_idx1[j_pair_] = i_a
-                self.contact_candidates.vert_idx1[j_pair_] = vert_idx1
+            if j_pair >= 0:
+                self.contact_candidates.batch_idx[j_pair] = i_b
+                self.contact_candidates.normal[j_pair] = normal
+                self.contact_candidates.x[j_pair] = pos_v0
+                self.contact_candidates.geom_idx0[j_pair] = i_q
+                self.contact_candidates.geom_idx1[j_pair] = i_a
+                self.contact_candidates.vert_idx1[j_pair] = vert_idx1
 
         # The pairs, the triangle clipped by the tet. Intersection code reference:
         # https://github.com/RobotLocomotion/drake/blob/49ab120ec6f5981484918daa821fc7101e10ebc6/geometry/proximity/mesh_intersection.cc
         self.contact_pairs.n_pairs_total[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
-            i_b = self.contact_candidates.batch_idx[i_pair_]
-            i_e = self.contact_candidates.geom_idx0[i_pair_]
+        for i_pair in range(self.contact_candidates.n_candidates_total[None]):
+            i_b = self.contact_candidates.batch_idx[i_pair]
+            i_e = self.contact_candidates.geom_idx0[i_pair]
 
             tet_vertices = qd.Matrix.zero(gs.qd_float, 3, 4)  # 4 vertices of tet 0
             tet_pressures = qd.Vector.zero(gs.qd_float, 4)  # pressures at the vertices of tet 0
             polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 7)  # maximum 7 vertices
             for i in qd.static(range(3)):
-                i_v = self.contact_candidates.vert_idx1[i_pair_][i]
+                i_v = self.contact_candidates.vert_idx1[i_pair][i]
                 i_fv = verts_info.verts_state_idx[i_v]
                 if verts_info.is_fixed[i_v]:
                     polygon_vertices[:, i] = fixed_verts_state.pos[i_fv]
@@ -7094,7 +7094,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 continue
             centroid = total_area_weighted_centroid / total_area
             barycentric0 = func_tet_barycentric(centroid, tet_vertices)
-            normal = self.contact_candidates.normal[i_pair_]
+            normal = self.contact_candidates.normal[i_pair]
             tangent0 = (polygon_vertices[:, 0] - centroid).normalized()
             tangent1 = normal.cross(tangent0)
             deformable_g = sap_info.hydroelastic_stiffness[None]
@@ -7106,7 +7106,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             # TODO: The published hydroelastic model treats the rigid side as infinitely stiff (g = FEM gradient alone).
             # Also, 'hydroelastic_stiffness' is a pressure gradient here but a modulus in the rigid pressure fields.
             g = rigid_g * deformable_g / (deformable_g + rigid_g)  # harmonic average
-            i_v = self.contact_candidates.vert_idx1[i_pair_][0]
+            i_v = self.contact_candidates.vert_idx1[i_pair][0]
             i_g = verts_info.geom_idx[i_v]
             i_c = func_add_slot(
                 i_b,
@@ -7122,7 +7122,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_pairs.tangent0[i_c] = tangent0
                 self.contact_pairs.tangent1[i_c] = tangent1
                 n_elements = fem_info.elements.V.shape[0]
-                i_f = self.contact_candidates.geom_idx1[i_pair_]
+                i_f = self.contact_candidates.geom_idx1[i_pair]
                 self.contact_pairs.key[i_c] = qd.u64(i_f) * qd.u64(n_elements) + qd.u64(i_e)
                 self.contact_pairs.geom_idx0[i_c] = i_e
                 self.contact_pairs.barycentric0[i_c] = barycentric0
@@ -7360,8 +7360,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
 
         # The candidates, the pairs of tets crossing their equal-pressure plane
         self.contact_candidates.n_candidates_total[None] = 0
-        for i_pair_ in range(self.broad_pairs.count[0]):
-            i_b, i_a, i_q = self.broad_pairs.triplets[i_pair_]
+        for i_pair in range(self.broad_pairs.count[0]):
+            i_b, i_a, i_q = self.broad_pairs.triplets[i_pair]
             i_v0 = sap_info.rigid_volume_elems[i_a][0]
             i_v1 = sap_info.rigid_volume_elems[i_q][0]
             is_valid, normal, x = func_equal_pressure_plane(
@@ -7396,7 +7396,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 or intersection_code1 == 15
             ):
                 continue
-            j_pair_ = func_add_slot(
+            j_pair = func_add_slot(
                 i_b,
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_total,
@@ -7404,23 +7404,23 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
-            if j_pair_ >= 0:
-                self.contact_candidates.batch_idx[j_pair_] = i_b
-                self.contact_candidates.normal[j_pair_] = normal
-                self.contact_candidates.x[j_pair_] = x
-                self.contact_candidates.geom_idx0[j_pair_] = i_a
-                self.contact_candidates.intersection_code0[j_pair_] = intersection_code0
-                self.contact_candidates.distance0[j_pair_] = distance0
-                self.contact_candidates.geom_idx1[j_pair_] = i_q
+            if j_pair >= 0:
+                self.contact_candidates.batch_idx[j_pair] = i_b
+                self.contact_candidates.normal[j_pair] = normal
+                self.contact_candidates.x[j_pair] = x
+                self.contact_candidates.geom_idx0[j_pair] = i_a
+                self.contact_candidates.intersection_code0[j_pair] = intersection_code0
+                self.contact_candidates.distance0[j_pair] = distance0
+                self.contact_candidates.geom_idx1[j_pair] = i_q
 
         # The pairs, the polygon of the plane in tet 0 clipped by tet 1
         self.contact_pairs.n_pairs_total[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
-            i_b = self.contact_candidates.batch_idx[i_pair_]
-            i_e0 = self.contact_candidates.geom_idx0[i_pair_]
-            i_e1 = self.contact_candidates.geom_idx1[i_pair_]
-            distance0 = self.contact_candidates.distance0[i_pair_]
-            intersection_code0 = self.contact_candidates.intersection_code0[i_pair_]
+        for i_pair in range(self.contact_candidates.n_candidates_total[None]):
+            i_b = self.contact_candidates.batch_idx[i_pair]
+            i_e0 = self.contact_candidates.geom_idx0[i_pair]
+            i_e1 = self.contact_candidates.geom_idx1[i_pair]
+            distance0 = self.contact_candidates.distance0[i_pair]
+            intersection_code0 = self.contact_candidates.intersection_code0[i_pair]
             intersected_edges0 = sap_info.marching_tets_edge_table[intersection_code0]
             tet_vertices0 = qd.Matrix.zero(gs.qd_float, 3, 4)  # 4 vertices of tet 0
             tet_pressures0 = qd.Vector.zero(gs.qd_float, 4)  # pressures at the vertices of tet 0
@@ -7454,7 +7454,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
-            normal = self.contact_candidates.normal[i_pair_]
+            normal = self.contact_candidates.normal[i_pair]
             tangent0 = polygon_vertices[:, 0] - centroid
             tangent0 = tangent0 / tangent0.norm()
             tangent1 = normal.cross(tangent0)

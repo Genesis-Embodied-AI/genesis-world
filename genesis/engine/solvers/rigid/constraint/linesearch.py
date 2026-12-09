@@ -695,7 +695,7 @@ def func_row_p0_sums_by_class(
     """Sum the initialization terms of every stride-th row of each row class of one env, from row i_first.
 
     The terms are those of func_row_p0_terms, summed class by class over the rows read by index, with the nearest of
-    their regime changes beyond alpha = 0. The env's one island holds every row in constraint order.
+    their regime changes beyond alpha = 0. The env's one island holds every row in row order.
     """
     sums_rows = qd.Vector.zero(gs.qd_float, 5)
     kink_0 = gs.qd_float(qd.math.inf)
@@ -1389,8 +1389,8 @@ def func_linesearch_islands_coop(
                             sh_kinks[tid] = total_kink
             qd.simt.block.sync()
         else:
-            for i_chunk in range((i_d_end - i_d_start + _K - 1) // _K):
-                i_pos = i_d_start + i_chunk * _K + tid
+            for i_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
+                i_pos = i_d_start + i_chunk_ * _K + tid
                 i_slot = -1
                 terms_dofs = qd.Vector.zero(gs.qd_float, 5)
                 if i_pos < i_d_end:
@@ -1404,8 +1404,8 @@ def func_linesearch_islands_coop(
                 for k in qd.static(range(5)):
                     su.qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, k * _K, terms_dofs[k], sh_acc)
                 qd.simt.block.sync()
-            for i_chunk in range((i_row_end - i_row_start + _K - 1) // _K):
-                i_pos = i_row_start + i_chunk * _K + tid
+            for i_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
+                i_pos = i_row_start + i_chunk_ * _K + tid
                 i_slot = -1
                 terms_rows = qd.Vector.zero(gs.qd_float, 5)
                 kink_0_row = gs.qd_float(qd.math.inf)
@@ -1522,8 +1522,8 @@ def func_linesearch_islands_coop(
                                     sh_kinks[k * _K + tid] = total_kink
                 qd.simt.block.sync()
             else:
-                for i_chunk in range((i_row_end - i_row_start + _K - 1) // _K):
-                    i_pos = i_row_start + i_chunk * _K + tid
+                for i_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
+                    i_pos = i_row_start + i_chunk_ * _K + tid
                     i_slot = -1
                     terms = qd.Vector.zero(gs.qd_float, 9)
                     kinks_row = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
@@ -1688,8 +1688,8 @@ def func_exit_islands_coop(
         for k in qd.static(range(7)):
             sh_acc[k * _K + tid] = 0.0
         qd.simt.block.sync()
-        for i_chunk in range((i_d_end - i_d_start + _K - 1) // _K):
-            i_pos = i_d_start + i_chunk * _K + tid
+        for i_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
+            i_pos = i_d_start + i_chunk_ * _K + tid
             i_slot = -1
             terms = qd.Vector.zero(gs.qd_float, 7)
             if i_pos < i_d_end:

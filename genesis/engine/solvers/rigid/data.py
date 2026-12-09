@@ -16,7 +16,7 @@ from genesis.utils.simt import ExactSums
 class RigidErrorCode(ErrorCode):
     """The error flags of the rigid solver, its collider and its constraint solver (see 'Solver.register_errors')."""
 
-    OVERFLOW_COLLISION_PAIRS = auto()
+    OVERFLOW_RAW_CONTACTS = auto()
     OVERFLOW_BROAD_PAIRS = auto()
     OVERFLOW_CONTACTS = auto()
     UNSUPPORTED_COLLISION_PAIR = auto()

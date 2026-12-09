@@ -435,7 +435,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     f"({collider_info.max_broad_pairs[None]}). Please increase the value of "
                     f"{type(self).__name__}'s option 'multiplier_collision_broad_phase'."
                 ),
-                RigidErrorCode.OVERFLOW_COLLISION_PAIRS: lambda: (
+                RigidErrorCode.OVERFLOW_RAW_CONTACTS: lambda: (
                     f"Exceeding max number of contact points before pruning ({collider_info.max_raw_contacts[None]}). "
                     f"Please increase the value of {type(self).__name__}'s option 'max_collision_pairs'."
                 ),

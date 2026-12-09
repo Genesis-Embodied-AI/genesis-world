@@ -101,12 +101,11 @@ def func_row_island(i_row: int, i_b: int, constraint_state: ConstraintState):
 def func_group_rows_by_island(i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
     """Group the rows of one env by island and start every island iterating.
 
-    The island of each row is resolved and the rows are listed in contiguous per-island ranges of
-    row_id, so the per-island solve iterates its own constraints. Every island's improved flag is then raised
-    (see func_exit_decision in linesearch.py). The fill walks constraints in index order, so each island's constraint
-    list stays order-deterministic. The whole pass is serial per env, folded into the per-env init loop of
-    func_solve_init so the partition adds no kernel launch of its own: its work is a few integer operations per
-    constraint.
+    The island of each row is resolved and the rows are listed in contiguous per-island ranges of row_id, so the
+    per-island solve iterates its own rows. Every island's improved flag is then raised (see func_exit_decision in
+    linesearch.py). The fill walks rows in index order, so each island's row list stays order-deterministic. The whole
+    pass is serial per env, folded into the per-env init loop of func_solve_init so the partition adds no kernel launch
+    of its own: its work is a few integer operations per row.
     """
     n_islands = constraint_state.island.n_islands[i_b]
     n_rows = constraint_state.n_rows[i_b]
@@ -171,10 +170,9 @@ def func_group_rows_by_island_coop(
 ):
     """Group the rows of one env by island with the _K lanes of its block, in row index order.
 
-    The grouping of func_group_rows_by_island: the labels resolved lane by lane, the counts by atomics, the
-    starts by a subgroup scan, and the fill per chunk of _K constraints, each ranked among the chunk's constraints of
-    its island through sh_chunk (one slot per lane) and placed at its island's cursor, so the lists stay in constraint
-    index order.
+    The grouping of func_group_rows_by_island: the labels resolved lane by lane, the counts by atomics, the starts by a
+    subgroup scan, and the fill per chunk of _K rows, each ranked among the chunk's rows of its island through sh_chunk
+    (one slot per lane) and placed at its island's cursor, so the lists stay in row index order.
     """
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
@@ -204,8 +202,8 @@ def func_group_rows_by_island_coop(
             i_row = i_row + _K
         qd.simt.block.sync()
         carry = 0
-        for i_chunk in range((n_islands + _K - 1) // _K):
-            i_island = i_chunk * _K + tid
+        for i_chunk_ in range((n_islands + _K - 1) // _K):
+            i_island = i_chunk_ * _K + tid
             count = 0
             if i_island < n_islands:
                 count = constraint_state.island.row_slices.n[i_island, i_b]
@@ -215,8 +213,8 @@ def func_group_rows_by_island_coop(
                 constraint_state.island.row_slices.curr[i_island, i_b] = carry + count_incl - count
             carry = carry + count_total
         qd.simt.block.sync()
-        for i_chunk in range((n_rows + _K - 1) // _K):
-            i_row = i_chunk * _K + tid
+        for i_chunk_ in range((n_rows + _K - 1) // _K):
+            i_row = i_chunk_ * _K + tid
             i_island = -1
             if i_row < n_rows:
                 i_island = constraint_state.island.rows_island_idx[i_row, i_b]
@@ -561,8 +559,8 @@ def func_build_islands_coop(
     # Label the components in ascending order of their root, a subgroup scan over the roots per chunk of _K trees. A
     # dof-less tree stays its own root, no edge reaching it, and labels no island.
     n_islands = 0
-    for i_chunk in range((n_trees + _K - 1) // _K):
-        i_t = i_chunk * _K + tid
+    for i_chunk_ in range((n_trees + _K - 1) // _K):
+        i_t = i_chunk_ * _K + tid
         is_root = 0
         if i_t < n_trees:
             # The padding slot of a tree-less scene labels no island, see func_build_islands
@@ -598,8 +596,8 @@ def func_build_islands_coop(
     # flag of every island from their neutral values.
     links_carry = 0
     dofs_carry = 0
-    for i_chunk in range((n_islands + _K - 1) // _K):
-        i_island = i_chunk * _K + tid
+    for i_chunk_ in range((n_islands + _K - 1) // _K):
+        i_island = i_chunk_ * _K + tid
         n_links_island = 0
         n_dofs_island = 0
         if i_island < n_islands:
@@ -626,8 +624,8 @@ def func_build_islands_coop(
     # The fill, per chunk of _K trees: a tree's items follow those of the earlier trees of its island, the ones of this
     # chunk counted over the chunk's trees, the ones of the earlier chunks held by the cursors. The links of a dof-less
     # tree take the label of no island.
-    for i_chunk in range((n_trees + _K - 1) // _K):
-        i_t = i_chunk * _K + tid
+    for i_chunk_ in range((n_trees + _K - 1) // _K):
+        i_t = i_chunk_ * _K + tid
         i_island = -1
         if i_t < n_trees:
             i_island = constraint_state.island.trees_island_idx[i_t, i_b]
@@ -638,7 +636,7 @@ def func_build_islands_coop(
                 i_dof_pos = constraint_state.island.dof_slices.curr[i_island, i_b]
                 if qd.static(rigid_config.use_hibernation):
                     i_link_pos = constraint_state.island.link_slices.curr[i_island, i_b]
-                for j_t in range(i_chunk * _K, i_t):
+                for j_t in range(i_chunk_ * _K, i_t):
                     if constraint_state.island.trees_island_idx[j_t, i_b] == i_island:
                         i_link_pos = i_link_pos + rigid_info.trees_n_links[j_t]
                         i_dof_pos = i_dof_pos + rigid_info.trees_n_dofs[j_t]
@@ -698,8 +696,8 @@ def func_build_islands_coop(
     # The inertia of every island, the mass diagonal summed over the dof list per chunk of _K dofs: the lanes of one
     # island reduce as one segment, whose last lane adds it into the island's total. The segments of an island come one
     # chunk after the other, so its total adds up in list order.
-    for i_chunk in range((n_dofs + _K - 1) // _K):
-        i_pos = i_chunk * _K + tid
+    for i_chunk_ in range((n_dofs + _K - 1) // _K):
+        i_pos = i_chunk_ * _K + tid
         i_island = -1
         mass = gs.qd_float(0.0)
         if i_pos < n_dofs:
@@ -767,9 +765,9 @@ def func_reorder_island_dofs(
     # order
     for i_island in range(n_islands):
         constraint_state.island.contact_slices.n[i_island, i_b] = 0
-    for i_c_ in range(n_first_contact, n_contacts):
+    for i_c_ in range(n_contacts - n_first_contact):
         i_island = func_contact_island(
-            collider_state.contact_sort_idx[i_c_, i_b], i_b, collider_state, constraint_state
+            collider_state.contact_sort_idx[n_first_contact + i_c_, i_b], i_b, collider_state, constraint_state
         )
         if i_island >= 0:
             constraint_state.island.contact_slices.n[i_island, i_b] = (
@@ -780,8 +778,8 @@ def func_reorder_island_dofs(
         constraint_state.island.contact_slices.start[i_island, i_b] = i_c_start
         constraint_state.island.contact_slices.curr[i_island, i_b] = i_c_start
         i_c_start = i_c_start + constraint_state.island.contact_slices.n[i_island, i_b]
-    for i_c_ in range(n_first_contact, n_contacts):
-        i_c = collider_state.contact_sort_idx[i_c_, i_b]
+    for i_c_ in range(n_contacts - n_first_contact):
+        i_c = collider_state.contact_sort_idx[n_first_contact + i_c_, i_b]
         i_island = func_contact_island(i_c, i_b, collider_state, constraint_state)
         if i_island >= 0:
             constraint_state.island.contact_id[constraint_state.island.contact_slices.curr[i_island, i_b], i_b] = i_c

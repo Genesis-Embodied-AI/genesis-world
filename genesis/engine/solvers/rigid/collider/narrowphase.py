@@ -784,7 +784,7 @@ def func_add_polytope_vertex_contacts_sdf(
                             errno=errno,
                         )
                     i_c_base = su.qd_block_shuffle(i_c_base, 0)
-                    max_contacts = collider_info.max_raw_contacts[None]
+                    max_raw_contacts = collider_info.max_raw_contacts[None]
                     # The contacts take the reserved slots in the order of the slots of their verts
                     n_emitted_before = 0
                     for i_k in range(N_SLOTS):
@@ -793,7 +793,7 @@ def func_add_polytope_vertex_contacts_sdf(
                             i_c = i_c_base + n_emitted_before
                             lanes_before = lanes & ((qd.u32(1) << qd.u32(tid)) - qd.u32(1))
                             i_c = i_c + qd.cast(qd.math.popcnt(lanes_before), gs.qd_int)
-                            if i_c < max_contacts:
+                            if i_c < max_raw_contacts:
                                 func_set_contact(
                                     i_ga,
                                     i_gb,
@@ -810,7 +810,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                     errno,
                                 )
                         n_emitted_before = n_emitted_before + qd.cast(qd.math.popcnt(lanes), gs.qd_int)
-                    n_stored = qd.math.clamp(max_contacts - i_c_base, 0, n_emitted)
+                    n_stored = qd.math.clamp(max_raw_contacts - i_c_base, 0, n_emitted)
                     for i_k in qd.static(range(N_SLOTS)):
                         i_added = i_k * block_dim + tid
                         if i_added >= n_added and i_added < n_added + n_stored:
@@ -1785,7 +1785,7 @@ def func_convex_polygon_select(
 @qd.func
 def func_is_terrain_contact_redundant(
     i_start: int,
-    n_con: int,
+    n_contacts: int,
     contact_pos: qd.types.vector(3),
     top_plane: qd.types.vector(4),
     face_plane: qd.types.vector(4),
@@ -1811,7 +1811,7 @@ def func_is_terrain_contact_redundant(
     top_normal = qd.Vector([top_plane[0], top_plane[1], top_plane[2]])
     face_normal = qd.Vector([face_plane[0], face_plane[1], face_plane[2]])
     is_redundant = False
-    for i_k in range(i_start, n_con):
+    for i_k in range(i_start, n_contacts):
         plane = su.qd_lane_slot_read(contacts_plane, i_k, block_dim)
         contact_pos_k = su.qd_lane_slot_read(contacts_pos, i_k, block_dim)
         normal_k = qd.Vector([plane[0], plane[1], plane[2]])
@@ -2027,7 +2027,7 @@ def func_contact_mpr_terrain(
         normal_cos_tol = 1.0 - 0.5 * pruning_tol * pruning_tol
         # The rounding of the positions and depths of the pair, as the pruning estimates it
         depth_rounding = EPS * (2.0 * ga_pos_terrain_frame.norm() + 2.0 * geom_pair_scale)
-        n_con = 0
+        n_contacts = 0
         # Contacts of the pair, spread over the lanes (see su.qd_lane_vector_get), which a new contact merges against
         # since the other pairs of the env append theirs to the buffer concurrently: their positions, and the planes of
         # their faces in the frame of the terrain, with a zero normal for a contact on an edge or a wall of a prism
@@ -2057,7 +2057,7 @@ def func_contact_mpr_terrain(
         # The plane of the top face of the prism of each held contact
         held_top = qd.Matrix.zero(gs.qd_float, N_HELD, 4)
         # The held contacts are tested against the contacts kept since the last test alone
-        n_con_tested = 0
+        n_contacts_tested = 0
         has_dropped = True
         is_searching = True
         # The depth of a point far below the terrain, out of reach of any contact and of the plane of any face, the
@@ -2080,8 +2080,8 @@ def func_contact_mpr_terrain(
                     held_top_k = su.qd_lane_local_get(held_top, k, block_dim)
                     held_plane_k = su.qd_lane_local_get(held_plane, k, block_dim)
                     is_redundant = func_is_terrain_contact_redundant(
-                        n_con_tested,
-                        n_con,
+                        n_contacts_tested,
+                        n_contacts,
                         held_pos_k,
                         held_top_k,
                         held_plane_k,
@@ -2107,7 +2107,7 @@ def func_contact_mpr_terrain(
                                 normal_lane = held_normal[j, :]
                                 contact_pos_lane = held_pos[j, :]
                                 plane_lane = held_plane[j, :]
-                n_con_tested = n_con
+                n_contacts_tested = n_contacts
                 is_scanning = i_try == 0 and not is_found and has_dropped
                 is_any_scanning = is_scanning
                 if qd.static(block_dim > 1):
@@ -2150,7 +2150,7 @@ def func_contact_mpr_terrain(
                     top_plane = qd.Vector([top_normal[0], top_normal[1], top_normal[2], top_offset])
                     is_skipped = func_is_terrain_contact_redundant(
                         0,
-                        n_con,
+                        n_contacts,
                         point_far,
                         top_plane,
                         top_plane,
@@ -2294,7 +2294,7 @@ def func_contact_mpr_terrain(
 
                     is_redundant = func_is_terrain_contact_redundant(
                         0,
-                        n_con,
+                        n_contacts,
                         contact_pos,
                         top_plane,
                         plane_face,
@@ -2854,10 +2854,10 @@ def func_contact_mpr_terrain(
                         su.qd_lane_slot_write(candidates, n_candidates, candidate, tid, block_dim)
                         n_candidates = n_candidates + 1
                         n_points_face = n_points_face + 1
-                su.qd_lane_slot_write(contacts_pos, n_con, contact_pos_best, tid, block_dim)
-                su.qd_lane_slot_write(contacts_plane, n_con, plane_best, tid, block_dim)
-                n_con = n_con + 1
-                if n_con >= N_PASSES:
+                su.qd_lane_slot_write(contacts_pos, n_contacts, contact_pos_best, tid, block_dim)
+                su.qd_lane_slot_write(contacts_plane, n_contacts, plane_best, tid, block_dim)
+                n_contacts = n_contacts + 1
+                if n_contacts >= N_PASSES:
                     is_searching = False
 
             # The reduction picks the contacts of the pair among the candidates of every patch it presses at once, which
@@ -4061,7 +4061,7 @@ def func_convex_convex_contact(
         normal = qd.Vector.zero(gs.qd_float, 3)
         contact_pos = qd.Vector.zero(gs.qd_float, 3)
 
-        n_con = gs.qd_int(0)
+        n_contacts_kept = gs.qd_int(0)
         axis_0 = qd.Vector.zero(gs.qd_float, 3)
         axis_1 = qd.Vector.zero(gs.qd_float, 3)
         qrot = qd.Vector.zero(gs.qd_float, 4)
@@ -4383,7 +4383,7 @@ def func_convex_convex_contact(
                                         geom_pair_scale,
                                     )
                                     tol = qd.min(tol, overlap_merge_tol)
-                            n_con = 1
+                            n_contacts_kept = 1
 
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
                         collider_state.contact_cache.normal[i_pair, i_b] = normal
@@ -4436,7 +4436,7 @@ def func_convex_convex_contact(
                 # Discard repeated contact points, a contact at the same point on another patch being kept: see
                 # _func_multicontact_accept
                 is_contact_duplicate = False
-                for i_c in range(n_con):
+                for i_c in range(n_contacts_kept):
                     if not is_contact_duplicate:
                         idx_prev = collider_state.n_contacts[i_b] - 1 - i_c
                         contact_pos_kept = collider_state.contact_data.pos[idx_prev, i_b]
@@ -4474,7 +4474,7 @@ def func_convex_convex_contact(
                         use_atomic=False,
                         errno=errno,
                     )
-                    n_con = n_con + 1
+                    n_contacts_kept = n_contacts_kept + 1
 
             if qd.static(rigid_config.requires_grad):
                 # The differentiable narrowphase replays the detection from the geom poses, and a perturbed one from
@@ -4698,7 +4698,7 @@ def _func_multicontact_detect(
     contact0_penetration = collider_state.work_queue.contact_penetration[i_work, 0]
     has_contact0 = contact0_status == MULTICONTACT_ENTRY.SEED or contact0_status == MULTICONTACT_ENTRY.DETECTED
     is_gjk_multi_done = False
-    n_con = gs.qd_int(0)
+    n_contacts = gs.qd_int(0)
     contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
     normal_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
     penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 1)
@@ -4857,10 +4857,10 @@ def _func_multicontact_detect(
                             rigid_config,
                         )
                         for i_3 in qd.static(range(3)):
-                            contact_pos_local[n_con, i_3] = manifold_pos[i_3]
-                            normal_local[n_con, i_3] = manifold_normal[i_3]
-                        penetration_local[n_con, 0] = manifold_penetration
-                        n_con = n_con + 1
+                            contact_pos_local[n_contacts, i_3] = manifold_pos[i_3]
+                            normal_local[n_contacts, i_3] = manifold_normal[i_3]
+                        penetration_local[n_contacts, 0] = manifold_penetration
+                        n_contacts = n_contacts + 1
                     contact_pos, penetration = func_apply_smooth_refinement(
                         i_ga,
                         i_gb,
@@ -4931,7 +4931,7 @@ def _func_multicontact_detect(
         if qd.static(gjk_config.enable_contact_patch):
             if slot_status != MULTICONTACT_SLOT.EMPTY:
                 is_contact_kept, slot_penetration = _func_multicontact_accept(
-                    n_con,
+                    n_contacts,
                     slot_status,
                     slot_pos,
                     slot_normal,
@@ -4947,10 +4947,10 @@ def _func_multicontact_detect(
                 )
                 if is_contact_kept:
                     for i_3 in qd.static(range(3)):
-                        contact_pos_local[n_con, i_3] = slot_pos[i_3]
-                        normal_local[n_con, i_3] = slot_normal[i_3]
-                    penetration_local[n_con, 0] = slot_penetration
-                    n_con = n_con + 1
+                        contact_pos_local[n_contacts, i_3] = slot_pos[i_3]
+                        normal_local[n_contacts, i_3] = slot_normal[i_3]
+                    penetration_local[n_contacts, 0] = slot_penetration
+                    n_contacts = n_contacts + 1
         elif not is_slot_written:
             # The MPR seed marks its slot above, and every other detection stores its outcome here, empty when it did
             # not run or found no contact
@@ -4981,7 +4981,7 @@ def _func_multicontact_detect(
                 i_ga,
                 i_gb,
                 i_pair,
-                n_con,
+                n_contacts,
                 contact_pos_local,
                 normal_local,
                 penetration_local,
@@ -4996,7 +4996,7 @@ def _func_multicontact_detect(
 
 @qd.func
 def _func_multicontact_accept(
-    n_con: int,
+    n_contacts: int,
     status: int,
     contact_pos: qd.types.vector(3),
     normal: qd.types.vector(3),
@@ -5012,7 +5012,7 @@ def _func_multicontact_accept(
 ):
     """Decide whether a candidate contact of a pair is kept, given the contacts of the pair kept so far.
 
-    The first n_con rows of contact_pos_local, normal_local and penetration_local hold the contacts kept so far. A
+    The first n_contacts rows of contact_pos_local, normal_local and penetration_local hold the contacts kept so far. A
     contact of status BASE (see MULTICONTACT_SLOT in constants.py) is kept as it is. A perturbed contact is kept unless
     it lies within the tolerance of a contact already kept whose normal agrees with its own, the cosine of their angle
     being at least normal_cos_tol. Returns whether the contact is kept and its penetration.
@@ -5030,7 +5030,7 @@ def _func_multicontact_accept(
         if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)):
             penetration = penetration_local[0, 0]
 
-        for i_c in range(n_con):
+        for i_c in range(n_contacts):
             if not is_contact_duplicate:
                 contact_pos_kept = qd.Vector(
                     [contact_pos_local[i_c, 0], contact_pos_local[i_c, 1], contact_pos_local[i_c, 2]], dt=gs.qd_float
@@ -5062,7 +5062,7 @@ def _func_multicontact_write(
     i_ga: int,
     i_gb: int,
     i_pair: int,
-    n_con: int,
+    n_contacts: int,
     contact_pos_local,
     normal_local,
     penetration_local,
@@ -5075,21 +5075,22 @@ def _func_multicontact_write(
 ):
     """Write the contacts kept for a pair contiguously via a single atomic reservation.
 
-    The first n_con rows of the local arrays hold the contacts, and the single reservation gives deterministic per-pair
-    contact ordering. The contacts that no longer fit in the contact buffer are dropped and flag the overflow in errno.
+    The first n_contacts rows of the local arrays hold the contacts, and the single reservation gives deterministic
+    per-pair contact ordering. The contacts that no longer fit in the contact buffer are dropped and flag the overflow
+    in errno.
     """
-    if n_con > 0:
+    if n_contacts > 0:
         # Non-atomic pre-check to avoid reserving slots we cannot fill. A rare race between the read and the
         # atomic_add below may still overshoot; in that case we write only the contacts that fit and set errno.
         max_raw_contacts = collider_info.max_raw_contacts[None]
-        if collider_state.n_contacts[i_b] + n_con > max_raw_contacts:
-            errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_COLLISION_PAIRS
+        if collider_state.n_contacts[i_b] + n_contacts > max_raw_contacts:
+            errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
         else:
-            start_idx = qd.atomic_add(collider_state.n_contacts[i_b], n_con)
-            n_con = qd.math.clamp(max_raw_contacts - start_idx, 0, n_con)
-            if n_con == 0:
-                errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_COLLISION_PAIRS
-            for i in range(n_con):
+            start_idx = qd.atomic_add(collider_state.n_contacts[i_b], n_contacts)
+            n_contacts = qd.math.clamp(max_raw_contacts - start_idx, 0, n_contacts)
+            if n_contacts == 0:
+                errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
+            for i in range(n_contacts):
                 i_c = start_idx + i
                 pos_i = qd.Vector(
                     [contact_pos_local[i, 0], contact_pos_local[i, 1], contact_pos_local[i, 2]], dt=gs.qd_float
@@ -5142,7 +5143,7 @@ def _func_multicontact_gather(
     geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
-    n_con = gs.qd_int(0)
+    n_contacts = gs.qd_int(0)
     contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
     normal_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
     penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 1)
@@ -5152,7 +5153,7 @@ def _func_multicontact_gather(
             contact_pos = collider_state.work_queue.contact_pos[i_work, i_s]
             normal = collider_state.work_queue.contact_normal[i_work, i_s]
             is_contact_kept, penetration = _func_multicontact_accept(
-                n_con,
+                n_contacts,
                 status,
                 contact_pos,
                 normal,
@@ -5168,17 +5169,17 @@ def _func_multicontact_gather(
             )
             if is_contact_kept:
                 for i_3 in qd.static(range(3)):
-                    contact_pos_local[n_con, i_3] = contact_pos[i_3]
-                    normal_local[n_con, i_3] = normal[i_3]
-                penetration_local[n_con, 0] = penetration
-                n_con = n_con + 1
+                    contact_pos_local[n_contacts, i_3] = contact_pos[i_3]
+                    normal_local[n_contacts, i_3] = normal[i_3]
+                penetration_local[n_contacts, 0] = penetration
+                n_contacts = n_contacts + 1
 
     _func_multicontact_write(
         i_b,
         i_ga,
         i_gb,
         i_pair,
-        n_con,
+        n_contacts,
         contact_pos_local,
         normal_local,
         penetration_local,

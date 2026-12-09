@@ -51,7 +51,7 @@ def func_solve_adjoint_u_cg_batch(
     """Conjugate-gradient (CG) solve of A u = g for a single environment [i_b].
 
     A = M + J^T diag(D) J is applied implicitly by func_matvec_Ap, which reads rigid_info.mass_mat directly and loops
-    only over the active constraints, so this also solves the unconstrained case A = M (empty J term).
+    only over the active rows, so this also solves the unconstrained case A = M (empty J term).
     """
     n_dofs = constraint_state.bw_u.shape[0]
 
@@ -276,9 +276,10 @@ def kernel_accumulate_constraint_solver_grads(
 #   n_rows_frictionloss = constraint_state.n_rows_frictionloss[i_b]
 #   equality     : seed counter at 0
 #   frictionloss : seed counter at n_rows_equality
-#   contact      : i_row = n_rows_equality + n_rows_frictionloss + i_c_ * 4 + i, with i_c_ the logical (sorted) contact
-#                  index
-#   joint-limit  : seed counter at n_rows_equality + n_rows_frictionloss (+ 4 * n_contacts if collision on)
+#   contact      : i_row = n_rows_equality + n_rows_frictionloss + i_c_ * rows_per_contact + i, with i_c_ the logical
+#                  (sorted) contact index
+#   joint-limit  : seed counter at n_rows_equality + n_rows_frictionloss (+ rows_per_contact * n_contacts when
+#                  collision is on)
 # ---------------------------------------------------------------------------
 @qd.kernel(fastcache=True)
 def kernel_manual_add_joint_limit_constraints_bw(
@@ -334,9 +335,9 @@ def kernel_manual_add_joint_limit_constraints_bw(
         # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
         # Seed the joint-limit counter past equality + frictionloss (always)
         # and collision (when on).
-        i_row_end = gs.qd_int(constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b])
+        i_row_next = gs.qd_int(constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b])
         if qd.static(enable_collision):
-            i_row_end = i_row_end + gs.qd_int(
+            i_row_next = i_row_next + gs.qd_int(
                 (collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b])
                 * qd.static(rigid_config.rows_per_contact)
             )
@@ -359,8 +360,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
                     pos_delta = qd.min(pos_delta_min, pos_delta_max)
 
                     if pos_delta < 0:
-                        i_row = i_row_end
-                        i_row_end = i_row_end + 1
+                        i_row = i_row_next
+                        i_row_next = i_row_next + 1
 
                         # Replay forward intermediates (cheap, avoids stashing).
                         sign_pos = (pos_delta_min < pos_delta_max) * 2 - 1
@@ -434,7 +435,7 @@ def kernel_manual_add_contact_constraints_bw(
     """
     EPS = rigid_info.EPS[None]
     _B = dyn_state.dofs.ctrl_mode.shape[1]
-    max_contact_pairs = collider_state.contact_data.link_a.shape[0]
+    max_raw_contacts = collider_state.contact_data.link_a.shape[0]
 
     qd.loop_config(
         name="kernel_manual_add_contact_constraints_bw",
@@ -442,7 +443,7 @@ def kernel_manual_add_contact_constraints_bw(
         # per-contact assembly in solver.py.
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for flat_idx in range(max_contact_pairs * _B):
+    for flat_idx in range(max_raw_contacts * _B):
         i_b = flat_idx % _B
         i_c_ = flat_idx // _B
         n_hib = collider_state.n_contacts_hibernated[i_b]
@@ -644,7 +645,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
         # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
         # Frictionloss row counter starts past the equality block (which may be
         # nonzero when JOINT-type equalities are present).
-        i_row_end = gs.qd_int(constraint_state.n_rows_equality[i_b])
+        i_row_next = gs.qd_int(constraint_state.n_rows_equality[i_b])
 
         for i_l in range(n_links):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -654,8 +655,8 @@ def kernel_manual_add_frictionloss_constraints_bw(
                     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
 
                     if dyn_info.dofs.frictionloss[I_d] > EPS:
-                        i_row = i_row_end
-                        i_row_end = i_row_end + 1
+                        i_row = i_row_next
+                        i_row_next = i_row_next + 1
 
                         sol_params = dyn_info.joints.sol_params[I_j]
                         timeconst = sol_params[0]
@@ -785,12 +786,12 @@ def kernel_manual_add_equality_constraints_bw(
     )
     for i_b in range(_B):
         # Equality is the first constraint group; row counter starts at 0.
-        i_row_end = gs.qd_int(0)
+        i_row_next = gs.qd_int(0)
 
         for i_e in range(constraint_state.qd_n_equalities[i_b]):
             if dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.JOINT:
-                i_row = i_row_end
-                i_row_end = i_row_end + 1
+                i_row = i_row_next
+                i_row_next = i_row_next + 1
 
                 # ---- Replay forward intermediates ----
                 I_joint1 = (
@@ -958,8 +959,8 @@ def kernel_manual_add_equality_constraints_bw(
                 g_jdotv = gs.qd_vec3(0.0, 0.0, 0.0)
 
                 for i_3 in range(3):
-                    i_row = i_row_end
-                    i_row_end = i_row_end + 1
+                    i_row = i_row_next
+                    i_row_next = i_row_next + 1
 
                     g_aref = constraint_state.dL_daref[i_row, i_b]
                     g_efc_D = constraint_state.dL_defc_D[i_row, i_b]
@@ -1157,10 +1158,10 @@ def kernel_manual_add_equality_constraints_bw(
                 g_t_quat = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
 
                 # ---- Position rows (3) -- mirrors CONNECT structure ----
-                i_row_rotation_start = i_row_end + 3  # rotation rows start here
+                i_row_rotation_start = i_row_next + 3  # rotation rows start here
                 for i_3 in range(3):
-                    i_row = i_row_end
-                    i_row_end = i_row_end + 1
+                    i_row = i_row_next
+                    i_row_next = i_row_next + 1
 
                     g_aref = constraint_state.dL_daref[i_row, i_b]
                     g_efc_D = constraint_state.dL_defc_D[i_row, i_b]
@@ -1233,8 +1234,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # ---- Orientation rows (3) ----
                 # Direct contributions: rot_error[i_3] via ref, dL_d_imp via imp.
                 for i_3 in range(3):
-                    i_row = i_row_end
-                    i_row_end = i_row_end + 1
+                    i_row = i_row_next
+                    i_row_next = i_row_next + 1
                     g_aref = constraint_state.dL_daref[i_row, i_b]
                     g_efc_D = constraint_state.dL_defc_D[i_row, i_b]
 
@@ -1281,7 +1282,7 @@ def kernel_manual_add_equality_constraints_bw(
                                     constraint_state.dL_djac[j_row, i_d, i_b]
                                     + dL_d_jac_qvel_orient[i_3] * dyn_state.dofs.vel[i_d, i_b]
                                 )
-                                # jac[row, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
+                                # jac[j_row, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
                                 g_quat3_d[i_3 + 1] = g_quat3_d[i_3 + 1] + gjac * 0.5 * torquescale
 
                             # Replay quat3_d, quat2_d, jac_diff_r_d
