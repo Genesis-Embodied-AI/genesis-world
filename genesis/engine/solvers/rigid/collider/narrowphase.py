@@ -622,25 +622,23 @@ def func_add_polytope_vertex_contacts_sdf(
                     # direction (a box corner straddling a B feature reads a grad tilted tens of degrees off the true
                     # surface normal); there the reference normal sampled at A's center is the more reliable direction.
                     normal_v = gu.qd_normalize(grad_v, EPS)
-                # The depth the SDF of B measures at a tessellation vertex of a smooth A falls short of that of the
-                # point of its analytic surface deepest into B along the normal. The measurement is carried over to that
-                # point before the regimes interpret it, and the contact sits half the depth off it, which also keeps
-                # the inboard offset of the vertex from acting as a lever arm that drifts a settled geom. A smooth B
-                # only places the contact, since the vertex of A already lies on the surface of A.
-                type_a = dyn_info.geoms.type[i_ga]
-                i_g_smooth, g_pos, g_quat, normal_g = i_ga, ga_pos, ga_quat, normal_v
-                if (
-                    type_a != gs.GEOM_TYPE.SPHERE
-                    and type_a != gs.GEOM_TYPE.ELLIPSOID
-                    and type_a != gs.GEOM_TYPE.CAPSULE
-                    and type_a != gs.GEOM_TYPE.CYLINDER
-                ):
-                    i_g_smooth, g_pos, g_quat, normal_g = i_gb, gb_pos, gb_quat, -normal_v
-                is_smooth, surface_pos = func_smooth_surface_point(
-                    i_g_smooth, normal_g, vertex_pos, g_pos, g_quat, dyn_info, rigid_config
-                )
-                if is_smooth and i_g_smooth == i_ga:
-                    pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
+                is_smooth = False
+                surface_pos = vertex_pos
+                normal_g = normal_v
+                if qd.static(not rigid_config.enable_mujoco_compatibility):
+                    # At least one side of a non-convex pair is non-convex while every smooth primitive is convex, so
+                    # only the convex side can be smooth. For a smooth A the depth is carried from the tessellation
+                    # vertex to its analytic surface before the regimes interpret it. A smooth B only places the
+                    # contact, using its own surface witness (the vertex shifted by the SDF depth along the normal).
+                    i_g, g_pos, g_quat, witness_pos = i_ga, ga_pos, ga_quat, vertex_pos
+                    if not dyn_info.geoms.is_convex[i_ga]:
+                        i_g, g_pos, g_quat, normal_g = i_gb, gb_pos, gb_quat, -normal_v
+                        witness_pos = vertex_pos + qd.max(pen_v, 0.0) * normal_v
+                    is_smooth, surface_pos = func_smooth_surface_point(
+                        i_g, normal_g, witness_pos, g_pos, g_quat, dyn_info, rigid_config
+                    )
+                    if is_smooth and i_g == i_ga:
+                        pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
                 # Per-vertex grad magnitude classifies the local grid SDF regime.
                 # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
                 #   unreliable. Emit a tapered synthetic pen for approach detection.
@@ -666,8 +664,9 @@ def func_add_polytope_vertex_contacts_sdf(
                 if is_closing_regime and pen_v > 0.0 and approach_depth_pair > pen_emit:
                     pen_emit = approach_depth_pair
                 contact_pos_v = vertex_pos
-                if is_smooth:
-                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
+                if qd.static(not rigid_config.enable_mujoco_compatibility):
+                    if is_smooth:
+                        contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
                 su.qd_lane_local_set(emit_pos, i_k, contact_pos_v, block_dim)
                 su.qd_lane_local_set(emit_pen, i_k, pen_emit, block_dim)
                 su.qd_lane_local_set(emit_normal, i_k, normal_v, block_dim)
@@ -2902,6 +2901,7 @@ def func_contact_mpr_terrain(
                     dyn_state.geoms.quat[i_gb, i_b],
                     dyn_info,
                     rigid_config,
+                    refine_b=False,
                 )
                 func_set_contact(
                     i_ga,
@@ -2982,8 +2982,6 @@ def func_recompute_perturbed_contact(
     # feature by an amount quadratic in the perturbation angle
     contact_pos = witness_b - 0.5 * depth * normal_0
     has_depth_estimate = False
-    # Whether the witness of geom B rather than geom A stands on the feature of the contact, where the depth is measured
-    is_witness_b_anchor = False
     # Support points of the detection on the unperturbed geoms, one per row, of geom A and of geom B
     supports_a = qd.Matrix.zero(gs.qd_float, 3, 3)
     supports_b = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -3072,7 +3070,6 @@ def func_recompute_perturbed_contact(
                     is_supports_edge[i_g] = 1
                     ends[2 * i_g, :] = end_0
                     ends[2 * i_g + 1, :] = end_1
-        is_witness_b_anchor = is_supports_degenerate[1] == 1 and is_supports_degenerate[0] == 0
 
         if is_supports_edge[0] == 1 and is_supports_edge[1] == 1:
             # Two edges touch where they cross seen along the normal of contact 0, both closest points being material
@@ -3155,12 +3152,17 @@ def func_recompute_perturbed_contact(
     # lateral witness separation into depth when the detection combines different support features.
     if not has_depth_estimate and not has_supports:
         # The un-rotated perturbed normal is the normal of the tangent plane of the other geom at its witness, against
-        # which the anchor witness measures its depth. A plane tilted beyond the relative rotation of both geoms belongs
-        # to another face, along which this depth is ill-conditioned, so that the separation of both witnesses stays.
-        tangent_normal = R @ normal
-        if is_witness_b_anchor:
-            tangent_normal = R_inv @ normal
-        tangent_slope = tangent_normal.dot(normal_0)
+        # which the anchor witness measures its depth. Without support triangles, the side whose un-rotated normal stays
+        # closer to normal_0 is the tangent plane and the opposite witness is the anchor, keeping the result invariant
+        # under swapping A and B. A plane tilted beyond the relative rotation of both geoms belongs to another face,
+        # along which this depth is ill-conditioned, so that the separation of both witnesses stays.
+        tangent_normal_b = R @ normal
+        tangent_normal_a = R_inv @ normal
+        slope_b = tangent_normal_b.dot(normal_0)
+        slope_a = tangent_normal_a.dot(normal_0)
+        is_witness_b_anchor = slope_a > slope_b
+        tangent_normal = tangent_normal_a if is_witness_b_anchor else tangent_normal_b
+        tangent_slope = slope_a if is_witness_b_anchor else slope_b
         if tangent_slope >= qd.cos(2.0 * collider_info.mc_perturbation[None]):
             depth = tangent_normal.dot(witness_b - witness_a) / tangent_slope
             contact_pos = witness_a + 0.5 * depth * normal_0

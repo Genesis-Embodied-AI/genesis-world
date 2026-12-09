@@ -17,8 +17,8 @@ def func_closest_points_on_segments(
     """
     Compute closest points on two line segments using analytical solution.
 
-    The relative tolerance 'eps' scales every test by the sizes it compares. A segment is degenerate when its squared
-    length falls below 'eps' times the sum of both, and the segments are parallel when the squared sine of the angle
+    The relative tolerance 'eps' scales every test by the sizes it compares. A segment is degenerate when its length
+    falls below 'eps' times the larger of both, and the segments are parallel when the squared sine of the angle
     between them falls below 'eps'. The closest points of parallel segments lie at the closer end of their overlap,
     or at its midpoint when both ends are equally close up to rounding, which stays the same whichever way either
     segment runs.
@@ -38,11 +38,12 @@ def func_closest_points_on_segments(
     e = segment_b_dir.dot(vec_between_segment_origins)
 
     denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
-    is_a_valid = a_squared_len > eps * (a_squared_len + b_squared_len)
-    is_b_valid = b_squared_len > eps * (a_squared_len + b_squared_len)
+    eps_sqr = eps * eps
+    is_a_valid = a_squared_len > eps_sqr * (a_squared_len + b_squared_len)
+    is_b_valid = b_squared_len > eps_sqr * (a_squared_len + b_squared_len)
 
-    s = gs.qd_float(0.0)
-    t = gs.qd_float(0.0)
+    s = gs.qd_float(0.5)
+    t = gs.qd_float(0.5)
 
     if denom <= eps * a_squared_len * b_squared_len:
         # Segments are parallel or one/both are degenerate. Nearly parallel segments within the tolerance of the
@@ -56,30 +57,32 @@ def func_closest_points_on_segments(
             s_ends = qd.Vector([s_low, s_high])
             dist_sqr_ends = qd.Vector.zero(gs.qd_float, 2)
             for i_end in qd.static(range(2)):
-                t_end = gs.qd_float(0.0)
+                t_end = gs.qd_float(0.5)
                 if is_b_valid:
                     t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + e) / b_squared_len, 0.0, 1.0)
                 dist_sqr_ends[i_end] = (
                     vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
                 ).norm_sqr()
-            # The squared distances carry the rounding of the endpoint coordinates, which grows with the distance to
-            # the origin, times the distances themselves
-            lengths_sum = qd.sqrt(a_squared_len) + qd.sqrt(b_squared_len)
-            coords_scale = qd.sqrt(qd.max(seg_a_p1.norm_sqr(), seg_b_p1.norm_sqr())) + lengths_sum
-            dist_max = qd.sqrt(qd.max(dist_sqr_ends[0], dist_sqr_ends[1]))
-            dist_sqr_tol = eps * coords_scale * (dist_max + lengths_sum)
+            # Endpoint rounding shifts each separation vector by O(eps * M) for the largest endpoint norm M, shifting
+            # its squared norm by O(eps * M * dist + (eps * M)^2). Compare squared to keep segment-reversal symmetry
+            # and avoid sqrt singularities at zero distance in reverse-mode autodiff.
+            coords_max_sqr = qd.max(
+                qd.max(seg_a_p1.norm_sqr(), seg_a_p2.norm_sqr()),
+                qd.max(seg_b_p1.norm_sqr(), seg_b_p2.norm_sqr()),
+            )
+            dist_max_sqr = qd.max(dist_sqr_ends[0], dist_sqr_ends[1])
+            dist_sqr_diff = dist_sqr_ends[0] - dist_sqr_ends[1]
+            eps_coords_sqr = eps_sqr * coords_max_sqr
+            # Factor 64 allows 4 ulps of endpoint rounding in ||v||^2 (2 * 4 = 8, squared = 64)
+            dist_sqr_tol_sqr = 64.0 * eps_coords_sqr * (dist_max_sqr + eps_coords_sqr)
             s = 0.5 * (s_low + s_high)
-            if dist_sqr_ends[0] < dist_sqr_ends[1] - dist_sqr_tol:
-                s = s_low
-            elif dist_sqr_ends[1] < dist_sqr_ends[0] - dist_sqr_tol:
-                s = s_high
+            if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
+                s = s_low if dist_sqr_diff < 0.0 else s_high
         if is_b_valid:
             t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
         s = (dot_product_dir * e - b_squared_len * d) / denom
-        t = (a_squared_len * e - dot_product_dir * d) / denom
-
         s = qd.math.clamp(s, 0.0, 1.0)
 
         # Recompute t for clamped s
