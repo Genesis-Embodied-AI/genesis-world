@@ -1392,7 +1392,7 @@ def create_frame(
     head_length: float = 0.03,
     sections: int = 12,
 ) -> trimesh.Trimesh:
-    origin = create_sphere(radius=origin_radius, subdivisions=2)
+    origin = create_ellipsoid(radii=origin_radius, subdivisions=2)
 
     # The arrows point along z, then rotate onto x and y
     axes = []
@@ -1575,10 +1575,6 @@ def create_ellipsoid(
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)
     return mesh
-
-
-def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
-    return create_ellipsoid(radii=radius, subdivisions=subdivisions, color=color)
 
 
 @lru_cache(maxsize=32)

@@ -758,7 +758,7 @@ class KinematicEntityDescription(EntityDescription):
                 tmesh = cmesh = mu.create_box(extents=geom_data)
                 geom_type = gs.GEOM_TYPE.BOX
             case gs.morphs.Sphere():
-                tmesh = cmesh = mu.create_sphere(radius=morph.radius)
+                tmesh = cmesh = mu.create_ellipsoid(radii=morph.radius)
                 geom_data = np.array([morph.radius])
                 geom_type = gs.GEOM_TYPE.SPHERE
             case gs.morphs.Cylinder():
