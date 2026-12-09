@@ -236,9 +236,9 @@ def _kernel_compute_contact_areas(
             i_lb = collider_state.contact_data.link_b[i_pc, i_b]
             is_first = True
             for j_c in range(i_c):
-                j_col = collider_state.contact_sort_idx[j_c, i_b]
-                j_la = collider_state.contact_data.link_a[j_col, i_b]
-                j_lb = collider_state.contact_data.link_b[j_col, i_b]
+                j_pc = collider_state.contact_sort_idx[j_c, i_b]
+                j_la = collider_state.contact_data.link_a[j_pc, i_b]
+                j_lb = collider_state.contact_data.link_b[j_pc, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     is_first = False
             if not is_first:
@@ -246,9 +246,9 @@ def _kernel_compute_contact_areas(
 
             count = 0
             for j_c in range(n_c):
-                j_col = collider_state.contact_sort_idx[j_c, i_b]
-                j_la = collider_state.contact_data.link_a[j_col, i_b]
-                j_lb = collider_state.contact_data.link_b[j_col, i_b]
+                j_pc = collider_state.contact_sort_idx[j_c, i_b]
+                j_la = collider_state.contact_data.link_a[j_pc, i_b]
+                j_lb = collider_state.contact_data.link_b[j_pc, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     scratch[i_b, count, _ScratchIdx.GROUP_CONTACT_IDX] = scratch[i_b, j_c, _ScratchIdx.CONTACT_IDX]
                     scratch[i_b, count, _ScratchIdx.GROUP_POS_X] = scratch[i_b, j_c, _ScratchIdx.POS_X]

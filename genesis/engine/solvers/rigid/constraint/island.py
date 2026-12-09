@@ -807,9 +807,9 @@ def func_reorder_island_dofs(
             continue
 
         # Contact degree per tree (duplicate contacts inflate degrees, which only biases the tie-break)
-        for i_slot in range(n_island_trees):
-            constraint_state.island.rcm_tree_degree[i_slot_start + i_slot, i_b] = 0
-            constraint_state.island.rcm_tree_is_ordered[i_slot_start + i_slot, i_b] = False
+        for i_slot_ in range(n_island_trees):
+            constraint_state.island.rcm_tree_degree[i_slot_start + i_slot_, i_b] = 0
+            constraint_state.island.rcm_tree_is_ordered[i_slot_start + i_slot_, i_b] = False
         for i_c_ in range(n_island_contacts):
             i_c = constraint_state.island.contact_id[i_c_start + i_c_, i_b]
             i_ta, i_tb = func_contact_tree_slots(i_c, i_b, collider_state, constraint_state, rigid_info)
@@ -823,21 +823,21 @@ def func_reorder_island_dofs(
 
         # Cuthill-McKee: BFS from the lowest-degree unordered tree, appending each frontier sorted by degree
         n_ordered = 0
-        i_slot_ = 0
+        i_slot_curr = 0
         while n_ordered < n_island_trees:
             j_slot = -1
-            for i_slot in range(n_island_trees):
-                if not constraint_state.island.rcm_tree_is_ordered[i_slot_start + i_slot, i_b] and (
+            for i_slot_ in range(n_island_trees):
+                if not constraint_state.island.rcm_tree_is_ordered[i_slot_start + i_slot_, i_b] and (
                     j_slot == -1
-                    or constraint_state.island.rcm_tree_degree[i_slot_start + i_slot, i_b]
+                    or constraint_state.island.rcm_tree_degree[i_slot_start + i_slot_, i_b]
                     < constraint_state.island.rcm_tree_degree[i_slot_start + j_slot, i_b]
                 ):
-                    j_slot = i_slot
+                    j_slot = i_slot_
             constraint_state.island.rcm_tree_order[i_slot_start + n_ordered, i_b] = j_slot
             constraint_state.island.rcm_tree_is_ordered[i_slot_start + j_slot, i_b] = True
             n_ordered = n_ordered + 1
-            while i_slot_ < n_ordered:
-                i_slot = constraint_state.island.rcm_tree_order[i_slot_start + i_slot_, i_b]
+            while i_slot_curr < n_ordered:
+                i_slot = constraint_state.island.rcm_tree_order[i_slot_start + i_slot_curr, i_b]
                 n_frontier_start = n_ordered
                 for i_c_ in range(n_island_contacts):
                     i_c = constraint_state.island.contact_id[i_c_start + i_c_, i_b]
@@ -864,7 +864,7 @@ def func_reorder_island_dofs(
                         constraint_state.island.rcm_tree_order[i_slot_start + j_slot_, i_b] = j_slot
                         constraint_state.island.rcm_tree_is_ordered[i_slot_start + j_slot, i_b] = True
                         n_ordered = n_ordered + 1
-                i_slot_ = i_slot_ + 1
+                i_slot_curr = i_slot_curr + 1
 
         # Rebuild dof_id with trees in REVERSE Cuthill-McKee order, each tree's dofs in ascending order. The per-slot
         # tree scan is O(n_island_trees * n_trees), dominated by the BFS neighbor sweep above (O(n_island_trees *
@@ -872,12 +872,12 @@ def func_reorder_island_dofs(
         # read it.
         constraint_state.island.dof_range_start[i_island, i_b] = -1
         i_d_next = constraint_state.island.dof_slices.start[i_island, i_b]
-        for j_slot_ in range(n_island_trees):
-            j_slot = constraint_state.island.rcm_tree_order[i_slot_start + (n_island_trees - 1 - j_slot_), i_b]
+        for i_slot_ in range(n_island_trees):
+            i_slot = constraint_state.island.rcm_tree_order[i_slot_start + (n_island_trees - 1 - i_slot_), i_b]
             for i_t in range(n_trees):
                 if (
                     constraint_state.island.trees_island_idx[i_t, i_b] == i_island
-                    and constraint_state.island.rcm_tree_pos[i_t, i_b] == j_slot
+                    and constraint_state.island.rcm_tree_pos[i_t, i_b] == i_slot
                 ):
                     i_d_tree_start = rigid_info.trees_dof_start[i_t]
                     for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
