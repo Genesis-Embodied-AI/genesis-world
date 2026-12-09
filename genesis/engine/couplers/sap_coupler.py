@@ -2810,7 +2810,7 @@ def kernel_init_sap_solve(
             mass = gs.qd_float(0.0)
             mass_first = qd.Vector.zero(gs.qd_float, 3)
             mass_second = qd.Matrix.zero(gs.qd_float, 3, 3)
-            has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+            has_constraints = vertex_constraints.n_constraints[i_b] > 0
             for i_v_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
                 i_v = i_v_start + i_v_ * N_LANES + i_lane
                 if i_v < i_v_end:
@@ -2896,7 +2896,7 @@ def kernel_init_sap_solve(
         )
         for i_v, i_b in qd.ndrange(*sap_state.fem_vertices.v.shape, axes=qd.static(eoa(sap_state.fem_vertices.v))):
             gradient_ref = qd.Vector.zero(gs.qd_float, 3)
-            has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+            has_constraints = vertex_constraints.n_constraints[i_b] > 0
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                 gradient_ref = -fem_info.substep_dt[None] * fem_state.vertices_energy.force[i_v, i_b]
             sap_state.fem_vertices.gradient_ref[i_v, i_b] = gradient_ref
@@ -2911,7 +2911,7 @@ def func_is_fem_element_free(i_e: int, i_b: int, fem_info: FEMInfo, vertex_const
     drops it.
     """
     is_free = False
-    has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+    has_constraints = vertex_constraints.n_constraints[i_b] > 0
     for i in qd.static(range(4)):
         i_v = fem_info.elements.el2v[i_e][i]
         is_free = is_free or func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
@@ -3002,7 +3002,7 @@ def func_gather_fem_vertex(
     Jt_x = qd.Vector.zero(gs.qd_float, 3)
     JtGJ = qd.Matrix.zero(gs.qd_float, 3, 3)
     # A constrained vertex follows its target, the elastic forces and the contacts on it dropped
-    has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+    has_constraints = vertex_constraints.n_constraints[i_b] > 0
     is_free = func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
     if envs_is_active[i_b]:
         i_corner_start = fem_info.vertices_corners_start[i_v]
@@ -3557,7 +3557,7 @@ def func_fem_delassus_vertex(
     contact impulse, so that it has no share.
     """
     W = qd.Matrix.zero(gs.qd_float, 3, 3)
-    has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+    has_constraints = vertex_constraints.n_constraints[i_b] > 0
     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
         W = w**2 * fem_info.dt2_inv[None] * fem_state.vertices_solve.prec[i_v, i_b]
     return W
@@ -3905,7 +3905,7 @@ def func_compute_vertices_dofs(
             # A scene without FEM entity holds a placeholder for their constraints
             has_constraints = False
             if qd.static(sap_config.has_fem):
-                has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+                has_constraints = vertex_constraints.n_constraints[i_b] > 0
             for i_i_ in range(CHUNK_DIM // N_LANES):
                 i_i = i_i_ * N_LANES + i_lane
                 if qd.static(sap_config.has_fem):
@@ -5479,10 +5479,10 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
 
     def __init__(self, simulator: "Simulator") -> None:
         rigid_solver = simulator.rigid_solver
-        n_env_constraints = rigid_solver.n_candidate_equalities_
-        self.max_constraints = n_env_constraints * rigid_solver.n_envs_
+        max_env_constraints = rigid_solver.max_equalities_
+        self.max_constraints = max_env_constraints * rigid_solver.n_envs_
         # The key of a constraint is its equality
-        self.key_bits = max(1, n_env_constraints - 1).bit_length()
+        self.key_bits = max(1, max_env_constraints - 1).bit_length()
         self.link_equalities = SAPLinkEqualities(
             sizes=dict(envs=rigid_solver.n_envs_, link_equalities=self.max_constraints),
             values=dict(beta=EQUALITY_BETA),
@@ -6753,7 +6753,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
             pos_v = fem_state.vertices.pos[i_v, i_b]
             i_g = sap_info.ground_geom_idx[None]
             distance = pos_v.z - geoms_state.pos[i_g, i_b].z
-            has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+            has_constraints = vertex_constraints.n_constraints[i_b] > 0
             if distance > 0.0 or not func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                 continue
             i_c = func_add_slot(

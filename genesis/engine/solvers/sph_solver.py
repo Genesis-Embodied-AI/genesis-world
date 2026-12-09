@@ -397,10 +397,10 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     # ------------------------------------------------------------------------------------
 
     def _solve_incompressibility(self, solve_density: bool) -> None:
-        n_iters_max = self._df_max_den_iters if solve_density else self._df_max_div_iters
+        max_iters = self._df_max_den_iters if solve_density else self._df_max_div_iters
 
         kernel_solve_incompressibility(
-            n_iters_max,
+            max_iters,
             self.sph_state.solve_loop.is_looping,
             self.sph_state,
             self.sph_info,
@@ -1335,7 +1335,7 @@ def func_solver_iteration(
 
 @qd.func
 def func_update_convergence(
-    n_iters_max: int, sph_state: SPHState, sph_info: SPHInfo, sph_config: qd.template(), solve_density: qd.template()
+    max_iters: int, sph_state: SPHState, sph_info: SPHInfo, sph_config: qd.template(), solve_density: qd.template()
 ):
     """
     Stop the solve of divergence-free smoothed particle hydrodynamics (DFSPH) of the environments that converged.
@@ -1343,7 +1343,7 @@ def func_update_convergence(
     Each environment stops once the average density error of its own particles meets the tolerance, so that its result
     is the same whatever the other environments simulate alongside it, and the density solve only after its warm start.
     The error summed by the density rate pass is reset once read, for the next pass. The loop runs on as long as an
-    environment iterates on, for `n_iters_max` iterations at most. The pass counter already counts the current pass, and
+    environment iterates on, for `max_iters` iterations at most. The pass counter already counts the current pass, and
     the loop flag starts the pass cleared (see func_solver_iteration).
     """
     for i_b in range(sph_state.envs_solve.is_solving.shape[0]):
@@ -1365,13 +1365,13 @@ def func_update_convergence(
                 sph_state.envs_solve.err_sum[i_b] = 0.0
             if can_stop and err <= err_tol * sph_state.envs_solve.n_active[i_b]:
                 sph_state.envs_solve.is_solving[i_b] = False
-            elif n_iters < n_iters_max:
+            elif n_iters < max_iters:
                 sph_state.solve_loop.is_looping[()] = 1
 
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_solve_incompressibility(
-    n_iters_max: int,
+    max_iters: int,
     is_looping: qd.types.ndarray(qd.i32, ndim=0),
     sph_state: SPHState,
     sph_info: SPHInfo,
@@ -1391,13 +1391,13 @@ def kernel_solve_incompressibility(
     sph_state.solve_loop.n_passes[None] = 0
     is_looping[()] = 1
     if qd.static(not solve_density):
-        func_update_convergence(n_iters_max, sph_state, sph_info, sph_config, solve_density)
+        func_update_convergence(max_iters, sph_state, sph_info, sph_config, solve_density)
     # FIXME: quadrants#1083 - the statements before a graph do_while run again on every pass when the loop body opens
     # with bare statements, so the loop body opens with a for loop.
     while qd.graph.do_while(is_looping):
         func_solver_iteration(sph_state, sph_info, sph_config, solve_density)
         func_compute_density_rate(sph_state, sph_info, sph_config, solve_density)
-        func_update_convergence(n_iters_max, sph_state, sph_info, sph_config, solve_density)
+        func_update_convergence(max_iters, sph_state, sph_info, sph_config, solve_density)
 
 
 # ------------------------------------------------------------------------------------

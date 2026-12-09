@@ -222,9 +222,9 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     )
     fixed_cells_tri_start: qd.Tensor = field(int, shape=(FIXED_CELLS + 1,), kind=DataKind.CONSTANT, labels=FIXED_SPH)
     # The fixed geoms whose box, widened by the support radius, overlaps the domain in each environment over the
-    # substep, the first fixed_envs_n_geoms[i_b] of them in ascending order (see kernel_select_sph_fixed_geoms)
+    # substep, the first n_fixed_geoms[i_b] of them in ascending order (see kernel_select_sph_fixed_geoms)
     fixed_envs_geoms: qd.Tensor = field(int, shape=(FIXED_GEOMS, ENVS), labels=FIXED_SPH)
-    fixed_envs_n_geoms: qd.Tensor = field(int, shape=(ENVS,), labels=FIXED_SPH)
+    n_fixed_geoms: qd.Tensor = field(int, shape=(ENVS,), labels=FIXED_SPH)
 
 
 class LegacyCouplerState(Data, kind=DataKind.STATE):
@@ -571,21 +571,21 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         # func_boundary_source_segment), the triangles too large for 16 x 16 segments being halved down to it first.
         # Each part of a triangle is registered in every cell of the grid of its geom that its box overlaps, the cells
         # half as wide as the largest part, so that a part spans at most 3 cells along each axis.
-        n_split_max = 16
+        max_splits = 16
         (tris_idx,) = np.nonzero(rigid_tris_is_fixed & ~rigid_tris_is_plane)
-        tri_idx, corners_bary = split_triangles(rigid_tris_verts_pos[tris_idx], n_split_max * particle_size)
+        tri_idx, corners_bary = split_triangles(rigid_tris_verts_pos[tris_idx], max_splits * particle_size)
         fixed_tris_corners = np.einsum("nci,nij->ncj", corners_bary, rigid_tris_verts_pos[tris_idx[tri_idx]])
         # The corners turn so that the first one faces the shortest edge, the winding kept
         fixed_tris_edges = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
         corners_order = (fixed_tris_edges.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
         fixed_tris_corners = np.take_along_axis(fixed_tris_corners, corners_order[..., None], axis=1)
         fixed_tris_edges = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
-        n_regular = np.clip(np.ceil(fixed_tris_edges.max(axis=-1) / particle_size), 1, n_split_max).astype(gs.np_int)
+        n_regular = np.clip(np.ceil(fixed_tris_edges.max(axis=-1) / particle_size), 1, max_splits).astype(gs.np_int)
         # The longest edge of the parts of each fan: along the rays, across them, and the diagonals of the cells beyond
         # the first row, the longest at the extreme cells
         fan_n_rays, fan_n_across = [
             n.reshape(-1)
-            for n in np.meshgrid(np.arange(1, n_split_max + 1), np.arange(1, n_split_max + 1), indexing="ij")
+            for n in np.meshgrid(np.arange(1, max_splits + 1), np.arange(1, max_splits + 1), indexing="ij")
         ]
         fixed_tris_split = 256 * n_regular
         # A fan holds at least as many parts across as its opposite edge needs, times twice as many rows as its rays
@@ -635,7 +635,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             rigid_tris_geom_idx[tris_idx[tri_idx]], return_inverse=True
         )
         fixed_tris_fixed_geom_idx = fixed_tris_fixed_geom_idx.reshape(-1)
-        fixed_cell_size = 0.5 * n_split_max * particle_size
+        fixed_cell_size = 0.5 * max_splits * particle_size
         fixed_geoms_grid_lower = np.full((len(fixed_geoms_idx), 3), np.inf)
         fixed_geoms_grid_upper = np.full((len(fixed_geoms_idx), 3), -np.inf)
         np.minimum.at(fixed_geoms_grid_lower, fixed_tris_fixed_geom_idx, fixed_tris_corners.min(axis=1))
@@ -2116,7 +2116,7 @@ def kernel_select_sph_fixed_geoms(
                 if (center + half_size_world - lower).min() > 0.0 and (upper - center + half_size_world).min() > 0.0:
                     sph_boundaries.fixed_envs_geoms[n_geoms, i_b] = i_fg
                     n_geoms = n_geoms + 1
-        sph_boundaries.fixed_envs_n_geoms[i_b] = n_geoms
+        sph_boundaries.n_fixed_geoms[i_b] = n_geoms
 
 
 @qd.func
@@ -2380,7 +2380,7 @@ def func_boundary_walk(
     gravity = sph_info.gravity[i_b]
     n_sources = 1
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
-        n_sources = 1 + sph_boundaries.fixed_envs_n_geoms[i_b]
+        n_sources = 1 + sph_boundaries.n_fixed_geoms[i_b]
     for i_src in range(n_sources):
         pos_src, rot, cell_base, n_cells, cell_origin, cell_size, reach = func_boundary_source_cells(
             i_src, i_b, pos, geoms_state, sph_boundaries, support_radius, legacy_coupler_config, eps

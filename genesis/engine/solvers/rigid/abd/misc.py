@@ -838,11 +838,11 @@ def kernel_init_equality_fields(
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
-    n_equalities = equalities_eq_obj1id.shape[0]
+    max_equalities = equalities_eq_obj1id.shape[0]
     _B = dyn_info.equalities.eq_obj1id.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_eq, i_b in qd.ndrange(n_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.eq_obj1id))):
+    for i_eq, i_b in qd.ndrange(max_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.eq_obj1id))):
         dyn_info.equalities.eq_obj1id[i_eq, i_b] = equalities_eq_obj1id[i_eq]
         dyn_info.equalities.eq_obj2id[i_eq, i_b] = equalities_eq_obj2id[i_eq]
         dyn_info.equalities.eq_type[i_eq, i_b] = equalities_eq_type[i_eq]

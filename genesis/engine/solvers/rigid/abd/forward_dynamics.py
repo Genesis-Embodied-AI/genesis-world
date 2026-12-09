@@ -636,10 +636,10 @@ def func_factor_mass_tree_tiled(
                     # factorization below unit scale. The diagonal read here is still the original one - the
                     # left-looking factor writes this block only after the call - and 'eps' is read per lane, so a
                     # per-lane value costs nothing.
-                    d_row = k0 + tid
+                    i_d = k0 + tid
                     diag_orig = gs.qd_float(1.0)
-                    if d_row < k1:
-                        diag_orig = rigid_info.mass_mat_tiled_scratch[i_b, d_row, d_row]
+                    if i_d < k1:
+                        diag_orig = rigid_info.mass_mat_tiled_scratch[i_b, i_d, i_d]
                     L_kk.cholesky_(EPS * qd.max(diag_orig, EPS))
 
                     for ib in range(kb + 1, n_blocks):

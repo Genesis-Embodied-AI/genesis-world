@@ -425,7 +425,7 @@ def kernel_set_qpos(
 def kernel_set_global_sol_params(sol_params: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()):
     n_geoms = dyn_info.geoms.sol_params.shape[0]
     n_joints = dyn_info.joints.sol_params.shape[0]
-    n_equalities = dyn_info.equalities.sol_params.shape[0]
+    max_equalities = dyn_info.equalities.sol_params.shape[0]
     _B = dyn_info.equalities.sol_params.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -440,7 +440,7 @@ def kernel_set_global_sol_params(sol_params: qd.types.ndarray(), dyn_info: DynIn
             dyn_info.joints.sol_params[I_j][j] = sol_params[j]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_eq, i_b in qd.ndrange(n_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
+    for i_eq, i_b in qd.ndrange(max_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
         for j in qd.static(range(7)):
             dyn_info.equalities.sol_params[i_eq, i_b][j] = sol_params[j]
 

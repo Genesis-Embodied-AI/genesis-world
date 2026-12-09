@@ -434,7 +434,7 @@ class FEMVertexConstraints(Data, kind=DataKind.INFO, shape=(CONSTRAINT_SLOTS, EN
 
     # Slot of the constraint of each vertex, -1 for a free vertex, and slots in use by environment
     vertices_slot: qd.Tensor = field(int, shape=(VERTICES, ENVS))
-    envs_n_constraints: qd.Tensor = field(int, shape=(ENVS,))
+    n_constraints: qd.Tensor = field(int, shape=(ENVS,))
     vertex_idx: qd.Tensor = field(int)
     target_pos: qd.Tensor = field((float, 3))
     is_soft_constraint: qd.Tensor = field(bool)
@@ -1153,8 +1153,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
         is_new_vert = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
         is_new_vert.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
-        envs_n_constraints = qd_to_torch(self.vertex_constraints.envs_n_constraints, transpose=True)[envs_idx]
-        if (envs_n_constraints + is_new_vert.sum(dim=-1) > self._max_vertex_constraints).any():
+        n_constraints = qd_to_torch(self.vertex_constraints.n_constraints, transpose=True)[envs_idx]
+        if (n_constraints + is_new_vert.sum(dim=-1) > self._max_vertex_constraints).any():
             gs.raise_exception(
                 "No room left for these vertex constraints. Please increase the value of "
                 f"{type(self).__name__}'s option 'max_vertex_constraints' ({self._options.max_vertex_constraints})."
@@ -1780,7 +1780,7 @@ def kernel_apply_hard_constraints(
     for i_s, i_b in qd.ndrange(
         *vertex_constraints.vertex_idx.shape, axes=qd.static(eoa(vertex_constraints.vertex_idx))
     ):
-        if i_s < vertex_constraints.envs_n_constraints[i_b] and not vertex_constraints.is_soft_constraint[i_s, i_b]:
+        if i_s < vertex_constraints.n_constraints[i_b] and not vertex_constraints.is_soft_constraint[i_s, i_b]:
             i_v = vertex_constraints.vertex_idx[i_s, i_b]
             target_pos = func_constraint_target(i_s, i_b, links_state, vertex_constraints)
             fem_state.vertices.pos_next[i_v, i_b] = target_pos
@@ -1797,7 +1797,7 @@ def kernel_apply_soft_constraints(
     for i_s, i_b in qd.ndrange(
         *vertex_constraints.vertex_idx.shape, axes=qd.static(eoa(vertex_constraints.vertex_idx))
     ):
-        if i_s < vertex_constraints.envs_n_constraints[i_b] and vertex_constraints.is_soft_constraint[i_s, i_b]:
+        if i_s < vertex_constraints.n_constraints[i_b] and vertex_constraints.is_soft_constraint[i_s, i_b]:
             i_v = vertex_constraints.vertex_idx[i_s, i_b]
             target_pos = func_constraint_target(i_s, i_b, links_state, vertex_constraints)
             target_vel = qd.Vector.zero(gs.qd_float, 3)
@@ -1857,7 +1857,7 @@ def kernel_init_pos_and_inertia(
     """
     func_activate_envs(fem_state)
     for i_v, i_b in qd.ndrange(*fem_state.vertices.pos.shape, axes=qd.static(eoa(fem_state.vertices.pos))):
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
             fem_state.vertices_energy.inertia[i_v, i_b] = (
                 fem_state.vertices.pos[i_v, i_b]
@@ -1868,7 +1868,7 @@ def kernel_init_pos_and_inertia(
     for i_s, i_b in qd.ndrange(
         *vertex_constraints.vertex_idx.shape, axes=qd.static(eoa(vertex_constraints.vertex_idx))
     ):
-        if i_s < vertex_constraints.envs_n_constraints[i_b]:
+        if i_s < vertex_constraints.n_constraints[i_b]:
             i_v = vertex_constraints.vertex_idx[i_s, i_b]
             target_pos = func_constraint_target(i_s, i_b, links_state, vertex_constraints)
             fem_state.vertices.pos_next[i_v, i_b] = target_pos
@@ -1937,7 +1937,7 @@ def func_build_coarse(
 
     is_serial = qd.static(not fem_config.enable_cooperative_kernels)
     n_lanes = qd.static(1 if is_serial else TILE_DIM)
-    n_rows_max = qd.static(6 * fem_config.max_entity_clusters)
+    max_rows = qd.static(6 * fem_config.max_entity_clusters)
     I_3 = qd.Matrix.identity(gs.qd_float, 3)
     # The thread counts are expressions of the array shapes, which a local computed before the loop would turn into a
     # runtime bound stored by a serial task of its own (see 'func_accumulate_vertices').
@@ -1950,8 +1950,8 @@ def func_build_coarse(
         i_ent = fem_info.clusters_entity_idx[i_c]
         i_c_start = fem_info.coarse_entities_cluster_start[i_ent]
         n_rows = 6 * (fem_info.coarse_entities_cluster_start[i_ent + 1] - i_c_start)
-        column = qd.Vector.zero(gs.qd_float, n_rows_max)
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        column = qd.Vector.zero(gs.qd_float, max_rows)
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         i_ce_start = fem_info.clusters_elements_start[i_c]
         n_cluster_elements = fem_info.clusters_elements_start[i_c + 1] - i_ce_start
         for i_ce_ in range((n_cluster_elements + n_lanes - 1) // n_lanes):
@@ -2020,8 +2020,8 @@ def func_build_coarse(
         fem_state.envs_solve.is_active.shape[0] * (fem_info.coarse_entities_cluster_start.shape[0] - 1) * n_lanes
     ):
         n_entities = fem_info.coarse_entities_cluster_start.shape[0] - 1
-        sh_matrix = qd.simt.block.SharedArray((n_rows_max, n_rows_max), qd.f32)
-        local_matrix = qd.Matrix.zero(qd.f32, qd.static(n_rows_max if is_serial else 1), n_rows_max)
+        sh_matrix = qd.simt.block.SharedArray((max_rows, max_rows), qd.f32)
+        local_matrix = qd.Matrix.zero(qd.f32, qd.static(max_rows if is_serial else 1), max_rows)
         i_lane = i_flat % n_lanes
         i_ent = i_flat // n_lanes % n_entities
         i_b = i_flat // (n_lanes * n_entities)
@@ -2126,7 +2126,7 @@ def func_precondition_env(
     i_tile = i_t // n_lanes
     i_lane = i_t % n_lanes
     n_clusters = fem_info.clusters_entity_idx.shape[0]
-    has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+    has_constraints = vertex_constraints.n_constraints[i_b] > 0
     if qd.static(not is_serial):
         qd.simt.grid.mem_fence()
         qd.simt.block.sync()
@@ -2313,7 +2313,7 @@ def func_accumulate_vertex(
         n_owned = 1 if i_lane == 0 else 0
         if qd.static(is_serial):
             n_owned = n_vertices
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         for i_o in range(n_owned):
             i_v_o = i_v
             if qd.static(is_serial):
@@ -2436,7 +2436,7 @@ def func_init_pcg(
         i_t = i_flat % n_threads
         n_vertices = fem_info.vertices.mass.shape[0]
         is_active = fem_state.envs_solve.is_active[i_b]
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         rTr = gs.qd_float(0.0)
         if is_active:
             for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
@@ -2942,7 +2942,7 @@ def kernel_compute_implicit_force(
         i_vs = fem_info.elements.el2v[i_e]
         S = func_element_mapping_matrix(i_e, fem_info)
         force = -fem_info.elements.V[i_e] * gradient @ S.transpose()
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         for i_k in qd.static(range(4)):
             i_v = i_vs[i_k]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
@@ -2950,7 +2950,7 @@ def kernel_compute_implicit_force(
     for i_v, i_b in qd.ndrange(
         *fem_state.vertices_energy.force.shape, axes=qd.static(eoa(fem_state.vertices_energy.force))
     ):
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         qd.atomic_add(
             fem_state.vertices_energy.force[i_v, i_b],
             func_vertex_inertia_force(i_v, i_b, has_constraints, fem_state, fem_info, vertex_constraints),
@@ -2975,7 +2975,7 @@ def kernel_material_data_grad(
         S = func_element_mapping_matrix(i_e, fem_info)
         # The forces -V * gradient @ S^T on the free vertices dotted with lambda give <gradient, -V * lambda @ S>
         vertices_lambda = qd.Matrix.zero(gs.qd_float, 3, 4)
-        has_constraints = vertex_constraints.envs_n_constraints[i_b] > 0
+        has_constraints = vertex_constraints.n_constraints[i_b] > 0
         for i_k in qd.static(range(4)):
             i_v = i_vs[i_k]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
@@ -3153,8 +3153,8 @@ def kernel_clear_vertex_constraints(vertex_constraints: FEMVertexConstraints):
         *vertex_constraints.vertices_slot.shape, axes=qd.static(eoa(vertex_constraints.vertices_slot))
     ):
         vertex_constraints.vertices_slot[i_v, i_b] = -1
-    for i_b in range(vertex_constraints.envs_n_constraints.shape[0]):
-        vertex_constraints.envs_n_constraints[i_b] = 0
+    for i_b in range(vertex_constraints.n_constraints.shape[0]):
+        vertex_constraints.n_constraints[i_b] = 0
 
 
 @qd.kernel(fastcache=True)
@@ -3185,8 +3185,8 @@ def kernel_set_vertex_constraints(
             if i_v >= 0:
                 i_s = vertex_constraints.vertices_slot[i_v, i_b]
                 if i_s < 0:
-                    i_s = vertex_constraints.envs_n_constraints[i_b]
-                    vertex_constraints.envs_n_constraints[i_b] = i_s + 1
+                    i_s = vertex_constraints.n_constraints[i_b]
+                    vertex_constraints.n_constraints[i_b] = i_s + 1
                     vertex_constraints.vertices_slot[i_v, i_b] = i_s
                     vertex_constraints.vertex_idx[i_s, i_b] = i_v
                 vertex_constraints.is_soft_constraint[i_s, i_b] = is_soft_constraint
@@ -3240,7 +3240,7 @@ def kernel_remove_vertex_constraints(
             if i_v >= 0:
                 i_s = vertex_constraints.vertices_slot[i_v, i_b]
             if i_s >= 0:
-                i_s_last = vertex_constraints.envs_n_constraints[i_b] - 1
+                i_s_last = vertex_constraints.n_constraints[i_b] - 1
                 i_v_last = vertex_constraints.vertex_idx[i_s_last, i_b]
                 vertex_constraints.vertex_idx[i_s, i_b] = i_v_last
                 vertex_constraints.target_pos[i_s, i_b] = vertex_constraints.target_pos[i_s_last, i_b]
@@ -3251,4 +3251,4 @@ def kernel_remove_vertex_constraints(
                 vertex_constraints.link_init_quat[i_s, i_b] = vertex_constraints.link_init_quat[i_s_last, i_b]
                 vertex_constraints.vertices_slot[i_v_last, i_b] = i_s
                 vertex_constraints.vertices_slot[i_v, i_b] = -1
-                vertex_constraints.envs_n_constraints[i_b] = i_s_last
+                vertex_constraints.n_constraints[i_b] = i_s_last

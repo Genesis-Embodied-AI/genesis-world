@@ -168,7 +168,7 @@ FACES = Size("faces")
 EDGES = Size("edges")
 FREE_VERTS = Size("free_verts")
 FIXED_VERTS = Size("fixed_verts")
-CANDIDATE_EQUALITIES = Size("candidate_equalities")
+EQUALITIES = Size("equalities")
 DOFS_INFO_ENVS = Size("dofs_info_envs")
 LINKS_INFO_ENVS = Size("links_info_envs")
 JOINTS_INFO_ENVS = Size("joints_info_envs")
@@ -417,7 +417,7 @@ class VertsState(Data, kind=DataKind.DERIVED):
     pos: qd.Tensor = field((float, 3))
 
 
-class EqualitiesInfo(Data, kind=DataKind.INFO, shape=(CANDIDATE_EQUALITIES, ENVS)):
+class EqualitiesInfo(Data, kind=DataKind.INFO, shape=(EQUALITIES, ENVS)):
     """The equality constraints of each environment: type, bound objects, data and solver parameters."""
 
     eq_obj1id: qd.Tensor = field(int)
@@ -646,7 +646,7 @@ class RigidData(Data):
                 edges=solver.n_edges_,
                 free_verts=solver.n_free_verts_,
                 fixed_verts=solver.n_fixed_verts_,
-                candidate_equalities=solver.n_candidate_equalities_,
+                equalities=solver.max_equalities_,
                 trees_levels_links=np.count_nonzero(solver._links_tree_root_idx >= 0),
                 child_links=np.count_nonzero(solver._links_parent_idx >= 0),
             )
