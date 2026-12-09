@@ -697,11 +697,11 @@ def func_build_islands_coop(
     # island reduce as one segment, whose last lane adds it into the island's total. The segments of an island come one
     # chunk after the other, so its total adds up in list order.
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
-        i_pos = i_chunk_ * _K + tid
+        i_d_ = i_chunk_ * _K + tid
         i_island = -1
         mass = gs.qd_float(0.0)
-        if i_pos < n_dofs:
-            i_d = constraint_state.island.dof_id[i_pos, i_b]
+        if i_d_ < n_dofs:
+            i_d = constraint_state.island.dof_id[i_d_, i_b]
             i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
             mass = rigid_info.mass_mat[i_d, i_d, i_b]
         i_island_prev, i_island_next = su.qd_slot_neighbors(tid, i_island)
