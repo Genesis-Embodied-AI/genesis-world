@@ -189,15 +189,10 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
         assert _n_contacts(entities_ana) == nc, "contact set changed during grad window - FD invalid"
     scene_ana.backward(sum(_losses(scene_ana, entities_ana)))
     ana = forces.grad
-    # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules move
-    # and respond to their forces alike
+    # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules
+    # respond to their forces alike
     if shape == "ground_box":
-        capsule_0, capsule_1 = entities_ana[2:]
-        assert_allclose(
-            capsule_0.get_pos() + capsule_0.get_pos().new_tensor((0.0, 0.5, 0.0)), capsule_1.get_pos(), tol=gs.EPS
-        )
-        assert_allclose(capsule_0.get_quat(), capsule_1.get_quat(), tol=gs.EPS)
-        assert_allclose(ana[:, 2], ana[:, 3], rtol=fd_rtol, atol=fd_atol)
+        assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 5e-13)
 
     # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
     # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would

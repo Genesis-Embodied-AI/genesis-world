@@ -17,6 +17,12 @@ def func_closest_points_on_segments(
     """
     Compute closest points on two line segments using analytical solution.
 
+    The relative tolerance 'eps' scales every test by the sizes it compares. A segment is degenerate when its squared
+    length falls below 'eps' times the sum of both, and the segments are parallel when the squared sine of the angle
+    between them falls below 'eps'. The closest points of parallel segments lie at the closer end of their overlap,
+    or at its midpoint when both ends are equally close up to rounding, which stays the same whichever way either
+    segment runs.
+
     References
     ----------
     Real-Time Collision Detection by Christer Ericson, Chapter 5.1.9
@@ -32,20 +38,38 @@ def func_closest_points_on_segments(
     e = segment_b_dir.dot(vec_between_segment_origins)
 
     denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
+    is_a_valid = a_squared_len > eps * (a_squared_len + b_squared_len)
+    is_b_valid = b_squared_len > eps * (a_squared_len + b_squared_len)
 
     s = gs.qd_float(0.0)
     t = gs.qd_float(0.0)
 
-    if denom < eps:
-        # Segments are parallel or one/both are degenerate. Every point of the overlap of parallel segments is closest,
-        # and its midpoint stays the same whichever way either segment runs.
-        if a_squared_len > eps:
+    if denom <= eps * a_squared_len * b_squared_len:
+        # Segments are parallel or one/both are degenerate. Nearly parallel segments within the tolerance of the
+        # parallel test still have their closest points at one end of the overlap, which the midpoint can miss by
+        # enough to reject a collision.
+        if is_a_valid:
             s_b_1 = -d / a_squared_len
             s_b_2 = (dot_product_dir - d) / a_squared_len
-            s_low = qd.max(qd.min(s_b_1, s_b_2), 0.0)
-            s_high = qd.min(qd.max(s_b_1, s_b_2), 1.0)
-            s = qd.math.clamp(0.5 * (s_low + s_high), 0.0, 1.0)
-        if b_squared_len > eps:
+            s_low = qd.math.clamp(qd.min(s_b_1, s_b_2), 0.0, 1.0)
+            s_high = qd.math.clamp(qd.max(s_b_1, s_b_2), 0.0, 1.0)
+            s_ends = qd.Vector([s_low, s_high])
+            dist_sqr_ends = qd.Vector.zero(gs.qd_float, 2)
+            for i_end in qd.static(range(2)):
+                t_end = gs.qd_float(0.0)
+                if is_b_valid:
+                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + e) / b_squared_len, 0.0, 1.0)
+                dist_sqr_ends[i_end] = (
+                    vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
+                ).norm_sqr()
+            # The endpoints carry the rounding of their coordinates, which grows with their distance to the origin
+            dist_sqr_tol = eps * (seg_a_p1.norm_sqr() + seg_b_p1.norm_sqr() + a_squared_len + b_squared_len)
+            s = 0.5 * (s_low + s_high)
+            if dist_sqr_ends[0] < dist_sqr_ends[1] - dist_sqr_tol:
+                s = s_low
+            elif dist_sqr_ends[1] < dist_sqr_ends[0] - dist_sqr_tol:
+                s = s_high
+        if is_b_valid:
             t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
@@ -55,14 +79,10 @@ def func_closest_points_on_segments(
         s = qd.math.clamp(s, 0.0, 1.0)
 
         # Recompute t for clamped s
-        t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len if b_squared_len > eps else 0.0, 0.0, 1.0)
+        t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
 
         # Recompute s for clamped t (ensures we're on segment boundaries)
-        s_new = qd.math.clamp((dot_product_dir * t - d) / a_squared_len if a_squared_len > eps else 0.0, 0.0, 1.0)
-
-        # Use refined s if it improves the solution
-        if a_squared_len > eps:
-            s = s_new
+        s = qd.math.clamp((dot_product_dir * t - d) / a_squared_len, 0.0, 1.0)
 
     seg_a_closest = seg_a_p1 + s * segment_a_dir
     seg_b_closest = seg_b_p1 + t * segment_b_dir

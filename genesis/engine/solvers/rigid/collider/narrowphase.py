@@ -3085,11 +3085,7 @@ def func_recompute_perturbed_contact(
             len_sqr_a = (proj_a_1 - proj_a_0).norm_sqr()
             len_sqr_b = (proj_b_1 - proj_b_0).norm_sqr()
             if len_sqr_a > EPS * geom_pair_scale**2 and len_sqr_b > EPS * geom_pair_scale**2:
-                # The parallel test of the helper compares the squared sine of the angle between both edges, times the
-                # product of their squared lengths, to its tolerance
-                closest_a, closest_b = func_closest_points_on_segments(
-                    proj_a_0, proj_a_1, proj_b_0, proj_b_1, EPS * len_sqr_a * len_sqr_b
-                )
+                closest_a, closest_b = func_closest_points_on_segments(proj_a_0, proj_a_1, proj_b_0, proj_b_1, EPS)
                 if (closest_b - closest_a).norm_sqr() <= EPS * geom_pair_scale**2:
                     ratio_a = (closest_a - proj_a_0).dot(proj_a_1 - proj_a_0) / len_sqr_a
                     ratio_b = (closest_b - proj_b_0).dot(proj_b_1 - proj_b_0) / len_sqr_b

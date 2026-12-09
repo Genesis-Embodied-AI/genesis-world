@@ -22,7 +22,7 @@ from .data import ColliderInfo, ColliderState, GJKState
 def func_smooth_surface_point(
     i_g: int,
     normal_g: qd.types.vector(3),
-    contact_pos: qd.types.vector(3),
+    witness_pos: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
     dyn_info: DynInfo,
@@ -30,11 +30,12 @@ def func_smooth_surface_point(
 ):
     """Locate the point of a smooth geom deepest into the other side of a contact along its normal.
 
-    The normal points from the other geom into geom 'i_g', and the pose must be in the frame of the contact. Returns
-    whether the geom is smooth, then its surface point, the contact position for a geom that is not smooth.
+    The witness is the point of geom 'i_g' deepest into the other side as the detection reports it, or a point near
+    it. The normal points from the other geom into geom 'i_g', and the pose must be in the frame of the contact.
+    Returns whether the geom is smooth, then its surface point, the witness for a geom that is not smooth.
     """
     is_smooth = False
-    surface_pos = contact_pos
+    surface_pos = witness_pos
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         geom_type = dyn_info.geoms.type[i_g]
         geom_data = dyn_info.geoms.data[i_g]
@@ -50,16 +51,17 @@ def func_smooth_surface_point(
             surface_local = -semi_axes_sq * normal_local / qd.sqrt(semi_axes_sq.dot(normal_local**2))
             surface_pos = gu.qd_transform_by_trans_quat(surface_local, geom_pos, geom_quat)
         elif geom_type == gs.GEOM_TYPE.CAPSULE or geom_type == gs.GEOM_TYPE.CYLINDER:
-            # A contact on the barrel keeps the axial coordinate of the position reported, clamped to the segment of the
-            # axis, along local +z. A capsule sweeps a sphere along its axis, so that its surface point lies a radius
-            # from the axis along the normal, a contact on a round cap degenerating to that of a sphere. A cylinder has
-            # its surface point a radius from the axis along the part of the normal across the axis, which leaves a
-            # contact on its rim in the plane of its cap, as when it rests on its side or across a crease. A normal
-            # along the axis of a cylinder marks a contact on a flat cap, which has no curvature to refine: the axial
-            # coordinate alone cannot tell it from a contact on the rim.
+            # The surface point takes the axial coordinate of the witness, clamped to the segment of the axis along
+            # local +z. A witness on a round cap or a rim projects beyond the segment and clamps to its end, so that
+            # the axial coordinate holds on a cap as on the barrel, and a tilt of the normal leaves it in place. A
+            # capsule sweeps a sphere along its axis, so that its surface point lies a radius from the axis along the
+            # normal. A cylinder has its surface point a radius from the axis along the part of the normal across the
+            # axis, which leaves a contact on its rim in the plane of its cap, as when it rests on its side or across a
+            # crease. A normal along the axis of a cylinder marks a contact on a flat cap, which has no curvature to
+            # refine: the axial coordinate alone cannot tell it from a contact on the rim.
             half_length = 0.5 * geom_data[1]
             axis_dir = gu.qd_transform_by_quat_fast(qd.Vector([0.0, 0.0, 1.0]), geom_quat)
-            t_axial = qd.math.clamp((contact_pos - geom_pos).dot(axis_dir), -half_length, half_length)
+            t_axial = qd.math.clamp((witness_pos - geom_pos).dot(axis_dir), -half_length, half_length)
             normal_across = normal_g
             if geom_type == gs.GEOM_TYPE.CYLINDER:
                 normal_axial = normal_g.dot(axis_dir)
@@ -91,7 +93,8 @@ def func_apply_smooth_refinement(
     report are both off, as is a contact of the multi-contact search brought back from the perturbed pose. Each smooth
     geom gives in closed form its surface point along the normal of the contact, and the surface of a side that is not
     smooth lies half the depth beyond the contact position: the depth becomes the distance between both surfaces along
-    the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
+    the normal, and the position their midpoint, or half that depth off the surface of a single smooth side once the
+    depth is clamped. Its lever arm then lies along the normal, and the contacts
     holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
     closed-form detection comes out unchanged.
 
@@ -100,7 +103,6 @@ def func_apply_smooth_refinement(
     the frame of the contact: the detection pose for a contact added directly, the unperturbed pose for a perturbed
     contact of the multi-contact search. Returns the contact position, then the depth.
     """
-    # The surface of a side that is not smooth lies half the depth beyond the contact position
     surface_a = contact_pos - 0.5 * penetration * normal
     surface_b = contact_pos + 0.5 * penetration * normal
     is_a_smooth = False
@@ -111,8 +113,9 @@ def func_apply_smooth_refinement(
         i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
         if qd.static(i_side == 1):
             i_g, geom_pos, geom_quat, normal_g = i_gb, gb_pos, gb_quat, -normal
+        witness_pos = contact_pos - 0.5 * penetration * normal_g
         is_smooth, surface_pos = func_smooth_surface_point(
-            i_g, normal_g, contact_pos, geom_pos, geom_quat, dyn_info, rigid_config
+            i_g, normal_g, witness_pos, geom_pos, geom_quat, dyn_info, rigid_config
         )
         if is_smooth:
             if qd.static(i_side == 0):

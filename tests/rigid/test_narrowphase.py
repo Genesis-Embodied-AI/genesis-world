@@ -456,7 +456,7 @@ class AnalyticalVsGJKSceneCreator:
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: float):
+def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, precision: str, tol: float):
     # Simple test case: two vertical capsules offset horizontally
     # Capsule 1: center at origin, radius=0.1, half_length=0.25
     # Capsule 2: center at (0.15, 0, 0), same size
@@ -477,6 +477,10 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
     # Two pairs of parallel horizontal capsules 0.15 apart, partly overlapping, the lower capsule pointing either way
     caps_low = [scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1) for _ in range(2)]
     caps_high = [scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1) for _ in range(2)]
+    # Two horizontal capsules 0.19999 apart at one end, the upper one tilted up by 0.2 mrad, nearly parallel
+    cap_level, cap_tilted = (
+        scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1) for _ in range(2)
+    )
     scene.build()
     assert scene.rigid_solver.collider is not None
 
@@ -486,6 +490,10 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
         cap_low.set_quat(gu.euler_to_quat((0.0, pitch, 0.0)))
         cap_high.set_pos((0.1, y, 0.15))
         cap_high.set_quat(gu.euler_to_quat((0.0, 90.0, 0.0)))
+    cap_level.set_pos((0.0, 3.0, 0.0))
+    cap_level.set_quat(gu.euler_to_quat((0.0, 90.0, 0.0)))
+    cap_tilted.set_pos((0.0, 3.0, 0.19999 + 0.25 * np.sin(2e-4)))
+    cap_tilted.set_quat(gu.euler_to_quat((0.0, 90.0 - np.rad2deg(2e-4), 0.0)))
     scene.step()
 
     contacts = scene.rigid_solver.collider.get_contacts(as_tensor=False, to_torch=False)
@@ -501,12 +509,17 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
     contacts_pairs = [cap_low.get_contacts() for cap_low in caps_low]
     for contacts_pair in contacts_pairs:
         assert len(contacts_pair["geom_a"]) > 0
-        assert_allclose(contacts_pair["penetration"], 0.05, atol=2e-7)
+        assert_allclose(contacts_pair["penetration"], 0.05, atol=2e-16 if precision == "64" else 2e-7)
         assert_allclose(contacts_pair["normal"][..., 2].abs(), 1.0, atol=ANALYTICAL_NORMAL_TOL)
     positions_0, positions_1 = (
         contacts_pair["position"][contacts_pair["position"][:, 0].argsort()] for contacts_pair in contacts_pairs
     )
-    assert_allclose(positions_0 + positions_0.new_tensor((0.0, 1.0, 0.0)), positions_1, atol=1e-7)
+    assert_allclose(
+        positions_0 + positions_0.new_tensor((0.0, 1.0, 0.0)), positions_1, atol=1e-16 if precision == "64" else 1e-7
+    )
+
+    # Nearly parallel axes have their closest points at the closer end of their overlap
+    assert_allclose(cap_level.get_contacts()["penetration"].max(), 1e-5, atol=1e-16 if precision == "64" else 5e-8)
 
 
 def create_sphere_mjcf(name, pos, radius):
