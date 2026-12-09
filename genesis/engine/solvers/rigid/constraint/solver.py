@@ -4694,24 +4694,25 @@ def _func_cone_middle_convex(rows_jaref, D0: float, con_mu: float, rows_friction
     rows_force = qd.Vector.zero(gs.qd_float, n_rows)
     rows_force[0] = -Dm * NmT * con_mu
     for i_r in qd.static(range(1, n_rows)):
-        rows_force[i_r] = -rows_force[0] / T * rows_u[i_r] * rows_friction[i_r]
+        rows_force[i_r] = -rows_force[0] * (rows_u[i_r] / T) * rows_friction[i_r]
     cost = 0.5 * Dm * NmT**2
 
     # Curvature in the rescaled U-space, then pre/post-multiplied by G = diag(con_mu, rows_friction[1:]) and
     # scaled by Dm.
-    cN_T3 = con_mu * N / T**3
-    diag_add = con_mu**2 - con_mu * N / T
+    cN_T = con_mu * N / T
+    rows_u_hat = rows_u / T
+    diag_add = con_mu**2 - cN_T
     cone_H = qd.Vector.zero(gs.qd_float, n_rows * (n_rows + 1) // 2)
     cone_H[0] = Dm * con_mu**2
     for j_r in qd.static(range(1, n_rows)):
-        cone_H[qd.static(_tri_idx(0, j_r, n_rows))] = Dm * con_mu * rows_friction[j_r] * (-(con_mu / T) * rows_u[j_r])
+        cone_H[qd.static(_tri_idx(0, j_r, n_rows))] = Dm * con_mu * rows_friction[j_r] * (-con_mu * rows_u_hat[j_r])
     for i_r in qd.static(range(1, n_rows)):
         cone_H[qd.static(_tri_idx(i_r, i_r, n_rows))] = (
-            Dm * rows_friction[i_r] ** 2 * (cN_T3 * rows_u[i_r] ** 2 + diag_add)
+            Dm * rows_friction[i_r] ** 2 * (cN_T * rows_u_hat[i_r] ** 2 + diag_add)
         )
         for j_r in qd.static(range(i_r + 1, n_rows)):
             cone_H[qd.static(_tri_idx(i_r, j_r, n_rows))] = (
-                Dm * rows_friction[i_r] * rows_friction[j_r] * (cN_T3 * rows_u[i_r] * rows_u[j_r])
+                Dm * rows_friction[i_r] * rows_friction[j_r] * (cN_T * rows_u_hat[i_r] * rows_u_hat[j_r])
             )
     return rows_force, cost, cone_H
 

@@ -782,6 +782,9 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
 def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer):
     N_STEPS = 100
+    # A slight tilt and a shallow depth make the narrowphase add contacts of zero depth past the edge of the patch, and
+    # a tiny spin gives them a slip velocity whose cube underflows in float32.
+    BOX_TILT = math.radians(0.1)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -795,8 +798,8 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
             contact_resolution=contact_resolution,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.12, -0.16, 0.07),
-            camera_lookat=(0.0, 0.0, 0.0),
+            camera_pos=(0.15, -0.16, 0.1),
+            camera_lookat=(0.0, 0.03, 0.0),
         ),
         show_viewer=show_viewer,
     )
@@ -816,20 +819,34 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
             smooth=False,
         ),
     )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.06, 0.06, 0.01),
+            pos=(0.0, 0.06, 0.005),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.06, 0.01 + 0.01 * (math.cos(BOX_TILT) + math.sin(BOX_TILT)) - 1e-5),
+            quat=(math.cos(0.5 * BOX_TILT), math.sin(0.5 * BOX_TILT), 0.0, 0.0),
+        ),
+    )
     scene.build()
     capsule = entity.get_link("capsule")
     capsule_dofs_idx = capsule.joints[0].dofs_idx_local
 
     entity.set_dofs_velocity(2.0, entity.get_joint("shoulder").dofs_idx_local)
+    box.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 1e-15])
     for _ in range(80):
         scene.step()
 
-    # The capsule has rocked onto its length and lies still, and a light link at rest must stay at rest
+    # The capsule has rocked onto its length and the box has settled on its base, and a link at rest must stay at rest
     for _ in range(N_STEPS):
         scene.step()
-        vel = entity.get_dofs_velocity(capsule_dofs_idx)
-        assert_allclose(vel[:3], 0.0, atol=2e-5)
-        assert_allclose(vel[3:], 0.0, atol=1e-3)
+        for vel in (entity.get_dofs_velocity(capsule_dofs_idx), box.get_dofs_velocity()):
+            assert_allclose(vel[:3], 0.0, atol=2e-5)
+            assert_allclose(vel[3:], 0.0, atol=1e-3)
 
 
 @pytest.mark.slow  # ~250s
