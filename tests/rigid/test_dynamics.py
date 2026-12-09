@@ -780,8 +780,9 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.precision("32")
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer):
+def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer, tol):
     N_STEPS = 100
+    BOX_TILT = np.deg2rad(0.1)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -816,20 +817,37 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
             smooth=False,
         ),
     )
+    # A slightly tilted box resting on a free box with a subnormal-scale spin produces zero-depth perturbed contacts
+    # whose tangential residual is small enough for T**3 to flush to zero in float32.
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.3, 0.3, 0.05),
+            pos=(-1.0, 0.0, 0.025),
+        ),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-1.0, 0.0, 0.05 + 0.05 * (np.cos(BOX_TILT) + np.sin(BOX_TILT)) - 1e-5),
+            quat=(np.cos(0.5 * BOX_TILT), np.sin(0.5 * BOX_TILT), 0.0, 0.0),
+        ),
+    )
     scene.build()
     capsule = entity.get_link("capsule")
     capsule_dofs_idx = capsule.joints[0].dofs_idx_local
 
     entity.set_dofs_velocity(2.0, entity.get_joint("shoulder").dofs_idx_local)
+    box.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 1e-15])
     for _ in range(80):
         scene.step()
 
-    # The capsule has rocked onto its length and lies still, and a light link at rest must stay at rest
+    # The capsule and tilted box have settled and must stay at rest
     for _ in range(N_STEPS):
         scene.step()
         vel = entity.get_dofs_velocity(capsule_dofs_idx)
         assert_allclose(vel[:3], 0.0, atol=2e-5)
         assert_allclose(vel[3:], 0.0, atol=1e-3)
+        assert_allclose(box.get_dofs_velocity(), 0.0, tol=tol)
 
 
 @pytest.mark.slow  # ~250s
