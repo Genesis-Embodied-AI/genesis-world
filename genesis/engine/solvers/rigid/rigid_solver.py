@@ -3478,12 +3478,15 @@ def kernel_substep_post(
 
 # The colors of the arrows of the force and of the normal of a contact
 CONTACT_FORCE_COLOR = (0.0, 0.9, 0.8, 1.0)
+CONTACT_NORMAL_COLOR = (0.9, 0.0, 0.8, 1.0)
+# Contact normal shafts are narrower than force shafts so collinear arrows stay free of z-fighting, while the normal
+# arrowhead (twice the shaft radius) still clears the force shaft when the force is longer
+CONTACT_NORMAL_RADIUS_SCALE = 0.85
 # Torques scale down relative to linear forces so their circular arrows stay close to their link or contact point
 TORQUE_SCALE = 0.4
 # The color and the radius of the arrows of the external forces, which stand out of those of the contacts
 EXTERNAL_FORCE_COLOR = (1.0, 0.85, 0.0, 1.0)
 EXTERNAL_FORCE_RADIUS = 0.006
-CONTACT_NORMAL_COLOR = (0.9, 0.0, 0.8, 1.0)
 # The tint of a sleeping link: a grey, weighted by the alpha. A sleeping link colored by its island blends that color
 # toward the grey by the same weight.
 HIBERNATION_TINT = (0.35, 0.35, 0.38, 0.7)
@@ -3974,13 +3977,15 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 is_shown_a = self._geoms_is_contact_shown[contacts["geom_a"]]
                 is_shown_b = self._geoms_is_contact_shown[contacts["geom_b"]]
                 is_active = torch.cat((is_shown_a, is_shown_b), dim=1)
-                markers_vec = [(normals_marker, contacts["normal"] * arrows_scale[..., None])]
+                normal_vec = contacts["normal"] * arrows_scale[..., None]
+                markers_spec = [(normals_marker, normal_vec, radius * CONTACT_NORMAL_RADIUS_SCALE)]
                 if has_forces:
-                    markers_vec.append((forces_marker, -contacts["force"] * solver.options.vis.contact_force_scale))
-                for marker, vec in markers_vec:
+                    force_vec = -contacts["force"] * solver.options.vis.contact_force_scale
+                    markers_spec.append((forces_marker, force_vec, radius))
+                for marker, vec, marker_radius in markers_spec:
                     marker.pos[:] = torch.cat((contacts["position"], contacts["position"]), dim=1)
                     marker.vec[:] = torch.cat((vec, -vec), dim=1)
-                    marker.radius[:] = torch.cat((radius, radius), dim=1)
+                    marker.radius[:] = torch.cat((marker_radius, marker_radius), dim=1)
                     marker.is_active[:] = is_active
                 if has_torques:
                     # Split contact torque into torsion around the normal and rolling in the tangent plane
