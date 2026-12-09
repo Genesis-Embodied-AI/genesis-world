@@ -170,9 +170,9 @@ def func_add_polytope_vertex_contacts_sdf(
         center_b_world = gu.qd_transform_by_trans_quat(b_center_local, gb_pos, gb_quat)
         top_iv = qd.Vector.zero(gs.qd_int, N_SLOTS)
         top_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
-        for i_k in range(N_SLOTS):
-            su.qd_lane_local_set(top_pen, i_k, -1e30, block_dim)
-            su.qd_lane_local_set(top_iv, i_k, -1, block_dim)
+        for i_chunk_ in range(N_SLOTS):
+            su.qd_lane_local_set(top_pen, i_chunk_, -1e30, block_dim)
+            su.qd_lane_local_set(top_iv, i_chunk_, -1, block_dim)
         # Both passes walk groups of candidate verts of A (all the columns of cells as one group for the full scan, a
         # 1-ring per seed for the verification) and pick the group and the vert in runtime branches, so that the SDF
         # query and the insertion below are inlined once. This trades some runtime for compile time: the per-vert
@@ -242,8 +242,8 @@ def func_add_polytope_vertex_contacts_sdf(
         n_scan_verts = 0
         if not seeded:
             cells_stride = qd.Vector([n_cells_per_axis**2, n_cells_per_axis, 1])
-            for i_k in range(N_COLUMN_SLOTS):
-                i_column = i_k * block_dim + tid
+            for i_chunk_ in range(N_COLUMN_SLOTS):
+                i_column = i_chunk_ * block_dim + tid
                 if i_column < n_columns:
                     cell = cell_min + qd.Vector([i_column // n_cells_y, i_column % n_cells_y, 0])
                     i_cell = i_ga * (n_cells_per_axis**3 + 1) + cell.dot(cells_stride)
@@ -251,7 +251,7 @@ def func_add_polytope_vertex_contacts_sdf(
                     column_vert_range = qd.Vector(
                         [collider_info.verts_spatial_grid.cells_vert_start[i] for i in qd.static((i_cell, i_cell_end))]
                     )
-                    su.qd_lane_local_set(columns_vert_range, i_k, column_vert_range, block_dim)
+                    su.qd_lane_local_set(columns_vert_range, i_chunk_, column_vert_range, block_dim)
                     n_scan_verts = n_scan_verts + column_vert_range[1] - column_vert_range[0]
             n_groups = n_columns
             if qd.static(block_dim > 1):
@@ -261,10 +261,10 @@ def func_add_polytope_vertex_contacts_sdf(
         # lanes per row of columns.
         lanes_column_left = qd.Vector.zero(qd.u32, N_COLUMN_SLOTS)
         if qd.static(block_dim > 1):
-            for i_k in qd.static(range(N_COLUMN_SLOTS)):
-                column_vert_range = su.qd_lane_local_get(columns_vert_range, i_k, block_dim)
-                lanes_column_left[i_k] = su.qd_block_ballot(
-                    i_k * block_dim + tid < n_columns and column_vert_range[1] > column_vert_range[0]
+            for i_chunk_ in qd.static(range(N_COLUMN_SLOTS)):
+                column_vert_range = su.qd_lane_local_get(columns_vert_range, i_chunk_, block_dim)
+                lanes_column_left[i_chunk_] = su.qd_block_ballot(
+                    i_chunk_ * block_dim + tid < n_columns and column_vert_range[1] > column_vert_range[0]
                 )
         # The start and count of the verts left in the column the batches of the full scan walk
         column_vert_start = 0
@@ -341,10 +341,10 @@ def func_add_polytope_vertex_contacts_sdf(
             # The lanes split the vert range in batches of block_dim verts, each lane running the gate and the SDF query
             # of one vert of the batch. The verts kept for insertion are then inserted one at a time in vert order,
             # every lane updating its own copy of the buffer alike, so the buffer is the one the serial scan selects.
-            for i_batch in range((i_c_end - i_c_start + block_dim - 1) // block_dim):
+            for i_chunk_ in range((i_c_end - i_c_start + block_dim - 1) // block_dim):
                 # Read by every lane ahead of the per-vert branches, which only some lanes enter
                 pen_weakest = su.qd_lane_slot_read(top_pen, weakest_idx, block_dim)
-                i_c = i_c_start + i_batch * block_dim + tid
+                i_c = i_c_start + i_chunk_ * block_dim + tid
                 is_vert = i_c < i_c_end
                 if qd.static(block_dim > 1):
                     if not seeded:
@@ -417,16 +417,16 @@ def func_add_polytope_vertex_contacts_sdf(
                         # Each lane tests the kept verts it holds, the block keeping the first one closer than the
                         # diversity radius.
                         i_close = n_max
-                        for i_k in range(N_SLOTS):
-                            k = i_k * block_dim + tid
-                            if k < n_max:
-                                i_v_kept = su.qd_lane_local_get(top_iv, i_k, block_dim)
+                        for j_chunk_ in range(N_SLOTS):
+                            i_slot = j_chunk_ * block_dim + tid
+                            if i_slot < n_max:
+                                i_v_kept = su.qd_lane_local_get(top_iv, j_chunk_, block_dim)
                                 if i_v_kept >= 0:
                                     other_pos = gu.qd_transform_by_trans_quat(
                                         dyn_info.verts.init_pos[i_v_kept], ga_pos, ga_quat
                                     )
                                     if (pos_new - other_pos).norm() < diversity_radius:
-                                        i_close = k
+                                        i_close = i_slot
                                         break
                         if qd.static(block_dim > 1):
                             i_close = su.qd_lane_slot_min(i_close, n_max, N_SLOTS, block_dim)
@@ -442,13 +442,13 @@ def func_add_polytope_vertex_contacts_sdf(
                             # the lowest slot holding the minimum.
                             pen_min = su.qd_lane_slot_read(top_pen, weakest_idx, block_dim)
                             weakest_idx = n_max
-                            for i_k in range(N_SLOTS):
-                                k = i_k * block_dim + tid
-                                if k < n_max:
-                                    pen_k = su.qd_lane_local_get(top_pen, i_k, block_dim)
+                            for j_chunk_ in range(N_SLOTS):
+                                i_slot = j_chunk_ * block_dim + tid
+                                if i_slot < n_max:
+                                    pen_k = su.qd_lane_local_get(top_pen, j_chunk_, block_dim)
                                     if weakest_idx == n_max or pen_k < pen_min:
                                         pen_min = pen_k
-                                        weakest_idx = k
+                                        weakest_idx = i_slot
                             if qd.static(block_dim > 1):
                                 pen_min_block = su.qd_block_min(pen_min)
                                 weakest_idx = su.qd_lane_slot_min(
@@ -582,10 +582,10 @@ def func_add_polytope_vertex_contacts_sdf(
         emit_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
         emit_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
         emit_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-        for i_k in range(N_SLOTS):
-            i_v = su.qd_lane_local_get(top_iv, i_k, block_dim)
-            pen_v = su.qd_lane_local_get(top_pen, i_k, block_dim)
-            if i_k * block_dim + tid < n_max and i_v >= 0:
+        for i_chunk_ in range(N_SLOTS):
+            i_v = su.qd_lane_local_get(top_iv, i_chunk_, block_dim)
+            pen_v = su.qd_lane_local_get(top_pen, i_chunk_, block_dim)
+            if i_chunk_ * block_dim + tid < n_max and i_v >= 0:
                 vertex_pos = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v], ga_pos, ga_quat)
                 grad_v = sdf.sdf_func_grad_world_local(
                     i_gb, vertex_pos, gb_pos, gb_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
@@ -667,20 +667,20 @@ def func_add_polytope_vertex_contacts_sdf(
                 if qd.static(not rigid_config.enable_mujoco_compatibility):
                     if is_smooth:
                         contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
-                su.qd_lane_local_set(emit_pos, i_k, contact_pos_v, block_dim)
-                su.qd_lane_local_set(emit_pen, i_k, pen_emit, block_dim)
-                su.qd_lane_local_set(emit_normal, i_k, normal_v, block_dim)
+                su.qd_lane_local_set(emit_pos, i_chunk_, contact_pos_v, block_dim)
+                su.qd_lane_local_set(emit_pen, i_chunk_, pen_emit, block_dim)
+                su.qd_lane_local_set(emit_normal, i_chunk_, normal_v, block_dim)
         # Most slots are left empty by the scan, so on GPU the emission only visits the occupied ones, taken in slot
         # order from a ballot of the lanes per row of slots.
         n_emit_slots = n_max
         lanes_occupied = qd.Vector.zero(qd.u32, N_SLOTS)
         if qd.static(block_dim > 1):
             n_emit_slots = 0
-            for i_k in qd.static(range(N_SLOTS)):
-                lanes_occupied[i_k] = su.qd_block_ballot(
-                    i_k * block_dim + tid < n_max and su.qd_lane_local_get(top_iv, i_k, block_dim) >= 0
+            for i_chunk_ in qd.static(range(N_SLOTS)):
+                lanes_occupied[i_chunk_] = su.qd_block_ballot(
+                    i_chunk_ * block_dim + tid < n_max and su.qd_lane_local_get(top_iv, i_chunk_, block_dim) >= 0
                 )
-                n_emit_slots = n_emit_slots + qd.cast(qd.math.popcnt(lanes_occupied[i_k]), gs.qd_int)
+                n_emit_slots = n_emit_slots + qd.cast(qd.math.popcnt(lanes_occupied[i_chunk_]), gs.qd_int)
         # Where the scan cannot reach the pair budget, on GPU its contacts are decided first, each lane keeping the
         # positions of the slots it holds for the repeated-contact check, then written at once from a single reservation
         # of the contact buffer, one lane per contact. At the budget, a contact may displace an earlier one, so they are
@@ -690,32 +690,32 @@ def func_add_polytope_vertex_contacts_sdf(
             is_batched = n_added + n_emit_slots <= n_max
         lanes_emitted = qd.Vector.zero(qd.u32, N_SLOTS)
         for i_emit in range(n_emit_slots):
-            k = i_emit
+            i_slot = i_emit
             if qd.static(block_dim > 1):
-                k = su.qd_lane_mask_pop_first(lanes_occupied, n_max, block_dim)
-            i_v = su.qd_lane_slot_read(top_iv, k, block_dim)
+                i_slot = su.qd_lane_mask_pop_first(lanes_occupied, n_max, block_dim)
+            i_v = su.qd_lane_slot_read(top_iv, i_slot, block_dim)
             if i_v >= 0:
-                pen_emit = su.qd_lane_slot_read(emit_pen, k, block_dim)
-                normal_v = su.qd_lane_slot_read(emit_normal, k, block_dim)
-                contact_pos_v = su.qd_lane_slot_read(emit_pos, k, block_dim)
+                pen_emit = su.qd_lane_slot_read(emit_pen, i_slot, block_dim)
+                normal_v = su.qd_lane_slot_read(emit_normal, i_slot, block_dim)
+                contact_pos_v = su.qd_lane_slot_read(emit_pos, i_slot, block_dim)
                 # Each lane tests the contacts of the pair whose slots it holds, the block combining the answers
                 is_repeated = False
-                for i_k in range(N_SLOTS):
-                    if i_k * block_dim + tid < n_added:
-                        idx_prev = su.qd_lane_local_get(contacts_slot, i_k, block_dim)
+                for i_chunk_ in range(N_SLOTS):
+                    if i_chunk_ * block_dim + tid < n_added:
+                        idx_prev = su.qd_lane_local_get(contacts_slot, i_chunk_, block_dim)
                         if (contact_pos_v - collider_state.contact_data.pos[idx_prev, i_b]).norm() < tol:
                             is_repeated = True
                 if qd.static(block_dim > 1):
-                    for i_k in qd.static(range(N_SLOTS)):
-                        if (lanes_emitted[i_k] >> qd.u32(tid)) & qd.u32(1) != 0:
-                            if (contact_pos_v - emit_pos[i_k, :]).norm() < tol:
+                    for i_chunk_ in qd.static(range(N_SLOTS)):
+                        if (lanes_emitted[i_chunk_] >> qd.u32(tid)) & qd.u32(1) != 0:
+                            if (contact_pos_v - emit_pos[i_chunk_, :]).norm() < tol:
                                 is_repeated = True
                     is_repeated = su.qd_block_any(is_repeated)
                 if not is_repeated and pen_emit > 0.0:
                     if is_batched:
-                        lanes = su.qd_lane_local_get(lanes_emitted, k // block_dim, block_dim)
-                        lanes = lanes | (qd.u32(1) << qd.u32(k % block_dim))
-                        su.qd_lane_local_set(lanes_emitted, k // block_dim, lanes, block_dim)
+                        lanes = su.qd_lane_local_get(lanes_emitted, i_slot // block_dim, block_dim)
+                        lanes = lanes | (qd.u32(1) << qd.u32(i_slot % block_dim))
+                        su.qd_lane_local_set(lanes_emitted, i_slot // block_dim, lanes, block_dim)
                     else:
                         # The first lane writes the contacts of the block, whose slots every lane reads back. A new
                         # contact takes a fresh slot of the buffer, and the contact it displaces at the cap otherwise,
@@ -770,8 +770,8 @@ def func_add_polytope_vertex_contacts_sdf(
         if qd.static(block_dim > 1):
             if is_batched:
                 n_emitted = 0
-                for i_k in qd.static(range(N_SLOTS)):
-                    n_emitted = n_emitted + qd.cast(qd.math.popcnt(lanes_emitted[i_k]), gs.qd_int)
+                for i_chunk_ in qd.static(range(N_SLOTS)):
+                    n_emitted = n_emitted + qd.cast(qd.math.popcnt(lanes_emitted[i_chunk_]), gs.qd_int)
                 if n_emitted > 0:
                     i_c_base = 0
                     if tid == 0:
@@ -787,8 +787,8 @@ def func_add_polytope_vertex_contacts_sdf(
                     max_raw_contacts = collider_info.max_raw_contacts[None]
                     # The contacts take the reserved slots in the order of the slots of their verts
                     n_emitted_before = 0
-                    for i_k in range(N_SLOTS):
-                        lanes = su.qd_lane_local_get(lanes_emitted, i_k, block_dim)
+                    for i_chunk_ in range(N_SLOTS):
+                        lanes = su.qd_lane_local_get(lanes_emitted, i_chunk_, block_dim)
                         if (lanes >> qd.u32(tid)) & qd.u32(1) != 0:
                             i_c = i_c_base + n_emitted_before
                             lanes_before = lanes & ((qd.u32(1) << qd.u32(tid)) - qd.u32(1))
@@ -800,9 +800,9 @@ def func_add_polytope_vertex_contacts_sdf(
                                     i_b,
                                     i_c,
                                     i_pair,
-                                    su.qd_lane_local_get(emit_normal, i_k, block_dim),
-                                    su.qd_lane_local_get(emit_pos, i_k, block_dim),
-                                    su.qd_lane_local_get(emit_pen, i_k, block_dim),
+                                    su.qd_lane_local_get(emit_normal, i_chunk_, block_dim),
+                                    su.qd_lane_local_get(emit_pos, i_chunk_, block_dim),
+                                    su.qd_lane_local_get(emit_pen, i_chunk_, block_dim),
                                     dyn_state,
                                     collider_state,
                                     dyn_info,
@@ -811,10 +811,10 @@ def func_add_polytope_vertex_contacts_sdf(
                                 )
                         n_emitted_before = n_emitted_before + qd.cast(qd.math.popcnt(lanes), gs.qd_int)
                     n_stored = qd.math.clamp(max_raw_contacts - i_c_base, 0, n_emitted)
-                    for i_k in qd.static(range(N_SLOTS)):
-                        i_added = i_k * block_dim + tid
+                    for i_chunk_ in qd.static(range(N_SLOTS)):
+                        i_added = i_chunk_ * block_dim + tid
                         if i_added >= n_added and i_added < n_added + n_stored:
-                            contacts_slot[i_k] = i_c_base + i_added - n_added
+                            contacts_slot[i_chunk_] = i_c_base + i_added - n_added
                     n_added = n_added + n_stored
                     # All lanes read the contacts back in the next scan of the pair, for its seeds and repeated contacts
                     qd.simt.block.sync()
@@ -1636,9 +1636,9 @@ def func_convex_hull_insert(
             n_kept = (i_first - i_last - 1 + 2 * n_hull) % n_hull + 1
             vertices = hull
             for i_chunk_ in range(n_rows):
-                i_k = i_chunk_ * block_dim + tid
-                row = su.qd_lane_slot_gather(vertices, (i_last + 1 + i_k) % n_hull, block_dim)
-                if i_k < n_kept:
+                i_v = i_chunk_ * block_dim + tid
+                row = su.qd_lane_slot_gather(vertices, (i_last + 1 + i_v) % n_hull, block_dim)
+                if i_v < n_kept:
                     su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
             if n_kept + 1 > n_hull_max:
                 # Each kept vertex spans an area with the vertices before and after it, the point following the last
@@ -1646,29 +1646,29 @@ def func_convex_hull_insert(
                 i_dropped = n_hull_max
                 area_min = gs.qd_float(1e30)
                 for i_chunk_ in range(n_rows):
-                    i_k = i_chunk_ * block_dim + tid
-                    row_prev = su.qd_lane_slot_gather(hull, qd.max(i_k - 1, 0), block_dim)
-                    row_next = su.qd_lane_slot_gather(hull, qd.min(i_k + 1, n_hull_max - 1), block_dim)
+                    i_v = i_chunk_ * block_dim + tid
+                    row_prev = su.qd_lane_slot_gather(hull, qd.max(i_v - 1, 0), block_dim)
+                    row_next = su.qd_lane_slot_gather(hull, qd.min(i_v + 1, n_hull_max - 1), block_dim)
                     row_curr = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                     prev = point_offset
-                    if i_k > 0:
+                    if i_v > 0:
                         prev = qd.Vector([row_prev[0], row_prev[1], row_prev[2]]) - origin
                     nxt = point_offset
-                    if i_k + 1 < n_kept:
+                    if i_v + 1 < n_kept:
                         nxt = qd.Vector([row_next[0], row_next[1], row_next[2]]) - origin
                     curr = qd.Vector([row_curr[0], row_curr[1], row_curr[2]]) - origin
                     area = qd.abs((curr - prev).cross(nxt - prev).dot(axis_0.cross(axis_1)))
-                    if i_k < n_kept and area < area_min:
+                    if i_v < n_kept and area < area_min:
                         area_min = area
-                        i_dropped = i_k
+                        i_dropped = i_v
                 if qd.static(block_dim > 1):
                     area_least = su.qd_block_min(area_min)
                     i_dropped = su.qd_block_min(qd.select(area_min <= area_least, i_dropped, n_hull_max))
                 vertices = hull
                 for i_chunk_ in range(n_rows):
-                    i_k = i_chunk_ * block_dim + tid
-                    row = su.qd_lane_slot_gather(vertices, qd.min(i_k + 1, n_hull_max - 1), block_dim)
-                    if i_k >= i_dropped and i_k < n_kept - 1:
+                    i_v = i_chunk_ * block_dim + tid
+                    row = su.qd_lane_slot_gather(vertices, qd.min(i_v + 1, n_hull_max - 1), block_dim)
+                    if i_v >= i_dropped and i_v < n_kept - 1:
                         su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
                 n_kept = n_kept - 1
             su.qd_lane_slot_write(hull, n_kept, point, tid, block_dim)
@@ -1980,8 +1980,8 @@ def func_contact_mpr_terrain(
         )
         n_samples = (n_cells_x + 1) * (n_cells_y + 1)
         n_scanned = n_samples if is_flat else 0
-        for i_batch_ in range((n_scanned + block_dim - 1) // block_dim):
-            i_sample = i_batch_ * block_dim + tid
+        for i_chunk_ in range((n_scanned + block_dim - 1) // block_dim):
+            i_sample = i_chunk_ * block_dim + tid
             is_uneven = False
             if i_sample < n_samples:
                 height = collider_info.terrain_hf[
@@ -2118,8 +2118,8 @@ def func_contact_mpr_terrain(
                     for k in qd.static(range(N_HELD)):
                         held_depth[k] = -qd.math.inf
                         held_prism[k] = n_prisms
-                for i_batch_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
-                    i_prism = i_batch_ * block_dim + tid
+                for i_chunk_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
+                    i_prism = i_chunk_ * block_dim + tid
                     i_cell = i_prism // 2
                     i_hf_x = i_hf_x_start + i_cell // n_cells_y
                     i_hf_y = i_hf_y_start + i_cell % n_cells_y
@@ -2557,9 +2557,9 @@ def func_contact_mpr_terrain(
                 if qd.static(block_dim > 1):
                     for i_chunk_ in range(n_piece_rows):
                         # The extreme of a slot is that of the bit of its rank in the mask of its outline
-                        i_k = i_chunk_ * block_dim + tid
-                        i_outline = qd.min(i_k // n_piece_max, 1)
-                        rank = i_k - i_outline * n_piece_max
+                        i_slot = i_chunk_ * block_dim + tid
+                        i_outline = qd.min(i_slot // n_piece_max, 1)
+                        rank = i_slot - i_outline * n_piece_max
                         is_slot = rank < n_outlines[i_outline]
                         i_bit = qd.cast(qd.math.fns(outlines_starts[i_outline], qd.u32(0), rank + 1), gs.qd_int)
                         i_extreme = i_outline * N_DIRECTIONS + qd.select(is_slot, i_bit, 0)
@@ -2593,9 +2593,9 @@ def func_contact_mpr_terrain(
                     x_hi, y_hi = gs.qd_float(-1e30), gs.qd_float(-1e30)
                     footprint_radius = gs.qd_float(0.0)
                     for i_chunk_ in range(n_piece_rows):
-                        i_k = i_chunk_ * block_dim + tid
-                        n_outline = n_outlines[0] if i_k < n_piece_max else n_outlines[1]
-                        if i_k < 2 * n_piece_max and i_k % n_piece_max < n_outline:
+                        i_slot = i_chunk_ * block_dim + tid
+                        n_outline = n_outlines[0] if i_slot < n_piece_max else n_outlines[1]
+                        if i_slot < 2 * n_piece_max and i_slot % n_piece_max < n_outline:
                             point = su.qd_lane_local_get(outlines, i_chunk_, block_dim)
                             point = point + (plane_best[3] - normal_0.dot(point)) * normal_0
                             x_lo = qd.min(x_lo, point[0])
@@ -2670,12 +2670,12 @@ def func_contact_mpr_terrain(
                             # buffer, which spares clearing and copying it at every clip
                             n_piece = n_outlines[i_outline]
                             for i_chunk_ in range(n_piece_rows):
-                                i_k = i_chunk_ * block_dim + tid
+                                i_slot_ = i_chunk_ * block_dim + tid
                                 # Every lane gathers a slot, the rows past the outline included, so the slot stays in
                                 # the half of the outline for the buffer to hold it
-                                i_slot = i_outline * n_piece_max + qd.min(i_k, n_piece_max - 1)
+                                i_slot = i_outline * n_piece_max + qd.min(i_slot_, n_piece_max - 1)
                                 row = su.qd_lane_slot_gather(outlines, i_slot, block_dim)
-                                if i_k < n_piece:
+                                if i_slot_ < n_piece:
                                     su.qd_lane_local_set(pieces, i_chunk_, row, block_dim)
                             i_src = 0
                             is_deepest_in = i_outline == 1 and n_piece > 0 and has_deepest == 1
@@ -2699,8 +2699,8 @@ def func_contact_mpr_terrain(
                                 n_out = 0
                                 # Each edge starts where the previous one ends
                                 point_p = su.qd_lane_slot_read(pieces, i_src, block_dim)
-                                for i_k in range(n_piece):
-                                    point_q = su.qd_lane_slot_read(pieces, i_src + (i_k + 1) % n_piece, block_dim)
+                                for i_slot_ in range(n_piece):
+                                    point_q = su.qd_lane_slot_read(pieces, i_src + (i_slot_ + 1) % n_piece, block_dim)
                                     side_p = offset + inward_normal_3d.dot(point_p - origin)
                                     side_q = offset + inward_normal_3d.dot(point_q - origin)
                                     if side_p >= 0.0 and n_out < n_piece_max:
@@ -2714,8 +2714,8 @@ def func_contact_mpr_terrain(
                                 i_src = i_dst
                                 n_piece = n_out
                             is_deepest_on_face = is_deepest_on_face or is_deepest_in
-                            for i_k in range(n_piece):
-                                piece_point = su.qd_lane_slot_read(pieces, i_src + i_k, block_dim)
+                            for i_slot_ in range(n_piece):
+                                piece_point = su.qd_lane_slot_read(pieces, i_src + i_slot_, block_dim)
                                 piece_depth = face_offset - face_normal.dot(piece_point)
                                 hull_row = qd.Vector([piece_point[0], piece_point[1], piece_point[2], piece_depth])
                                 n_hull = func_convex_hull_insert(
@@ -2750,13 +2750,13 @@ def func_contact_mpr_terrain(
                     u_sum = gs.qd_float(0.0)
                     v_sum = gs.qd_float(0.0)
                     for i_chunk_ in range(n_hull_rows):
-                        i_k = i_chunk_ * block_dim + tid
+                        i_v = i_chunk_ * block_dim + tid
                         hull_row = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                         hull_offset = qd.Vector([hull_row[0], hull_row[1], hull_row[2]]) - origin
                         hull_uv = qd.Vector([hull_offset.dot(axis_0), hull_offset.dot(axis_1)])
                         su.qd_lane_local_set(hull_plane, i_chunk_, hull_uv, block_dim)
                         su.qd_lane_local_set(hull_depths, i_chunk_, hull_row[3], block_dim)
-                        if i_k < n_hull:
+                        if i_v < n_hull:
                             depth_sum = depth_sum + hull_row[3]
                             u_sum = u_sum + hull_uv[0]
                             v_sum = v_sum + hull_uv[1]
@@ -2770,9 +2770,9 @@ def func_contact_mpr_terrain(
                     patch_offset_max = 0.5 * qd.abs(deepest_depth - depth_mean)
                     patch_radius_sq_max = (deepest_u - u_mean) ** 2 + (deepest_v - v_mean) ** 2
                     for i_chunk_ in range(n_hull_rows):
-                        i_k = i_chunk_ * block_dim + tid
+                        i_v = i_chunk_ * block_dim + tid
                         hull_uv = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
-                        if i_k < n_hull:
+                        if i_v < n_hull:
                             hull_depth = su.qd_lane_local_get(hull_depths, i_chunk_, block_dim)
                             patch_offset_max = qd.max(patch_offset_max, 0.5 * qd.abs(hull_depth - depth_mean))
                             hull_radius_sq = (hull_uv[0] - u_mean) ** 2 + (hull_uv[1] - v_mean) ** 2
@@ -2797,11 +2797,11 @@ def func_contact_mpr_terrain(
                     corner_0 = su.qd_lane_slot_read(hull_plane, 0, block_dim)
                     depth_0 = qd.max(su.qd_lane_slot_read(hull_depths, 0, block_dim), 0.0)
                     for i_chunk_ in range(n_hull_rows):
-                        i_k = i_chunk_ * block_dim + tid
+                        i_v = i_chunk_ * block_dim + tid
                         corner_1 = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
-                        corner_2 = su.qd_lane_slot_gather(hull_plane, (i_k + 1) % N_HULL, block_dim)
-                        depth_2 = su.qd_lane_slot_gather(hull_depths, (i_k + 1) % N_HULL, block_dim)
-                        if i_k >= 1 and i_k < n_hull - 1:
+                        corner_2 = su.qd_lane_slot_gather(hull_plane, (i_v + 1) % N_HULL, block_dim)
+                        depth_2 = su.qd_lane_slot_gather(hull_depths, (i_v + 1) % N_HULL, block_dim)
+                        if i_v >= 1 and i_v < n_hull - 1:
                             edge_1 = corner_1 - corner_0
                             edge_2 = corner_2 - corner_0
                             triangle_area = 0.5 * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
@@ -2825,14 +2825,14 @@ def func_contact_mpr_terrain(
                     if load > depth_rounding * area:
                         pressure_center = load_moment / load
                     selected = func_convex_polygon_select(tid, n_hull, pressure_center, hull_plane, block_dim)
-                for i_k in range(n_hull + 1):
-                    hull_row = su.qd_lane_slot_read(hull, qd.min(i_k, N_HULL - 1), block_dim)
+                for i_v in range(n_hull + 1):
+                    hull_row = su.qd_lane_slot_read(hull, qd.min(i_v, N_HULL - 1), block_dim)
                     point = qd.Vector([hull_row[0], hull_row[1], hull_row[2]])
                     normal = normal_0
                     depth = hull_row[3]
-                    is_selected = i_k == selected[0] or i_k == selected[1] or i_k == selected[2] or i_k == selected[3]
-                    is_added = i_k < n_hull and (is_selected or not is_selecting)
-                    if i_k == n_hull:
+                    is_selected = i_v == selected[0] or i_v == selected[1] or i_v == selected[2] or i_v == selected[3]
+                    is_added = i_v < n_hull and (is_selected or not is_selecting)
+                    if i_v == n_hull:
                         point = point_deepest
                         depth = deepest_depth
                         is_added = is_deepest_on_face and (n_hull < 3 or not is_deepest_coplanar)

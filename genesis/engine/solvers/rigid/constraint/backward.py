@@ -33,14 +33,14 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
     # tmp = J v
     for i_row in range(constraint_state.n_rows[i_b]):
         jv = gs.qd_float(0.0)
-        for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
             jv += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
         # only active rows contribute
         jv *= constraint_state.efc_D[i_row, i_b] * constraint_state.active[i_row, i_b]
         # out += J^T (D * J v)
-        for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
             constraint_state.bw_Ap[i_d, i_b] += constraint_state.jac[i_row, i_d, i_b] * jv
 
 
@@ -119,8 +119,8 @@ def kernel_solve_adjoint_u(
     for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.dL_dqacc))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.active[i_row, i_b] != 0:
             dL_dJaref = -constraint_state.efc_D[i_row, i_b] * constraint_state.efc_force.grad[i_row, i_b]
-            for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 qd.atomic_add(constraint_state.dL_dqacc[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * dL_dJaref)
 
     # Initialize u
@@ -185,8 +185,8 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             # Ju, and w = J qacc - aref
             Ju = gs.qd_float(0.0)
             Jqacc = gs.qd_float(0.0)
-            for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 Ju += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_u[i_d, i_b]
                 Jqacc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.qacc[i_d, i_b]
             w = Jqacc - constraint_state.aref[i_row, i_b]
@@ -201,19 +201,19 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             constraint_state.dL_daref[i_row, i_b] = DJu if is_active else gs.qd_float(0.0)
             constraint_state.dL_defc_D[i_row, i_b] = -Ju_force * w if is_active else gs.qd_float(0.0)
             # J: -[u * y^T + qacc * (D \odot (Ju))^T]
-            for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 dL_djac = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * DJu)
                 constraint_state.dL_djac[i_row, i_d, i_b] = dL_djac if is_active else gs.qd_float(0.0)
         constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
 
     # M: -u * qacc^T, over the mass blocks the forward reads (see dofs_mass_block_start in rigid/data.py): an entry
     # outside them is structurally zero and moves nothing, so its gradient is zero.
-    for i, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.dL_dM))):
-        for j in range(rigid_info.dofs_mass_block_start[i], rigid_info.dofs_mass_block_end[i]):
-            val0 = -constraint_state.bw_u[i, i_b] * constraint_state.qacc[j, i_b]
-            val1 = -constraint_state.bw_u[j, i_b] * constraint_state.qacc[i, i_b]
-            constraint_state.dL_dM[i, j, i_b] = (val0 + val1) * 0.5  # symmetrize
+    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.dL_dM))):
+        for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
+            val0 = -constraint_state.bw_u[i_d, i_b] * constraint_state.qacc[j_d, i_b]
+            val1 = -constraint_state.bw_u[j_d, i_b] * constraint_state.qacc[i_d, i_b]
+            constraint_state.dL_dM[i_d, j_d, i_b] = (val0 + val1) * 0.5  # symmetrize
 
 
 @qd.kernel(fastcache=True)
@@ -528,8 +528,8 @@ def kernel_manual_add_contact_constraints_bw(
                 # d(jac_qvel)/d(vel[i_d]) = jac[i_row, i_d]: accumulate once per relevant dof recorded by the
                 # forward row assembly - the chain walk below visits shared ancestor dofs of same-root pairs
                 # twice (see _func_append_relevant_dof in solver.py).
-                for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                    i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+                for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                    i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                     qd.atomic_add(
                         dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[i_row, i_d, i_b]
                     )
@@ -973,8 +973,8 @@ def kernel_manual_add_equality_constraints_bw(
 
                     # d(jac_qvel)/d(vel[i_d]) over the forward-recorded dof support (see the contact reverse
                     # above for why the chain walk cannot accumulate this).
-                    for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[i_row, i_d, i_b]
 
                     # dL/d_pos_diff: (a) direct axis-i_3 term, (b) via penetration / imp.
@@ -1176,8 +1176,8 @@ def kernel_manual_add_equality_constraints_bw(
 
                     # d(jac_qvel)/d(vel[i_d]) over the forward-recorded dof support (see the contact reverse
                     # above for why the chain walk cannot accumulate this).
-                    for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[i_row, i_d, i_b]
 
                     # Chain walk (same shape as CONNECT pos chain):
@@ -1250,8 +1250,8 @@ def kernel_manual_add_equality_constraints_bw(
 
                     # d(jac_qvel)/d(vel[i_d]) over the forward-recorded dof support (see the contact reverse
                     # above for why the chain walk cannot accumulate this).
-                    for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
-                        i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         dyn_state.dofs.vel.grad[i_d, i_b] += (
                             dL_d_jac_qvel_orient[i_3] * constraint_state.jac[i_row, i_d, i_b]
                         )

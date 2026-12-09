@@ -105,9 +105,9 @@ def func_collision_clear(
             collider_state.n_broad_link_pairs[i_b] = 0
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-            for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-                i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+            for j_pair in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
+                i_ga = collider_state.broad_pairs[j_pair, i_b][0]
+                i_gb = collider_state.broad_pairs[j_pair, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
                     i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)

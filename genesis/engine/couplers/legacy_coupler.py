@@ -1934,7 +1934,7 @@ def func_boundary_source_window(
 
 
 @qd.func
-def func_boundary_window_row(i_row: int, window: qd.types.vector(7, qd.i32), coords: qd.types.vector(6)):
+def func_boundary_window_row(i_ray: int, window: qd.types.vector(7, qd.i32), coords: qd.types.vector(6)):
     """
     Return the first column and the number of columns of a row of the window of the grid of a triangle (see
     func_boundary_source_window).
@@ -1951,8 +1951,8 @@ def func_boundary_window_row(i_row: int, window: qd.types.vector(7, qd.i32), coo
         det = g_11 * g_22 - g_12 * g_12
         # The offsets of the row along the first coordinate, within the extent of the ellipse along it
         du_max = qd.sqrt(reach_sqr * g_22 / det)
-        du_lo = qd.math.clamp(i_row / n_rays - u, -du_max, du_max)
-        du_hi = qd.math.clamp((i_row + 1) / n_rays - u, -du_max, du_max)
+        du_lo = qd.math.clamp(i_ray / n_rays - u, -du_max, du_max)
+        du_hi = qd.math.clamp((i_ray + 1) / n_rays - u, -du_max, du_max)
         # The ellipse spans the second coordinate between (-g_12 du -+ sqrt(g_22 reach^2 - det du^2)) / g_22 at an
         # offset du along the first, whose extremes over the row lie at its ends or at -+g_12 reach / sqrt(det g_11)
         du_ext = g_12 * qd.sqrt(reach_sqr / (det * g_11))
@@ -1961,7 +1961,7 @@ def func_boundary_window_row(i_row: int, window: qd.types.vector(7, qd.i32), coo
         dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sqr - det * du_top * du_top, 0.0))) / g_22
         dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sqr - det * du_bottom * du_bottom, 0.0))) / g_22
         col_lo = qd.max(qd.floor((v + dv_bottom) * n_rays, qd.i32), 0)
-        col_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32), n_rays - 1 - i_row)
+        col_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32), n_rays - 1 - i_ray)
         n_cols = qd.max(col_hi - col_lo + 1, 0)
     return col_lo, n_cols
 
@@ -1970,8 +1970,8 @@ def func_boundary_window_row(i_row: int, window: qd.types.vector(7, qd.i32), coo
 def func_boundary_source_segment(
     i_src: int,
     i_b: int,
-    i_row: int,
-    i_col: int,
+    i_ray: int,
+    j_ray: int,
     is_down: bool,
     window: qd.types.vector(7, qd.i32),
     pos: qd.types.vector(3),
@@ -2025,24 +2025,24 @@ def func_boundary_source_segment(
             n_across = split % 256
             corners_grid = qd.Matrix.zero(gs.qd_float, 3, 2)
             if split < 65536:
-                # The upward part of the cell of row i_row and column i_col of the regular grid, then the downward one
-                is_near = i_row + i_col <= n_rays - 1 - qd.select(is_down, 1, 0)
-                corners_grid = qd.Matrix([[i_row, i_col], [i_row + 1, i_col], [i_row, i_col + 1]], dt=gs.qd_float)
+                # The upward part of the cell of row i_ray and column j_ray of the regular grid, then the downward one
+                is_near = i_ray + j_ray <= n_rays - 1 - qd.select(is_down, 1, 0)
+                corners_grid = qd.Matrix([[i_ray, j_ray], [i_ray + 1, j_ray], [i_ray, j_ray + 1]], dt=gs.qd_float)
                 if is_down:
                     corners_grid = qd.Matrix(
-                        [[i_row + 1, i_col], [i_row + 1, i_col + 1], [i_row, i_col + 1]], dt=gs.qd_float
+                        [[i_ray + 1, j_ray], [i_ray + 1, j_ray + 1], [i_ray, j_ray + 1]], dt=gs.qd_float
                     )
                 corners_grid = corners_grid / n_rays
             else:
                 # The fan holds a single part per column next to its first corner, then two per cell, taken along the
                 # rays at s and across them at t
-                is_near = i_row > 0 or not is_down
-                corners_st = qd.Matrix([[0, 0], [1, i_col], [1, i_col + 1]], dt=gs.qd_float)
-                if i_row > 0:
-                    corners_st = qd.Matrix([[i_row, i_col], [i_row + 1, i_col], [i_row + 1, i_col + 1]], dt=gs.qd_float)
+                is_near = i_ray > 0 or not is_down
+                corners_st = qd.Matrix([[0, 0], [1, j_ray], [1, j_ray + 1]], dt=gs.qd_float)
+                if i_ray > 0:
+                    corners_st = qd.Matrix([[i_ray, j_ray], [i_ray + 1, j_ray], [i_ray + 1, j_ray + 1]], dt=gs.qd_float)
                     if is_down:
                         corners_st = qd.Matrix(
-                            [[i_row, i_col], [i_row + 1, i_col + 1], [i_row, i_col + 1]], dt=gs.qd_float
+                            [[i_ray, j_ray], [i_ray + 1, j_ray + 1], [i_ray, j_ray + 1]], dt=gs.qd_float
                         )
                 for i_c in qd.static(range(3)):
                     s_c = corners_st[i_c, 0] / n_rays
@@ -2448,25 +2448,25 @@ def func_boundary_walk(
                     n_row_iters = n_rows
                     if qd.static(n_lanes > 1):
                         n_row_iters = qd.min(n_rows, 1)
-                    for i_row_ in range(n_row_iters):
-                        i_row = window[1] + i_row_
+                    for i_ray_ in range(n_row_iters):
+                        i_ray = window[1] + i_ray_
                         col_lo, n_cols = window[3], window[4]
                         n_parts = qd.select(i_src == 0, 1, 2 * n_rows * n_cols)
                         if qd.static(n_lanes == 1):
-                            col_lo, n_cols = func_boundary_window_row(i_row, window, coords)
+                            col_lo, n_cols = func_boundary_window_row(i_ray, window, coords)
                             n_parts = qd.select(i_src == 0, 1, 2 * n_cols)
                         for k_chunk_ in range((n_parts + n_part_lanes - 1) // n_part_lanes):
                             i_part = k_chunk_ * n_part_lanes + qd.select(i_src == 0, 0, i_lane)
-                            i_part_row, i_part_col = i_row, col_lo + i_part // 2
+                            i_part_ray, j_part_ray = i_ray, col_lo + i_part // 2
                             if qd.static(n_lanes > 1):
-                                i_part_row = i_row + i_part // 2 // n_cols
-                                i_part_col = col_lo + i_part // 2 % n_cols
+                                i_part_ray = i_ray + i_part // 2 // n_cols
+                                j_part_ray = col_lo + i_part // 2 % n_cols
                             is_down = i_part % 2 == 1
                             is_near, corners, normal, area, extent, vel, i_bd, i_sg = func_boundary_source_segment(
                                 i_src,
                                 i_b,
-                                i_part_row,
-                                i_part_col,
+                                i_part_ray,
+                                j_part_ray,
                                 is_down,
                                 window,
                                 pos_src,

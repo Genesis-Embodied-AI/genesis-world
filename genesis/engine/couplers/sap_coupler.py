@@ -2289,9 +2289,9 @@ def kernel_order_constraints(
             n_env_constraints = 0
             for handler in qd.static(constraint_handlers):
                 n_env_constraints = n_env_constraints + handler.func_n_constraints(i_b)
-            for i_k in range((n_env_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
+            for i_u_ in range((n_env_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
                 sap_state.constraint_order.units_env[i_u] = i_b
-                sap_state.constraint_order.units_start[i_u] = i_s + i_k * CHUNK_DIM
+                sap_state.constraint_order.units_start[i_u] = i_s + i_u_ * CHUNK_DIM
                 i_u = i_u + 1
             i_s = i_s + n_env_constraints
             if qd.static(gs.backend == gs.cpu):
@@ -2392,17 +2392,17 @@ def kernel_order_constraints(
         for incidence in qd.static(INCIDENCES):
             N_ENTRIES_MAX = qd.static(incidence.n_entries_max)
             for i_chunk_ in range((n_env_constraints * N_ENTRIES_MAX + N_LANES - 1) // N_LANES):
-                i_k = i_chunk_ * N_LANES + i_lane
-                i_s = i_s_start + i_k // N_ENTRIES_MAX
+                i_flat = i_chunk_ * N_LANES + i_lane
+                i_s = i_s_start + i_flat // N_ENTRIES_MAX
                 i_x = -1
                 i_q = -1
-                if i_k < n_env_constraints * N_ENTRIES_MAX:
+                if i_flat < n_env_constraints * N_ENTRIES_MAX:
                     i_q = sap_state.constraint_order.order[i_s]
                     for i_h, handler in qd.static(enumerate(constraint_handlers)):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                             i_con = i_q - sap_info.handlers_slot_start[i_h]
                             i_x = func_contact_target(
-                                i_con, i_k % N_ENTRIES_MAX, fem_info, handler, is_fem=incidence.is_fem
+                                i_con, i_flat % N_ENTRIES_MAX, fem_info, handler, is_fem=incidence.is_fem
                             )
                 i_rank = 0
                 i_lane_first = i_lane
@@ -2422,7 +2422,7 @@ def kernel_order_constraints(
                 if qd.static(N_LANES > 1):
                     i_n = su.qd_block_shuffle(i_n, i_lane_first)
                 if i_x >= 0:
-                    incidence.entries[i_n + i_rank] = i_q * N_ENTRIES_MAX + i_k % N_ENTRIES_MAX
+                    incidence.entries[i_n + i_rank] = i_q * N_ENTRIES_MAX + i_flat % N_ENTRIES_MAX
 
 
 @qd.func
@@ -2651,24 +2651,24 @@ def kernel_compute_regularization(
         for i_s in range(sap_state.constraint_order.n_sorted[None]):
             key = sap_state.constraint_order.key[i_s]
             i_b = qd.cast(key >> env_shift, gs.qd_int)
-            i_k_lo = 0
-            i_k_hi = lagged_friction.n_contacts[i_b]
+            j_s_lo = 0
+            j_s_hi = lagged_friction.n_contacts[i_b]
             for _ in range(32):
-                if i_k_lo < i_k_hi:
-                    i_k_mid = (i_k_lo + i_k_hi) // 2
-                    if lagged_friction.key[i_k_mid, i_b] < key:
-                        i_k_lo = i_k_mid + 1
+                if j_s_lo < j_s_hi:
+                    j_s_mid = (j_s_lo + j_s_hi) // 2
+                    if lagged_friction.key[j_s_mid, i_b] < key:
+                        j_s_lo = j_s_mid + 1
                     else:
-                        i_k_hi = i_k_mid
+                        j_s_hi = j_s_mid
             is_found = False
-            if i_k_lo < lagged_friction.n_contacts[i_b]:
-                is_found = lagged_friction.key[i_k_lo, i_b] == key
+            if j_s_lo < lagged_friction.n_contacts[i_b]:
+                is_found = lagged_friction.key[j_s_lo, i_b] == key
             i_q = sap_state.constraint_order.order[i_s]
             for i_h, handler in qd.static(enumerate(contact_handlers)):
                 if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
                     handler.func_lag_normal_impulse(
-                        i_c, lagged_friction.normal_impulse[i_k_lo, i_b], sap_info.stiction_tolerance[None], is_found
+                        i_c, lagged_friction.normal_impulse[j_s_lo, i_b], sap_info.stiction_tolerance[None], is_found
                     )
 
 
@@ -2746,13 +2746,13 @@ def kernel_update_vel(
         for i_s in range(sap_state.constraint_order.n_sorted[None]):
             key = sap_state.constraint_order.key[i_s]
             i_b = qd.cast(key >> env_shift, gs.qd_int)
-            i_k = i_s - sap_state.constraint_order.envs_constraint_start[i_b]
+            i_s_ = i_s - sap_state.constraint_order.envs_constraint_start[i_b]
             i_q = sap_state.constraint_order.order[i_s]
             for i_h, handler in qd.static(enumerate(contact_handlers)):
                 if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
-                    lagged_friction.key[i_k, i_b] = key
-                    lagged_friction.normal_impulse[i_k, i_b] = handler.func_normal_impulse(i_c)
+                    lagged_friction.key[i_s_, i_b] = key
+                    lagged_friction.normal_impulse[i_s_, i_b] = handler.func_normal_impulse(i_c)
 
 
 @qd.kernel(fastcache=True)
@@ -3501,12 +3501,12 @@ def func_link_point_delassus(
                 if i_lane == 0:
                     w_lane = w
                 for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
-                    i_k = i_chunk_ * N_LANES + i_lane
-                    if i_k < n_dofs:
-                        j_d = chains_dof[i_slot0 + i_side * n_chain + i_k]
+                    j_d_ = i_chunk_ * N_LANES + i_lane
+                    if j_d_ < n_dofs:
+                        j_d = chains_dof[i_slot0 + i_side * n_chain + j_d_]
                         L_ji = rigid_info.mass_mat_L[j_d, i_d, i_b]
                         for i in qd.static(range(3)):
-                            w_lane[i] = w_lane[i] - L_ji * chains_w[3 * (i_slot0 + i_side * n_chain + i_k) + i]
+                            w_lane[i] = w_lane[i] - L_ji * chains_w[3 * (i_slot0 + i_side * n_chain + j_d_) + i]
                 w = w_lane
                 if qd.static(N_LANES > 1):
                     for i in qd.static(range(3)):
@@ -3530,13 +3530,13 @@ def func_link_point_delassus(
     if i_lane == 0:
         W_lane = W
     for i_chunk_ in range((n_chain0 + N_LANES - 1) // N_LANES):
-        i_k0 = i_chunk_ * N_LANES + i_lane
-        if i_k0 < n_chain0:
-            i_d = chains_dof[i_slot0 + i_k0]
-            for i_k1 in range(n_chain1):
-                if i_d == chains_dof[i_slot0 + n_chain + i_k1]:
-                    w0 = qd.Vector([chains_w[3 * (i_slot0 + i_k0) + i] for i in qd.static(range(3))])
-                    w1 = qd.Vector([chains_w[3 * (i_slot0 + n_chain + i_k1) + i] for i in qd.static(range(3))])
+        i_d_ = i_chunk_ * N_LANES + i_lane
+        if i_d_ < n_chain0:
+            i_d = chains_dof[i_slot0 + i_d_]
+            for j_d_ in range(n_chain1):
+                if i_d == chains_dof[i_slot0 + n_chain + j_d_]:
+                    w0 = qd.Vector([chains_w[3 * (i_slot0 + i_d_) + i] for i in qd.static(range(3))])
+                    w1 = qd.Vector([chains_w[3 * (i_slot0 + n_chain + j_d_) + i] for i in qd.static(range(3))])
                     W_lane = W_lane - rigid_info.mass_mat_D_inv[i_d, i_b] * (
                         w0.outer_product(w1) + w1.outer_product(w0)
                     )
@@ -3984,8 +3984,8 @@ def func_compute_constraint_chunk(
     sums = qd.Vector.zero(gs.qd_float, N_SUMS)
     if is_active:
         i_s_end = sap_state.constraint_order.envs_constraint_start[i_b + 1]
-        for i_i_ in range(CHUNK_DIM // N_LANES):
-            i_s = sap_state.constraint_order.units_start[i_u] + i_i_ * N_LANES + i_lane
+        for i_chunk_ in range(CHUNK_DIM // N_LANES):
+            i_s = sap_state.constraint_order.units_start[i_u] + i_chunk_ * N_LANES + i_lane
             if i_s < i_s_end:
                 i_q = sap_state.constraint_order.order[i_s]
                 for i_h, handler in qd.static(enumerate(constraint_handlers)):
@@ -4841,8 +4841,8 @@ def func_init_exact_linesearch(
             i_b = i_t // (N_LANES * n_element_chunks)
             energy = gs.qd_float(0.0)
             if sap_state.envs.is_linesearch_active[i_b]:
-                for i_i_ in range(CHUNK_DIM // N_LANES):
-                    i_e = i_k * CHUNK_DIM + i_i_ * N_LANES + i_lane
+                for i_chunk_ in range(CHUNK_DIM // N_LANES):
+                    i_e = i_k * CHUNK_DIM + i_chunk_ * N_LANES + i_lane
                     if i_e < n_elements:
                         S = func_element_mapping_matrix(i_e, fem_info)
                         i_vs = fem_info.elements.el2v[i_e]

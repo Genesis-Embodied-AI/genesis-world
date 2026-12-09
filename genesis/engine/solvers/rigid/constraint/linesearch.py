@@ -1319,8 +1319,8 @@ def func_linesearch_islands_coop(
     func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
 
     is_moved = False
-    for i_group in range((n_islands + _K - 1) // _K):
-        i_island_start = i_group * _K
+    for i_chunk_ in range((n_islands + _K - 1) // _K):
+        i_island_start = i_chunk_ * _K
         n_group = qd.min(n_islands - i_island_start, _K)
         i_island_end = i_island_start + n_group
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
@@ -1415,8 +1415,8 @@ def func_linesearch_islands_coop(
                             sh_kinks[tid] = total_kink
             qd.simt.block.sync()
         else:
-            for i_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
-                i_d_ = i_chunk_ * _K + tid
+            for j_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
+                i_d_ = j_chunk_ * _K + tid
                 j_island_ = -1
                 terms_dofs = qd.Vector.zero(gs.qd_float, 5)
                 if i_d_ < i_d_end - i_d_start:
@@ -1428,12 +1428,12 @@ def func_linesearch_islands_coop(
                         j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
                     if constraint_state.island.improved[i_island_start + j_island_, i_b]:
                         terms_dofs = func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
-                j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
+                k_island_, l_island_ = su.qd_slot_neighbors(tid, j_island_)
                 for k in qd.static(range(5)):
-                    su.qd_segment_add(tid, j_island_, j_island_prev_, j_island_next_, k * _K, terms_dofs[k], sh_acc)
+                    su.qd_segment_add(tid, j_island_, k_island_, l_island_, k * _K, terms_dofs[k], sh_acc)
                 qd.simt.block.sync()
-            for i_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
-                i_row_ = i_chunk_ * _K + tid
+            for j_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
+                i_row_ = j_chunk_ * _K + tid
                 j_island_ = -1
                 terms_rows = qd.Vector.zero(gs.qd_float, 5)
                 kink_0_row = gs.qd_float(qd.math.inf)
@@ -1455,13 +1455,11 @@ def func_linesearch_islands_coop(
                             rigid_config,
                             row_kind=0,
                         )
-                j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
+                k_island_, l_island_ = su.qd_slot_neighbors(tid, j_island_)
                 for k in qd.static(range(5)):
-                    su.qd_segment_add(
-                        tid, j_island_, j_island_prev_, j_island_next_, (5 + k) * _K, terms_rows[k], sh_acc
-                    )
+                    su.qd_segment_add(tid, j_island_, k_island_, l_island_, (5 + k) * _K, terms_rows[k], sh_acc)
                 if qd.static(rigid_config.enable_signorini_contact):
-                    su.qd_segment_min(tid, j_island_, j_island_prev_, j_island_next_, 0, kink_0_row, sh_kinks)
+                    su.qd_segment_min(tid, j_island_, k_island_, l_island_, 0, kink_0_row, sh_kinks)
                 qd.simt.block.sync()
 
         # The owner lane closes the initialization of its island and keeps the search state in registers
@@ -1560,8 +1558,8 @@ def func_linesearch_islands_coop(
                                     sh_kinks[k * _K + tid] = total_kink
                 qd.simt.block.sync()
             else:
-                for i_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
-                    i_row_ = i_chunk_ * _K + tid
+                for j_chunk_ in range((i_row_end - i_row_start + _K - 1) // _K):
+                    i_row_ = j_chunk_ * _K + tid
                     j_island_ = -1
                     terms = qd.Vector.zero(gs.qd_float, 9)
                     kinks_row = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
@@ -1588,14 +1586,12 @@ def func_linesearch_islands_coop(
                                 rigid_config,
                                 row_kind=0,
                             )
-                    j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
+                    k_island_, l_island_ = su.qd_slot_neighbors(tid, j_island_)
                     for k in qd.static(range(9)):
-                        su.qd_segment_add(tid, j_island_, j_island_prev_, j_island_next_, k * _K, terms[k], sh_acc)
+                        su.qd_segment_add(tid, j_island_, k_island_, l_island_, k * _K, terms[k], sh_acc)
                     if qd.static(rigid_config.enable_signorini_contact):
                         for k in qd.static(range(3)):
-                            su.qd_segment_min(
-                                tid, j_island_, j_island_prev_, j_island_next_, k * _K, kinks_row[k], sh_kinks
-                            )
+                            su.qd_segment_min(tid, j_island_, k_island_, l_island_, k * _K, kinks_row[k], sh_kinks)
                     qd.simt.block.sync()
             if is_pending:
                 acc = qd.Vector.zero(gs.qd_float, 9)
@@ -1714,8 +1710,8 @@ def func_exit_islands_coop(
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
     improved_any = False
-    for i_group in range((n_islands + _K - 1) // _K):
-        i_island_start = i_group * _K
+    for i_chunk_ in range((n_islands + _K - 1) // _K):
+        i_island_start = i_chunk_ * _K
         n_group = qd.min(n_islands - i_island_start, _K)
         i_island_end = i_island_start + n_group
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
@@ -1733,8 +1729,8 @@ def func_exit_islands_coop(
         for k in qd.static(range(7)):
             sh_acc[k * _K + tid] = 0.0
         qd.simt.block.sync()
-        for i_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
-            i_d_ = i_chunk_ * _K + tid
+        for j_chunk_ in range((i_d_end - i_d_start + _K - 1) // _K):
+            i_d_ = j_chunk_ * _K + tid
             j_island_ = -1
             terms = qd.Vector.zero(gs.qd_float, 7)
             if i_d_ < i_d_end - i_d_start:
@@ -1744,9 +1740,9 @@ def func_exit_islands_coop(
                     j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
                 if constraint_state.island.improved[i_island_start + j_island_, i_b]:
                     terms = func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config)
-            j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
+            k_island_, l_island_ = su.qd_slot_neighbors(tid, j_island_)
             for k in qd.static(range(7)):
-                su.qd_segment_add(tid, j_island_, j_island_prev_, j_island_next_, k * _K, terms[k], sh_acc)
+                su.qd_segment_add(tid, j_island_, k_island_, l_island_, k * _K, terms[k], sh_acc)
             qd.simt.block.sync()
         improved = False
         cg_beta = gs.qd_float(0.0)

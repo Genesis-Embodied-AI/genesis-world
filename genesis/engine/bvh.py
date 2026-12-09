@@ -380,8 +380,8 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
         sh_frontier_count[0] = 0
         sh_frontier_count[1] = 0
     qd.simt.block.sync()
-    for i_chunk in range((n_leaves + block_dim - 1) // block_dim):
-        i_leaf = i_chunk * block_dim + i_lane
+    for i_chunk_ in range((n_leaves + block_dim - 1) // block_dim):
+        i_leaf = i_chunk_ * block_dim + i_lane
         is_active = i_leaf < n_leaves
         i_n = n_leaves - 1 + i_leaf
         if is_active:
@@ -398,8 +398,8 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
         n_frontier = sh_frontier_count[i_cur]
         if n_frontier == 0:
             break
-        for i_chunk in range((n_frontier + block_dim - 1) // block_dim):
-            i_slot = i_chunk * block_dim + i_lane
+        for i_chunk_ in range((n_frontier + block_dim - 1) // block_dim):
+            i_slot = i_chunk_ * block_dim + i_lane
             is_active = i_slot < n_frontier
             i_n = bvh_state.fit_frontier[i_t, i_cur, qd.min(i_slot, n_frontier - 1)]
             if is_active:
@@ -446,8 +446,8 @@ def func_build_bvh(
     for i_t, i_lane in qd.ndrange(n_trees, n_extent_lanes):
         lane_min = (bvh_state.leaves.aabbs_min[i_t, 0] + bvh_state.leaves.aabbs_max[i_t, 0]) * 0.5
         lane_max = lane_min
-        for i_chunk in range((n_leaves + n_extent_lanes - 1) // n_extent_lanes):
-            i_a = i_chunk * n_extent_lanes + i_lane
+        for i_chunk_ in range((n_leaves + n_extent_lanes - 1) // n_extent_lanes):
+            i_a = i_chunk_ * n_extent_lanes + i_lane
             if i_a < n_leaves:
                 center = (bvh_state.leaves.aabbs_min[i_t, i_a] + bvh_state.leaves.aabbs_max[i_t, i_a]) * 0.5
                 lane_min = qd.min(lane_min, center)

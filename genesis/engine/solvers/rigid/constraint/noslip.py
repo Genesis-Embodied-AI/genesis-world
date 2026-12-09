@@ -354,10 +354,10 @@ def func_noslip_update_row(
                 constraint_state.jac_n_dofs,
                 rigid_info,
             )
-            for i2 in qd.static(range(2)):
-                if i_phase == 0 or i2 == 1:
+            for k in qd.static(range(2)):
+                if i_phase == 0 or k == 1:
                     s = func_dot_row(
-                        i_row + i2,
+                        i_row + k,
                         i_b,
                         2 * i_lane + i_phase,
                         constraint_state.jac_dofs_idx,
@@ -366,16 +366,16 @@ def func_noslip_update_row(
                         constraint_state.jac_n_dofs,
                     )
                     if i_phase == 0:
-                        Ac[i2] = s
+                        Ac[k] = s
                     else:
                         Ac[3] = s
 
             if i_phase == 1:
                 Ac[2] = Ac[1]
-                for i2 in qd.static(range(2)):
-                    res[i2] = (
+                for k in qd.static(range(2)):
+                    res[k] = (
                         func_dot_row(
-                            i_row + i2,
+                            i_row + k,
                             i_b,
                             i_b,
                             constraint_state.jac_dofs_idx,
@@ -383,9 +383,9 @@ def func_noslip_update_row(
                             constraint_state.jac,
                             constraint_state.jac_n_dofs,
                         )
-                        - constraint_state.aref[i_row + i2, i_b]
+                        - constraint_state.aref[i_row + k, i_b]
                     )
-                    old_force[i2] = constraint_state.efc_force[i_row + i2, i_b]
+                    old_force[k] = constraint_state.efc_force[i_row + k, i_b]
 
                 for j in qd.static(range(2)):
                     bc[j] = res[j]
@@ -610,14 +610,14 @@ def func_cost_change(
         change = 0.5 * Ac[0] * delta * delta + delta * res[0]
     else:
         delta = qd.Vector.zero(gs.qd_float, 2)
-        for i in range(dim):
-            delta[i] = force[i_row_start + i, i_b] - old_force[i]
-        for i in range(dim):
-            for j in range(dim):
-                change += 0.5 * Ac[i * dim + j] * delta[i] * delta[j]
-            change += delta[i] * res[i]
+        for i_row_ in range(dim):
+            delta[i_row_] = force[i_row_start + i_row_, i_b] - old_force[i_row_]
+        for i_row_ in range(dim):
+            for j_row_ in range(dim):
+                change += 0.5 * Ac[i_row_ * dim + j_row_] * delta[i_row_] * delta[j_row_]
+            change += delta[i_row_] * res[i_row_]
     if change > eps:
-        for i in range(dim):
-            force[i_row_start + i, i_b] = old_force[i]
+        for i_row_ in range(dim):
+            force[i_row_start + i_row_, i_b] = old_force[i_row_]
         change = 0.0
     return change

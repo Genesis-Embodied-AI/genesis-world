@@ -256,16 +256,16 @@ def func_collider_clear_env(
         n_hib = 0
         if rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]:
             n_raw = 0
-            for i_c_ in range(collider_state.n_contacts[i_b]):
-                n_raw = qd.max(n_raw, collider_state.contact_sort_idx[i_c_, i_b] + 1)
+            for i_c in range(collider_state.n_contacts[i_b]):
+                n_raw = qd.max(n_raw, collider_state.contact_sort_idx[i_c, i_b] + 1)
             for i_c in range(n_raw):
                 collider_state.contact_sort_key[i_c, i_b] = 0.0
-            for i_c_ in range(collider_state.n_contacts[i_b]):
-                i_c = collider_state.contact_sort_idx[i_c_, i_b]
-                i_la = collider_state.contact_data.link_a[i_c, i_b]
-                i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            for i_c in range(collider_state.n_contacts[i_b]):
+                i_pc = collider_state.contact_sort_idx[i_c, i_b]
+                i_la = collider_state.contact_data.link_a[i_pc, i_b]
+                i_lb = collider_state.contact_data.link_b[i_pc, i_b]
                 if func_is_link_pair_hibernated(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_config):
-                    collider_state.contact_sort_key[i_c, i_b] = 1.0
+                    collider_state.contact_sort_key[i_pc, i_b] = 1.0
             n_hib = 0
             for i_c in range(n_raw):
                 if collider_state.contact_sort_key[i_c, i_b] > 0.0:
@@ -291,9 +291,9 @@ def func_collider_clear_env(
                     n_hib = n_hib + 1
             # Rank r of the kept range never overtakes the logical position it reads, so the walk is in place
             rank = 0
-            for i_c_ in range(collider_state.n_contacts[i_b]):
-                i_c = collider_state.contact_sort_idx[i_c_, i_b]
-                slot_key = collider_state.contact_sort_key[i_c, i_b]
+            for i_c in range(collider_state.n_contacts[i_b]):
+                i_pc = collider_state.contact_sort_idx[i_c, i_b]
+                slot_key = collider_state.contact_sort_key[i_pc, i_b]
                 if slot_key > 0.0:
                     collider_state.contact_sort_idx[rank, i_b] = qd.cast(slot_key, gs.qd_int) - 1
                     rank = rank + 1
@@ -336,18 +336,18 @@ def func_promote_woken_contacts(
     stood. The caller then sorts the live range.
     """
     n_hib = collider_state.n_contacts_hibernated[i_b]
-    i_c_ = 0
-    while i_c_ < n_hib:
-        i_c = collider_state.contact_sort_idx[i_c_, i_b]
-        i_la = collider_state.contact_data.link_a[i_c, i_b]
-        i_lb = collider_state.contact_data.link_b[i_c, i_b]
+    i_c = 0
+    while i_c < n_hib:
+        i_pc = collider_state.contact_sort_idx[i_c, i_b]
+        i_la = collider_state.contact_data.link_a[i_pc, i_b]
+        i_lb = collider_state.contact_data.link_b[i_pc, i_b]
         if func_is_link_pair_hibernated(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_config):
-            i_c_ = i_c_ + 1
+            i_c = i_c + 1
         else:
             n_hib = n_hib - 1
-            for j_c_ in range(i_c_, n_hib):
-                collider_state.contact_sort_idx[j_c_, i_b] = collider_state.contact_sort_idx[j_c_ + 1, i_b]
-            collider_state.contact_sort_idx[n_hib, i_b] = i_c
+            for j_c in range(i_c, n_hib):
+                collider_state.contact_sort_idx[j_c, i_b] = collider_state.contact_sort_idx[j_c + 1, i_b]
+            collider_state.contact_sort_idx[n_hib, i_b] = i_pc
     collider_state.n_contacts_hibernated[i_b] = n_hib
 
 
@@ -839,13 +839,13 @@ def func_reduce_contacts_by_wrench(
     # about that axis acts over, as the inertia of the contacts would
     origin = qd.Vector.zero(gs.qd_float, 3)
     depth_max = length_tolerance
-    for k in range(n_contacts):
-        contact = su.qd_lane_slot_read(contacts, k, block_dim)
+    for i_c in range(n_contacts):
+        contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
         origin = origin + qd.Vector([contact[0], contact[1], contact[2]]) / n_contacts
         depth_max = qd.max(depth_max, contact[6])
     moment = length_tolerance**2 * qd.Matrix.identity(gs.qd_float, 3)
-    for k in range(n_contacts):
-        contact = su.qd_lane_slot_read(contacts, k, block_dim)
+    for i_c in range(n_contacts):
+        contact = su.qd_lane_slot_read(contacts, i_c, block_dim)
         arm = qd.Vector([contact[0], contact[1], contact[2]]) - origin
         moment = moment + arm.outer_product(arm) / n_contacts
     metric = moment.inverse()
@@ -869,18 +869,18 @@ def func_reduce_contacts_by_wrench(
             # Each contact a lane holds is tried against its nearest contacts in position and normal, at the cost of the
             # total change of the wrench and of its depth shortfall
             for i_chunk_ in range(n_live_rows):
-                k_c = i_chunk_ * block_dim + tid
+                i_c = i_chunk_ * block_dim + tid
                 contact = su.qd_lane_local_get(contacts, i_chunk_, block_dim)
                 pos = qd.Vector([contact[0], contact[1], contact[2]])
                 normal = qd.Vector([contact[3], contact[4], contact[5]])
                 donors = qd.Vector([0] * N_DONORS, dt=gs.qd_int)
                 distances = qd.Vector([1e30] * N_DONORS, dt=gs.qd_float)
-                for k in range(n_contacts):
-                    other = su.qd_lane_slot_read(contacts, k, block_dim)
+                for j_c in range(n_contacts):
+                    other = su.qd_lane_slot_read(contacts, j_c, block_dim)
                     gap = qd.Vector([other[0], other[1], other[2]]) - pos
                     distance = gap.dot(metric @ gap) + (qd.Vector([other[3], other[4], other[5]]) - normal).norm_sqr()
-                    k_insert = k
-                    if k != k_c:
+                    k_insert = j_c
+                    if j_c != i_c:
                         for i_d in qd.static(range(N_DONORS)):
                             if distance < distances[i_d]:
                                 distance, distances[i_d] = distances[i_d], distance
@@ -893,7 +893,7 @@ def func_reduce_contacts_by_wrench(
                     row_0 = su.qd_lane_slot_gather(contacts, donors[i_d0], block_dim)
                     for i_d1 in range(i_d0, N_DONORS):
                         row_1 = su.qd_lane_slot_gather(contacts, donors[i_d1], block_dim)
-                        if k_c < n_contacts and distances[i_d1] < 1e30:
+                        if i_c < n_contacts and distances[i_d1] < 1e30:
                             weight, force_error, torque_error = func_wrench_transfer(
                                 pos,
                                 normal,
@@ -928,9 +928,9 @@ def func_reduce_contacts_by_wrench(
                 cost_min = su.qd_block_min(cost_min)
             k_min = n_contacts
             for i_chunk_ in range(n_live_rows):
-                k_c = i_chunk_ * block_dim + tid
-                if k_c < k_min and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
-                    k_min = k_c
+                i_c = i_chunk_ * block_dim + tid
+                if i_c < k_min and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
+                    k_min = i_c
             if qd.static(block_dim > 1):
                 k_min = su.qd_block_min(k_min)
             is_reducing = k_min < n_contacts
@@ -938,9 +938,9 @@ def func_reduce_contacts_by_wrench(
                 change = su.qd_lane_slot_read(changes, k_min, block_dim)
                 force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
                 torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
-                for k in range(k_min, n_contacts - 1):
-                    row = su.qd_lane_slot_read(contacts, k + 1, block_dim)
-                    su.qd_lane_slot_write(contacts, k, row, tid, block_dim)
+                for i_c in range(k_min, n_contacts - 1):
+                    row = su.qd_lane_slot_read(contacts, i_c + 1, block_dim)
+                    su.qd_lane_slot_write(contacts, i_c, row, tid, block_dim)
                 n_contacts = n_contacts - 1
                 is_reducing = n_contacts > max_contacts_kept
     return n_contacts

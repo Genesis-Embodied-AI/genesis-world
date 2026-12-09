@@ -2065,8 +2065,8 @@ def func_coarse_eliminate(
     is_serial = qd.static(not fem_config.enable_cooperative_kernels)
     n_lanes = qd.static(1 if is_serial else TILE_DIM)
     n_rows_lane = (n_rows - i_lane + n_lanes - 1) // n_lanes
-    for i_q in range(n_rows_lane):
-        i_r = i_q * n_lanes + i_lane
+    for i_chunk_ in range(n_rows_lane):
+        i_r = i_chunk_ * n_lanes + i_lane
         for i_j in range(n_rows):
             value = qd.cast(fem_state.coarse_solve.matrix[i_entry_start + i_r * n_rows + i_j, i_b], gs.qd_float)
             scale_j = fem_state.coarse_solve.scale[i_row_start + i_j, i_b]
@@ -2081,8 +2081,8 @@ def func_coarse_eliminate(
             work_matrix[i_p, i_p] = pivot_inv
         if qd.static(not is_serial):
             qd.simt.block.sync()
-        for i_q in range(n_rows_lane):
-            i_r = i_q * n_lanes + i_lane
+        for i_chunk_ in range(n_rows_lane):
+            i_r = i_chunk_ * n_lanes + i_lane
             if i_r != i_p:
                 factor = work_matrix[i_r, i_p]
                 for i_j in range(n_rows):
@@ -2090,8 +2090,8 @@ def func_coarse_eliminate(
                 work_matrix[i_r, i_p] = -factor * work_matrix[i_p, i_p]
         if qd.static(not is_serial):
             qd.simt.block.sync()
-    for i_q in range(n_rows_lane):
-        i_r = i_q * n_lanes + i_lane
+    for i_chunk_ in range(n_rows_lane):
+        i_r = i_chunk_ * n_lanes + i_lane
         for i_j in range(n_rows):
             fem_state.coarse_solve.matrix[i_entry_start + i_r * n_rows + i_j, i_b] = work_matrix[i_r, i_j]
 
