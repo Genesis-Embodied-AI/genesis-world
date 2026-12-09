@@ -773,7 +773,7 @@ class KinematicEntityDescription(EntityDescription):
             link_name_prefix = "cylinder"
         elif isinstance(morph, gs.options.morphs.Capsule):
             tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height)
-            cmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
+            cmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=mu.COARSE_CAPSULE_COUNT)
             geom_data = np.array([morph.radius, morph.height])
             geom_type = gs.GEOM_TYPE.CAPSULE
             link_name_prefix = "capsule"

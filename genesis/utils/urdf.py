@@ -238,7 +238,8 @@ def parse_urdf(
                     geom_type = gs.GEOM_TYPE.BOX
                     geom_data = np.array(geometry.size)
                 elif isinstance(geometry, urdfpy.Capsule):
-                    tmesh = trimesh.creation.capsule(radius=geometry.radius, height=geometry.length)
+                    count = mu.COARSE_CAPSULE_COUNT if geom_is_col else None
+                    tmesh = trimesh.creation.capsule(radius=geometry.radius, height=geometry.length, count=count)
                     geom_type = gs.GEOM_TYPE.CAPSULE
                     geom_data = np.array([geometry.radius, geometry.length])
                 elif isinstance(geometry, urdfpy.Cylinder):
