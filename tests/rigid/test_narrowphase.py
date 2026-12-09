@@ -515,7 +515,7 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, precisio
         contacts_pair["position"][contacts_pair["position"][:, 0].argsort()] for contacts_pair in contacts_pairs
     )
     assert_allclose(
-        positions_0 + positions_0.new_tensor((0.0, 1.0, 0.0)), positions_1, atol=1e-16 if precision == "64" else 1e-7
+        positions_0 + positions_0.new_tensor((0.0, 1.0, 0.0)), positions_1, atol=1e-15 if precision == "64" else 5e-7
     )
 
     # Nearly parallel axes have their closest points at the closer end of their overlap

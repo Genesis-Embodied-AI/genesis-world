@@ -62,8 +62,12 @@ def func_closest_points_on_segments(
                 dist_sqr_ends[i_end] = (
                     vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
                 ).norm_sqr()
-            # The endpoints carry the rounding of their coordinates, which grows with their distance to the origin
-            dist_sqr_tol = eps * (seg_a_p1.norm_sqr() + seg_b_p1.norm_sqr() + a_squared_len + b_squared_len)
+            # The squared distances carry the rounding of the endpoint coordinates, which grows with the distance to
+            # the origin, times the distances themselves
+            lengths_sum = qd.sqrt(a_squared_len) + qd.sqrt(b_squared_len)
+            coords_scale = qd.sqrt(qd.max(seg_a_p1.norm_sqr(), seg_b_p1.norm_sqr())) + lengths_sum
+            dist_max = qd.sqrt(qd.max(dist_sqr_ends[0], dist_sqr_ends[1]))
+            dist_sqr_tol = eps * coords_scale * (dist_max + lengths_sum)
             s = 0.5 * (s_low + s_high)
             if dist_sqr_ends[0] < dist_sqr_ends[1] - dist_sqr_tol:
                 s = s_low
