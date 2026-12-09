@@ -1,0 +1,21 @@
+genesis/engine/solvers/rigid/constraint/solver.py
+  s_c7dc9ac664f754::t_46b3ac2cf5fe90 4700,4705-4707,4711,4714,4718
+tests/rigid/test_dynamics.py
+  s_c7dc9ac664f754::t_ab1be725f44268 785-787,801-802,822-834,840,844,847-849
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "95687920df0bf40d11becc69d2d29a7402c68970",
+  "prompts": {},
+  "sessions": {
+    "s_c7dc9ac664f754": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec3a0744-ddee-4814-b6fe-500fedc3ae01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": null
+    }
+  }
+}
