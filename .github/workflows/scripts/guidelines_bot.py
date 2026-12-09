@@ -331,11 +331,10 @@ def render(kind, verdict, is_reopened):
     if is_close:
         welcome = "Please be considerate of our community. "
         welcome += f"{noun.capitalize()}s are welcome so long as they follow the guidelines."
-        footer = [welcome]
         # A severe violation stays whatever the author edits, so only an item without one is promised a reopening.
         if all(VIOLATIONS[kind][v].severity != Severity.SEVERE for v in verdict.violations):
-            footer = [f"Edit this {noun} so that it follows the guidelines, and it will be reopened.", "", welcome]
-        return "\n".join([f"{MARKER} -->", "Closed due to the following violations:", "", *bullets, "", *footer])
+            welcome += f" Edit this {noun} so that it follows the guidelines, and it will be reopened."
+        return "\n".join([f"{MARKER} -->", "Closed due to the following violations:", "", *bullets, "", welcome])
     total = len(verdict.violations)
     lines = [f"{MARKER} -->", *reopened]
     if total:
