@@ -246,70 +246,71 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
             visualize_contact=True,
         )
 
-    if entity_kind == "sphere":
-        if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
-            sphere_mesh = trimesh.creation.icosphere(
-                radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
-            )
-            # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
-            # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
-            # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
-            # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
-            # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
-            bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
-            cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
-            sin_t = float(np.linalg.norm(cross_axis))
-            if sin_t > 1e-12:
-                cross_axis = cross_axis / sin_t
-                angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
-                sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
-            is_entity_convex = entity_type == "mesh"
+    match entity_kind:
+        case "sphere":
+            if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
+                sphere_mesh = trimesh.creation.icosphere(
+                    radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
+                )
+                # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
+                # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
+                # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
+                # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
+                # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
+                bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
+                cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
+                sin_t = float(np.linalg.norm(cross_axis))
+                if sin_t > 1e-12:
+                    cross_axis = cross_axis / sin_t
+                    angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
+                    sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
+                is_entity_convex = entity_type == "mesh"
+                entity = scene.add_entity(
+                    morph=gs.morphs.MeshSet(
+                        files=(sphere_mesh,),
+                        convexify=is_entity_convex,
+                        decimate=False,
+                    ),
+                    # visualize_contact=True,
+                )
+                # Manually overwrite convex flag to forcibly exercise non-convex collision path
+                entity.geoms[0]._is_convex = is_entity_convex
+            else:
+                entity = scene.add_entity(
+                    morph=gs.morphs.Sphere(
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+        case "cylinder":
             entity = scene.add_entity(
-                morph=gs.morphs.MeshSet(
-                    files=(sphere_mesh,),
-                    convexify=is_entity_convex,
-                    decimate=False,
-                ),
-                # visualize_contact=True,
-            )
-            # Manually overwrite convex flag to forcibly exercise non-convex collision path
-            entity.geoms[0]._is_convex = is_entity_convex
-        else:
-            entity = scene.add_entity(
-                morph=gs.morphs.Sphere(
+                morph=gs.morphs.Cylinder(
                     radius=SMOOTH_RADIUS,
-                ),
-            )
-    elif entity_kind == "cylinder":
-        entity = scene.add_entity(
-            morph=gs.morphs.Cylinder(
-                radius=SMOOTH_RADIUS,
-                height=CYLINDER_HEIGHT,
-            ),
-        )
-    elif entity_kind == "capsule":
-        # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
-        # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
-        # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
-        # contact). The height of a capsule must be positive, so we use a tiny positive value.
-        entity = scene.add_entity(
-            morph=(
-                gs.morphs.Capsule(
-                    height=gs.EPS,
-                    radius=SMOOTH_RADIUS,
-                ),
-                gs.morphs.Capsule(
                     height=CYLINDER_HEIGHT,
-                    radius=SMOOTH_RADIUS,
                 ),
             )
-        )
-    else:  # if entity_kind == "ellipsoid":
-        entity = scene.add_entity(
-            morph=gs.morphs.Ellipsoid(
-                radii=ELLIPSOID_SEMI_AXES,
-            ),
-        )
+        case "capsule":
+            # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
+            # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
+            # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
+            # contact). The height of a capsule must be positive, so we use a tiny positive value.
+            entity = scene.add_entity(
+                morph=(
+                    gs.morphs.Capsule(
+                        height=gs.EPS,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                    gs.morphs.Capsule(
+                        height=CYLINDER_HEIGHT,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+            )
+        case _:  # if entity_kind == "ellipsoid":
+            entity = scene.add_entity(
+                morph=gs.morphs.Ellipsoid(
+                    radii=ELLIPSOID_SEMI_AXES,
+                ),
+            )
     scene.build(n_envs=N_ENVS)
 
     # Randomly sample position in local frame.

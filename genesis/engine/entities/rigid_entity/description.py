@@ -752,50 +752,53 @@ class KinematicEntityDescription(EntityDescription):
 
         metadata: dict[str, Any] = {"texture_path": None}
 
-        if isinstance(morph, gs.options.morphs.Box):
-            extents = np.array(morph.size)
-            tmesh = mu.create_box(extents=extents)
-            cmesh = tmesh
-            geom_data = extents
-            geom_type = gs.GEOM_TYPE.BOX
-            link_name_prefix = "box"
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_ellipsoid(radii=morph.radius)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius])
-            geom_type = gs.GEOM_TYPE.SPHERE
-            link_name_prefix = "sphere"
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius, morph.height])
-            geom_type = gs.GEOM_TYPE.CYLINDER
-            link_name_prefix = "cylinder"
-        elif isinstance(morph, gs.options.morphs.Capsule):
-            tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height)
-            cmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
-            geom_data = np.array([morph.radius, morph.height])
-            geom_type = gs.GEOM_TYPE.CAPSULE
-            link_name_prefix = "capsule"
-        elif isinstance(morph, gs.options.morphs.Ellipsoid):
-            tmesh = mu.create_ellipsoid(radii=morph.radii)
-            cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
-            geom_data = np.array(morph.radii)
-            geom_type = gs.GEOM_TYPE.ELLIPSOID
-            link_name_prefix = "ellipsoid"
-        elif isinstance(morph, gs.options.morphs.Plane):
-            metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
-            tmesh, cmesh = mu.create_plane(
-                normal=morph.normal,
-                plane_size=morph.plane_size,
-                tile_size=morph.tile_size,
-                color_or_texture=metadata["texture_path"],
-            )
-            geom_data = np.array(morph.normal)
-            geom_type = gs.GEOM_TYPE.PLANE
-            link_name_prefix = "plane"
-        else:
-            gs.raise_exception("Unsupported primitive shape")
+        match morph:
+            case gs.options.morphs.Box():
+                extents = np.array(morph.size)
+                tmesh = mu.create_box(extents=extents)
+                cmesh = tmesh
+                geom_data = extents
+                geom_type = gs.GEOM_TYPE.BOX
+                link_name_prefix = "box"
+            case gs.options.morphs.Sphere():
+                tmesh = mu.create_sphere(radius=morph.radius)
+                cmesh = tmesh
+                geom_data = np.array([morph.radius])
+                geom_type = gs.GEOM_TYPE.SPHERE
+                link_name_prefix = "sphere"
+            case gs.options.morphs.Cylinder():
+                tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+                cmesh = tmesh
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CYLINDER
+                link_name_prefix = "cylinder"
+            case gs.options.morphs.Capsule():
+                tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height)
+                cmesh = trimesh.creation.capsule(
+                    radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT
+                )
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CAPSULE
+                link_name_prefix = "capsule"
+            case gs.options.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+                cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
+                geom_data = np.array(morph.radii)
+                geom_type = gs.GEOM_TYPE.ELLIPSOID
+                link_name_prefix = "ellipsoid"
+            case gs.options.morphs.Plane():
+                metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
+                tmesh, cmesh = mu.create_plane(
+                    normal=morph.normal,
+                    plane_size=morph.plane_size,
+                    tile_size=morph.tile_size,
+                    color_or_texture=metadata["texture_path"],
+                )
+                geom_data = np.array(morph.normal)
+                geom_type = gs.GEOM_TYPE.PLANE
+                link_name_prefix = "plane"
+            case _:
+                gs.raise_exception("Unsupported primitive shape")
 
         # contains one visual geom (vgeom) and one collision geom (geom)
         g_infos = []

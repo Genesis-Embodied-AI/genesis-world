@@ -41,7 +41,6 @@ from .cache import (
     register_cache_clear,
 )
 from .misc import get_assets_dir, get_src_dir, unique_rows
-from .warnings import warn_once
 
 if TYPE_CHECKING:
     from genesis.vis.camera import Camera
@@ -1393,7 +1392,7 @@ def create_frame(
     head_length: float = 0.03,
     sections: int = 12,
 ) -> trimesh.Trimesh:
-    origin = create_ellipsoid(radii=origin_radius, subdivisions=2)
+    origin = create_sphere(radius=origin_radius, subdivisions=2)
 
     # The arrows point along z, then rotate onto x and y
     axes = []
@@ -1579,7 +1578,6 @@ def create_ellipsoid(
 
 
 def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
-    warn_once(create_sphere, "'create_sphere' is deprecated. Use 'create_ellipsoid(radii=radius)' instead.")
     return create_ellipsoid(radii=radius, subdivisions=subdivisions, color=color)
 
 

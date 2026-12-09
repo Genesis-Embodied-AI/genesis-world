@@ -669,20 +669,21 @@ class Mesh(RBC, serialization.SerializationMixin):
 
             return meshes
 
-        if isinstance(morph, gs.options.morphs.Box):
-            tmesh = mu.create_box(extents=morph.size)
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_ellipsoid(radii=morph.radius)
-        elif isinstance(morph, gs.options.morphs.Capsule):
-            # The default tessellation crowds tiny triangles at the poles, whose tetrahedra make explicit FEM diverge at
-            # time steps a sphere of the same size withstands.
-            tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=(16, 16))
-        elif isinstance(morph, gs.options.morphs.Ellipsoid):
-            tmesh = mu.create_ellipsoid(radii=morph.radii)
-        else:
-            gs.raise_exception(f"Morph {morph} not supported by this method.")
+        match morph:
+            case gs.options.morphs.Box():
+                tmesh = mu.create_box(extents=morph.size)
+            case gs.options.morphs.Cylinder():
+                tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+            case gs.options.morphs.Sphere():
+                tmesh = mu.create_sphere(radius=morph.radius)
+            case gs.options.morphs.Capsule():
+                # The default tessellation crowds tiny triangles at the poles, whose tetrahedra make explicit FEM diverge at
+                # time steps a sphere of the same size withstands.
+                tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=(16, 16))
+            case gs.options.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+            case _:
+                gs.raise_exception(f"Morph {morph} not supported by this method.")
 
         return [cls.from_trimesh(tmesh, surface=surface)]
 

@@ -99,30 +99,31 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
             )
         else:
             ground = scene.add_entity(gs.morphs.Plane())
-            if shape == "box":
-                entity = scene.add_entity(
-                    gs.morphs.Box(
-                        size=(0.4, 0.4, 0.4),
-                        pos=(0.0, 0.0, 0.2),
-                    ),
-                )
-            elif shape == "sphere":
-                entity = scene.add_entity(
-                    gs.morphs.Sphere(
-                        radius=0.2,
-                        pos=(0.0, 0.0, 0.2),
-                    ),
-                )
-            elif shape == "capsule":
-                entity = scene.add_entity(
-                    gs.morphs.Capsule(
-                        pos=(0.0, 0.0, 0.3),
-                        height=0.4,
-                        radius=0.1,
-                    ),
-                )
-            else:
-                raise ValueError(shape)
+            match shape:
+                case "box":
+                    entity = scene.add_entity(
+                        gs.morphs.Box(
+                            size=(0.4, 0.4, 0.4),
+                            pos=(0.0, 0.0, 0.2),
+                        ),
+                    )
+                case "sphere":
+                    entity = scene.add_entity(
+                        gs.morphs.Sphere(
+                            radius=0.2,
+                            pos=(0.0, 0.0, 0.2),
+                        ),
+                    )
+                case "capsule":
+                    entity = scene.add_entity(
+                        gs.morphs.Capsule(
+                            pos=(0.0, 0.0, 0.3),
+                            height=0.4,
+                            radius=0.1,
+                        ),
+                    )
+                case _:
+                    raise ValueError(shape)
             entities = (entity,)
         scene.build(n_envs=0)
         return scene, entities, ground

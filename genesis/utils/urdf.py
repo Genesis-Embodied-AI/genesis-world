@@ -233,28 +233,29 @@ def parse_urdf(
                         asset = mu.MeshFileAsset(mesh_path, geometry_name, scale=asset_scale, is_zup=is_mesh_zup)
                     metadata["asset"] = asset
             else:
-                if isinstance(geometry, urdfpy.Box):
-                    tmesh = trimesh.creation.box(extents=geometry.size)
-                    geom_type = gs.GEOM_TYPE.BOX
-                    geom_data = np.array(geometry.size)
-                elif isinstance(geometry, urdfpy.Capsule):
-                    count = mu.COLLISION_CAPSULE_COUNT if geom_is_col else None
-                    tmesh = trimesh.creation.capsule(radius=geometry.radius, height=geometry.length, count=count)
-                    geom_type = gs.GEOM_TYPE.CAPSULE
-                    geom_data = np.array([geometry.radius, geometry.length])
-                elif isinstance(geometry, urdfpy.Cylinder):
-                    tmesh = trimesh.creation.cylinder(radius=geometry.radius, height=geometry.length)
-                    geom_type = gs.GEOM_TYPE.CYLINDER
-                    geom_data = np.array([geometry.radius, geometry.length])
-                elif isinstance(geometry, urdfpy.Sphere):
-                    if geom_is_col:
-                        tmesh = trimesh.creation.icosphere(radius=geometry.radius, subdivisions=2)
-                    else:
-                        tmesh = trimesh.creation.icosphere(radius=geometry.radius)
-                    geom_type = gs.GEOM_TYPE.SPHERE
-                    geom_data = np.array([geometry.radius])
-                else:
-                    gs.raise_exception(f"Unsupported primitive geometry: {geometry}")
+                match geometry:
+                    case urdfpy.Box():
+                        tmesh = trimesh.creation.box(extents=geometry.size)
+                        geom_type = gs.GEOM_TYPE.BOX
+                        geom_data = np.array(geometry.size)
+                    case urdfpy.Capsule():
+                        count = mu.COLLISION_CAPSULE_COUNT if geom_is_col else None
+                        tmesh = trimesh.creation.capsule(radius=geometry.radius, height=geometry.length, count=count)
+                        geom_type = gs.GEOM_TYPE.CAPSULE
+                        geom_data = np.array([geometry.radius, geometry.length])
+                    case urdfpy.Cylinder():
+                        tmesh = trimesh.creation.cylinder(radius=geometry.radius, height=geometry.length)
+                        geom_type = gs.GEOM_TYPE.CYLINDER
+                        geom_data = np.array([geometry.radius, geometry.length])
+                    case urdfpy.Sphere():
+                        if geom_is_col:
+                            tmesh = trimesh.creation.icosphere(radius=geometry.radius, subdivisions=2)
+                        else:
+                            tmesh = trimesh.creation.icosphere(radius=geometry.radius)
+                        geom_type = gs.GEOM_TYPE.SPHERE
+                        geom_data = np.array([geometry.radius])
+                    case _:
+                        gs.raise_exception(f"Unsupported primitive geometry: {geometry}")
 
                 tmeshes = [tmesh]
 

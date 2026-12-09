@@ -1460,7 +1460,7 @@ class Scene(BuildableMixin, RBC):
         (pos,), _ = self._render_context.broadcast_to_envs((pos,), value_ndim=1, is_tiled=True)
         with self._visualizer.viewer_lock:
             return self._render_context.add_meshes(
-                mu.create_ellipsoid(radii=radius, color=color),
+                mu.create_sphere(radius=radius, color=color),
                 gu.trans_to_T(pos)[:, None],
                 is_shared=False,
                 is_smooth=True,
