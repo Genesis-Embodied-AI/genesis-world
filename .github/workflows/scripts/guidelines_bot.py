@@ -321,7 +321,7 @@ def review(repo, number, kind):
 
 def render(kind, verdict, is_reopened):
     noun = "pull request" if kind == "pr" else "issue"
-    reopened = [f"Reopened this {noun}, since the violations that closed it are fixed.", ""] if is_reopened else []
+    reopened = [f"Reopened this {noun}, since the violations have been addressed.", ""] if is_reopened else []
     if verdict.outcome == Outcome.PASS:
         return "\n".join([f"{MARKER} -->", *reopened, "Thank you for your contribution!"])
     # A close lists only the violations that close the item, since a minor one never does.
@@ -330,14 +330,12 @@ def render(kind, verdict, is_reopened):
     bullets = [f"- {VIOLATIONS[kind][v].message}." for v in violations]
     if is_close:
         welcome = "Please be considerate of our community. "
-        welcome += f"{noun.capitalize()}s are welcome as long as they follow the guidelines."
-        if any(VIOLATIONS[kind][v].severity == Severity.SEVERE for v in verdict.violations):
-            headline = f"Closed this {noun} for violations of the contributor guidelines that no edit can fix:"
-            footer = [welcome]
-        else:
-            headline = f"Closed this {noun} for violations of the contributor guidelines:"
+        welcome += f"{noun.capitalize()}s are welcome so long as they follow the guidelines."
+        footer = [welcome]
+        # A severe violation stays whatever the author edits, so only an item without one is promised a reopening.
+        if all(VIOLATIONS[kind][v].severity != Severity.SEVERE for v in verdict.violations):
             footer = [f"Edit this {noun} so that it follows the guidelines, and it will be reopened.", "", welcome]
-        return "\n".join([f"{MARKER} -->", headline, "", *bullets, "", *footer])
+        return "\n".join([f"{MARKER} -->", "Closed due to the following violations:", "", *bullets, "", *footer])
     total = len(verdict.violations)
     lines = [f"{MARKER} -->", *reopened]
     if total:
