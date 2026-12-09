@@ -1,0 +1,45 @@
+genesis/utils/usd/usd_geometry.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 283-337
+genesis/vis/rasterizer_context.py
+  s_fda14aa83cb99b::t_29b06b3bd08037 730
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 728
+genesis/engine/scene.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 1463
+genesis/engine/mesh.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 672-686
+tests/rigid/test_collision.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 249,251-283,286-288,292-295,297-306,308-311
+  s_fda14aa83cb99b::t_7fdc1ad0aa803f 250,284,291
+tests/grad/test_rigid_collision.py
+  s_fda14aa83cb99b::t_7fdc1ad0aa803f 103,110,117
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 102,104-109,111-116,118-126
+genesis/utils/mjcf.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 563-579,581-587,589-590,592-693
+genesis/utils/urdf.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 236-258
+genesis/utils/mesh.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 1395
+genesis/engine/entities/particle_entity.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 483-499
+genesis/engine/entities/rigid_entity/description.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 755-776,780-801
+  s_fda14aa83cb99b::t_7435bb18d33eb9 777-779
+genesis/engine/entities/fem_entity.py
+  s_fda14aa83cb99b::t_ae4e8fe11cde3a 625-639
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "436aa0d04f68bf8c91ffa9fe2bf6d6fd61d696ef",
+  "prompts": {},
+  "sessions": {
+    "s_fda14aa83cb99b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25d07-9d7c-75a1-9e43-f30f4989f5f1",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
