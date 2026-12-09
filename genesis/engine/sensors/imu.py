@@ -235,8 +235,9 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
                 CircularArrows(
                     pos_init.clone(),
                     pos_init.clone(),
-                    color=options.debug_gyro_color,
-                    is_active=is_active_init.clone(),
+                    0.006,
+                    options.debug_gyro_color,
+                    is_active_init.clone(),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS), self: (StateChange.MODEL,)},
                 ),
                 Arrows(

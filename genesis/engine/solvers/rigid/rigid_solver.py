@@ -3871,8 +3871,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 self._external_torques_marker = CircularArrows(
                     vec,
                     vec.clone(),
-                    color=EXTERNAL_FORCE_COLOR,
-                    is_active=torch.zeros(vec.shape[:-1], dtype=torch.bool, device=gs.device),
+                    EXTERNAL_FORCE_RADIUS,
+                    EXTERNAL_FORCE_COLOR,
+                    torch.zeros(vec.shape[:-1], dtype=torch.bool, device=gs.device),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT)},
                 )
             if self._external_torques_marker is not None:
@@ -3918,8 +3919,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 CircularArrows(
                     pos.clone(),
                     pos.clone(),
-                    color=CONTACT_FORCE_COLOR,
-                    is_active=is_active.clone(),
+                    radius.clone(),
+                    CONTACT_FORCE_COLOR,
+                    is_active.clone(),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
                 )
                 if solver.rigid_config.enable_torsional_friction
@@ -3988,6 +3990,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     vecs_a = torch.cat((torque_torsion, torque_rolling), dim=1)
                     torques_marker.pos[:] = contacts["position"].repeat(1, 4, 1)
                     torques_marker.vec[:] = torch.cat((vecs_a, -vecs_a), dim=1)
+                    torques_marker.radius[:] = radius.repeat(1, 4)
                     is_shown = torch.cat((is_shown_a, is_shown_a, is_shown_b, is_shown_b), dim=1)
                     torques_marker.is_active[:] = is_shown & (
                         (torques_marker.vec * torques_marker.vec).sum(dim=-1) > gs.EPS * gs.EPS

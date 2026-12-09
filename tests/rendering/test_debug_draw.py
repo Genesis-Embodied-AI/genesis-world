@@ -624,7 +624,7 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
     )
     box_imu = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.35, 0.0, 0.25),
+            pos=(0.35, 0.0, 0.40),
             size=(0.14, 0.14, 0.14),
         ),
     )

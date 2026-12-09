@@ -1638,25 +1638,26 @@ def create_arrow(
     return mesh
 
 
-def create_circular_arrow(
-    radius=1.0,
-    tube_radius=0.12,
-    arc_angle=1.55 * np.pi,
-    head_length_ratio=3.5,
-    head_radius_ratio=2.2,
-    color=(1.0, 1.0, 1.0, 1.0),
+@lru_cache(maxsize=32)
+def _create_circular_arrow_template(
+    arc_angle=1.6 * np.pi,
+    head_r_ratio=2.0,
+    head_l_ratio=6.0,
     arc_sections=32,
-    tube_sections=16,
+    tube_sections=12,
 ):
-    """Create a circular arrow revolving counterclockwise around +Z in the XY plane (right-hand rule)."""
+    """Build unit-ring / unit-tube-radius vertex components and faces for a CCW circular arrow around +Z."""
     thetas = np.linspace(0.0, arc_angle, arc_sections + 1)
     phis = np.linspace(0.0, 2.0 * np.pi, tube_sections, endpoint=False)
     cos_t, sin_t = np.cos(thetas)[:, None], np.sin(thetas)[:, None]
     cos_p, sin_p = np.cos(phis)[None, :], np.sin(phis)[None, :]
 
-    ring_r = radius + tube_radius * cos_p
-    z_tube = np.broadcast_to(tube_radius * sin_p, (len(thetas), tube_sections))
-    tube_verts = np.stack((ring_r * cos_t, ring_r * sin_t, z_tube), axis=-1).reshape((-1, 3))
+    ring_centers_tube = np.broadcast_to(
+        np.stack((cos_t, sin_t, np.zeros_like(cos_t)), axis=-1), (len(thetas), tube_sections, 3)
+    ).reshape((-1, 3))
+    tube_offsets_tube = np.stack(
+        (cos_p * cos_t, cos_p * sin_t, np.broadcast_to(sin_p, (len(thetas), tube_sections))), axis=-1
+    ).reshape((-1, 3))
 
     i_ring = np.arange(arc_sections)[:, None]
     i_seg = np.arange(tube_sections)[None, :]
@@ -1671,8 +1672,7 @@ def create_circular_arrow(
     )
 
     # Cap the start of the tube at theta = 0; the end meets the base of the arrowhead cone
-    cap_center_idx = len(tube_verts)
-    cap_center = np.array([[radius, 0.0, 0.0]])
+    cap_center_idx = len(ring_centers_tube)
     cap_faces = np.stack(
         (
             np.full(tube_sections, cap_center_idx),
@@ -1681,13 +1681,13 @@ def create_circular_arrow(
         ),
         axis=-1,
     )
-    body_verts = np.vstack((tube_verts, cap_center))
+    body_centers = np.vstack((ring_centers_tube, ((1.0, 0.0, 0.0),)))
+    body_offsets = np.vstack((tube_offsets_tube, ((0.0, 0.0, 0.0),)))
     body_faces = np.vstack((tube_faces, cap_faces))
 
     # Place the arrowhead cone at theta = arc_angle pointing along the counterclockwise tangent
-    head = create_cone(
-        tube_radius * head_radius_ratio, tube_radius * head_length_ratio, sections=tube_sections, color=color
-    )
+    cone_verts, cone_faces, _ = _create_unit_cone_impl(sections=tube_sections)
+    cone_verts = cone_verts * (head_r_ratio, head_r_ratio, head_l_ratio)
     cos_end, sin_end = np.cos(arc_angle), np.sin(arc_angle)
     R_head = np.array(
         (
@@ -1696,13 +1696,88 @@ def create_circular_arrow(
             (1.0, 0.0, 0.0),
         )
     )
-    head_verts = head.vertices @ R_head.T + np.array((radius * cos_end, radius * sin_end, 0.0))
+    head_centers = np.broadcast_to(np.array((cos_end, sin_end, 0.0)), (len(cone_verts), 3))
+    head_offsets = cone_verts @ R_head.T
 
-    vertices = np.vstack((body_verts, head_verts))
-    faces = np.vstack((body_faces, head.faces + len(body_verts)))
+    ring_centers = np.ascontiguousarray(np.vstack((body_centers, head_centers)), dtype=np.float32)
+    tube_offsets = np.ascontiguousarray(np.vstack((body_offsets, head_offsets)), dtype=np.float32)
+    faces = np.ascontiguousarray(np.vstack((body_faces, cone_faces + len(body_centers))), dtype=np.int32)
+    for data in (ring_centers, tube_offsets, faces):
+        data.flags.writeable = False
+    return ring_centers, tube_offsets, faces
+
+
+def create_circular_arrow(
+    radius=1.0,
+    tube_radius=0.02,
+    arc_angle=1.6 * np.pi,
+    head_r_ratio=2.0,
+    head_l_ratio=6.0,
+    color=(1.0, 1.0, 1.0, 1.0),
+    arc_sections=32,
+    tube_sections=12,
+):
+    """Create a circular arrow revolving counterclockwise around +Z in the XY plane (right-hand rule)."""
+    ring_centers, tube_offsets, faces = _create_circular_arrow_template(
+        arc_angle=arc_angle,
+        head_r_ratio=head_r_ratio,
+        head_l_ratio=head_l_ratio,
+        arc_sections=arc_sections,
+        tube_sections=tube_sections,
+    )
+    vertices = radius * ring_centers + tube_radius * tube_offsets
     visual = trimesh.visual.ColorVisuals()
     visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
     return trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+
+
+def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
+    """Build batched world vertices and faces for circular arrows and their axis cylinders.
+
+    Parameters
+    ----------
+    centers : np.ndarray, shape (n_envs, n_arrows, 3)
+        Center positions of the circular arrows.
+    vecs : np.ndarray, shape (n_envs, n_arrows, 3)
+        Axis vectors whose norm gives each ring radius.
+    radii : np.ndarray, shape (n_envs, n_arrows)
+        Tube cross-section radii in meters (clamped at 0.15 * ring_radius for very small rings).
+    is_active : np.ndarray | None, shape (n_envs, n_arrows)
+        Optional boolean activity mask. Inactive or zero-length arrows are placed out of sight.
+    """
+    ring_centers, tube_offsets, ring_faces_unit = _create_circular_arrow_template()
+    axis_verts_unit, axis_faces_unit, _ = _create_unit_cylinder_impl(sections=12)
+    axis_verts_unit = axis_verts_unit.astype(np.float32, copy=False)
+
+    n_envs, n_arrows = centers.shape[:2]
+    vecs_f32 = vecs.astype(np.float32, copy=False)
+    norms = np.linalg.norm(vecs_f32, axis=-1)
+    active = norms > gs.EPS
+    if is_active is not None:
+        active = active & is_active
+
+    r_eff = np.minimum(radii.astype(np.float32, copy=False), 0.15 * norms)
+    # Keep inactive arrows at tiny non-zero size out of sight so vertex normals stay finite
+    norms_g = np.where(active, norms, np.float32(1e-6))
+    r_g = np.where(active, r_eff, np.float32(1e-7))
+    centers_g = np.where(active[..., None], centers.astype(np.float32, copy=False), gu.nowhere().astype(np.float32))
+    R = gu.z_up_to_R(vecs_f32)
+    RT = R.swapaxes(-1, -2)
+
+    ring_local = norms_g[..., None, None] * ring_centers + r_g[..., None, None] * tube_offsets
+    ring_verts = (ring_local @ RT + centers_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    axis_scale = np.stack((0.5 * r_g, 0.5 * r_g, 2.0 * norms_g), axis=-1)
+    axis_local = axis_scale[..., None, :] * axis_verts_unit
+    axis_verts = (axis_local @ RT + centers_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    ring_faces = (
+        ring_faces_unit[None] + (np.arange(n_arrows, dtype=np.int32) * len(ring_centers))[:, None, None]
+    ).reshape((-1, 3))
+    axis_faces = (
+        axis_faces_unit[None] + (np.arange(n_arrows, dtype=np.int32) * len(axis_verts_unit))[:, None, None]
+    ).reshape((-1, 3))
+    return ring_verts, axis_verts, ring_faces, axis_faces
 
 
 def create_line(start, end, radius=0.002, color=(1.0, 1.0, 1.0, 1.0), sections=12):

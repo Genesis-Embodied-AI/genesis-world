@@ -1817,8 +1817,10 @@ class JITRenderer:
             if i is not None and len(primitive_data) and buffer_name == "pos":
                 self.bounds_geom[i, 0] = primitive_data.min(axis=0)
                 self.bounds_geom[i, 1] = primitive_data.max(axis=0)
+                self.centroid_geom[i] = 0.5 * (self.bounds_geom[i, 0] + self.bounds_geom[i, 1])
                 # The bounds of the instances follow the new box. A placed primitive refreshes them in bulk.
                 if not self.is_instance_placed[i]:
+                    self.centroid_local[i] = self.centroid_geom[i]
                     instance_poses = primitive.poses
                     if instance_poses is None or not len(instance_poses):
                         instance_poses = np.eye(4, dtype=np.float32)[np.newaxis]

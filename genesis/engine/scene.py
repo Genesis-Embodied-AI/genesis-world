@@ -1318,7 +1318,7 @@ class Scene(BuildableMixin, RBC):
             )
 
     @gs.assert_built
-    def draw_debug_circular_arrow(self, pos, vec=(0, 0, 0.1), tube_ratio=0.12, color=(1.0, 0.0, 0.0, 0.5)):
+    def draw_debug_circular_arrow(self, pos, vec=(0, 0, 0.1), radius=0.01, color=(1.0, 0.0, 0.0, 0.5)):
         """
         Draws a circular arrow revolving around an axis in the scene for visualization.
 
@@ -1332,8 +1332,8 @@ class Scene(BuildableMixin, RBC):
             The center position of the circular arrow.
         vec : array_like, shape (3,), optional
             The axis vector of the circular arrow, whose norm is its ring radius. Defaults to (0, 0, 0.1).
-        tube_ratio : float, optional
-            The ratio of the tube cross-section radius to the ring radius. Defaults to 0.12.
+        radius : float, optional
+            The radius of the circular arrow tube cross-section. Defaults to 0.01.
         color : array_like, shape (4,), optional
             The color of the circular arrow in RGBA format. Defaults to (1.0, 0.0, 0.0, 0.5).
 
@@ -1347,7 +1347,7 @@ class Scene(BuildableMixin, RBC):
             return None
         with self._visualizer.viewer_lock:
             return self._render_context.add(
-                CircularArrows(pos[:, None], vec[:, None], tube_ratio, tuple(color), is_shared=is_shared)
+                CircularArrows(pos[:, None], vec[:, None], radius, tuple(color), is_shared=is_shared)
             )
 
     @gs.assert_built

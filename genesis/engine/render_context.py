@@ -505,8 +505,9 @@ class CircularArrows(Shape):
     """The center of each circular arrow in each environment."""
     vec: torch.Tensor = dataclasses.field(metadata=PER_ENV)
     """The axis of each circular arrow in each environment, whose norm is its ring radius."""
-    tube_ratio: float = 0.12
-    """The ratio of the tube cross-section radius to the ring radius."""
+    radius: "float | torch.Tensor" = 0.006
+    """The radius of the tubes, one for every circular arrow or one per circular arrow, in each environment or in all
+    of them."""
     color: "UnitIntervalVec4Type | torch.Tensor" = (1.0, 0.0, 0.0, 1.0)
     """The RGBA color, one for every circular arrow or one per circular arrow."""
     is_active: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
