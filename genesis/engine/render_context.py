@@ -512,6 +512,9 @@ class CircularArrows(Shape):
     """The RGBA color, one for every circular arrow or one per circular arrow."""
     is_active: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
     """Whether each circular arrow is drawn in each environment, None for all of them."""
+    up: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """Optional reference direction placing the open gap along ``up x vec`` so orthogonal co-located rings do not
+    intersect."""
 
 
 @dataclass(frozen=True, eq=False)

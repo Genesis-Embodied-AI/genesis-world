@@ -799,10 +799,11 @@ class RasterizerContext(BuildableMixin):
                 arrow_verts, arrow_faces = mu.transform_arrows_verts(pos, vecs, radius, is_active)
                 parts = ((arrow_verts, arrow_faces, 1.0),)
             else:
+                up = None if shape.up is None else self._read(shape.up, shape_nodes, arrays_host)
                 ring_verts, axis_verts, ring_faces, axis_faces = mu.transform_circular_arrows_verts(
-                    pos, vecs, radius, is_active
+                    pos, vecs, radius, is_active, up
                 )
-                parts = ((ring_verts, ring_faces, 1.0), (axis_verts, axis_faces, 0.25))
+                parts = ((ring_verts, ring_faces, 1.0), (axis_verts, axis_faces, 0.45))
             if is_new:
                 colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color)
                 part_visuals = []

@@ -3926,6 +3926,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     radius.clone(),
                     CONTACT_FORCE_COLOR,
                     is_active.clone(),
+                    pos.clone(),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
                 )
                 if solver.rigid_config.enable_torsional_friction
@@ -3991,9 +3992,13 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     normal = contacts["normal"]
                     torque_torsion = (torque_a * normal).sum(dim=-1, keepdim=True) * normal
                     torque_rolling = torque_a - torque_torsion
+                    # Swap torsion and rolling as each other's reference direction so their open gaps face opposite
+                    # sides of their intersection line and the two rings never intersect
                     vecs_a = torch.cat((torque_torsion, torque_rolling), dim=1)
+                    ups_a = torch.cat((torque_rolling, torque_torsion), dim=1)
                     torques_marker.pos[:] = contacts["position"].repeat(1, 4, 1)
                     torques_marker.vec[:] = torch.cat((vecs_a, -vecs_a), dim=1)
+                    torques_marker.up[:] = torch.cat((ups_a, -ups_a), dim=1)
                     torques_marker.radius[:] = radius.repeat(1, 4)
                     is_shown = torch.cat((is_shown_a, is_shown_a, is_shown_b, is_shown_b), dim=1)
                     torques_marker.is_active[:] = is_shown & (
