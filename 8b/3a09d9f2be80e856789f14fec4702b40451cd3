@@ -1,0 +1,35 @@
+genesis/engine/mesh.py
+  s_68b546d4aad14d::t_f363e5edb9c389 677,681
+genesis/utils/mjcf.py
+  s_68b546d4aad14d::t_f363e5edb9c389 601
+  s_68b546d4aad14d::t_40769ce01737e1 602
+genesis/engine/scene.py
+  s_68b546d4aad14d::t_f363e5edb9c389 1463
+genesis/utils/urdf.py
+  s_68b546d4aad14d::t_f363e5edb9c389 241
+genesis/utils/usd/usd_geometry.py
+  s_68b546d4aad14d::t_f363e5edb9c389 312
+genesis/utils/mesh.py
+  s_68b546d4aad14d::t_f363e5edb9c389 1395,1563
+  s_68b546d4aad14d::t_16ad116af3e202 26
+genesis/vis/rasterizer_context.py
+  s_68b546d4aad14d::t_f363e5edb9c389 728,730
+genesis/engine/entities/rigid_entity/description.py
+  s_68b546d4aad14d::t_f363e5edb9c389 763,775-776
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8b3a09d9f2be80e856789f14fec4702b40451cd3",
+  "prompts": {},
+  "sessions": {
+    "s_68b546d4aad14d": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "cf71fa88-34f0-4b79-bd46-8824cc604a9a",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
