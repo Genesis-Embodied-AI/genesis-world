@@ -595,17 +595,23 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     disable_constraint: bool, optional
         Whether to disable all constraints. Defaults to False.
     max_collision_pairs : int, optional
-        Maximum number of collision pairs. Defaults to 100.
+        Maximum number of collision pairs. Defaults to 150.
     max_contacts : int, optional
         Maximum number of simultaneous contact points per environment that the constraint solver can handle, which
         determines the size of the contact constraint buffers (3 to 10 constraint rows per contact point depending on
         'friction_cone', 'enable_torsional_friction', and 'enable_rolling_friction'). Defaults to None.
 
-        This limit applies to the final contact points after pruning, not to the candidate contact points that
-        collision detection can emit (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
-        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled
-        (see 'contact_pruning_tolerance'), 32 contact points per candidate link pair but no less than 512, whichever
+        This limit applies to the final contact points after pruning, not to the contact points that collision
+        detection emits before pruning (see 'max_collision_pairs'). Exceeding it at runtime halts the simulation with
+        an error. None resolves it automatically: the pre-pruning worst case or, when contact pruning is enabled (see
+        'contact_pruning_tolerance'), 32 contact points per link pair that can collide but no less than 512, whichever
         is smaller.
+    multiplier_collision_broad_phase : int, optional
+        Ratio of the maximum number of geom pairs whose bounding boxes overlap at once in an environment to
+        'max_collision_pairs'. Overlapping bounding boxes do not imply contact, so this budget must exceed the number of
+        pairs in contact. A larger value costs memory alone. Raise it when the simulation halts with an error reporting
+        too many geom pairs whose bounding boxes overlap, as in scenes cluttered with entities close to each other.
+        Defaults to 8.
     integrator : gs.integrator, optional
         Integrator type. Current supported integrators are 'gs.integrator.Euler', 'gs.integrator.implicitfast' and
         'gs.integrator.approximate_implicitfast'. 'Euler' and 'implicitfast' are consistent with their Mujoco
