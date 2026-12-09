@@ -1513,7 +1513,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.dyn_info,
                     self.rigid_info,
                     self.rigid_config,
-                    collider.collider_config,
                 )
                 func_solve_body(
                     self.dyn_state,
@@ -3448,12 +3447,9 @@ def kernel_substep_inequality(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
     """Assemble the inequality constraints of a substep, captured as one graph."""
-    func_add_inequality_constraints(
-        dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, collider_config
-    )
+    func_add_inequality_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(graph=True, fastcache=True)

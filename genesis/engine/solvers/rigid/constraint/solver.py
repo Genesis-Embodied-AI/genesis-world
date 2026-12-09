@@ -389,7 +389,6 @@ class ConstraintSolver:
             self._solver.dyn_info,
             self._solver.rigid_info,
             self._solver.rigid_config,
-            self._collider.collider_config,
         )
 
     def resolve(self):
@@ -1617,7 +1616,6 @@ def _sort_contacts_and_build_islands(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
     """Build the island partition of every env and order its live contacts (see add_inequality_constraints) in one
     launch.
@@ -1660,10 +1658,9 @@ def _sort_contacts_and_build_islands(
                 func_build_islands_coop(
                     i_b, tid, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
-            if qd.static(collider_config.has_non_box_plane_convex_convex):
-                qd.simt.block.sync()
-                func_sort_contacts_coop(i_b, tid, dyn_state, collider_state, constraint_state)
-                qd.simt.block.sync()
+            qd.simt.block.sync()
+            func_sort_contacts_coop(i_b, tid, dyn_state, collider_state, constraint_state)
+            qd.simt.block.sync()
             if qd.static(not rigid_config.is_single_island):
                 i_island = tid
                 while i_island < constraint_state.island.n_islands[i_b]:
@@ -1687,14 +1684,13 @@ def _sort_contacts_and_build_islands(
                         )
             else:
                 func_build_islands(i_b, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
-            if qd.static(collider_config.has_non_box_plane_convex_convex):
-                func_sort_contacts(
-                    i_b,
-                    collider_state.n_contacts_hibernated[i_b],
-                    collider_state.n_contacts[i_b],
-                    dyn_state,
-                    collider_state,
-                )
+            func_sort_contacts(
+                i_b,
+                collider_state.n_contacts_hibernated[i_b],
+                collider_state.n_contacts[i_b],
+                dyn_state,
+                collider_state,
+            )
             if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
                 func_reorder_island_dofs(i_b, collider_state, constraint_state, rigid_info)
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
@@ -1737,7 +1733,6 @@ def func_add_inequality_constraints(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
     # Order the contacts deterministically BEFORE assembling the contact constraints below: the contact-constraint
     # index i_c follows the logical contact order (contact_sort_idx), so fixing that order here makes both the solve
@@ -1746,9 +1741,7 @@ def func_add_inequality_constraints(
     # The collider's compacted contact_sort_idx is sorted in place. The island partition of the env rides the same
     # launch (see _sort_contacts_and_build_islands); the constraint grouping it feeds waits for the assembled
     # constraints, in func_solve_init.
-    _sort_contacts_and_build_islands(
-        dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, collider_config
-    )
+    _sort_contacts_and_build_islands(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     add_frictionloss_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
     if qd.static(rigid_config.enable_collision):
@@ -1764,12 +1757,9 @@ def kernel_add_inequality_constraints(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
     """Run func_add_inequality_constraints on its own, outside the substep graph that captures it."""
-    func_add_inequality_constraints(
-        dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, collider_config
-    )
+    func_add_inequality_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
