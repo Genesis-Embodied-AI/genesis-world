@@ -1,0 +1,36 @@
+genesis/engine/solvers/rigid/collider/narrowphase.py
+  s_7d2d38b4a77f7f::t_eac53a5861fd50 3088
+tests/rigid/test_narrowphase.py
+  s_7d2d38b4a77f7f::t_e0c5825b7ebb50 480,495-496
+  s_7d2d38b4a77f7f::t_aeff961ced5db8 481-483,520
+  s_7d2d38b4a77f7f::t_82460bb4e82242 521
+  s_7d2d38b4a77f7f::t_0108b97dc117b2 459,512,517-519,522
+  s_7d2d38b4a77f7f::t_cd17db54f9e20f 493-494
+genesis/engine/solvers/rigid/collider/utils.py
+  s_7d2d38b4a77f7f::t_25493554f5b2c2 66
+  s_7d2d38b4a77f7f::t_eac53a5861fd50 20-24,41-42,47,51,60,65,68,70,72,82,85
+  s_7d2d38b4a77f7f::t_78558285221155 25,48-50,54-59,61-64,67,69,71
+genesis/engine/solvers/rigid/collider/contact.py
+  s_7d2d38b4a77f7f::t_72c4900e44126e 25,33-35,38,57-61,96-97,116,118
+  s_7d2d38b4a77f7f::t_8ddc2340c97d24 54-56
+  s_7d2d38b4a77f7f::t_b21f4be0226809 64
+tests/grad/test_rigid_collision.py
+  s_7d2d38b4a77f7f::t_0108b97dc117b2 195
+  s_7d2d38b4a77f7f::t_65caef29c2b553 192-193
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "bb0dd628ea59e42680da013c92c20f1e870fe3c1",
+  "prompts": {},
+  "sessions": {
+    "s_7d2d38b4a77f7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81300afd-ec2c-4d2c-a50e-9281873570cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
