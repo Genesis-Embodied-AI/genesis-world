@@ -1755,25 +1755,22 @@ def transform_arrows_verts(starts, vecs, radii, is_active=None):
     cone_verts_unit = cone_verts_unit.astype(np.float32, copy=False)
 
     n_envs, n_arrows = starts.shape[:2]
+    r = radii.astype(np.float32, copy=False)
     vecs_f32 = vecs.astype(np.float32, copy=False)
     lengths = np.linalg.norm(vecs_f32, axis=-1)
-    active = lengths > gs.EPS
+    # Hide arrows too short to draw cleanly, head included
+    active = lengths > np.maximum(np.float32(0.25) * r, np.float32(gs.EPS))
     if is_active is not None:
         active = active & is_active
 
-    r = radii.astype(np.float32, copy=False)
-    l_head_nom = ARROW_HEAD_LENGTH_RATIO * r
-    l_head = np.minimum(l_head_nom, 0.5 * lengths)
-    head_scale = np.where(l_head_nom > gs.EPS, l_head / np.maximum(l_head_nom, gs.EPS), np.float32(0.0))
-    r_head = ARROW_HEAD_RADIUS_RATIO * r * head_scale
-    r_body = r * head_scale
-    l_body = lengths - l_head
+    l_head = ARROW_HEAD_LENGTH_RATIO * r
+    r_head = ARROW_HEAD_RADIUS_RATIO * r
 
     # Collapse inactive arrows to zero size at an active arrow's start so bounds and centroids stay invariant to
     # buffer padding; move to nowhere only when the whole environment has no active arrows.
-    l_body_g = np.where(active, l_body, np.float32(0.0))
+    l_body_g = np.where(active, lengths, np.float32(0.0))
     l_head_g = np.where(active, l_head, np.float32(0.0))
-    r_body_g = np.where(active, r_body, np.float32(0.0))
+    r_body_g = np.where(active, r, np.float32(0.0))
     r_head_g = np.where(active, r_head, np.float32(0.0))
     starts_f32 = starts.astype(np.float32, copy=False)
     fallback_pos = np.where(
@@ -1822,13 +1819,15 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
     axis_verts_unit = axis_verts_unit.astype(np.float32, copy=False)
 
     n_envs, n_arrows = centers.shape[:2]
+    r = radii.astype(np.float32, copy=False)
     vecs_f32 = vecs.astype(np.float32, copy=False)
     norms = np.linalg.norm(vecs_f32, axis=-1)
-    active = norms > gs.EPS
+    # Hide rings too small to draw cleanly, head and axis included
+    active = norms > np.maximum(r, np.float32(gs.EPS))
     if is_active is not None:
         active = active & is_active
 
-    r_eff = np.minimum(radii.astype(np.float32, copy=False), 0.15 * norms)
+    r_eff = np.minimum(r, 0.15 * norms)
     # Collapse inactive arrows to zero size at an active arrow's center so bounds and centroids stay invariant to
     # buffer padding; move to nowhere only when the whole environment has no active arrows.
     norms_g = np.where(active, norms, np.float32(0.0))
