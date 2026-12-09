@@ -3050,6 +3050,10 @@ class RigidEntity(KinematicEntity):
         - 'position'   : The contact position in world frame.
         - 'force_a'    : The contact force applied to geom A.
         - 'force_b'    : The contact force applied to geom B.
+        - 'torque_a'   : The contact torque from torsional and rolling friction applied to geom A
+                         (present when torsional friction is enabled).
+        - 'torque_b'   : The contact torque from torsional and rolling friction applied to geom B
+                         (present when torsional friction is enabled).
         - 'valid_mask' : A boolean mask indicating whether the contact information is valid.
                         (Only when scene is parallelized)
 
@@ -3116,13 +3120,19 @@ class RigidEntity(KinematicEntity):
                 valid_mask = torch.logical_and(valid_mask, slots[None, :] < n_contacts[:, None])
 
         force = contact_data.pop("force")
+        has_torque = "torque" in contact_data
+        torque = contact_data.pop("torque", None)
         if self._solver.n_envs == 0 and not is_padded:
             contact_data = {key: value[valid_mask] for key, value in contact_data.items()}
             force = None if force is None else force[valid_mask]
+            torque = None if torque is None else torque[valid_mask]
         else:
             contact_data["valid_mask"] = valid_mask
         contact_data["force_a"] = None if force is None else -force
         contact_data["force_b"] = None if force is None else +force
+        if has_torque:
+            contact_data["torque_a"] = None if torque is None else -torque
+            contact_data["torque_b"] = None if torque is None else +torque
 
         return contact_data
 

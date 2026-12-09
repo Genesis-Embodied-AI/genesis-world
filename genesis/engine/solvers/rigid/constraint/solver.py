@@ -5981,7 +5981,7 @@ def func_solve_body_monolith(dyn_state, constraint_state, dyn_info, rigid_info, 
 
 
 @qd.func
-def func_contact_constraint_force(
+def func_contact_constraint_wrench(
     i_c: int,
     i_b: int,
     n_first_contact: int,
@@ -5989,7 +5989,7 @@ def func_contact_constraint_force(
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
-    """Compute the linear force of an awake contact from the solved forces of its constraint rows.
+    """Compute the wrench (linear force plus angular torque) of an awake contact from its solved constraint rows.
 
     The contact sits at position i_c of the contacts of env i_b. The rows of the awake contacts follow the equality and
     frictionloss constraints in contact order, past the first n_first_contact contacts, which belong to sleepers and
@@ -6002,30 +6002,44 @@ def func_contact_constraint_force(
 
     rows_per_contact = qd.static(rigid_config.rows_per_contact)
     i_row_group = i_c - n_first_contact
+    base = i_row_group * rows_per_contact + const_start
     force = qd.Vector.zero(gs.qd_float, 3)
+    torque = qd.Vector.zero(gs.qd_float, 3)
     d1, d2 = gu.qd_orthogonals(contact_data_normal)
     if qd.static(rigid_config.enable_elliptic_friction):
         # The cone rows [normal, t1, t2(, spin)(, roll1, roll2)] are contiguous in the collision segment.
         # The spin and rolling rows carry torque only, so the linear contact force sums the first three.
-        base = i_row_group * rows_per_contact + const_start
         force = -contact_data_normal * constraint_state.efc_force[base, i_b]
         force = force + d1 * constraint_state.efc_force[base + 1, i_b]
         force = force + d2 * constraint_state.efc_force[base + 2, i_b]
+        if qd.static(rigid_config.enable_torsional_friction):
+            if collider_state.contact_data.friction_torsional[i_col, i_b] > 0.0:
+                torque = torque - contact_data_normal * constraint_state.efc_force[base + 3, i_b]
+        if qd.static(rigid_config.enable_rolling_friction):
+            if collider_state.contact_data.friction_rolling[i_col, i_b] > 0.0:
+                torque = torque + d1 * constraint_state.efc_force[base + 4, i_b]
+                torque = torque + d2 * constraint_state.efc_force[base + 5, i_b]
     else:
         for i_dir in qd.static(range(4)):
             d = (2 * (i_dir % 2) - 1) * (d1 if i_dir < 2 else d2)
             n = d * contact_data_friction - contact_data_normal
-            force = force + n * constraint_state.efc_force[i_row_group * rows_per_contact + i_dir + const_start, i_b]
+            force = force + n * constraint_state.efc_force[base + i_dir, i_b]
         # The torsional and rolling pyramid pairs mix the spin and tangent axes through the angular Jacobian. Their
         # linear part is the shared normal opposition.
         if qd.static(rigid_config.enable_torsional_friction):
             for i_dir in qd.static(range(4, rows_per_contact)):
-                force = (
-                    force
-                    - contact_data_normal
-                    * constraint_state.efc_force[i_row_group * rows_per_contact + i_dir + const_start, i_b]
-                )
-    return force
+                force = force - contact_data_normal * constraint_state.efc_force[base + i_dir, i_b]
+            friction_torsional = collider_state.contact_data.friction_torsional[i_col, i_b]
+            if friction_torsional > 0.0:
+                f_torsion = constraint_state.efc_force[base + 5, i_b] - constraint_state.efc_force[base + 4, i_b]
+                torque = torque + (friction_torsional * f_torsion) * contact_data_normal
+        if qd.static(rigid_config.enable_rolling_friction):
+            friction_rolling = collider_state.contact_data.friction_rolling[i_col, i_b]
+            if friction_rolling > 0.0:
+                f_roll1 = constraint_state.efc_force[base + 7, i_b] - constraint_state.efc_force[base + 6, i_b]
+                f_roll2 = constraint_state.efc_force[base + 9, i_b] - constraint_state.efc_force[base + 8, i_b]
+                torque = torque + (friction_rolling * f_roll1) * d1 + (friction_rolling * f_roll2) * d2
+    return force, torque
 
 
 @qd.func
@@ -6054,9 +6068,12 @@ def func_update_contact_force(
             n_first_contact = collider_state.n_contacts_hibernated[i_b]
             for i_c in range(n_first_contact, collider_state.n_contacts[i_b]):
                 i_col = collider_state.contact_sort_idx[i_c, i_b]
-                collider_state.contact_data.force[i_col, i_b] = func_contact_constraint_force(
+                force, torque = func_contact_constraint_wrench(
                     i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
                 )
+                collider_state.contact_data.force[i_col, i_b] = force
+                if qd.static(rigid_config.enable_torsional_friction):
+                    collider_state.contact_data.torque[i_col, i_b] = torque
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_c, i_b in qd.ndrange(
@@ -6065,9 +6082,12 @@ def func_update_contact_force(
             n_first_contact = collider_state.n_contacts_hibernated[i_b]
             if i_c >= n_first_contact and i_c < collider_state.n_contacts[i_b]:
                 i_col = collider_state.contact_sort_idx[i_c, i_b]
-                collider_state.contact_data.force[i_col, i_b] = func_contact_constraint_force(
+                force, torque = func_contact_constraint_wrench(
                     i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
                 )
+                collider_state.contact_data.force[i_col, i_b] = force
+                if qd.static(rigid_config.enable_torsional_friction):
+                    collider_state.contact_data.torque[i_col, i_b] = torque
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):

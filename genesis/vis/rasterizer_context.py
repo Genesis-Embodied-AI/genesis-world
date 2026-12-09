@@ -13,6 +13,7 @@ import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.render_context import (
     Arrows,
+    CircularArrows,
     DynamicMesh,
     Frames,
     Lines,
@@ -774,7 +775,65 @@ class RasterizerContext(BuildableMixin):
                     primitive = node.mesh.primitives[0]
                     primitive.poses = gu.trans_to_T(pos)
                     self.jit.update_poses((primitive,), primitive.poses[np.newaxis])
-        elif isinstance(shape, (Frames, Arrows, Lines)):
+        elif isinstance(shape, (Arrows, CircularArrows)):
+            # Each rendered environment holds batched arrow geometry so tube/shaft radii and arrowhead proportions stay
+            # independent of arrow length/ring radius. Circular arrows split the opaque rings and translucent axis
+            # cylinders into separate nodes so opaque rings remain in the opaque render pass.
+            pos = self._read(shape.pos, shape_nodes, arrays_host)
+            vecs = self._read(shape.vec, shape_nodes, arrays_host)
+            n_arrows = pos.shape[1]
+            if n_arrows == 0:
+                if not is_new:
+                    self._remove_nodes(shape_nodes)
+                return
+            radius = shape.radius
+            if isinstance(radius, torch.Tensor):
+                radius = tensor_to_array(x=radius[selection.rows] if radius.ndim == 2 else radius)
+            radius = np.broadcast_to(radius, vecs.shape[:2])
+            is_active = (
+                None
+                if shape.is_active is None
+                else self._read(shape.is_active, shape_nodes, arrays_host, dtype=np.bool_)
+            )
+            if isinstance(shape, Arrows):
+                arrow_verts, arrow_faces = mu.transform_arrows_verts(pos, vecs, radius, is_active)
+                parts = ((arrow_verts, arrow_faces, 1.0),)
+            else:
+                up = None if shape.up is None else self._read(shape.up, shape_nodes, arrays_host)
+                ring_verts, axis_verts, ring_faces, axis_faces = mu.transform_circular_arrows_verts(
+                    pos, vecs, radius, is_active, up
+                )
+                parts = ((ring_verts, ring_faces, 1.0), (axis_verts, axis_faces, 0.45))
+            if is_new:
+                colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color)
+                part_visuals = []
+                for verts_part, _, alpha_scale in parts:
+                    n_part_v = len(verts_part[0]) // n_arrows
+                    if colors is None:
+                        color = (*shape.color[:3], alpha_scale * shape.color[3])
+                        vc = np.tile(mu.color_f32_to_u8(color), (n_arrows * n_part_v, 1))
+                    else:
+                        part_colors = colors if alpha_scale == 1.0 else colors.copy()
+                        if alpha_scale != 1.0:
+                            part_colors[:, 3] *= alpha_scale
+                        vc = np.repeat(mu.color_f32_to_u8(part_colors), n_part_v, axis=0)
+                    part_visuals.append(trimesh.visual.ColorVisuals(vertex_colors=vc))
+                for i_r, env_i in enumerate(nodes_env):
+                    for (verts_part, faces_part, _), visual_part in zip(parts, part_visuals):
+                        mesh_node = pyrender.Mesh.from_trimesh(
+                            trimesh.Trimesh(verts_part[i_r], faces_part, visual=visual_part, process=False),
+                            smooth=True,
+                            envs=env_i,
+                            is_marker=True,
+                            views=views,
+                        )
+                        nodes.append(self.add_node(mesh_node))
+            else:
+                n_parts = len(parts)
+                for i_r in range(len(nodes_env)):
+                    for i_p, (verts_part, _, _) in enumerate(parts):
+                        self._update_vertices(nodes[n_parts * i_r + i_p], verts_part[i_r])
+        elif isinstance(shape, (Frames, Lines)):
             if isinstance(shape, Frames):
                 # The transforms of the instances of each node drawing the frames: one node per frame holding one
                 # instance per rendered environment when they are drawn apart, a single node holding every frame of
@@ -788,12 +847,8 @@ class RasterizerContext(BuildableMixin):
                 # The transform placing the unit mesh of each element in each rendered environment: the unit mesh
                 # stretched along its z axis by the length of the element and across by its radius gives the mesh of
                 # the element, an element of zero length collapsing to a point.
-                if isinstance(shape, Arrows):
-                    starts = self._read(shape.pos, shape_nodes, arrays_host)
-                    vecs = self._read(shape.vec, shape_nodes, arrays_host)
-                else:
-                    starts = self._read(shape.start, shape_nodes, arrays_host)
-                    vecs = self._read(shape.end, shape_nodes, arrays_host) - starts
+                starts = self._read(shape.start, shape_nodes, arrays_host)
+                vecs = self._read(shape.end, shape_nodes, arrays_host) - starts
                 radius = shape.radius
                 if isinstance(radius, torch.Tensor):
                     radius = tensor_to_array(x=radius[selection.rows] if radius.ndim == 2 else radius)
@@ -825,11 +880,8 @@ class RasterizerContext(BuildableMixin):
                 envs_mask = self._get_envs_mask(shape_nodes)
                 for i_e, element_T in enumerate(nodes_T):
                     color = shape.color if colors is None else tuple(colors[i_e])
-                    if isinstance(shape, Arrows):
-                        mesh = mu.create_arrow(length=1.0, radius=1.0, body_color=color, head_color=color)
-                    else:
-                        mesh = mu.create_cylinder(radius=1.0, height=1.0, sections=12, color=color)
-                        mesh.apply_translation((0.0, 0.0, 0.5))
+                    mesh = mu.create_cylinder(radius=1.0, height=1.0, sections=12, color=color)
+                    mesh.apply_translation((0.0, 0.0, 0.5))
                     mesh_node = pyrender.Mesh.from_trimesh(mesh, poses=element_T, is_marker=True, envs=envs_mask)
                     nodes.append(self.add_node(mesh_node))
             else:
@@ -926,9 +978,15 @@ class RasterizerContext(BuildableMixin):
         update_data = vverts.astype(np.float32, copy=False)
         if primitive.vertex_mapping is not None:
             update_data = update_data[primitive.vertex_mapping]
+        # Keep the CPU arrays and cached bounds current for primitives updated before their first render pass
+        primitive.positions = update_data
+        primitive._bounds = None
+        primitive._bounds_0 = None
         self.jit.update_buffer(node.mesh.primitives, "pos", (update_data,))
         if primitive.normals is not None:
-            self.jit.update_buffer(node.mesh.primitives, "normal", (primitive.compute_normals(update_data),))
+            normals = primitive.compute_normals(update_data)
+            primitive.normals = normals
+            self.jit.update_buffer(node.mesh.primitives, "normal", (normals,))
 
     def set_reflection_mat(self, geom_T):
         height = geom_T[0, 2, 3]

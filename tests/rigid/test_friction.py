@@ -600,6 +600,23 @@ def test_torsional_friction_spin_down_rate(friction_cone, n_envs, show_viewer):
         if friction_cone == gs.friction_cone.elliptic or friction_torsional == 0.0:
             spin_down_rate = friction_torsional * GRAVITY / (0.4 * RADIUS**2)
             assert_allclose(spin_down, spin_down_rate * 10 * DT, rtol=0.05, atol=1e-3)
+        contacts = sphere.get_contacts()
+        if n_envs > 0:
+            valid = contacts["valid_mask"]
+            assert valid.any(dim=1).all()
+        else:
+            valid = slice(None)
+            assert len(contacts["torque_a"]) > 0
+        torque_a, torque_b = contacts["torque_a"][valid], contacts["torque_b"][valid]
+        assert_equal(torque_a, -torque_b)
+        torque_sphere = torch.where((contacts["geom_a"][valid] == sphere.geom_start)[..., None], torque_a, torque_b)
+        if friction_torsional == 0.0:
+            assert_equal(torque_sphere, 0.0)
+        elif friction_cone == gs.friction_cone.elliptic:
+            assert_allclose(torque_sphere[..., :2], 0.0, atol=1e-4)
+            assert_allclose(torque_sphere[..., 2], -friction_torsional * sphere.get_mass() * GRAVITY, rtol=0.05)
+        else:
+            assert (torque_sphere[..., 2] < 0.0).all()
     for spin_down_slow, spin_down_fast in zip(spin_downs[1:], spin_downs[2:]):
         assert (spin_down_slow < spin_down_fast).all()
     assert_allclose(
@@ -695,6 +712,22 @@ def test_rolling_friction_deceleration_rate(friction_cone, n_envs, show_viewer):
         if friction_cone == gs.friction_cone.elliptic or friction_rolling == 0.0:
             deceleration = (5.0 / 7.0) * friction_rolling * GRAVITY / RADIUS
             assert_allclose(slow_down, deceleration * 10 * DT, rtol=0.05, atol=1e-3)
+        contacts = sphere.get_contacts()
+        if n_envs > 0:
+            valid = contacts["valid_mask"]
+            assert valid.any(dim=1).all()
+        else:
+            valid = slice(None)
+            assert len(contacts["torque_a"]) > 0
+        torque_a, torque_b = contacts["torque_a"][valid], contacts["torque_b"][valid]
+        assert_equal(torque_a, -torque_b)
+        torque_sphere = torch.where((contacts["geom_a"][valid] == sphere.geom_start)[..., None], torque_a, torque_b)
+        if friction_rolling == 0.0:
+            assert_equal(torque_sphere, 0.0)
+        elif friction_cone == gs.friction_cone.elliptic:
+            assert_allclose(torque_sphere[..., 1], -friction_rolling * sphere.get_mass() * GRAVITY, rtol=0.05)
+        else:
+            assert (torque_sphere[..., 1] < 0.0).all()
     for slow_down_slow, slow_down_fast in zip(slow_downs[:-1], slow_downs[1:]):
         assert (slow_down_slow < slow_down_fast).all()
     assert_allclose(

@@ -27,6 +27,7 @@ from genesis.engine.render_context import (
     NORMAL,
     ArrayRef,
     Arrows,
+    CircularArrows,
     Floor,
     Lines,
     MeshGeometry,
@@ -1536,7 +1537,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.changelog.commit()
 
     # A detection finds contacts without solving their forces, which only a step does
-    @scoped_kind(DataKind.SCRATCH, attrgetter("collider.collider_state.contact_data.force"))
+    @scoped_kind(
+        DataKind.SCRATCH,
+        attrgetter("collider.collider_state.contact_data.force"),
+        attrgetter("collider.collider_state.contact_data.torque"),
+    )
     def _kernel_detect_collision(self):
         self.collider.clear()
         self.collider.detection()
@@ -3477,6 +3482,8 @@ def kernel_substep_post(
 
 # The colors of the arrows of the force and of the normal of a contact
 CONTACT_FORCE_COLOR = (0.0, 0.9, 0.8, 1.0)
+# Torques scale down relative to linear forces so their circular arrows stay close to their link or contact point
+TORQUE_SCALE = 0.4
 # The color and the radius of the arrows of the external forces, which stand out of those of the contacts
 EXTERNAL_FORCE_COLOR = (1.0, 0.85, 0.0, 1.0)
 EXTERNAL_FORCE_RADIUS = 0.006
@@ -3547,12 +3554,16 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             )
         # The size of each link, which scales the arrows of its contacts, computed once they are first drawn
         self._links_init_aabb_size: torch.Tensor | None = None
-        # The arrows of the external forces, made once an external force is applied
+        # The arrows of the external forces and torques, made once an external wrench is applied
         self._external_forces_marker: Arrows | None = None
-        self._external_forces_tracker = solver.changelog.track(solver.dyn_state.links.cfrc_input_vel)
-        self._external_forces_tracker.pull()
-        # The arrows of the normals and of the forces of the contacts, made as they are first drawn
-        self._contacts_markers: tuple[Arrows, Arrows] | None = None
+        self._external_torques_marker: CircularArrows | None = None
+        self._external_wrenches_tracker = solver.changelog.track(
+            solver.dyn_state.links.cfrc_input_vel, solver.dyn_state.links.cfrc_input_ang
+        )
+        self._external_wrenches_tracker.pull()
+        # The arrows of the normals, forces and (when torsional friction is enabled) torques of the contacts, made as
+        # they are first drawn
+        self._contacts_markers: tuple[Arrows, Arrows, CircularArrows | None] | None = None
         # The changes of the solver since the arrows were last drawn
         self._contacts_tracker = solver.changelog.track()
         # The collision geoms as drawn
@@ -3821,13 +3832,27 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         # application or step (see 'ChangeLog.mark_stale'). It is about the center of mass of the kinematic tree of each
         # link, stored negated (see func_apply_link_external_wrench).
         if solver.options.vis.external_forces and (
-            self._external_forces_marker is not None or self._external_forces_tracker.is_modified()
+            self._external_forces_marker is not None
+            or self._external_torques_marker is not None
+            or self._external_wrenches_tracker.is_modified()
         ):
+            # Each linear force points at the point of its line of action nearest the origin of its link, its moment
+            # about the center of mass of the kinematic tree being moved there first. The remaining free torque
+            # (parallel to the force, or the full pure torque when force is zero) revolves around that axis.
             links = solver.dyn_state.links
+            links_pos = qd_to_torch(links.pos, envs_idx, transpose=True)
+            links_root_com = qd_to_torch(links.root_COM, envs_idx, transpose=True)
             force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
+            torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
+            torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
             force_sqr = (force * force).sum(dim=-1, keepdim=True)
-            is_active = force_sqr[..., 0] > gs.EPS
-            if self._external_forces_marker is None and is_active.any():
+            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
+            torque_free = torque - torch.cross(arm, force, dim=-1)
+            torque_sqr = (torque_free * torque_free).sum(dim=-1, keepdim=True)
+            is_force_active = force_sqr[..., 0] > gs.EPS
+            is_torque_active = torque_sqr[..., 0] > gs.EPS
+            axis_pos = links_pos + arm
+            if self._external_forces_marker is None and is_force_active.any():
                 vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
                 self._external_forces_marker = Arrows(
                     vec,
@@ -3838,20 +3863,34 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT)},
                 )
             if self._external_forces_marker is not None:
-                # Each force points at the point of its line of action nearest the origin of its link, its moment about
-                # the center of mass of the kinematic tree being moved there first. A pure torque draws no arrow.
-                links_pos = qd_to_torch(links.pos, envs_idx, transpose=True)
-                links_root_com = qd_to_torch(links.root_COM, envs_idx, transpose=True)
-                torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
-                torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
-                arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
                 vec = force * solver.options.vis.contact_force_scale
-                self._external_forces_marker.pos[envs_idx] = links_pos + arm - vec
+                self._external_forces_marker.pos[envs_idx] = axis_pos - vec
                 self._external_forces_marker.vec[envs_idx] = vec
-                self._external_forces_marker.is_active[envs_idx] = is_active
+                self._external_forces_marker.is_active[envs_idx] = is_force_active
                 markers.append(self._external_forces_marker)
-            elif len(envs_idx) == solver.n_envs_:
-                self._external_forces_tracker.pull()
+            if self._external_torques_marker is None and is_torque_active.any():
+                vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
+                self._external_torques_marker = CircularArrows(
+                    vec,
+                    vec.clone(),
+                    EXTERNAL_FORCE_RADIUS,
+                    EXTERNAL_FORCE_COLOR,
+                    torch.zeros(vec.shape[:-1], dtype=torch.bool, device=gs.device),
+                    invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT)},
+                )
+            if self._external_torques_marker is not None:
+                self._external_torques_marker.pos[envs_idx] = axis_pos
+                self._external_torques_marker.vec[envs_idx] = torque_free * (
+                    solver.options.vis.contact_force_scale * TORQUE_SCALE
+                )
+                self._external_torques_marker.is_active[envs_idx] = is_torque_active
+                markers.append(self._external_torques_marker)
+            if (
+                self._external_forces_marker is None
+                and self._external_torques_marker is None
+                and len(envs_idx) == solver.n_envs_
+            ):
+                self._external_wrenches_tracker.pull()
         if self._geoms_is_contact_shown is None:
             return tuple(markers)
 
@@ -3880,6 +3919,19 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             pos = torch.zeros((solver.n_envs_, 0, 3), dtype=gs.tc_float, device=gs.device)
             radius = torch.zeros(pos.shape[:-1], dtype=gs.tc_float, device=gs.device)
             is_active = torch.zeros(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device)
+            torques_marker = (
+                CircularArrows(
+                    pos.clone(),
+                    pos.clone(),
+                    radius.clone(),
+                    CONTACT_FORCE_COLOR,
+                    is_active.clone(),
+                    pos.clone(),
+                    invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
+                )
+                if solver.rigid_config.enable_torsional_friction
+                else None
+            )
             self._contacts_markers = (
                 Arrows(
                     pos,
@@ -3897,20 +3949,25 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     is_active.clone(),
                     invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
                 ),
+                torques_marker,
             )
-        normals_marker, forces_marker = self._contacts_markers
+        normals_marker, forces_marker, torques_marker = self._contacts_markers
         # The contacts are drawn anew once the solver changed, or as the arrows are made, for every environment at once
         if self._contacts_tracker.pull() is not None or is_created:
             contacts = solver.collider.get_contacts(as_tensor=True, to_torch=True, copy=None)
             if contacts is None:
-                n_contacts, has_forces = 0, False
+                n_contacts, has_forces, has_torques = 0, False, False
             else:
                 if solver.n_envs == 0:
                     contacts = {key: None if value is None else value[None] for key, value in contacts.items()}
-                n_contacts, has_forces = contacts["geom_a"].shape[1], contacts["force"] is not None
+                n_contacts = contacts["geom_a"].shape[1]
+                has_forces = contacts["force"] is not None
+                has_torques = torques_marker is not None and contacts.get("torque") is not None
             normals_marker = self.resize_marker(normals_marker, 2 * n_contacts)
             forces_marker = self.resize_marker(forces_marker, 2 * n_contacts if has_forces else 0)
-            self._contacts_markers = (normals_marker, forces_marker)
+            if torques_marker is not None:
+                torques_marker = self.resize_marker(torques_marker, 4 * n_contacts if has_torques else 0)
+            self._contacts_markers = (normals_marker, forces_marker, torques_marker)
             if n_contacts > 0:
                 arrows_scale = torch.minimum(
                     self._links_init_aabb_size[contacts["link_a"]], self._links_init_aabb_size[contacts["link_b"]]
@@ -3918,9 +3975,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 radius = torch.clamp(arrows_scale * 0.04, max=0.005)
                 # Each arrow of a contact points along the vector at its geom A, and the opposite way at its geom B,
                 # the arrows of the geoms showing no contact and of the padding being inactive.
-                is_active = torch.cat(
-                    [self._geoms_is_contact_shown[contacts[name]] for name in ("geom_a", "geom_b")], dim=1
-                )
+                is_shown_a = self._geoms_is_contact_shown[contacts["geom_a"]]
+                is_shown_b = self._geoms_is_contact_shown[contacts["geom_b"]]
+                is_active = torch.cat((is_shown_a, is_shown_b), dim=1)
                 markers_vec = [(normals_marker, contacts["normal"] * arrows_scale[..., None])]
                 if has_forces:
                     markers_vec.append((forces_marker, -contacts["force"] * solver.options.vis.contact_force_scale))
@@ -3929,4 +3986,24 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     marker.vec[:] = torch.cat((vec, -vec), dim=1)
                     marker.radius[:] = torch.cat((radius, radius), dim=1)
                     marker.is_active[:] = is_active
+                if has_torques:
+                    # Split contact torque into torsion around the normal and rolling in the tangent plane
+                    torque_a = -contacts["torque"] * (solver.options.vis.contact_force_scale * TORQUE_SCALE)
+                    normal = contacts["normal"]
+                    torque_torsion = (torque_a * normal).sum(dim=-1, keepdim=True) * normal
+                    torque_rolling = torque_a - torque_torsion
+                    # Swap torsion and rolling as each other's reference direction so their open gaps face opposite
+                    # sides of their intersection line and the two rings never intersect
+                    vecs_a = torch.cat((torque_torsion, torque_rolling), dim=1)
+                    ups_a = torch.cat((torque_rolling, torque_torsion), dim=1)
+                    torques_marker.pos[:] = contacts["position"].repeat(1, 4, 1)
+                    torques_marker.vec[:] = torch.cat((vecs_a, -vecs_a), dim=1)
+                    torques_marker.up[:] = torch.cat((ups_a, -ups_a), dim=1)
+                    torques_marker.radius[:] = radius.repeat(1, 4)
+                    is_shown = torch.cat((is_shown_a, is_shown_a, is_shown_b, is_shown_b), dim=1)
+                    torques_marker.is_active[:] = is_shown & (
+                        (torques_marker.vec * torques_marker.vec).sum(dim=-1) > gs.EPS * gs.EPS
+                    )
+        if torques_marker is not None:
+            return (*markers, normals_marker, forces_marker, torques_marker)
         return (*markers, normals_marker, forces_marker)

@@ -453,9 +453,10 @@ class RigidVisOptions(KinematicVisOptions):
         Whether to fade the links that sleep toward grey (see ``RigidOptions.use_hibernation``, which it requires).
         With ``islands``, a sleeping link keeps a faded version of the hue of its island. Defaults to False.
     external_forces : bool, optional
-        Whether to draw the external forces applied to each link over the last step (see
-        ``RigidLink.apply_external_force``) as yellow arrows, scaled as the contact forces, that point at the line along
-        which each force acts, torques being left out. Defaults to True.
+        Whether to draw the external wrenches applied to each link over the last step (see
+        ``RigidLink.apply_external_wrench``) as yellow arrows for linear forces and yellow circular arrows for torques,
+        scaled as the contact forces, placed along each force's line of action or at the link's position for a pure
+        torque. Defaults to True.
     collision_wireframe : bool, optional
         Whether the debug views draw the edges of the triangles of the collision geoms over them, which shows how finely
         each one is tessellated, at the cost of cluttering the view of finely tessellated geoms. The rasterizer alone

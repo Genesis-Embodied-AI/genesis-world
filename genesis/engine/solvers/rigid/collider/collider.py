@@ -153,10 +153,15 @@ class Collider:
             contact_data.pos,
             contact_data.normal,
         )
-        contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force)
+        if self._solver.rigid_config.enable_torsional_friction:
+            contact_forces_keys = ("force", "torque")
+            contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force, contact_data.torque)
+        else:
+            contact_forces_keys = ("force",)
+            contact_forces_arrays = (n_contacts, contact_sort_idx, contact_data.force)
         self._contacts_caches = (
             _ContactsCache(_CONTACT_POINT_KEYS, contact_points_arrays, TrackedCache(*contact_points_arrays)),
-            _ContactsCache(("force",), contact_forces_arrays, TrackedCache(*contact_forces_arrays)),
+            _ContactsCache(contact_forces_keys, contact_forces_arrays, TrackedCache(*contact_forces_arrays)),
         )
 
     @property
@@ -418,6 +423,7 @@ class Collider:
                 split_narrowphase=not self._use_split_narrowphase,
                 perturbed_slots=not (self._use_split_narrowphase and not self._solver._options.enable_contact_patch),
                 pruning=not self.collider_config.has_prunable_contacts,
+                contact_torque=not config.enable_torsional_friction,
             ),
             requires_grad=config.requires_grad,
         )
@@ -966,7 +972,12 @@ class Collider:
         contact_points, contact_forces = contacts_results
         if contact_points is None:
             return None
-        contact_data = contact_points | (contact_forces or {"force": None})
+        if contact_forces is None:
+            if self._solver.rigid_config.enable_torsional_friction:
+                contact_forces = {"force": None, "torque": None}
+            else:
+                contact_forces = {"force": None}
+        contact_data = contact_points | contact_forces
         if copy:
             copy_value = torch.clone if to_torch else np.copy
             # The ragged layout holds one entry per environment, in a tuple or in a list as the split returns it
@@ -1091,12 +1102,14 @@ class Collider:
         n_contacts = n_contacts.tolist()
 
         # Allocate output buffer
+        has_torque = self._solver.rigid_config.enable_torsional_friction
+        n_floats = 13 if has_torque else 10
         if to_torch:
             iout = torch.full((out_size, 4), -1, dtype=gs.tc_int, device=gs.device)
-            fout = torch.zeros((out_size, 10), dtype=gs.tc_float, device=gs.device)
+            fout = torch.zeros((out_size, n_floats), dtype=gs.tc_float, device=gs.device)
         else:
             iout = np.full((out_size, 4), -1, dtype=gs.np_int)
-            fout = np.zeros((out_size, 10), dtype=gs.np_float)
+            fout = np.zeros((out_size, n_floats), dtype=gs.np_float)
 
         # Copy contact data
         if n_contacts_max > 0:
@@ -1106,17 +1119,17 @@ class Collider:
         if dense:
             nb = max(n_envs, 1)
             iout = iout.reshape((nb, n_contacts_max, 4))
-            fout = fout.reshape((nb, n_contacts_max, 10))
+            fout = fout.reshape((nb, n_contacts_max, n_floats))
             if padded:
                 # Widen from the live count to the fixed capacity the zero-copy path returns (contact buffers are
                 # sized max(max_candidate_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
                 capacity = max(self.collider_info.max_candidate_contacts[None], 1)
                 if to_torch:
                     iout_full = torch.full((nb, capacity, 4), -1, dtype=gs.tc_int, device=gs.device)
-                    fout_full = torch.zeros((nb, capacity, 10), dtype=gs.tc_float, device=gs.device)
+                    fout_full = torch.zeros((nb, capacity, n_floats), dtype=gs.tc_float, device=gs.device)
                 else:
                     iout_full = np.full((nb, capacity, 4), -1, dtype=gs.np_int)
-                    fout_full = np.zeros((nb, capacity, 10), dtype=gs.np_float)
+                    fout_full = np.zeros((nb, capacity, n_floats), dtype=gs.np_float)
                 iout_full[:, :n_contacts_max] = iout
                 fout_full[:, :n_contacts_max] = fout
                 iout, fout = iout_full, fout_full
@@ -1124,20 +1137,29 @@ class Collider:
                 iout, fout = iout[0], fout[0]
             if as_tensor or n_envs == 0:
                 iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
+                if has_torque:
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
                 values = (*iout_chunks, *fout_chunks)
             else:
                 # Ragged + padded, batched: one fixed-capacity slice per env (no host-side trim, no sync).
                 iout_envs = (iout[i : i + 1] if keep_batch_dim else iout[i] for i in range(n_envs))
                 fout_envs = (fout[i : i + 1] if keep_batch_dim else fout[i] for i in range(n_envs))
                 iout_chunks = ((io[..., 0], io[..., 1], io[..., 2], io[..., 3]) for io in iout_envs)
-                fout_chunks = ((fo[..., 0], fo[..., 1:4], fo[..., 4:7], fo[..., 7:]) for fo in fout_envs)
+                if has_torque:
+                    fout_chunks = (
+                        (fo[..., 0], fo[..., 1:4], fo[..., 4:7], fo[..., 7:10], fo[..., 10:13]) for fo in fout_envs
+                    )
+                else:
+                    fout_chunks = ((fo[..., 0], fo[..., 1:4], fo[..., 4:7], fo[..., 7:10]) for fo in fout_envs)
                 values = (*zip(*iout_chunks), *zip(*fout_chunks))
         else:
             # Split smallest dimension first, then largest dimension
             if n_envs == 0:
                 iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
+                if has_torque:
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
                 values = (*iout_chunks, *fout_chunks)
             elif n_contacts_max >= n_envs:
                 if to_torch:
@@ -1147,11 +1169,19 @@ class Collider:
                     iout_chunks = np.split(iout, n_contacts_starts)
                     fout_chunks = np.split(fout, n_contacts_starts)
                 iout_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in iout_chunks)
-                fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:]) for out in fout_chunks)
+                if has_torque:
+                    fout_chunks = (
+                        (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
+                        for out in fout_chunks
+                    )
+                else:
+                    fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in fout_chunks)
                 values = (*zip(*iout_chunks), *zip(*fout_chunks))
             else:
                 iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
+                if has_torque:
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
                 if n_envs == 1:
                     values = [(value,) for value in (*iout_chunks, *fout_chunks)]
                 else:
@@ -1164,6 +1194,8 @@ class Collider:
                     values = (*iout_chunks, *fout_chunks)
 
         names = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal", "force")
+        if has_torque:
+            names = (*names, "torque")
         contact_data.update((key, value) for key, value in zip(names, values) if key in keys)
 
         if padded:

@@ -7,7 +7,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.render_context import Arrows, Shape
+from genesis.engine.render_context import Arrows, CircularArrows, Shape
 from genesis.engine.solvers.rigid.data import DynState, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import IMU as IMUOptions, CrossCouplingAxisType
@@ -209,27 +209,45 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         data_xyz = data.view(data.shape[0], -1, 3)
         data_xyz.copy_(torch.matmul(shared_metadata.alignment_rot_matrix, data_xyz.unsqueeze(-1)).squeeze(-1))
 
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Arrows, ...]:
+    def _update_markers(
+        self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
+    ) -> tuple[Arrows | CircularArrows, ...]:
         options = self._options
         if not markers:
-            # One arrow per reading, each following what the reading depends on: the acceleration the configuration,
-            # the velocities and the model, the angular velocity the configuration and the velocities, and the
-            # magnetic field the configuration alone.
+            # One arrow per reading (circular for angular velocity), each following what the reading depends on: the
+            # acceleration the configuration, the velocities and the model, the angular velocity the configuration and
+            # the velocities, and the magnetic field the configuration alone.
             solver = self._shared_metadata.solver
-            markers = tuple(
+            pos_init = torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
+            is_active_init = torch.ones((self._manager.n_envs_, 1), dtype=gs.tc_bool, device=gs.device)
+            markers = (
                 Arrows(
-                    torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device),
-                    torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device),
-                    radius,
-                    color,
-                    torch.ones((self._manager.n_envs_, 1), dtype=gs.tc_bool, device=gs.device),
-                    invalidated_by={solver: changes, self: (StateChange.MODEL,)},
-                )
-                for radius, color, changes in (
-                    (0.006, options.debug_acc_color, (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)),
-                    (0.0055, options.debug_gyro_color, (StateChange.GEOMETRY, StateChange.DYNAMICS)),
-                    (0.005, options.debug_mag_color, (StateChange.GEOMETRY,)),
-                )
+                    pos_init,
+                    pos_init.clone(),
+                    0.006,
+                    options.debug_acc_color,
+                    is_active_init,
+                    invalidated_by={
+                        solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
+                        self: (StateChange.MODEL,),
+                    },
+                ),
+                CircularArrows(
+                    pos_init.clone(),
+                    pos_init.clone(),
+                    0.006,
+                    options.debug_gyro_color,
+                    is_active_init.clone(),
+                    invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS), self: (StateChange.MODEL,)},
+                ),
+                Arrows(
+                    pos_init.clone(),
+                    pos_init.clone(),
+                    0.005,
+                    options.debug_mag_color,
+                    is_active_init.clone(),
+                    invalidated_by={solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                ),
             )
         link_pos = self.link.get_pos(envs_idx, relative=False)
         link_quat = self.link.get_quat(envs_idx, relative=False)

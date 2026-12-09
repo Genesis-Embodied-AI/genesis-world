@@ -28,6 +28,7 @@ from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
     Arrows,
+    CircularArrows,
     Lines,
     MeshGeometry,
     Points,
@@ -1317,6 +1318,39 @@ class Scene(BuildableMixin, RBC):
             )
 
     @gs.assert_built
+    def draw_debug_circular_arrow(self, pos, vec=(0, 0, 0.1), radius=0.01, color=(1.0, 0.0, 0.0, 0.5)):
+        """
+        Draws a circular arrow revolving around an axis in the scene for visualization.
+
+        The circular arrow lies in the plane perpendicular to `vec`, sweeping counterclockwise around it (right-hand
+        rule) at a ring radius equal to the norm of `vec`, with a translucent cylinder marking the axis. It is a marker
+        drawn by the interactive viewer and the debug cameras.
+
+        Parameters
+        ----------
+        pos : array_like, shape (3,)
+            The center position of the circular arrow.
+        vec : array_like, shape (3,), optional
+            The axis vector of the circular arrow, whose norm is its ring radius. Defaults to (0, 0, 0.1).
+        radius : float, optional
+            The radius of the circular arrow tube cross-section. Defaults to 0.01.
+        color : array_like, shape (4,), optional
+            The color of the circular arrow in RGBA format. Defaults to (1.0, 0.0, 0.0, 0.5).
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.CircularArrows | None
+            The created debug object, None for a vector of zero length.
+        """
+        (pos, vec), is_shared = self._render_context.broadcast_to_envs((pos, vec), value_ndim=1, is_tiled=False)
+        if (torch.linalg.norm(vec, dim=-1) <= gs.EPS).all():
+            return None
+        with self._visualizer.viewer_lock:
+            return self._render_context.add(
+                CircularArrows(pos[:, None], vec[:, None], radius, tuple(color), is_shared=is_shared)
+            )
+
+    @gs.assert_built
     def draw_debug_frame(self, T, axis_length=1.0, origin_size=0.015, axis_radius=0.01, color=None):
         """
         Draws a 3-axis coordinate frame in the scene for visualization.
@@ -1667,8 +1701,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         objs : tuple of genesis.engine.render_context.Shape
             The debug objects to update, as returned by ``draw_debug_*`` methods. Only individual sphere, frame, mesh,
-            and arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``, ``draw_debug_mesh``, and
-            ``draw_debug_arrow`` respectively) are supported.
+            arrow, and circular arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``,
+            ``draw_debug_mesh``, ``draw_debug_arrow``, and ``draw_debug_circular_arrow`` respectively) are supported.
         poses : tuple of array_like, each of shape (4, 4)
             The new transformation matrices for each debug object, scale and shear included, one for every environment
             or one per rendered environment, an object drawn once for every environment taking a single one. An arrow
@@ -1684,7 +1718,7 @@ class Scene(BuildableMixin, RBC):
                     gs.raise_exception("A marker shared by every environment takes a single transform.")
                 if isinstance(marker, StaticMeshBatch) and len(marker) == 1:
                     marker.pos[:, 0], marker.quat[:, 0], marker.scale[:, 0] = gu.T_to_trans_quat_scale(poses_T)
-                elif isinstance(marker, Arrows) and marker.pos.shape[1] == 1:
+                elif isinstance(marker, (Arrows, CircularArrows)) and marker.pos.shape[1] == 1:
                     # The arrow keeps its length along the z axis of its new transform
                     marker.vec[:, 0] = poses_T[:, :3, 2] * torch.linalg.norm(marker.vec[:, 0], dim=-1, keepdim=True)
                     marker.pos[:, 0] = poses_T[:, :3, 3]

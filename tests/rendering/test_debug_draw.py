@@ -50,6 +50,11 @@ def test_draw_debug(renderer, show_viewer):
         vec=(0, 0.3, 0.8),
         color=(1, 0, 0),
     )
+    circular_arrow_obj = scene.draw_debug_circular_arrow(
+        pos=(0.3, -0.3, 0.3),
+        vec=(0.0, 0.0, 0.15),
+        color=(1, 0.5, 0, 1),
+    )
     scene.draw_debug_line(
         start=(0.7, -0.3, 0.7),
         end=(0.6, 0.2, 0.7),
@@ -87,7 +92,10 @@ def test_draw_debug(renderer, show_viewer):
     for i in range(2):
         poses[:, i] = gu.trans_quat_to_T(2.0 * (np.random.rand(2, 3) - 0.5), np.random.rand(2, 4))
         arrow_pose = gu.trans_quat_to_T(2.0 * (np.random.rand(3) - 0.5), np.random.rand(4))
-        scene.update_debug_objects([frame_obj, sphere_obj, arrow_obj], [*poses, arrow_pose])
+        circular_pose = gu.trans_quat_to_T(2.0 * (np.random.rand(3) - 0.5), np.random.rand(4))
+        scene.update_debug_objects(
+            [frame_obj, sphere_obj, arrow_obj, circular_arrow_obj], [*poses, arrow_pose, circular_pose]
+        )
         scene.visualizer.update()
         rgb_array, *_ = cam.render(rgb=True, depth=False, segmentation=False, colorize_seg=False, normal=False)
         rgb_array_flat = rgb_array.reshape((-1, 3)).astype(np.int32)
@@ -535,6 +543,13 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     )
     box = scene.add_entity(
         gs.morphs.Box(
+            pos=(-0.15, 0.0, 0.0),
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    box_torque = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.15, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
         ),
     )
@@ -547,9 +562,11 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     )
     scene.build(n_envs=2)
 
-    # A force pushes the box of the first environment alone over one step. Its arrow is drawn after the step, through
-    # the commands that follow, and is gone after a step without it.
+    # A force pushes the first box and a pure torque twists the second in the first environment alone over one step.
+    # Their linear and circular arrows are drawn after the step, through the commands that follow, and are gone after a
+    # step without them.
     box.base_link.apply_external_force((20.0, 0.0, 0.0), envs_idx=[0])
+    box_torque.base_link.apply_external_torque((0.0, 0.0, 20.0), envs_idx=[0])
     scene.step()
     box.control_dofs_force(0.0)
     for _ in range(2):
@@ -557,6 +574,90 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
         for rgb_env in rgb:
             assert rgb_array_to_png_bytes(rgb_env) == png_snapshot
         scene.step()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("renderer_type", [RENDERER_TYPE.RASTERIZER])
+def test_circular_arrows(renderer, png_snapshot, show_viewer):
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            constraint_solver=gs.constraint_solver.Newton,
+            friction_cone=gs.friction_cone.elliptic,
+            enable_torsional_friction=True,
+            enable_rolling_friction=True,
+            vis=gs.options.RigidVisOptions(
+                contact_force_scale=0.03,
+            ),
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -1.6, 0.8),
+            camera_lookat=(0.0, 0.0, 0.15),
+        ),
+        renderer=renderer,
+        show_viewer=show_viewer,
+    )
+    # Finite ground plane sized to sit inside the camera frustum for software renderer parity
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(1.6, 0.8),
+        ),
+        material=gs.materials.Rigid(
+            friction=0.1,
+            friction_torsional=0.30,
+            friction_rolling=0.30,
+        ),
+    )
+    sphere = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            pos=(-0.35, 0.0, 0.10),
+            radius=0.10,
+        ),
+        material=gs.materials.Rigid(
+            friction=0.1,
+            friction_torsional=0.30,
+            friction_rolling=0.30,
+        ),
+        visualize_contact=True,
+    )
+    box_imu = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.35, 0.0, 0.40),
+            size=(0.14, 0.14, 0.14),
+        ),
+    )
+    box_imu.add_sensor(
+        gs.sensors.IMU(
+            draw_debug=True,
+            debug_acc_scale=0.005,
+            debug_gyro_scale=0.015,
+            debug_mag_scale=0.05,
+        )
+    )
+    cam = scene.add_camera(
+        res=(320, 240),
+        pos=(0.0, -1.6, 0.8),
+        lookat=(0.0, 0.0, 0.15),
+        fov=45,
+        debug=True,
+    )
+    scene.build()
+
+    scene.draw_debug_circular_arrow(
+        pos=(0.0, 0.0, 0.35),
+        vec=(0.0, 0.0, 0.10),
+        color=(1.0, 0.2, 0.2, 1.0),
+    )
+    for _ in range(15):
+        scene.step()
+    sphere.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 25.0, 35.0])
+    box_imu.set_dofs_velocity([0.0, 0.0, 0.0, 2.0, -2.0, 8.0])
+    scene.step()
+
+    rgb, *_ = cam.render(rgb=True)
+    assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
 @pytest.mark.required

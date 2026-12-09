@@ -531,9 +531,9 @@ class IMU(RigidSensorOptionsMixin["IMUSensor"], SimpleSensorOptions["IMUSensor"]
     debug_acc_scale: float, optional
         The scale factor for the debug acceleration arrow. Defaults to 0.01.
     debug_gyro_color : array-like[float, float, float, float], optional
-        The rgba color of the debug gyroscope arrow. Defaults to (0.0, 1.0, 0.0, 0.6).
+        The rgba color of the debug gyroscope circular arrow. Defaults to (0.0, 1.0, 0.0, 0.6).
     debug_gyro_scale: float, optional
-        The scale factor for the debug gyroscope arrow. Defaults to 0.01.
+        The scale factor for the ring radius of the debug gyroscope circular arrow. Defaults to 0.01.
     debug_mag_color : array-like[float, float, float, float], optional
         The rgba color of the debug magnetometer arrow. Defaults to (0.0, 0.0, 1.0, 0.6).
     debug_mag_scale: float, optional
