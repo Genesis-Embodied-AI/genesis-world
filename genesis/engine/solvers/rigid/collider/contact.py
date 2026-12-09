@@ -159,18 +159,16 @@ def rotmatx(i0: int, i1: int, i2: int, matin: qd.types.matrix(3, 3), f0: int, f1
 
 
 @qd.func
-def func_collider_reset_env(i_b: int, collider_state: ColliderState, collider_config: qd.template()):
+def func_collider_reset_env(i_b: int, collider_state: ColliderState):
     """Drop what the collision detection of env i_b carries over from the previous steps.
 
     The cache of contact normals and penetrations warm-starts the next detection, which also runs as the first one.
     """
     collider_state.first_time[i_b] = True
 
-    # The contact cache is only held for the convex-convex pairs (see ContactCache in collider/data.py)
-    if qd.static(collider_config.has_non_box_plane_convex_convex):
-        for i_pair in range(collider_state.contact_cache.normal.shape[0]):
-            collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+    for i_pair in range(collider_state.contact_cache.normal.shape[0]):
+        collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
 
 
 @no_grad
@@ -179,12 +177,11 @@ def collider_kernel_reset(
     envs_idx: qd.types.ndarray(),
     collider_state: ColliderState,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_collider_reset_env(i_b, collider_state, collider_config)
+        func_collider_reset_env(i_b, collider_state)
 
 
 @no_grad
@@ -195,23 +192,16 @@ def collider_kernel_masked_reset(
     contact_cache_normal: qd.Tensor,
     contact_cache_penetration: qd.Tensor,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
 ):
-    if qd.static(collider_config.has_non_box_plane_convex_convex):
-        # The contact cache is env-first (see Collider._init_collision_fields), so running i_b outer keeps the mask
-        # test warp-uniform, writes each masked environment's pairs contiguously, and folds first_time into one launch.
-        qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b, i_pair in qd.ndrange(envs_mask.shape[0], contact_cache_normal.shape[0]):
-            if envs_mask[i_b]:
-                if i_pair == 0:
-                    first_time[i_b] = True
-                contact_cache_normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                contact_cache_penetration[i_pair, i_b] = 0.0
-    else:
-        qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b in range(envs_mask.shape[0]):
-            if envs_mask[i_b]:
+    # The contact cache is env-first (see Collider._init_collision_fields), so running i_b outer keeps the mask
+    # test warp-uniform, writes each masked environment's pairs contiguously, and folds first_time into one launch.
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b, i_pair in qd.ndrange(envs_mask.shape[0], contact_cache_normal.shape[0]):
+        if envs_mask[i_b]:
+            if i_pair == 0:
                 first_time[i_b] = True
+            contact_cache_normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            contact_cache_penetration[i_pair, i_b] = 0.0
 
 
 @qd.func
@@ -369,14 +359,13 @@ def kernel_collider_clear(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
     reset_warm_start: qd.template(),
 ):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         if qd.static(reset_warm_start):
-            func_collider_reset_env(i_b, collider_state, collider_config)
+            func_collider_reset_env(i_b, collider_state)
         func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
         # Only the contacts of the sleepers remain listed, so their links alone keep a contact force
         for i_l in range(dyn_state.links.contact_force.shape[0]):
@@ -392,14 +381,13 @@ def kernel_masked_collider_clear(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    collider_config: qd.template(),
     reset_warm_start: qd.template(),
 ):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
             if qd.static(reset_warm_start):
-                func_collider_reset_env(i_b, collider_state, collider_config)
+                func_collider_reset_env(i_b, collider_state)
             func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             # See 'kernel_collider_clear'
             for i_l in range(dyn_state.links.contact_force.shape[0]):
@@ -449,6 +437,53 @@ def collider_kernel_get_contacts(
                 fout[i_c, 7 + j] = collider_state.contact_data.force[i_col, i_b][j]
                 if qd.static(rigid_config.enable_torsional_friction):
                     fout[i_c, 10 + j] = collider_state.contact_data.torque[i_col, i_b][j]
+
+
+@no_grad
+@qd.kernel(fastcache=True)
+def collider_kernel_get_contact_points_padded(
+    iout: qd.types.ndarray(ndim=3),
+    penetration: qd.types.ndarray(ndim=2),
+    vout: qd.types.ndarray(ndim=4),
+    collider_state: ColliderState,
+    rigid_config: qd.template(),
+):
+    """Gather the live contact points of each environment into fixed-capacity padded buffers."""
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b in range(collider_state.n_contacts.shape[0]):
+        for i_c in range(collider_state.n_contacts[i_b]):
+            i_col = collider_state.contact_sort_idx[i_c, i_b]
+            iout[0, i_b, i_c] = collider_state.contact_data.link_a[i_col, i_b]
+            iout[1, i_b, i_c] = collider_state.contact_data.link_b[i_col, i_b]
+            iout[2, i_b, i_c] = collider_state.contact_data.geom_a[i_col, i_b]
+            iout[3, i_b, i_c] = collider_state.contact_data.geom_b[i_col, i_b]
+            penetration[i_b, i_c] = collider_state.contact_data.penetration[i_col, i_b]
+            pos = collider_state.contact_data.pos[i_col, i_b]
+            normal = collider_state.contact_data.normal[i_col, i_b]
+            for j in qd.static(range(3)):
+                vout[0, i_b, i_c, j] = pos[j]
+                vout[1, i_b, i_c, j] = normal[j]
+
+
+@no_grad
+@qd.kernel(fastcache=True)
+def collider_kernel_get_contact_forces_padded(
+    vout: qd.types.ndarray(ndim=4),
+    collider_state: ColliderState,
+    rigid_config: qd.template(),
+):
+    """Gather the live contact forces (and torques) of each environment into a fixed-capacity padded buffer."""
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b in range(collider_state.n_contacts.shape[0]):
+        for i_c in range(collider_state.n_contacts[i_b]):
+            i_col = collider_state.contact_sort_idx[i_c, i_b]
+            force = collider_state.contact_data.force[i_col, i_b]
+            for j in qd.static(range(3)):
+                vout[0, i_b, i_c, j] = force[j]
+            if qd.static(rigid_config.enable_torsional_friction):
+                torque = collider_state.contact_data.torque[i_col, i_b]
+                for j in qd.static(range(3)):
+                    vout[1, i_b, i_c, j] = torque[j]
 
 
 @qd.func
