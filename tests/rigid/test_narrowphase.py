@@ -326,17 +326,6 @@ def scene_add_sphere(tmp_path: Path, scene: gs.Scene, radius: float) -> "RigidEn
     return cast("RigidEntity", entity_sphere)
 
 
-def scene_add_capsule(scene: gs.Scene, half_length: float, radius: float) -> "RigidEntity":
-    entity_capsule = scene.add_entity(
-        gs.morphs.Capsule(
-            height=2.0 * half_length,
-            radius=radius,
-        ),
-        visualize_contact=True,
-    )
-    return cast("RigidEntity", entity_capsule)
-
-
 class AnalyticalVsGJKSceneCreator:
     def __init__(self, monkeypatch, build_scene: Callable, tmp_path: Path, show_viewer: bool) -> None:
         self.monkeypatch = monkeypatch
@@ -863,9 +852,25 @@ def test_analytical_vs_gjk(backend, monkeypatch, tmp_path: Path, show_viewer: bo
 
     def build_scene(scene: gs.Scene, tmp_path: Path, entities: list) -> None:
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_radius))
-        entities.append(scene_add_capsule(scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(
+            scene.add_entity(
+                gs.morphs.Capsule(
+                    height=2.0 * capsule_half_length,
+                    radius=capsule_radius,
+                ),
+                visualize_contact=True,
+            )
+        )
         entities.append(scene_add_sphere(tmp_path, scene, radius=sphere_b_radius))
-        entities.append(scene_add_capsule(scene, half_length=capsule_half_length, radius=capsule_radius))
+        entities.append(
+            scene.add_entity(
+                gs.morphs.Capsule(
+                    height=2.0 * capsule_half_length,
+                    radius=capsule_radius,
+                ),
+                visualize_contact=True,
+            )
+        )
         entities.append(scene_add_box(tmp_path, scene, size=box_size))
         scene.build()
 
@@ -1009,8 +1014,20 @@ def test_split_vs_monolithic_narrowphase(
         ),
         show_viewer=show_viewer,
     )
-    capsule_a = scene_add_capsule(scene, half_length=half_length, radius=radius)
-    capsule_b = scene_add_capsule(scene, half_length=half_length, radius=radius)
+    capsule_a = scene.add_entity(
+        gs.morphs.Capsule(
+            height=2.0 * half_length,
+            radius=radius,
+        ),
+        visualize_contact=True,
+    )
+    capsule_b = scene.add_entity(
+        gs.morphs.Capsule(
+            height=2.0 * half_length,
+            radius=radius,
+        ),
+        visualize_contact=True,
+    )
     box = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
