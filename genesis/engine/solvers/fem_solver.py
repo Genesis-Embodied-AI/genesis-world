@@ -1995,28 +1995,23 @@ def func_build_coarse(
                     if not is_free[i_k]:
                         force_k = qd.Vector.zero(gs.qd_float, 3)
                     torque_k = d[:, i_k].cross(force_k)
-                    for j_c in qd.static(range(fem_config.max_entity_clusters)):
-                        if i_c_k - i_c_start == j_c:
-                            for i_x in qd.static(range(3)):
-                                column[6 * j_c + i_x] = column[6 * j_c + i_x] + force_k[i_x]
-                                column[6 * j_c + 3 + i_x] = column[6 * j_c + 3 + i_x] + torque_k[i_x]
+                    j_c = i_c_k - i_c_start
+                    for i_x in qd.static(range(3)):
+                        column[6 * j_c + i_x] = column[6 * j_c + i_x] + force_k[i_x]
+                        column[6 * j_c + 3 + i_x] = column[6 * j_c + 3 + i_x] + torque_k[i_x]
         if qd.static(not is_serial):
-            for i_r in qd.static(range(n_rows_max)):
+            for i_r in range(n_rows):
                 column[i_r] = su.qd_block_sum(column[i_r])
         if i_lane == 0:
             i_d = 6 * (i_c - i_c_start) + i_a
-            diag = gs.qd_float(0.0)
-            for i_r in qd.static(range(n_rows_max)):
-                if i_r == i_d:
-                    diag = column[i_r]
+            diag = column[i_d]
             scale = gs.qd_float(0.0)
             if diag > 0.0:
                 scale = 1.0 / qd.sqrt(diag)
             fem_state.coarse_solve.scale[6 * i_c + i_a, i_b] = scale
             i_entry = fem_info.coarse_entities_entry_start[i_ent] + i_d * n_rows
-            for i_r in qd.static(range(n_rows_max)):
-                if i_r < n_rows:
-                    fem_state.coarse_solve.matrix[i_entry + i_r, i_b] = qd.cast(scale * column[i_r], qd.f32)
+            for i_r in range(n_rows):
+                fem_state.coarse_solve.matrix[i_entry + i_r, i_b] = qd.cast(scale * column[i_r], qd.f32)
 
     # The elimination of the matrix of each entity in the shared memory of a block on GPU, a local matrix on CPU (see
     # 'func_coarse_eliminate')
