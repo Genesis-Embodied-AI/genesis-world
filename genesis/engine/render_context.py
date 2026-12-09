@@ -493,6 +493,27 @@ class Arrows(Shape):
 
 
 @dataclass(frozen=True, eq=False)
+class CircularArrows(Shape):
+    """Circular arrows revolving around an axis in each environment.
+
+    Each arrow lies in the plane perpendicular to its vector, sweeping counterclockwise around it (right-hand rule) at a
+    ring radius equal to the norm of the vector, with a translucent cylinder marking the axis. An arrow of zero vector
+    is left out, which pads the environments holding fewer arrows.
+    """
+
+    pos: torch.Tensor = dataclasses.field(metadata=PER_ENV)
+    """The center of each circular arrow in each environment."""
+    vec: torch.Tensor = dataclasses.field(metadata=PER_ENV)
+    """The axis of each circular arrow in each environment, whose norm is its ring radius."""
+    tube_ratio: float = 0.12
+    """The ratio of the tube cross-section radius to the ring radius."""
+    color: "UnitIntervalVec4Type | torch.Tensor" = (1.0, 0.0, 0.0, 1.0)
+    """The RGBA color, one for every circular arrow or one per circular arrow."""
+    is_active: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """Whether each circular arrow is drawn in each environment, None for all of them."""
+
+
+@dataclass(frozen=True, eq=False)
 class Lines(Shape):
     """Lines in each environment.
 

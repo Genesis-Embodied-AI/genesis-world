@@ -267,6 +267,8 @@ def func_collider_clear_env(
                         collider_state.contact_data.friction_rolling[n_hib, i_b] = collider_state.contact_data.friction_rolling[i_c, i_b]
                         collider_state.contact_data.sol_params[n_hib, i_b] = collider_state.contact_data.sol_params[i_c, i_b]
                         collider_state.contact_data.force[n_hib, i_b] = collider_state.contact_data.force[i_c, i_b]
+                        if qd.static(rigid_config.enable_torsional_friction):
+                            collider_state.contact_data.torque[n_hib, i_b] = collider_state.contact_data.torque[i_c, i_b]
                         collider_state.contact_data.link_a[n_hib, i_b] = collider_state.contact_data.link_a[i_c, i_b]
                         collider_state.contact_data.link_b[n_hib, i_b] = collider_state.contact_data.link_b[i_c, i_b]
                         # fmt: on
@@ -294,6 +296,8 @@ def func_collider_clear_env(
             collider_state.contact_data.pos[i_c, i_b] = qd.Vector.zero(gs.qd_float, 3)
             collider_state.contact_data.normal[i_c, i_b] = qd.Vector.zero(gs.qd_float, 3)
             collider_state.contact_data.force[i_c, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            if qd.static(rigid_config.enable_torsional_friction):
+                collider_state.contact_data.torque[i_c, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     if qd.static(rigid_config.use_hibernation):
         collider_state.n_contacts[i_b] = collider_state.n_contacts_hibernated[i_b]
@@ -417,6 +421,8 @@ def collider_kernel_get_contacts(
                 fout[i_c, 1 + j] = collider_state.contact_data.pos[i_col, i_b][j]
                 fout[i_c, 4 + j] = collider_state.contact_data.normal[i_col, i_b][j]
                 fout[i_c, 7 + j] = collider_state.contact_data.force[i_col, i_b][j]
+                if qd.static(rigid_config.enable_torsional_friction):
+                    fout[i_c, 10 + j] = collider_state.contact_data.torque[i_col, i_b][j]
 
 
 @qd.func

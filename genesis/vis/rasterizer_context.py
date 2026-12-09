@@ -13,6 +13,7 @@ import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.render_context import (
     Arrows,
+    CircularArrows,
     DynamicMesh,
     Frames,
     Lines,
@@ -774,7 +775,7 @@ class RasterizerContext(BuildableMixin):
                     primitive = node.mesh.primitives[0]
                     primitive.poses = gu.trans_to_T(pos)
                     self.jit.update_poses((primitive,), primitive.poses[np.newaxis])
-        elif isinstance(shape, (Frames, Arrows, Lines)):
+        elif isinstance(shape, (Frames, Arrows, CircularArrows, Lines)):
             if isinstance(shape, Frames):
                 # The transforms of the instances of each node drawing the frames: one node per frame holding one
                 # instance per rendered environment when they are drawn apart, a single node holding every frame of
@@ -784,6 +785,14 @@ class RasterizerContext(BuildableMixin):
                     self._read(shape.pos, shape_nodes, arrays_host), self._read(shape.quat, shape_nodes, arrays_host)
                 )
                 nodes_T[..., :3, :3] *= shape.length
+            elif isinstance(shape, CircularArrows):
+                # The unit circular arrow and its axis cylinder scale uniformly by the norm of the vector, keeping the
+                # ring and arrowhead proportions fixed across magnitudes and collapsing to a point at zero.
+                centers = self._read(shape.pos, shape_nodes, arrays_host)
+                vecs = self._read(shape.vec, shape_nodes, arrays_host)
+                R = gu.z_up_to_R(vecs.astype(np.float32))
+                R *= np.linalg.norm(vecs, axis=-1)[..., None, None]
+                nodes_T = gu.trans_R_to_T(centers.astype(np.float32), R)
             else:
                 # The transform placing the unit mesh of each element in each rendered environment: the unit mesh
                 # stretched along its z axis by the length of the element and across by its radius gives the mesh of
@@ -819,6 +828,20 @@ class RasterizerContext(BuildableMixin):
                     nodes.append(
                         self.add_node(pyrender.Mesh.from_trimesh(mesh, poses=frame_T, is_marker=True, envs=envs_mask))
                     )
+            elif is_new and isinstance(shape, CircularArrows):
+                # Separate nodes for the ring and the translucent axis cylinder keep opaque rings in the opaque pass
+                colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color).tolist()
+                envs_mask = self._get_envs_mask(shape_nodes)
+                for i_e, element_T in enumerate(nodes_T):
+                    color = shape.color if colors is None else tuple(colors[i_e])
+                    ring_mesh = mu.create_circular_arrow(radius=1.0, tube_radius=shape.tube_ratio, color=color)
+                    axis_color = (*color[:3], 0.35 * color[3])
+                    axis_mesh = mu.create_cylinder(
+                        radius=0.35 * shape.tube_ratio, height=2.4, sections=12, color=axis_color
+                    )
+                    for mesh in (ring_mesh, axis_mesh):
+                        mesh_node = pyrender.Mesh.from_trimesh(mesh, poses=element_T, is_marker=True, envs=envs_mask)
+                        nodes.append(self.add_node(mesh_node))
             elif is_new:
                 # One node per element, holding one instance per rendered environment of the unit mesh it stretches
                 colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color).tolist()
@@ -832,6 +855,12 @@ class RasterizerContext(BuildableMixin):
                         mesh.apply_translation((0.0, 0.0, 0.5))
                     mesh_node = pyrender.Mesh.from_trimesh(mesh, poses=element_T, is_marker=True, envs=envs_mask)
                     nodes.append(self.add_node(mesh_node))
+            elif isinstance(shape, CircularArrows):
+                for i_e, node_T in enumerate(nodes_T):
+                    for node in (nodes[2 * i_e], nodes[2 * i_e + 1]):
+                        primitive = node.mesh.primitives[0]
+                        primitive.poses = node_T
+                        self.jit.update_poses((primitive,), node_T[np.newaxis])
             else:
                 for node, node_T in zip(nodes, nodes_T):
                     primitive = node.mesh.primitives[0]

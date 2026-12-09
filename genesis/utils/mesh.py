@@ -1638,6 +1638,73 @@ def create_arrow(
     return mesh
 
 
+def create_circular_arrow(
+    radius=1.0,
+    tube_radius=0.12,
+    arc_angle=1.55 * np.pi,
+    head_length_ratio=3.5,
+    head_radius_ratio=2.2,
+    color=(1.0, 1.0, 1.0, 1.0),
+    arc_sections=32,
+    tube_sections=16,
+):
+    """Create a circular arrow revolving counterclockwise around +Z in the XY plane (right-hand rule)."""
+    thetas = np.linspace(0.0, arc_angle, arc_sections + 1)
+    phis = np.linspace(0.0, 2.0 * np.pi, tube_sections, endpoint=False)
+    cos_t, sin_t = np.cos(thetas)[:, None], np.sin(thetas)[:, None]
+    cos_p, sin_p = np.cos(phis)[None, :], np.sin(phis)[None, :]
+
+    ring_r = radius + tube_radius * cos_p
+    z_tube = np.broadcast_to(tube_radius * sin_p, (len(thetas), tube_sections))
+    tube_verts = np.stack((ring_r * cos_t, ring_r * sin_t, z_tube), axis=-1).reshape((-1, 3))
+
+    i_ring = np.arange(arc_sections)[:, None]
+    i_seg = np.arange(tube_sections)[None, :]
+    i_seg_next = (i_seg + 1) % tube_sections
+    v00 = i_ring * tube_sections + i_seg
+    v10 = (i_ring + 1) * tube_sections + i_seg
+    v11 = (i_ring + 1) * tube_sections + i_seg_next
+    v01 = i_ring * tube_sections + i_seg_next
+    tube_faces = np.concatenate(
+        (np.stack((v00, v10, v11), axis=-1).reshape((-1, 3)), np.stack((v00, v11, v01), axis=-1).reshape((-1, 3))),
+        axis=0,
+    )
+
+    # Cap the start of the tube at theta = 0; the end meets the base of the arrowhead cone
+    cap_center_idx = len(tube_verts)
+    cap_center = np.array([[radius, 0.0, 0.0]])
+    cap_faces = np.stack(
+        (
+            np.full(tube_sections, cap_center_idx),
+            np.arange(tube_sections),
+            (np.arange(tube_sections) + 1) % tube_sections,
+        ),
+        axis=-1,
+    )
+    body_verts = np.vstack((tube_verts, cap_center))
+    body_faces = np.vstack((tube_faces, cap_faces))
+
+    # Place the arrowhead cone at theta = arc_angle pointing along the counterclockwise tangent
+    head = create_cone(
+        tube_radius * head_radius_ratio, tube_radius * head_length_ratio, sections=tube_sections, color=color
+    )
+    cos_end, sin_end = np.cos(arc_angle), np.sin(arc_angle)
+    R_head = np.array(
+        (
+            (0.0, cos_end, -sin_end),
+            (0.0, sin_end, cos_end),
+            (1.0, 0.0, 0.0),
+        )
+    )
+    head_verts = head.vertices @ R_head.T + np.array((radius * cos_end, radius * sin_end, 0.0))
+
+    vertices = np.vstack((body_verts, head_verts))
+    faces = np.vstack((body_faces, head.faces + len(body_verts)))
+    visual = trimesh.visual.ColorVisuals()
+    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    return trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+
+
 def create_line(start, end, radius=0.002, color=(1.0, 1.0, 1.0, 1.0), sections=12):
     vec = end - start
     length = np.linalg.norm(vec)

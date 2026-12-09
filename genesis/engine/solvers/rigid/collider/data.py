@@ -33,6 +33,8 @@ SPLIT_NARROWPHASE = "split_narrowphase"
 PERTURBED_SLOTS = "perturbed_slots"
 # The scratch of the link-pair contact pruning, read by the threads of the block running an environment
 PRUNING = "pruning"
+# The contact torque, solved when torsional or rolling friction is enabled
+CONTACT_TORQUE = "contact_torque"
 
 
 class ContactData(
@@ -59,6 +61,12 @@ class ContactData(
     link_a: qd.Tensor = field(int)
     link_b: qd.Tensor = field(int)
     pair_idx: qd.Tensor = field(int)
+    # The contact torque from torsional and rolling friction is solved from the velocities as well
+    torque: qd.Tensor = field(
+        (float, 3),
+        invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
+        labels=CONTACT_TORQUE,
+    )
 
 
 class DiffContactInput(Data, kind=DataKind.SCRATCH):
