@@ -3482,6 +3482,8 @@ def kernel_substep_post(
 
 # The colors of the arrows of the force and of the normal of a contact
 CONTACT_FORCE_COLOR = (0.0, 0.9, 0.8, 1.0)
+# Torques scale down relative to linear forces so their circular arrows stay close to their link or contact point
+TORQUE_SCALE = 0.4
 # The color and the radius of the arrows of the external forces, which stand out of those of the contacts
 EXTERNAL_FORCE_COLOR = (1.0, 0.85, 0.0, 1.0)
 EXTERNAL_FORCE_RADIUS = 0.006
@@ -3878,7 +3880,9 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 )
             if self._external_torques_marker is not None:
                 self._external_torques_marker.pos[envs_idx] = axis_pos
-                self._external_torques_marker.vec[envs_idx] = torque_free * solver.options.vis.contact_force_scale
+                self._external_torques_marker.vec[envs_idx] = torque_free * (
+                    solver.options.vis.contact_force_scale * TORQUE_SCALE
+                )
                 self._external_torques_marker.is_active[envs_idx] = is_torque_active
                 markers.append(self._external_torques_marker)
             if (
@@ -3983,7 +3987,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                     marker.is_active[:] = is_active
                 if has_torques:
                     # Split contact torque into torsion around the normal and rolling in the tangent plane
-                    torque_a = -contacts["torque"] * solver.options.vis.contact_force_scale
+                    torque_a = -contacts["torque"] * (solver.options.vis.contact_force_scale * TORQUE_SCALE)
                     normal = contacts["normal"]
                     torque_torsion = (torque_a * normal).sum(dim=-1, keepdim=True) * normal
                     torque_rolling = torque_a - torque_torsion

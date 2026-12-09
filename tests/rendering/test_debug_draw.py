@@ -566,7 +566,7 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     # Their linear and circular arrows are drawn after the step, through the commands that follow, and are gone after a
     # step without them.
     box.base_link.apply_external_force((20.0, 0.0, 0.0), envs_idx=[0])
-    box_torque.base_link.apply_external_torque((0.0, 0.0, 12.0), envs_idx=[0])
+    box_torque.base_link.apply_external_torque((0.0, 0.0, 20.0), envs_idx=[0])
     scene.step()
     box.control_dofs_force(0.0)
     for _ in range(2):

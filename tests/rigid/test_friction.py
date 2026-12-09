@@ -601,7 +601,12 @@ def test_torsional_friction_spin_down_rate(friction_cone, n_envs, show_viewer):
             spin_down_rate = friction_torsional * GRAVITY / (0.4 * RADIUS**2)
             assert_allclose(spin_down, spin_down_rate * 10 * DT, rtol=0.05, atol=1e-3)
         contacts = sphere.get_contacts()
-        valid = contacts["valid_mask"] if n_envs > 0 else slice(None)
+        if n_envs > 0:
+            valid = contacts["valid_mask"]
+            assert valid.any(dim=1).all()
+        else:
+            valid = slice(None)
+            assert len(contacts["torque_a"]) > 0
         torque_a, torque_b = contacts["torque_a"][valid], contacts["torque_b"][valid]
         assert_equal(torque_a, -torque_b)
         torque_sphere = torch.where((contacts["geom_a"][valid] == sphere.geom_start)[..., None], torque_a, torque_b)
@@ -708,7 +713,12 @@ def test_rolling_friction_deceleration_rate(friction_cone, n_envs, show_viewer):
             deceleration = (5.0 / 7.0) * friction_rolling * GRAVITY / RADIUS
             assert_allclose(slow_down, deceleration * 10 * DT, rtol=0.05, atol=1e-3)
         contacts = sphere.get_contacts()
-        valid = contacts["valid_mask"] if n_envs > 0 else slice(None)
+        if n_envs > 0:
+            valid = contacts["valid_mask"]
+            assert valid.any(dim=1).all()
+        else:
+            valid = slice(None)
+            assert len(contacts["torque_a"]) > 0
         torque_a, torque_b = contacts["torque_a"][valid], contacts["torque_b"][valid]
         assert_equal(torque_a, -torque_b)
         torque_sphere = torch.where((contacts["geom_a"][valid] == sphere.geom_start)[..., None], torque_a, torque_b)

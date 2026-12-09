@@ -5981,7 +5981,7 @@ def func_solve_body_monolith(dyn_state, constraint_state, dyn_info, rigid_info, 
 
 
 @qd.func
-def func_contact_constraint_force(
+def func_contact_constraint_wrench(
     i_c: int,
     i_b: int,
     n_first_contact: int,
@@ -5989,7 +5989,7 @@ def func_contact_constraint_force(
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
-    """Compute the linear force and angular torque of an awake contact from the solved forces of its constraint rows.
+    """Compute the wrench (linear force plus angular torque) of an awake contact from its solved constraint rows.
 
     The contact sits at position i_c of the contacts of env i_b. The rows of the awake contacts follow the equality and
     frictionloss constraints in contact order, past the first n_first_contact contacts, which belong to sleepers and
@@ -6031,24 +6031,14 @@ def func_contact_constraint_force(
                 force = force - contact_data_normal * constraint_state.efc_force[base + i_dir, i_b]
             friction_torsional = collider_state.contact_data.friction_torsional[i_col, i_b]
             if friction_torsional > 0.0:
-                torque = torque + (
-                    friction_torsional
-                    * (constraint_state.efc_force[base + 5, i_b] - constraint_state.efc_force[base + 4, i_b])
-                    * contact_data_normal
-                )
+                f_torsion = constraint_state.efc_force[base + 5, i_b] - constraint_state.efc_force[base + 4, i_b]
+                torque = torque + (friction_torsional * f_torsion) * contact_data_normal
         if qd.static(rigid_config.enable_rolling_friction):
             friction_rolling = collider_state.contact_data.friction_rolling[i_col, i_b]
             if friction_rolling > 0.0:
-                torque = torque + (
-                    friction_rolling
-                    * (constraint_state.efc_force[base + 7, i_b] - constraint_state.efc_force[base + 6, i_b])
-                    * d1
-                )
-                torque = torque + (
-                    friction_rolling
-                    * (constraint_state.efc_force[base + 9, i_b] - constraint_state.efc_force[base + 8, i_b])
-                    * d2
-                )
+                f_roll1 = constraint_state.efc_force[base + 7, i_b] - constraint_state.efc_force[base + 6, i_b]
+                f_roll2 = constraint_state.efc_force[base + 9, i_b] - constraint_state.efc_force[base + 8, i_b]
+                torque = torque + (friction_rolling * f_roll1) * d1 + (friction_rolling * f_roll2) * d2
     return force, torque
 
 
@@ -6078,7 +6068,7 @@ def func_update_contact_force(
             n_first_contact = collider_state.n_contacts_hibernated[i_b]
             for i_c in range(n_first_contact, collider_state.n_contacts[i_b]):
                 i_col = collider_state.contact_sort_idx[i_c, i_b]
-                force, torque = func_contact_constraint_force(
+                force, torque = func_contact_constraint_wrench(
                     i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
                 )
                 collider_state.contact_data.force[i_col, i_b] = force
@@ -6092,7 +6082,7 @@ def func_update_contact_force(
             n_first_contact = collider_state.n_contacts_hibernated[i_b]
             if i_c >= n_first_contact and i_c < collider_state.n_contacts[i_b]:
                 i_col = collider_state.contact_sort_idx[i_c, i_b]
-                force, torque = func_contact_constraint_force(
+                force, torque = func_contact_constraint_wrench(
                     i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
                 )
                 collider_state.contact_data.force[i_col, i_b] = force

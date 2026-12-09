@@ -1638,11 +1638,15 @@ def create_arrow(
     return mesh
 
 
+ARROW_HEAD_RADIUS_RATIO = 2.0
+ARROW_HEAD_LENGTH_RATIO = 6.0
+
+
 @lru_cache(maxsize=32)
 def _create_circular_arrow_template(
     arc_angle=1.6 * np.pi,
-    head_r_ratio=2.0,
-    head_l_ratio=6.0,
+    head_r_ratio=ARROW_HEAD_RADIUS_RATIO,
+    head_l_ratio=ARROW_HEAD_LENGTH_RATIO,
     arc_sections=32,
     tube_sections=12,
 ):
@@ -1711,8 +1715,8 @@ def create_circular_arrow(
     radius=1.0,
     tube_radius=0.02,
     arc_angle=1.6 * np.pi,
-    head_r_ratio=2.0,
-    head_l_ratio=6.0,
+    head_r_ratio=ARROW_HEAD_RADIUS_RATIO,
+    head_l_ratio=ARROW_HEAD_LENGTH_RATIO,
     color=(1.0, 1.0, 1.0, 1.0),
     arc_sections=32,
     tube_sections=12,
@@ -1726,9 +1730,77 @@ def create_circular_arrow(
         tube_sections=tube_sections,
     )
     vertices = radius * ring_centers + tube_radius * tube_offsets
-    visual = trimesh.visual.ColorVisuals()
-    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    visual = trimesh.visual.ColorVisuals(vertex_colors=np.tile(color_f32_to_u8(color), (len(vertices), 1)))
     return trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+
+
+def transform_arrows_verts(starts, vecs, radii, is_active=None):
+    """Build batched world vertices and faces for straight arrows with length-independent arrowheads.
+
+    Parameters
+    ----------
+    starts : np.ndarray, shape (n_envs, n_arrows, 3)
+        Start positions of the arrows.
+    vecs : np.ndarray, shape (n_envs, n_arrows, 3)
+        Vectors from the start to the tip of each arrow.
+    radii : np.ndarray, shape (n_envs, n_arrows)
+        Shaft cross-section radii in meters.
+    is_active : np.ndarray | None, shape (n_envs, n_arrows)
+        Optional boolean activity mask. Inactive or zero-length arrows are placed out of sight.
+    """
+    cyl_verts_unit, cyl_faces_unit, _ = _create_unit_cylinder_impl(sections=12)
+    cone_verts_unit, cone_faces_unit, _ = _create_unit_cone_impl(sections=12)
+    cyl_verts_unit = cyl_verts_unit.astype(np.float32, copy=True)
+    cyl_verts_unit[:, 2] += 0.5
+    cone_verts_unit = cone_verts_unit.astype(np.float32, copy=False)
+
+    n_envs, n_arrows = starts.shape[:2]
+    vecs_f32 = vecs.astype(np.float32, copy=False)
+    lengths = np.linalg.norm(vecs_f32, axis=-1)
+    active = lengths > gs.EPS
+    if is_active is not None:
+        active = active & is_active
+
+    r = radii.astype(np.float32, copy=False)
+    l_head_nom = ARROW_HEAD_LENGTH_RATIO * r
+    l_head = np.minimum(l_head_nom, 0.5 * lengths)
+    head_scale = np.where(l_head_nom > gs.EPS, l_head / np.maximum(l_head_nom, gs.EPS), np.float32(0.0))
+    r_head = ARROW_HEAD_RADIUS_RATIO * r * head_scale
+    r_body = r * head_scale
+    l_body = lengths - l_head
+
+    # Collapse inactive arrows to zero size at an active arrow's start so bounds and centroids stay invariant to
+    # buffer padding; move to nowhere only when the whole environment has no active arrows.
+    l_body_g = np.where(active, l_body, np.float32(0.0))
+    l_head_g = np.where(active, l_head, np.float32(0.0))
+    r_body_g = np.where(active, r_body, np.float32(0.0))
+    r_head_g = np.where(active, r_head, np.float32(0.0))
+    starts_f32 = starts.astype(np.float32, copy=False)
+    fallback_pos = np.where(
+        active.any(axis=1)[:, None],
+        starts_f32[np.arange(n_envs), np.argmax(active, axis=1)],
+        gu.nowhere().astype(np.float32),
+    )
+    starts_g = np.where(active[..., None], starts_f32, fallback_pos[:, None, :])
+    R = gu.z_up_to_R(vecs_f32)
+    RT = R.swapaxes(-1, -2)
+
+    body_scale = np.stack((r_body_g, r_body_g, l_body_g), axis=-1)
+    body_local = body_scale[..., None, :] * cyl_verts_unit
+
+    head_scale_xyz = np.stack((r_head_g, r_head_g, l_head_g), axis=-1)
+    head_local = head_scale_xyz[..., None, :] * cone_verts_unit
+    head_local[..., 2] += l_body_g[..., None]
+
+    arrow_local = np.concatenate((body_local, head_local), axis=-2)
+    verts = (arrow_local @ RT + starts_g[..., None, :]).reshape((n_envs, -1, 3))
+
+    n_cyl = len(cyl_verts_unit)
+    n_verts_arrow = n_cyl + len(cone_verts_unit)
+    arrow_faces_unit = np.vstack((cyl_faces_unit, cone_faces_unit + n_cyl)).astype(np.int32, copy=False)
+    offsets = (np.arange(n_arrows, dtype=np.int32) * n_verts_arrow)[:, None, None]
+    faces = (arrow_faces_unit[None] + offsets).reshape((-1, 3))
+    return verts, faces
 
 
 def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
@@ -1757,10 +1829,17 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
         active = active & is_active
 
     r_eff = np.minimum(radii.astype(np.float32, copy=False), 0.15 * norms)
-    # Keep inactive arrows at tiny non-zero size out of sight so vertex normals stay finite
-    norms_g = np.where(active, norms, np.float32(1e-6))
-    r_g = np.where(active, r_eff, np.float32(1e-7))
-    centers_g = np.where(active[..., None], centers.astype(np.float32, copy=False), gu.nowhere().astype(np.float32))
+    # Collapse inactive arrows to zero size at an active arrow's center so bounds and centroids stay invariant to
+    # buffer padding; move to nowhere only when the whole environment has no active arrows.
+    norms_g = np.where(active, norms, np.float32(0.0))
+    r_g = np.where(active, r_eff, np.float32(0.0))
+    centers_f32 = centers.astype(np.float32, copy=False)
+    fallback_pos = np.where(
+        active.any(axis=1)[:, None],
+        centers_f32[np.arange(n_envs), np.argmax(active, axis=1)],
+        gu.nowhere().astype(np.float32),
+    )
+    centers_g = np.where(active[..., None], centers_f32, fallback_pos[:, None, :])
     R = gu.z_up_to_R(vecs_f32)
     RT = R.swapaxes(-1, -2)
 
@@ -1771,12 +1850,9 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
     axis_local = axis_scale[..., None, :] * axis_verts_unit
     axis_verts = (axis_local @ RT + centers_g[..., None, :]).reshape((n_envs, -1, 3))
 
-    ring_faces = (
-        ring_faces_unit[None] + (np.arange(n_arrows, dtype=np.int32) * len(ring_centers))[:, None, None]
-    ).reshape((-1, 3))
-    axis_faces = (
-        axis_faces_unit[None] + (np.arange(n_arrows, dtype=np.int32) * len(axis_verts_unit))[:, None, None]
-    ).reshape((-1, 3))
+    arrow_idx = np.arange(n_arrows, dtype=np.int32)[:, None, None]
+    ring_faces = (ring_faces_unit[None] + arrow_idx * len(ring_centers)).reshape((-1, 3))
+    axis_faces = (axis_faces_unit[None] + arrow_idx * len(axis_verts_unit)).reshape((-1, 3))
     return ring_verts, axis_verts, ring_faces, axis_faces
 
 

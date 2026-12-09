@@ -455,7 +455,8 @@ class RigidVisOptions(KinematicVisOptions):
     external_forces : bool, optional
         Whether to draw the external wrenches applied to each link over the last step (see
         ``RigidLink.apply_external_wrench``) as yellow arrows for linear forces and yellow circular arrows for torques,
-        scaled as the contact forces, placed along each force's line of action. Defaults to True.
+        scaled as the contact forces, placed along each force's line of action or at the link's position for a pure
+        torque. Defaults to True.
     collision_wireframe : bool, optional
         Whether the debug views draw the edges of the triangles of the collision geoms over them, which shows how finely
         each one is tessellated, at the cost of cluttering the view of finely tessellated geoms. The rasterizer alone

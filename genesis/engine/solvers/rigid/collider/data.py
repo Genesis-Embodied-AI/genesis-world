@@ -56,17 +56,16 @@ class ContactData(
     friction_torsional: qd.Tensor = field(float)
     friction_rolling: qd.Tensor = field(float)
     sol_params: qd.Tensor = field((float, 7))
-    # The force is solved from the velocities as well
+    # The force and contact torque (from torsional and rolling friction) are solved from the velocities as well
     force: qd.Tensor = field((float, 3), invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL))
-    link_a: qd.Tensor = field(int)
-    link_b: qd.Tensor = field(int)
-    pair_idx: qd.Tensor = field(int)
-    # The contact torque from torsional and rolling friction is solved from the velocities as well
     torque: qd.Tensor = field(
         (float, 3),
         invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
         labels=CONTACT_TORQUE,
     )
+    link_a: qd.Tensor = field(int)
+    link_b: qd.Tensor = field(int)
+    pair_idx: qd.Tensor = field(int)
 
 
 class DiffContactInput(Data, kind=DataKind.SCRATCH):

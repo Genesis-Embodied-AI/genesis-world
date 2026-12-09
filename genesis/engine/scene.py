@@ -1701,8 +1701,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         objs : tuple of genesis.engine.render_context.Shape
             The debug objects to update, as returned by ``draw_debug_*`` methods. Only individual sphere, frame, mesh,
-            and arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``, ``draw_debug_mesh``, and
-            ``draw_debug_arrow`` respectively) are supported.
+            arrow, and circular arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``,
+            ``draw_debug_mesh``, ``draw_debug_arrow``, and ``draw_debug_circular_arrow`` respectively) are supported.
         poses : tuple of array_like, each of shape (4, 4)
             The new transformation matrices for each debug object, scale and shear included, one for every environment
             or one per rendered environment, an object drawn once for every environment taking a single one. An arrow
@@ -1724,7 +1724,8 @@ class Scene(BuildableMixin, RBC):
                     marker.pos[:, 0] = poses_T[:, :3, 3]
                 else:
                     gs.raise_exception(
-                        "This method is only supported by individual spheres, frames, meshes, and arrows."
+                        "This method is only supported by individual spheres, frames, meshes, arrows, and circular "
+                        "arrows."
                     )
             self._sim.render_context.invalidate((self._render_context,))
 
