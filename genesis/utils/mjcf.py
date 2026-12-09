@@ -598,7 +598,7 @@ def parse_geom(
     elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CAPSULE:
         radius = geom_size[0]
         height = geom_size[1] * 2
-        count = mu.COARSE_CAPSULE_COUNT if is_col else None
+        count = mu.COLLISION_CAPSULE_COUNT if is_col else None
         tmesh = trimesh.creation.capsule(radius=radius, height=height, count=count)
         mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
         uv = None
