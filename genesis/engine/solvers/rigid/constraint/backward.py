@@ -290,7 +290,7 @@ def kernel_manual_add_joint_limit_constraints_bw(
     rigid_config: qd.template(),
     enable_collision: qd.template(),
 ):
-    """Manual reverse of the joint rows of `add_limit_constraints`. See the section header
+    """Manual reverse of the joint rows of `func_add_limit_constraints`. See the section header
     above for the shared `i_row` layout and upstream-grad conventions.
 
     Accumulates into rigid_info.qpos.grad[i_q] and dyn_state.dofs.vel.grad[i_d].
@@ -413,7 +413,7 @@ def kernel_manual_add_contact_constraints_bw(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Manual reverse of `add_contact_constraints`. See the section header
+    """Manual reverse of `func_add_contact_constraints`. See the section header
     above for the shared `i_row` layout and upstream-grad conventions.
 
     Produces the gradients w.r.t. the contact constraint's differentiable inputs:
@@ -486,7 +486,7 @@ def kernel_manual_add_contact_constraints_bw(
             d_imp_x_d_pen = -sign_neg / sol_params[4]
 
             # diag = C0 * (1-imp)/imp with the impratio-regularized cone coefficient of the forward:
-            # friction_sq_reg = friction^2 / impratio (see add_contact_constraints in solver.py).
+            # friction_sq_reg = friction^2 / impratio (see func_add_contact_constraints in solver.py).
             friction_sq_reg = friction * friction / rigid_info.impratio[None]
             C0 = (invweight + friction_sq_reg * invweight) * 2.0 * friction_sq_reg
             diag_raw = C0 * (1.0 - imp) / imp
@@ -528,7 +528,7 @@ def kernel_manual_add_contact_constraints_bw(
 
                 # d(jac_qvel)/d(vel[i_d]) = jac[i_row, i_d]: accumulate once per relevant dof recorded by the
                 # forward row assembly - the chain walk below visits shared ancestor dofs of same-root pairs
-                # twice (see _append_relevant_dof in solver.py).
+                # twice (see _func_append_relevant_dof in solver.py).
                 for k in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, k, i_b]
                     qd.atomic_add(
@@ -611,7 +611,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Manual reverse of `add_frictionloss_constraints`. See the section header
+    """Manual reverse of `func_add_frictionloss_constraints`. See the section header
     above for the shared `i_row` layout and upstream-grad conventions.
 
     Accumulates into dyn_state.dofs.vel.grad[i_d] only (the conservative, kinematic-
@@ -637,7 +637,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
 
     qd.loop_config(
         name="kernel_manual_add_frictionloss_constraints_bw",
-        # Same serialize condition as the forward; see add_frictionloss_constraints in solver.py for the Metal gate
+        # Same serialize condition as the forward; see func_add_frictionloss_constraints in solver.py for the Metal gate
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL and rigid_config.backend != gs.metal),
     )
     for i_b in range(_B):

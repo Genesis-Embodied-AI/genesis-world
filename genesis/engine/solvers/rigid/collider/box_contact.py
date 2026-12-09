@@ -13,7 +13,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from . import support_field
-from .contact import func_add_contact, func_compute_geom_pair_scale, rotaxis, rotmatx
+from .contact import func_add_contact, func_compute_geom_pair_scale, func_rotaxis, func_rotmatx
 from .data import ColliderInfo, ColliderState
 
 
@@ -380,13 +380,13 @@ def func_box_box_contact(
             s = qd.Vector.zero(gs.qd_float, 3)
             if q2:
                 r = rotmore @ rot.transpose()
-                p = rotaxis(i0, i1, i2, pos12, f0, f1, f2)
-                tmp1 = rotaxis(i0, i1, i2, size2, f0, f1, f2)
+                p = func_rotaxis(i0, i1, i2, pos12, f0, f1, f2)
+                tmp1 = func_rotaxis(i0, i1, i2, size2, f0, f1, f2)
                 s = size1
             else:
-                r = rotmatx(i0, i1, i2, rot, f0, f1, f2)
-                p = rotaxis(i0, i1, i2, pos21, f0, f1, f2)
-                tmp1 = rotaxis(i0, i1, i2, size1, f0, f1, f2)
+                r = func_rotmatx(i0, i1, i2, rot, f0, f1, f2)
+                p = func_rotaxis(i0, i1, i2, pos21, f0, f1, f2)
+                tmp1 = func_rotaxis(i0, i1, i2, size1, f0, f1, f2)
                 s = size2
 
             rt = r.transpose()
@@ -605,9 +605,9 @@ def func_box_box_contact(
             elif clface == 5:
                 f0, f2 = -1, -1
 
-            p = rotaxis(i0, i1, i2, pos21, f0, f1, f2)
-            rnorm = rotaxis(i0, i1, i2, clnorm, f0, f1, f2)
-            r = rotmatx(i0, i1, i2, rot, f0, f1, f2)
+            p = func_rotaxis(i0, i1, i2, pos21, f0, f1, f2)
+            rnorm = func_rotaxis(i0, i1, i2, clnorm, f0, f1, f2)
+            r = func_rotmatx(i0, i1, i2, rot, f0, f1, f2)
 
             # TODO
             tmp1 = rotmore.transpose() @ size1

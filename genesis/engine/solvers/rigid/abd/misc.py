@@ -12,7 +12,7 @@ from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
 
 
 @qd.func
-def linear_to_lower_tri(i_pair: qd.i32, strict: qd.template() = False):
+def func_linear_to_lower_tri(i_pair: qd.i32, strict: qd.template() = False):
     """Convert a linear index into (row, col) of a lower-triangular matrix.
 
     Maps i_pair -> (i_d1, i_d2) over the lower triangle in the order (0,0), (1,0), (1,1), (2,0), ...

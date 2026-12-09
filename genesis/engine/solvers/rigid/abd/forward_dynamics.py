@@ -38,7 +38,7 @@ from .misc import (
     func_is_awake_tree,
     func_is_mass_mat_assembled,
     func_wakeup_island,
-    linear_to_lower_tri,
+    func_linear_to_lower_tri,
 )
 
 
@@ -323,7 +323,7 @@ def func_mass_mat_assemble_tree_cooperative(
                     # Compressed lower-tri-inclusive index: i_pair = i_d_ * (i_d_ + 1) / 2 + j_d_, with j_d_ in [0,
                     # i_d_]. The fast-math-robust inversion is required: a raw sqrt drops the j=0 entry of every
                     # perfect-square row on GPU, leaving M indefinite.
-                    i_d_, j_d_ = linear_to_lower_tri(i_pair)
+                    i_d_, j_d_ = func_linear_to_lower_tri(i_pair)
                     i_d = block_start + i_d_
                     j_d = block_start + j_d_
                     val = gs.qd_float(0.0)
@@ -667,7 +667,7 @@ def func_factor_mass_tree_tiled(
                 for i_chunk_ in range((n_strict_lower + T - 1) // T):
                     i_pair = i_chunk_ * T + tid
                     if i_pair < n_strict_lower:
-                        i_d_, j_d_ = linear_to_lower_tri(i_pair, strict=True)
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair, strict=True)
                         ri_ = n_block_dofs - 1 - i_d_
                         rj_ = n_block_dofs - 1 - j_d_  # i_d_ > j_d_  =>  rj_ > ri_  (a lower G_rev entry)
                         g_num = rigid_info.mass_mat_tiled_scratch[i_b, block_start + rj_, block_start + ri_]
@@ -958,7 +958,7 @@ def func_factor_mass_tree_shared(
                 for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
                     i_pair = i_chunk_ * BLOCK_DIM + tid
                     if i_pair < n_lower_tri:
-                        i_d_, j_d_ = linear_to_lower_tri(i_pair)
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair)
                         mass_mat[i_d_, j_d_] = rigid_info.mass_mat[block_start + i_d_, block_start + j_d_, i_b]
                 qd.simt.block.sync()
 
@@ -1008,7 +1008,7 @@ def func_factor_mass_tree_shared(
                 for i_chunk_ in range((n_strict_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
                     i_pair = i_chunk_ * BLOCK_DIM + tid
                     if i_pair < n_strict_lower_tri:
-                        i_d_, j_d_ = linear_to_lower_tri(i_pair, strict=True)
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair, strict=True)
                         rigid_info.mass_mat_L[block_start + i_d_, block_start + j_d_, i_b] = mass_mat[i_d_, j_d_]
                 qd.simt.block.sync()
 

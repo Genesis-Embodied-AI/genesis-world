@@ -12,7 +12,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
-from genesis.engine.solvers.rigid.constraint.solver import linear_to_lower_tri
+from genesis.engine.solvers.rigid.constraint.solver import func_linear_to_lower_tri
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.utils.misc import qd_to_numpy, qd_to_torch
 
@@ -384,7 +384,7 @@ def test_linear_to_lower_tri(n_dofs):
     @qd.kernel
     def compute_indices():
         for i_pair in range(n_lower_tri):
-            i_d1, i_d2 = linear_to_lower_tri(i_pair)
+            i_d1, i_d2 = func_linear_to_lower_tri(i_pair)
             result_row[i_pair] = i_d1
             result_col[i_pair] = i_d2
 

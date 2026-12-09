@@ -487,12 +487,12 @@ def func_ls_state_advance(
             is_done = True
         else:
             b1, p1_alpha, p1_cost, p1_deriv_0, p1_deriv_1, p1_kink, p1_next = (
-                constraint_solver.update_bracket_no_eval_local(
+                constraint_solver.func_update_bracket_no_eval_local(
                     p1_alpha, p1_cost, p1_deriv_0, p1_deriv_1, p1_kink, alphas, costs, grads, hess, kinks
                 )
             )
             b2, p2_alpha, p2_cost, p2_deriv_0, p2_deriv_1, p2_kink, p2_next = (
-                constraint_solver.update_bracket_no_eval_local(
+                constraint_solver.func_update_bracket_no_eval_local(
                     p2_alpha, p2_cost, p2_deriv_0, p2_deriv_1, p2_kink, alphas, costs, grads, hess, kinks
                 )
             )

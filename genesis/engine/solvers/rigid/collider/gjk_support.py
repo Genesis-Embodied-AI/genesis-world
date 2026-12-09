@@ -15,7 +15,7 @@ from .support_field import SupportFieldInfo
 
 
 @qd.func
-def support_mesh(
+def func_support_mesh(
     i_g: int,
     i_b: int,
     i_o: int,
@@ -62,7 +62,7 @@ def support_mesh(
 
 
 @qd.func
-def support_driver(
+def func_support_driver(
     i_g: int,
     i_b: int,
     i_o: int,
@@ -102,7 +102,7 @@ def support_driver(
     elif qd.static(rigid_config.enable_mujoco_compatibility):
         # If mujoco-compatible, do exhaustive search for the vertex
         if geom_type == gs.GEOM_TYPE.MESH:
-            v, v_, vid = support_mesh(i_g, i_b, i_o, direction, pos, quat, gjk_state, dyn_info, gjk_info)
+            v, v_, vid = func_support_mesh(i_g, i_b, i_o, direction, pos, quat, gjk_state, dyn_info, gjk_info)
         else:
             v, v_, vid = support_field._func_support_world(
                 i_g, direction, pos, quat, dyn_info, support_field_info, exhaustive=True
@@ -154,7 +154,7 @@ def func_support(
         pos = pos_a if i == 0 else pos_b
         quat = quat_a if i == 0 else quat_b
 
-        support_pos, support_localpos, support_id = support_driver(
+        support_pos, support_localpos, support_id = func_support_driver(
             i_g,
             i_b,
             i,

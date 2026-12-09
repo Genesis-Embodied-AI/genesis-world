@@ -60,7 +60,7 @@ def func_gjk_contact(
     """
 
     # Clear the cache to prepare for this GJK-EPA run.
-    GJK.clear_cache(i_b, gjk_state)
+    GJK.func_clear_cache(i_b, gjk_state)
 
     gjk_state.n_diff_contact_input[i_b] = 0
 

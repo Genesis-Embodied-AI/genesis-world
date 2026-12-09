@@ -16,7 +16,7 @@ from .epa import (
     func_safe_epa,
     func_safe_epa_init,
 )
-from .gjk_support import func_support, support_driver
+from .gjk_support import func_support, func_support_driver
 from .gjk_utils import func_project_origin_to_plane
 from .multi_contact import func_multi_contact, func_safe_normalize
 from .support_field import SupportFieldInfo
@@ -114,7 +114,7 @@ class GJK:
 
 
 @qd.func
-def clear_cache(i_b: int, gjk_state: GJKState):
+def func_clear_cache(i_b: int, gjk_state: GJKState):
     """
     Clear the cache information to prepare for the next GJK-EPA run.
 
@@ -158,7 +158,7 @@ def func_gjk_contact(
     https://github.com/google-deepmind/mujoco/blob/7dc7a349c5ba2db2d3f8ab50a367d08e2f1afbbc/src/engine/engine_collision_gjk.c#L2259
     """
     # Clear the cache to prepare for this GJK-EPA run
-    clear_cache(i_b, gjk_state)
+    func_clear_cache(i_b, gjk_state)
 
     # No EPA penetration face yet; set to the nearest face index below if EPA runs.
     gjk_state.nearest_face[i_b] = -1
@@ -1622,7 +1622,7 @@ def func_safe_gjk_support(
             pos = pos_a if j == 0 else pos_b
             quat = quat_a if j == 0 else quat_b
 
-            support_pos, support_localpos, support_id = support_driver(
+            support_pos, support_localpos, support_id = func_support_driver(
                 i_g,
                 i_b,
                 j,
@@ -1673,7 +1673,7 @@ def func_safe_gjk_support(
 
 
 @qd.func
-def count_support_driver(
+def func_count_support_driver(
     i_g: int, d: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo, support_field_info: SupportFieldInfo
 ):
     """
@@ -1705,7 +1705,7 @@ def func_count_support(
     """
     count = 1
     for i in range(2):
-        count *= count_support_driver(
+        count *= func_count_support_driver(
             i_ga if i == 0 else i_gb,
             dir if i == 0 else -dir,
             quat_a if i == 0 else quat_b,

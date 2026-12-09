@@ -318,7 +318,7 @@ class MPMMaterials:
         self.materials = materials
 
     @qd.func
-    def update_F_S_Jp(
+    def func_update_F_S_Jp(
         self,
         i_mat: int,
         J: float,
@@ -343,7 +343,7 @@ class MPMMaterials:
         return F_new, S_new, Jp_new
 
     @qd.func
-    def update_stress(
+    def func_update_stress(
         self,
         i_mat: int,
         U: qd.types.matrix(3, 3),
@@ -974,7 +974,7 @@ def kernel_transfer_particles_to_grid(
             else:
                 J = mpm_state.particles.F_tmp[i_p, i_b].determinant()
             i_mat = mpm_info.particles.material_idx[i_p]
-            F_new, S_new, Jp_new = mpm_materials.update_F_S_Jp(
+            F_new, S_new, Jp_new = mpm_materials.func_update_F_S_Jp(
                 i_mat,
                 J,
                 mpm_state.particles.F_tmp[i_p, i_b],
@@ -990,7 +990,7 @@ def kernel_transfer_particles_to_grid(
             # The stress takes both the advected deformation gradient and the one once plasticity applies: the elastic
             # materials read the latter, while a viscous liquid reads the former, whose shear the plasticity removes.
             # The plastic volume ratio is the one the substep starts from, which the snow alone reads.
-            stress = mpm_materials.update_stress(
+            stress = mpm_materials.func_update_stress(
                 i_mat,
                 mpm_state.particles.U[i_p, i_b],
                 S_new,

@@ -168,7 +168,7 @@ RIGID_FLOOR_VERT_STIFFNESS = 1.0e6
 
 # Near-rigid threshold of the equality constraints: the regularization keeps the period of a constraint above
 # EQUALITY_BETA substeps, so that the solve resolves it as rigid as it can, and the stiffness of a joint equality (see
-# compute_regularization of JointEqualityHandler and regularize of LinkEqualityHandler).
+# func_compute_regularization of JointEqualityHandler and func_regularize of LinkEqualityHandler).
 EQUALITY_BETA = 0.1
 EQUALITY_STIFFNESS = 1.0e8
 
@@ -648,7 +648,7 @@ class SAPContactInfo(Data, kind=DataKind.SCRATCH):
     mu_hat: qd.Tensor = field(float)
     mu_factor: qd.Tensor = field(float)
     # Friction coefficient times the lagged normal impulse, and the stiction velocity of the lagged friction (see
-    # compute_contact_cost_gamma_G)
+    # func_compute_contact_cost_gamma_G)
     mu_n0: qd.Tensor = field(float)
     vs: qd.Tensor = field(float)
     # Impulse, its Hessian, the product of the Hessian with the Jacobian of the search direction, and the change of the
@@ -868,7 +868,7 @@ class SAPLinkEqualityConstraints(Data, kind=DataKind.SCRATCH, shape=(LINK_EQUALI
     ang_dirs: qd.Tensor = field((float, (6, 3)))
     # Stabilization velocity of the rows, the Hessian of the cost of the rows, the inverse of their regularization, and
     # that Hessian mapped to the velocity of the point and the angular velocity of the links, D^T G D for the directions
-    # D of the rows (see side_hessian)
+    # D of the rows (see func_side_hessian)
     v_hat: qd.Tensor = field((float, 6))
     G: qd.Tensor = field((float, (6, 6)))
     K: qd.Tensor = field((float, (6, 6)))
@@ -1241,7 +1241,7 @@ def func_flag_broad_pairs_overflow(broad_pairs: BVHQueryResults, errno: qd.Tenso
 
 
 @qd.func
-def tet_barycentric(p, tet_vertices):
+def func_tet_barycentric(p, tet_vertices):
     """
     Compute the barycentric coordinates of point p with respect to the tetrahedron defined by tet_vertices.
     tet_vertices is a matrix of shape (3, 4) where each column is a vertex of the tetrahedron.
@@ -2101,7 +2101,7 @@ def kernel_update_link_equalities(
     link_equality_handler: qd.template(),
 ):
     """Build the constraints of the equalities coupling two links of every environment (see LinkEqualityHandler)."""
-    link_equality_handler.update(dyn_state, constraint_state, dyn_info, rigid_info, sap_info, rigid_config)
+    link_equality_handler.func_update(dyn_state, constraint_state, dyn_info, rigid_info, sap_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -2149,9 +2149,9 @@ def kernel_update_contact(
     contact_handlers = qd.static(handlers.contacts)
     for i_b in range(errno.shape[0]):
         for contact in qd.static(contact_handlers):
-            contact.clear_contacts(i_b)
+            contact.func_clear_contacts(i_b)
     for contact in qd.static(contact_handlers):
-        contact.detection(
+        contact.func_detection(
             fem_state,
             free_verts_state,
             fixed_verts_state,
@@ -2171,7 +2171,7 @@ def kernel_update_contact(
         )
     for i_h, handler in qd.static(enumerate(constraint_handlers)):
         sap_state.constraint_order.handlers_n_constraints[i_h + 1] = (
-            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.n_constraints_total()
+            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.func_n_constraints_total()
         )
 
 
@@ -2288,7 +2288,7 @@ def kernel_order_constraints(
             sap_state.constraint_order.envs_unit_start[i_b] = i_u
             n_env_constraints = 0
             for handler in qd.static(constraint_handlers):
-                n_env_constraints = n_env_constraints + handler.n_constraints(i_b)
+                n_env_constraints = n_env_constraints + handler.func_n_constraints(i_b)
             for i_k in range((n_env_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
                 sap_state.constraint_order.units_env[i_u] = i_b
                 sap_state.constraint_order.units_start[i_u] = i_s + i_k * CHUNK_DIM
@@ -2320,12 +2320,12 @@ def kernel_order_constraints(
                 and i_q < sap_state.constraint_order.handlers_n_constraints[i_h + 1]
             ):
                 i_con = i_q - sap_state.constraint_order.handlers_n_constraints[i_h]
-                i_b = handler.constraint_env(i_con)
+                i_b = handler.func_constraint_env(i_con)
                 i_s = i_q
                 if qd.static(gs.backend == gs.cpu):
                     i_s = qd.atomic_add(sap_state.constraint_order.envs_cursor[i_b], 1)
                 sap_state.constraint_order.key[i_s] = (
-                    (qd.u64(i_b) << env_shift) | (qd.u64(i_h) << key_shift) | handler.constraint_key(i_con)
+                    (qd.u64(i_b) << env_shift) | (qd.u64(i_h) << key_shift) | handler.func_constraint_key(i_con)
                 )
                 sap_state.constraint_order.order[i_s] = sap_info.handlers_slot_start[i_h] + i_con
                 for incidence in qd.static(INCIDENCES):
@@ -2435,11 +2435,11 @@ def func_contact_target(i_con: int, i_k: int, fem_info: FEMInfo, handler: qd.tem
     if qd.static(is_fem):
         if qd.static(handler.n_fem_corners > 0):
             if i_k < handler.n_fem_corners:
-                i_x = handler.fem_corner_vertex(i_con, i_k, fem_info)
+                i_x = handler.func_fem_corner_vertex(i_con, i_k, fem_info)
     else:
         if qd.static(handler.n_rigid_sides > 0):
             if i_k < handler.n_rigid_sides:
-                i_x = handler.rigid_side_link(i_con, i_k)
+                i_x = handler.func_rigid_side_link(i_con, i_k)
     return i_x
 
 
@@ -2494,7 +2494,7 @@ def kernel_sum_contact_patches(
                 patch_key = patch_key | (qd.u64(i_h) << handler_shift)
                 if qd.static(isinstance(handler, BaseContactHandler)):
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
-                    i_body0, i_body1 = handler.patch_bodies(i_c, fem_info, rigid_info, sap_info)
+                    i_body0, i_body1 = handler.func_patch_bodies(i_c, fem_info, rigid_info, sap_info)
                     patch_key = patch_key | (qd.u64(i_body0) << body_shift) | qd.u64(i_body1)
         sap_state.constraint_order.patch_key[i_s] = patch_key
         sap_state.constraint_order.patch_order[i_s] = i_s
@@ -2611,7 +2611,7 @@ def kernel_compute_regularization(
     """Compute the regularization of every contact and equality constraint from its Delassus operator.
 
     With lagged friction, the friction of each contact pair scales with the normal impulse the last solve gave the pair
-    of the same key, a pair without match keeping the estimate of its handler (see compute_regularization of
+    of the same key, a pair without match keeping the estimate of its handler (see func_compute_regularization of
     BaseContactHandler).
     """
     handlers = qd.static(
@@ -2629,7 +2629,7 @@ def kernel_compute_regularization(
     contact_handlers = qd.static(handlers.contacts)
     for handler in qd.static(constraint_handlers):
         if qd.static(isinstance(handler, DelassusRegularizationMixin)):
-            handler.compute_regularization(
+            handler.func_compute_regularization(
                 fem_state,
                 dofs_state,
                 links_state,
@@ -2642,7 +2642,7 @@ def kernel_compute_regularization(
                 sap_config,
             )
     if qd.static(sap_config.has_joint_equalities):
-        joint_equality_handler.compute_regularization(entities_info, equalities_info, rigid_info, sap_info)
+        joint_equality_handler.func_compute_regularization(entities_info, equalities_info, rigid_info, sap_info)
     if qd.static(sap_config.enable_lagged_friction):
         # The normal impulse of a near-rigid contact is so stiff in the normal velocity that no function of the
         # start-of-step state predicts it, where the last solve gives it within its change over a substep. The pairs of
@@ -2667,7 +2667,7 @@ def kernel_compute_regularization(
             for i_h, handler in qd.static(enumerate(contact_handlers)):
                 if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
-                    handler.lag_normal_impulse(
+                    handler.func_lag_normal_impulse(
                         i_c, lagged_friction.normal_impulse[i_k_lo, i_b], sap_info.stiction_tolerance[None], is_found
                     )
 
@@ -2727,10 +2727,10 @@ def kernel_update_vel(
         # func_midpoint_eligible)
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_rigid_sides > 0):
-                for i_con in range(handler.n_constraints_total()):
-                    i_b = handler.constraint_env(i_con)
+                for i_con in range(handler.func_n_constraints_total()):
+                    i_b = handler.func_constraint_env(i_con)
                     for i_side in qd.static(range(handler.n_rigid_sides)):
-                        i_l = handler.rigid_side_link(i_con, i_side)
+                        i_l = handler.func_rigid_side_link(i_con, i_side)
                         if i_l >= 0:
                             func_mark_link_constrained(i_l, i_b, links_state)
     if qd.static(sap_config.enable_lagged_friction):
@@ -2741,7 +2741,7 @@ def kernel_update_vel(
         for i_b in range(lagged_friction.n_contacts.shape[0]):
             n_contacts = 0
             for handler in qd.static(contact_handlers):
-                n_contacts = n_contacts + handler.n_constraints(i_b)
+                n_contacts = n_contacts + handler.func_n_constraints(i_b)
             lagged_friction.n_contacts[i_b] = n_contacts
         for i_s in range(sap_state.constraint_order.n_sorted[None]):
             key = sap_state.constraint_order.key[i_s]
@@ -2752,7 +2752,7 @@ def kernel_update_vel(
                 if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                     i_c = i_q - sap_info.handlers_slot_start[i_h]
                     lagged_friction.key[i_k, i_b] = key
-                    lagged_friction.normal_impulse[i_k, i_b] = handler.normal_impulse(i_c)
+                    lagged_friction.normal_impulse[i_k, i_b] = handler.func_normal_impulse(i_c)
 
 
 @qd.kernel(fastcache=True)
@@ -3030,10 +3030,10 @@ def func_gather_fem_vertex(
                     if qd.static(handler.n_fem_corners > 0):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                             i_c = i_q - sap_info.handlers_slot_start[i_h]
-                            w = handler.fem_corner_weight(i_c, i_corner)
-                            Jt_x = Jt_x + w * handler.contact_impulse(i_c, op=op)
+                            w = handler.func_fem_corner_weight(i_c, i_corner)
+                            Jt_x = Jt_x + w * handler.func_contact_impulse(i_c, op=op)
                             if qd.static(op == VertexDofOp.GRADIENT):
-                                JtGJ = JtGJ + w**2 * handler.contact_hessian(i_c)
+                                JtGJ = JtGJ + w**2 * handler.func_contact_hessian(i_c)
     if qd.static(N_LANES > 1):
         for i in qd.static(range(3)):
             elastic[i] = su.qd_block_sum(elastic[i], LOG2_GATHER_LANES)
@@ -3108,11 +3108,11 @@ def func_compute_link_wrench(
                     if qd.static(handler.n_rigid_sides > 0):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                             i_con = i_q - sap_info.handlers_slot_start[i_h]
-                            f, torque = handler.side_wrench(i_con, i_side, links_state.root_COM[i_l, i_b], op=op)
+                            f, torque = handler.func_side_wrench(i_con, i_side, links_state.root_COM[i_l, i_b], op=op)
                             wrench[:3] = wrench[:3] + f
                             wrench[3:] = wrench[3:] + torque
                             if qd.static(op == VertexDofOp.GRADIENT):
-                                hessian = hessian + handler.side_hessian(i_con, links_state.root_COM[i_l, i_b])
+                                hessian = hessian + handler.func_side_hessian(i_con, links_state.root_COM[i_l, i_b])
     if qd.static(N_LANES > 1):
         for k in qd.static(range(6)):
             wrench[k] = su.qd_block_sum(wrench[k])
@@ -3159,7 +3159,7 @@ def func_gather_rigid_dof(
             Jt_x = Jt_x + dofs_state.cdof_vel[i_d, i_b].dot(sap_state.constraint_order.links_wrench_force[i_w, i_b])
             Jt_x = Jt_x + dofs_state.cdof_ang[i_d, i_b].dot(sap_state.constraint_order.links_wrench_torque[i_w, i_b])
     if qd.static(sap_config.has_joint_equalities):
-        Jt_x = Jt_x + joint_equality_handler.gather_dof(i_d, i_b, op=op)
+        Jt_x = Jt_x + joint_equality_handler.func_gather_dof(i_d, i_b, op=op)
     return Jt_x
 
 
@@ -3280,7 +3280,7 @@ def func_update_envs_active(
                                     ):
                                         i_c = i_q - sap_info.handlers_slot_start[i_h]
                                         for i_side in range(handler.n_coarse_sides):
-                                            i_e_c, H = handler.coarse_hessian(
+                                            i_e_c, H = handler.func_coarse_hessian(
                                                 i_c, i_side, sap_state, fem_info, sap_info
                                             )
                                             if i_e_c == i_e:
@@ -3458,7 +3458,7 @@ def func_link_point_delassus(
     attached to the link i_l1 (-1 for none) for `mode` 0, of their angular velocities for `mode` 1, and for `mode` 2 + s
     of the sum of the velocity and of the angular velocity shifted by s rows, row k summing the linear row k and the
     angular row (k + s) % 3. The diagonal of the last three gives the operator coupling the two velocities (see
-    LinkEqualityHandler.compute_delassus). With the factorization M = L^T D L of the mass matrix, J M^-1 J^T =
+    LinkEqualityHandler.func_compute_delassus). With the factorization M = L^T D L of the mass matrix, J M^-1 J^T =
     w^T D^-1 w where w = L^-T J^T. The rows of L only couple a dof to its ancestors, so that w is nonzero at the dofs of
     the two kinematic chains alone. The func walks each chain from its link to the root, the dofs in decreasing order,
     computing w0 and w1 of each chain apart and their cross terms at the dofs both chains share.
@@ -3991,7 +3991,7 @@ def func_compute_constraint_chunk(
                 for i_h, handler in qd.static(enumerate(constraint_handlers)):
                     if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                         i_con = i_q - sap_info.handlers_slot_start[i_h]
-                        dell, d2ell, energy = handler.compute_solve_op(
+                        dell, d2ell, energy = handler.func_compute_solve_op(
                             i_con,
                             dofs_state,
                             links_state,
@@ -4502,7 +4502,7 @@ def func_init_pcg_solve(
         is_coupled = False
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_fem_corners > 0 and handler.n_rigid_sides > 0):
-                is_coupled = is_coupled or handler.n_constraints(i_b) > 0
+                is_coupled = is_coupled or handler.func_n_constraints(i_b) > 0
         sap_state.envs.is_pcg_coupled[i_b] = is_coupled
     func_compute_vertices_dofs(
         sap_state.envs.is_pcg_active,
@@ -5152,20 +5152,20 @@ def func_one_exact_linesearch_iter(
 # ------------------------------------ Handlers --------------------------------------
 # ------------------------------------------------------------------------------------
 # Every constraint of the solve, a contact pair or an equality constraint, runs the operations of the solve through the
-# 'compute_solve_op' of its handler (see func_compute_constraints), the FEM vertices and the rigid links it acts on
+# 'func_compute_solve_op' of its handler (see func_compute_constraints), the FEM vertices and the rigid links it acts on
 # gathering its impulse in their fixed order (see func_gather_fem_vertex and func_compute_link_wrench).
 
 
 class DelassusRegularizationMixin:
     """The regularization of the constraints of a handler from their Delassus operator.
 
-    The handler computes the Delassus operator of a constraint with `compute_delassus`, the kinematic chains of its
+    The handler computes the Delassus operator of a constraint with `func_compute_delassus`, the kinematic chains of its
     rigid sides in the storage the configuration picks (see ChainStorage), and sets the regularization of the constraint
-    from it with `regularize`.
+    from it with `func_regularize`.
     """
 
     @qd.func
-    def compute_regularization(
+    def func_compute_regularization(
         self,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -5187,12 +5187,12 @@ class DelassusRegularizationMixin:
         N_ROWS = qd.static(self.n_delassus_rows)
         if qd.static(N_LANES > 1):
             qd.loop_config(block_dim=N_LANES)
-        for i_con, i_lane in qd.ndrange(self.n_constraints_total(), N_LANES):
+        for i_con, i_lane in qd.ndrange(self.func_n_constraints_total(), N_LANES):
             W = qd.Matrix.zero(gs.qd_float, N_ROWS, N_ROWS)
             if qd.static(N_LANES > 1):
                 sh_chains_dof = qd.simt.block.SharedArray((2 * N_CHAIN,), gs.qd_int)
                 sh_chains_w = qd.simt.block.SharedArray((6 * N_CHAIN,), gs.qd_float)
-                W = self.compute_delassus(
+                W = self.func_compute_delassus(
                     i_con,
                     i_lane,
                     i_slot0=0,
@@ -5214,7 +5214,7 @@ class DelassusRegularizationMixin:
                 # nothing but this extra line.
                 i_thread = qd.global_thread_idx()
                 i_slot0 = i_thread * 2 * n_chain
-                W = self.compute_delassus(
+                W = self.func_compute_delassus(
                     i_con,
                     i_lane,
                     i_slot0,
@@ -5233,7 +5233,7 @@ class DelassusRegularizationMixin:
             else:
                 chains_dof = qd.Vector([0] * (2 * N_CHAIN), dt=gs.qd_int)
                 chains_w = qd.Vector.zero(gs.qd_float, 6 * N_CHAIN)
-                W = self.compute_delassus(
+                W = self.func_compute_delassus(
                     i_con,
                     i_lane,
                     i_slot0=0,
@@ -5251,7 +5251,7 @@ class DelassusRegularizationMixin:
                 )
             # The lanes of a block hold the same operator, which the first applies
             if i_lane == 0:
-                self.regularize(
+                self.func_regularize(
                     i_con, W, fem_state, dofs_state, links_state, sap_state, fem_info, links_info, sap_info, sap_config
                 )
 
@@ -5266,7 +5266,7 @@ class JointEqualityHandler(RBC):
     """
 
     # The FEM vertices and the rigid links each constraint acts on, through the corners of its tets and its sides (see
-    # BaseContactHandler.fem_corner_vertex and rigid_side_link).
+    # BaseContactHandler.func_fem_corner_vertex and func_rigid_side_link).
     n_fem_corners = 0
     n_rigid_sides = 0
 
@@ -5294,34 +5294,34 @@ class JointEqualityHandler(RBC):
         )
 
     @qd.func
-    def n_constraints_total(self):
+    def func_n_constraints_total(self):
         """Return the number of joint equality constraints over all environments."""
         return self.joint_equalities.constraints.batch_idx.shape[0]
 
     @qd.func
-    def n_constraints(self, i_b: int):
+    def func_n_constraints(self, i_b: int):
         """Return the number of constraints of an environment."""
         return self.joint_equalities.joint_equalities_idx.shape[0]
 
     @qd.func
-    def constraint_env(self, i_con: int):
+    def func_constraint_env(self, i_con: int):
         """Return the environment of a constraint."""
         return self.joint_equalities.constraints.batch_idx[i_con]
 
     @qd.func
-    def constraint_key(self, i_con: int):
+    def func_constraint_key(self, i_con: int):
         """Return the key of a constraint, unique among those of its environment (see kernel_order_constraints)."""
         return qd.u64(i_con)
 
     @qd.func
-    def compute_regularization(
+    def func_compute_regularization(
         self, entities_info: EntitiesInfo, equalities_info: EqualitiesInfo, rigid_info: RigidInfo, sap_info: SAPInfo
     ):
         # The constraint q1 - q1_0 = poly(q2 - q2_0) of the polynomial coefficients 'eq_data', linearized at the current
         # joint positions as the rigid constraint solver does, so its Jacobian is [1, -poly'(q2 - q2_0)]. Without second
         # joint, the constraint is q1 - q1_0 = poly(0).
         dt_inv = 1.0 / sap_info.substep_dt[None]
-        for i_con in range(self.n_constraints_total()):
+        for i_con in range(self.func_n_constraints_total()):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             i_e = self.joint_equalities.constraints.i_eq[i_con]
             i_qpos1 = self.joint_equalities.constraints.i_qpos1[i_con]
@@ -5335,7 +5335,7 @@ class JointEqualityHandler(RBC):
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -g0 * dt_inv
 
         # The mass matrix solved against the transposed Jacobian of every constraint, through its factor L D L^T
-        for i_con, i_e in qd.ndrange(self.n_constraints_total(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.func_n_constraints_total(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
             i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
@@ -5354,12 +5354,12 @@ class JointEqualityHandler(RBC):
                         self.joint_equalities.M_inv_Jt[i_con, i_d]
                         - rigid_info.mass_mat_L[j_d, i_d, i_b] * self.joint_equalities.M_inv_Jt[i_con, j_d]
                     )
-        for i_con, i_d in qd.ndrange(self.n_constraints_total(), self.joint_equalities.M_inv_Jt.shape[1]):
+        for i_con, i_d in qd.ndrange(self.func_n_constraints_total(), self.joint_equalities.M_inv_Jt.shape[1]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             self.joint_equalities.M_inv_Jt[i_con, i_d] = (
                 self.joint_equalities.M_inv_Jt[i_con, i_d] * rigid_info.mass_mat_D_inv[i_d, i_b]
             )
-        for i_con, i_e in qd.ndrange(self.n_constraints_total(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.func_n_constraints_total(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             entity_dof_start = entities_info.dof_start[i_e]
             entity_dof_end = entities_info.dof_end[i_e]
@@ -5371,7 +5371,7 @@ class JointEqualityHandler(RBC):
                     )
 
         beta_factor = self.joint_equalities.beta[None] ** 2 / (4.0 * qd.math.pi**2)
-        for i_con in range(self.n_constraints_total()):
+        for i_con in range(self.func_n_constraints_total()):
             # Delassus operator J @ M^-1 @ J^T
             i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
             i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
@@ -5386,7 +5386,7 @@ class JointEqualityHandler(RBC):
             self.joint_equalities.constraints.constraint_info.R_inv[i_con] = 1.0 / R
 
     @qd.func
-    def gather_dof(self, i_d: int, i_b: int, op: qd.template()):
+    def func_gather_dof(self, i_d: int, i_b: int, op: qd.template()):
         """
         Return the share of a rigid dof of the impulses of the constraints of an environment, J^T gamma.
 
@@ -5407,7 +5407,7 @@ class JointEqualityHandler(RBC):
         return Jt_x
 
     @qd.func
-    def compute_Jx(self, i_con: int, x: qd.Tensor):
+    def func_compute_Jx(self, i_con: int, x: qd.Tensor):
         i_b = self.joint_equalities.constraints.batch_idx[i_con]
         i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
         i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
@@ -5417,7 +5417,7 @@ class JointEqualityHandler(RBC):
         return Jx
 
     @qd.func
-    def compute_solve_op(
+    def func_compute_solve_op(
         self,
         i_con: int,
         dofs_state: DofsState,
@@ -5439,16 +5439,16 @@ class JointEqualityHandler(RBC):
         if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
             self.joint_equalities.constraints.constraint_info.GJp[i_con] = (
                 self.joint_equalities.constraints.constraint_info.G[i_con]
-                * self.compute_Jx(i_con, sap_state.rigid_dofs.p)
+                * self.func_compute_Jx(i_con, sap_state.rigid_dofs.p)
             )
         elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
-            self.joint_equalities.constraints.constraint_info.dvc[i_con] = self.compute_Jx(
+            self.joint_equalities.constraints.constraint_info.dvc[i_con] = self.func_compute_Jx(
                 i_con, sap_state.rigid_dofs.x
             )
         else:
             y = (
                 self.joint_equalities.constraints.constraint_info.v_hat[i_con]
-                - self.compute_Jx(i_con, sap_state.rigid_dofs.v)
+                - self.func_compute_Jx(i_con, sap_state.rigid_dofs.v)
             ) * self.joint_equalities.constraints.constraint_info.R_inv[i_con]
             if qd.static(op == ConstraintOp.ENERGY):
                 energy = 0.5 * y**2 * self.joint_equalities.constraints.constraint_info.R[i_con]
@@ -5479,7 +5479,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
     n_fem_corners = 0
     n_rigid_sides = 2
     # The rows of the Delassus operator of the links, the linear velocity of a point then the angular velocity (see
-    # compute_delassus)
+    # func_compute_delassus)
     n_delassus_rows = 6
 
     def __init__(self, simulator: "Simulator") -> None:
@@ -5494,27 +5494,27 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def n_constraints_total(self):
+    def func_n_constraints_total(self):
         """Return the number of constraints over all environments."""
         return self.link_equalities.n_constraints_total[None]
 
     @qd.func
-    def n_constraints(self, i_b: int):
+    def func_n_constraints(self, i_b: int):
         """Return the number of constraints of an environment."""
         return self.link_equalities.n_constraints[i_b]
 
     @qd.func
-    def constraint_env(self, i_con: int):
+    def func_constraint_env(self, i_con: int):
         """Return the environment of a constraint."""
         return self.link_equalities.constraints.batch_idx[i_con]
 
     @qd.func
-    def constraint_key(self, i_con: int):
+    def func_constraint_key(self, i_con: int):
         """Return the key of a constraint, unique among those of its environment (see kernel_order_constraints)."""
         return qd.u64(self.link_equalities.constraints.equality_idx[i_con])
 
     @qd.func
-    def rigid_side_link(self, i_con: int, i_side: int):
+    def func_rigid_side_link(self, i_con: int, i_side: int):
         """Return the link at a side of a constraint, -1 for the world."""
         i_l = self.link_equalities.constraints.link_idx0[i_con]
         if i_side == 1:
@@ -5522,7 +5522,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         return i_l
 
     @qd.func
-    def update(
+    def func_update(
         self,
         dyn_state: DynState,
         constraint_state: ConstraintState,
@@ -5559,7 +5559,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                 self.link_equalities.constraints.v_hat[i_con] = -errors * dt_inv
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_con: int,
         i_lane: int,
@@ -5629,7 +5629,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         return W
 
     @qd.func
-    def regularize(
+    def func_regularize(
         self,
         i_con: int,
         W: qd.types.matrix(6, 6),
@@ -5680,7 +5680,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             self.link_equalities.constraints.K[i_con][i_v, j_v] = d_i.dot(G @ d_j)
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_con: int,
         x: qd.Tensor,
@@ -5712,7 +5712,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def side_wrench(self, i_con: int, i_side: int, pos_ref: qd.types.vector(3), op: qd.template()):
+    def func_side_wrench(self, i_con: int, i_side: int, pos_ref: qd.types.vector(3), op: qd.template()):
         """Return the force and the torque about a point that a constraint applies to the link at one of its sides.
 
         The impulse of the rows is gamma, or past the gradient the product of their Hessian with the Jacobian of the
@@ -5731,7 +5731,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         return f, (pos - pos_ref).cross(f) + torque
 
     @qd.func
-    def side_hessian(self, i_con: int, pos_ref: qd.types.vector(3)):
+    def func_side_hessian(self, i_con: int, pos_ref: qd.types.vector(3)):
         """Return the Hessian of the cost of a constraint with respect to the spatial velocity of a link at a side.
 
         The spatial velocity stacks the linear velocity of the link at the point pos_ref and its angular velocity. The
@@ -5760,7 +5760,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         return hessian
 
     @qd.func
-    def compute_solve_op(
+    def func_compute_solve_op(
         self,
         i_con: int,
         dofs_state: DofsState,
@@ -5781,14 +5781,14 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         energy = gs.qd_float(0.0)
         # Each operation takes one product with the Hessian, the line search reading the one of the search direction
         if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
-            Jp = self.compute_Jx(i_con, sap_state.rigid_dofs.p, dofs_state, links_state, links_info, sap_config)
+            Jp = self.func_compute_Jx(i_con, sap_state.rigid_dofs.p, dofs_state, links_state, links_info, sap_config)
             self.link_equalities.constraints.GJp[i_con] = self.link_equalities.constraints.G[i_con] @ Jp
         elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
-            dvc = self.compute_Jx(i_con, sap_state.rigid_dofs.x, dofs_state, links_state, links_info, sap_config)
+            dvc = self.func_compute_Jx(i_con, sap_state.rigid_dofs.x, dofs_state, links_state, links_info, sap_config)
             self.link_equalities.constraints.dvc[i_con] = dvc
             self.link_equalities.constraints.G_dvc[i_con] = self.link_equalities.constraints.G[i_con] @ dvc
         else:
-            vc = self.compute_Jx(i_con, sap_state.rigid_dofs.v, dofs_state, links_state, links_info, sap_config)
+            vc = self.func_compute_Jx(i_con, sap_state.rigid_dofs.v, dofs_state, links_state, links_info, sap_config)
             dv_hat = self.link_equalities.constraints.v_hat[i_con] - vc
             y = self.link_equalities.constraints.G[i_con] @ dv_hat
             if qd.static(op == ConstraintOp.ENERGY):
@@ -5823,15 +5823,15 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     # Whether the handler queries a tree, its results cleared with its contacts
     has_query = False
     # The FEM vertices and the rigid links each contact pair acts on, see JointEqualityHandler, and the FEM entities
-    # whose rigid motions it acts on (see coarse_hessian).
+    # whose rigid motions it acts on (see func_coarse_hessian).
     n_fem_corners = 0
     n_rigid_sides = 0
     n_coarse_sides = 1
-    # The rows of the Delassus operator of a contact pair (see compute_delassus)
+    # The rows of the Delassus operator of a contact pair (see func_compute_delassus)
     n_delassus_rows = 3
 
     @qd.func
-    def n_constraints_total(self):
+    def func_n_constraints_total(self):
         """Return the number of contact pairs, each one constraint of the solve."""
         return self.contact_pairs.n_pairs_total[None]
 
@@ -5841,7 +5841,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return self.max_contact_pairs
 
     @qd.func
-    def n_constraints(self, i_b: int):
+    def func_n_constraints(self, i_b: int):
         """Return the number of contact pairs of an environment, within its share of the capacity."""
         return qd.min(
             self.contact_pairs.n_pairs[i_b],
@@ -5849,17 +5849,17 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def constraint_env(self, i_c: int):
+    def func_constraint_env(self, i_c: int):
         """Return the environment of a contact pair."""
         return self.contact_pairs.batch_idx[i_c]
 
     @qd.func
-    def constraint_key(self, i_c: int):
+    def func_constraint_key(self, i_c: int):
         """Return the key of a contact pair, unique among those of its environment (see kernel_order_constraints)."""
         return self.contact_pairs.key[i_c]
 
     @qd.func
-    def patch_bodies(self, i_c: int, fem_info: FEMInfo, rigid_info: RigidInfo, sap_info: SAPInfo):
+    def func_patch_bodies(self, i_c: int, fem_info: FEMInfo, rigid_info: RigidInfo, sap_info: SAPInfo):
         """Return the two bodies a contact pair acts on, the lower one first (see kernel_sum_contact_patches)."""
         n_trees = sap_info.n_rigid_trees[None]
         # The floor takes the last body, which follows every tree and FEM entity
@@ -5867,7 +5867,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         i_body0 = i_floor
         i_body1 = i_floor
         for i_side in qd.static(range(self.n_rigid_sides)):
-            i_l = self.rigid_side_link(i_c, i_side)
+            i_l = self.func_rigid_side_link(i_c, i_side)
             # A static link belongs to no tree, the floor standing for it
             i_t = rigid_info.links_tree_idx[i_l]
             i_body = i_t if i_t >= 0 else i_floor
@@ -5877,7 +5877,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 i_body1 = i_body
         # The first corner of each tet, the second tet of a pair of FEM tets taking the last 4 corners
         for i_tet in qd.static(range((self.n_fem_corners + 3) // 4)):
-            i_v = self.fem_corner_vertex(i_c, 4 * i_tet, fem_info)
+            i_v = self.func_fem_corner_vertex(i_c, 4 * i_tet, fem_info)
             i_entity = sap_info.fem_vertices_entity_idx[i_v]
             if qd.static(self.n_rigid_sides + i_tet == 0):
                 i_body0 = n_trees + i_entity
@@ -5886,7 +5886,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return qd.min(i_body0, i_body1), qd.max(i_body0, i_body1)
 
     @qd.func
-    def clear_contacts(self, i_b: int):
+    def func_clear_contacts(self, i_b: int):
         """Forget the contact pairs, the candidates and the results of the box query of an environment, before its
         detection."""
         self.contact_pairs.n_pairs[i_b] = 0
@@ -5896,7 +5896,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
             self.broad_pairs.trees_count[i_b] = 0
 
     @qd.func
-    def contact_impulse(self, i_c: int, op: qd.template()):
+    def func_contact_impulse(self, i_c: int, op: qd.template()):
         """
         Return the impulse of a contact pair in the world frame for an operation of the solve.
 
@@ -5906,16 +5906,16 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         x = self.contact_pairs.contact_info.gamma[i_c]
         if qd.static(op != VertexDofOp.GRADIENT):
             x = self.contact_pairs.contact_info.GJp[i_c]
-        return self.contact_frame(i_c) @ x
+        return self.func_contact_frame(i_c) @ x
 
     @qd.func
-    def contact_hessian(self, i_c: int):
+    def func_contact_hessian(self, i_c: int):
         """Return the Hessian of the cost of a contact pair with respect to its velocity in the world frame."""
-        frame = self.contact_frame(i_c)
+        frame = self.func_contact_frame(i_c)
         return frame @ self.contact_pairs.contact_info.G[i_c] @ frame.transpose()
 
     @qd.func
-    def lag_normal_impulse(self, i_c: int, normal_impulse: float, stiction_tolerance: float, is_found: bool):
+    def func_lag_normal_impulse(self, i_c: int, normal_impulse: float, stiction_tolerance: float, is_found: bool):
         """
         Lag the friction of a contact pair on the last solve, and set the stiction velocity of its regularization.
 
@@ -5930,19 +5930,19 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def normal_impulse(self, i_c: int):
+    def func_normal_impulse(self, i_c: int):
         """Return the normal impulse of a contact pair."""
         return self.contact_pairs.contact_info.gamma[i_c][2]
 
     @qd.func
-    def contact_frame(self, i_c: int):
+    def func_contact_frame(self, i_c: int):
         """Return the axes of the frame of a contact pair in its columns, the tangents then the normal."""
         return qd.Matrix.cols(
             [self.contact_pairs.tangent0[i_c], self.contact_pairs.tangent1[i_c], self.contact_pairs.normal[i_c]]
         )
 
     @qd.func
-    def compute_solve_op(
+    def func_compute_solve_op(
         self,
         i_c: int,
         dofs_state: DofsState,
@@ -5962,7 +5962,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         d2ell = gs.qd_float(0.0)
         energy = gs.qd_float(0.0)
         if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
-            Jp = self.compute_Jx(
+            Jp = self.func_compute_Jx(
                 i_c,
                 sap_state.fem_vertices.p,
                 sap_state.rigid_dofs.p,
@@ -5974,7 +5974,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
             )
             self.contact_pairs.contact_info.GJp[i_c] = self.contact_pairs.contact_info.G[i_c] @ Jp
         elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
-            self.contact_pairs.contact_info.dvc[i_c] = self.compute_Jx(
+            self.contact_pairs.contact_info.dvc[i_c] = self.func_compute_Jx(
                 i_c,
                 sap_state.fem_vertices.x,
                 sap_state.rigid_dofs.x,
@@ -5985,7 +5985,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 sap_config,
             )
         else:
-            vc = self.compute_Jx(
+            vc = self.func_compute_Jx(
                 i_c,
                 sap_state.fem_vertices.v,
                 sap_state.rigid_dofs.v,
@@ -5995,7 +5995,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 links_info,
                 sap_config,
             )
-            cost, gamma, G = self.compute_contact_cost_gamma_G(i_c, vc, sap_info, sap_config)
+            cost, gamma, G = self.func_compute_contact_cost_gamma_G(i_c, vc, sap_info, sap_config)
             if qd.static(op == ConstraintOp.ENERGY):
                 energy = cost
             else:
@@ -6008,7 +6008,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return dell, d2ell, energy
 
     @qd.func
-    def regularize(
+    def func_regularize(
         self,
         i_c: int,
         W: qd.types.matrix(3, 3),
@@ -6046,7 +6046,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
             # The normal impulse at the velocities the solve starts from, the start-of-step ones for the entities in
             # contact (see kernel_init_sap_solve), which a pair the last solve also held replaces with the impulse
             # it gave (see kernel_compute_regularization).
-            vc = self.compute_Jx(
+            vc = self.func_compute_Jx(
                 i_c,
                 sap_state.fem_vertices.v,
                 sap_state.rigid_dofs.v,
@@ -6063,7 +6063,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
             )
 
     @qd.func
-    def compute_contact_cost_gamma_G(
+    def func_compute_contact_cost_gamma_G(
         self, i_c: int, vc: qd.types.vector(3), sap_info: SAPInfo, sap_config: qd.template()
     ):
         """
@@ -6141,7 +6141,7 @@ class FloorContactMixin:
     """A contact handler whose pairs touch the floor, whose world axes frame the velocity of its contacts."""
 
     @qd.func
-    def contact_frame(self, i_c: int):
+    def func_contact_frame(self, i_c: int):
         """Return the identity, the normal of the floor being the last world axis."""
         return qd.Matrix.identity(gs.qd_float, 3)
 
@@ -6176,26 +6176,26 @@ class RigidContactHandler(BaseContactHandler):
 
     # The shared kernels call it to find the link of each side (contact ordering, link incidence lists, patch keys)
     @qd.func
-    def rigid_side_link(self, i_c: int, i_side: int):
+    def func_rigid_side_link(self, i_c: int, i_side: int):
         """Return the link at a side of a contact pair."""
         return self.contact_pairs.link_idx[i_c]
 
     @qd.func
-    def side_wrench(self, i_c: int, i_side: int, pos_ref: qd.types.vector(3), op: qd.template()):
+    def func_side_wrench(self, i_c: int, i_side: int, pos_ref: qd.types.vector(3), op: qd.template()):
         """Return the force and the torque about a point that a contact pair applies to the link at one of its sides.
 
         The force is the impulse of the pair, or past the gradient the product of its Hessian with the Jacobian of the
-        search direction (see contact_impulse).
+        search direction (see func_contact_impulse).
         """
         sign = 0.0
         for i in qd.static(range(self.n_rigid_sides)):
             if i_side == i:
                 sign = self.rigid_sides_sign[i]
-        f = sign * self.contact_impulse(i_c, op=op)
+        f = sign * self.func_contact_impulse(i_c, op=op)
         return f, (self.contact_pairs.contact_pos[i_c] - pos_ref).cross(f)
 
     @qd.func
-    def side_hessian(self, i_c: int, pos_ref: qd.types.vector(3)):
+    def func_side_hessian(self, i_c: int, pos_ref: qd.types.vector(3)):
         """Return the Hessian of the cost of a contact pair with respect to the spatial velocity of a link at a side.
 
         The spatial velocity stacks the linear velocity of the link at the point pos_ref and its angular velocity. The
@@ -6203,7 +6203,7 @@ class RigidContactHandler(BaseContactHandler):
         position of the contact relative to it, so that the Hessian is W G W^T, G the Hessian of the pair. The sign of
         the side cancels out.
         """
-        G = self.contact_hessian(i_c)
+        G = self.func_contact_hessian(i_c)
         R = gu.qd_vec_to_skew(self.contact_pairs.contact_pos[i_c] - pos_ref)
         R_G = R @ G
         hessian = qd.Matrix.zero(gs.qd_float, 6, 6)
@@ -6214,7 +6214,7 @@ class RigidContactHandler(BaseContactHandler):
         return hessian
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_c: int,
         i_lane: int,
@@ -6250,7 +6250,7 @@ class RigidContactHandler(BaseContactHandler):
         )
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_c: int,
         x_fem: qd.Tensor,
@@ -6275,7 +6275,7 @@ class RigidContactHandler(BaseContactHandler):
 
 
 @qd.func
-def accumulate_area_centroid(
+def func_accumulate_area_centroid(
     polygon_vertices, i: int, total_area: qd.template(), total_area_weighted_centroid: qd.template()
 ):
     e1 = polygon_vertices[:, i - 1] - polygon_vertices[:, 0]
@@ -6426,7 +6426,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         )
 
     @qd.func
-    def detection(
+    def func_detection(
         self,
         fem_state: FEMState,
         free_verts_state: VertsState,
@@ -6550,12 +6550,12 @@ class FEMSelfContactHandler(BaseContactHandler):
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
             for i in range(2, polygon_n_vertices):
-                accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
-            barycentric0 = tet_barycentric(centroid, tet_vertices0)
-            barycentric1 = tet_barycentric(centroid, tet_vertices1)
+            barycentric0 = func_tet_barycentric(centroid, tet_vertices0)
+            barycentric1 = func_tet_barycentric(centroid, tet_vertices1)
             normal = self.contact_candidates.normal[i_pair_]
             tangent0 = polygon_vertices[:, 0] - centroid
             tangent0 = tangent0 / tangent0.norm()
@@ -6605,7 +6605,7 @@ class FEMSelfContactHandler(BaseContactHandler):
                 )
 
     @qd.func
-    def fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
+    def func_fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
         """Return the FEM vertex at a corner of a contact pair, the corners of its second tet last."""
         i_e = self.contact_pairs.geom_idx0[i_c]
         if i_corner >= 4:
@@ -6613,7 +6613,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         return fem_info.elements.el2v[i_e][i_corner % 4]
 
     @qd.func
-    def fem_corner_weight(self, i_c: int, i_corner: int):
+    def func_fem_corner_weight(self, i_c: int, i_corner: int):
         """Return the weight of the velocity of a corner in the velocity of its contact pair."""
         w = gs.qd_float(0.0)
         if i_corner < 4:
@@ -6623,7 +6623,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         return w
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_c: int,
         x_fem: qd.Tensor,
@@ -6644,10 +6644,10 @@ class FEMSelfContactHandler(BaseContactHandler):
         for i in qd.static(range(4)):
             i_v = fem_info.elements.el2v[i_e1][i]
             Jx = Jx - self.contact_pairs.barycentric1[i_c][i] * x_fem[i_v, i_b]
-        return self.contact_frame(i_c).transpose() @ Jx
+        return self.func_contact_frame(i_c).transpose() @ Jx
 
     @qd.func
-    def coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
+    def func_coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
         """
         Return the FEM entity of a side of a contact pair and the Hessian of the pair restricted to its rigid motions.
 
@@ -6663,7 +6663,7 @@ class FEMSelfContactHandler(BaseContactHandler):
             i_v,
             self.contact_pairs.batch_idx[i_c],
             self.contact_pairs.contact_pos[i_c],
-            self.contact_frame(i_c),
+            self.func_contact_frame(i_c),
             self.contact_pairs.contact_info.G[i_c],
             sap_state,
             sap_info,
@@ -6675,7 +6675,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         return i_e, H
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_c: int,
         i_lane: int,
@@ -6704,7 +6704,7 @@ class FEMSelfContactHandler(BaseContactHandler):
             i_v = fem_info.elements.el2v[i_e1][i]
             w = self.contact_pairs.barycentric1[i_c][i]
             W = W + func_fem_delassus_vertex(i_v, i_b, w, fem_state, fem_info, vertex_constraints)
-        world = self.contact_frame(i_c)
+        world = self.func_contact_frame(i_c)
         return world.transpose() @ W @ world
 
 
@@ -6732,7 +6732,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         self.contact_pairs = FEMFloorPairs(sizes=dict(envs=fem_solver.n_envs_, contact_pairs=self.max_contact_pairs))
 
     @qd.func
-    def detection(
+    def func_detection(
         self,
         fem_state: FEMState,
         free_verts_state: VertsState,
@@ -6780,17 +6780,17 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
                 self.contact_pairs.contact_info.mu[i_c] = fem_info.vertices.friction_mu[i_v]
 
     @qd.func
-    def fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
+    def func_fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
         """Return the FEM vertex of a contact pair."""
         return self.contact_pairs.geom_idx[i_c]
 
     @qd.func
-    def fem_corner_weight(self, i_c: int, i_corner: int):
+    def func_fem_corner_weight(self, i_c: int, i_corner: int):
         """Return the weight of the velocity of the vertex in the velocity of its contact pair."""
         return gs.qd_float(1.0)
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_c: int,
         x_fem: qd.Tensor,
@@ -6806,7 +6806,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         return x_fem[i_v, i_b]
 
     @qd.func
-    def coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
+    def func_coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
         """Return the FEM entity and the Hessian restricted to its rigid motions of a contact pair."""
         return func_fem_coarse_contact_hessian(
             self.contact_pairs.geom_idx[i_c],
@@ -6819,7 +6819,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         )
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_c: int,
         i_lane: int,
@@ -6861,7 +6861,7 @@ class RigidFloorContactHandler(FloorContactMixin, RigidContactHandler):
         )
 
     @qd.func
-    def detection(
+    def func_detection(
         self,
         fem_state: FEMState,
         free_verts_state: VertsState,
@@ -6978,7 +6978,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         )
 
     @qd.func
-    def detection(
+    def func_detection(
         self,
         fem_state: FEMState,
         free_verts_state: VertsState,
@@ -7089,11 +7089,11 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
             for i in range(2, polygon_n_vertices):
-                accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
-            barycentric0 = tet_barycentric(centroid, tet_vertices)
+            barycentric0 = func_tet_barycentric(centroid, tet_vertices)
             normal = self.contact_candidates.normal[i_pair_]
             tangent0 = (polygon_vertices[:, 0] - centroid).normalized()
             tangent1 = normal.cross(tangent0)
@@ -7135,18 +7135,18 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 )
 
     @qd.func
-    def fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
+    def func_fem_corner_vertex(self, i_c: int, i_corner: int, fem_info: FEMInfo):
         """Return the FEM vertex at a corner of the tet of a contact pair."""
         i_e = self.contact_pairs.geom_idx0[i_c]
         return fem_info.elements.el2v[i_e][i_corner]
 
     @qd.func
-    def fem_corner_weight(self, i_c: int, i_corner: int):
+    def func_fem_corner_weight(self, i_c: int, i_corner: int):
         """Return the weight of the velocity of a corner in the velocity of its contact pair."""
         return self.contact_pairs.barycentric0[i_c][i_corner]
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_c: int,
         i_lane: int,
@@ -7186,11 +7186,11 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             i_v = fem_info.elements.el2v[i_e][i]
             w = self.contact_pairs.barycentric0[i_c][i]
             W = W + func_fem_delassus_vertex(i_v, i_b, w, fem_state, fem_info, vertex_constraints)
-        world = self.contact_frame(i_c)
+        world = self.func_contact_frame(i_c)
         return world.transpose() @ W @ world
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_c: int,
         x_fem: qd.Tensor,
@@ -7218,10 +7218,10 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             sap_config,
         )
         Jx = Jx - Jx_rigid
-        return self.contact_frame(i_c).transpose() @ Jx
+        return self.func_contact_frame(i_c).transpose() @ Jx
 
     @qd.func
-    def coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
+    def func_coarse_hessian(self, i_c: int, i_side: int, sap_state: SAPState, fem_info: FEMInfo, sap_info: SAPInfo):
         """Return the FEM entity and the Hessian restricted to its rigid motions of a contact pair."""
         i_e = self.contact_pairs.geom_idx0[i_c]
         i_v = fem_info.elements.el2v[i_e][0]
@@ -7229,7 +7229,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             i_v,
             self.contact_pairs.batch_idx[i_c],
             self.contact_pairs.contact_pos[i_c],
-            self.contact_frame(i_c),
+            self.func_contact_frame(i_c),
             self.contact_pairs.contact_info.G[i_c],
             sap_state,
             sap_info,
@@ -7312,7 +7312,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         )
 
     @qd.func
-    def detection(
+    def func_detection(
         self,
         fem_state: FEMState,
         free_verts_state: VertsState,
@@ -7450,7 +7450,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
             for i in range(2, polygon_n_vertices):
-                accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
@@ -7466,7 +7466,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             if g0 <= g_rtol * grad0.norm() or g1 <= g_rtol * grad1.norm():
                 continue
             g = 1.0 / (1.0 / g0 + 1.0 / g1)  # harmonic average
-            barycentric0 = tet_barycentric(centroid, tet_vertices0)
+            barycentric0 = func_tet_barycentric(centroid, tet_vertices0)
             rigid_phi0 = -barycentric0.dot(tet_pressures0) / g
             if rigid_phi0 > sap_info.contact_separation_max[None]:
                 continue
@@ -7495,14 +7495,14 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_pairs.contact_info.mu[i_c] = qd.sqrt(geoms_info.friction[i_g0] * geoms_info.friction[i_g1])
 
     @qd.func
-    def rigid_side_link(self, i_c: int, i_side: int):
+    def func_rigid_side_link(self, i_c: int, i_side: int):
         i_l = self.contact_pairs.link_idx0[i_c]
         if i_side == 1:
             i_l = self.contact_pairs.link_idx1[i_c]
         return i_l
 
     @qd.func
-    def compute_delassus(
+    def func_compute_delassus(
         self,
         i_c: int,
         i_lane: int,
@@ -7519,7 +7519,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         sap_config: qd.template(),
         n_chain: int,
     ):
-        world = self.contact_frame(i_c)
+        world = self.func_contact_frame(i_c)
         W = func_link_point_delassus(
             self.contact_pairs.link_idx0[i_c],
             self.contact_pairs.link_idx1[i_c],
@@ -7540,7 +7540,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         return world.transpose() @ W @ world
 
     @qd.func
-    def compute_Jx(
+    def func_compute_Jx(
         self,
         i_c: int,
         x_fem: qd.Tensor,
@@ -7563,4 +7563,4 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 i_l, i_b, self.contact_pairs.contact_pos[i_c], x_rigid, dofs_state, links_state, links_info, sap_config
             )
             Jx = Jx + sign * Jx_link
-        return self.contact_frame(i_c).transpose() @ Jx
+        return self.func_contact_frame(i_c).transpose() @ Jx

@@ -87,9 +87,9 @@ def func_edge_trees(
 
 @qd.func
 def func_row_island(i_row: int, i_b: int, constraint_state: ConstraintState):
-    # A row couples dofs of a single island, so its island is that of any dof of its support, read from the
-    # sparse dof list every assembly site fills (jac_dofs_idx, see _append_relevant_dof in solver.py); a row with an
-    # empty support belongs to no island.
+    # A row couples dofs of a single island, so its island is that of any dof of its support, read from the sparse dof
+    # list every assembly site fills (jac_dofs_idx, see _func_append_relevant_dof in solver.py); a row with an empty
+    # support belongs to no island.
     i_island = -1
     if constraint_state.jac_n_dofs[i_row, i_b] > 0:
         i_d = constraint_state.jac_dofs_idx[i_row, 0, i_b]
@@ -409,8 +409,8 @@ def func_build_single_island(
     """Write the partition of one env of a single-island scene serially: one island holding every dof in order.
 
     The lists are the identity and the island's inertia the trace of the mass matrix. Reserved for scenes off the CPU
-    skyline path, which alone reads the tree labels the full build resolves (see _sort_contacts_and_build_islands in
-    solver.py). The link labels, and under hibernation the link list of the awake island, are written once at build
+    skyline path, which alone reads the tree labels the full build resolves (see _func_sort_contacts_and_build_islands
+    in solver.py). The link labels, and under hibernation the link list of the awake island, are written once at build
     (see ConstraintSolver.__init__). An env holding a sleeper takes the full build.
     """
     n_dofs = constraint_state.island.dof_id.shape[0]

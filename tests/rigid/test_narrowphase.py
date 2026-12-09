@@ -1469,7 +1469,7 @@ def test_mesh_support_exactness(show_viewer, tol):
         for i in range(1):
             for i_d in range(directions.shape[0]):
                 direction = gs.qd_vec3(directions[i_d, 0], directions[i_d, 1], directions[i_d, 2])
-                point, point_local, i_v = gjk_support.support_driver(
+                point, point_local, i_v = gjk_support.func_support_driver(
                     i_g,
                     i,
                     i,

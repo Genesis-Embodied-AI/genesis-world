@@ -1926,7 +1926,7 @@ def func_contact_mpr_terrain(
             i_axis = i_dir % 3
             direction = qd.Vector.zero(gs.qd_float, 3)
             direction[i_axis] = 1.0 if i_dir < 3 else -1.0
-            v1 = mpr.support_driver(
+            v1 = mpr.func_support_driver(
                 i_ga,
                 i_scratch,
                 direction,
@@ -2169,7 +2169,7 @@ def func_contact_mpr_terrain(
                     point_lowest = qd.Vector.zero(gs.qd_float, 3)
                     if is_reachable and not is_skipped:
                         direction_lowest = -top_normal
-                        point_lowest = mpr.support_driver(
+                        point_lowest = mpr.func_support_driver(
                             i_ga,
                             i_scratch,
                             direction_lowest,
@@ -2423,7 +2423,7 @@ def func_contact_mpr_terrain(
                             elif i_iter == 1 and has_sample_narrow == 1:
                                 slope = slope_wide
                             direction = (slope * direction_tangent - normal_0) / qd.sqrt(1.0 + slope * slope)
-                            point = mpr.support_driver(
+                            point = mpr.func_support_driver(
                                 i_ga,
                                 i_scratch,
                                 direction,
@@ -3287,7 +3287,7 @@ def func_prefer_gjk_refinement(
                 i_dir = i_point - 3
                 direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
                 if depths_lower[i_dir] < depth_max:
-                    point, _, _ = mpr.compute_support(
+                    point, _, _ = mpr.func_compute_support(
                         i_ga,
                         i_gb,
                         i_b,
@@ -3548,7 +3548,7 @@ def func_contact_overlap_axes(
                     direction_x * axis_0 + direction_y * axis_1
                 ) + (normal if is_b else -normal)
                 support_offset = (
-                    mpr.support_driver(
+                    mpr.func_support_driver(
                         i_gb if is_b else i_ga,
                         i_b,
                         direction.normalized(EPS),
@@ -4115,7 +4115,7 @@ def func_convex_convex_contact(
                     )
                     plane_dir = gu.qd_transform_by_quat(plane_dir, ga_quat_current)
                     normal = -plane_dir.normalized()
-                    v1 = mpr.support_driver(
+                    v1 = mpr.func_support_driver(
                         i_gb,
                         i_b,
                         normal,
@@ -4540,7 +4540,7 @@ def _func_multicontact_run_detection(
             )
             plane_dir = gu.qd_transform_by_quat(plane_dir, ga_quat)
             normal = -plane_dir.normalized()
-            v1 = mpr.support_driver(
+            v1 = mpr.func_support_driver(
                 i_gb,
                 i_b,
                 normal,
@@ -5519,7 +5519,7 @@ def func_narrowphase_contact0(
                     )
                     plane_dir = gu.qd_transform_by_quat(plane_dir, ga_quat)
                     normal = -plane_dir.normalized()
-                    v1 = mpr.support_driver(
+                    v1 = mpr.func_support_driver(
                         i_gb,
                         i_b,
                         normal,
@@ -5536,7 +5536,7 @@ def func_narrowphase_contact0(
                     )
                 else:
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.GJK, CCD_ALGORITHM_CODE.MJ_GJK)):
-                        gjk.clear_cache(flat_idx, gjk_state)
+                        gjk.func_clear_cache(flat_idx, gjk_state)
                         distance = gjk.func_gjk(
                             i_ga,
                             i_gb,
