@@ -4646,12 +4646,11 @@ def _func_disc_middle(rows_jaref, rows_efc_D, rows_friction, latch: float, rigid
             cost = cost + radius * (T - 0.5 * radius / D)
             curvature = radius / T
             for i_r in qd.static(range(i_0, i_0 + width)):
-                rows_force[i_r] = -curvature * rows_jaref[i_r]
-                cone_H[qd.static(_tri_idx(i_r, i_r, n_rows))] = curvature * (1.0 - (rows_jaref[i_r] / T) ** 2)
+                u_hat_i = rows_jaref[i_r] / T
+                rows_force[i_r] = -radius * u_hat_i
+                cone_H[qd.static(_tri_idx(i_r, i_r, n_rows))] = curvature * (1.0 - u_hat_i**2)
                 for j_r in qd.static(range(i_r + 1, i_0 + width)):
-                    cone_H[qd.static(_tri_idx(i_r, j_r, n_rows))] = (
-                        -curvature * rows_jaref[i_r] * rows_jaref[j_r] / T_sq
-                    )
+                    cone_H[qd.static(_tri_idx(i_r, j_r, n_rows))] = -curvature * u_hat_i * (rows_jaref[j_r] / T)
     return rows_force, cost, cone_H
 
 
@@ -4685,27 +4684,28 @@ def _func_cone_middle_convex(rows_jaref, D0: float, con_mu: float, rows_friction
     valid when the contact is in the middle zone (T > 0).
     """
     n_rows = qd.static(rows_jaref.n)
-    rows_u = qd.Vector.zero(gs.qd_float, n_rows)
+    # Normalize tangential residuals by T before squaring so every intermediate stays bounded in float32 even when T is
+    # small enough for T**3 to flush to zero under subnormal flush-to-zero.
+    rows_u_hat = qd.Vector.zero(gs.qd_float, n_rows)
     for i_r in qd.static(range(1, n_rows)):
-        rows_u[i_r] = rows_friction[i_r] * rows_jaref[i_r]
+        rows_u_hat[i_r] = rows_friction[i_r] * rows_jaref[i_r] / T
     Dm = _func_cone_Dm(D0, con_mu)
     NmT = N - con_mu * T
 
     rows_force = qd.Vector.zero(gs.qd_float, n_rows)
     rows_force[0] = -Dm * NmT * con_mu
     for i_r in qd.static(range(1, n_rows)):
-        rows_force[i_r] = -rows_force[0] * (rows_u[i_r] / T) * rows_friction[i_r]
+        rows_force[i_r] = -rows_force[0] * rows_u_hat[i_r] * rows_friction[i_r]
     cost = 0.5 * Dm * NmT**2
 
     # Curvature in the rescaled U-space, then pre/post-multiplied by G = diag(con_mu, rows_friction[1:]) and
     # scaled by Dm.
     cN_T = con_mu * N / T
-    rows_u_hat = rows_u / T
     diag_add = con_mu**2 - cN_T
     cone_H = qd.Vector.zero(gs.qd_float, n_rows * (n_rows + 1) // 2)
     cone_H[0] = Dm * con_mu**2
     for j_r in qd.static(range(1, n_rows)):
-        cone_H[qd.static(_tri_idx(0, j_r, n_rows))] = Dm * con_mu * rows_friction[j_r] * (-con_mu * rows_u_hat[j_r])
+        cone_H[qd.static(_tri_idx(0, j_r, n_rows))] = -Dm * con_mu**2 * rows_friction[j_r] * rows_u_hat[j_r]
     for i_r in qd.static(range(1, n_rows)):
         cone_H[qd.static(_tri_idx(i_r, i_r, n_rows))] = (
             Dm * rows_friction[i_r] ** 2 * (cN_T * rows_u_hat[i_r] ** 2 + diag_add)
@@ -4833,10 +4833,12 @@ def _func_disc_cost_along_alpha(
             grad = grad + D * dT_sum
             hess = hess + D * d2T_sum
         else:
-            dT = dT_sum / T
+            dT = gs.qd_float(0.0)
+            for i_r in qd.static(range(i_0, i_0 + width)):
+                dT = dT + (rows_jaref_alpha[i_r] / T) * rows_jv[i_r]
             cost = cost + radius * (T - 0.5 * radius / D)
             grad = grad + radius * dT
-            hess = hess + radius * (d2T_sum - dT**2) / T
+            hess = hess + (radius / T) * (d2T_sum - dT**2)
     return cost, grad, hess
 
 
@@ -4875,21 +4877,19 @@ def _func_cone_cost_along_alpha(
     elif zone == 2:
         Dm = _func_cone_Dm(rows_efc_D[0], con_mu)
         dN = con_mu * rows_jv[0]
-        dT_sum = gs.qd_float(0.0)
+        dT = gs.qd_float(0.0)
         d2T_sum = gs.qd_float(0.0)
         for i_r in qd.static(range(1, rows_jaref_alpha.n)):
-            u = rows_friction[i_r] * rows_jaref_alpha[i_r]
+            u_hat = rows_friction[i_r] * rows_jaref_alpha[i_r] / T
             du = rows_friction[i_r] * rows_jv[i_r]
-            dT_sum = dT_sum + u * du
+            dT = dT + u_hat * du
             d2T_sum = d2T_sum + du**2
-        dT = dT_sum / T
-        d2T = (d2T_sum - dT**2) / T
         g = N - con_mu * T
         dg = dN - con_mu * dT
-        d2g = -con_mu * d2T
         cost = 0.5 * Dm * g**2
         grad = Dm * g * dg
-        hess = Dm * (dg**2 + g * d2g)
+        # Keep con_mu * N / T bounded before multiplying by (d2T_sum - dT**2) to avoid overflow when T is tiny.
+        hess = Dm * (dg**2 + (con_mu**2 - con_mu * N / T) * (d2T_sum - dT**2))
     return cost, grad, hess
 
 

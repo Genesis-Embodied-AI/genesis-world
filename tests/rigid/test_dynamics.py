@@ -780,11 +780,12 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.precision("32")
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer):
+def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer, tol):
     N_STEPS = 100
     # A slight tilt and a shallow depth make the narrowphase add contacts of zero depth past the edge of the patch, and
     # a tiny spin gives them a slip velocity whose cube underflows in float32.
-    BOX_TILT = math.radians(0.1)
+    BOX_TILT_DEG = 0.1
+    BOX_TILT = math.radians(BOX_TILT_DEG)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -829,7 +830,7 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
         gs.morphs.Box(
             size=(0.02, 0.02, 0.02),
             pos=(0.0, 0.06, 0.01 + 0.01 * (math.cos(BOX_TILT) + math.sin(BOX_TILT)) - 1e-5),
-            quat=(math.cos(0.5 * BOX_TILT), math.sin(0.5 * BOX_TILT), 0.0, 0.0),
+            euler=(BOX_TILT_DEG, 0.0, 0.0),
         ),
     )
     scene.build()
@@ -844,9 +845,10 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     # The capsule has rocked onto its length and the box has settled on its base, and a link at rest must stay at rest
     for _ in range(N_STEPS):
         scene.step()
-        for vel in (entity.get_dofs_velocity(capsule_dofs_idx), box.get_dofs_velocity()):
-            assert_allclose(vel[:3], 0.0, atol=2e-5)
-            assert_allclose(vel[3:], 0.0, atol=1e-3)
+        vel = entity.get_dofs_velocity(capsule_dofs_idx)
+        assert_allclose(vel[:3], 0.0, atol=2e-5)
+        assert_allclose(vel[3:], 0.0, atol=1e-3)
+        assert_allclose(box.get_dofs_velocity(), 0.0, tol=tol)
 
 
 @pytest.mark.slow  # ~250s
