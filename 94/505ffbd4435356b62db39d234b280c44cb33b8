@@ -1,0 +1,17 @@
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "94505ffbd4435356b62db39d234b280c44cb33b8",
+  "prompts": {},
+  "sessions": {
+    "s_c7dc9ac664f754": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "ec3a0744-ddee-4814-b6fe-500fedc3ae01",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
