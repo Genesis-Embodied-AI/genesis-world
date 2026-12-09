@@ -1724,8 +1724,7 @@ class Scene(BuildableMixin, RBC):
                     marker.pos[:, 0] = poses_T[:, :3, 3]
                 else:
                     gs.raise_exception(
-                        "This method is only supported by individual spheres, frames, meshes, arrows, and circular "
-                        "arrows."
+                        "This method is only supported by individual spheres, frames, meshes, and arrows."
                     )
             self._sim.render_context.invalidate((self._render_context,))
 
