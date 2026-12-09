@@ -474,10 +474,18 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
 
     _cap1 = scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1)
     cap2 = scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1)
+    # Two pairs of parallel horizontal capsules 0.15 apart, partly overlapping, the lower capsule pointing either way
+    caps_low = [scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1) for _ in range(2)]
+    caps_high = [scene_add_capsule(tmp_path=tmp_path, scene=scene, half_length=0.25, radius=0.1) for _ in range(2)]
     scene.build()
     assert scene.rigid_solver.collider is not None
 
     cap2.set_pos((0.15, 0, 0))
+    for cap_low, cap_high, y, pitch in zip(caps_low, caps_high, (1.0, 2.0), (90.0, -90.0)):
+        cap_low.set_pos((0.0, y, 0.0))
+        cap_low.set_quat(gu.euler_to_quat((0.0, pitch, 0.0)))
+        cap_high.set_pos((0.1, y, 0.15))
+        cap_high.set_quat(gu.euler_to_quat((0.0, 90.0, 0.0)))
     scene.step()
 
     contacts = scene.rigid_solver.collider.get_contacts(as_tensor=False, to_torch=False)
@@ -488,6 +496,13 @@ def test_capsule_analytical_accuracy(tmp_path: Path, show_viewer: bool, tol: flo
     assert_allclose(penetration, expected_pen, tol=POS_TOL, err_msg="Analytical solution not exact!")
 
     assert_allclose(contacts["normal"][0], (-1.0, 0.0, 0.0), tol=tol)
+
+    # A capsule has the same shape whichever way it points, so that both pairs get the full depth with a vertical normal
+    for cap_low in caps_low:
+        contacts_pair = cap_low.get_contacts()
+        assert len(contacts_pair["geom_a"]) > 0
+        assert_allclose(contacts_pair["penetration"], 0.05, atol=ANALYTICAL_PEN_TOL)
+        assert_allclose(contacts_pair["normal"][..., 2].abs(), 1.0, atol=ANALYTICAL_NORMAL_TOL)
 
 
 def create_sphere_mjcf(name, pos, radius):
