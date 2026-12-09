@@ -222,7 +222,7 @@ def test_mesh_yup(show_viewer):
             tmesh.apply_transform(gu.trans_quat_to_T(w_pos, w_quat))
             tmeshes.append(tmesh)
         combined = trimesh.util.concatenate(tmeshes)
-        assert_allclose(combined.center_mass, (-0.012, -0.142, 0.397), tol=0.002)
+        assert_allclose(combined.centroid, (-0.0138, -0.1968, 0.3812), tol=2e-3)
         bounding_boxes.append(combined.bounding_box.bounds)
     # FIXME: The STL files are actually different from the glTF...
     # assert_allclose(np.diff(bounding_boxes, axis=0), 0.0, tol=0.001)
@@ -253,7 +253,7 @@ def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
         tmesh.apply_transform(gu.trans_quat_to_T(vgeom.link.desc.pos, vgeom.link.desc.quat))
         tmeshes.append(tmesh)
     combined = trimesh.util.concatenate(tmeshes)
-    assert_allclose(combined.center_mass, (-0.012, -0.142, 0.397), tol=0.002)
+    assert_allclose(combined.centroid, (-0.0138, -0.1968, 0.3812), tol=2e-3)
 
 
 # ==================== Geometry Parsing Tests ====================
