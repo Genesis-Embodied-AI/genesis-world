@@ -4,34 +4,39 @@ name: Guidelines Bot
 # .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App
 # and an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
 # guidelines in its prompt, without any tool. The workflow does nothing until the variable GUIDELINES_BOT_APP_ID is set.
+# An item the bot closed is checked again when its author edits it or comments on it, and reopened once it is fixed.
 on:
   issues:
     types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
   pull_request_target:
     types: [opened, edited, reopened, synchronize, ready_for_review]
-  # Closes the warned items whose deadline has passed and that still fail.
-  schedule:
-    - cron: '*/30 * * * *'
   workflow_dispatch:
     inputs:
       number:
-        description: 'Issue or pull request to review, all overdue warned items if empty'
-        required: false
+        description: 'Issue or pull request to review'
+        required: true
 
 permissions:
   contents: read
-
-# A newer event on an item supersedes a review still running on its older version, while a sweep of the overdue items
-# always runs to its end.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || inputs.number || 'overdue' }}
-  cancel-in-progress: ${{ !!(github.event.issue.number || github.event.pull_request.number || inputs.number) }}
 
 jobs:
   check:
     name: guidelines-bot-check
 
-    if: vars.GUIDELINES_BOT_APP_ID != '' && !github.event.pull_request.draft
+    # The events the bot causes itself, such as its comment or the reopening of an item it closed, need no review. A
+    # comment counts only on a closed item and from its author, since an open item has no violation a comment can fix.
+    if: >-
+      vars.GUIDELINES_BOT_APP_ID != '' && !github.event.pull_request.draft && github.event.sender.type != 'Bot' &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.state == 'closed' && github.event.comment.user.login == github.event.issue.user.login))
+
+    # A newer event on an item supersedes a review still running on its older version. The group is set on the job
+    # rather than the workflow, so that a skipped event, such as the comment of the bot, cancels no review.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
+      cancel-in-progress: true
 
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -72,9 +77,4 @@ jobs:
           GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
           GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
           NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
-        run: |
-          if [ -n "$NUMBER" ]; then
-            python .github/workflows/scripts/guidelines_bot.py review "$NUMBER"
-          else
-            python .github/workflows/scripts/guidelines_bot.py close-overdue
-          fi
+        run: python .github/workflows/scripts/guidelines_bot.py "$NUMBER"

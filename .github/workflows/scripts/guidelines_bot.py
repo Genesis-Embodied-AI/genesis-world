@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 """Check an issue or a pull request of genesis-world against the contributor guidelines, and act on the verdict.
 
-`review` checks one item, comments on it and labels it, and closes it for a severe violation. `close-overdue` reviews
-again the warned items past their deadline and closes those still in violation. See the Guidelines Bot workflow.
+Comment the violations on the item, label it, and close it for any violation that is not minor. An item the bot
+closed is checked again on every update of its author, and reopened once it is fixed. See the Guidelines Bot workflow.
 """
 
 import argparse
-import datetime as dt
 import enum
 import functools
 import json
@@ -22,12 +21,9 @@ import anthropic
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
 MARKER = "<!-- guidelines-bot"
-DEADLINE = re.compile(r"<!-- guidelines-bot close-after=(\S+) -->")
 LABEL = "guidelines violation"
 MAX_DIFF_CHARS = 200_000
 MODEL = "claude-sonnet-5-5"
-# A pull request gets less time than an issue, since its author can mark it as draft to keep working on it.
-GRACE = {"pr": dt.timedelta(hours=1), "issue": dt.timedelta(hours=24)}
 GUIDELINES_URL = "https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md"
 CONTRIBUTING = f"[contributor guidelines]({GUIDELINES_URL})"
 CODING = "[coding guidelines](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CODING_GUIDELINES.md)"
@@ -44,9 +40,9 @@ class Severity(enum.StrEnum):
     """What a violation does to the item it is found in."""
 
     SEVERE = "severe"
-    """Closes the item at once, since no edit of the item fixes it."""
+    """Closes the item for good, since no edit of the item fixes it."""
     FIXABLE = "fixable"
-    """Warns, then closes the item if it remains once the grace period is over."""
+    """Closes the item until an edit of its author fixes it."""
     MINOR = "minor"
     """Is reported, and never closes the item."""
 
@@ -55,7 +51,6 @@ class Outcome(enum.StrEnum):
     """What the bot does with a reviewed item."""
 
     CLOSE = "close"
-    WARN = "warn"
     NEEDS_CHANGES = "needs_changes"
     PASS = "pass"
 
@@ -169,10 +164,6 @@ class Verdict(NamedTuple):
     """Ids of the violations found, keys of VIOLATIONS."""
     has_coding_violations: bool
     """Whether the added lines of a pull request break the coding guidelines in more places than go unreported."""
-
-
-def now():
-    return dt.datetime.now(dt.timezone.utc)
 
 
 def gh(*args, input=None):
@@ -319,10 +310,8 @@ def review(repo, number, kind):
     coding_violations = output["high_confidence_coding_guidelines_violations"]
     has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
     severities = {VIOLATIONS[kind][v].severity for v in violations}
-    if Severity.SEVERE in severities:
+    if Severity.SEVERE in severities or Severity.FIXABLE in severities:
         outcome = Outcome.CLOSE
-    elif Severity.FIXABLE in severities:
-        outcome = Outcome.WARN
     elif violations or has_coding_violations:
         outcome = Outcome.NEEDS_CHANGES
     else:
@@ -330,49 +319,41 @@ def review(repo, number, kind):
     return Verdict(outcome, violations, has_coding_violations), usage
 
 
-def render(kind, verdict, deadline):
+def render(kind, verdict, is_reopened):
     noun = "pull request" if kind == "pr" else "issue"
+    reopened = [f"Reopened this {noun}, since the violations that closed it are fixed.", ""] if is_reopened else []
     if verdict.outcome == Outcome.PASS:
-        lines = [f"{MARKER} -->", "Thank you for your contribution!", ""]
-        return "\n".join([*lines, f"<sub>I am a bot who checks for {CONTRIBUTING} violations.</sub>"])
+        return "\n".join([f"{MARKER} -->", *reopened, "Thank you for your contribution!"])
     # A close lists only the violations that close the item, since a minor one never does.
     is_close = verdict.outcome == Outcome.CLOSE
     violations = [v for v in verdict.violations if not is_close or VIOLATIONS[kind][v].severity != Severity.MINOR]
     bullets = [f"- {VIOLATIONS[kind][v].message}." for v in violations]
     if is_close:
-        # An item closes for a severe violation, or for fixable ones still there past the deadline of its warning.
+        welcome = "Please be considerate of our community. "
+        welcome += f"{noun.capitalize()}s are welcome as long as they follow the guidelines."
         if any(VIOLATIONS[kind][v].severity == Severity.SEVERE for v in verdict.violations):
-            headline = f"I'm closing this {noun} due to unfixable violations of contributor guidelines:"
+            headline = f"Closed this {noun} for violations of the contributor guidelines that no edit can fix:"
+            footer = [welcome]
         else:
-            headline = (
-                f"I'm closing this {noun} due to violations of contributor guidelines that remain past the deadline:"
-            )
-        footer = f"Please be considerate of our community. {noun.capitalize()}s are welcome as long as they follow the guidelines."
-        return "\n".join([f"{MARKER} -->", headline, "", *bullets, "", footer])
+            headline = f"Closed this {noun} for violations of the contributor guidelines:"
+            footer = [f"Edit this {noun} so that it follows the guidelines, and it will be reopened.", "", welcome]
+        return "\n".join([f"{MARKER} -->", headline, "", *bullets, "", *footer])
     total = len(verdict.violations)
-    lines = [f"{MARKER} -->"]
+    lines = [f"{MARKER} -->", *reopened]
     if total:
-        lines += [f"This {noun} has {total} violation{'s' * (total > 1)} of contributor guidelines:", "", *bullets, ""]
+        lines += [
+            f"Found {total} violation{'s' * (total > 1)} of the contributor guidelines in this {noun}:",
+            "",
+            *bullets,
+            "",
+        ]
     if verdict.has_coding_violations:
         lines += [
-            f"The added code {'also ' * bool(total)}appears to break the {CODING} in several places. The automated "
-            "reviews of cubic and Codex on this pull request point them out.",
+            f"The added code {'also ' * bool(total)}appears to break the {CODING} in several places. See the automated "
+            "reviews of cubic and Codex on this pull request.",
             "",
         ]
     lines.pop()
-    if verdict.outcome == Outcome.WARN:
-        hours = max(round((deadline - now()).total_seconds() / 3600), 1)
-        warning = f"This is a warning that your {noun} will be closed in {hours} hour{'s' * (hours != 1)} if the "
-        warning += "violations remain."
-        if kind == "pr":
-            warning += " A draft pull request is checked once marked ready for review."
-        lines[0] = f"{MARKER} close-after={deadline:%Y-%m-%dT%H:%M:%SZ} -->"
-        lines += [
-            "",
-            warning,
-            "",
-            f"<sub>The automated check will run at {deadline:%Y-%m-%d %H:%M} UTC.</sub>",
-        ]
     return "\n".join(lines)
 
 
@@ -381,25 +362,10 @@ def bot_comment(repo, number):
     return next((c for c in comments if c["user"]["login"] == bot_login() and c["body"].startswith(MARKER)), None)
 
 
-def deadline_of(repo, number, comment, grace):
-    # A warning keeps its first deadline while the item keeps failing, so that editing it without fixing it does not
-    # buy more time. A pull request marked ready for review after the warning starts a new one, since it was left
-    # alone while it was a draft.
-    match = DEADLINE.match(comment["body"]) if comment is not None else None
-    events = gh_json("api", f"repos/{repo}/issues/{number}/events", "--paginate") if match is not None else []
-    if any(e["event"] == "ready_for_review" and e["created_at"] > comment["updated_at"] for e in events):
-        match = None
-    if match is not None:
-        return dt.datetime.strptime(match[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-    return now() + grace
-
-
-def apply(repo, number, kind, verdict, grace):
+def apply(repo, number, kind, verdict, is_closed):
+    is_reopened = is_closed and verdict.outcome != Outcome.CLOSE
+    body = render(kind, verdict, is_reopened)
     comment = bot_comment(repo, number)
-    deadline = deadline_of(repo, number, comment, grace)
-    if verdict.outcome == Outcome.WARN and deadline <= now():
-        verdict = verdict._replace(outcome=Outcome.CLOSE)
-    body = render(kind, verdict, deadline)
     if comment is not None:
         gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "-F", "body=@-", input=body)
     else:
@@ -410,7 +376,7 @@ def apply(repo, number, kind, verdict, grace):
         gh("api", f"repos/{repo}/issues/{number}/labels", "-f", f"labels[]={LABEL}")
     if verdict.outcome == Outcome.PASS and LABEL in labels:
         gh("api", "-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(LABEL)}")
-    if verdict.outcome == Outcome.CLOSE:
+    if verdict.outcome == Outcome.CLOSE and not is_closed:
         gh(
             "api",
             "-X",
@@ -421,6 +387,8 @@ def apply(repo, number, kind, verdict, grace):
             "-f",
             "state_reason=not_planned",
         )
+    if is_reopened:
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
 
 
 def is_overridden(repo, number):
@@ -434,7 +402,7 @@ def is_overridden(repo, number):
     )
 
 
-def review_item(repo, number, include_collaborators, dry_run, grace):
+def review_item(repo, number, include_collaborators, dry_run):
     item = gh_json("api", f"repos/{repo}/issues/{number}")
     kind = "pr" if "pull_request" in item else "issue"
     author = item["user"]["login"]
@@ -442,8 +410,14 @@ def review_item(repo, number, include_collaborators, dry_run, grace):
     since = os.environ.get("GUIDELINES_BOT_SINCE")
     if not since:
         raise SystemExit("Set GUIDELINES_BOT_SINCE to the time the bot starts, e.g. 2026-12-08T00:00:00Z")
-    if item["state"] != "open" or item.get("draft") or item["user"]["type"] == "Bot":
-        print(f"#{number}: skipped, closed, draft or opened by a bot")
+    # An item the bot closed gets checked again, so that the edit fixing it reopens it. One closed by anyone else is a
+    # decision of its own, which the bot leaves alone.
+    is_closed = item["state"] != "open"
+    if is_closed and (item["closed_by"] or {}).get("login") != bot_login():
+        print(f"#{number}: skipped, closed by someone else than the bot")
+        return
+    if item.get("draft") or item["user"]["type"] == "Bot":
+        print(f"#{number}: skipped, draft or opened by a bot")
         return
     if item["created_at"] < since:
         print(f"#{number}: skipped, opened before {since}")
@@ -456,68 +430,24 @@ def review_item(repo, number, include_collaborators, dry_run, grace):
         return
     verdict, usage = review(repo, number, kind)
     print(f"#{number} ({kind}): {verdict}, {usage}")
-    grace = grace if grace is not None else GRACE[kind]
     if dry_run:
-        print(render(kind, verdict, now() + grace))
+        print(render(kind, verdict, is_closed and verdict.outcome != Outcome.CLOSE))
         return
-    apply(repo, number, kind, verdict, grace)
-
-
-def close_overdue(repo, dry_run):
-    label = urllib.parse.quote(LABEL)
-    failed = []
-    for item in gh_json("api", f"repos/{repo}/issues?state=open&labels={label}&per_page=100", "--paginate"):
-        number = item["number"]
-        # A draft is left alone until it is marked ready for review, which gets it a new review and deadline.
-        if item.get("draft"):
-            continue
-        kind = "pr" if "pull_request" in item else "issue"
-        # A failed request leaves the item for the next run, without blocking the others.
-        try:
-            comment = bot_comment(repo, number)
-            if comment is None or DEADLINE.match(comment["body"]) is None:
-                continue
-            deadline = deadline_of(repo, number, comment, GRACE[kind])
-            if deadline > now() or is_overridden(repo, number):
-                continue
-            # The item may be fixed without an update of its own, by a comment of its author on the issue it resolves.
-            verdict, usage = review(repo, number, kind)
-            # An item updated during the review gets a review of its own from the workflow run of that update.
-            if gh_json("api", f"repos/{repo}/issues/{number}")["updated_at"] != item["updated_at"]:
-                print(f"#{number}: updated during the review, left to the review of that update")
-                continue
-            # A warning past its deadline turns into a close in apply.
-            print(f"#{number} ({kind}): past its deadline {deadline:%Y-%m-%d %H:%M} UTC, {verdict}, {usage}")
-            if not dry_run:
-                apply(repo, number, kind, verdict, GRACE[kind])
-        except (subprocess.CalledProcessError, RuntimeError, anthropic.APIError) as error:
-            print(f"#{number}: failed, retried on the next run: {error}")
-            failed.append(number)
-    if failed:
-        raise SystemExit(f"Failed for {failed}")
+    apply(repo, number, kind, verdict, is_closed)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["review", "close-overdue"])
-    parser.add_argument("number", type=int, nargs="?", help="the issue or pull request to review")
+    parser.add_argument("number", type=int, help="the issue or pull request to review")
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", "Genesis-Embodied-AI/genesis-world"))
-    parser.add_argument("--dry-run", action="store_true", help="print the verdicts, post and close nothing")
+    parser.add_argument("--dry-run", action="store_true", help="print the verdict, post and close nothing")
     parser.add_argument(
         "--include-collaborators",
         action="store_true",
         help="also check the items of collaborators, for testing on a fork",
     )
-    parser.add_argument("--grace-minutes", type=float, help="time a warned item gets before it is closed, for testing")
     args = parser.parse_args()
-
-    if args.command == "close-overdue":
-        close_overdue(args.repo, args.dry_run)
-        return
-    if args.number is None:
-        parser.error("review takes the number of an issue or a pull request")
-    grace = dt.timedelta(minutes=args.grace_minutes) if args.grace_minutes is not None else None
-    review_item(args.repo, args.number, args.include_collaborators, args.dry_run, grace)
+    review_item(args.repo, args.number, args.include_collaborators, args.dry_run)
 
 
 if __name__ == "__main__":
