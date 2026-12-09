@@ -1,0 +1,20 @@
+tests/rigid/test_narrowphase.py
+  s_7d2d38b4a77f7f::t_5c3bab60f68efc 477-483,488-492,504-508
+  s_7d2d38b4a77f7f::t_f66546b36a73a9 509
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "55cff02c798b4f60735e7e49c47e32e22ef28b8a",
+  "prompts": {},
+  "sessions": {
+    "s_7d2d38b4a77f7f": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "81300afd-ec2c-4d2c-a50e-9281873570cc",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
