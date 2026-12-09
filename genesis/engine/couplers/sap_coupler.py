@@ -666,8 +666,8 @@ class SAPContactPairs(Data, kind=DataKind.SCRATCH, shape=(CONTACT_PAIRS,)):
 
     # Pairs in use, in total and by environment, the latter past its share of the capacity on overflow (see
     # func_add_slot)
-    n_pairs: qd.Tensor = field(int, shape=())
-    envs_n_pairs: qd.Tensor = field(int, shape=(ENVS,))
+    n_pairs_total: qd.Tensor = field(int, shape=())
+    n_pairs: qd.Tensor = field(int, shape=(ENVS,))
     # Environment of each pair, and its key, unique among the pairs of the environment (see kernel_order_constraints)
     batch_idx: qd.Tensor = field(int)
     key: qd.Tensor = field(qd.u64)
@@ -679,8 +679,8 @@ class SAPContactCandidates(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS,)):
     """The candidate pairs of a contact handler over every environment, each handler appending its own fields."""
 
     # Candidates in use, in total and by environment (see func_add_slot)
-    n_candidates: qd.Tensor = field(int, shape=())
-    envs_n_candidates: qd.Tensor = field(int, shape=(ENVS,))
+    n_candidates_total: qd.Tensor = field(int, shape=())
+    n_candidates: qd.Tensor = field(int, shape=(ENVS,))
     batch_idx: qd.Tensor = field(int)
 
 
@@ -886,8 +886,8 @@ class SAPLinkEqualities(Data, kind=DataKind.SCRATCH):
     # See EQUALITY_BETA
     beta: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT)
     # Constraints in use, in total and by environment
-    n_constraints: qd.Tensor = field(int, shape=())
-    envs_n_constraints: qd.Tensor = field(int, shape=(ENVS,))
+    n_constraints_total: qd.Tensor = field(int, shape=())
+    n_constraints: qd.Tensor = field(int, shape=(ENVS,))
     constraints: SAPLinkEqualityConstraints
 
 
@@ -1209,18 +1209,23 @@ def func_inverse_psd6(A: qd.types.matrix(6, 6), pivot_rtol: float):
 
 @qd.func
 def func_add_slot(
-    i_b: int, envs_n: qd.Tensor, n: qd.Tensor, max_slots_per_env: int, code: qd.template(), errno: qd.Tensor
+    i_b: int,
+    n_items: qd.Tensor,
+    n_items_total: qd.Tensor,
+    max_slots_per_env: int,
+    code: qd.template(),
+    errno: qd.Tensor,
 ) -> int:
     """
     Return the slot of a new item of an environment in a list of items of all environments, -1 once it is full.
 
-    The environment is i_b. `envs_n` counts the items of each environment and `n` those of the list. Each environment
-    owns `max_slots_per_env` slots of the list, so that an environment past its share drops its new items alone, which flags
-    `code` in its errors, while the list stays within its capacity.
+    The environment is i_b. `n_items` counts the items of each environment and `n_items_total` those of the list. Each
+    environment owns `max_slots_per_env` slots of the list, so that an environment past its share drops its new items
+    alone, which flags `code` in its errors, while the list stays within its capacity.
     """
     i_s = -1
-    if qd.atomic_add(envs_n[i_b], 1) < max_slots_per_env:
-        i_s = qd.atomic_add(n[None], 1)
+    if qd.atomic_add(n_items[i_b], 1) < max_slots_per_env:
+        i_s = qd.atomic_add(n_items_total[None], 1)
     else:
         errno[i_b] = errno[i_b] | code
     return i_s
@@ -1747,25 +1752,25 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 if code == SAPErrorCode.OVERFLOW_BROAD_PAIRS:
                     if not contact.has_query:
                         continue
-                    envs_n = contact.broad_pairs.trees_count
+                    n_items = contact.broad_pairs.trees_count
                     max_items = contact.broad_pairs.triplets.shape[0] // self.n_envs_
                     what = "box overlaps in its query before testing them as collision pairs"
                 elif code == SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES:
                     if not contact.has_candidates:
                         continue
-                    envs_n, max_items = (
-                        contact.contact_candidates.envs_n_candidates,
+                    n_items, max_items = (
+                        contact.contact_candidates.n_candidates,
                         contact.max_broad_pairs // self.n_envs_,
                     )
                     what = "collision pairs"
                 else:
-                    envs_n, max_items = contact.contact_pairs.envs_n_pairs, contact.max_contact_pairs // self.n_envs_
+                    n_items, max_items = contact.contact_pairs.n_pairs, contact.max_contact_pairs // self.n_envs_
                     what = "contacts"
-                envs_n = qd_to_numpy(envs_n)
-                (envs_idx,) = np.nonzero(envs_n > max_items)
+                n_items = qd_to_numpy(n_items)
+                (envs_idx,) = np.nonzero(n_items > max_items)
                 if envs_idx.size > 0:
                     return (
-                        f"SAP {type(contact).__name__} needs {envs_n[envs_idx[0]]} {what} in environment "
+                        f"SAP {type(contact).__name__} needs {n_items[envs_idx[0]]} {what} in environment "
                         f"{envs_idx[0]}, beyond its capacity of {max_items}. Please increase the value of "
                         f"{type(self).__name__}'s option '{option}'."
                     )
@@ -2166,7 +2171,7 @@ def kernel_update_contact(
         )
     for i_h, handler in qd.static(enumerate(constraint_handlers)):
         sap_state.constraint_order.handlers_n_constraints[i_h + 1] = (
-            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.n_constraints()
+            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.n_constraints_total()
         )
 
 
@@ -2283,7 +2288,7 @@ def kernel_order_constraints(
             sap_state.constraint_order.envs_unit_start[i_b] = i_u
             n_env_constraints = 0
             for handler in qd.static(constraint_handlers):
-                n_env_constraints = n_env_constraints + handler.envs_n_constraints(i_b)
+                n_env_constraints = n_env_constraints + handler.n_constraints(i_b)
             for i_k in range((n_env_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
                 sap_state.constraint_order.units_env[i_u] = i_b
                 sap_state.constraint_order.units_start[i_u] = i_s + i_k * CHUNK_DIM
@@ -2722,7 +2727,7 @@ def kernel_update_vel(
         # func_midpoint_eligible)
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_rigid_sides > 0):
-                for i_con in range(handler.n_constraints()):
+                for i_con in range(handler.n_constraints_total()):
                     i_b = handler.constraint_env(i_con)
                     for i_side in qd.static(range(handler.n_rigid_sides)):
                         i_l = handler.rigid_side_link(i_con, i_side)
@@ -2736,7 +2741,7 @@ def kernel_update_vel(
         for i_b in range(lagged_friction.n_contacts.shape[0]):
             n_contacts = 0
             for handler in qd.static(contact_handlers):
-                n_contacts = n_contacts + handler.envs_n_constraints(i_b)
+                n_contacts = n_contacts + handler.n_constraints(i_b)
             lagged_friction.n_contacts[i_b] = n_contacts
         for i_s in range(sap_state.constraint_order.n_sorted[None]):
             key = sap_state.constraint_order.key[i_s]
@@ -4497,7 +4502,7 @@ def func_init_pcg_solve(
         is_coupled = False
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_fem_corners > 0 and handler.n_rigid_sides > 0):
-                is_coupled = is_coupled or handler.envs_n_constraints(i_b) > 0
+                is_coupled = is_coupled or handler.n_constraints(i_b) > 0
         sap_state.envs.is_pcg_coupled[i_b] = is_coupled
     func_compute_vertices_dofs(
         sap_state.envs.is_pcg_active,
@@ -5182,7 +5187,7 @@ class DelassusRegularizationMixin:
         N_ROWS = qd.static(self.n_delassus_rows)
         if qd.static(N_LANES > 1):
             qd.loop_config(block_dim=N_LANES)
-        for i_con, i_lane in qd.ndrange(self.n_constraints(), N_LANES):
+        for i_con, i_lane in qd.ndrange(self.n_constraints_total(), N_LANES):
             W = qd.Matrix.zero(gs.qd_float, N_ROWS, N_ROWS)
             if qd.static(N_LANES > 1):
                 sh_chains_dof = qd.simt.block.SharedArray((2 * N_CHAIN,), gs.qd_int)
@@ -5289,12 +5294,12 @@ class JointEqualityHandler(RBC):
         )
 
     @qd.func
-    def n_constraints(self):
+    def n_constraints_total(self):
         """Return the number of joint equality constraints over all environments."""
         return self.joint_equalities.constraints.batch_idx.shape[0]
 
     @qd.func
-    def envs_n_constraints(self, i_b: int):
+    def n_constraints(self, i_b: int):
         """Return the number of constraints of an environment."""
         return self.joint_equalities.joint_equalities_idx.shape[0]
 
@@ -5316,7 +5321,7 @@ class JointEqualityHandler(RBC):
         # joint positions as the rigid constraint solver does, so its Jacobian is [1, -poly'(q2 - q2_0)]. Without second
         # joint, the constraint is q1 - q1_0 = poly(0).
         dt_inv = 1.0 / sap_info.substep_dt[None]
-        for i_con in range(self.n_constraints()):
+        for i_con in range(self.n_constraints_total()):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             i_e = self.joint_equalities.constraints.i_eq[i_con]
             i_qpos1 = self.joint_equalities.constraints.i_qpos1[i_con]
@@ -5330,7 +5335,7 @@ class JointEqualityHandler(RBC):
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -g0 * dt_inv
 
         # The mass matrix solved against the transposed Jacobian of every constraint, through its factor L D L^T
-        for i_con, i_e in qd.ndrange(self.n_constraints(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.n_constraints_total(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
             i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
@@ -5349,12 +5354,12 @@ class JointEqualityHandler(RBC):
                         self.joint_equalities.M_inv_Jt[i_con, i_d]
                         - rigid_info.mass_mat_L[j_d, i_d, i_b] * self.joint_equalities.M_inv_Jt[i_con, j_d]
                     )
-        for i_con, i_d in qd.ndrange(self.n_constraints(), self.joint_equalities.M_inv_Jt.shape[1]):
+        for i_con, i_d in qd.ndrange(self.n_constraints_total(), self.joint_equalities.M_inv_Jt.shape[1]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             self.joint_equalities.M_inv_Jt[i_con, i_d] = (
                 self.joint_equalities.M_inv_Jt[i_con, i_d] * rigid_info.mass_mat_D_inv[i_d, i_b]
             )
-        for i_con, i_e in qd.ndrange(self.n_constraints(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.n_constraints_total(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             entity_dof_start = entities_info.dof_start[i_e]
             entity_dof_end = entities_info.dof_end[i_e]
@@ -5366,7 +5371,7 @@ class JointEqualityHandler(RBC):
                     )
 
         beta_factor = self.joint_equalities.beta[None] ** 2 / (4.0 * qd.math.pi**2)
-        for i_con in range(self.n_constraints()):
+        for i_con in range(self.n_constraints_total()):
             # Delassus operator J @ M^-1 @ J^T
             i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
             i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
@@ -5489,14 +5494,14 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def n_constraints(self):
+    def n_constraints_total(self):
         """Return the number of constraints over all environments."""
-        return self.link_equalities.n_constraints[None]
+        return self.link_equalities.n_constraints_total[None]
 
     @qd.func
-    def envs_n_constraints(self, i_b: int):
+    def n_constraints(self, i_b: int):
         """Return the number of constraints of an environment."""
-        return self.link_equalities.envs_n_constraints[i_b]
+        return self.link_equalities.n_constraints[i_b]
 
     @qd.func
     def constraint_env(self, i_con: int):
@@ -5527,18 +5532,18 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         rigid_config: qd.template(),
     ):
         """Build the constraints of the equalities coupling two links that each environment holds."""
-        n_envs = self.link_equalities.envs_n_constraints.shape[0]
+        n_envs = self.link_equalities.n_constraints.shape[0]
         dt_inv = 1.0 / sap_info.substep_dt[None]
-        self.link_equalities.n_constraints[None] = 0
+        self.link_equalities.n_constraints_total[None] = 0
         for i_b in range(n_envs):
-            self.link_equalities.envs_n_constraints[i_b] = 0
+            self.link_equalities.n_constraints[i_b] = 0
         for i_b, i_e in qd.ndrange(n_envs, self.link_equalities.constraints.batch_idx.shape[0] // n_envs):
             if (
                 i_e < constraint_state.qd_n_equalities[i_b]
                 and dyn_info.equalities.eq_type[i_e, i_b] != gs.EQUALITY_TYPE.JOINT
             ):
-                qd.atomic_add(self.link_equalities.envs_n_constraints[i_b], 1)
-                i_con = qd.atomic_add(self.link_equalities.n_constraints[None], 1)
+                qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
+                i_con = qd.atomic_add(self.link_equalities.n_constraints_total[None], 1)
                 _n_rows, point0, point1, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
                     i_b, i_e, dyn_state, dyn_info, rigid_info, rigid_config
                 )
@@ -5826,9 +5831,9 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     n_delassus_rows = 3
 
     @qd.func
-    def n_constraints(self):
+    def n_constraints_total(self):
         """Return the number of contact pairs, each one constraint of the solve."""
-        return self.contact_pairs.n_pairs[None]
+        return self.contact_pairs.n_pairs_total[None]
 
     @property
     def max_constraints(self):
@@ -5836,11 +5841,11 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return self.max_contact_pairs
 
     @qd.func
-    def envs_n_constraints(self, i_b: int):
+    def n_constraints(self, i_b: int):
         """Return the number of contact pairs of an environment, within its share of the capacity."""
         return qd.min(
-            self.contact_pairs.envs_n_pairs[i_b],
-            self.contact_pairs.batch_idx.shape[0] // self.contact_pairs.envs_n_pairs.shape[0],
+            self.contact_pairs.n_pairs[i_b],
+            self.contact_pairs.batch_idx.shape[0] // self.contact_pairs.n_pairs.shape[0],
         )
 
     @qd.func
@@ -5884,9 +5889,9 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     def clear_contacts(self, i_b: int):
         """Forget the contact pairs, the candidates and the results of the box query of an environment, before its
         detection."""
-        self.contact_pairs.envs_n_pairs[i_b] = 0
+        self.contact_pairs.n_pairs[i_b] = 0
         if qd.static(self.has_candidates):
-            self.contact_candidates.envs_n_candidates[i_b] = 0
+            self.contact_candidates.n_candidates[i_b] = 0
         if qd.static(self.has_query):
             self.broad_pairs.trees_count[i_b] = 0
 
@@ -6440,13 +6445,13 @@ class FEMSelfContactHandler(BaseContactHandler):
         sap_config: qd.template(),
         errno: qd.Tensor,
     ):
-        n_envs = self.contact_candidates.envs_n_candidates.shape[0]
+        n_envs = self.contact_candidates.n_candidates.shape[0]
         self.broad_pairs.count[0] = 0
         func_bvh_query_leaves(fem_tets_state.leaves, fem_tets_state.tree, self.query)
         func_flag_broad_pairs_overflow(self.broad_pairs, errno)
 
         # The candidates, the pairs of tets crossing their equal-pressure plane
-        self.contact_candidates.n_candidates[None] = 0
+        self.contact_candidates.n_candidates_total[None] = 0
         for i_pair_ in range(self.broad_pairs.count[0]):
             i_b, i_sa, i_sq = self.broad_pairs.triplets[i_pair_]
             i_a = fem_info.surface_elements[i_sa]
@@ -6491,8 +6496,8 @@ class FEMSelfContactHandler(BaseContactHandler):
                 continue
             j_pair_ = func_add_slot(
                 i_b,
-                self.contact_candidates.envs_n_candidates,
                 self.contact_candidates.n_candidates,
+                self.contact_candidates.n_candidates_total,
                 max_slots_per_env=self.contact_candidates.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
@@ -6508,8 +6513,8 @@ class FEMSelfContactHandler(BaseContactHandler):
 
         # The pairs, the polygon of the plane in tet 0 clipped by tet 1. Intersection code reference:
         # https://github.com/RobotLocomotion/drake/blob/8c3a249184ed09f0faab3c678536d66d732809ce/geometry/proximity/field_intersection.cc#L87
-        self.contact_pairs.n_pairs[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates[None]):
+        self.contact_pairs.n_pairs_total[None] = 0
+        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
             i_b = self.contact_candidates.batch_idx[i_pair_]
             i_e0 = self.contact_candidates.geom_idx0[i_pair_]
             i_e1 = self.contact_candidates.geom_idx1[i_pair_]
@@ -6575,8 +6580,8 @@ class FEMSelfContactHandler(BaseContactHandler):
 
             i_c = func_add_slot(
                 i_b,
-                self.contact_pairs.envs_n_pairs,
                 self.contact_pairs.n_pairs,
+                self.contact_pairs.n_pairs_total,
                 max_slots_per_env=self.contact_pairs.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACTS,
                 errno=errno,
@@ -6746,8 +6751,8 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         sap_config: qd.template(),
         errno: qd.Tensor,
     ):
-        n_envs = self.contact_pairs.envs_n_pairs.shape[0]
-        self.contact_pairs.n_pairs[None] = 0
+        n_envs = self.contact_pairs.n_pairs.shape[0]
+        self.contact_pairs.n_pairs_total[None] = 0
         for i_sv, i_b in qd.ndrange(fem_info.surface_vertices.shape[0], n_envs, axes=qd.static(eoa(geoms_state.pos))):
             i_v = fem_info.surface_vertices[i_sv]
             pos_v = fem_state.vertices.pos[i_v, i_b]
@@ -6758,8 +6763,8 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
                 continue
             i_c = func_add_slot(
                 i_b,
-                self.contact_pairs.envs_n_pairs,
                 self.contact_pairs.n_pairs,
+                self.contact_pairs.n_pairs_total,
                 max_slots_per_env=self.contact_pairs.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACTS,
                 errno=errno,
@@ -6875,8 +6880,8 @@ class RigidFloorContactHandler(FloorContactMixin, RigidContactHandler):
         sap_config: qd.template(),
         errno: qd.Tensor,
     ):
-        n_envs = self.contact_pairs.envs_n_pairs.shape[0]
-        self.contact_pairs.n_pairs[None] = 0
+        n_envs = self.contact_pairs.n_pairs.shape[0]
+        self.contact_pairs.n_pairs_total[None] = 0
         for i_v, i_b in qd.ndrange(verts_info.is_fixed.shape[0], n_envs, axes=qd.static(eoa(free_verts_state.pos))):
             if verts_info.is_fixed[i_v]:
                 continue
@@ -6904,8 +6909,8 @@ class RigidFloorContactHandler(FloorContactMixin, RigidContactHandler):
                 continue
             i_c = func_add_slot(
                 i_b,
-                self.contact_pairs.envs_n_pairs,
                 self.contact_pairs.n_pairs,
+                self.contact_pairs.n_pairs_total,
                 max_slots_per_env=self.contact_pairs.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACTS,
                 errno=errno,
@@ -6992,13 +6997,13 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         sap_config: qd.template(),
         errno: qd.Tensor,
     ):
-        n_envs = self.contact_candidates.envs_n_candidates.shape[0]
+        n_envs = self.contact_candidates.n_candidates.shape[0]
         self.broad_pairs.count[0] = 0
         func_bvh_query_leaves(fem_tets_state.leaves, self.geoms_tree.tree, self.query)
         func_flag_broad_pairs_overflow(self.broad_pairs, errno)
 
         # The candidates, the pairs of a rigid triangle and a FEM surface tet crossing its plane
-        self.contact_candidates.n_candidates[None] = 0
+        self.contact_candidates.n_candidates_total[None] = 0
         for i_pair_ in range(self.broad_pairs.count[0]):
             i_b, i_a, i_sq = self.broad_pairs.triplets[i_pair_]
             i_q = fem_info.surface_elements[i_sq]
@@ -7042,8 +7047,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
 
             j_pair_ = func_add_slot(
                 i_b,
-                self.contact_candidates.envs_n_candidates,
                 self.contact_candidates.n_candidates,
+                self.contact_candidates.n_candidates_total,
                 max_slots_per_env=self.contact_candidates.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
@@ -7058,8 +7063,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
 
         # The pairs, the triangle clipped by the tet. Intersection code reference:
         # https://github.com/RobotLocomotion/drake/blob/49ab120ec6f5981484918daa821fc7101e10ebc6/geometry/proximity/mesh_intersection.cc
-        self.contact_pairs.n_pairs[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates[None]):
+        self.contact_pairs.n_pairs_total[None] = 0
+        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
             i_b = self.contact_candidates.batch_idx[i_pair_]
             i_e = self.contact_candidates.geom_idx0[i_pair_]
 
@@ -7105,8 +7110,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             i_g = verts_info.geom_idx[i_v]
             i_c = func_add_slot(
                 i_b,
-                self.contact_pairs.envs_n_pairs,
                 self.contact_pairs.n_pairs,
+                self.contact_pairs.n_pairs_total,
                 max_slots_per_env=self.contact_pairs.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACTS,
                 errno=errno,
@@ -7326,7 +7331,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         sap_config: qd.template(),
         errno: qd.Tensor,
     ):
-        n_envs = self.contact_candidates.envs_n_candidates.shape[0]
+        n_envs = self.contact_candidates.n_candidates.shape[0]
         # The tets of each geom against the tets of the lower geoms it may collide with, in their frame
         self.broad_pairs.count[0] = 0
         for i_b, i_q in qd.ndrange(n_envs, self.rigid_geoms.tets_geom_idx.shape[0]):
@@ -7354,7 +7359,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         func_flag_broad_pairs_overflow(self.broad_pairs, errno)
 
         # The candidates, the pairs of tets crossing their equal-pressure plane
-        self.contact_candidates.n_candidates[None] = 0
+        self.contact_candidates.n_candidates_total[None] = 0
         for i_pair_ in range(self.broad_pairs.count[0]):
             i_b, i_a, i_q = self.broad_pairs.triplets[i_pair_]
             i_v0 = sap_info.rigid_volume_elems[i_a][0]
@@ -7393,8 +7398,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 continue
             j_pair_ = func_add_slot(
                 i_b,
-                self.contact_candidates.envs_n_candidates,
                 self.contact_candidates.n_candidates,
+                self.contact_candidates.n_candidates_total,
                 max_slots_per_env=self.contact_candidates.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
@@ -7409,8 +7414,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_candidates.geom_idx1[j_pair_] = i_q
 
         # The pairs, the polygon of the plane in tet 0 clipped by tet 1
-        self.contact_pairs.n_pairs[None] = 0
-        for i_pair_ in range(self.contact_candidates.n_candidates[None]):
+        self.contact_pairs.n_pairs_total[None] = 0
+        for i_pair_ in range(self.contact_candidates.n_candidates_total[None]):
             i_b = self.contact_candidates.batch_idx[i_pair_]
             i_e0 = self.contact_candidates.geom_idx0[i_pair_]
             i_e1 = self.contact_candidates.geom_idx1[i_pair_]
@@ -7467,8 +7472,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 continue
             i_c = func_add_slot(
                 i_b,
-                self.contact_pairs.envs_n_pairs,
                 self.contact_pairs.n_pairs,
+                self.contact_pairs.n_pairs_total,
                 max_slots_per_env=self.contact_pairs.batch_idx.shape[0] // n_envs,
                 code=SAPErrorCode.OVERFLOW_CONTACTS,
                 errno=errno,
