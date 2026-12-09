@@ -3122,3 +3122,57 @@ def test_fisheye_camera(renderer, show_viewer):
     verts_far = verts[np.linalg.norm(verts, axis=-1) > 0.999 * cam_calibrated.far]
     verts_far_angle = np.arctan2(np.linalg.norm(verts_far[:, :2], axis=-1), -verts_far[:, 2])
     assert_allclose(verts_far_angle.max(), corners_angle.max(), tol=1e-5)
+
+
+@pytest.mark.required
+def test_env_light_shines_in_its_env_alone(show_viewer):
+    # A white plane lit by nothing but the light under test, so that each image is black until a light reaches it. The
+    # environments share one place, so a light that leaked from one environment into the other would fall on it fully.
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            shadow=False,
+            ambient_light=(0.0, 0.0, 0.0),
+            lights=[],
+            split_envs=True,
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(
+            plane_size=(1.0, 1.0),
+            fixed=True,
+        ),
+        surface=gs.surfaces.Rough(
+            color=(1.0, 1.0, 1.0),
+        ),
+    )
+    camera = scene.add_camera(
+        pos=(0.0, 0.0, 1.5),
+        lookat=(0.0, 0.0, 0.0),
+        res=(32, 32),
+        fov=30.0,
+        GUI=show_viewer,
+    )
+    scene.build(n_envs=2)
+    context = scene.visualizer.context
+    light = gs.options.vis.PointLight(pos=(0.0, 0.0, 0.5), color=(1.0, 1.0, 1.0), intensity=2.0)
+
+    def brightness():
+        rgb, *_ = camera.render(rgb=True)
+        return tensor_to_array(rgb).reshape(2, -1).astype(np.float64).mean(axis=-1)
+
+    assert_equal(brightness(), (0.0, 0.0))
+
+    # A light of environment 1 lights environment 1 alone
+    node = context.add_light(light, env_idx=1)
+    dark, lit = brightness()
+    assert dark == 0.0
+    assert lit > 50.0
+
+    # Taken away, it leaves both dark again
+    context.remove_node(node)
+    assert_equal(brightness(), (0.0, 0.0))
+
+    # A light of no environment lights every environment, as before
+    context.add_light(light)
+    assert_allclose(brightness(), (lit, lit), tol=1e-3)

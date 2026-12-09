@@ -454,7 +454,7 @@ class JITRenderer:
         self.placeholder_tex = None
         self._context_revision = None
         self.set_primitive([], [])
-        self.set_light()
+        self.set_light(is_grid=True)
         self.reflection_mat = np.identity(4, np.float32)
 
     def _update_instances(self):
@@ -529,7 +529,7 @@ class JITRenderer:
             scene.bounds = self.scene_bounds[is_grid]
         lights_revision = (scene.revision, is_grid)
         if self._lights_revision != lights_revision:
-            self._is_lighting_ready = self.set_light()
+            self._is_lighting_ready = self.set_light(is_grid)
             self._lights_revision = lights_revision if self._is_lighting_ready else None
         return self._is_lighting_ready
 
@@ -641,8 +641,15 @@ class JITRenderer:
         self.env_offset_buffer = None
         self.instances_buffer = None
 
-    def set_light(self):
-        """Gather the lights of the scene, and tell whether every shadow texture was found in the context."""
+    def set_light(self, is_grid):
+        """Gather the lights of the scene, and tell whether every shadow texture was found in the context.
+
+        Parameters
+        ----------
+        is_grid : bool
+            Whether the pass draws the environments side by side (see 'is_env_pass'). A light of one environment then
+            stands at that environment's place on the grid, as the instances of its primitives do.
+        """
         scene = self._scene
         light_nodes = scene.light_nodes
         n = len(light_nodes)
@@ -661,6 +668,8 @@ class JITRenderer:
         self.transmittance_map = np.zeros(n, np.int32)
         # The view-projection matrix of the shadow camera of each light, one per face of the cube map of a point light
         self.lights_matrix = np.zeros((n, 6, 4, 4), np.float32)
+        # The environment each light shines in, as an index among the rendered environments, -1 for every one
+        self.lights_env = np.full(n, -1, np.int32)
         self.lights_idx_by_node = {}
 
         self.ambient_light = np.array(scene.ambient_light, np.float32)
@@ -670,6 +679,11 @@ class JITRenderer:
         for i, node in enumerate(light_nodes):
             light = node.light
             pose = scene.get_pose(node)
+            if light.env_idx is not None:
+                self.lights_env[i] = light.env_idx
+                if is_grid:
+                    pose = pose.copy()
+                    pose[:3, 3] += self.envs_offset[light.env_idx]
             self.lights_idx_by_node[node] = i
             self.lights_color[i] = light.color
             self.lights_intensity[i] = light.intensity
@@ -1668,16 +1682,7 @@ class JITRenderer:
                 self.mode,
                 self.n_instances,
                 self.n_indices,
-                self.lights_type,
-                self.lights_color,
-                self.lights_intensity,
-                self.lights_pos,
-                self.lights_dir,
-                self.lights_angle_scale,
-                self.lights_angle_offset,
-                self.shadow_map,
-                self.transmittance_map,
-                self.lights_matrix,
+                *self._lights_of_env(env_idx),
                 self.ambient_light,
                 np.ascontiguousarray(V, dtype=np.float32),
                 np.ascontiguousarray(P, dtype=np.float32),
@@ -1705,6 +1710,37 @@ class JITRenderer:
                 self.gl.wrapper_instance,
             )
         self.n_indices[is_hidden] = n_indices_hidden
+
+    def _lights_of_env(self, env_idx):
+        """The arrays of the lights shining in a pass, in the order 'bind_lighting' takes them.
+
+        Parameters
+        ----------
+        env_idx : int
+            The environment drawn, -1 for all of them, which every light shines in (see 'Light.shines_in').
+
+        Returns
+        -------
+        lights : tuple of np.ndarray
+            The type, color, intensity, position, direction, angle scale, angle offset, shadow map, transmittance map
+            and shadow camera matrices of each light of the pass.
+        """
+        lights = (
+            self.lights_type,
+            self.lights_color,
+            self.lights_intensity,
+            self.lights_pos,
+            self.lights_dir,
+            self.lights_angle_scale,
+            self.lights_angle_offset,
+            self.shadow_map,
+            self.transmittance_map,
+            self.lights_matrix,
+        )
+        if env_idx < 0 or not (self.lights_env >= 0).any():
+            return lights
+        is_shining = (self.lights_env < 0) | (self.lights_env == env_idx)
+        return tuple(np.ascontiguousarray(array[is_shining]) for array in lights)
 
     def shadow_mapping_pass(self, renderer, light_node, flags, env_idx=-1, is_transmittance=False):
         """Render the shadow map of a light, the depth seen from it or for a point light its distance to the scene.

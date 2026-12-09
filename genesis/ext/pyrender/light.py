@@ -28,6 +28,10 @@ class Light(ABC):
         The RGB color of the light, in linear space.
     intensity : float
         The brightness of the light, in lux for a directional light and in candela for a point or a spot light.
+    env_idx : int, optional
+        The environment the light shines in, as an index among the rendered environments, or None for a light shining
+        in every environment. The pose of the node of a light of one environment is in that environment's frame, as
+        the instances of a primitive standing in one environment are (see 'Primitive.env_idx'). Defaults to None.
     """
 
     light_type: int
@@ -35,14 +39,23 @@ class Light(ABC):
     shadow_flag: int
     """The render flag asking for the shadows of this kind of light (see RenderFlags)."""
 
-    def __init__(self, color, intensity):
+    def __init__(self, color, intensity, env_idx=None):
         self.color = format_color_vector(color, 3)
         self.intensity = intensity
+        self.env_idx = env_idx
         self._shadow_texture = None
         self._transmittance_texture = None
         # (scene revision, environment index, kind of view) the shadow texture holds a map for, None until one is
         # rendered. See Scene.revision and ViewFlags.
         self.shadow_map_revision = None
+
+    def shines_in(self, env_idx):
+        """Tell whether the light shines in a pass drawing one environment, or every environment for -1.
+
+        A pass drawing the environments side by side (-1) shows every light, a light of one environment standing at
+        that environment's place on the grid (see 'JITRenderer.set_light').
+        """
+        return self.env_idx is None or env_idx < 0 or self.env_idx == env_idx
 
     @property
     def shadow_texture(self):
@@ -152,13 +165,15 @@ class SpotLight(Light):
         The luminous intensity of the light on the axis of its cone, in candela.
     cone_angle : float
         The angle between the axis of the cone and its edge, in radians, in (0, pi / 2).
+    env_idx : int, optional
+        The environment the light shines in, None for every environment (see 'Light'). Defaults to None.
     """
 
     light_type = LightType.SPOT
     shadow_flag = RenderFlags.SHADOWS_SPOT
 
-    def __init__(self, color, intensity, cone_angle):
-        super().__init__(color, intensity)
+    def __init__(self, color, intensity, cone_angle, env_idx=None):
+        super().__init__(color, intensity, env_idx)
         self.cone_angle = cone_angle
 
     def generate_shadow_texture(self):

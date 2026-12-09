@@ -1036,24 +1036,50 @@ class RasterizerContext(BuildableMixin):
             for camera in self.visualizer.cameras:
                 self.update_camera_frustum(camera)
 
-    def add_light(self, light):
+    def add_light(self, light, env_idx=None):
+        """Add a light to the scene, and return its node, which 'remove_node' takes away.
+
+        Parameters
+        ----------
+        light : gs.options.vis.DirectionalLight | gs.options.vis.PointLight | gs.options.vis.SpotLight
+            The light, its position and direction in world frame, or in the frame of environment 'env_idx' if given.
+        env_idx : int, optional
+            The environment the light shines in, among the environments of the simulation, or None for every
+            environment. A camera rendering the environments one at a time shows such a light in that environment
+            alone. Defaults to None.
+
+        Returns
+        -------
+        node : pyrender.Node
+            The node of the light.
+        """
         if len(self._scene.light_nodes) >= MAX_N_LIGHTS:
             gs.raise_exception(f"The rasterizer renders at most {MAX_N_LIGHTS} lights.")
+        rendered_env_idx = None
+        if env_idx is not None:
+            if env_idx not in self.rendered_envs_idx:
+                gs.raise_exception(f"Environment {env_idx} is not rendered by this context.")
+            rendered_env_idx = self.rendered_envs_idx.index(env_idx)
         # light direction is light pose's -z frame
         if isinstance(light, gs.options.vis.DirectionalLight):
             pose = np.eye(4, dtype=np.float32)
             gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            self.add_node(pyrender.DirectionalLight(color=light.color, intensity=light.intensity), pose=pose)
+            pyrender_light = pyrender.DirectionalLight(
+                color=light.color, intensity=light.intensity, env_idx=rendered_env_idx
+            )
         elif isinstance(light, gs.options.vis.PointLight):
             pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
-            self.add_node(pyrender.PointLight(color=light.color, intensity=light.intensity), pose=pose)
+            pyrender_light = pyrender.PointLight(color=light.color, intensity=light.intensity, env_idx=rendered_env_idx)
         else:
             pose = gu.trans_to_T(np.array(light.pos, dtype=np.float32))
             gu.z_up_to_R(-np.array(light.dir, dtype=np.float32), out=pose[:3, :3])
-            spot_light = pyrender.SpotLight(
-                color=light.color, intensity=light.intensity, cone_angle=np.deg2rad(light.cutoff)
+            pyrender_light = pyrender.SpotLight(
+                color=light.color,
+                intensity=light.intensity,
+                cone_angle=np.deg2rad(light.cutoff),
+                env_idx=rendered_env_idx,
             )
-            self.add_node(spot_light, pose=pose)
+        return self.add_node(pyrender_light, pose=pose)
 
     def create_node_seg(self, seg_key, seg_node):
         seg_idxc = self.seg_color_map.seg_key_to_idxc(seg_key)

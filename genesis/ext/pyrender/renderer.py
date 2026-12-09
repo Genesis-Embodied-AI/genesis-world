@@ -273,6 +273,8 @@ class Renderer:
                 shadow_map_revision = (scene.revision, i_e, self.jit.view)
                 for light_node in scene.light_nodes:
                     light = light_node.light
+                    if not light.shines_in(i_e):
+                        continue
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
                         self._shadow_mapping_pass(light_node, flags, env_idx=i_e)
                         glBindFramebuffer(GL_FRAMEBUFFER, 0)
