@@ -625,11 +625,21 @@ def func_add_polytope_vertex_contacts_sdf(
                 # The depth the SDF of B measures at a tessellation vertex of a smooth A falls short of that of the
                 # point of its analytic surface deepest into B along the normal. The measurement is carried over to that
                 # point before the regimes interpret it, and the contact sits half the depth off it, which also keeps
-                # the inboard offset of the vertex from acting as a lever arm that drifts a settled geom.
+                # the inboard offset of the vertex from acting as a lever arm that drifts a settled geom. A smooth B
+                # only places the contact, since the vertex of A already lies on the surface of A.
+                type_a = dyn_info.geoms.type[i_ga]
+                i_g_smooth, g_pos, g_quat, normal_g = i_ga, ga_pos, ga_quat, normal_v
+                if (
+                    type_a != gs.GEOM_TYPE.SPHERE
+                    and type_a != gs.GEOM_TYPE.ELLIPSOID
+                    and type_a != gs.GEOM_TYPE.CAPSULE
+                    and type_a != gs.GEOM_TYPE.CYLINDER
+                ):
+                    i_g_smooth, g_pos, g_quat, normal_g = i_gb, gb_pos, gb_quat, -normal_v
                 is_smooth, surface_pos = func_smooth_surface_point(
-                    i_ga, normal_v, vertex_pos, ga_pos, ga_quat, dyn_info, rigid_config
+                    i_g_smooth, normal_g, vertex_pos, g_pos, g_quat, dyn_info, rigid_config
                 )
-                if is_smooth:
+                if is_smooth and i_g_smooth == i_ga:
                     pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
                 # Per-vertex grad magnitude classifies the local grid SDF regime.
                 # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
@@ -657,7 +667,7 @@ def func_add_polytope_vertex_contacts_sdf(
                     pen_emit = approach_depth_pair
                 contact_pos_v = vertex_pos
                 if is_smooth:
-                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_v
+                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
                 su.qd_lane_local_set(emit_pos, i_k, contact_pos_v, block_dim)
                 su.qd_lane_local_set(emit_pen, i_k, pen_emit, block_dim)
                 su.qd_lane_local_set(emit_normal, i_k, normal_v, block_dim)
@@ -6155,8 +6165,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     # PLANE has infinite extent so it must be i_gb. For non-PLANE pairs the smaller-AABB side goes to
                     # i_ga (its verts are dense relative to the contact patch, while the larger side's scan wastes
                     # cycles on verts far from any contact). The type-ascending order of the pair is the tiebreaker so
-                    # smooth primitives (SPHERE/ELLIPSOID/CAPSULE) stay at i_ga, matching the smooth-contact refinement
-                    # convention shared with the convex-vs-convex narrowphase.
+                    # smooth primitives (SPHERE/ELLIPSOID/CAPSULE) stay at i_ga, where the vertex contacts measure their
+                    # depth from the analytic surface of the primitive.
                     if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
                         i_ga, i_gb = i_gb, i_ga
                     elif dyn_info.geoms.type[i_gb] != gs.GEOM_TYPE.PLANE:

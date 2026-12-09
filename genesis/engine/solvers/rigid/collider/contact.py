@@ -104,7 +104,7 @@ def func_apply_smooth_refinement(
     surface_a = contact_pos - 0.5 * penetration * normal
     surface_b = contact_pos + 0.5 * penetration * normal
     is_a_smooth = False
-    has_smooth_side = False
+    is_b_smooth = False
     # A runtime loop over both sides would carry its locals across iterations, which the reverse pass of the
     # differentiable narrowphase cannot bound inside its loop over the contacts
     for i_side in qd.static(range(2)):
@@ -115,18 +115,22 @@ def func_apply_smooth_refinement(
             i_g, normal_g, contact_pos, geom_pos, geom_quat, dyn_info, rigid_config
         )
         if is_smooth:
-            has_smooth_side = True
             if qd.static(i_side == 0):
                 is_a_smooth = True
                 surface_a = surface_pos
             else:
+                is_b_smooth = True
                 surface_b = surface_pos
-    if has_smooth_side:
+    if is_a_smooth or is_b_smooth:
         depth_refined = normal.dot(surface_b - surface_a)
         penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
-        contact_pos = surface_b - 0.5 * penetration * normal
-        if is_a_smooth:
+        # The contact lies on the normal through the surface point of the smooth side, or halfway between both surface
+        # points when both sides are smooth, so that it stays the same whichever geom of the pair is A
+        contact_pos = 0.5 * (surface_a + surface_b) + 0.5 * (penetration - depth_refined) * normal
+        if not is_b_smooth:
             contact_pos = surface_a + 0.5 * penetration * normal
+        elif not is_a_smooth:
+            contact_pos = surface_b - 0.5 * penetration * normal
     return contact_pos, penetration
 
 
