@@ -1,0 +1,23 @@
+genesis/engine/entities/particle_entity.py
+  s_fda14aa83cb99b::t_6d72453566c533 484-485
+genesis/engine/entities/rigid_entity/description.py
+  s_fda14aa83cb99b::t_6d72453566c533 756-758,760-761,764-765,768,775,780,821,840
+genesis/engine/entities/fem_entity.py
+  s_fda14aa83cb99b::t_6d72453566c533 626-627
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "2fb4219edc73be4ec1ec0ca2283996c14bbd28ef",
+  "prompts": {},
+  "sessions": {
+    "s_fda14aa83cb99b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25d07-9d7c-75a1-9e43-f30f4989f5f1",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
