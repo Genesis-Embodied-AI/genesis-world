@@ -352,8 +352,6 @@ class Collider:
                 terrain_cols=terrain_hf_shape[1],
             ),
             values=dict(
-                max_possible_pairs=self._n_possible_pairs,
-                max_collision_pairs=max_collision_pairs,
                 max_candidate_contacts=max_candidate_contacts,
                 max_collision_pairs_broad=max_collision_pairs_broad,
                 max_contacts=options.max_contacts,

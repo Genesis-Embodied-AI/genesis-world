@@ -128,7 +128,6 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     noslip_tolerance: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     impratio: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     n_equalities: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
-    n_candidate_equalities: qd.Tensor = field(int, shape=(), labels=DYNAMICS)
     hibernation_thresh_vel: qd.Tensor = field(float, shape=(), labels=DYNAMICS)
     EPS: qd.Tensor = field(float, shape=())
     # Whether the sleeping trees of each env hold the mass matrix and the factor of their last awake substep, which the
@@ -661,7 +660,6 @@ class RigidData(Data):
                 noslip_tolerance=options.noslip_tolerance,
                 impratio=options.impratio,
                 n_equalities=solver.n_equalities,
-                n_candidate_equalities=solver.n_candidate_equalities_,
                 hibernation_thresh_vel=solver._hibernation_thresh_vel,
             )
         is_external_wrench_exact = is_dynamic and is_opted_in(RigidData.dyn_state.links.cfrc_external_sums)

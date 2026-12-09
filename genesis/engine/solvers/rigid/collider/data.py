@@ -444,8 +444,6 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     # Lower and upper corners of the box of every link in its own frame, bounding the boxes of its geoms
     links_init_aabb_min: qd.Tensor = field((float, 3), shape=(LINKS,))
     links_init_aabb_max: qd.Tensor = field((float, 3), shape=(LINKS,))
-    max_possible_pairs: qd.Tensor = field(int, shape=())
-    max_collision_pairs: qd.Tensor = field(int, shape=())
     max_candidate_contacts: qd.Tensor = field(int, shape=())
     max_collision_pairs_broad: qd.Tensor = field(int, shape=())
     # Contacts per environment after pruning, which sizes the contact rows of the constraint solve. Below
