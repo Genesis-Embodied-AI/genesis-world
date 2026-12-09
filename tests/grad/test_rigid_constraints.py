@@ -170,7 +170,7 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_constraints_frictionloss) == 1).all()
+    assert (qd_to_torch(cs.n_rows_frictionloss) == 1).all()
 
     # The joint slides then sticks, holding a gravity load below its frictionloss, and the loss reads its actuator force
     # between steps, whose frictionloss effort comes out of the constraint solve
@@ -219,7 +219,7 @@ def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_constraints_equality) == n_rows).all()
+    assert (qd_to_torch(cs.n_rows_equality) == n_rows).all()
 
     # Large initial velocities: the anchor velocity-product bias entering aref is quadratic in velocity, so its
     # adjoint contribution only clears the fp64 tolerance band when the joints spin fast.
@@ -255,8 +255,8 @@ def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert qd_to_torch(cs.n_constraints_equality)[0] == 10
-    assert qd_to_torch(cs.n_constraints_frictionloss)[0] == 1
+    assert qd_to_torch(cs.n_rows_equality)[0] == 10
+    assert qd_to_torch(cs.n_rows_frictionloss)[0] == 1
 
     weights = np.array([1.0, 0.7, 1.3, 0.5, 0.9, 1.1, 0.6])
 

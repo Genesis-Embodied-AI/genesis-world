@@ -86,8 +86,8 @@ def func_edge_trees(
 
 
 @qd.func
-def func_constraint_island(i_c: int, i_b: int, constraint_state: ConstraintState):
-    # A constraint couples dofs of a single island, so its island is that of any dof of its support, read from the
+def func_row_island(i_c: int, i_b: int, constraint_state: ConstraintState):
+    # A row couples dofs of a single island, so its island is that of any dof of its support, read from the
     # sparse dof list every assembly site fills (jac_dofs_idx, see _append_relevant_dof in solver.py); a row with an
     # empty support belongs to no island.
     i_island = -1
@@ -98,53 +98,51 @@ def func_constraint_island(i_c: int, i_b: int, constraint_state: ConstraintState
 
 
 @qd.func
-def func_group_constraints_by_island(i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
-    """Group the constraints of one env by island and start every island iterating.
+def func_group_rows_by_island(i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
+    """Group the rows of one env by island and start every island iterating.
 
-    The island of each constraint is resolved and the constraints are listed in contiguous per-island ranges of
-    constraint_id, so the per-island solve iterates its own constraints. Every island's improved flag is then raised
+    The island of each row is resolved and the rows are listed in contiguous per-island ranges of
+    row_id, so the per-island solve iterates its own constraints. Every island's improved flag is then raised
     (see func_exit_decision in linesearch.py). The fill walks constraints in index order, so each island's constraint
     list stays order-deterministic. The whole pass is serial per env, folded into the per-env init loop of
     func_solve_init so the partition adds no kernel launch of its own: its work is a few integer operations per
     constraint.
     """
     n_islands = constraint_state.island.n_islands[i_b]
-    n_con = constraint_state.n_constraints[i_b]
+    n_con = constraint_state.n_rows[i_b]
     if n_islands == 1:
-        # A single island spans the whole env, so every constraint belongs to island 0 in index order and the grouping
-        # is the identity. A constraint touching no dof carries jac == 0, so listing it in island 0 is harmless.
-        constraint_state.island.constraint_slices.start[0, i_b] = 0
-        constraint_state.island.constraint_slices.n[0, i_b] = n_con
-        constraint_state.island.constraint_slices.curr[0, i_b] = n_con
+        # A single island spans the whole env, so every row belongs to island 0 in index order and the grouping
+        # is the identity. A row touching no dof carries jac == 0, so listing it in island 0 is harmless.
+        constraint_state.island.row_slices.start[0, i_b] = 0
+        constraint_state.island.row_slices.n[0, i_b] = n_con
+        constraint_state.island.row_slices.curr[0, i_b] = n_con
         for i_c in range(n_con):
-            constraint_state.island.constraint_id[i_c, i_b] = i_c
-            constraint_state.island.constraint_island_idx[i_c, i_b] = 0
+            constraint_state.island.row_id[i_c, i_b] = i_c
+            constraint_state.island.rows_island_idx[i_c, i_b] = 0
     else:
         for i_island in range(n_islands):
-            constraint_state.island.constraint_slices.n[i_island, i_b] = 0
+            constraint_state.island.row_slices.n[i_island, i_b] = 0
 
         for i_c in range(n_con):
-            i_island = func_constraint_island(i_c, i_b, constraint_state)
-            constraint_state.island.constraint_island_idx[i_c, i_b] = i_island
+            i_island = func_row_island(i_c, i_b, constraint_state)
+            constraint_state.island.rows_island_idx[i_c, i_b] = i_island
             if i_island >= 0:
-                constraint_state.island.constraint_slices.n[i_island, i_b] = (
-                    constraint_state.island.constraint_slices.n[i_island, i_b] + 1
+                constraint_state.island.row_slices.n[i_island, i_b] = (
+                    constraint_state.island.row_slices.n[i_island, i_b] + 1
                 )
 
         con_list_start = 0
         for i_island in range(n_islands):
-            constraint_state.island.constraint_slices.start[i_island, i_b] = con_list_start
-            constraint_state.island.constraint_slices.curr[i_island, i_b] = con_list_start
-            con_list_start = con_list_start + constraint_state.island.constraint_slices.n[i_island, i_b]
+            constraint_state.island.row_slices.start[i_island, i_b] = con_list_start
+            constraint_state.island.row_slices.curr[i_island, i_b] = con_list_start
+            con_list_start = con_list_start + constraint_state.island.row_slices.n[i_island, i_b]
 
         for i_c in range(n_con):
-            i_island = constraint_state.island.constraint_island_idx[i_c, i_b]
+            i_island = constraint_state.island.rows_island_idx[i_c, i_b]
             if i_island >= 0:
-                constraint_state.island.constraint_id[
-                    constraint_state.island.constraint_slices.curr[i_island, i_b], i_b
-                ] = i_c
-                constraint_state.island.constraint_slices.curr[i_island, i_b] = (
-                    constraint_state.island.constraint_slices.curr[i_island, i_b] + 1
+                constraint_state.island.row_id[constraint_state.island.row_slices.curr[i_island, i_b], i_b] = i_c
+                constraint_state.island.row_slices.curr[i_island, i_b] = (
+                    constraint_state.island.row_slices.curr[i_island, i_b] + 1
                 )
 
     # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
@@ -168,41 +166,41 @@ def func_chunk_island_rank(tid: int, i_island: int, sh_chunk):
 
 
 @qd.func
-def func_group_constraints_by_island_coop(
+def func_group_rows_by_island_coop(
     i_b: int, tid: int, sh_chunk, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    """Group the constraints of one env by island with the _K lanes of its block, in constraint index order.
+    """Group the rows of one env by island with the _K lanes of its block, in row index order.
 
-    The grouping of func_group_constraints_by_island: the labels resolved lane by lane, the counts by atomics, the
+    The grouping of func_group_rows_by_island: the labels resolved lane by lane, the counts by atomics, the
     starts by a subgroup scan, and the fill per chunk of _K constraints, each ranked among the chunk's constraints of
     its island through sh_chunk (one slot per lane) and placed at its island's cursor, so the lists stay in constraint
     index order.
     """
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
-    n_con = constraint_state.n_constraints[i_b]
+    n_con = constraint_state.n_rows[i_b]
     if n_islands == 1:
         if tid == 0:
-            constraint_state.island.constraint_slices.start[0, i_b] = 0
-            constraint_state.island.constraint_slices.n[0, i_b] = n_con
-            constraint_state.island.constraint_slices.curr[0, i_b] = n_con
+            constraint_state.island.row_slices.start[0, i_b] = 0
+            constraint_state.island.row_slices.n[0, i_b] = n_con
+            constraint_state.island.row_slices.curr[0, i_b] = n_con
         i_c = tid
         while i_c < n_con:
-            constraint_state.island.constraint_id[i_c, i_b] = i_c
-            constraint_state.island.constraint_island_idx[i_c, i_b] = 0
+            constraint_state.island.row_id[i_c, i_b] = i_c
+            constraint_state.island.rows_island_idx[i_c, i_b] = 0
             i_c = i_c + _K
     else:
         i_island = tid
         while i_island < n_islands:
-            constraint_state.island.constraint_slices.n[i_island, i_b] = 0
+            constraint_state.island.row_slices.n[i_island, i_b] = 0
             i_island = i_island + _K
         qd.simt.block.sync()
         i_c = tid
         while i_c < n_con:
-            i_island = func_constraint_island(i_c, i_b, constraint_state)
-            constraint_state.island.constraint_island_idx[i_c, i_b] = i_island
+            i_island = func_row_island(i_c, i_b, constraint_state)
+            constraint_state.island.rows_island_idx[i_c, i_b] = i_island
             if i_island >= 0:
-                qd.atomic_add(constraint_state.island.constraint_slices.n[i_island, i_b], 1)
+                qd.atomic_add(constraint_state.island.row_slices.n[i_island, i_b], 1)
             i_c = i_c + _K
         qd.simt.block.sync()
         carry = 0
@@ -210,30 +208,30 @@ def func_group_constraints_by_island_coop(
             i_island = i_chunk * _K + tid
             count = 0
             if i_island < n_islands:
-                count = constraint_state.island.constraint_slices.n[i_island, i_b]
+                count = constraint_state.island.row_slices.n[i_island, i_b]
             count_incl, count_total = su.qd_block_scan(count)
             if i_island < n_islands:
-                constraint_state.island.constraint_slices.start[i_island, i_b] = carry + count_incl - count
-                constraint_state.island.constraint_slices.curr[i_island, i_b] = carry + count_incl - count
+                constraint_state.island.row_slices.start[i_island, i_b] = carry + count_incl - count
+                constraint_state.island.row_slices.curr[i_island, i_b] = carry + count_incl - count
             carry = carry + count_total
         qd.simt.block.sync()
         for i_chunk in range((n_con + _K - 1) // _K):
             i_c = i_chunk * _K + tid
             i_island = -1
             if i_c < n_con:
-                i_island = constraint_state.island.constraint_island_idx[i_c, i_b]
+                i_island = constraint_state.island.rows_island_idx[i_c, i_b]
             sh_chunk[tid] = i_island
             qd.simt.block.sync()
             if i_island >= 0:
-                i_pos = constraint_state.island.constraint_slices.curr[i_island, i_b]
+                i_pos = constraint_state.island.row_slices.curr[i_island, i_b]
                 i_pos = i_pos + func_chunk_island_rank(tid, i_island, sh_chunk)
-                constraint_state.island.constraint_id[i_pos, i_b] = i_c
+                constraint_state.island.row_id[i_pos, i_b] = i_c
             qd.simt.block.sync()
             if i_island >= 0:
-                qd.atomic_add(constraint_state.island.constraint_slices.curr[i_island, i_b], 1)
+                qd.atomic_add(constraint_state.island.row_slices.curr[i_island, i_b], 1)
             qd.simt.block.sync()
 
-    # Every awake island starts iterating, a constraint-free one included, see func_group_constraints_by_island
+    # Every awake island starts iterating, a constraint-free one included, see func_group_rows_by_island
     i_island = tid
     while i_island < n_islands:
         is_awake = n_con > 0

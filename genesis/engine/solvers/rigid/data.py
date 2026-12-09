@@ -548,14 +548,14 @@ class RigidConfig(Config):
     # the monolith factors with the scalar dense Cholesky (see _kernel_solve_monolith)
     has_scalar_seed_factor: bool = False
     # Whether the constraint solver runs the subgroup-cooperative GPU kernels (linesearch refinement, friction rows,
-    # mass-matrix assembly) on environment-first arrays (see COOPERATIVE_ROWS)
+    # mass-matrix assembly) on environment-first arrays (see COOPERATIVE)
     enable_cooperative_constraint_kernels: bool = False
     # Whether the noslip sweep of an island runs on a block of 32 lanes: its rows are colored so that the rows of a
     # color touch disjoint mass blocks, and the lanes update the rows of a color in parallel, color after color (see
     # func_noslip in noslip.py). The visit order differs from the one-thread sweep, and so do the iterates. See its
     # resolution in the rigid solver.
     enable_cooperative_noslip: bool = False
-    # Whether the arrays labeled COOPERATIVE_ROWS are stored environment-first, under the cooperative constraint
+    # Whether the arrays labeled COOPERATIVE are stored environment-first, under the cooperative constraint
     # kernels, on CPU or under serialized execution. Loops whose order follows the memory order key on it, and the
     # choice of the cooperative algorithms on enable_cooperative_constraint_kernels.
     constraint_layout_batch_first: bool = False

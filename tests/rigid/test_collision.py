@@ -1986,10 +1986,10 @@ def test_num_contact_overflow(
         expected_max_contacts = max_contacts
     expected_max_contacts = min(expected_max_contacts, int(collider_info.max_raw_contacts[None]))
     assert int(collider_info.max_contacts[None]) == expected_max_contacts
-    expected_len_constraints = (
+    expected_max_constraint_rows = (
         4 * expected_max_contacts + solver.n_dofs + 6 * solver.max_equalities_ + rigid_options.max_dynamic_constraints
     )
-    assert solver.constraint_solver.len_constraints == expected_len_constraints
+    assert solver.constraint_solver.max_constraint_rows == expected_max_constraint_rows
 
     # An error flagged by a step raises at the beginning of the next step on CPU, and at worst of the one after it on
     # GPU, where the check may not block, so an error flagged by the first step raises within that many steps. The

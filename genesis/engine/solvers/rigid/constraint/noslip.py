@@ -143,9 +143,9 @@ def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: C
     """
     _K = qd.static(32)
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.constraint_slices.n[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
     dof_start = constraint_state.island.dof_slices.start[i_island, i_b]
-    row_start = constraint_state.island.constraint_slices.start[i_island, i_b]
+    row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk * _K + tid
@@ -157,7 +157,7 @@ def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: C
     if tid == 0:
         n_colors = 0
         for i_c_ in range(n_rows):
-            i_c = constraint_state.island.constraint_id[row_start + i_c_, i_b]
+            i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
             color = 0
             for i_d_ in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, i_d_, i_b]
@@ -194,9 +194,9 @@ def func_refresh_qacc_batch(
     """
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.constraint_slices.n[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
     dof_start = constraint_state.island.dof_slices.start[i_island, i_b]
-    row_start = constraint_state.island.constraint_slices.start[i_island, i_b]
+    row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk * _K + tid
@@ -211,7 +211,7 @@ def func_refresh_qacc_batch(
         for i_chunk in range((n_rows + _K - 1) // _K):
             i_c_ = i_chunk * _K + tid
             if i_c_ < n_rows:
-                i_c = constraint_state.island.constraint_id[row_start + i_c_, i_b]
+                i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
                 is_own_row = True
                 if qd.static(rigid_config.enable_cooperative_noslip):
                     is_own_row = constraint_state.noslip_rows_color[i_c, i_b] == i_color
@@ -263,7 +263,7 @@ def func_noslip_update_row(
 ):
     """Project the force of one constraint row and propagate the change to qacc, returning the change of the cost.
 
-    A dry-friction (dof frictionloss) row gets a 1-dof update and a collision row that is the base of an opposing
+    A dry-friction (dof frictionloss) row gets a 1-dof update and a contact row that is the base of an opposing
     pyramid-edge pair (i_c, i_c + 1) the 2-dof update of the pair with the normal force fixed. Every other row keeps
     its force, with a zero cost change. M^{-1} J^T of the rows is computed in the columns 2 * i_col and 2 * i_col + 1 of
     noslip_MinvJT, which the force change then reuses: M^{-1} J^T is linear in the coefficients of the rows.
@@ -452,7 +452,7 @@ def func_noslip_batch(
     the sweep maintains qacc instead of materializing the dense dual matrix AR = J M^{-1} J^T: each force update
     propagates to qacc through an M^{-1} solve restricted to the mass blocks the row touches, and the 1x1/2x2
     diagonal blocks of A needed by the updates are recomputed on the fly the same way. This keeps the pass linear in
-    the number of constraints (times the row support size) per iteration, instead of quadratic. A is block-diagonal
+    the number of rows (times the row support size) per iteration, instead of quadratic. A is block-diagonal
     by island and the updates touch only the row's own mass blocks, so concurrent sweeps of different islands of the
     same env are race-free and equivalent to the env-wide sweep.
 
@@ -464,16 +464,16 @@ def func_noslip_batch(
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     EPS = rigid_info.EPS[None]
 
-    ne = constraint_state.n_constraints_equality[i_b]
-    nf = constraint_state.n_constraints_frictionloss[i_b]
+    ne = constraint_state.n_rows_equality[i_b]
+    nf = constraint_state.n_rows_frictionloss[i_b]
     const_start = ne + nf
     const_end = const_start + qd.static(rigid_config.rows_per_contact) * (
         collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b]
     )
 
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.constraint_slices.n[i_island, i_b]
-    row_start = constraint_state.island.constraint_slices.start[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
+    row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     scale = 1.0 / (rigid_info.meaninertia[i_b] * qd.max(1.0, n_dofs))
 
@@ -487,7 +487,7 @@ def func_noslip_batch(
             for i_chunk in range((n_rows + _K - 1) // _K):
                 i_c_ = i_chunk * _K + tid
                 if i_c_ < n_rows:
-                    i_c = constraint_state.island.constraint_id[row_start + i_c_, i_b]
+                    i_c = constraint_state.island.row_id[row_start + i_c_, i_b]
                     is_own_row = True
                     if qd.static(rigid_config.enable_cooperative_noslip):
                         is_own_row = constraint_state.noslip_rows_color[i_c, i_b] == i_color

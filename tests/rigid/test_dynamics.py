@@ -1212,7 +1212,7 @@ def test_cholesky_tiling(monkeypatch, tol):
 
         scene.step()
         assert not scene.get_error_envs_mask().any()
-        assert (scene.rigid_solver.constraint_solver.constraint_state.n_constraints.to_numpy() > 0).all()
+        assert (scene.rigid_solver.constraint_solver.constraint_state.n_rows.to_numpy() > 0).all()
 
         Mgrad = scene.rigid_solver.constraint_solver.constraint_state.Mgrad.to_numpy()
         assert np.linalg.norm(Mgrad) > 5.0
@@ -1337,7 +1337,7 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         scene.step()
         assert not solver.get_error_envs_mask().any()
         # Neither implementation may be compared on a solve that had nothing to resolve
-        assert (qd_to_numpy(constraint_state.n_constraints) >= 16 * len(positions)).all()
+        assert (qd_to_numpy(constraint_state.n_rows) >= 16 * len(positions)).all()
 
         compared, reference = accelerations
         assert not np.allclose(reference, *warmstarts, rtol=0.0, atol=tol)

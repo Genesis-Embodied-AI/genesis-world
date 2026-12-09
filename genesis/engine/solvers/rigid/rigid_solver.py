@@ -162,7 +162,7 @@ from .constraint import solver_breakdown
 from .constraint.backward import (
     kernel_accumulate_constraint_solver_grads,
     kernel_load_dL_dqacc_from_acc_grad,
-    kernel_manual_add_collision_constraints_bw,
+    kernel_manual_add_contact_constraints_bw,
     kernel_manual_add_equality_constraints_bw,
     kernel_manual_add_frictionloss_constraints_bw,
     kernel_manual_add_joint_limit_constraints_bw,
@@ -613,7 +613,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # sparse_solve=None resolves automatically: the sparse Jacobian makes the per-iteration Jacobian-vector
         # products, the constraint-to-island lookup and the per-island Hessian assembly cost O(nonzeros) instead of
-        # O(n_constraints * n_dofs), which pays off on CPU when the scene has block structure, whereas a single
+        # O(n_rows * n_dofs), which pays off on CPU when the scene has block structure, whereas a single
         # dense-coupled tree gains nothing. An explicit value overrides this on CPU. On GPU the dense tiled path is
         # faster, so the sparse representation is dropped there whatever the option says.
         if self._options.sparse_solve is None:
@@ -1628,7 +1628,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # One flush for the zeroing batch; see qd_zero_grad in misc.py.
             if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
                 torch.mps.synchronize()
-            kernel_manual_add_collision_constraints_bw(
+            kernel_manual_add_contact_constraints_bw(
                 self.dyn_state,
                 collider_state,
                 constraint_state,
@@ -2816,17 +2816,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         ]
 
         # Frictionloss constraint forces mapped back to DOF space. Frictionloss constraints occupy the contiguous block
-        # [n_constraints_equality, n_constraints_equality + n_constraints_frictionloss) of the constraint list, the DOF
+        # [n_rows_equality, n_rows_equality + n_rows_frictionloss) of the constraint list, the DOF
         # rows first (the rows of screw constraints follow them). A DOF row has an identity Jacobian, so `efc_force` at
         # that row is exactly the DOF-space frictionloss effort. The assembly loop appends the DOF rows in ascending DOF
         # order (it iterates links -> joints -> DOFs serially within each env, matching the global DOF numbering), so
         # the k-th frictionloss row is the k-th DOF with nonzero frictionloss. Its row index is therefore
-        # `n_constraints_equality + rank`, with `rank` the running count of frictionloss-enabled DOFs (-1 for DOFs
+        # `n_rows_equality + rank`, with `rank` the running count of frictionloss-enabled DOFs (-1 for DOFs
         # without frictionloss, which contribute zero).
-        n_constraints_equality = qd_to_torch(self.constraint_solver.n_constraints_equality, envs_idx)
+        n_rows_equality = qd_to_torch(self.constraint_solver.n_rows_equality, envs_idx)
         has_frictionloss = frictionloss > gs.EPS
         rank = torch.cumsum(has_frictionloss, dim=-1) - 1
-        gather_idx = (n_constraints_equality[:, None] + rank).clamp_(min=0)
+        gather_idx = (n_rows_equality[:, None] + rank).clamp_(min=0)
         qf_frictionloss = torch.gather(efc_force, 1, gather_idx) * has_frictionloss
 
         actuator_force = qf_applied - armature * dofs_acc + qf_frictionloss + qf_passive
