@@ -810,13 +810,13 @@ class RasterizerContext(BuildableMixin):
                 for verts_part, _, alpha_scale in parts:
                     n_part_v = len(verts_part[0]) // n_arrows
                     if colors is None:
-                        color = (*shape.color[:3], alpha_scale * shape.color[3])
-                        vc = np.tile(mu.color_f32_to_u8(color), (n_arrows * n_part_v, 1))
+                        rgba = mu.color_to_rgba(shape.color)
+                        rgba[3] *= alpha_scale
+                        vc = np.tile(mu.color_f32_to_u8(rgba), (n_arrows * n_part_v, 1))
                     else:
-                        part_colors = colors if alpha_scale == 1.0 else colors.copy()
-                        if alpha_scale != 1.0:
-                            part_colors[:, 3] *= alpha_scale
-                        vc = np.repeat(mu.color_f32_to_u8(part_colors), n_part_v, axis=0)
+                        rgba = np.stack([mu.color_to_rgba(c) for c in colors])
+                        rgba[:, 3] *= alpha_scale
+                        vc = np.repeat(mu.color_f32_to_u8(rgba), n_part_v, axis=0)
                     part_visuals.append(trimesh.visual.ColorVisuals(vertex_colors=vc))
                 for i_r, env_i in enumerate(nodes_env):
                     for (verts_part, faces_part, _), visual_part in zip(parts, part_visuals):
