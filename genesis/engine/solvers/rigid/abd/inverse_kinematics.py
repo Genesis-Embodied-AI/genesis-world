@@ -124,8 +124,7 @@ def func_forward_kinematics_scratch(
     and joint frames at column j_b of the given tensors. The live solver state is only read (model info and the
     fixed root pose). Handles every joint type, so callers get kinematics without mutating solver state.
     """
-    for i_l_ in range(dyn_info.entities.link_start[entity_idx], dyn_info.entities.link_end[entity_idx]):
-        i_l = gs.qd_int(i_l_)
+    for i_l in range(dyn_info.entities.link_start[entity_idx], dyn_info.entities.link_end[entity_idx]):
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
         pos = dyn_info.links.pos[I_l]
@@ -137,8 +136,7 @@ def func_forward_kinematics_scratch(
             pos = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
             quat = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
-        for i_j_ in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
-            i_j = gs.qd_int(i_j_)
+        for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             joint_type = dyn_info.joints.type[I_j]
             q_start = dyn_info.joints.q_start[I_j]
@@ -236,8 +234,7 @@ def func_jacobian_scratch(
     i_l = i_l_ee
     while i_l != -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        for i_j_ in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
-            i_j = gs.qd_int(i_j_)
+        for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             i_d_jac = dyn_info.joints.dof_start[I_j] - dof_offset
             if dyn_info.joints.type[I_j] == gs.JOINT_TYPE.REVOLUTE:
@@ -475,9 +472,11 @@ def func_inverse_kinematics(
     # The damped normal equations are solved in the smaller of the error and dof spaces, the step
     # J^T (J J^T + damping^2 I)^-1 err being equal to (J^T J + damping^2 I)^-1 J^T err. Both factor the damped Gram
     # matrix A A^T + damping^2 I of the rows of A, those of J in the error space and those of J^T in the dof space.
+    # The x indices run over the space of the solve and the y indices over the other one, dofs or error dimensions
+    # depending on is_dof_space.
     is_dof_space = n_dofs < n_error_dims
-    n_rows = n_dofs if is_dof_space else n_error_dims
-    n_cols = n_error_dims if is_dof_space else n_dofs
+    n_x = n_dofs if is_dof_space else n_error_dims
+    n_y = n_error_dims if is_dof_space else n_dofs
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(n_envs):
@@ -525,22 +524,22 @@ def func_inverse_kinematics(
                     )
 
                     err_pos_i = targets.pos[i_ee, i_b] - ee_pos
-                    for k in range(3):
-                        err_pos_i[k] = err_pos_i[k] * (targets.pos_mask[k] * targets.link_pos_mask[i_ee])
+                    for i_3 in range(3):
+                        err_pos_i[i_3] = err_pos_i[i_3] * (targets.pos_mask[i_3] * targets.link_pos_mask[i_ee])
                     if err_pos_i.norm() > pos_tol:
                         is_solved = False
 
                     err_rot_i = gu.qd_quat_to_rotvec(
                         gu.qd_transform_quat_by_quat(gu.qd_inv_quat(ee_quat), targets.quat[i_ee, i_b])
                     )
-                    for k in range(3):
-                        err_rot_i[k] = err_rot_i[k] * (targets.rot_mask[k] * targets.link_rot_mask[i_ee])
+                    for i_3 in range(3):
+                        err_rot_i[i_3] = err_rot_i[i_3] * (targets.rot_mask[i_3] * targets.link_rot_mask[i_ee])
                     if err_rot_i.norm() > rot_tol:
                         is_solved = False
 
-                    for k in range(3):
-                        ik_state.err_pose[i_ee * 6 + k, i_b] = err_pos_i[k]
-                        ik_state.err_pose[i_ee * 6 + k + 3, i_b] = err_rot_i[k]
+                    for i_3 in range(3):
+                        ik_state.err_pose[i_ee * 6 + i_3, i_b] = err_pos_i[i_3]
+                        ik_state.err_pose[i_ee * 6 + i_3 + 3, i_b] = err_rot_i[i_3]
 
                 if is_solved or i_iter == max_solver_iters:
                     break
@@ -580,42 +579,42 @@ def func_inverse_kinematics(
                 # Each entry carries a rounding error of about n * eps * |J|^2, which damping^2 must dominate near a
                 # singular configuration, so in fp32 a damping below about 1e-3 per metre of reach loses the accuracy
                 # of the step there. Rounding can push a pivot below damping^2, its exact lower bound, so it is floored.
-                for i_row in range(n_rows):
-                    for j_row in range(i_row + 1):
+                for i_x in range(n_x):
+                    for j_x in range(i_x + 1):
                         val = gs.qd_float(0.0)
-                        for i_col in range(n_cols):
-                            i_error = i_col if is_dof_space else i_row
-                            j_error = i_col if is_dof_space else j_row
-                            i_d_ = i_row if is_dof_space else i_col
-                            j_d_ = j_row if is_dof_space else i_col
+                        for i_y in range(n_y):
+                            i_error = i_y if is_dof_space else i_x
+                            j_error = i_y if is_dof_space else j_x
+                            i_d_ = i_x if is_dof_space else i_y
+                            j_d_ = j_x if is_dof_space else i_y
                             val = val + (
                                 ik_state.jacobian_stacked[i_error, i_d_, i_b]
                                 * ik_state.jacobian_stacked[j_error, j_d_, i_b]
                             )
-                        for k_row in range(j_row):
-                            val = val - ik_state.chol[i_row, k_row, i_b] * ik_state.chol[j_row, k_row, i_b]
-                        if i_row == j_row:
-                            ik_state.chol[i_row, i_row, i_b] = qd.sqrt(qd.max(val + damping**2, damping**2))
+                        for k_x in range(j_x):
+                            val = val - ik_state.chol[i_x, k_x, i_b] * ik_state.chol[j_x, k_x, i_b]
+                        if i_x == j_x:
+                            ik_state.chol[i_x, i_x, i_b] = qd.sqrt(qd.max(val + damping**2, damping**2))
                         else:
-                            ik_state.chol[i_row, j_row, i_b] = val / ik_state.chol[j_row, j_row, i_b]
+                            ik_state.chol[i_x, j_x, i_b] = val / ik_state.chol[j_x, j_x, i_b]
 
                 # Forward then backward substitution, of err in the error space and of J^T err in the dof space
-                for i_row in range(n_rows):
+                for i_x in range(n_x):
                     val = gs.qd_float(0.0)
                     if is_dof_space:
                         for i_error in range(n_error_dims):
-                            val = val + ik_state.jacobian_stacked[i_error, i_row, i_b] * ik_state.err_pose[i_error, i_b]
+                            val = val + ik_state.jacobian_stacked[i_error, i_x, i_b] * ik_state.err_pose[i_error, i_b]
                     else:
-                        val = ik_state.err_pose[i_row, i_b]
-                    for k_row in range(i_row):
-                        val = val - ik_state.chol[i_row, k_row, i_b] * ik_state.vec[k_row, i_b]
-                    ik_state.vec[i_row, i_b] = val / ik_state.chol[i_row, i_row, i_b]
-                for i_row_ in range(n_rows):
-                    i_row = n_rows - 1 - i_row_
-                    val = ik_state.vec[i_row, i_b]
-                    for k_row in range(i_row + 1, n_rows):
-                        val = val - ik_state.chol[k_row, i_row, i_b] * ik_state.vec[k_row, i_b]
-                    ik_state.vec[i_row, i_b] = val / ik_state.chol[i_row, i_row, i_b]
+                        val = ik_state.err_pose[i_x, i_b]
+                    for k_x in range(i_x):
+                        val = val - ik_state.chol[i_x, k_x, i_b] * ik_state.vec[k_x, i_b]
+                    ik_state.vec[i_x, i_b] = val / ik_state.chol[i_x, i_x, i_b]
+                for i_rev in range(n_x):
+                    i_x = n_x - 1 - i_rev
+                    val = ik_state.vec[i_x, i_b]
+                    for k_x in range(i_x + 1, n_x):
+                        val = val - ik_state.chol[k_x, i_x, i_b] * ik_state.vec[k_x, i_b]
+                    ik_state.vec[i_x, i_b] = val / ik_state.chol[i_x, i_x, i_b]
 
                 # The joint-space step is the solution in the dof space, and J^T times it in the error space
                 for i_d_ in range(entity_n_dofs):

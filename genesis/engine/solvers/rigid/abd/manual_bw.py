@@ -271,11 +271,11 @@ def kernel_manual_forward_kinematics_bw(
 
 
 @qd.func
-def func_cd_contraction_bw(i_b: int, i_l: int, i_slot: int, dof_lo: int, dof_hi: int, dyn_state: DynState):
-    """Reverse of the forward-velocity contraction atomic_add(cd_*_bw[i_l, i_slot], cdof_*[i_d] * vel[i_d]) over
-    dofs [dof_lo, dof_hi): accumulates cd_*_bw[i_slot].grad into cdof_{ang,vel}.grad and vel.grad."""
-    g_cd_vel = dyn_state.links.cd_vel_bw.grad[i_l, i_slot, i_b]
-    g_cd_ang = dyn_state.links.cd_ang_bw.grad[i_l, i_slot, i_b]
+def func_cd_contraction_bw(i_b: int, i_l: int, i_j_: int, dof_lo: int, dof_hi: int, dyn_state: DynState):
+    """Reverse of the forward-velocity contraction atomic_add(cd_*_bw[i_l, i_j_], cdof_*[i_d] * vel[i_d]) over
+    dofs [dof_lo, dof_hi): accumulates cd_*_bw[i_j_].grad into cdof_{ang,vel}.grad and vel.grad."""
+    g_cd_vel = dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b]
+    g_cd_ang = dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b]
     for i_d in range(dof_lo, dof_hi):
         dof_vel = dyn_state.dofs.vel[i_d, i_b]
         cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
@@ -326,37 +326,36 @@ def func_forward_velocity_link_bw(
         joint_type = dyn_info.joints.type[I_j]
         dof_start = dyn_info.joints.dof_start[I_j]
         dof_end = dyn_info.joints.dof_end[I_j]
-        i_slot = i_j_
-        j_slot = i_j_ + 1
+        j_j_ = i_j_ + 1
 
         # --- Reverse the joint-space contraction into cd_*_bw[next].
         # Forward (FREE contracts only its angular dofs here, the linear ones go through slot curr):
         #   _vel = cdof_vel[d] * vel[d], atomic_add(cd_vel_bw[next], _vel)
         #   _ang = cdof_ang[d] * vel[d], atomic_add(cd_ang_bw[next], _ang)
         dof_lo = dof_start + 3 if joint_type == gs.JOINT_TYPE.FREE else dof_start
-        func_cd_contraction_bw(i_b, i_l, j_slot, dof_lo, dof_end, dyn_state)
-        g_cd_vel_next = dyn_state.links.cd_vel_bw.grad[i_l, j_slot, i_b]
-        g_cd_ang_next = dyn_state.links.cd_ang_bw.grad[i_l, j_slot, i_b]
+        func_cd_contraction_bw(i_b, i_l, j_j_, dof_lo, dof_end, dyn_state)
+        g_cd_vel_next = dyn_state.links.cd_vel_bw.grad[i_l, j_j_, i_b]
+        g_cd_ang_next = dyn_state.links.cd_ang_bw.grad[i_l, j_j_, i_b]
 
         # --- Reverse the slot copy cd_*_bw[next] = cd_*_bw[curr]
         for k in qd.static(range(3)):
-            dyn_state.links.cd_vel_bw.grad[i_l, i_slot, i_b][k] = (
-                dyn_state.links.cd_vel_bw.grad[i_l, i_slot, i_b][k] + g_cd_vel_next[k]
+            dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b][k] = (
+                dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b][k] + g_cd_vel_next[k]
             )
-            dyn_state.links.cd_ang_bw.grad[i_l, i_slot, i_b][k] = (
-                dyn_state.links.cd_ang_bw.grad[i_l, i_slot, i_b][k] + g_cd_ang_next[k]
+            dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b][k] = (
+                dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b][k] + g_cd_ang_next[k]
             )
         # consume next
         for k in qd.static(range(3)):
-            dyn_state.links.cd_vel_bw.grad[i_l, j_slot, i_b][k] = 0.0
-            dyn_state.links.cd_ang_bw.grad[i_l, j_slot, i_b][k] = 0.0
+            dyn_state.links.cd_vel_bw.grad[i_l, j_j_, i_b][k] = 0.0
+            dyn_state.links.cd_ang_bw.grad[i_l, j_j_, i_b][k] = 0.0
 
         # --- Reverse motion_cross_motion:
         # Forward: (cdofd_ang[i_d], cdofd_vel[i_d]) =
         #     motion_cross_motion(cd_ang_bw[curr], cd_vel_bw[curr], cdof_ang[i_d], cdof_vel[i_d])
         # over the same dof range as the contraction above (FREE applies it to its angular dofs only).
-        s_ang_primal = dyn_state.links.cd_ang_bw[i_l, i_slot, i_b]
-        s_vel_primal = dyn_state.links.cd_vel_bw[i_l, i_slot, i_b]
+        s_ang_primal = dyn_state.links.cd_ang_bw[i_l, i_j_, i_b]
+        s_vel_primal = dyn_state.links.cd_vel_bw[i_l, i_j_, i_b]
         for i_d in range(dof_lo, dof_end):
             g_cdofd_ang = dyn_state.dofs.cdofd_ang.grad[i_d, i_b]
             g_cdofd_vel = dyn_state.dofs.cdofd_vel.grad[i_d, i_b]
@@ -366,11 +365,11 @@ def func_forward_velocity_link_bw(
                 s_ang_primal, s_vel_primal, cdof_ang, cdof_vel, g_cdofd_ang, g_cdofd_vel
             )
             for k in qd.static(range(3)):
-                dyn_state.links.cd_ang_bw.grad[i_l, i_slot, i_b][k] = (
-                    dyn_state.links.cd_ang_bw.grad[i_l, i_slot, i_b][k] + g_cd_ang[k]
+                dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b][k] = (
+                    dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b][k] + g_cd_ang[k]
                 )
-                dyn_state.links.cd_vel_bw.grad[i_l, i_slot, i_b][k] = (
-                    dyn_state.links.cd_vel_bw.grad[i_l, i_slot, i_b][k] + g_cd_vel[k]
+                dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b][k] = (
+                    dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b][k] + g_cd_vel[k]
                 )
                 dyn_state.dofs.cdof_ang.grad[i_d, i_b][k] = dyn_state.dofs.cdof_ang.grad[i_d, i_b][k] + g_cdof_ang[k]
                 dyn_state.dofs.cdof_vel.grad[i_d, i_b][k] = dyn_state.dofs.cdof_vel.grad[i_d, i_b][k] + g_cdof_vel[k]
@@ -392,7 +391,7 @@ def func_forward_velocity_link_bw(
         #   _vel = cdof_vel[i_d] * vel[i_d], atomic_add(cd_vel_bw[curr], _vel)
         #   _ang = cdof_ang[i_d] * vel[i_d], atomic_add(cd_ang_bw[curr], _ang)
         if joint_type == gs.JOINT_TYPE.FREE:
-            func_cd_contraction_bw(i_b, i_l, i_slot, dof_start, dof_start + 3, dyn_state)
+            func_cd_contraction_bw(i_b, i_l, i_j_, dof_start, dof_start + 3, dyn_state)
 
     # --- Step 1 (initial cvel setup) reverse:
     # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_parent, i_b] (if i_parent != -1) else 0
@@ -486,9 +485,9 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
         #   u[i] = seed[i] - sum_{j>i} L[j,i] * u[j]
         for i_d_ in range(blocks_dof_end - blocks_dof_start):
             i_d = blocks_dof_end - i_d_ - 1
-            block_end = rigid_info.dofs_mass_block_end[i_d]
+            i_d_end = rigid_info.dofs_mass_block_end[i_d]
             curr = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
-            for j_d in range(i_d + 1, block_end):
+            for j_d in range(i_d + 1, i_d_end):
                 curr = curr - rigid_info.mass_mat_L[j_d, i_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
             dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = curr
 
@@ -501,9 +500,9 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
         # Step 3: solve L . delta = v (input from [0], output to [1])
         #   delta[i] = v[i] - sum_{j<i} L[i,j] * delta[j]
         for i_d in range(blocks_dof_start, blocks_dof_end):
-            block_start = rigid_info.dofs_mass_block_start[i_d]
+            i_d_start = rigid_info.dofs_mass_block_start[i_d]
             curr = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
-            for j_d in range(block_start, i_d):
+            for j_d in range(i_d_start, i_d):
                 curr = curr - rigid_info.mass_mat_L[i_d, j_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
             dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = curr
 
@@ -515,13 +514,13 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
 
         # IFT seed for mass_mat.grad, restricted to each lower-triangular in-block pair (see the docstring).
         for i_d in range(blocks_dof_start, blocks_dof_end):
-            block_start = rigid_info.dofs_mass_block_start[i_d]
+            i_d_start = rigid_info.dofs_mass_block_start[i_d]
             force_contrib_i = dyn_state.dofs.acc_smooth_bw[1, i_d, i_b]
             acc_smooth_i = dyn_state.dofs.acc_smooth[i_d, i_b]
             rigid_info.mass_mat.grad[i_d, i_d, i_b] = (
                 rigid_info.mass_mat.grad[i_d, i_d, i_b] - force_contrib_i * acc_smooth_i
             )
-            for j_d in range(block_start, i_d):
+            for j_d in range(i_d_start, i_d):
                 force_contrib_j = dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
                 acc_smooth_j = dyn_state.dofs.acc_smooth[j_d, i_b]
                 rigid_info.mass_mat.grad[i_d, j_d, i_b] = rigid_info.mass_mat.grad[i_d, j_d, i_b] - (

@@ -33,27 +33,27 @@ def func_support_mesh(
 
     # Exhaustively search for the vertex with maximum dot product
     fmax = -gjk_info.FLOAT_MAX[None]
-    imax = 0
+    i_v_max = 0
 
-    vert_start = dyn_info.geoms.vert_start[i_g]
-    vert_end = dyn_info.geoms.vert_end[i_g]
+    i_v_start = dyn_info.geoms.vert_start[i_g]
+    i_v_end = dyn_info.geoms.vert_end[i_g]
 
     # Use the previous maximum vertex if it is within the current range
-    prev_imax = gjk_state.support_mesh_prev_vertex_id[i_o, i_b]
-    if (prev_imax >= vert_start) and (prev_imax < vert_end):
-        pos_local = dyn_info.verts.init_pos[prev_imax]
+    i_v_max_prev = gjk_state.support_mesh_prev_vertex_id[i_o, i_b]
+    if (i_v_max_prev >= i_v_start) and (i_v_max_prev < i_v_end):
+        pos_local = dyn_info.verts.init_pos[i_v_max_prev]
         fmax = d_mesh.dot(pos_local)
-        imax = prev_imax
+        i_v_max = i_v_max_prev
 
-    for i in range(vert_start, vert_end):
-        pos_local = dyn_info.verts.init_pos[i]
+    for i_v in range(i_v_start, i_v_end):
+        pos_local = dyn_info.verts.init_pos[i_v]
         vdot = d_mesh.dot(pos_local)
         if vdot > fmax:
             fmax = vdot
-            imax = i
+            i_v_max = i_v
 
-    v = dyn_info.verts.init_pos[imax]
-    vid = imax
+    v = dyn_info.verts.init_pos[i_v_max]
+    vid = i_v_max
 
     gjk_state.support_mesh_prev_vertex_id[i_o, i_b] = vid
 
@@ -148,16 +148,16 @@ def func_support(
     support_point_id_obj1 = -1
     support_point_id_obj2 = -1
 
-    for i in range(2):
-        d = dir if i == 0 else -dir
-        i_g = i_ga if i == 0 else i_gb
-        pos = pos_a if i == 0 else pos_b
-        quat = quat_a if i == 0 else quat_b
+    for i_o in range(2):
+        d = dir if i_o == 0 else -dir
+        i_g = i_ga if i_o == 0 else i_gb
+        pos = pos_a if i_o == 0 else pos_b
+        quat = quat_a if i_o == 0 else quat_b
 
         support_pos, support_localpos, support_id = func_support_driver(
             i_g,
             i_b,
-            i,
+            i_o,
             d,
             pos,
             quat,
@@ -171,7 +171,7 @@ def func_support(
             shrink_sphere,
         )
 
-        if i == 0:
+        if i_o == 0:
             support_point_obj1 = support_pos
             support_point_id_obj1 = support_id
             support_point_localpos1 = support_localpos

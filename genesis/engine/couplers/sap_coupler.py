@@ -2329,8 +2329,8 @@ def kernel_order_constraints(
                 )
                 sap_state.constraint_order.order[i_s] = sap_info.handlers_slot_start[i_h] + i_con
                 for incidence in qd.static(INCIDENCES):
-                    for i_k in range(incidence.n_entries_max):
-                        i_x = func_contact_target(i_con, i_k, fem_info, handler, is_fem=incidence.is_fem)
+                    for i_entry_ in range(incidence.n_entries_max):
+                        i_x = func_contact_target(i_con, i_entry_, fem_info, handler, is_fem=incidence.is_fem)
                         if i_x >= 0:
                             qd.atomic_add(incidence.starts[i_x + 1, i_b], 1)
     if qd.static(gs.backend == gs.cpu):
@@ -2426,20 +2426,20 @@ def kernel_order_constraints(
 
 
 @qd.func
-def func_contact_target(i_con: int, i_k: int, fem_info: FEMInfo, handler: qd.template(), is_fem: qd.template()):
+def func_contact_target(i_con: int, i_entry_: int, fem_info: FEMInfo, handler: qd.template(), is_fem: qd.template()):
     """Return the FEM vertex at a corner of a constraint, or the rigid link at its side, -1 past those of its handler.
 
-    The constraint is i_con of `handler`, and i_k its corner, or its side when `is_fem` is off.
+    The constraint is i_con of `handler`, and i_entry_ its corner, or its side when `is_fem` is off.
     """
     i_x = -1
     if qd.static(is_fem):
         if qd.static(handler.n_fem_corners > 0):
-            if i_k < handler.n_fem_corners:
-                i_x = handler.func_fem_corner_vertex(i_con, i_k, fem_info)
+            if i_entry_ < handler.n_fem_corners:
+                i_x = handler.func_fem_corner_vertex(i_con, i_entry_, fem_info)
     else:
         if qd.static(handler.n_rigid_sides > 0):
-            if i_k < handler.n_rigid_sides:
-                i_x = handler.func_rigid_side_link(i_con, i_k)
+            if i_entry_ < handler.n_rigid_sides:
+                i_x = handler.func_rigid_side_link(i_con, i_entry_)
     return i_x
 
 
@@ -2559,9 +2559,9 @@ def kernel_build_equality_constraints(
     """
     n_env_constraints = joint_equalities.joint_equalities_idx.shape[0]
     n_envs = joint_equalities.constraints.batch_idx.shape[0] // n_env_constraints
-    for i_b, i_k in qd.ndrange(n_envs, n_env_constraints):
-        i_e = joint_equalities.joint_equalities_idx[i_k]
-        i_con = i_b * n_env_constraints + i_k
+    for i_b, i_con_ in qd.ndrange(n_envs, n_env_constraints):
+        i_e = joint_equalities.joint_equalities_idx[i_con_]
+        i_con = i_b * n_env_constraints + i_con_
         i_j1 = equalities_info.eq_obj1id[i_e, i_b]
         i_j2 = equalities_info.eq_obj2id[i_e, i_b]
         I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
@@ -3439,7 +3439,7 @@ def func_link_point_delassus(
     i_l1: int,
     i_b: int,
     i_lane: int,
-    i_slot0: int,
+    i_d_start: int,
     pos: qd.types.vector(3),
     chains_dof: qd.Tensor,
     chains_w: qd.Tensor,
@@ -3463,7 +3463,7 @@ def func_link_point_delassus(
     the two kinematic chains alone. The func walks each chain from its link to the root, the dofs in decreasing order,
     computing w0 and w1 of each chain apart and their cross terms at the dofs both chains share.
 
-    The dofs of the chains and their rows of w take the `n_chain` slots of each chain from i_slot0 in `chains_dof` and
+    The dofs of the chains and their rows of w take the `n_chain` slots of each chain from i_d_start in `chains_dof` and
     `chains_w`: registers of the thread, shared memory of its block, or the scratch of its CPU thread (see
     ChainStorage). The rows of w are flat, three entries each, as a local matrix of the registers takes no row access.
     In shared memory, the i_lane-th lane of the block sums its share of each row of w and of the cross terms, which the
@@ -3503,19 +3503,19 @@ def func_link_point_delassus(
                 for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
                     j_d_ = i_chunk_ * N_LANES + i_lane
                     if j_d_ < n_dofs:
-                        j_d = chains_dof[i_slot0 + i_side * n_chain + j_d_]
+                        j_d = chains_dof[i_d_start + i_side * n_chain + j_d_]
                         L_ji = rigid_info.mass_mat_L[j_d, i_d, i_b]
                         for i in qd.static(range(3)):
-                            w_lane[i] = w_lane[i] - L_ji * chains_w[3 * (i_slot0 + i_side * n_chain + j_d_) + i]
+                            w_lane[i] = w_lane[i] - L_ji * chains_w[3 * (i_d_start + i_side * n_chain + j_d_) + i]
                 w = w_lane
                 if qd.static(N_LANES > 1):
                     for i in qd.static(range(3)):
                         w[i] = su.qd_block_sum(w_lane[i])
                     qd.simt.block.sync()
                 if i_lane == 0:
-                    chains_dof[i_slot0 + i_side * n_chain + n_dofs] = i_d
+                    chains_dof[i_d_start + i_side * n_chain + n_dofs] = i_d
                     for i in qd.static(range(3)):
-                        chains_w[3 * (i_slot0 + i_side * n_chain + n_dofs) + i] = w[i]
+                        chains_w[3 * (i_d_start + i_side * n_chain + n_dofs) + i] = w[i]
                 if qd.static(N_LANES > 1):
                     qd.simt.block.sync()
                 n_dofs = n_dofs + 1
@@ -3532,11 +3532,11 @@ def func_link_point_delassus(
     for i_chunk_ in range((n_chain0 + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + i_lane
         if i_d_ < n_chain0:
-            i_d = chains_dof[i_slot0 + i_d_]
+            i_d = chains_dof[i_d_start + i_d_]
             for j_d_ in range(n_chain1):
-                if i_d == chains_dof[i_slot0 + n_chain + j_d_]:
-                    w0 = qd.Vector([chains_w[3 * (i_slot0 + i_d_) + i] for i in qd.static(range(3))])
-                    w1 = qd.Vector([chains_w[3 * (i_slot0 + n_chain + j_d_) + i] for i in qd.static(range(3))])
+                if i_d == chains_dof[i_d_start + n_chain + j_d_]:
+                    w0 = qd.Vector([chains_w[3 * (i_d_start + i_d_) + i] for i in qd.static(range(3))])
+                    w1 = qd.Vector([chains_w[3 * (i_d_start + n_chain + j_d_) + i] for i in qd.static(range(3))])
                     W_lane = W_lane - rigid_info.mass_mat_D_inv[i_d, i_b] * (
                         w0.outer_product(w1) + w1.outer_product(w0)
                     )
@@ -3912,10 +3912,10 @@ def func_compute_vertices_dofs(
             if qd.static(sap_config.has_fem):
                 has_constraints = vertex_constraints.n_constraints[i_b] > 0
             for i_chunk_ in range(CHUNK_DIM // N_LANES):
-                i_i = i_chunk_ * N_LANES + i_lane
                 if qd.static(sap_config.has_fem):
                     if i_k < n_vertex_chunks:
-                        i_v = sap_info.chunks_vertex_start[i_k] + i_i
+                        i_v_ = i_chunk_ * N_LANES + i_lane
+                        i_v = sap_info.chunks_vertex_start[i_k] + i_v_
                         if i_v < sap_info.chunks_vertex_end[i_k]:
                             sums = sums + func_compute_fem_vertex(
                                 i_v,
@@ -3931,7 +3931,8 @@ def func_compute_vertices_dofs(
                             )
                 if qd.static(sap_config.has_rigid):
                     if i_k >= n_vertex_chunks:
-                        i_d = (i_k - n_vertex_chunks) * CHUNK_DIM + i_i
+                        i_d_ = i_chunk_ * N_LANES + i_lane
+                        i_d = (i_k - n_vertex_chunks) * CHUNK_DIM + i_d_
                         if i_d < sap_state.rigid_dofs.v.shape[0]:
                             sums = sums + func_compute_rigid_dof(
                                 i_d,
@@ -5195,7 +5196,7 @@ class DelassusRegularizationMixin:
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_slot0=0,
+                    i_d_start=0,
                     chains_dof=sh_chains_dof,
                     chains_w=sh_chains_w,
                     fem_state=fem_state,
@@ -5213,11 +5214,11 @@ class DelassusRegularizationMixin:
                 # FIXME: quadrants#1097 - the thread index is a raw expression until bound to a local, which costs
                 # nothing but this extra line.
                 i_thread = qd.global_thread_idx()
-                i_slot0 = i_thread * 2 * n_chain
+                i_d_start = i_thread * 2 * n_chain
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_slot0,
+                    i_d_start,
                     sap_state.chains_dof,
                     sap_state.chains_w,
                     fem_state,
@@ -5236,7 +5237,7 @@ class DelassusRegularizationMixin:
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
-                    i_slot0=0,
+                    i_d_start=0,
                     chains_dof=chains_dof,
                     chains_w=chains_w,
                     fem_state=fem_state,
@@ -5395,8 +5396,8 @@ class JointEqualityHandler(RBC):
         """
         n_equalities = self.joint_equalities.joint_equalities_idx.shape[0]
         Jt_x = gs.qd_float(0.0)
-        for i_k in range(n_equalities):
-            i_con = i_b * n_equalities + i_k
+        for i_con_ in range(n_equalities):
+            i_con = i_b * n_equalities + i_con_
             x = self.joint_equalities.constraints.constraint_info.gamma[i_con]
             if qd.static(op != VertexDofOp.GRADIENT):
                 x = self.joint_equalities.constraints.constraint_info.GJp[i_con]
@@ -5563,7 +5564,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         self,
         i_con: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -5594,7 +5595,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                 self.link_equalities.constraints.link_idx1[i_con],
                 self.link_equalities.constraints.batch_idx[i_con],
                 i_lane,
-                i_slot0,
+                i_d_start,
                 pos,
                 chains_dof,
                 chains_w,
@@ -6218,7 +6219,7 @@ class RigidContactHandler(BaseContactHandler):
         self,
         i_c: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -6236,7 +6237,7 @@ class RigidContactHandler(BaseContactHandler):
             -1,
             self.contact_pairs.batch_idx[i_c],
             i_lane,
-            i_slot0,
+            i_d_start,
             self.contact_pairs.contact_pos[i_c],
             chains_dof,
             chains_w,
@@ -6276,14 +6277,14 @@ class RigidContactHandler(BaseContactHandler):
 
 @qd.func
 def func_accumulate_area_centroid(
-    polygon_vertices, i: int, total_area: qd.template(), total_area_weighted_centroid: qd.template()
+    polygon_vertices, i_v: int, total_area: qd.template(), total_area_weighted_centroid: qd.template()
 ):
-    e1 = polygon_vertices[:, i - 1] - polygon_vertices[:, 0]
-    e2 = polygon_vertices[:, i] - polygon_vertices[:, 0]
+    e1 = polygon_vertices[:, i_v - 1] - polygon_vertices[:, 0]
+    e2 = polygon_vertices[:, i_v] - polygon_vertices[:, 0]
     area = 0.5 * e1.cross(e2).norm()
     total_area += area
     total_area_weighted_centroid += (
-        area * (polygon_vertices[:, 0] + polygon_vertices[:, i - 1] + polygon_vertices[:, i]) / 3.0
+        area * (polygon_vertices[:, 0] + polygon_vertices[:, i_v - 1] + polygon_vertices[:, i_v]) / 3.0
     )
 
 
@@ -6337,25 +6338,23 @@ def func_clip_polygon_by_tet(
     clipped_n_vertices = gs.qd_int(0)
     distances = qd.Vector.zero(gs.qd_float, polygon_vertices.m)
     is_valid = True
-    for face in range(4):
+    for i_f in range(4):
         if is_valid:
             clipped_n_vertices = 0
-            x = tet_vertices[:, (face + 1) % 4]
-            normal = (tet_vertices[:, (face + 2) % 4] - x).cross(tet_vertices[:, (face + 3) % 4] - x) * normal_signs[
-                face
-            ]
+            x = tet_vertices[:, (i_f + 1) % 4]
+            normal = (tet_vertices[:, (i_f + 2) % 4] - x).cross(tet_vertices[:, (i_f + 3) % 4] - x) * normal_signs[i_f]
             normal = normal / normal.norm()
-            for i in range(polygon_n_vertices):
-                distances[i] = (polygon_vertices[:, i] - x).dot(normal)
-            for i in range(polygon_n_vertices):
-                j = (i + 1) % polygon_n_vertices
-                if distances[i] <= 0.0:
-                    clipped_vertices[:, clipped_n_vertices] = polygon_vertices[:, i]
+            for i_v in range(polygon_n_vertices):
+                distances[i_v] = (polygon_vertices[:, i_v] - x).dot(normal)
+            for i_v in range(polygon_n_vertices):
+                j_v = (i_v + 1) % polygon_n_vertices
+                if distances[i_v] <= 0.0:
+                    clipped_vertices[:, clipped_n_vertices] = polygon_vertices[:, i_v]
                     clipped_n_vertices = clipped_n_vertices + 1
-                if distances[i] * distances[j] < 0.0:
-                    wa = distances[j] / (distances[j] - distances[i])
+                if distances[i_v] * distances[j_v] < 0.0:
+                    wa = distances[j_v] / (distances[j_v] - distances[i_v])
                     clipped_vertices[:, clipped_n_vertices] = (
-                        wa * polygon_vertices[:, i] + (1.0 - wa) * polygon_vertices[:, j]
+                        wa * polygon_vertices[:, i_v] + (1.0 - wa) * polygon_vertices[:, j_v]
                     )
                     clipped_n_vertices = clipped_n_vertices + 1
             polygon_n_vertices = clipped_n_vertices
@@ -6535,9 +6534,9 @@ class FEMSelfContactHandler(BaseContactHandler):
 
             polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 8)  # maximum 8 vertices
             polygon_n_vertices = gs.qd_int(0)
-            for i in range(4):
-                if intersected_edges0[i] >= 0:
-                    edge = sap_info.tet_edges[intersected_edges0[i]]
+            for i_e_ in range(4):
+                if intersected_edges0[i_e_] >= 0:
+                    edge = sap_info.tet_edges[intersected_edges0[i_e_]]
                     pos_v0 = tet_vertices0[:, edge[0]]
                     pos_v1 = tet_vertices0[:, edge[1]]
                     t = distance0[edge[0]] / (distance0[edge[0]] - distance0[edge[1]])
@@ -6549,8 +6548,8 @@ class FEMSelfContactHandler(BaseContactHandler):
             # compute centroid and area of the polygon
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i in range(2, polygon_n_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+            for i_v in range(2, polygon_n_vertices):
+                func_accumulate_area_centroid(polygon_vertices, i_v, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
@@ -6679,7 +6678,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         self,
         i_c: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -6823,7 +6822,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         self,
         i_c: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -7088,8 +7087,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
 
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i in range(2, polygon_n_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+            for i_v in range(2, polygon_n_vertices):
+                func_accumulate_area_centroid(polygon_vertices, i_v, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
@@ -7150,7 +7149,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         self,
         i_c: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -7169,7 +7168,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             -1,
             i_b,
             i_lane,
-            i_slot0,
+            i_d_start,
             self.contact_pairs.contact_pos[i_c],
             chains_dof,
             chains_w,
@@ -7435,9 +7434,9 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
 
             polygon_vertices = qd.Matrix.zero(gs.qd_float, 3, 8)  # maximum 8 vertices
             polygon_n_vertices = gs.qd_int(0)
-            for i in range(4):
-                if intersected_edges0[i] >= 0:
-                    edge = sap_info.tet_edges[intersected_edges0[i]]
+            for i_e_ in range(4):
+                if intersected_edges0[i_e_] >= 0:
+                    edge = sap_info.tet_edges[intersected_edges0[i_e_]]
                     pos_v0 = tet_vertices0[:, edge[0]]
                     pos_v1 = tet_vertices0[:, edge[1]]
                     t = distance0[edge[0]] / (distance0[edge[0]] - distance0[edge[1]])
@@ -7449,8 +7448,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             # compute centroid and area of the polygon
             total_area = gs.qd_float(0.0)
             total_area_weighted_centroid = qd.Vector.zero(gs.qd_float, 3)
-            for i in range(2, polygon_n_vertices):
-                func_accumulate_area_centroid(polygon_vertices, i, total_area, total_area_weighted_centroid)
+            for i_v in range(2, polygon_n_vertices):
+                func_accumulate_area_centroid(polygon_vertices, i_v, total_area, total_area_weighted_centroid)
             if total_area < sap_info.contact_area_min[None]:
                 continue
             centroid = total_area_weighted_centroid / total_area
@@ -7506,7 +7505,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         self,
         i_c: int,
         i_lane: int,
-        i_slot0: int,
+        i_d_start: int,
         chains_dof: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
@@ -7525,7 +7524,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             self.contact_pairs.link_idx1[i_c],
             self.contact_pairs.batch_idx[i_c],
             i_lane,
-            i_slot0,
+            i_d_start,
             self.contact_pairs.contact_pos[i_c],
             chains_dof,
             chains_w,

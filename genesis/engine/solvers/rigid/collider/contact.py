@@ -210,11 +210,11 @@ def func_add_contacts_force_to_links(i_b: int, dyn_state: DynState, collider_sta
 
     The forces are summed in contact order, which keeps the rounding of the sum fixed.
     """
-    for i_c in range(collider_state.n_contacts[i_b]):
-        i_pc = collider_state.contact_sort_idx[i_c, i_b]
-        i_la = collider_state.contact_data.link_a[i_pc, i_b]
-        i_lb = collider_state.contact_data.link_b[i_pc, i_b]
-        force = collider_state.contact_data.force[i_pc, i_b]
+    for i_c_ in range(collider_state.n_contacts[i_b]):
+        i_c = collider_state.contact_sort_idx[i_c_, i_b]
+        i_la = collider_state.contact_data.link_a[i_c, i_b]
+        i_lb = collider_state.contact_data.link_b[i_c, i_b]
+        force = collider_state.contact_data.force[i_c, i_b]
         dyn_state.links.contact_force[i_la, i_b] = dyn_state.links.contact_force[i_la, i_b] - force
         dyn_state.links.contact_force[i_lb, i_b] = dyn_state.links.contact_force[i_lb, i_b] + force
 
@@ -256,16 +256,16 @@ def func_collider_clear_env(
         n_hib = 0
         if rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]:
             n_raw = 0
-            for i_c in range(collider_state.n_contacts[i_b]):
-                n_raw = qd.max(n_raw, collider_state.contact_sort_idx[i_c, i_b] + 1)
+            for i_c_ in range(collider_state.n_contacts[i_b]):
+                n_raw = qd.max(n_raw, collider_state.contact_sort_idx[i_c_, i_b] + 1)
             for i_c in range(n_raw):
                 collider_state.contact_sort_key[i_c, i_b] = 0.0
-            for i_c in range(collider_state.n_contacts[i_b]):
-                i_pc = collider_state.contact_sort_idx[i_c, i_b]
-                i_la = collider_state.contact_data.link_a[i_pc, i_b]
-                i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+            for i_c_ in range(collider_state.n_contacts[i_b]):
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
+                i_la = collider_state.contact_data.link_a[i_c, i_b]
+                i_lb = collider_state.contact_data.link_b[i_c, i_b]
                 if func_is_link_pair_hibernated(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_config):
-                    collider_state.contact_sort_key[i_pc, i_b] = 1.0
+                    collider_state.contact_sort_key[i_c, i_b] = 1.0
             n_hib = 0
             for i_c in range(n_raw):
                 if collider_state.contact_sort_key[i_c, i_b] > 0.0:
@@ -289,14 +289,14 @@ def func_collider_clear_env(
                         collider_state.contact_data.link_b[n_hib, i_b] = collider_state.contact_data.link_b[i_c, i_b]
                         # fmt: on
                     n_hib = n_hib + 1
-            # Rank r of the kept range never overtakes the logical position it reads, so the walk is in place
-            rank = 0
-            for i_c in range(collider_state.n_contacts[i_b]):
-                i_pc = collider_state.contact_sort_idx[i_c, i_b]
-                slot_key = collider_state.contact_sort_key[i_pc, i_b]
+            # The append cursor of the kept range never overtakes the logical position it reads, so the walk is in place
+            i_c_next = 0
+            for i_c_ in range(collider_state.n_contacts[i_b]):
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
+                slot_key = collider_state.contact_sort_key[i_c, i_b]
                 if slot_key > 0.0:
-                    collider_state.contact_sort_idx[rank, i_b] = qd.cast(slot_key, gs.qd_int) - 1
-                    rank = rank + 1
+                    collider_state.contact_sort_idx[i_c_next, i_b] = qd.cast(slot_key, gs.qd_int) - 1
+                    i_c_next = i_c_next + 1
         collider_state.n_contacts_hibernated[i_b] = n_hib
 
     for i_c in range(collider_state.n_contacts[i_b]):
@@ -336,18 +336,18 @@ def func_promote_woken_contacts(
     stood. The caller then sorts the live range.
     """
     n_hib = collider_state.n_contacts_hibernated[i_b]
-    i_c = 0
-    while i_c < n_hib:
-        i_pc = collider_state.contact_sort_idx[i_c, i_b]
-        i_la = collider_state.contact_data.link_a[i_pc, i_b]
-        i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+    i_c_ = 0
+    while i_c_ < n_hib:
+        i_c = collider_state.contact_sort_idx[i_c_, i_b]
+        i_la = collider_state.contact_data.link_a[i_c, i_b]
+        i_lb = collider_state.contact_data.link_b[i_c, i_b]
         if func_is_link_pair_hibernated(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_config):
-            i_c = i_c + 1
+            i_c_ = i_c_ + 1
         else:
             n_hib = n_hib - 1
-            for j_c in range(i_c, n_hib):
-                collider_state.contact_sort_idx[j_c, i_b] = collider_state.contact_sort_idx[j_c + 1, i_b]
-            collider_state.contact_sort_idx[n_hib, i_b] = i_pc
+            for j_c_ in range(i_c_, n_hib):
+                collider_state.contact_sort_idx[j_c_, i_b] = collider_state.contact_sort_idx[j_c_ + 1, i_b]
+            collider_state.contact_sort_idx[n_hib, i_b] = i_c
     collider_state.n_contacts_hibernated[i_b] = n_hib
 
 
@@ -423,20 +423,19 @@ def collider_kernel_get_contacts(
                 i_c_start = i_c_start + collider_state.n_contacts[j_b]
 
         for i_c_ in range(collider_state.n_contacts[i_b]):
-            i_c = i_c_start + i_c_
-            i_pc = collider_state.contact_sort_idx[i_c_, i_b]
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
 
-            iout[i_c, 0] = collider_state.contact_data.link_a[i_pc, i_b]
-            iout[i_c, 1] = collider_state.contact_data.link_b[i_pc, i_b]
-            iout[i_c, 2] = collider_state.contact_data.geom_a[i_pc, i_b]
-            iout[i_c, 3] = collider_state.contact_data.geom_b[i_pc, i_b]
-            fout[i_c, 0] = collider_state.contact_data.penetration[i_pc, i_b]
+            iout[i_c_start + i_c_, 0] = collider_state.contact_data.link_a[i_c, i_b]
+            iout[i_c_start + i_c_, 1] = collider_state.contact_data.link_b[i_c, i_b]
+            iout[i_c_start + i_c_, 2] = collider_state.contact_data.geom_a[i_c, i_b]
+            iout[i_c_start + i_c_, 3] = collider_state.contact_data.geom_b[i_c, i_b]
+            fout[i_c_start + i_c_, 0] = collider_state.contact_data.penetration[i_c, i_b]
             for j in qd.static(range(3)):
-                fout[i_c, 1 + j] = collider_state.contact_data.pos[i_pc, i_b][j]
-                fout[i_c, 4 + j] = collider_state.contact_data.normal[i_pc, i_b][j]
-                fout[i_c, 7 + j] = collider_state.contact_data.force[i_pc, i_b][j]
+                fout[i_c_start + i_c_, 1 + j] = collider_state.contact_data.pos[i_c, i_b][j]
+                fout[i_c_start + i_c_, 4 + j] = collider_state.contact_data.normal[i_c, i_b][j]
+                fout[i_c_start + i_c_, 7 + j] = collider_state.contact_data.force[i_c, i_b][j]
                 if qd.static(rigid_config.enable_torsional_friction):
-                    fout[i_c, 10 + j] = collider_state.contact_data.torque[i_pc, i_b][j]
+                    fout[i_c_start + i_c_, 10 + j] = collider_state.contact_data.torque[i_c, i_b][j]
 
 
 @no_grad
@@ -451,18 +450,18 @@ def collider_kernel_get_contact_points_padded(
     """Gather the live contact points of each environment into fixed-capacity padded buffers."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(collider_state.n_contacts.shape[0]):
-        for i_c in range(collider_state.n_contacts[i_b]):
-            i_col = collider_state.contact_sort_idx[i_c, i_b]
-            iout[0, i_b, i_c] = collider_state.contact_data.link_a[i_col, i_b]
-            iout[1, i_b, i_c] = collider_state.contact_data.link_b[i_col, i_b]
-            iout[2, i_b, i_c] = collider_state.contact_data.geom_a[i_col, i_b]
-            iout[3, i_b, i_c] = collider_state.contact_data.geom_b[i_col, i_b]
-            penetration[i_b, i_c] = collider_state.contact_data.penetration[i_col, i_b]
-            pos = collider_state.contact_data.pos[i_col, i_b]
-            normal = collider_state.contact_data.normal[i_col, i_b]
+        for i_c_ in range(collider_state.n_contacts[i_b]):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
+            iout[0, i_b, i_c_] = collider_state.contact_data.link_a[i_c, i_b]
+            iout[1, i_b, i_c_] = collider_state.contact_data.link_b[i_c, i_b]
+            iout[2, i_b, i_c_] = collider_state.contact_data.geom_a[i_c, i_b]
+            iout[3, i_b, i_c_] = collider_state.contact_data.geom_b[i_c, i_b]
+            penetration[i_b, i_c_] = collider_state.contact_data.penetration[i_c, i_b]
+            pos = collider_state.contact_data.pos[i_c, i_b]
+            normal = collider_state.contact_data.normal[i_c, i_b]
             for j in qd.static(range(3)):
-                vout[0, i_b, i_c, j] = pos[j]
-                vout[1, i_b, i_c, j] = normal[j]
+                vout[0, i_b, i_c_, j] = pos[j]
+                vout[1, i_b, i_c_, j] = normal[j]
 
 
 @no_grad
@@ -475,15 +474,15 @@ def collider_kernel_get_contact_forces_padded(
     """Gather the live contact forces (and torques) of each environment into a fixed-capacity padded buffer."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(collider_state.n_contacts.shape[0]):
-        for i_c in range(collider_state.n_contacts[i_b]):
-            i_col = collider_state.contact_sort_idx[i_c, i_b]
-            force = collider_state.contact_data.force[i_col, i_b]
+        for i_c_ in range(collider_state.n_contacts[i_b]):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
+            force = collider_state.contact_data.force[i_c, i_b]
             for j in qd.static(range(3)):
-                vout[0, i_b, i_c, j] = force[j]
+                vout[0, i_b, i_c_, j] = force[j]
             if qd.static(rigid_config.enable_torsional_friction):
-                torque = collider_state.contact_data.torque[i_col, i_b]
+                torque = collider_state.contact_data.torque[i_c, i_b]
                 for j in qd.static(range(3)):
-                    vout[1, i_b, i_c, j] = torque[j]
+                    vout[1, i_b, i_c_, j] = torque[j]
 
 
 @qd.func
@@ -879,12 +878,12 @@ def func_reduce_contacts_by_wrench(
                     other = su.qd_lane_slot_read(contacts, j_c, block_dim)
                     gap = qd.Vector([other[0], other[1], other[2]]) - pos
                     distance = gap.dot(metric @ gap) + (qd.Vector([other[3], other[4], other[5]]) - normal).norm_sqr()
-                    k_insert = j_c
+                    k_c = j_c
                     if j_c != i_c:
                         for i_d in qd.static(range(N_DONORS)):
                             if distance < distances[i_d]:
                                 distance, distances[i_d] = distances[i_d], distance
-                                k_insert, donors[i_d] = donors[i_d], k_insert
+                                k_c, donors[i_d] = donors[i_d], k_c
                 # Every lane reads the donors of its own contact, which a shuffle hands out from the lanes holding them
                 # as they are needed, rather than copies of their rows that would spill to local memory
                 cost_row = gs.qd_float(1e30)
@@ -926,19 +925,19 @@ def func_reduce_contacts_by_wrench(
                 cost_min = qd.min(cost_min, su.qd_lane_local_get(costs, i_chunk_, block_dim))
             if qd.static(block_dim > 1):
                 cost_min = su.qd_block_min(cost_min)
-            k_min = n_contacts
+            j_c = n_contacts
             for i_chunk_ in range(n_live_rows):
                 i_c = i_chunk_ * block_dim + tid
-                if i_c < k_min and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
-                    k_min = i_c
+                if i_c < j_c and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
+                    j_c = i_c
             if qd.static(block_dim > 1):
-                k_min = su.qd_block_min(k_min)
-            is_reducing = k_min < n_contacts
+                j_c = su.qd_block_min(j_c)
+            is_reducing = j_c < n_contacts
             if is_reducing:
-                change = su.qd_lane_slot_read(changes, k_min, block_dim)
+                change = su.qd_lane_slot_read(changes, j_c, block_dim)
                 force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
                 torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
-                for i_c in range(k_min, n_contacts - 1):
+                for i_c in range(j_c, n_contacts - 1):
                     row = su.qd_lane_slot_read(contacts, i_c + 1, block_dim)
                     su.qd_lane_slot_write(contacts, i_c, row, tid, block_dim)
                 n_contacts = n_contacts - 1
@@ -1217,14 +1216,14 @@ def func_contact_link_pair_end(i_b: int, i_cb_start: int, n_contacts: int, colli
 
     Bucket boundaries are derived from the link ids, which the sort groups contiguously.
     """
-    i_pc0 = collider_state.contact_sort_idx[i_cb_start, i_b]
-    i_la0 = collider_state.contact_data.link_a[i_pc0, i_b]
-    i_lb0 = collider_state.contact_data.link_b[i_pc0, i_b]
+    i_c0 = collider_state.contact_sort_idx[i_cb_start, i_b]
+    i_la0 = collider_state.contact_data.link_a[i_c0, i_b]
+    i_lb0 = collider_state.contact_data.link_b[i_c0, i_b]
     i_cb_end = i_cb_start + 1
     while i_cb_end < n_contacts:
-        i_pc = collider_state.contact_sort_idx[i_cb_end, i_b]
-        i_la = collider_state.contact_data.link_a[i_pc, i_b]
-        i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+        i_c = collider_state.contact_sort_idx[i_cb_end, i_b]
+        i_la = collider_state.contact_data.link_a[i_c, i_b]
+        i_lb = collider_state.contact_data.link_b[i_c, i_b]
         if qd.min(i_la, i_lb) != qd.min(i_la0, i_lb0) or qd.max(i_la, i_lb) != qd.max(i_la0, i_lb0):
             break
         i_cb_end = i_cb_end + 1
@@ -1239,13 +1238,13 @@ def func_contact_patch_end(i_b: int, i_cb_start: int, n_contacts: int, collider_
     another link pair or whose normal leaves the axis of its own by an angle of cosine below 'cos_tol'. A contact of a
     later patch agrees with no earlier first contact, or it would have joined its patch.
     """
-    i_pc_start = collider_state.contact_sort_idx[i_cb_start, i_b]
-    normal_start = collider_state.contact_data.normal[i_pc_start, i_b]
+    i_c0 = collider_state.contact_sort_idx[i_cb_start, i_b]
+    normal_start = collider_state.contact_data.normal[i_c0, i_b]
     i_cb_pair_end = func_contact_link_pair_end(i_b, i_cb_start, n_contacts, collider_state)
     i_cb_end = i_cb_pair_end
     for i_cb in range(i_cb_start + 1, i_cb_pair_end):
-        i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-        if i_cb < i_cb_end and qd.abs(collider_state.contact_data.normal[i_pc, i_b].dot(normal_start)) < cos_tol:
+        i_c = collider_state.contact_sort_idx[i_cb, i_b]
+        if i_cb < i_cb_end and qd.abs(collider_state.contact_data.normal[i_c, i_b].dot(normal_start)) < cos_tol:
             i_cb_end = i_cb
     return i_cb_end
 
@@ -1268,24 +1267,24 @@ def func_contact_patch_end_coop(
     as func_contact_patch_end finds it. The lanes test 32 contacts at a time, so that the walk waits on one read of the
     contacts per 32 of them instead of one per contact. Every lane receives the end.
     """
-    i_pc_start = collider_state.contact_sort_idx[i_cb_start, i_b]
-    i_la_start = collider_state.contact_data.link_a[i_pc_start, i_b]
-    i_lb_start = collider_state.contact_data.link_b[i_pc_start, i_b]
+    i_c0 = collider_state.contact_sort_idx[i_cb_start, i_b]
+    i_la_start = collider_state.contact_data.link_a[i_c0, i_b]
+    i_lb_start = collider_state.contact_data.link_b[i_c0, i_b]
     i_l_min_start = qd.min(i_la_start, i_lb_start)
     i_l_max_start = qd.max(i_la_start, i_lb_start)
-    normal_start = collider_state.contact_data.normal[i_pc_start, i_b]
+    normal_start = collider_state.contact_data.normal[i_c0, i_b]
     i_cb_end = n_contacts
     for i_chunk_ in range((n_contacts - i_cb_start - 1 + 31) // 32):
         if i_cb_end == n_contacts:
             i_cb = i_cb_start + 1 + i_chunk_ * 32 + tid
             i_cb_end_l = n_contacts
             if i_cb < n_contacts:
-                i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                i_la = collider_state.contact_data.link_a[i_pc, i_b]
-                i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+                i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                i_la = collider_state.contact_data.link_a[i_c, i_b]
+                i_lb = collider_state.contact_data.link_b[i_c, i_b]
                 is_end = qd.min(i_la, i_lb) != i_l_min_start or qd.max(i_la, i_lb) != i_l_max_start
                 if qd.static(is_patch):
-                    is_end = is_end or qd.abs(collider_state.contact_data.normal[i_pc, i_b].dot(normal_start)) < cos_tol
+                    is_end = is_end or qd.abs(collider_state.contact_data.normal[i_c, i_b].dot(normal_start)) < cos_tol
                 if is_end:
                     i_cb_end_l = i_cb
             i_cb_end = su.qd_block_min(i_cb_end_l)
@@ -1309,27 +1308,27 @@ def func_contact_group_by_normal(
     # the bucket gathered patch by patch to contact_lex_idx, free alike
     n_patches = 0
     for i_cb in range(i_cb_start, i_cb_end):
-        i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-        normal = collider_state.contact_data.normal[i_pc, i_b]
+        i_c = collider_state.contact_sort_idx[i_cb, i_b]
+        normal = collider_state.contact_data.normal[i_c, i_b]
         i_cb_patch_ = -1
         for i_patch in range(n_patches):
             if i_cb_patch_ < 0:
                 i_cb_head_ = collider_state.contact_hull_stack[i_cb_start + i_patch, i_b]
-                i_pc_head = collider_state.contact_sort_idx[i_cb_start + i_cb_head_, i_b]
-                if qd.abs(collider_state.contact_data.normal[i_pc_head, i_b].dot(normal)) >= cos_tol:
+                i_c_head = collider_state.contact_sort_idx[i_cb_start + i_cb_head_, i_b]
+                if qd.abs(collider_state.contact_data.normal[i_c_head, i_b].dot(normal)) >= cos_tol:
                     i_cb_patch_ = i_cb_head_
         if i_cb_patch_ < 0:
             i_cb_patch_ = i_cb - i_cb_start
             collider_state.contact_hull_stack[i_cb_start + n_patches, i_b] = i_cb_patch_
             n_patches += 1
-        collider_state.contact_sort_key[i_pc, i_b] = i_cb_patch_
+        collider_state.contact_sort_key[i_c, i_b] = i_cb_patch_
     i_cb_out = i_cb_start
     for i_patch in range(n_patches):
         i_cb_head_ = collider_state.contact_hull_stack[i_cb_start + i_patch, i_b]
         for i_cb in range(i_cb_start + i_cb_head_, i_cb_end):
-            i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-            if qd.cast(collider_state.contact_sort_key[i_pc, i_b], gs.qd_int) == i_cb_head_:
-                collider_state.contact_lex_idx[i_cb_out, i_b] = i_pc
+            i_c = collider_state.contact_sort_idx[i_cb, i_b]
+            if qd.cast(collider_state.contact_sort_key[i_c, i_b], gs.qd_int) == i_cb_head_:
+                collider_state.contact_lex_idx[i_cb_out, i_b] = i_c
                 i_cb_out += 1
     for i_cb in range(i_cb_start, i_cb_end):
         collider_state.contact_sort_idx[i_cb, i_b] = collider_state.contact_lex_idx[i_cb, i_b]
@@ -1341,10 +1340,10 @@ def func_contact_hull_vertex_pos(i_b: int, i_cb_start: int, i_h: int, n_hull: in
 
     A removed vertex keeps its contact index encoded as negative (see func_contact_support_hull).
     """
-    i_c = collider_state.contact_hull_stack[i_cb_start + (i_h + n_hull) % n_hull, i_b]
-    if i_c < 0:
-        i_c = -1 - i_c
-    return qd.Vector([collider_state.contact_sort_key[i_c, i_b], collider_state.contact_proj_v[i_c, i_b]])
+    i_cb = collider_state.contact_hull_stack[i_cb_start + (i_h + n_hull) % n_hull, i_b]
+    if i_cb < 0:
+        i_cb = -1 - i_cb
+    return qd.Vector([collider_state.contact_sort_key[i_cb, i_b], collider_state.contact_proj_v[i_cb, i_b]])
 
 
 @qd.func
@@ -1442,8 +1441,8 @@ def func_contact_support_hull(
         area_corner = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
         if n_hull <= 2 or area_corner > rounding * (dir_in.norm() + dir_out.norm()):
             i_cb = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
-            i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-            penetration = collider_state.contact_data.penetration[i_pc, i_b]
+            i_c = collider_state.contact_sort_idx[i_cb, i_b]
+            penetration = collider_state.contact_data.penetration[i_c, i_b]
             if penetration > penetration_max:
                 penetration_max = penetration
                 i_cb_deepest = i_cb
@@ -1471,10 +1470,10 @@ def func_contact_support_hull(
                     i_end_1 = i_h
             if qd.static(i_sweep == 0):
                 i_end_0 = i_end_1
-        i_c_0 = collider_state.contact_hull_stack[i_cb_start + i_end_0, i_b]
-        i_c_1 = collider_state.contact_hull_stack[i_cb_start + i_end_1, i_b]
-        collider_state.contact_hull_stack[i_cb_start, i_b] = i_c_0
-        collider_state.contact_hull_stack[i_cb_start + 1, i_b] = i_c_1
+        i_cb0 = collider_state.contact_hull_stack[i_cb_start + i_end_0, i_b]
+        i_cb1 = collider_state.contact_hull_stack[i_cb_start + i_end_1, i_b]
+        collider_state.contact_hull_stack[i_cb_start, i_b] = i_cb0
+        collider_state.contact_hull_stack[i_cb_start + 1, i_b] = i_cb1
         n_hull = 2
     # A vertex turning by less than 'rounding' along its edges is collinear with its neighbours and goes whatever the
     # area it carries, while a genuine triangle keeps its three vertices, each carrying its whole area. Collinear
@@ -1510,8 +1509,8 @@ def func_contact_support_hull(
                     is_before = poss[1, 0] < poss[i_k, 0] or (poss[1, 0] <= poss[i_k, 0] and poss[1, 1] < poss[i_k, 1])
                     is_least = is_least and ((not is_tie and losses[1] < losses[i_k]) or (is_tie and is_before))
                 if is_between and is_least and (is_vertex_collinear or losses[1] <= area_tol):
-                    i_c = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
-                    collider_state.contact_hull_stack[i_cb_start + i_h, i_b] = -1 - i_c
+                    i_cb = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
+                    collider_state.contact_hull_stack[i_cb_start + i_h, i_b] = -1 - i_cb
                 pos_last = func_contact_hull_vertex_pos(i_b, i_cb_start, i_h + 3, n_kept, collider_state)
                 for i_k in qd.static(range(3)):
                     poss[i_k, 0], poss[i_k, 1] = poss[i_k + 1, 0], poss[i_k + 1, 1]
@@ -1522,9 +1521,9 @@ def func_contact_support_hull(
                 losses[2] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
             n_left = 0
             for i_h in range(n_kept):
-                i_c = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
-                if i_c >= 0:
-                    collider_state.contact_hull_stack[i_cb_start + n_left, i_b] = i_c
+                i_cb = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
+                if i_cb >= 0:
+                    collider_state.contact_hull_stack[i_cb_start + n_left, i_b] = i_cb
                     n_left += 1
             is_converged = n_left == n_kept
             n_kept = n_left
@@ -1563,8 +1562,8 @@ def func_clamp_prune_contacts(
     """Clamp + (optional) link-pair pruning, in one per-env loop pass.
 
     Builds a logical-to-physical contact permutation in contact_sort_idx rather than rewriting contact_data. After this
-    func runs, downstream consumers read contact i_c by indirecting through
-    contact_data.X[contact_sort_idx[i_c, i_b], i_b]. The physical layout of contact_data is left intact.
+    func runs, downstream consumers read the contact at sorted position i_c_ by indirecting through
+    contact_data.X[contact_sort_idx[i_c_, i_b], i_b]. The physical layout of contact_data is left intact.
 
     Phases per env (gated at compile time by collider_config):
     - Always: clamp n_contacts to max_raw_contacts; initialise contact_sort_idx to the identity.
@@ -1639,9 +1638,9 @@ def func_clamp_prune_contacts(
                     i_cb_end = func_contact_link_pair_end(i_b, i_cb_start, n_contacts, collider_state)
                     if i_cb_end - i_cb_start >= 2:
                         for i_cb in range(i_cb_start, i_cb_end):
-                            i_p = collider_state.contact_sort_idx[i_cb, i_b]
-                            collider_state.contact_proj_v[i_p, i_b] = func_contact_frame_order_key(
-                                i_p, i_b, dyn_state, collider_state
+                            i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                            collider_state.contact_proj_v[i_c, i_b] = func_contact_frame_order_key(
+                                i_c, i_b, dyn_state, collider_state
                             )
                         func_contact_heapsort(i_b, i_cb_start, i_cb_end, collider_state, CONTACT_ORDER.INTRINSIC)
                     if func_contact_patch_end(i_b, i_cb_start, n_contacts, collider_state, cos_tol) < i_cb_end:
@@ -1650,8 +1649,8 @@ def func_clamp_prune_contacts(
 
                 # Default: keep everything. Patches that pass the gates flip their entries to drop and then mark only
                 # hull-vertex contacts as keep again.
-                for i_c in range(n_contacts):
-                    collider_state.contact_keep[i_c, i_b] = 1
+                for i_c_ in range(n_contacts):
+                    collider_state.contact_keep[i_c_, i_b] = 1
 
                 # Phase 2: walk the patches of each link pair (logical-contiguous after the sorts above).
                 i_cb_start = n_hib
@@ -1660,20 +1659,20 @@ def func_clamp_prune_contacts(
                     n_cb = i_cb_end - i_cb_start
 
                     if n_cb >= 3:
-                        i_pc0 = collider_state.contact_sort_idx[i_cb_start, i_b]
+                        i_c0 = collider_state.contact_sort_idx[i_cb_start, i_b]
 
                         # Mean normal (folded to the hemisphere of contact at i_cb_start) and centroid.
-                        normal_ref = collider_state.contact_data.normal[i_pc0, i_b]
+                        normal_ref = collider_state.contact_data.normal[i_c0, i_b]
                         mean_normal = qd.Vector.zero(gs.qd_float, 3)
                         centroid = qd.Vector.zero(gs.qd_float, 3)
                         for i_cb in range(i_cb_start, i_cb_end):
-                            i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                            normal_c = collider_state.contact_data.normal[i_pc, i_b]
+                            i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                            normal_c = collider_state.contact_data.normal[i_c, i_b]
                             sign = gs.qd_float(1.0)
                             if normal_ref.dot(normal_c) < 0.0:
                                 sign = -1.0
                             mean_normal += sign * normal_c
-                            centroid += collider_state.contact_data.pos[i_pc, i_b]
+                            centroid += collider_state.contact_data.pos[i_c, i_b]
                         centroid *= 1.0 / n_cb
                         mean_normal_norm = mean_normal.norm()
 
@@ -1691,8 +1690,8 @@ def func_clamp_prune_contacts(
                             # support polygon regardless of that contact's normal direction.
                             max_depth = gs.qd_float(0.0)
                             for i_cb in range(i_cb_start, i_cb_end):
-                                i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                delta = collider_state.contact_data.pos[i_pc, i_b] - centroid
+                                i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                delta = collider_state.contact_data.pos[i_c, i_b] - centroid
                                 depth = qd.abs(delta.dot(mean_normal))
                                 if depth > max_depth:
                                     max_depth = depth
@@ -1712,8 +1711,8 @@ def func_clamp_prune_contacts(
                             # scales with the patch rather than with its distance to the origin, which the area of the
                             # support polygon would otherwise cancel down to.
                             for i_cb in range(i_cb_start, i_cb_end):
-                                i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                delta = collider_state.contact_data.pos[i_pc, i_b] - centroid
+                                i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                delta = collider_state.contact_data.pos[i_c, i_b] - centroid
                                 collider_state.contact_sort_key[i_cb, i_b] = delta.dot(axis_u)
                                 collider_state.contact_proj_v[i_cb, i_b] = delta.dot(axis_v)
 
@@ -1751,17 +1750,17 @@ def func_clamp_prune_contacts(
                             hull_pen_max = gs.qd_float(0.0)
                             for i_h in range(n_hull):
                                 i_hv = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
-                                i_pc = collider_state.contact_sort_idx[i_hv, i_b]
-                                pen = collider_state.contact_data.penetration[i_pc, i_b]
+                                i_c = collider_state.contact_sort_idx[i_hv, i_b]
+                                pen = collider_state.contact_data.penetration[i_c, i_b]
                                 if pen > hull_pen_max:
                                     hull_pen_max = pen
                             # Preserve the deepest corner when simplifying the hull. Estimate depth rounding from the
                             # two surface witnesses and the patch radius.
                             if i_cb_deepest >= 0:
-                                i_pc_deepest = collider_state.contact_sort_idx[i_cb_deepest, i_b]
-                                penetration_max = collider_state.contact_data.penetration[i_pc_deepest, i_b]
+                                i_c_deepest = collider_state.contact_sort_idx[i_cb_deepest, i_b]
+                                penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
                                 depth_rounding = EPS * (
-                                    2.0 * collider_state.contact_data.pos[i_pc_deepest, i_b].norm()
+                                    2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
                                     + penetration_max
                                     + 2.0 * qd.sqrt(max_in_plane_r2)
                                 )
@@ -1770,8 +1769,8 @@ def func_clamp_prune_contacts(
                             deep_keep_threshold = prune_deep_penetration_ratio * hull_pen_max
                             for i_cb in range(i_cb_start, i_cb_end):
                                 if collider_state.contact_keep[i_cb, i_b] == 0:
-                                    i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                    if collider_state.contact_data.penetration[i_pc, i_b] > deep_keep_threshold:
+                                    i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                    if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
                                         collider_state.contact_keep[i_cb, i_b] = 1
 
                     i_cb_start = i_cb_end
@@ -1878,16 +1877,16 @@ def func_clamp_prune_contacts_coop(
             n_live = n_contacts - n_hib
             is_staged = n_live <= _N_STAGED and _B > 1
             for i_chunk_ in range((n_live + _K * _W - 1) // (_K * _W)):
-                i_s = i_chunk_ * _K * _W + i_thread
-                if i_s < n_live:
-                    i_c = n_hib + i_s
+                i_c_ = i_chunk_ * _K * _W + i_thread
+                if i_c_ < n_live:
+                    i_c = n_hib + i_c_
                     frame_key = func_contact_frame_order_key(i_c, i_b, dyn_state, collider_state)
                     collider_state.contact_proj_v[i_c, i_b] = frame_key
                     if is_staged:
-                        sh_sort_geoms[i_s, 0] = collider_state.contact_data.geom_a[i_c, i_b]
-                        sh_sort_geoms[i_s, 1] = collider_state.contact_data.geom_b[i_c, i_b]
-                        sh_sort_v[i_s] = frame_key
-                        sh_sort_idx[i_s] = i_c
+                        sh_sort_geoms[i_c_, 0] = collider_state.contact_data.geom_a[i_c, i_b]
+                        sh_sort_geoms[i_c_, 1] = collider_state.contact_data.geom_b[i_c, i_b]
+                        sh_sort_v[i_c_] = frame_key
+                        sh_sort_idx[i_c_] = i_c
             qd.simt.block.sync()
             n_level = 0
             for i_bit in range(31):
@@ -1903,15 +1902,15 @@ def func_clamp_prune_contacts_coop(
                     i_bit_pair = i_level - i_step
                     for i_chunk_ in range(((1 << (n_level - 1)) + _K * _W - 1) // (_K * _W)):
                         i_pair = i_chunk_ * _K * _W + i_thread
-                        i_s = ((i_pair >> i_bit_pair) << (i_bit_pair + 1)) | (i_pair & ((1 << i_bit_pair) - 1))
-                        i_t = i_s ^ slot_mask
-                        if i_t < n_live:
+                        i_c_ = ((i_pair >> i_bit_pair) << (i_bit_pair + 1)) | (i_pair & ((1 << i_bit_pair) - 1))
+                        j_c_ = i_c_ ^ slot_mask
+                        if j_c_ < n_live:
                             i_p = 0
                             i_q = 0
                             key_p = qd.Vector.zero(gs.qd_float, 5)
                             key_q = qd.Vector.zero(gs.qd_float, 5)
                             for i_k_ in range(2):
-                                i_ss = i_s if i_k_ == 0 else i_t
+                                k_c_ = i_c_ if i_k_ == 0 else j_c_
                                 i_c = 0
                                 i_la = 0
                                 i_lb = 0
@@ -1920,14 +1919,14 @@ def func_clamp_prune_contacts_coop(
                                 frame_key = gs.qd_float(0.0)
                                 if is_staged:
                                     # A contact touches the links of its geoms, which every env shares
-                                    i_c = sh_sort_idx[i_ss]
-                                    i_ga = sh_sort_geoms[i_ss, 0]
-                                    i_gb = sh_sort_geoms[i_ss, 1]
+                                    i_c = sh_sort_idx[k_c_]
+                                    i_ga = sh_sort_geoms[k_c_, 0]
+                                    i_gb = sh_sort_geoms[k_c_, 1]
                                     i_la = dyn_info.geoms.link_idx[i_ga]
                                     i_lb = dyn_info.geoms.link_idx[i_gb]
-                                    frame_key = sh_sort_v[i_ss]
+                                    frame_key = sh_sort_v[k_c_]
                                 else:
-                                    i_c = collider_state.contact_sort_idx[n_hib + i_ss, i_b]
+                                    i_c = collider_state.contact_sort_idx[n_hib + k_c_, i_b]
                                     i_la = collider_state.contact_data.link_a[i_c, i_b]
                                     i_lb = collider_state.contact_data.link_b[i_c, i_b]
                                     i_ga = collider_state.contact_data.geom_a[i_c, i_b]
@@ -1942,23 +1941,23 @@ def func_clamp_prune_contacts_coop(
                                     key_q = key
                             if func_contact_is_before(i_b, i_q, i_p, key_q, key_p, collider_state):
                                 if is_staged:
-                                    sh_sort_idx[i_s] = i_q
-                                    sh_sort_idx[i_t] = i_p
+                                    sh_sort_idx[i_c_] = i_q
+                                    sh_sort_idx[j_c_] = i_p
                                     for i_k in qd.static(range(2)):
-                                        i_g = sh_sort_geoms[i_s, i_k]
-                                        sh_sort_geoms[i_s, i_k] = sh_sort_geoms[i_t, i_k]
-                                        sh_sort_geoms[i_t, i_k] = i_g
-                                    sh_sort_v[i_s] = key_q[4]
-                                    sh_sort_v[i_t] = key_p[4]
+                                        i_g = sh_sort_geoms[i_c_, i_k]
+                                        sh_sort_geoms[i_c_, i_k] = sh_sort_geoms[j_c_, i_k]
+                                        sh_sort_geoms[j_c_, i_k] = i_g
+                                    sh_sort_v[i_c_] = key_q[4]
+                                    sh_sort_v[j_c_] = key_p[4]
                                 else:
-                                    collider_state.contact_sort_idx[n_hib + i_s, i_b] = i_q
-                                    collider_state.contact_sort_idx[n_hib + i_t, i_b] = i_p
+                                    collider_state.contact_sort_idx[n_hib + i_c_, i_b] = i_q
+                                    collider_state.contact_sort_idx[n_hib + j_c_, i_b] = i_p
                     qd.simt.block.sync()
             if is_staged:
                 for i_chunk_ in range((n_live + _K * _W - 1) // (_K * _W)):
-                    i_s = i_chunk_ * _K * _W + i_thread
-                    if i_s < n_live:
-                        collider_state.contact_sort_idx[n_hib + i_s, i_b] = sh_sort_idx[i_s]
+                    i_c_ = i_chunk_ * _K * _W + i_thread
+                    if i_c_ < n_live:
+                        collider_state.contact_sort_idx[n_hib + i_c_, i_b] = sh_sort_idx[i_c_]
                 qd.simt.block.sync()
 
             # Group the contacts of each link pair into patches (see func_contact_group_by_normal). The lanes of the
@@ -1971,15 +1970,15 @@ def func_clamp_prune_contacts_coop(
                         tid, i_b, i_cb_start, n_contacts, collider_state, cos_tol, is_patch=True
                     )
                     if i_cb_end < n_contacts:
-                        i_pc_start = collider_state.contact_sort_idx[i_cb_start, i_b]
-                        i_pc_end = collider_state.contact_sort_idx[i_cb_end, i_b]
-                        i_la_start = collider_state.contact_data.link_a[i_pc_start, i_b]
-                        i_lb_start = collider_state.contact_data.link_b[i_pc_start, i_b]
-                        i_la_end = collider_state.contact_data.link_a[i_pc_end, i_b]
-                        i_lb_end = collider_state.contact_data.link_b[i_pc_end, i_b]
-                        if qd.min(i_la_end, i_lb_end) == qd.min(i_la_start, i_lb_start) and qd.max(
-                            i_la_end, i_lb_end
-                        ) == qd.max(i_la_start, i_lb_start):
+                        i_c0 = collider_state.contact_sort_idx[i_cb_start, i_b]
+                        i_c1 = collider_state.contact_sort_idx[i_cb_end, i_b]
+                        i_la0 = collider_state.contact_data.link_a[i_c0, i_b]
+                        i_lb0 = collider_state.contact_data.link_b[i_c0, i_b]
+                        i_la1 = collider_state.contact_data.link_a[i_c1, i_b]
+                        i_lb1 = collider_state.contact_data.link_b[i_c1, i_b]
+                        if qd.min(i_la1, i_lb1) == qd.min(i_la0, i_lb0) and qd.max(i_la1, i_lb1) == qd.max(
+                            i_la0, i_lb0
+                        ):
                             i_cb_end = func_contact_patch_end_coop(
                                 tid, i_b, i_cb_end, n_contacts, collider_state, cos_tol, is_patch=False
                             )
@@ -2025,19 +2024,19 @@ def func_clamp_prune_contacts_coop(
                         max_in_plane_r2 = gs.qd_float(0.0)
 
                         if n_cb >= 3:
-                            i_pc0 = collider_state.contact_sort_idx[i_cb_start_p, i_b]
-                            normal_ref = collider_state.contact_data.normal[i_pc0, i_b]
+                            i_c0 = collider_state.contact_sort_idx[i_cb_start_p, i_b]
+                            normal_ref = collider_state.contact_data.normal[i_c0, i_b]
                             mean_normal_l = qd.Vector.zero(gs.qd_float, 3)
                             centroid_l = qd.Vector.zero(gs.qd_float, 3)
                             i_cb = i_cb_start_p + tid
                             while i_cb < i_cb_end_p:
-                                i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                normal_c = collider_state.contact_data.normal[i_pc, i_b]
+                                i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                normal_c = collider_state.contact_data.normal[i_c, i_b]
                                 sign = gs.qd_float(1.0)
                                 if normal_ref.dot(normal_c) < 0.0:
                                     sign = -1.0
                                 mean_normal_l += sign * normal_c
-                                centroid_l += collider_state.contact_data.pos[i_pc, i_b]
+                                centroid_l += collider_state.contact_data.pos[i_c, i_b]
                                 i_cb += _K
 
                             mean_normal = qd.Vector.zero(gs.qd_float, 3)
@@ -2064,8 +2063,8 @@ def func_clamp_prune_contacts_coop(
                                 max_radius_sq_l = gs.qd_float(0.0)
                                 i_cb = i_cb_start_p + tid
                                 while i_cb < i_cb_end_p:
-                                    i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                    delta = collider_state.contact_data.pos[i_pc, i_b] - centroid
+                                    i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
                                     depth = qd.abs(delta.dot(mean_normal))
                                     if depth > max_depth_l:
                                         max_depth_l = depth
@@ -2088,17 +2087,17 @@ def func_clamp_prune_contacts_coop(
                                 # stride writes to contact_sort_key + contact_proj_v.
                                 i_cb = i_cb_start_p + tid
                                 while i_cb < i_cb_end_p:
-                                    i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                    delta = collider_state.contact_data.pos[i_pc, i_b] - centroid
+                                    i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                    delta = collider_state.contact_data.pos[i_c, i_b] - centroid
                                     collider_state.contact_sort_key[i_cb, i_b] = delta.dot(axis_u)
                                     collider_state.contact_proj_v[i_cb, i_b] = delta.dot(axis_v)
                                     i_cb += _K
 
-                                # COOP mark-drop: stride writes to contact_keep[i_pc].
+                                # COOP mark-drop: stride writes to contact_keep[i_c].
                                 i_cb = i_cb_start_p + tid
                                 while i_cb < i_cb_end_p:
-                                    i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                                    collider_state.contact_keep[i_pc, i_b] = 0
+                                    i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                                    collider_state.contact_keep[i_c, i_b] = 0
                                     i_cb += _K
 
                                 # COOP lexicographic order of the projections (see func_contact_support_hull): each lane
@@ -2119,7 +2118,7 @@ def func_clamp_prune_contacts_coop(
                                     collider_state.contact_lex_idx[i_lex, i_b] = i_cb
                                     i_cb += _K
 
-                                # SYNC between coop writes (sort_key, proj_v, lex_idx, contact_keep[i_pc]) and the hull
+                                # SYNC between coop writes (sort_key, proj_v, lex_idx, contact_keep[i_c]) and the hull
                                 # build that reads them.
                                 qd.simt.subgroup.sync()
 
@@ -2156,8 +2155,8 @@ def func_clamp_prune_contacts_coop(
 
                     for i_h in range(n_hull):
                         i_hv = collider_state.contact_hull_stack[i_cb_start_l + i_h, i_b]
-                        i_pc = collider_state.contact_sort_idx[i_hv, i_b]
-                        collider_state.contact_keep[i_pc, i_b] = 1
+                        i_c = collider_state.contact_sort_idx[i_hv, i_b]
+                        collider_state.contact_keep[i_c, i_b] = 1
 
                     # Deep-penetration restore. See func_clamp_prune_contacts for the rationale. Indices here live in
                     # orig-space because the cycle-permute is fused into phase 3 below (contact_data is still in
@@ -2165,27 +2164,27 @@ def func_clamp_prune_contacts_coop(
                     hull_pen_max = gs.qd_float(0.0)
                     for i_h in range(n_hull):
                         i_hv = collider_state.contact_hull_stack[i_cb_start_l + i_h, i_b]
-                        i_pc = collider_state.contact_sort_idx[i_hv, i_b]
-                        pen = collider_state.contact_data.penetration[i_pc, i_b]
+                        i_c = collider_state.contact_sort_idx[i_hv, i_b]
+                        pen = collider_state.contact_data.penetration[i_c, i_b]
                         if pen > hull_pen_max:
                             hull_pen_max = pen
                     # See the depth-preservation rounding estimate in func_clamp_prune_contacts
                     if i_cb_deepest >= 0:
-                        i_pc_deepest = collider_state.contact_sort_idx[i_cb_deepest, i_b]
-                        penetration_max = collider_state.contact_data.penetration[i_pc_deepest, i_b]
+                        i_c_deepest = collider_state.contact_sort_idx[i_cb_deepest, i_b]
+                        penetration_max = collider_state.contact_data.penetration[i_c_deepest, i_b]
                         depth_rounding = EPS * (
-                            2.0 * collider_state.contact_data.pos[i_pc_deepest, i_b].norm()
+                            2.0 * collider_state.contact_data.pos[i_c_deepest, i_b].norm()
                             + penetration_max
                             + 2.0 * qd.sqrt(max_in_plane_r2_l)
                         )
                         if penetration_max > hull_pen_max + depth_rounding:
-                            collider_state.contact_keep[i_pc_deepest, i_b] = 1
+                            collider_state.contact_keep[i_c_deepest, i_b] = 1
                     deep_keep_threshold = prune_deep_penetration_ratio * hull_pen_max
                     for i_cb in range(i_cb_start_l, i_cb_end_l):
-                        i_pc = collider_state.contact_sort_idx[i_cb, i_b]
-                        if collider_state.contact_keep[i_pc, i_b] == 0:
-                            if collider_state.contact_data.penetration[i_pc, i_b] > deep_keep_threshold:
-                                collider_state.contact_keep[i_pc, i_b] = 1
+                        i_c = collider_state.contact_sort_idx[i_cb, i_b]
+                        if collider_state.contact_keep[i_c, i_b] == 0:
+                            if collider_state.contact_data.penetration[i_c, i_b] > deep_keep_threshold:
+                                collider_state.contact_keep[i_c, i_b] = 1
                 qd.simt.block.sync()
 
             # Phase 3 (compact): squeeze dropped slots out of contact_sort_idx and update n_contacts. The survivors
@@ -2198,16 +2197,16 @@ def func_clamp_prune_contacts_coop(
             if i_warp == 0:
                 i_cw = n_hib
                 for i_chunk_ in range((n_contacts - n_hib + _K - 1) // _K):
-                    i_c = n_hib + i_chunk_ * _K + tid
-                    i_pc = 0
+                    i_c_ = i_chunk_ * _K + tid
+                    i_c = 0
                     is_kept = 0
-                    if i_c < n_contacts:
-                        i_pc = collider_state.contact_sort_idx[i_c, i_b]
-                        if collider_state.contact_keep[i_pc, i_b] != 0:
+                    if i_c_ < n_contacts - n_hib:
+                        i_c = collider_state.contact_sort_idx[n_hib + i_c_, i_b]
+                        if collider_state.contact_keep[i_c, i_b] != 0:
                             is_kept = 1
                     i_rank_incl, n_kept = su.qd_block_scan(is_kept)
                     if is_kept != 0:
-                        collider_state.contact_sort_idx[i_cw + i_rank_incl - 1, i_b] = i_pc
+                        collider_state.contact_sort_idx[i_cw + i_rank_incl - 1, i_b] = i_c
                     i_cw += n_kept
                 if tid == 0:
                     collider_state.n_contacts[i_b] = i_cw
@@ -2230,13 +2229,13 @@ def func_set_upstream_grad(
 ):
     _B = dL_dposition.shape[0]
     _C = dL_dposition.shape[1]
-    for i_b, i_c in qd.ndrange(_B, _C):
+    for i_b, i_c_ in qd.ndrange(_B, _C):
         # The upstream gradients follow the logical order of the contacts that get_contacts returns, which
         # contact_sort_idx maps to the physical slots of contact_data.
-        i_pc = i_c
-        if i_c < collider_state.n_contacts[i_b]:
-            i_pc = collider_state.contact_sort_idx[i_c, i_b]
+        i_c = i_c_
+        if i_c_ < collider_state.n_contacts[i_b]:
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
         for j in qd.static(range(3)):
-            collider_state.contact_data.pos.grad[i_pc, i_b][j] = dL_dposition[i_b, i_c, j]
-            collider_state.contact_data.normal.grad[i_pc, i_b][j] = dL_dnormal[i_b, i_c, j]
-        collider_state.contact_data.penetration.grad[i_pc, i_b] = dL_dpenetration[i_b, i_c]
+            collider_state.contact_data.pos.grad[i_c, i_b][j] = dL_dposition[i_b, i_c_, j]
+            collider_state.contact_data.normal.grad[i_c, i_b][j] = dL_dnormal[i_b, i_c_, j]
+        collider_state.contact_data.penetration.grad[i_c, i_b] = dL_dpenetration[i_b, i_c_]

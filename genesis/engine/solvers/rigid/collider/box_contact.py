@@ -437,12 +437,12 @@ def func_box_box_contact(
                 collider_state.box_lines[k, i_b][3:6] = collider_state.box_pts[1, i_b]
                 k = k + 1
 
-            for i in range(k):
+            for i_seg in range(k):
                 for q in qd.static(range(2)):
-                    a = collider_state.box_lines[i, i_b][0 + q]
-                    b = collider_state.box_lines[i, i_b][3 + q]
-                    c = collider_state.box_lines[i, i_b][1 - q]
-                    d = collider_state.box_lines[i, i_b][4 - q]
+                    a = collider_state.box_lines[i_seg, i_b][0 + q]
+                    b = collider_state.box_lines[i_seg, i_b][3 + q]
+                    c = collider_state.box_lines[i_seg, i_b][1 - q]
+                    d = collider_state.box_lines[i_seg, i_b][4 - q]
                     if qd.abs(b) > EPS:
                         for _j in qd.static(range(2)):
                             j = 2 * _j - 1
@@ -452,8 +452,8 @@ def func_box_box_contact(
                                 c2 = c + d * c1
                                 if qd.abs(c2) <= ss[1 - q]:
                                     collider_state.box_points[n, i_b] = (
-                                        collider_state.box_lines[i, i_b][0:3]
-                                        + collider_state.box_lines[i, i_b][3:6] * c1
+                                        collider_state.box_lines[i_seg, i_b][0:3]
+                                        + collider_state.box_lines[i_seg, i_b][3:6] * c1
                                     )
                                     n = n + 1
             a = collider_state.box_pts[1, i_b][0]
@@ -487,17 +487,17 @@ def func_box_box_contact(
 
             # The deepest corner of the incident box is the sole candidate of a vertex lying on the face. Otherwise a
             # corner is a patch vertex only inside the reference face, as exactly aligned faces tie all their corners.
-            for i in range(1 << (m - 1)):
-                tmp1 = collider_state.box_pts[0 if i == 0 else i + 2, i_b]
+            for i_v in range(1 << (m - 1)):
+                tmp1 = collider_state.box_pts[0 if i_v == 0 else i_v + 2, i_b]
                 if m == 1 or not (tmp1[0] <= -lx or tmp1[0] >= lx or tmp1[1] <= -ly or tmp1[1] >= ly):
                     collider_state.box_points[n, i_b] = tmp1
                     n = n + 1
             m = n
             n = 0
 
-            for i in range(m):
-                if collider_state.box_points[i, i_b][2] <= margin:
-                    collider_state.box_points[n, i_b] = collider_state.box_points[i, i_b]
+            for i_point in range(m):
+                if collider_state.box_points[i_point, i_b][2] <= margin:
+                    collider_state.box_points[n, i_b] = collider_state.box_points[i_point, i_b]
                     collider_state.box_depth[n, i_b] = collider_state.box_points[n, i_b][2]
                     collider_state.box_points[n, i_b][2] = collider_state.box_points[n, i_b][2] * 0.5
                     n = n + 1
@@ -509,18 +509,18 @@ def func_box_box_contact(
             normal_0 = tmp2
 
             n_added = 0
-            n_start = collider_state.n_contacts[i_b]
-            for i in range(n):
+            i_c_start = collider_state.n_contacts[i_b]
+            for i_point in range(n):
                 if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                    dist = collider_state.box_depth[i, i_b]
-                    collider_state.box_points[i, i_b][2] = collider_state.box_points[i, i_b][2] + hz
-                    contact_pos = p + r @ collider_state.box_points[i, i_b]
+                    dist = collider_state.box_depth[i_point, i_b]
+                    collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + hz
+                    contact_pos = p + r @ collider_state.box_points[i_point, i_b]
 
                     # Filter out redundant contact points
                     is_valid = True
-                    for j_ in range(n_added):
-                        j = n_start + j_
-                        if (qd.abs(contact_pos - collider_state.contact_data.pos[j, i_b]) < EPS).all():
+                    for i_c_ in range(n_added):
+                        i_c = i_c_start + i_c_
+                        if (qd.abs(contact_pos - collider_state.contact_data.pos[i_c, i_b]) < EPS).all():
                             is_valid = False
 
                     if is_valid:
@@ -708,12 +708,12 @@ def func_box_box_contact(
                     collider_state.box_linesu[k, i_b][3:6] = collider_state.box_axi[1, i_b]
                     k = k + 1
 
-                for i in range(k):
+                for i_seg in range(k):
                     for q in qd.static(range(2)):
-                        a = collider_state.box_lines[i, i_b][q]
-                        b = collider_state.box_lines[i, i_b][q + 3]
-                        c = collider_state.box_lines[i, i_b][1 - q]
-                        d = collider_state.box_lines[i, i_b][4 - q]
+                        a = collider_state.box_lines[i_seg, i_b][q]
+                        b = collider_state.box_lines[i_seg, i_b][q + 3]
+                        c = collider_state.box_lines[i_seg, i_b][1 - q]
+                        d = collider_state.box_lines[i_seg, i_b][4 - q]
 
                         if qd.abs(b) > EPS:
                             for _j in qd.static(range(2)):
@@ -724,15 +724,15 @@ def func_box_box_contact(
                                     c2 = c + d * c1
                                     if (qd.abs(c2) <= s[1 - q]) and (
                                         (
-                                            collider_state.box_linesu[i, i_b][2]
-                                            + collider_state.box_linesu[i, i_b][5] * c1
+                                            collider_state.box_linesu[i_seg, i_b][2]
+                                            + collider_state.box_linesu[i_seg, i_b][5] * c1
                                         )
                                         * innorm
                                         <= margin
                                     ):
                                         collider_state.box_points[n, i_b] = (
-                                            collider_state.box_linesu[i, i_b][0:3] * 0.5
-                                            + c1 * 0.5 * collider_state.box_linesu[i, i_b][3:6]
+                                            collider_state.box_linesu[i_seg, i_b][0:3] * 0.5
+                                            + c1 * 0.5 * collider_state.box_linesu[i_seg, i_b][3:6]
                                         )
                                         collider_state.box_points[n, i_b][q] = (
                                             collider_state.box_points[n, i_b][q] + 0.5 * l
@@ -754,9 +754,9 @@ def func_box_box_contact(
                 d = collider_state.box_pts[2, i_b][1]
                 c1 = a * d - b * c
 
-                for i in range(4):
-                    llx = lx if (i // 2) else -lx
-                    lly = ly if (i % 2) else -ly
+                for i_v in range(4):
+                    llx = lx if (i_v // 2) else -lx
+                    lly = ly if (i_v % 2) else -ly
 
                     x = llx - collider_state.box_pts[0, i_b][0]
                     y = lly - collider_state.box_pts[0, i_b][1]
@@ -776,13 +776,13 @@ def func_box_box_contact(
                             collider_state.box_depth[n, i_b] = -(tmp2 - tmp1).norm()
                             n = n + 1
 
-                for i in range(4):
-                    x, y = collider_state.box_ppts2[i, 0, i_b], collider_state.box_ppts2[i, 1, i_b]
+                for i_v in range(4):
+                    x, y = collider_state.box_ppts2[i_v, 0, i_b], collider_state.box_ppts2[i_v, 1, i_b]
                     if -lx <= x and x <= lx and -ly <= y and y <= ly:
-                        if collider_state.box_pu[i, i_b][2] <= margin:
+                        if collider_state.box_pu[i_v, i_b][2] <= margin:
                             tmp1 = qd.Vector([x, y, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n, i_b] = 0.5 * (tmp1 + collider_state.box_pu[i, i_b])
-                            collider_state.box_depth[n, i_b] = collider_state.box_pu[i, i_b][2] / qd.abs(rnorm[2])
+                            collider_state.box_points[n, i_b] = 0.5 * (tmp1 + collider_state.box_pu[i_v, i_b])
+                            collider_state.box_depth[n, i_b] = collider_state.box_pu[i_v, i_b][2] / qd.abs(rnorm[2])
                             n = n + 1
 
                 r = mat1 @ rotmore.transpose()
@@ -790,18 +790,18 @@ def func_box_box_contact(
                 normal_0 = (-1 if in_ else 1) * (r @ rnorm)
 
                 n_added = 0
-                n_start = collider_state.n_contacts[i_b]
-                for i in range(n):
+                i_c_start = collider_state.n_contacts[i_b]
+                for i_point in range(n):
                     if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                        dist = collider_state.box_depth[i, i_b]
-                        collider_state.box_points[i, i_b][2] = collider_state.box_points[i, i_b][2] + hz
-                        contact_pos = pos1 + (r @ collider_state.box_points[i, i_b])
+                        dist = collider_state.box_depth[i_point, i_b]
+                        collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + hz
+                        contact_pos = pos1 + (r @ collider_state.box_points[i_point, i_b])
 
                         # Filter out redundant contact points
                         is_valid = True
-                        for j_ in range(n_added):
-                            j = n_start + j_
-                            if (qd.abs(contact_pos - collider_state.contact_data.pos[j, i_b]) < EPS).all():
+                        for i_c_ in range(n_added):
+                            i_c = i_c_start + i_c_
+                            if (qd.abs(contact_pos - collider_state.contact_data.pos[i_c, i_b]) < EPS).all():
                                 is_valid = False
 
                         if is_valid:

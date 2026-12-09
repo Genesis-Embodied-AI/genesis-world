@@ -359,9 +359,9 @@ def _func_push_fit_parent(i_t: int, i_n: int, i_next: int, is_active: bool, sh_f
     n_arrival = qd.i32(i_parent >= 0)
     n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_parent, 0)], n_arrival)
     n_push = qd.i32(n_arrival == 1 and n_arrived == 1)
-    i_slot = qd.atomic_add(sh_frontier_count[i_next], n_push)
+    i_parent_ = qd.atomic_add(sh_frontier_count[i_next], n_push)
     if n_push == 1:
-        bvh_state.fit_frontier[i_t, i_next, i_slot] = i_parent
+        bvh_state.fit_frontier[i_t, i_next, i_parent_] = i_parent
 
 
 @qd.func
@@ -399,9 +399,9 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
         if n_frontier == 0:
             break
         for i_chunk_ in range((n_frontier + block_dim - 1) // block_dim):
-            i_slot = i_chunk_ * block_dim + i_lane
-            is_active = i_slot < n_frontier
-            i_n = bvh_state.fit_frontier[i_t, i_cur, qd.min(i_slot, n_frontier - 1)]
+            i_n_ = i_chunk_ * block_dim + i_lane
+            is_active = i_n_ < n_frontier
+            i_n = bvh_state.fit_frontier[i_t, i_cur, qd.min(i_n_, n_frontier - 1)]
             if is_active:
                 i_left = bvh_state.tree.nodes_left[i_t, i_n]
                 i_right = bvh_state.tree.nodes_right[i_t, i_n]
@@ -814,7 +814,7 @@ def func_bvh_traverse(
     # One pending sibling per level of each tree: a tree splits one key bit per level below the bits every key of the
     # set shares, so its depth is at most the morton bits plus the leaf bits, well under 64.
     STACK_SIZE = qd.static(128 if visitor.is_instance_level else 64)
-    i_row = i_t if tree.nodes_left.shape[0] > 1 else 0
+    i_t_ = i_t if tree.nodes_left.shape[0] > 1 else 0
     stack = qd.Vector.zero(gs.qd_int, STACK_SIZE)
     stack[0] = i_root
     n_stack = 1
@@ -832,7 +832,7 @@ def func_bvh_traverse(
         i_n_node, query_node = i_n, query
         node_min, node_max = qd.Vector.zero(gs.qd_float, 3), qd.Vector.zero(gs.qd_float, 3)
         if is_top:
-            node_min, node_max = tree.nodes_min[i_row, i_n], tree.nodes_max[i_row, i_n]
+            node_min, node_max = tree.nodes_min[i_t_, i_n], tree.nodes_max[i_t_, i_n]
         if qd.static(visitor.is_instance_level):
             if not is_top:
                 i_n_node = -2 - i_n
@@ -847,9 +847,9 @@ def func_bvh_traverse(
             is_node_hit = visitor.is_node_hit(i_t, i_q, i_n_node, node_min, node_max, query_node, bound)
         if is_node_hit:
             if is_top:
-                i_left = tree.nodes_left[i_row, i_n]
+                i_left = tree.nodes_left[i_t_, i_n]
                 if i_left < 0:
-                    i_leaf = tree.leaves_idx[i_row, i_n - leaf_offset]
+                    i_leaf = tree.leaves_idx[i_t_, i_n - leaf_offset]
                     if qd.static(not visitor.is_instance_level):
                         bound = visitor.visit_leaf(i_t, i_q, -1, leaf_base + i_leaf, query, bound)
                     else:
@@ -864,7 +864,7 @@ def func_bvh_traverse(
                             stack[n_stack] = -2 - visitor.instances.trees_root[i_tree]
                             n_stack += 1
                 else:
-                    stack[n_stack] = tree.nodes_right[i_row, i_n]
+                    stack[n_stack] = tree.nodes_right[i_t_, i_n]
                     stack[n_stack + 1] = i_left
                     n_stack += 2
             if qd.static(visitor.is_instance_level):

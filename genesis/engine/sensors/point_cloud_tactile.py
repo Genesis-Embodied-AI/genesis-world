@@ -409,7 +409,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         dens = proximity_density_scale[i_s, i_b]
         n_probes = n_probes_per_sensor[i_s]
         cache_start = sensor_cache_start[i_s]
-        _i_p = i_p - sensor_probe_start[i_s]
+        i_p_ = i_p - sensor_probe_start[i_s]
 
         s_vel, s_ang, _, _, s_com = func_sensor_link_motion(i_l_sensor, i_b, dyn_state.links)
 
@@ -531,8 +531,8 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         force_link_measured = gu.qd_inv_transform_by_quat(force_world_measured, s_quat)
         torque_link_measured = gu.qd_inv_transform_by_quat(torque_world_measured, s_quat)
 
-        force_start = cache_start + _i_p * 3
-        torque_start = cache_start + n_probes * 3 + _i_p * 3
+        force_start = cache_start + i_p_ * 3
+        torque_start = cache_start + n_probes * 3 + i_p_ * 3
         for j in qd.static(range(3)):
             output_gt[force_start + j, i_b] = force_link_gt[j]
         for j in qd.static(range(3)):
@@ -1168,20 +1168,20 @@ def _kernel_elastomer_dilate_accumulate(
         n_exp = normal_exponent[i_s]
         comp = compressibility[i_s]
         eps = dilation_reg[i_s]
-        _i_p = i_p - probe_start
+        i_p_ = i_p - probe_start
 
         # Inactive filler probe: reads zero, no dilation accumulated.
         if probe_radii[i_p] <= gs.qd_float(0.0):
             for k in qd.static(range(3)):
-                output[cache_start + _i_p * 3 + k, i_b] = gs.qd_float(0.0)
+                output[cache_start + i_p_ * 3 + k, i_b] = gs.qd_float(0.0)
             continue
 
         target_local = func_vec3_at(i_p, probe_positions_local)
         target_normal = func_vec3_at(i_p, probe_local_normal)
 
         acc = qd.Vector.zero(gs.qd_float, 3)
-        for j in range(n_probes):
-            j_p = probe_start + j
+        for j_p_ in range(n_probes):
+            j_p = probe_start + j_p_
             src_depth = probe_depth_buf[i_b, j_p]
             if src_depth <= gs.qd_float(0.0):
                 continue
@@ -1200,7 +1200,7 @@ def _kernel_elastomer_dilate_accumulate(
                 acc[k] = acc[k] + contribution[k]
 
         for k in qd.static(range(3)):
-            output[cache_start + _i_p * 3 + k, i_b] = acc[k]
+            output[cache_start + i_p_ * 3 + k, i_b] = acc[k]
 
 
 @qd.data_oriented
@@ -1419,7 +1419,7 @@ def _kernel_elastomer_shear_accumulate(
             continue
         lam = lambda_s[i_s]
         cache_start = sensor_cache_start[i_s]
-        _i_p = i_p - sensor_probe_start[i_s]
+        i_p_ = i_p - sensor_probe_start[i_s]
         pc_start = sensor_pc_start[i_s]
         n_active = shear_active_pc_count[i_b, i_s]
 
@@ -1427,8 +1427,8 @@ def _kernel_elastomer_shear_accumulate(
         probe_normal = func_vec3_at(i_p, probe_local_normal)
 
         acc = qd.Vector.zero(gs.qd_float, 3)
-        for j in range(n_active):
-            i_o = shear_active_pc_idx[i_b, pc_start + j]
+        for i_o_ in range(n_active):
+            i_o = shear_active_pc_idx[i_b, pc_start + i_o_]
             depth = surface.depth[i_o, i_b]
             if depth <= eps:
                 continue
@@ -1446,7 +1446,7 @@ def _kernel_elastomer_shear_accumulate(
                 acc[k] = acc[k] + contribution[k]
 
         for k in qd.static(range(3)):
-            output[cache_start + _i_p * 3 + k, i_b] = output[cache_start + _i_p * 3 + k, i_b] + acc[k]
+            output[cache_start + i_p_ * 3 + k, i_b] = output[cache_start + i_p_ * 3 + k, i_b] + acc[k]
 
 
 def _build_shear_active_pc_index(

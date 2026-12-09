@@ -32,15 +32,15 @@ def func_ray_triangle_intersection(
 
     # Signed volumes of the tetrahedrons formed by the ray and triangle edges
     vols = gs.qd_vec3(0.0, 0.0, 0.0)
-    for i in range(3):
+    for i_e in range(3):
         v1, v2 = gs.qd_vec3(0.0, 0.0, 0.0), gs.qd_vec3(0.0, 0.0, 0.0)
-        if i == 0:
+        if i_e == 0:
             v1, v2 = tri_v1 - ray_v1, tri_v2 - ray_v1
-        if i == 1:
+        if i_e == 1:
             v1, v2 = tri_v2 - ray_v1, tri_v3 - ray_v1
-        elif i == 2:
+        elif i_e == 2:
             v1, v2 = tri_v3 - ray_v1, tri_v1 - ray_v1
-        vols[i] = func_det3(v1, v2, ray)
+        vols[i_e] = func_det3(v1, v2, ray)
 
     return (vols >= 0.0).all() or (vols <= 0.0).all()
 
@@ -139,13 +139,13 @@ def func_origin_tetra_intersection(
     Check if the origin is inside the tetrahedron.
     """
     flag = RETURN_CODE.SUCCESS
-    for i in range(4):
+    for i_f in range(4):
         v1, v2, v3, v4 = tet_v1, tet_v2, tet_v3, tet_v4
-        if i == 1:
+        if i_f == 1:
             v1, v2, v3, v4 = tet_v2, tet_v3, tet_v4, tet_v1
-        elif i == 2:
+        elif i_f == 2:
             v1, v2, v3, v4 = tet_v3, tet_v4, tet_v1, tet_v2
-        elif i == 3:
+        elif i_f == 3:
             v1, v2, v3, v4 = tet_v4, tet_v1, tet_v2, tet_v3
         flag = func_point_plane_same_side(v1, v2, v3, v4)
         if flag == RETURN_CODE.FAIL:
@@ -166,14 +166,14 @@ def func_project_origin_to_plane(
     d31 = v3 - v1
     d32 = v3 - v2
 
-    for i in range(3):
+    for i_v in range(3):
         n = gs.qd_vec3(0, 0, 0)
         v = gs.qd_vec3(0, 0, 0)
-        if i == 0:
+        if i_v == 0:
             # Normal = (v1 - v2) x (v3 - v2)
             n = d32.cross(d21)
             v = v2
-        elif i == 1:
+        elif i_v == 1:
             # Normal = (v2 - v1) x (v3 - v1)
             n = d21.cross(d31)
             v = v1
@@ -193,7 +193,7 @@ def func_project_origin_to_plane(
             break
 
         # Last fallback if no valid normal was found
-        if i == 2:
+        if i_v == 2:
             # If the normal is still unreliable, cannot project.
             if nn < gjk_info.FLOAT_MIN[None]:
                 flag = RETURN_CODE.FAIL

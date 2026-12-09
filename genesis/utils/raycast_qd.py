@@ -434,23 +434,23 @@ def kernel_fit_mesh_instances(
     An instance without tree, or that the environment does not hold as `instances_is_active` tells with
     `has_is_active`, gets an empty box, which no query reaches.
     """
-    for i_k, i_b in qd.ndrange(instances.leaves.aabbs_min.shape[1], instances.leaves.aabbs_min.shape[0]):
+    for i_g, i_b in qd.ndrange(instances.leaves.aabbs_min.shape[1], instances.leaves.aabbs_min.shape[0]):
         aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         aabb_max = -aabb_min
-        i_tree = meshes.instances_tree_idx[i_k]
+        i_tree = meshes.instances_tree_idx[i_g]
         is_placed = i_tree >= 0
         if qd.static(has_is_active):
-            is_placed = is_placed and instances_is_active[i_k, i_b]
+            is_placed = is_placed and instances_is_active[i_g, i_b]
         if is_placed:
             i_root = meshes.trees_root[i_tree]
             aabb_min, aabb_max = gu.qd_transform_aabb(
                 meshes.tree.nodes_min[0, i_root],
                 meshes.tree.nodes_max[0, i_root],
-                trans=instances_pos[i_k, i_b],
-                quat=instances_quat[i_k, i_b],
+                trans=instances_pos[i_g, i_b],
+                quat=instances_quat[i_g, i_b],
             )
-        instances.leaves.aabbs_min[i_b, i_k] = aabb_min
-        instances.leaves.aabbs_max[i_b, i_k] = aabb_max
+        instances.leaves.aabbs_min[i_b, i_g] = aabb_min
+        instances.leaves.aabbs_max[i_b, i_g] = aabb_max
     func_build_bvh(instances.leaves.aabbs_min.shape[0], instances, bvh_config, eps)
 
 
@@ -489,7 +489,7 @@ class RayTriangles:
     The query is the ray in the frame of the tree, with the projection a triangle test needs, computed once per frame
     (see Query and ray_projection). It reads the vertices of each face, `faces_verts_idx`, among `verts`, and the poses
     of the meshes (`poses`). Without `faces_mesh_idx`, the tree spans a mesh in the frame of its pose, the
-    vertices are those of the meshes, and the mesh is the instance i_k the walk entered (see InstancesQuery). With it,
+    vertices are those of the meshes, and the mesh is the instance i_g the walk entered (see InstancesQuery). With it,
     the vertices are those of each environment in the world, each face giving its mesh (see WorldFaces). With `hits`, it
     records the mesh and the outward normal in the world of the closest crossing of each environment, the query index
     being the environment (see RaycastResult).
@@ -537,7 +537,7 @@ class RayTriangles:
         return aabb_t >= 0.0 and aabb_t < bound
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_k: int) -> bool:
+    def is_instance_kept(self, i_t: int, i_q: int, i_g: int) -> bool:
         return True
 
     @qd.func
@@ -549,7 +549,7 @@ class RayTriangles:
         )
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_k: int, i_a: int, query, bound: float) -> float:
+    def visit_leaf(self, i_t: int, i_q: int, i_g: int, i_a: int, query, bound: float) -> float:
         tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
         for j in qd.static(range(3)):
             i_v = self.faces_verts_idx[i_a][j]
@@ -566,8 +566,8 @@ class RayTriangles:
                 if qd.static(self.is_world_verts):
                     self.hits.geom_idx[i_q] = self.faces_mesh_idx[i_a]
                 else:
-                    self.hits.geom_idx[i_q] = i_k
-                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_k, i_t])
+                    self.hits.geom_idx[i_q] = i_g
+                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_g, i_t])
                 self.hits.normal[i_q] = normal
         return bound
 
@@ -618,17 +618,17 @@ class ClosestTriangles:
         return func_sphere_intersects_aabb(query.point, bound, node_min, node_max)
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_k: int) -> bool:
+    def is_instance_kept(self, i_t: int, i_q: int, i_g: int) -> bool:
         i_s = self.queries.sensor_idx[i_q]
         i_b = i_t if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
-        return self.candidate_geoms.is_candidate[i_s, i_k, i_b]
+        return self.candidate_geoms.is_candidate[i_s, i_g, i_b]
 
     @qd.func
     def to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         return self.Query(point=gu.qd_inv_transform_by_trans_quat(query.point, pos, quat))
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_k: int, i_a: int, query, bound: float) -> float:
+    def visit_leaf(self, i_t: int, i_q: int, i_g: int, i_a: int, query, bound: float) -> float:
         i_vs = self.faces_verts_idx[i_a]
         v0 = self.verts_init_pos[i_vs[0]]
         v1 = self.verts_init_pos[i_vs[1]]
@@ -639,8 +639,8 @@ class ClosestTriangles:
             bound = dist_sq
             normal = triangle_face_normal(v0, v1, v2, self.eps[None])
             self.hits.signed_dist[i_q, i_t] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
-            self.hits.geom_idx[i_q, i_t] = i_k
-            self.hits.normal[i_q, i_t] = gu.qd_transform_by_quat(normal, self.poses.quat[i_k, i_t])
+            self.hits.geom_idx[i_q, i_t] = i_g
+            self.hits.normal[i_q, i_t] = gu.qd_transform_by_quat(normal, self.poses.quat[i_g, i_t])
         return bound
 
 

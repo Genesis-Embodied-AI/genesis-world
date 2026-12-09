@@ -151,14 +151,14 @@ def sdf_kernel_init_geom_fields(
         for j in qd.static(range(3)):
             sdf_info.geoms_info.sdf_coarse_res[i_g][j] = geoms_sdf_coarse_res[i_g, j]
 
-    for i in range(n_cells):
-        sdf_info.geoms_sdf_val[i] = geoms_sdf_val[i]
-        sdf_info.geoms_sdf_closest_vert[i] = geoms_sdf_closest_vert[i]
+    for i_cell in range(n_cells):
+        sdf_info.geoms_sdf_val[i_cell] = geoms_sdf_val[i_cell]
+        sdf_info.geoms_sdf_closest_vert[i_cell] = geoms_sdf_closest_vert[i_cell]
         for j in qd.static(range(3)):
-            sdf_info.geoms_sdf_grad[i][j] = geoms_sdf_grad[i, j]
+            sdf_info.geoms_sdf_grad[i_cell][j] = geoms_sdf_grad[i_cell, j]
 
-    for i in range(n_coarse_cells):
-        sdf_info.geoms_sdf_coarse_val[i] = geoms_sdf_coarse_val[i]
+    for i_cell in range(n_coarse_cells):
+        sdf_info.geoms_sdf_coarse_val[i_cell] = geoms_sdf_coarse_val[i_cell]
 
 
 @qd.func

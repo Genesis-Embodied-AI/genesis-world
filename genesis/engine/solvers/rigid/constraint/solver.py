@@ -1714,9 +1714,9 @@ def func_append_factor_worklist(
         for k in qd.static(range(N_CLASSES - 2, -1, -1)):
             if n_island_dofs <= CAPS[k]:
                 i_class = k
-        i_slot = i_class * region + qd.atomic_add(constraint_state.island.factor_worklist_size[i_class], 1)
-        constraint_state.island.factor_worklist_i_b[i_slot] = i_b
-        constraint_state.island.factor_worklist_i_island[i_slot] = i_island
+        i_work = i_class * region + qd.atomic_add(constraint_state.island.factor_worklist_size[i_class], 1)
+        constraint_state.island.factor_worklist_i_b[i_work] = i_b
+        constraint_state.island.factor_worklist_i_island[i_work] = i_island
 
 
 @qd.func
@@ -3357,12 +3357,12 @@ def func_island_hessian_assemble_block(
                         if i_blk == j_blk:
                             n_entries = n_dofs_i_blk * (n_dofs_i_blk + 1) // 2
                         for j_chunk_ in range((n_entries + block_dim - 1) // block_dim):
-                            i_e = j_chunk_ * block_dim + tid
-                            if i_e < n_entries:
-                                i_d_ = i_e // n_dofs_j_blk
-                                j_d_ = i_e - i_d_ * n_dofs_j_blk
+                            i_flat = j_chunk_ * block_dim + tid
+                            if i_flat < n_entries:
+                                i_d_ = i_flat // n_dofs_j_blk
+                                j_d_ = i_flat - i_d_ * n_dofs_j_blk
                                 if i_blk == j_blk:
-                                    i_d_, j_d_ = func_linear_to_lower_tri(i_e)
+                                    i_d_, j_d_ = func_linear_to_lower_tri(i_flat)
                                 h = gs.qd_float(0.0)
                                 for i_row_ in range(n_rows_staged):
                                     h = h + sh_jac[i_row_, i_d_] * sh_jac[i_row_, CAP + j_d_]
@@ -3936,7 +3936,7 @@ def func_apply_staged_rank_updates_island(
     is_degenerated = False
     for i_d_local in range(i_d_local_start, n):
         i_d = constraint_state.island.dof_id[i_d_start + i_d_local, i_b]
-        i_slot_start = i_d * rigid_config.hessian_rank_update_batch
+        i_u_start = i_d * rigid_config.hessian_rank_update_batch
         # Diagonal phase: chain each update's rotation parameters through Lkk, in batch order (the same value each
         # update would read had the previous ones fully completed - column-local state only).
         cs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
@@ -3947,7 +3947,7 @@ def func_apply_staged_rank_updates_island(
         Lkk = constraint_state.nt_H[i_b, i_d, i_d]
         for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
             if i_u < n_u and not is_degenerated:
-                vk = constraint_state.nt_vec[i_slot_start + i_u, i_b]
+                vk = constraint_state.nt_vec[i_u_start + i_u, i_b]
                 if qd.abs(vk) > EPS * Lkk:
                     tmp = Lkk**2 + signs[i_u] * vk**2
                     if tmp < EPS * Lkk**2:
@@ -3976,17 +3976,17 @@ def func_apply_staged_rank_updates_island(
                     is_coupled = constraint_state.island.dof_env_start_local[i_d_start + j_d_local, i_b] <= i_d_local
                 if is_coupled:
                     j_d = constraint_state.island.dof_id[i_d_start + j_d_local, i_b]
-                    j_slot_start = j_d * rigid_config.hessian_rank_update_batch
+                    j_u_start = j_d * rigid_config.hessian_rank_update_batch
                     Lj = constraint_state.nt_H[i_b, j_d, i_d]
                     for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
                         if is_rotated[i_u] == 1:
-                            vj = constraint_state.nt_vec[j_slot_start + i_u, i_b]
+                            vj = constraint_state.nt_vec[j_u_start + i_u, i_b]
                             Lj = (Lj + signs[i_u] * ss[i_u] * vj) * cinvs[i_u]
-                            constraint_state.nt_vec[j_slot_start + i_u, i_b] = cs[i_u] * vj - ss[i_u] * Lj
+                            constraint_state.nt_vec[j_u_start + i_u, i_b] = cs[i_u] * vj - ss[i_u] * Lj
                     constraint_state.nt_H[i_b, j_d, i_d] = Lj
         for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
             if is_rotated[i_u] == 1:
-                constraint_state.nt_vec[i_slot_start + i_u, i_b] = gs.qd_float(0.0)
+                constraint_state.nt_vec[i_u_start + i_u, i_b] = gs.qd_float(0.0)
     return is_degenerated
 
 
@@ -4020,12 +4020,12 @@ def func_rank_batch_update_island(
             efc_D_sqrt = qd.sqrt(constraint_state.efc_D[i_row, i_b])
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                i_slot_start = i_d * rigid_config.hessian_rank_update_batch
+                i_u_start = i_d * rigid_config.hessian_rank_update_batch
                 v_stage = constraint_state.jac[i_row, i_d, i_b] * efc_D_sqrt
                 # Scaled coordinates, matching the maintained L; see nt_jacobi in constraint/data.py.
                 if qd.static(rigid_config.enable_jacobi_equilibration):
                     v_stage = v_stage * constraint_state.nt_jacobi[i_d, i_b]
-                constraint_state.nt_vec[i_slot_start + i_u, i_b] = v_stage
+                constraint_state.nt_vec[i_u_start + i_u, i_b] = v_stage
                 i_d_local = constraint_state.island.dof_local_pos[i_d, i_b]
                 if i_d_local < i_d_local_start:
                     i_d_local_start = i_d_local
@@ -4052,11 +4052,9 @@ def func_factor_island_incremental_batch(
         # The env's one island holds every dof, a count the compiler knows and fixes the trip counts below with.
         n_isl_dofs = constraint_state.nt_H.shape[1]
     for i_d_local in range(n_isl_dofs):
-        i_slot_start = (
-            constraint_state.island.dof_id[i_d_start + i_d_local, i_b] * rigid_config.hessian_rank_update_batch
-        )
+        i_u_start = constraint_state.island.dof_id[i_d_start + i_d_local, i_b] * rigid_config.hessian_rank_update_batch
         for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
-            constraint_state.nt_vec[i_slot_start + i_u, i_b] = gs.qd_float(0.0)
+            constraint_state.nt_vec[i_u_start + i_u, i_b] = gs.qd_float(0.0)
     is_degenerated = False
     batch_rows = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_batch)
     n_u = 0
@@ -4142,7 +4140,7 @@ def func_cone_rank_update_island(
                     jac_n = constraint_state.jac_n_dofs[i_row, i_b]
                     for i_d_ in range(jac_n):
                         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                        i_slot_start = i_d * B
+                        i_u_start = i_d * B
                         rows_jac = qd.Vector.zero(gs.qd_float, rows_per_cone)
                         for k in qd.static(range(rows_per_cone)):
                             rows_jac[k] = constraint_state.jac[i_row + k, i_d, i_b]
@@ -4156,8 +4154,8 @@ def func_cone_rank_update_island(
                             if qd.static(rigid_config.enable_jacobi_equilibration):
                                 w_prev = w_prev * constraint_state.nt_jacobi[i_d, i_b]
                                 w_cur = w_cur * constraint_state.nt_jacobi[i_d, i_b]
-                            constraint_state.nt_vec[i_slot_start + j, i_b] = w_prev
-                            constraint_state.nt_vec[i_slot_start + rows_per_cone + j, i_b] = w_cur
+                            constraint_state.nt_vec[i_u_start + j, i_b] = w_prev
+                            constraint_state.nt_vec[i_u_start + rows_per_cone + j, i_b] = w_cur
                         i_d_local = constraint_state.island.dof_local_pos[i_d, i_b]
                         if i_d_local < i_d_local_start:
                             i_d_local_start = i_d_local
@@ -6017,7 +6015,7 @@ def _kernel_solve_monolith(
         if qd.static(rigid_config.use_hibernation):
             has_awake_work = has_awake_work and rigid_info.n_awake_dofs[i_b] > 0
         if has_awake_work:
-            for it in range(rigid_info.iterations[None]):
+            for _ in range(rigid_info.iterations[None]):
                 # Checked at the top so a solve certified converged on its seed runs zero iterations.
                 if not constraint_state.improved[i_b]:
                     break
@@ -6048,26 +6046,26 @@ def func_solve_body_monolith(dyn_state, constraint_state, dyn_info, rigid_info, 
 
 @qd.func
 def func_contact_constraint_wrench(
-    i_c: int,
+    i_c_: int,
     i_b: int,
-    n_first_contact: int,
+    i_c_start: int,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
     """Compute the wrench (linear force plus angular torque) of an awake contact from its solved constraint rows.
 
-    The contact sits at position i_c of the contacts of env i_b. The rows of the awake contacts follow the equality and
-    frictionloss constraints in contact order, past the first n_first_contact contacts, which belong to sleepers and
-    own no row.
+    The contact sits at position i_c_ of the sorted contacts of env i_b. The rows of the awake contacts follow the
+    equality and frictionloss constraints in contact order, from position i_c_start on, the contacts before it belonging
+    to sleepers, which own no row.
     """
     i_row_contact = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
-    i_pc = collider_state.contact_sort_idx[i_c, i_b]
-    contact_data_normal = collider_state.contact_data.normal[i_pc, i_b]
-    contact_data_friction = collider_state.contact_data.friction[i_pc, i_b]
+    i_c = collider_state.contact_sort_idx[i_c_, i_b]
+    contact_data_normal = collider_state.contact_data.normal[i_c, i_b]
+    contact_data_friction = collider_state.contact_data.friction[i_c, i_b]
 
     rows_per_contact = qd.static(rigid_config.rows_per_contact)
-    i_row_group = i_c - n_first_contact
+    i_row_group = i_c_ - i_c_start
     i_row_start = i_row_group * rows_per_contact + i_row_contact
     force = qd.Vector.zero(gs.qd_float, 3)
     torque = qd.Vector.zero(gs.qd_float, 3)
@@ -6079,10 +6077,10 @@ def func_contact_constraint_wrench(
         force = force + d1 * constraint_state.efc_force[i_row_start + 1, i_b]
         force = force + d2 * constraint_state.efc_force[i_row_start + 2, i_b]
         if qd.static(rigid_config.enable_torsional_friction):
-            if collider_state.contact_data.friction_torsional[i_pc, i_b] > 0.0:
+            if collider_state.contact_data.friction_torsional[i_c, i_b] > 0.0:
                 torque = torque - contact_data_normal * constraint_state.efc_force[i_row_start + 3, i_b]
         if qd.static(rigid_config.enable_rolling_friction):
-            if collider_state.contact_data.friction_rolling[i_pc, i_b] > 0.0:
+            if collider_state.contact_data.friction_rolling[i_c, i_b] > 0.0:
                 torque = torque + d1 * constraint_state.efc_force[i_row_start + 4, i_b]
                 torque = torque + d2 * constraint_state.efc_force[i_row_start + 5, i_b]
     else:
@@ -6095,14 +6093,14 @@ def func_contact_constraint_wrench(
         if qd.static(rigid_config.enable_torsional_friction):
             for i_dir in qd.static(range(4, rows_per_contact)):
                 force = force - contact_data_normal * constraint_state.efc_force[i_row_start + i_dir, i_b]
-            friction_torsional = collider_state.contact_data.friction_torsional[i_pc, i_b]
+            friction_torsional = collider_state.contact_data.friction_torsional[i_c, i_b]
             if friction_torsional > 0.0:
                 f_torsion = (
                     constraint_state.efc_force[i_row_start + 5, i_b] - constraint_state.efc_force[i_row_start + 4, i_b]
                 )
                 torque = torque + (friction_torsional * f_torsion) * contact_data_normal
         if qd.static(rigid_config.enable_rolling_friction):
-            friction_rolling = collider_state.contact_data.friction_rolling[i_pc, i_b]
+            friction_rolling = collider_state.contact_data.friction_rolling[i_c, i_b]
             if friction_rolling > 0.0:
                 f_roll1 = (
                     constraint_state.efc_force[i_row_start + 7, i_b] - constraint_state.efc_force[i_row_start + 6, i_b]
@@ -6137,29 +6135,29 @@ def func_update_contact_force(
     if qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL):
         qd.loop_config(serialize=True)
         for i_b in range(_B):
-            n_first_contact = collider_state.n_contacts_hibernated[i_b]
-            for i_c in range(n_first_contact, collider_state.n_contacts[i_b]):
-                i_pc = collider_state.contact_sort_idx[i_c, i_b]
+            i_c_start = collider_state.n_contacts_hibernated[i_b]
+            for i_c_ in range(i_c_start, collider_state.n_contacts[i_b]):
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
                 force, torque = func_contact_constraint_wrench(
-                    i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
+                    i_c_, i_b, i_c_start, collider_state, constraint_state, rigid_config
                 )
-                collider_state.contact_data.force[i_pc, i_b] = force
+                collider_state.contact_data.force[i_c, i_b] = force
                 if qd.static(rigid_config.enable_torsional_friction):
-                    collider_state.contact_data.torque[i_pc, i_b] = torque
+                    collider_state.contact_data.torque[i_c, i_b] = torque
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_c, i_b in qd.ndrange(
+        for i_c_, i_b in qd.ndrange(
             *collider_state.contact_sort_idx.shape, axes=qd.static(eoa(collider_state.contact_data.force))
         ):
-            n_first_contact = collider_state.n_contacts_hibernated[i_b]
-            if i_c >= n_first_contact and i_c < collider_state.n_contacts[i_b]:
-                i_pc = collider_state.contact_sort_idx[i_c, i_b]
+            i_c_start = collider_state.n_contacts_hibernated[i_b]
+            if i_c_ >= i_c_start and i_c_ < collider_state.n_contacts[i_b]:
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
                 force, torque = func_contact_constraint_wrench(
-                    i_c, i_b, n_first_contact, collider_state, constraint_state, rigid_config
+                    i_c_, i_b, i_c_start, collider_state, constraint_state, rigid_config
                 )
-                collider_state.contact_data.force[i_pc, i_b] = force
+                collider_state.contact_data.force[i_c, i_b] = force
                 if qd.static(rigid_config.enable_torsional_friction):
-                    collider_state.contact_data.torque[i_pc, i_b] = torque
+                    collider_state.contact_data.torque[i_c, i_b] = torque
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):

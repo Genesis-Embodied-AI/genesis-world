@@ -82,9 +82,9 @@ def func_wakeup_island(
     previous island at the next partition build.
     """
     if i_island >= 0:
-        for li in range(constraint_state.island.link_slices.n[i_island, i_b]):
-            link_ref = constraint_state.island.link_slices.start[i_island, i_b] + li
-            i_l = constraint_state.island.link_id[link_ref, i_b]
+        i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
+        for i_l_ in range(constraint_state.island.link_slices.n[i_island, i_b]):
+            i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
             func_wakeup_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
@@ -113,11 +113,11 @@ def func_wakeup_link(
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         n_dofs = dyn_info.links.n_dofs[I_l]
         if n_dofs > 0:
-            base_dof_idx = dyn_info.links.dof_start[I_l]
+            i_d_start = dyn_info.links.dof_start[I_l]
             # Several threads may wake links of one env at once, hence the atomic on the env's count
             qd.atomic_add(rigid_info.n_awake_dofs[i_b], n_dofs)
-            for i in range(n_dofs):
-                dyn_state.dofs.is_hibernated[base_dof_idx + i, i_b] = False
+            for i_d_ in range(n_dofs):
+                dyn_state.dofs.is_hibernated[i_d_start + i_d_, i_b] = False
 
         for i_g in range(dyn_info.links.geom_start[I_l], dyn_info.links.geom_end[I_l]):
             dyn_state.geoms.is_hibernated[i_g, i_b] = False

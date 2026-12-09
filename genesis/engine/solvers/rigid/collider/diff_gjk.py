@@ -83,11 +83,11 @@ def func_gjk_contact(
     num_perturb = 8
 
     # Detect multiple possible contact points and gather the non-differentiable contact data.
-    for i in range(1 + num_perturb):
+    for i_detection in range(1 + num_perturb):
         # First iteration: Detect contact in default configuration.
         # 2,3,4,5: Detect contacts in slightly perturbed configuration.
         # 6,7,8,9: Detect contacts in more perturbed configuration.
-        if i > 0:
+        if i_detection > 0:
             # Reset to the default configuration
             ga_pos_local = ga_pos
             ga_quat_local = ga_quat
@@ -96,8 +96,8 @@ def func_gjk_contact(
 
             # Perturbation axis must not be aligned with the principal axes of inertia the geometry,
             # otherwise it would be more sensitive to ill-conditionning.
-            axis = (2 * (i % 2) - 1) * axis_0 + (1 - 2 * ((i // 2) % 2)) * axis_1
-            rotang = 1e-2 * (100 ** ((i - 1) // 4))
+            axis = (2 * (i_detection % 2) - 1) * axis_0 + (1 - 2 * ((i_detection // 2) % 2)) * axis_1
+            rotang = 1e-2 * (100 ** ((i_detection - 1) // 4))
             qrot = gu.qd_rotvec_to_quat(rotang * axis)
 
             # Apply perturbation to local variables
@@ -136,7 +136,7 @@ def func_gjk_contact(
             # Construct the initial polytope from the GJK simplex
             epa.func_safe_epa_init(i_b, gjk_state, gjk_info)
 
-            if i == 0:
+            if i_detection == 0:
                 # In default configuration, we use the extended EPA algorithm to find multiple contact points.
                 max_epa_iter = gjk_info.epa_max_iterations[None]
                 while max_epa_iter > 0:
@@ -275,7 +275,7 @@ def func_gjk_contact(
                     collider_config,
                 )
 
-        elif i == 0:
+        elif i_detection == 0:
             # If there was no intersection at the default configuration, we do not add any contact point.
             break
 
@@ -404,8 +404,8 @@ def func_extended_epa(
         lower2 = gjk_info.FLOAT_MAX_SQ[None]
         i_f_nearest = -1
 
-        for i in range(gjk_state.polytope.nfaces_map[i_b]):
-            i_f = gjk_state.polytope_faces_map[i, i_b]
+        for i_f_ in range(gjk_state.polytope.nfaces_map[i_b]):
+            i_f = gjk_state.polytope_faces_map[i_f_, i_b]
             if gjk_state.polytope_faces.visited[i_f, i_b] == 1:
                 continue
 
@@ -420,7 +420,7 @@ def func_extended_epa(
         # Find a new support point w from the nearest face's normal
         lower = qd.sqrt(lower2)
         dir = gjk_state.polytope_faces.normal[i_f_nearest, i_b]
-        wi = epa.func_epa_support(
+        i_w = epa.func_epa_support(
             i_ga,
             i_gb,
             i_b,
@@ -438,7 +438,7 @@ def func_extended_epa(
             rigid_config,
             collider_config,
         )
-        w = gjk_state.polytope_verts.mink[wi, i_b]
+        w = gjk_state.polytope_verts.mink[i_w, i_b]
 
         # The upper bound of depth at k-th iteration
         upper = w.dot(dir)
@@ -450,12 +450,12 @@ def func_extended_epa(
 
         if discrete:
             repeated = False
-            for i in range(gjk_state.polytope.nverts[i_b]):
-                if i == wi:
+            for i_v in range(gjk_state.polytope.nverts[i_b]):
+                if i_v == i_w:
                     continue
                 elif (
-                    gjk_state.polytope_verts.id1[i, i_b] == gjk_state.polytope_verts.id1[wi, i_b]
-                    and gjk_state.polytope_verts.id2[i, i_b] == gjk_state.polytope_verts.id2[wi, i_b]
+                    gjk_state.polytope_verts.id1[i_v, i_b] == gjk_state.polytope_verts.id1[i_w, i_b]
+                    and gjk_state.polytope_verts.id2[i_v, i_b] == gjk_state.polytope_verts.id2[i_w, i_b]
                 ):
                     # The vertex w is already in the polytope, so we do not need to add it again.
                     repeated = True
@@ -468,7 +468,7 @@ def func_extended_epa(
 
         # Compute horizon
         horizon_flag = epa.func_epa_horizon(
-            i_b, i_f_nearest, wi, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
+            i_b, i_f_nearest, i_w, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
         )
 
         if horizon_flag:
@@ -491,14 +491,14 @@ def func_extended_epa(
 
         # Attach the new faces
         attach_flag = GJK.RETURN_CODE.SUCCESS
-        for i in range(nedges):
+        for i_e in range(nedges):
             # Face id of the current face to attach
-            i_f0 = nfaces + i
+            i_f0 = nfaces + i_e
             # Face id of the next face to attach
-            i_f1 = nfaces + (i + 1) % nedges
+            i_f1 = nfaces + (i_e + 1) % nedges
 
-            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i, i_b]
-            horizon_i_e = gjk_state.polytope_horizon_data.edge_idx[i, i_b]
+            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_e, i_b]
+            horizon_i_e = gjk_state.polytope_horizon_data.edge_idx[i_e, i_b]
 
             horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_e]
             horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_e + 1) % 3]
@@ -508,13 +508,13 @@ def func_extended_epa(
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            adj_i_f_0 = i_f0 - 1 if (i > 0) else nfaces + nedges - 1
+            adj_i_f_0 = i_f0 - 1 if (i_e > 0) else nfaces + nedges - 1
             adj_i_f_1 = horizon_i_f
             adj_i_f_2 = i_f1
 
             attach_flag = epa.func_safe_attach_face_to_polytope(
                 i_b,
-                wi,
+                i_w,
                 horizon_v2,
                 horizon_v1,
                 adj_i_f_2,  # Previous face id

@@ -142,9 +142,9 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
         # The joints of a link chain in order, so each slot moves the links that hold that many joints at least.
         # Revolute and prismatic joints move from qpos0, a spherical joint sets the orientation relative to the frame
         # the link stands at, and a free joint sets the world pose. Rotations turn about the joint anchor.
-        for i_slot in range(links_n_joints[links_level_idx].max(initial=0)):
-            links_slot_idx = links_level_idx[links_n_joints[links_level_idx] > i_slot]
-            joints_slot_idx = links_joint_start[links_slot_idx] + i_slot
+        for i_j_ in range(links_n_joints[links_level_idx].max(initial=0)):
+            links_slot_idx = links_level_idx[links_n_joints[links_level_idx] > i_j_]
+            joints_slot_idx = links_joint_start[links_slot_idx] + i_j_
             joints_slot_type = joints_type[joints_slot_idx]
             joints_slot_q_start = joints_q_start[joints_slot_idx]
             pos, quat = links_pos[:, links_slot_idx], links_quat[:, links_slot_idx]

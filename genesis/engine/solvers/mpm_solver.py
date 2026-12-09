@@ -1041,10 +1041,10 @@ def kernel_transfer_particles_to_grid(
                             if qd.static(not mpm_config.requires_grad):
                                 if mass_prev <= 0.0 and mass_contrib > 0.0:
                                     if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                                        i_slot = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                                        i_cell_ = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
                                         grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
                                         i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
-                                        mpm_state.grid.dirty_list[i_slot] = i_cell
+                                        mpm_state.grid.dirty_list[i_cell_] = i_cell
 
     if qd.static(mpm_config.is_deterministic and not is_backward):
         func_sort_particles(mpm_state, mpm_info, mpm_config)
@@ -1199,9 +1199,9 @@ def func_gather_particles(
                 if qd.static(not mpm_config.requires_grad):
                     if mass_cell > 0.0:
                         if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                            i_slot = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                            i_cell_ = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
                             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
-                            mpm_state.grid.dirty_list[i_slot] = i_cell
+                            mpm_state.grid.dirty_list[i_cell_] = i_cell
 
 
 @qd.func
@@ -1542,11 +1542,11 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
     alone clears the flag of a cell, for the next substep.
     """
     grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
-    for i_slot, i_b in qd.ndrange(
+    for i_cell_, i_b in qd.ndrange(
         mpm_state.grid.dirty_list.shape[0], mpm_state.grid.mass.shape[3], axes=qd.static(eoa(mpm_state.grid.mass))
     ):
-        if i_slot < mpm_state.grid.dirty_count[0]:
-            i_cell = mpm_state.grid.dirty_list[i_slot]
+        if i_cell_ < mpm_state.grid.dirty_count[0]:
+            i_cell = mpm_state.grid.dirty_list[i_cell_]
             k = i_cell % grid_z
             j = i_cell // grid_z % grid_y
             i = i_cell // grid_z // grid_y

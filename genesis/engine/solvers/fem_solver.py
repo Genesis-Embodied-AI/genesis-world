@@ -1949,7 +1949,7 @@ def func_build_coarse(
         i_b = i_flat // (6 * n_lanes * n_clusters)
         i_ent = fem_info.clusters_entity_idx[i_c]
         i_c_start = fem_info.coarse_entities_cluster_start[i_ent]
-        n_rows = 6 * (fem_info.coarse_entities_cluster_start[i_ent + 1] - i_c_start)
+        n_dofs = 6 * (fem_info.coarse_entities_cluster_start[i_ent + 1] - i_c_start)
         column = qd.Vector.zero(gs.qd_float, max_rows)
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         i_ce_start = fem_info.clusters_elements_start[i_c]
@@ -2000,8 +2000,8 @@ def func_build_coarse(
                         column[6 * j_c + i_x] = column[6 * j_c + i_x] + force_k[i_x]
                         column[6 * j_c + 3 + i_x] = column[6 * j_c + 3 + i_x] + torque_k[i_x]
         if qd.static(not is_serial):
-            for i_r in range(n_rows):
-                column[i_r] = su.qd_block_sum(column[i_r])
+            for j_d in range(n_dofs):
+                column[j_d] = su.qd_block_sum(column[j_d])
         if i_lane == 0:
             i_d = 6 * (i_c - i_c_start) + i_a
             diag = column[i_d]
@@ -2009,9 +2009,9 @@ def func_build_coarse(
             if diag > 0.0:
                 scale = 1.0 / qd.sqrt(diag)
             fem_state.coarse_solve.scale[6 * i_c + i_a, i_b] = scale
-            i_entry = fem_info.coarse_entities_entry_start[i_ent] + i_d * n_rows
-            for i_r in range(n_rows):
-                fem_state.coarse_solve.matrix[i_entry + i_r, i_b] = qd.cast(scale * column[i_r], qd.f32)
+            i_entry = fem_info.coarse_entities_entry_start[i_ent] + i_d * n_dofs
+            for j_d in range(n_dofs):
+                fem_state.coarse_solve.matrix[i_entry + j_d, i_b] = qd.cast(scale * column[j_d], qd.f32)
 
     # The elimination of the matrix of each entity in the shared memory of a block on GPU, a local matrix on CPU (see
     # 'func_coarse_eliminate')
@@ -2026,15 +2026,15 @@ def func_build_coarse(
         i_ent = i_flat // n_lanes % n_entities
         i_b = i_flat // (n_lanes * n_entities)
         i_entry_start = fem_info.coarse_entities_entry_start[i_ent]
-        i_row_start = 6 * fem_info.coarse_entities_cluster_start[i_ent]
-        n_rows = 6 * fem_info.coarse_entities_cluster_start[i_ent + 1] - i_row_start
+        i_d_start = 6 * fem_info.coarse_entities_cluster_start[i_ent]
+        n_dofs = 6 * fem_info.coarse_entities_cluster_start[i_ent + 1] - i_d_start
         if qd.static(is_serial):
             func_coarse_eliminate(
-                i_b, i_lane, i_entry_start, i_row_start, n_rows, local_matrix, fem_state, fem_info, fem_config
+                i_b, i_lane, i_entry_start, i_d_start, n_dofs, local_matrix, fem_state, fem_info, fem_config
             )
         else:
             func_coarse_eliminate(
-                i_b, i_lane, i_entry_start, i_row_start, n_rows, sh_matrix, fem_state, fem_info, fem_config
+                i_b, i_lane, i_entry_start, i_d_start, n_dofs, sh_matrix, fem_state, fem_info, fem_config
             )
 
 
@@ -2043,8 +2043,8 @@ def func_coarse_eliminate(
     i_b: int,
     i_lane: int,
     i_entry_start: int,
-    i_row_start: int,
-    n_rows: int,
+    i_d_start: int,
+    n_dofs: int,
     work_matrix: qd.template(),
     fem_state: FEMState,
     fem_info: FEMInfo,
@@ -2053,7 +2053,7 @@ def func_coarse_eliminate(
     """
     Invert in place the coarse matrix of an entity of an environment, by the lanes of a block.
 
-    The matrix starts at `i_entry_start` and its rigid motions at `i_row_start`. Each of its columns is stored scaled by
+    The matrix starts at `i_entry_start` and its rigid motions at `i_d_start`. Each of its columns is stored scaled by
     its diagonal entry, and scaling the other index too makes the diagonal one (see 'FEMCoarseSolve'). The elimination
     runs in `work_matrix`, each lane owning the rows of its rank modulo the number of lanes, and barriers order the
     lanes. A pivot below `coarse_pivot_rtol` marks a rigid motion that the others span or that moves no free vertex: the
@@ -2064,36 +2064,36 @@ def func_coarse_eliminate(
 
     is_serial = qd.static(not fem_config.enable_cooperative_kernels)
     n_lanes = qd.static(1 if is_serial else TILE_DIM)
-    n_rows_lane = (n_rows - i_lane + n_lanes - 1) // n_lanes
-    for i_chunk_ in range(n_rows_lane):
-        i_r = i_chunk_ * n_lanes + i_lane
-        for i_j in range(n_rows):
-            value = qd.cast(fem_state.coarse_solve.matrix[i_entry_start + i_r * n_rows + i_j, i_b], gs.qd_float)
-            scale_j = fem_state.coarse_solve.scale[i_row_start + i_j, i_b]
-            work_matrix[i_r, i_j] = qd.cast(value * scale_j, qd.f32)
-    for i_p in range(n_rows):
-        if i_p % n_lanes == i_lane:
+    n_dofs_lane = (n_dofs - i_lane + n_lanes - 1) // n_lanes
+    for i_chunk_ in range(n_dofs_lane):
+        i_d = i_chunk_ * n_lanes + i_lane
+        for j_d in range(n_dofs):
+            value = qd.cast(fem_state.coarse_solve.matrix[i_entry_start + i_d * n_dofs + j_d, i_b], gs.qd_float)
+            scale_j = fem_state.coarse_solve.scale[i_d_start + j_d, i_b]
+            work_matrix[i_d, j_d] = qd.cast(value * scale_j, qd.f32)
+    for k_d in range(n_dofs):
+        if k_d % n_lanes == i_lane:
             pivot_inv = qd.f32(0.0)
-            if work_matrix[i_p, i_p] > fem_info.coarse_pivot_rtol[None]:
-                pivot_inv = qd.f32(1.0) / work_matrix[i_p, i_p]
-            for i_j in range(n_rows):
-                work_matrix[i_p, i_j] = pivot_inv * work_matrix[i_p, i_j]
-            work_matrix[i_p, i_p] = pivot_inv
+            if work_matrix[k_d, k_d] > fem_info.coarse_pivot_rtol[None]:
+                pivot_inv = qd.f32(1.0) / work_matrix[k_d, k_d]
+            for j_d in range(n_dofs):
+                work_matrix[k_d, j_d] = pivot_inv * work_matrix[k_d, j_d]
+            work_matrix[k_d, k_d] = pivot_inv
         if qd.static(not is_serial):
             qd.simt.block.sync()
-        for i_chunk_ in range(n_rows_lane):
-            i_r = i_chunk_ * n_lanes + i_lane
-            if i_r != i_p:
-                factor = work_matrix[i_r, i_p]
-                for i_j in range(n_rows):
-                    work_matrix[i_r, i_j] = work_matrix[i_r, i_j] - factor * work_matrix[i_p, i_j]
-                work_matrix[i_r, i_p] = -factor * work_matrix[i_p, i_p]
+        for i_chunk_ in range(n_dofs_lane):
+            i_d = i_chunk_ * n_lanes + i_lane
+            if i_d != k_d:
+                factor = work_matrix[i_d, k_d]
+                for j_d in range(n_dofs):
+                    work_matrix[i_d, j_d] = work_matrix[i_d, j_d] - factor * work_matrix[k_d, j_d]
+                work_matrix[i_d, k_d] = -factor * work_matrix[k_d, k_d]
         if qd.static(not is_serial):
             qd.simt.block.sync()
-    for i_chunk_ in range(n_rows_lane):
-        i_r = i_chunk_ * n_lanes + i_lane
-        for i_j in range(n_rows):
-            fem_state.coarse_solve.matrix[i_entry_start + i_r * n_rows + i_j, i_b] = work_matrix[i_r, i_j]
+    for i_chunk_ in range(n_dofs_lane):
+        i_d = i_chunk_ * n_lanes + i_lane
+        for j_d in range(n_dofs):
+            fem_state.coarse_solve.matrix[i_entry_start + i_d * n_dofs + j_d, i_b] = work_matrix[i_d, j_d]
 
 
 @qd.func
@@ -2163,17 +2163,18 @@ def func_precondition_env(
                 i_ent = fem_info.clusters_entity_idx[i_c]
                 i_c_start = fem_info.coarse_entities_cluster_start[i_ent]
                 i_c_end = fem_info.coarse_entities_cluster_start[i_ent + 1]
-                n_rows = 6 * (i_c_end - i_c_start)
-                i_entry = fem_info.coarse_entities_entry_start[i_ent] + 6 * (i_c - i_c_start) * n_rows
+                n_dofs = 6 * (i_c_end - i_c_start)
+                i_entry = fem_info.coarse_entities_entry_start[i_ent] + 6 * (i_c - i_c_start) * n_dofs
                 sol = qd.Vector.zero(gs.qd_float, 6)
                 for j_c in range(i_c_start, i_c_end):
                     rhs = fem_state.coarse_solve.rhs[j_c, i_b]
-                    i_j = 6 * (j_c - i_c_start)
+                    j_d_start = 6 * (j_c - i_c_start)
                     for i_x in qd.static(range(6)):
                         rhs_x = fem_state.coarse_solve.scale[6 * j_c + i_x, i_b] * rhs[i_x]
                         for i_a in qd.static(range(6)):
                             entry = qd.cast(
-                                fem_state.coarse_solve.matrix[i_entry + i_a * n_rows + i_j + i_x, i_b], gs.qd_float
+                                fem_state.coarse_solve.matrix[i_entry + i_a * n_dofs + j_d_start + i_x, i_b],
+                                gs.qd_float,
                             )
                             sol[i_a] = sol[i_a] + entry * rhs_x
                 for i_a in qd.static(range(6)):
@@ -2281,13 +2282,14 @@ def func_accumulate_vertex(
                 vec_corner = stress @ S_k
                 mat_corner = qd.Matrix.zero(gs.qd_float, 3, 3)
                 if qd.static(not gather_Ap):
-                    # Column j of the block is the force a unit displacement of the vertex along axis j induces on it
+                    # Column i_3 of the block is the force that a unit displacement of the vertex along axis i_3
+                    # induces on it
                     corner_k = qd.Matrix.identity(gs.qd_float, 4)[i_k, :]
-                    for j in range(3):
+                    for i_3 in range(3):
                         _, dP = func_elastic_product(
-                            i_e, i_b, S, I_3[:, j].outer_product(corner_k), fem_state, fem_info, fem_config
+                            i_e, i_b, S, I_3[:, i_3].outer_product(corner_k), fem_state, fem_info, fem_config
                         )
-                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_k).outer_product(I_3[:, j])
+                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_k).outer_product(I_3[:, i_3])
 
                 if qd.static(is_serial):
                     i_v_k = i_vs[i_k]

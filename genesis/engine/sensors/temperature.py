@@ -137,13 +137,13 @@ def _qd_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarray(
         nx = gs.qd_float(0.0)
         ny = gs.qd_float(0.0)
         nz = gs.qd_float(0.0)
-        for i in range(n):
-            cx = cx + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_POS_X], gs.qd_float)
-            cy = cy + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_POS_Y], gs.qd_float)
-            cz = cz + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_POS_Z], gs.qd_float)
-            nx = nx + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_NORMAL_X], gs.qd_float)
-            ny = ny + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_NORMAL_Y], gs.qd_float)
-            nz = nz + qd.cast(scratch[i_b, i, _ScratchIdx.GROUP_NORMAL_Z], gs.qd_float)
+        for i_v in range(n):
+            cx = cx + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_POS_X], gs.qd_float)
+            cy = cy + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_POS_Y], gs.qd_float)
+            cz = cz + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_POS_Z], gs.qd_float)
+            nx = nx + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_NORMAL_X], gs.qd_float)
+            ny = ny + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_NORMAL_Y], gs.qd_float)
+            nz = nz + qd.cast(scratch[i_b, i_v, _ScratchIdx.GROUP_NORMAL_Z], gs.qd_float)
         n_inv = gs.qd_float(1.0) / gs.qd_float(n)
         cx, cy, cz = cx * n_inv, cy * n_inv, cz * n_inv
         nx, ny, nz = nx * n_inv, ny * n_inv, nz * n_inv
@@ -166,33 +166,33 @@ def _qd_polygon_area_from_points_3d(i_b: int, n: int, scratch: qd.types.ndarray(
         vz = nx * uy - ny * ux
         v_norm = qd.sqrt(vx * vx + vy * vy + vz * vz) + eps
         vx, vy, vz = vx / v_norm, vy / v_norm, vz / v_norm
-        for i in range(n):
-            rx = scratch[i_b, i, 10] - cx
-            ry = scratch[i_b, i, 11] - cy
-            rz = scratch[i_b, i, 12] - cz
-            scratch[i_b, i, _ScratchIdx.GROUP_POS2_X] = rx * ux + ry * uy + rz * uz
-            scratch[i_b, i, _ScratchIdx.GROUP_POS2_Y] = rx * vx + ry * vy + rz * vz
-        for i in range(1, n):
-            key_x = scratch[i_b, i, _ScratchIdx.GROUP_POS2_X]
-            key_y = scratch[i_b, i, _ScratchIdx.GROUP_POS2_Y]
-            j = i - 1
+        for i_v in range(n):
+            rx = scratch[i_b, i_v, 10] - cx
+            ry = scratch[i_b, i_v, 11] - cy
+            rz = scratch[i_b, i_v, 12] - cz
+            scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_X] = rx * ux + ry * uy + rz * uz
+            scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_Y] = rx * vx + ry * vy + rz * vz
+        for i_v in range(1, n):
+            key_x = scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_X]
+            key_y = scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_Y]
+            j_v = i_v - 1
             key_angle = qd.atan2(key_y, key_x)
             while (
-                j >= 0
-                and qd.atan2(scratch[i_b, j, _ScratchIdx.GROUP_POS2_Y], scratch[i_b, j, _ScratchIdx.GROUP_POS2_X])
+                j_v >= 0
+                and qd.atan2(scratch[i_b, j_v, _ScratchIdx.GROUP_POS2_Y], scratch[i_b, j_v, _ScratchIdx.GROUP_POS2_X])
                 > key_angle
             ):
-                scratch[i_b, j + 1, _ScratchIdx.GROUP_POS2_X] = scratch[i_b, j, _ScratchIdx.GROUP_POS2_X]
-                scratch[i_b, j + 1, _ScratchIdx.GROUP_POS2_Y] = scratch[i_b, j, _ScratchIdx.GROUP_POS2_Y]
-                j = j - 1
-            scratch[i_b, j + 1, _ScratchIdx.GROUP_POS2_X] = key_x
-            scratch[i_b, j + 1, _ScratchIdx.GROUP_POS2_Y] = key_y
-        for i in range(n):
-            i_next = (i + 1) % n
+                scratch[i_b, j_v + 1, _ScratchIdx.GROUP_POS2_X] = scratch[i_b, j_v, _ScratchIdx.GROUP_POS2_X]
+                scratch[i_b, j_v + 1, _ScratchIdx.GROUP_POS2_Y] = scratch[i_b, j_v, _ScratchIdx.GROUP_POS2_Y]
+                j_v = j_v - 1
+            scratch[i_b, j_v + 1, _ScratchIdx.GROUP_POS2_X] = key_x
+            scratch[i_b, j_v + 1, _ScratchIdx.GROUP_POS2_Y] = key_y
+        for i_v in range(n):
+            i_v_next = (i_v + 1) % n
             area = (
                 area
-                + scratch[i_b, i, _ScratchIdx.GROUP_POS2_X] * scratch[i_b, i_next, _ScratchIdx.GROUP_POS2_Y]
-                - scratch[i_b, i_next, _ScratchIdx.GROUP_POS2_X] * scratch[i_b, i, _ScratchIdx.GROUP_POS2_Y]
+                + scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_X] * scratch[i_b, i_v_next, _ScratchIdx.GROUP_POS2_Y]
+                - scratch[i_b, i_v_next, _ScratchIdx.GROUP_POS2_X] * scratch[i_b, i_v, _ScratchIdx.GROUP_POS2_Y]
             )
         area = qd.abs(area) * gs.qd_float(0.5)
 
@@ -211,67 +211,67 @@ def _kernel_compute_contact_areas(
     n_batches = contact_area.shape[1]
     for i_b in range(n_batches):
         n_c = collider_state.n_contacts[i_b]
-        for i_c in range(n_c):
-            i_pc = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_pc, i_b]
-            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
-            scratch[i_b, i_c, _ScratchIdx.OTHER_LINK] = gs.qd_float(i_lb)
-            scratch[i_b, i_c, _ScratchIdx.CONTACT_IDX] = gs.qd_float(i_c)
-            scratch[i_b, i_c, _ScratchIdx.DEPTH] = collider_state.contact_data.penetration[i_pc, i_b]
-            p_world = collider_state.contact_data.pos[i_pc, i_b]
+        for i_c_ in range(n_c):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
+            i_la = collider_state.contact_data.link_a[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            scratch[i_b, i_c_, _ScratchIdx.OTHER_LINK] = gs.qd_float(i_lb)
+            scratch[i_b, i_c_, _ScratchIdx.CONTACT_IDX] = gs.qd_float(i_c_)
+            scratch[i_b, i_c_, _ScratchIdx.DEPTH] = collider_state.contact_data.penetration[i_c, i_b]
+            p_world = collider_state.contact_data.pos[i_c, i_b]
             link_pos = dyn_state.links.pos[i_la, i_b]
             link_quat = dyn_state.links.quat[i_la, i_b]
             p_local = gu.qd_inv_transform_by_trans_quat(p_world, link_pos, link_quat)
-            scratch[i_b, i_c, _ScratchIdx.POS_X] = p_local.x
-            scratch[i_b, i_c, _ScratchIdx.POS_Y] = p_local.y
-            scratch[i_b, i_c, _ScratchIdx.POS_Z] = p_local.z
-            n_w = collider_state.contact_data.normal[i_pc, i_b]
-            scratch[i_b, i_c, _ScratchIdx.NORMAL_X] = n_w.x
-            scratch[i_b, i_c, _ScratchIdx.NORMAL_Y] = n_w.y
-            scratch[i_b, i_c, _ScratchIdx.NORMAL_Z] = n_w.z
+            scratch[i_b, i_c_, _ScratchIdx.POS_X] = p_local.x
+            scratch[i_b, i_c_, _ScratchIdx.POS_Y] = p_local.y
+            scratch[i_b, i_c_, _ScratchIdx.POS_Z] = p_local.z
+            n_w = collider_state.contact_data.normal[i_c, i_b]
+            scratch[i_b, i_c_, _ScratchIdx.NORMAL_X] = n_w.x
+            scratch[i_b, i_c_, _ScratchIdx.NORMAL_Y] = n_w.y
+            scratch[i_b, i_c_, _ScratchIdx.NORMAL_Z] = n_w.z
 
-        for i_c in range(n_c):
-            i_pc = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_pc, i_b]
-            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+        for i_c_ in range(n_c):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
+            i_la = collider_state.contact_data.link_a[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b[i_c, i_b]
             is_first = True
-            for j_c in range(i_c):
-                j_pc = collider_state.contact_sort_idx[j_c, i_b]
-                j_la = collider_state.contact_data.link_a[j_pc, i_b]
-                j_lb = collider_state.contact_data.link_b[j_pc, i_b]
+            for j_c_ in range(i_c_):
+                j_c = collider_state.contact_sort_idx[j_c_, i_b]
+                j_la = collider_state.contact_data.link_a[j_c, i_b]
+                j_lb = collider_state.contact_data.link_b[j_c, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     is_first = False
             if not is_first:
                 continue
 
             count = 0
-            for j_c in range(n_c):
-                j_pc = collider_state.contact_sort_idx[j_c, i_b]
-                j_la = collider_state.contact_data.link_a[j_pc, i_b]
-                j_lb = collider_state.contact_data.link_b[j_pc, i_b]
+            for j_c_ in range(n_c):
+                j_c = collider_state.contact_sort_idx[j_c_, i_b]
+                j_la = collider_state.contact_data.link_a[j_c, i_b]
+                j_lb = collider_state.contact_data.link_b[j_c, i_b]
                 if j_la == i_la and j_lb == i_lb:
-                    scratch[i_b, count, _ScratchIdx.GROUP_CONTACT_IDX] = scratch[i_b, j_c, _ScratchIdx.CONTACT_IDX]
-                    scratch[i_b, count, _ScratchIdx.GROUP_POS_X] = scratch[i_b, j_c, _ScratchIdx.POS_X]
-                    scratch[i_b, count, _ScratchIdx.GROUP_POS_Y] = scratch[i_b, j_c, _ScratchIdx.POS_Y]
-                    scratch[i_b, count, _ScratchIdx.GROUP_POS_Z] = scratch[i_b, j_c, _ScratchIdx.POS_Z]
-                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_X] = scratch[i_b, j_c, _ScratchIdx.NORMAL_X]
-                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_Y] = scratch[i_b, j_c, _ScratchIdx.NORMAL_Y]
-                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_Z] = scratch[i_b, j_c, _ScratchIdx.NORMAL_Z]
-                    scratch[i_b, count, _ScratchIdx.GROUP_DEPTH] = scratch[i_b, j_c, _ScratchIdx.DEPTH]
+                    scratch[i_b, count, _ScratchIdx.GROUP_CONTACT_IDX] = scratch[i_b, j_c_, _ScratchIdx.CONTACT_IDX]
+                    scratch[i_b, count, _ScratchIdx.GROUP_POS_X] = scratch[i_b, j_c_, _ScratchIdx.POS_X]
+                    scratch[i_b, count, _ScratchIdx.GROUP_POS_Y] = scratch[i_b, j_c_, _ScratchIdx.POS_Y]
+                    scratch[i_b, count, _ScratchIdx.GROUP_POS_Z] = scratch[i_b, j_c_, _ScratchIdx.POS_Z]
+                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_X] = scratch[i_b, j_c_, _ScratchIdx.NORMAL_X]
+                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_Y] = scratch[i_b, j_c_, _ScratchIdx.NORMAL_Y]
+                    scratch[i_b, count, _ScratchIdx.GROUP_NORMAL_Z] = scratch[i_b, j_c_, _ScratchIdx.NORMAL_Z]
+                    scratch[i_b, count, _ScratchIdx.GROUP_DEPTH] = scratch[i_b, j_c_, _ScratchIdx.DEPTH]
                     count = count + 1
 
             group_area = eps
             if count >= 3:
                 group_area = _qd_polygon_area_from_points_3d(i_b, count, scratch, eps)
             else:
-                for k in range(count):
-                    d = scratch[i_b, k, _ScratchIdx.GROUP_DEPTH]
+                for i_v in range(count):
+                    d = scratch[i_b, i_v, _ScratchIdx.GROUP_DEPTH]
                     group_area = group_area + d * qd.cast(qd.math.pi, gs.qd_float)
 
             area_per_contact = group_area / (gs.qd_float(count) + eps)
-            for k in range(count):
-                contact_idx = gs.qd_int(scratch[i_b, k, _ScratchIdx.GROUP_CONTACT_IDX])
-                contact_area[contact_idx, i_b] = area_per_contact
+            for i_v in range(count):
+                j_c_ = gs.qd_int(scratch[i_b, i_v, _ScratchIdx.GROUP_CONTACT_IDX])
+                contact_area[j_c_, i_b] = area_per_contact
 
 
 @qd.func
@@ -307,7 +307,7 @@ def _kernel_contact_heat(
     n_sensors = links_idx.shape[0]
     use_link_temps = link_temps.shape[0] > 0
 
-    # Grid update: only for contacts that involve a sensorized link; use contact_area[i_c, i_b]
+    # Grid update: only for contacts that involve a sensorized link; use contact_area[i_c_, i_b]
     for i_s, i_b in qd.ndrange(n_sensors, n_batches):
         i_l_sensor = links_idx[i_s]
         dw = depth_weight[i_s]
@@ -325,10 +325,10 @@ def _kernel_contact_heat(
         amin = qd.math.vec3(aabb_min[i_s, 0], aabb_min[i_s, 1], aabb_min[i_s, 2])
         vs = qd.math.vec3(voxel_size[i_s, 0] + eps, voxel_size[i_s, 1] + eps, voxel_size[i_s, 2] + eps)
         n_c = collider_state.n_contacts[i_b]
-        for i_c in range(n_c):
-            i_pc = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_pc, i_b]
-            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+        for i_c_ in range(n_c):
+            i_c = collider_state.contact_sort_idx[i_c_, i_b]
+            i_la = collider_state.contact_data.link_a[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b[i_c, i_b]
             if i_la != i_l_sensor and i_lb != i_l_sensor:
                 continue
             i_l_other = i_lb if i_la == i_l_sensor else i_la
@@ -339,7 +339,7 @@ def _kernel_contact_heat(
                     T_other = link_temps[i_b, i_l_other]
                 k_other = link_conductivity[mat_other]
                 k_eff = _qd_k_eff(k_sensor, k_other, eps)
-                p_world = collider_state.contact_data.pos[i_pc, i_b]
+                p_world = collider_state.contact_data.pos[i_c, i_b]
                 link_pos = dyn_state.links.pos[i_l_sensor, i_b]
                 link_quat = dyn_state.links.quat[i_l_sensor, i_b]
                 p_local = gu.qd_inv_transform_by_trans_quat(p_world, link_pos, link_quat)
@@ -351,10 +351,10 @@ def _kernel_contact_heat(
                 iz = min(max(0, int(u_z)), nz - 1)
                 cell_idx = ix * (ny * nz) + iy * nz + iz
                 T_cell = output[start + cell_idx, i_b]
-                area_base = contact_area[i_c, i_b] + eps
+                area_base = contact_area[i_c_, i_b] + eps
                 area = qd.max(
                     area_base,
-                    qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_pc, i_b],
+                    qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_c, i_b],
                 )
                 flux = k_eff * (T_other - T_cell) / (vol / area + eps)
                 Q_vol = flux * area / vol
@@ -365,10 +365,10 @@ def _kernel_contact_heat(
     if use_link_temps:
         for i_b in range(n_batches):
             n_c = collider_state.n_contacts[i_b]
-            for i_c in range(n_c):
-                i_pc = collider_state.contact_sort_idx[i_c, i_b]
-                i_la = collider_state.contact_data.link_a[i_pc, i_b]
-                i_lb = collider_state.contact_data.link_b[i_pc, i_b]
+            for i_c_ in range(n_c):
+                i_c = collider_state.contact_sort_idx[i_c_, i_b]
+                i_la = collider_state.contact_data.link_a[i_c, i_b]
+                i_lb = collider_state.contact_data.link_b[i_c, i_b]
                 mat_la = link_to_material_idx[i_la]
                 mat_lb = link_to_material_idx[i_lb]
                 if mat_la < 0 or mat_lb < 0:
@@ -378,7 +378,7 @@ def _kernel_contact_heat(
                 k_la = link_conductivity[mat_la] + eps
                 k_lb = link_conductivity[mat_lb] + eps
                 k_eff = _qd_k_eff(k_la, k_lb, eps)
-                area = contact_area[i_c, i_b] + eps
+                area = contact_area[i_c_, i_b] + eps
                 vol_la = link_volume[i_la] + eps
                 vol_lb = link_volume[i_lb] + eps
                 length_scale = (vol_la + vol_lb) / (gs.qd_float(2.0) * area)

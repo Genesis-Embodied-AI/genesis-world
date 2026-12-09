@@ -250,8 +250,8 @@ def kernel_accumulate_constraint_solver_grads(
     for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
         dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.dL_dforce[i_d, i_b]
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i, j, i_b in qd.ndrange(n_dofs, n_dofs, _B):
-        rigid_info.mass_mat.grad[i, j, i_b] += constraint_state.dL_dM[i, j, i_b]
+    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, _B):
+        rigid_info.mass_mat.grad[i_d, j_d, i_b] += constraint_state.dL_dM[i_d, j_d, i_b]
 
 
 # ---------------------------------------------------------------------------
