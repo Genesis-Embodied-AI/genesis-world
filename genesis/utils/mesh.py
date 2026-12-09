@@ -1756,15 +1756,14 @@ def transform_arrows_verts(starts, vecs, radii, is_active=None):
 
     n_envs, n_arrows = starts.shape[:2]
     r = radii.astype(np.float32, copy=False)
-    vecs_f32 = vecs.astype(np.float32, copy=False)
-    lengths = np.linalg.norm(vecs_f32, axis=-1)
-    # Hide arrows too short to draw cleanly, head included
-    active = lengths > np.maximum(np.float32(0.25) * r, np.float32(gs.EPS))
-    if is_active is not None:
-        active = active & is_active
-
     l_head = ARROW_HEAD_LENGTH_RATIO * r
     r_head = ARROW_HEAD_RADIUS_RATIO * r
+    vecs_f32 = vecs.astype(np.float32, copy=False)
+    lengths = np.linalg.norm(vecs_f32, axis=-1)
+    # Hide arrows whose shaft is shorter than their diameter, head included
+    active = lengths > np.maximum(np.float32(2.0) * r, np.float32(gs.EPS))
+    if is_active is not None:
+        active = active & is_active
 
     # Collapse inactive arrows to zero size at an active arrow's start so bounds and centroids stay invariant to
     # buffer padding; move to nowhere only when the whole environment has no active arrows.
@@ -1822,8 +1821,8 @@ def transform_circular_arrows_verts(centers, vecs, radii, is_active=None):
     r = radii.astype(np.float32, copy=False)
     vecs_f32 = vecs.astype(np.float32, copy=False)
     norms = np.linalg.norm(vecs_f32, axis=-1)
-    # Hide rings too small to draw cleanly, head and axis included
-    active = norms > np.maximum(r, np.float32(gs.EPS))
+    # Hide rings whose radius is smaller than their tube diameter, head and axis included
+    active = norms > np.maximum(np.float32(2.0) * r, np.float32(gs.EPS))
     if is_active is not None:
         active = active & is_active
 
