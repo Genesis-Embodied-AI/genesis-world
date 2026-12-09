@@ -17,6 +17,7 @@ from genesis.utils.data import ArrayItem, DataItem, DataKind, ScalarItem, check_
 from genesis.utils.misc import (
     BatchedMixin,
     BuildableMixin,
+    assign_indexed_tensor,
     indices_to_mask,
     qd_destroy_data,
     qd_to_numpy,
@@ -396,13 +397,10 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         for system in self._active_systems:
             if system.is_checkpointable:
                 system.set_state(state.solvers[type(system).__name__], envs_idx)
-        if envs_idx is None:
-            self._steps.zero_()
-        else:
-            self._steps[indices_to_mask(envs_idx)] = 0
+        assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
         self._restart(envs_idx)
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
-        self._render_context.reset(self.sanitize_envs_idx(envs_idx))
+        self._render_context.reset(envs_idx)
 
     def _restart(self, envs_idx=None):
         """Restart the coupler, the autograd graph of the rollout and the sensors."""

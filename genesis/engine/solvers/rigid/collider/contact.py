@@ -191,14 +191,27 @@ def collider_kernel_reset(
 @qd.kernel(fastcache=True)
 def collider_kernel_masked_reset(
     envs_mask: qd.types.ndarray(),
-    collider_state: ColliderState,
+    first_time: qd.Tensor,
+    contact_cache_normal: qd.Tensor,
+    contact_cache_penetration: qd.Tensor,
     rigid_config: qd.template(),
     collider_config: qd.template(),
 ):
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(envs_mask.shape[0]):
-        if envs_mask[i_b]:
-            func_collider_reset_env(i_b, collider_state, collider_config)
+    if qd.static(collider_config.has_non_box_plane_convex_convex):
+        # The contact cache is env-first (see Collider._init_collision_fields), so running i_b outer keeps the mask
+        # test warp-uniform, writes each masked environment's pairs contiguously, and folds first_time into one launch.
+        qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+        for i_b, i_pair in qd.ndrange(envs_mask.shape[0], contact_cache_normal.shape[0]):
+            if envs_mask[i_b]:
+                if i_pair == 0:
+                    first_time[i_b] = True
+                contact_cache_normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                contact_cache_penetration[i_pair, i_b] = 0.0
+    else:
+        qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                first_time[i_b] = True
 
 
 @qd.func

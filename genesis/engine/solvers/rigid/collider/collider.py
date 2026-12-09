@@ -414,7 +414,11 @@ class Collider:
                 contact_slots=1 if self._solver._options.enable_contact_patch else 5,
                 terrain_threads=self._n_terrain_threads,
             ),
-            env_first={(ColliderState.contact_sort_key, ColliderState.diff_contact_input): True, "pruning": True},
+            env_first={
+                (ColliderState.contact_sort_key, ColliderState.diff_contact_input): True,
+                "contact_cache": True,
+                "pruning": True,
+            },
             unused=dict(
                 box_box=not config.box_box_detection,
                 contact_cache=not self.collider_config.has_non_box_plane_convex_convex,
@@ -871,7 +875,10 @@ class Collider:
         The warm start is dropped where it is stale before the next detection reads it (see
         'ChangeLog.register_cleaner').
         """
-        if gs.use_zerocopy:
+        is_bool_mask = isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool
+        # A sparse boolean mask over the env-first contact cache skips the unmasked environments in the kernel instead
+        # of scanning every environment of the cache through masked_fill_.
+        if gs.use_zerocopy and not (is_bool_mask and self.collider_config.has_non_box_plane_convex_convex):
             envs_mask = indices_to_mask(envs_idx)
             first_time = qd_to_torch(self.collider_state.first_time, copy=False)
             assign_indexed_tensor(first_time, envs_mask, True)
@@ -887,11 +894,20 @@ class Collider:
                 torch.mps.synchronize()
             return
 
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            reset_fn = collider_kernel_masked_reset
-        else:
-            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), collider_kernel_reset
-        reset_fn(envs_idx, self.collider_state, self._solver.rigid_config, self.collider_config)
+        if is_bool_mask:
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            collider_kernel_masked_reset(
+                envs_idx,
+                self.collider_state.first_time,
+                self.collider_state.contact_cache.normal,
+                self.collider_state.contact_cache.penetration,
+                self._solver.rigid_config,
+                self.collider_config,
+            )
+            return
+        envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+        collider_kernel_reset(envs_idx, self.collider_state, self._solver.rigid_config, self.collider_config)
 
     # What it writes is no result, until the next detection or step computes it anew
     @scoped_kind(DataKind.SCRATCH)
