@@ -686,8 +686,8 @@ def func_wall_volume(
                 qd.floor((dist_lower + dist_upper) / particle_size - 0.5, gs.qd_int) + 1,
             )
             n_inner = qd.max(lattice_end - lattice_start, 0)
-        for i_node_ in range((N_NODES_AXIS**3 + N_LANES - 1) // N_LANES):
-            i_node = i_node_ * N_LANES + i_lane
+        for i_chunk_ in range((N_NODES_AXIS**3 + N_LANES - 1) // N_LANES):
+            i_node = i_chunk_ * N_LANES + i_lane
             i_n = qd.Vector(
                 [i_node // N_NODES_AXIS**2, i_node // N_NODES_AXIS % N_NODES_AXIS, i_node % N_NODES_AXIS], dt=gs.qd_int
             )
@@ -789,8 +789,8 @@ def func_for_all_neighbors(
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
             slot_start = sph_state.hash_grid.slot_start[i_s, i_b]
             slot_size = sph_state.hash_grid.slot_size[i_s, i_b]
-        for j_p_ in range((slot_size + n_lanes - 1) // n_lanes):
-            j_p = slot_start + j_p_ * n_lanes + i_lane
+        for i_chunk_ in range((slot_size + n_lanes - 1) // n_lanes):
+            j_p = slot_start + i_chunk_ * n_lanes + i_lane
             if j_p < slot_start + slot_size:
                 offset_ij = pos_i - sph_state.particles_reordered.pos[j_p, i_b]
                 if i_p != j_p and offset_ij.norm() < sph_info.support_radius[None]:

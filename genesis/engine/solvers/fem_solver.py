@@ -1954,8 +1954,8 @@ def func_build_coarse(
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         i_ce_start = fem_info.clusters_elements_start[i_c]
         n_cluster_elements = fem_info.clusters_elements_start[i_c + 1] - i_ce_start
-        for i_ce_ in range((n_cluster_elements + n_lanes - 1) // n_lanes):
-            i_ce = i_ce_ * n_lanes + i_lane
+        for i_chunk_ in range((n_cluster_elements + n_lanes - 1) // n_lanes):
+            i_ce = i_chunk_ * n_lanes + i_lane
             if i_ce < n_cluster_elements:
                 i_e = fem_info.clusters_elements_idx[i_ce_start + i_ce]
                 i_vs = fem_info.elements.el2v[i_e]
@@ -2130,15 +2130,15 @@ def func_precondition_env(
     if qd.static(not is_serial):
         qd.simt.grid.mem_fence()
         qd.simt.block.sync()
-    for i_c_ in range((n_clusters + n_tiles - 1) // n_tiles):
-        i_c = i_c_ * n_tiles + i_tile
+    for i_chunk_ in range((n_clusters + n_tiles - 1) // n_tiles):
+        i_c = i_chunk_ * n_tiles + i_tile
         rhs = qd.Vector.zero(gs.qd_float, 6)
         if is_active and i_c < n_clusters:
             i_cv_start = fem_info.clusters_vertices_start[i_c]
             n_cluster_vertices = fem_info.clusters_vertices_start[i_c + 1] - i_cv_start
             i_v_ref = fem_info.clusters_vertices_idx[i_cv_start]
-            for i_cv_ in range((n_cluster_vertices + n_lanes - 1) // n_lanes):
-                i_cv = i_cv_ * n_lanes + i_lane
+            for j_chunk_ in range((n_cluster_vertices + n_lanes - 1) // n_lanes):
+                i_cv = j_chunk_ * n_lanes + i_lane
                 if i_cv < n_cluster_vertices:
                     i_v = fem_info.clusters_vertices_idx[i_cv_start + i_cv]
                     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
@@ -2157,8 +2157,8 @@ def func_precondition_env(
         qd.simt.grid.mem_fence()
         qd.simt.block.sync()
     if is_active:
-        for i_c_ in range((n_clusters + n_threads - 1) // n_threads):
-            i_c = i_c_ * n_threads + i_t
+        for i_chunk_ in range((n_clusters + n_threads - 1) // n_threads):
+            i_c = i_chunk_ * n_threads + i_t
             if i_c < n_clusters:
                 i_ent = fem_info.clusters_entity_idx[i_c]
                 i_c_start = fem_info.coarse_entities_cluster_start[i_ent]
@@ -2185,8 +2185,8 @@ def func_precondition_env(
     rTz = gs.qd_float(0.0)
     if is_active:
         n_vertices = fem_info.vertices.mass.shape[0]
-        for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-            i_v = i_v_ * n_threads + i_t
+        for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+            i_v = i_chunk_ * n_threads + i_t
             if i_v < n_vertices:
                 r = fem_state.vertices_solve.r[i_v, i_b]
                 z = fem_state.vertices_solve.prec[i_v, i_b] @ r
@@ -2241,12 +2241,12 @@ def func_accumulate_vertex(
         i_c_start = 0
         n_corners = 4 * n_elements
         if qd.static(is_serial):
-            for i_v_ in range(n_vertices):
+            for j_v in range(n_vertices):
                 if qd.static(gather_Ap):
-                    fem_state.vertices_solve.Ap[i_v_, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                    fem_state.vertices_solve.Ap[j_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
                 else:
-                    fem_state.vertices_energy.force[i_v_, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                    fem_state.vertices_solve.diag3x3[i_v_, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
+                    fem_state.vertices_energy.force[j_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
+                    fem_state.vertices_solve.diag3x3[j_v, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
         if qd.static(not is_serial):
             i_c_start = fem_info.vertices_corners_start[i_v]
             n_corners = fem_info.vertices_corners_start[i_v + 1] - i_c_start
@@ -2254,8 +2254,8 @@ def func_accumulate_vertex(
         # On CPU the corners of an element follow each other, sharing its mapping matrix, stress or force
         S = qd.Matrix.zero(gs.qd_float, 4, 3)
         stress = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for i_c_ in range((n_corners + n_lanes - 1) // n_lanes):
-            i_c = i_c_ * n_lanes + i_lane
+        for i_chunk_ in range((n_corners + n_lanes - 1) // n_lanes):
+            i_c = i_chunk_ * n_lanes + i_lane
             if i_c < n_corners:
                 i_corner = i_c
                 if qd.static(not is_serial):
@@ -2439,8 +2439,8 @@ def func_init_pcg(
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         rTr = gs.qd_float(0.0)
         if is_active:
-            for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-                i_v = i_v_ * n_threads + i_t
+            for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+                i_v = i_chunk_ * n_threads + i_t
                 if i_v < n_vertices:
                     r = fem_state.vertices_energy.force[i_v, i_b]
                     if qd.static(is_adjoint):
@@ -2453,8 +2453,8 @@ def func_init_pcg(
                     rTr = rTr + r.dot(r)
         rTz = func_precondition_env(i_b, i_t, is_active, fem_state, fem_info, vertex_constraints, n_threads)
         if is_active:
-            for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-                i_v = i_v_ * n_threads + i_t
+            for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+                i_v = i_chunk_ * n_threads + i_t
                 if i_v < n_vertices:
                     fem_state.vertices_solve.p[i_v, i_b] = fem_state.vertices_solve.z[i_v, i_b]
         rTr, rTz = func_block_sum(i_t, values=qd.Vector([rTr, rTz]), n_threads=n_threads)
@@ -2490,8 +2490,8 @@ def func_update_pcg_env(
     # pTAp, then x, r, z and the new rTr, rTz
     pTAp = gs.qd_float(0.0)
     if is_active:
-        for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-            i_v = i_v_ * n_threads + i_t
+        for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+            i_v = i_chunk_ * n_threads + i_t
             if i_v < n_vertices:
                 pTAp = pTAp + fem_state.vertices_solve.p[i_v, i_b].dot(fem_state.vertices_solve.Ap[i_v, i_b])
     pTAp = func_block_sum(i_t, values=qd.Vector([pTAp]), n_threads=n_threads)[0]
@@ -2499,8 +2499,8 @@ def func_update_pcg_env(
     rTr_new = gs.qd_float(0.0)
     if is_active:
         alpha = rTz / pTAp
-        for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-            i_v = i_v_ * n_threads + i_t
+        for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+            i_v = i_chunk_ * n_threads + i_t
             if i_v < n_vertices:
                 p = fem_state.vertices_solve.p[i_v, i_b]
                 r = fem_state.vertices_solve.r[i_v, i_b] - alpha * fem_state.vertices_solve.Ap[i_v, i_b]
@@ -2515,8 +2515,8 @@ def func_update_pcg_env(
     beta = gs.qd_float(0.0)
     if is_still_active:
         beta = rTz_new / rTz
-        for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-            i_v = i_v_ * n_threads + i_t
+        for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+            i_v = i_chunk_ * n_threads + i_t
             if i_v < n_vertices:
                 fem_state.vertices_solve.p[i_v, i_b] = (
                     fem_state.vertices_solve.z[i_v, i_b] + beta * fem_state.vertices_solve.p[i_v, i_b]
@@ -2591,8 +2591,8 @@ def func_pcg_solve_per_env_block(
             # Every thread of the block reads the flag behind the barrier that follows its last write
             if not fem_state.envs_solve.is_pcg_active[i_b]:
                 break
-            for i_e_ in range((fem_info.elements.V.shape[0] + BLOCK_DIM - 1) // BLOCK_DIM):
-                i_e = i_e_ * BLOCK_DIM + i_t
+            for i_chunk_ in range((fem_info.elements.V.shape[0] + BLOCK_DIM - 1) // BLOCK_DIM):
+                i_e = i_chunk_ * BLOCK_DIM + i_t
                 if i_e < fem_info.elements.V.shape[0]:
                     S = func_element_mapping_matrix(i_e, fem_info)
                     i_vs = fem_info.elements.el2v[i_e]
@@ -2602,8 +2602,8 @@ def func_pcg_solve_per_env_block(
                     fem_state.elements_energy.stress[i_e, i_b] = V * fem_info.damping_beta_factor[None] * dP
             qd.simt.grid.mem_fence()
             qd.simt.block.sync()
-            for i_item_ in range((n_vertices * n_lanes + BLOCK_DIM - 1) // BLOCK_DIM):
-                i_item = i_item_ * BLOCK_DIM + i_t
+            for i_chunk_ in range((n_vertices * n_lanes + BLOCK_DIM - 1) // BLOCK_DIM):
+                i_item = i_chunk_ * BLOCK_DIM + i_t
                 func_accumulate_vertex(
                     i_b,
                     i_v=i_item // n_lanes,
@@ -2667,8 +2667,8 @@ def func_env_energy_part(
     n_vertices = fem_info.vertices.mass.shape[0]
     n_elements = fem_info.elements.V.shape[0]
     energy = gs.qd_float(0.0)
-    for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-        i_v = i_v_ * n_threads + i_t
+    for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+        i_v = i_chunk_ * n_threads + i_t
         if i_v < n_vertices:
             mass_over_dt2 = fem_info.vertices.mass_over_dt2[i_v]
             pos = fem_state.vertices.pos_next[i_v, i_b]
@@ -2677,8 +2677,8 @@ def func_env_energy_part(
             if qd.static(add_damping_alpha and fem_config.has_damping_alpha):
                 diff = pos - fem_state.vertices.pos[i_v, i_b]
                 energy = energy + 0.5 * mass_over_dt2 * diff.dot(diff) * fem_info.damping_alpha_dt[None]
-    for i_e_ in range((n_elements + n_threads - 1) // n_threads):
-        i_e = i_e_ * n_threads + i_t
+    for i_chunk_ in range((n_elements + n_threads - 1) // n_threads):
+        i_e = i_chunk_ * n_threads + i_t
         if i_e < n_elements:
             energy = energy + fem_state.elements_energy.energy[i_e, i_b] * fem_info.elements.V[i_e]
     return energy
@@ -2702,8 +2702,8 @@ def func_init_linesearch(
         prev_energy = gs.qd_float(0.0)
         m = gs.qd_float(0.0)
         if is_active:
-            for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-                i_v = i_v_ * n_threads + i_t
+            for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+                i_v = i_chunk_ * n_threads + i_t
                 if i_v < n_vertices:
                     fem_state.vertices_solve.x_prev[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
                     m = m - fem_state.vertices_solve.x[i_v, i_b].dot(fem_state.vertices_energy.force[i_v, i_b])
@@ -2777,8 +2777,8 @@ def func_linesearch_iter(
         # A search that runs out of trials takes no step, so that the positions always follow the stored step
         is_exhausted = is_rejected and fem_state.solve_loops.n_linesearch_left[()] <= 0
         if is_exhausted:
-            for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-                i_v = i_v_ * n_threads + i_t
+            for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+                i_v = i_chunk_ * n_threads + i_t
                 if i_v < n_vertices:
                     fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices_solve.x_prev[i_v, i_b]
         if i_t == 0 and is_active:
@@ -2824,8 +2824,8 @@ def func_end_newton(newton_counter: qd.Tensor, fem_state: FEMState, fem_info: FE
         dx_sqr = gs.qd_float(0.0)
         if is_active:
             step_size = fem_state.envs_solve.step_size[i_b]
-            for i_v_ in range((n_vertices + n_threads - 1) // n_threads):
-                i_v = i_v_ * n_threads + i_t
+            for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
+                i_v = i_chunk_ * n_threads + i_t
                 if i_v < n_vertices:
                     dx_sqr = dx_sqr + (step_size * fem_state.vertices_solve.x[i_v, i_b]).norm_sqr()
         dx_sqr = func_block_sum(i_t, values=qd.Vector([dx_sqr]), n_threads=n_threads)[0]

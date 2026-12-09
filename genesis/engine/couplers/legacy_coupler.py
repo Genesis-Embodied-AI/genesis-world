@@ -2416,8 +2416,8 @@ def func_boundary_walk(
             n_run = n_items
             if qd.static(n_lanes > 1):
                 items_end, n_run = qd_block_scan(n_items)
-            for i_run_ in range((n_run + n_item_lanes - 1) // n_item_lanes):
-                i_run = i_run_ * n_item_lanes + qd.select(i_src == 0, i_lane, 0)
+            for j_chunk_ in range((n_run + n_item_lanes - 1) // n_item_lanes):
+                i_run = j_chunk_ * n_item_lanes + qd.select(i_src == 0, i_lane, 0)
                 i_item = item_start + i_run
                 i_cell_item = i_cell
                 if qd.static(n_lanes > 1):
@@ -2455,8 +2455,8 @@ def func_boundary_walk(
                         if qd.static(n_lanes == 1):
                             col_lo, n_cols = func_boundary_window_row(i_row, window, coords)
                             n_parts = qd.select(i_src == 0, 1, 2 * n_cols)
-                        for i_part_ in range((n_parts + n_part_lanes - 1) // n_part_lanes):
-                            i_part = i_part_ * n_part_lanes + qd.select(i_src == 0, 0, i_lane)
+                        for k_chunk_ in range((n_parts + n_part_lanes - 1) // n_part_lanes):
+                            i_part = k_chunk_ * n_part_lanes + qd.select(i_src == 0, 0, i_lane)
                             i_part_row, i_part_col = i_row, col_lo + i_part // 2
                             if qd.static(n_lanes > 1):
                                 i_part_row = i_row + i_part // 2 // n_cols
@@ -2932,8 +2932,8 @@ def kernel_sph_boundaries_impulse(
                 n_run = slot_size
                 if qd.static(N_LANES > 1):
                     cells_end, n_run = qd_block_scan(slot_size)
-                for i_run_ in range((n_run + N_LANES - 1) // N_LANES):
-                    i_run = i_run_ * N_LANES + i_lane
+                for j_chunk_ in range((n_run + N_LANES - 1) // N_LANES):
+                    i_run = j_chunk_ * N_LANES + i_lane
                     i_r = slot_start + i_run
                     if qd.static(N_LANES > 1):
                         i_cell_lane = 0

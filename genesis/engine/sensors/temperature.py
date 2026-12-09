@@ -212,28 +212,28 @@ def _kernel_compute_contact_areas(
     for i_b in range(n_batches):
         n_c = collider_state.n_contacts[i_b]
         for i_c in range(n_c):
-            i_col = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_col, i_b]
-            i_lb = collider_state.contact_data.link_b[i_col, i_b]
+            i_pc = collider_state.contact_sort_idx[i_c, i_b]
+            i_la = collider_state.contact_data.link_a[i_pc, i_b]
+            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
             scratch[i_b, i_c, _ScratchIdx.OTHER_LINK] = gs.qd_float(i_lb)
             scratch[i_b, i_c, _ScratchIdx.CONTACT_IDX] = gs.qd_float(i_c)
-            scratch[i_b, i_c, _ScratchIdx.DEPTH] = collider_state.contact_data.penetration[i_col, i_b]
-            p_world = collider_state.contact_data.pos[i_col, i_b]
+            scratch[i_b, i_c, _ScratchIdx.DEPTH] = collider_state.contact_data.penetration[i_pc, i_b]
+            p_world = collider_state.contact_data.pos[i_pc, i_b]
             link_pos = dyn_state.links.pos[i_la, i_b]
             link_quat = dyn_state.links.quat[i_la, i_b]
             p_local = gu.qd_inv_transform_by_trans_quat(p_world, link_pos, link_quat)
             scratch[i_b, i_c, _ScratchIdx.POS_X] = p_local.x
             scratch[i_b, i_c, _ScratchIdx.POS_Y] = p_local.y
             scratch[i_b, i_c, _ScratchIdx.POS_Z] = p_local.z
-            n_w = collider_state.contact_data.normal[i_col, i_b]
+            n_w = collider_state.contact_data.normal[i_pc, i_b]
             scratch[i_b, i_c, _ScratchIdx.NORMAL_X] = n_w.x
             scratch[i_b, i_c, _ScratchIdx.NORMAL_Y] = n_w.y
             scratch[i_b, i_c, _ScratchIdx.NORMAL_Z] = n_w.z
 
         for i_c in range(n_c):
-            i_col = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_col, i_b]
-            i_lb = collider_state.contact_data.link_b[i_col, i_b]
+            i_pc = collider_state.contact_sort_idx[i_c, i_b]
+            i_la = collider_state.contact_data.link_a[i_pc, i_b]
+            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
             is_first = True
             for j_c in range(i_c):
                 j_col = collider_state.contact_sort_idx[j_c, i_b]
@@ -326,9 +326,9 @@ def _kernel_contact_heat(
         vs = qd.math.vec3(voxel_size[i_s, 0] + eps, voxel_size[i_s, 1] + eps, voxel_size[i_s, 2] + eps)
         n_c = collider_state.n_contacts[i_b]
         for i_c in range(n_c):
-            i_col = collider_state.contact_sort_idx[i_c, i_b]
-            i_la = collider_state.contact_data.link_a[i_col, i_b]
-            i_lb = collider_state.contact_data.link_b[i_col, i_b]
+            i_pc = collider_state.contact_sort_idx[i_c, i_b]
+            i_la = collider_state.contact_data.link_a[i_pc, i_b]
+            i_lb = collider_state.contact_data.link_b[i_pc, i_b]
             if i_la != i_l_sensor and i_lb != i_l_sensor:
                 continue
             i_l_other = i_lb if i_la == i_l_sensor else i_la
@@ -339,7 +339,7 @@ def _kernel_contact_heat(
                     T_other = link_temps[i_b, i_l_other]
                 k_other = link_conductivity[mat_other]
                 k_eff = _qd_k_eff(k_sensor, k_other, eps)
-                p_world = collider_state.contact_data.pos[i_col, i_b]
+                p_world = collider_state.contact_data.pos[i_pc, i_b]
                 link_pos = dyn_state.links.pos[i_l_sensor, i_b]
                 link_quat = dyn_state.links.quat[i_l_sensor, i_b]
                 p_local = gu.qd_inv_transform_by_trans_quat(p_world, link_pos, link_quat)
@@ -354,7 +354,7 @@ def _kernel_contact_heat(
                 area_base = contact_area[i_c, i_b] + eps
                 area = qd.max(
                     area_base,
-                    qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_col, i_b],
+                    qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_pc, i_b],
                 )
                 flux = k_eff * (T_other - T_cell) / (vol / area + eps)
                 Q_vol = flux * area / vol
@@ -366,9 +366,9 @@ def _kernel_contact_heat(
         for i_b in range(n_batches):
             n_c = collider_state.n_contacts[i_b]
             for i_c in range(n_c):
-                i_col = collider_state.contact_sort_idx[i_c, i_b]
-                i_la = collider_state.contact_data.link_a[i_col, i_b]
-                i_lb = collider_state.contact_data.link_b[i_col, i_b]
+                i_pc = collider_state.contact_sort_idx[i_c, i_b]
+                i_la = collider_state.contact_data.link_a[i_pc, i_b]
+                i_lb = collider_state.contact_data.link_b[i_pc, i_b]
                 mat_la = link_to_material_idx[i_la]
                 mat_lb = link_to_material_idx[i_lb]
                 if mat_la < 0 or mat_lb < 0:

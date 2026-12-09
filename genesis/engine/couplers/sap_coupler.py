@@ -2305,8 +2305,8 @@ def kernel_order_constraints(
         i_lane = i_t % N_LANES
         i_b = i_t // N_LANES
         for incidence in qd.static(INCIDENCES):
-            for i_x_ in range((incidence.starts.shape[0] + N_LANES - 1) // N_LANES):
-                i_x = i_x_ * N_LANES + i_lane
+            for i_chunk_ in range((incidence.starts.shape[0] + N_LANES - 1) // N_LANES):
+                i_x = i_chunk_ * N_LANES + i_lane
                 if i_x < incidence.starts.shape[0]:
                     incidence.starts[i_x, i_b] = 0
 
@@ -2368,8 +2368,8 @@ def kernel_order_constraints(
             i_n = i_b * incidence.n_env_entries[None]
             if i_lane == 0:
                 incidence.starts[0, i_b] = i_n
-            for i_x_ in range((n_targets + N_LANES - 1) // N_LANES):
-                i_x = i_x_ * N_LANES + i_lane
+            for i_chunk_ in range((n_targets + N_LANES - 1) // N_LANES):
+                i_x = i_chunk_ * N_LANES + i_lane
                 n_entries = 0
                 if i_x < n_targets:
                     n_entries = incidence.starts[i_x + 1, i_b]
@@ -2391,8 +2391,8 @@ def kernel_order_constraints(
         n_env_constraints = sap_state.constraint_order.envs_constraint_start[i_b + 1] - i_s_start
         for incidence in qd.static(INCIDENCES):
             N_ENTRIES_MAX = qd.static(incidence.n_entries_max)
-            for i_k_ in range((n_env_constraints * N_ENTRIES_MAX + N_LANES - 1) // N_LANES):
-                i_k = i_k_ * N_LANES + i_lane
+            for i_chunk_ in range((n_env_constraints * N_ENTRIES_MAX + N_LANES - 1) // N_LANES):
+                i_k = i_chunk_ * N_LANES + i_lane
                 i_s = i_s_start + i_k // N_ENTRIES_MAX
                 i_x = -1
                 i_q = -1
@@ -2800,8 +2800,8 @@ def kernel_init_sap_solve(
             # The vertices of the entity holding a contact, summed over the lanes
             n_contact_verts = 0
             if qd.static(sap_config.has_fem_contacts):
-                for i_v_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
-                    i_v = i_v_start + i_v_ * N_LANES + i_lane
+                for i_chunk_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
+                    i_v = i_v_start + i_chunk_ * N_LANES + i_lane
                     if i_v < i_v_end:
                         if (
                             sap_state.constraint_order.fem_incidence_start[i_v + 1, i_b]
@@ -2816,8 +2816,8 @@ def kernel_init_sap_solve(
             mass_first = qd.Vector.zero(gs.qd_float, 3)
             mass_second = qd.Matrix.zero(gs.qd_float, 3, 3)
             has_constraints = vertex_constraints.n_constraints[i_b] > 0
-            for i_v_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
-                i_v = i_v_start + i_v_ * N_LANES + i_lane
+            for i_chunk_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
+                i_v = i_v_start + i_chunk_ * N_LANES + i_lane
                 if i_v < i_v_end:
                     v = fem_state.vertices.vel_next[i_v, i_b]
                     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
@@ -2948,8 +2948,8 @@ def func_chunks_total(
     a fixed tree. A single thread sums them in a row.
     """
     total = qd.Vector.zero(gs.qd_float, n_sums)
-    for i_k_ in range((i_k_end - i_k_start + n_lanes - 1) // n_lanes):
-        i_k = i_k_start + i_k_ * n_lanes + i_lane
+    for i_chunk_ in range((i_k_end - i_k_start + n_lanes - 1) // n_lanes):
+        i_k = i_k_start + i_chunk_ * n_lanes + i_lane
         if i_k < i_k_end:
             for j in qd.static(range(n_sums)):
                 total[j] = total[j] + sap_state.vertices_dofs_partials[i_k, i_q + j, i_b]
@@ -3018,8 +3018,8 @@ def func_gather_fem_vertex(
             i_n_start = sap_state.constraint_order.fem_incidence_start[i_v, i_b]
             if is_free:
                 n_contacts = sap_state.constraint_order.fem_incidence_start[i_v + 1, i_b] - i_n_start
-        for i_k_ in range((n_corners + n_contacts + N_LANES - 1) // N_LANES):
-            i_k = i_k_ * N_LANES + i_lane
+        for i_chunk_ in range((n_corners + n_contacts + N_LANES - 1) // N_LANES):
+            i_k = i_chunk_ * N_LANES + i_lane
             if i_k < n_corners:
                 elastic = elastic + sap_state.fem_corner_forces[i_corner_start + i_k, i_b]
             elif i_k < n_corners + n_contacts:
@@ -3098,8 +3098,8 @@ def func_compute_link_wrench(
     if envs_is_active[i_b]:
         i_n_start = sap_state.constraint_order.link_incidence_start[i_l, i_b]
         i_n_end = sap_state.constraint_order.link_incidence_start[i_l + 1, i_b]
-        for i_n_ in range((i_n_end - i_n_start + N_SHARES * N_LANES - 1) // (N_SHARES * N_LANES)):
-            i_n = i_n_start + (i_n_ * N_SHARES + i_w) * N_LANES + i_lane
+        for i_chunk_ in range((i_n_end - i_n_start + N_SHARES * N_LANES - 1) // (N_SHARES * N_LANES)):
+            i_n = i_n_start + (i_chunk_ * N_SHARES + i_w) * N_LANES + i_lane
             if i_n < i_n_end:
                 i_entry = sap_state.constraint_order.link_incidence[i_n]
                 i_q = i_entry // N_SIDES_MAX
@@ -3268,8 +3268,8 @@ def func_update_envs_active(
                 i_s_end = sap_state.constraint_order.envs_constraint_start[i_b + 1]
                 for i_e in range(sap_state.fem_coarse.mass.shape[0]):
                     A = qd.Matrix.zero(gs.qd_float, 6, 6)
-                    for i_s_ in range((i_s_end - i_s_start + N_LANES - 1) // N_LANES):
-                        i_s = i_s_start + i_s_ * N_LANES + i_lane
+                    for i_chunk_ in range((i_s_end - i_s_start + N_LANES - 1) // N_LANES):
+                        i_s = i_s_start + i_chunk_ * N_LANES + i_lane
                         if i_s < i_s_end:
                             i_q = sap_state.constraint_order.order[i_s]
                             for i_h, handler in qd.static(enumerate(constraint_handlers)):
@@ -3419,17 +3419,17 @@ def func_link_point_jacobian_product(
     """
     Jx = qd.Vector.zero(gs.qd_float, 3)
     Jx_ang = qd.Vector.zero(gs.qd_float, 3)
-    i_l_ = i_l
-    while i_l_ > -1:
-        I_l = [i_l_, i_b] if qd.static(sap_config.batch_links_info) else i_l_
-        t_pos = pos - links_state.root_COM[i_l_, i_b]
+    j_l = i_l
+    while j_l > -1:
+        I_l = [j_l, i_b] if qd.static(sap_config.batch_links_info) else j_l
+        t_pos = pos - links_state.root_COM[j_l, i_b]
         for i_d in range(links_info.dof_start[I_l], links_info.dof_end[I_l]):
             _, J_d = gu.qd_transform_motion_by_trans_quat(
                 dofs_state.cdof_ang[i_d, i_b], dofs_state.cdof_vel[i_d, i_b], t_pos, gu.qd_identity_quat()
             )
             Jx = Jx + J_d * x[i_d, i_b]
             Jx_ang = Jx_ang + dofs_state.cdof_ang[i_d, i_b] * x[i_d, i_b]
-        i_l_ = links_info.parent_idx[I_l]
+        j_l = links_info.parent_idx[I_l]
     return Jx, Jx_ang
 
 
@@ -3500,8 +3500,8 @@ def func_link_point_delassus(
                 w_lane = qd.Vector.zero(gs.qd_float, 3)
                 if i_lane == 0:
                     w_lane = w
-                for i_k_ in range((n_dofs + N_LANES - 1) // N_LANES):
-                    i_k = i_k_ * N_LANES + i_lane
+                for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
+                    i_k = i_chunk_ * N_LANES + i_lane
                     if i_k < n_dofs:
                         j_d = chains_dof[i_slot0 + i_side * n_chain + i_k]
                         L_ji = rigid_info.mass_mat_L[j_d, i_d, i_b]
@@ -3529,8 +3529,8 @@ def func_link_point_delassus(
     W_lane = qd.Matrix.zero(gs.qd_float, 3, 3)
     if i_lane == 0:
         W_lane = W
-    for i_k0_ in range((n_chain0 + N_LANES - 1) // N_LANES):
-        i_k0 = i_k0_ * N_LANES + i_lane
+    for i_chunk_ in range((n_chain0 + N_LANES - 1) // N_LANES):
+        i_k0 = i_chunk_ * N_LANES + i_lane
         if i_k0 < n_chain0:
             i_d = chains_dof[i_slot0 + i_k0]
             for i_k1 in range(n_chain1):
@@ -3911,8 +3911,8 @@ def func_compute_vertices_dofs(
             has_constraints = False
             if qd.static(sap_config.has_fem):
                 has_constraints = vertex_constraints.n_constraints[i_b] > 0
-            for i_i_ in range(CHUNK_DIM // N_LANES):
-                i_i = i_i_ * N_LANES + i_lane
+            for i_chunk_ in range(CHUNK_DIM // N_LANES):
+                i_i = i_chunk_ * N_LANES + i_lane
                 if qd.static(sap_config.has_fem):
                     if i_k < n_vertex_chunks:
                         i_v = sap_info.chunks_vertex_start[i_k] + i_i

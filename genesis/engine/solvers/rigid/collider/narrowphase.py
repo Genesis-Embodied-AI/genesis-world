@@ -1594,9 +1594,9 @@ def func_convex_hull_insert(
         edges_seen = qd.u32(0)
         i_farthest = n_hull_max
         dist_farthest = -length_tol
-        for i_row in range(n_rows):
-            i_e = i_row * block_dim + tid
-            row_u = su.qd_lane_local_get(hull, i_row, block_dim)
+        for i_chunk_ in range(n_rows):
+            i_e = i_chunk_ * block_dim + tid
+            row_u = su.qd_lane_local_get(hull, i_chunk_, block_dim)
             row_v = su.qd_lane_slot_gather(hull, (i_e + 1) % n_hull, block_dim)
             is_seen = False
             if i_e < n_hull:
@@ -1610,7 +1610,7 @@ def func_convex_hull_insert(
                     dist_farthest = dist
                     i_farthest = i_e
             if qd.static(block_dim > 1):
-                edges_seen = edges_seen | (su.qd_block_ballot(is_seen) << qd.u32(i_row * block_dim))
+                edges_seen = edges_seen | (su.qd_block_ballot(is_seen) << qd.u32(i_chunk_ * block_dim))
             elif is_seen:
                 edges_seen = edges_seen | (qd.u32(1) << qd.u32(i_e))
         if qd.static(block_dim > 1):
@@ -1635,21 +1635,21 @@ def func_convex_hull_insert(
             # followed by the point
             n_kept = (i_first - i_last - 1 + 2 * n_hull) % n_hull + 1
             vertices = hull
-            for i_row in range(n_rows):
-                i_k = i_row * block_dim + tid
+            for i_chunk_ in range(n_rows):
+                i_k = i_chunk_ * block_dim + tid
                 row = su.qd_lane_slot_gather(vertices, (i_last + 1 + i_k) % n_hull, block_dim)
                 if i_k < n_kept:
-                    su.qd_lane_local_set(hull, i_row, row, block_dim)
+                    su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
             if n_kept + 1 > n_hull_max:
                 # Each kept vertex spans an area with the vertices before and after it, the point following the last
                 # kept vertex and preceding the first one
                 i_dropped = n_hull_max
                 area_min = gs.qd_float(1e30)
-                for i_row in range(n_rows):
-                    i_k = i_row * block_dim + tid
+                for i_chunk_ in range(n_rows):
+                    i_k = i_chunk_ * block_dim + tid
                     row_prev = su.qd_lane_slot_gather(hull, qd.max(i_k - 1, 0), block_dim)
                     row_next = su.qd_lane_slot_gather(hull, qd.min(i_k + 1, n_hull_max - 1), block_dim)
-                    row_curr = su.qd_lane_local_get(hull, i_row, block_dim)
+                    row_curr = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                     prev = point_offset
                     if i_k > 0:
                         prev = qd.Vector([row_prev[0], row_prev[1], row_prev[2]]) - origin
@@ -1665,11 +1665,11 @@ def func_convex_hull_insert(
                     area_least = su.qd_block_min(area_min)
                     i_dropped = su.qd_block_min(qd.select(area_min <= area_least, i_dropped, n_hull_max))
                 vertices = hull
-                for i_row in range(n_rows):
-                    i_k = i_row * block_dim + tid
+                for i_chunk_ in range(n_rows):
+                    i_k = i_chunk_ * block_dim + tid
                     row = su.qd_lane_slot_gather(vertices, qd.min(i_k + 1, n_hull_max - 1), block_dim)
                     if i_k >= i_dropped and i_k < n_kept - 1:
-                        su.qd_lane_local_set(hull, i_row, row, block_dim)
+                        su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
                 n_kept = n_kept - 1
             su.qd_lane_slot_write(hull, n_kept, point, tid, block_dim)
             n_result = n_kept + 1
@@ -1705,8 +1705,8 @@ def func_convex_polygon_select(
         spread_lane = gs.qd_float(-1.0)
         i_chord_lane = n_chords
         selected_lane = qd.Vector([-1, -1, -1, -1], dt=qd.i32)
-        for i_chord_ in range((n_chords + block_dim - 1) // block_dim):
-            i_chord = i_chord_ * block_dim + tid
+        for i_chunk_ in range((n_chords + block_dim - 1) // block_dim):
+            i_chord = i_chunk_ * block_dim + tid
             i = i_chord // n_points
             j = i_chord % n_points
             if j <= i:
@@ -1919,8 +1919,8 @@ def func_contact_mpr_terrain(
 
     # Bounds of the geom in the frame of the terrain, max corner then min corner, one support query per lane
     xyz_max_min = qd.Vector.zero(gs.qd_float, 6)
-    for i_dir_ in range((6 + block_dim - 1) // block_dim):
-        i_dir = i_dir_ * block_dim + tid
+    for i_chunk_ in range((6 + block_dim - 1) // block_dim):
+        i_dir = i_chunk_ * block_dim + tid
         extent = gs.qd_float(0.0)
         if i_dir < 6:
             i_axis = i_dir % 3
@@ -2401,8 +2401,8 @@ def func_contact_mpr_terrain(
                 sample_narrow = qd.Vector.zero(gs.qd_float, 3)
                 has_sample_narrow = 0
                 n_samples = n_dirs + qd.min(n_dirs, 1)
-                for i_dir_ in range((n_samples + block_dim - 1) // block_dim):
-                    i_dir = i_dir_ * block_dim + tid
+                for i_chunk_ in range((n_samples + block_dim - 1) // block_dim):
+                    i_dir = i_chunk_ * block_dim + tid
                     sample = qd.Vector.zero(gs.qd_float, 3)
                     has_sample = 0
                     sample_narrow = qd.Vector.zero(gs.qd_float, 3)
@@ -2477,8 +2477,8 @@ def func_contact_mpr_terrain(
                 extremes = qd.Matrix.zero(gs.qd_float, n_extreme_rows, 3)
                 has_extremes = qd.Vector.zero(gs.qd_int, n_extreme_rows)
                 n_extremes = 2 * n_dirs
-                for i_extreme_ in range((n_extremes + block_dim - 1) // block_dim):
-                    i_extreme = i_extreme_ * block_dim + tid
+                for i_chunk_ in range((n_extremes + block_dim - 1) // block_dim):
+                    i_extreme = i_chunk_ * block_dim + tid
                     angle = (i_extreme % N_DIRECTIONS) * (2.0 * qd.math.pi / N_DIRECTIONS) + DIRECTION_OFFSET
                     direction_plane = qd.cos(angle) * axis_0 + qd.sin(angle) * axis_1
                     extreme = qd.Vector.zero(gs.qd_float, 3)
@@ -2527,15 +2527,15 @@ def func_contact_mpr_terrain(
                 # The runs start where an extreme differs from the one before it, which each lane tells for its own,
                 # and the bit of each extreme in a mask of the starts places it in its outline.
                 extremes_is_start = qd.Vector.zero(gs.qd_int, n_extreme_rows)
-                for i_row in range(n_extreme_rows):
-                    i_extreme = i_row * block_dim + tid
+                for i_chunk_ in range(n_extreme_rows):
+                    i_extreme = i_chunk_ * block_dim + tid
                     i_first = i_extreme // N_DIRECTIONS * N_DIRECTIONS
                     i_prev = i_first + (i_extreme - i_first + N_DIRECTIONS - 1) % N_DIRECTIONS
                     extreme_prev = su.qd_lane_slot_gather(extremes, i_prev, block_dim)
-                    gap = su.qd_lane_local_get(extremes, i_row, block_dim) - extreme_prev
-                    is_start = su.qd_lane_local_get(has_extremes, i_row, block_dim) == 1
+                    gap = su.qd_lane_local_get(extremes, i_chunk_, block_dim) - extreme_prev
+                    is_start = su.qd_lane_local_get(has_extremes, i_chunk_, block_dim) == 1
                     is_start = is_start and gap.norm() > EPS * geom_pair_scale
-                    su.qd_lane_local_set(extremes_is_start, i_row, qd.cast(is_start, gs.qd_int), block_dim)
+                    su.qd_lane_local_set(extremes_is_start, i_chunk_, qd.cast(is_start, gs.qd_int), block_dim)
                 starts = qd.u32(0)
                 if qd.static(block_dim > 1):
                     starts = su.qd_block_ballot(extremes_is_start[0] == 1)
@@ -2555,9 +2555,9 @@ def func_contact_mpr_terrain(
                 n_piece_rows = qd.static((2 * n_piece_max + block_dim - 1) // block_dim)
                 outlines = qd.Matrix.zero(gs.qd_float, n_piece_rows, 3)
                 if qd.static(block_dim > 1):
-                    for i_row in range(n_piece_rows):
+                    for i_chunk_ in range(n_piece_rows):
                         # The extreme of a slot is that of the bit of its rank in the mask of its outline
-                        i_k = i_row * block_dim + tid
+                        i_k = i_chunk_ * block_dim + tid
                         i_outline = qd.min(i_k // n_piece_max, 1)
                         rank = i_k - i_outline * n_piece_max
                         is_slot = rank < n_outlines[i_outline]
@@ -2565,7 +2565,7 @@ def func_contact_mpr_terrain(
                         i_extreme = i_outline * N_DIRECTIONS + qd.select(is_slot, i_bit, 0)
                         extreme = su.qd_lane_slot_gather(extremes, i_extreme, block_dim)
                         if is_slot:
-                            su.qd_lane_local_set(outlines, i_row, extreme, block_dim)
+                            su.qd_lane_local_set(outlines, i_chunk_, extreme, block_dim)
                 else:
                     # The single lane writes each extreme starting a run at the slot of its rank among the starts
                     for i_extreme in range(2 * N_DIRECTIONS):
@@ -2592,11 +2592,11 @@ def func_contact_mpr_terrain(
                     x_lo, y_lo = gs.qd_float(1e30), gs.qd_float(1e30)
                     x_hi, y_hi = gs.qd_float(-1e30), gs.qd_float(-1e30)
                     footprint_radius = gs.qd_float(0.0)
-                    for i_row in range(n_piece_rows):
-                        i_k = i_row * block_dim + tid
+                    for i_chunk_ in range(n_piece_rows):
+                        i_k = i_chunk_ * block_dim + tid
                         n_outline = n_outlines[0] if i_k < n_piece_max else n_outlines[1]
                         if i_k < 2 * n_piece_max and i_k % n_piece_max < n_outline:
-                            point = su.qd_lane_local_get(outlines, i_row, block_dim)
+                            point = su.qd_lane_local_get(outlines, i_chunk_, block_dim)
                             point = point + (plane_best[3] - normal_0.dot(point)) * normal_0
                             x_lo = qd.min(x_lo, point[0])
                             x_hi = qd.max(x_hi, point[0])
@@ -2669,14 +2669,14 @@ def func_contact_mpr_terrain(
                             # The piece starts as the outline and each clip writes it into the other half of the
                             # buffer, which spares clearing and copying it at every clip
                             n_piece = n_outlines[i_outline]
-                            for i_row in range(n_piece_rows):
-                                i_k = i_row * block_dim + tid
+                            for i_chunk_ in range(n_piece_rows):
+                                i_k = i_chunk_ * block_dim + tid
                                 # Every lane gathers a slot, the rows past the outline included, so the slot stays in
                                 # the half of the outline for the buffer to hold it
                                 i_slot = i_outline * n_piece_max + qd.min(i_k, n_piece_max - 1)
                                 row = su.qd_lane_slot_gather(outlines, i_slot, block_dim)
                                 if i_k < n_piece:
-                                    su.qd_lane_local_set(pieces, i_row, row, block_dim)
+                                    su.qd_lane_local_set(pieces, i_chunk_, row, block_dim)
                             i_src = 0
                             is_deepest_in = i_outline == 1 and n_piece > 0 and has_deepest == 1
                             for i_e in range(n_clip + 1):
@@ -2749,13 +2749,13 @@ def func_contact_mpr_terrain(
                     depth_sum = gs.qd_float(0.0)
                     u_sum = gs.qd_float(0.0)
                     v_sum = gs.qd_float(0.0)
-                    for i_row in range(n_hull_rows):
-                        i_k = i_row * block_dim + tid
-                        hull_row = su.qd_lane_local_get(hull, i_row, block_dim)
+                    for i_chunk_ in range(n_hull_rows):
+                        i_k = i_chunk_ * block_dim + tid
+                        hull_row = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                         hull_offset = qd.Vector([hull_row[0], hull_row[1], hull_row[2]]) - origin
                         hull_uv = qd.Vector([hull_offset.dot(axis_0), hull_offset.dot(axis_1)])
-                        su.qd_lane_local_set(hull_plane, i_row, hull_uv, block_dim)
-                        su.qd_lane_local_set(hull_depths, i_row, hull_row[3], block_dim)
+                        su.qd_lane_local_set(hull_plane, i_chunk_, hull_uv, block_dim)
+                        su.qd_lane_local_set(hull_depths, i_chunk_, hull_row[3], block_dim)
                         if i_k < n_hull:
                             depth_sum = depth_sum + hull_row[3]
                             u_sum = u_sum + hull_uv[0]
@@ -2769,11 +2769,11 @@ def func_contact_mpr_terrain(
                     v_mean = (deepest_v + v_sum) / (n_hull + 1)
                     patch_offset_max = 0.5 * qd.abs(deepest_depth - depth_mean)
                     patch_radius_sq_max = (deepest_u - u_mean) ** 2 + (deepest_v - v_mean) ** 2
-                    for i_row in range(n_hull_rows):
-                        i_k = i_row * block_dim + tid
-                        hull_uv = su.qd_lane_local_get(hull_plane, i_row, block_dim)
+                    for i_chunk_ in range(n_hull_rows):
+                        i_k = i_chunk_ * block_dim + tid
+                        hull_uv = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
                         if i_k < n_hull:
-                            hull_depth = su.qd_lane_local_get(hull_depths, i_row, block_dim)
+                            hull_depth = su.qd_lane_local_get(hull_depths, i_chunk_, block_dim)
                             patch_offset_max = qd.max(patch_offset_max, 0.5 * qd.abs(hull_depth - depth_mean))
                             hull_radius_sq = (hull_uv[0] - u_mean) ** 2 + (hull_uv[1] - v_mean) ** 2
                             patch_radius_sq_max = qd.max(patch_radius_sq_max, hull_radius_sq)
@@ -2796,16 +2796,16 @@ def func_contact_mpr_terrain(
                     area_moment = qd.Vector.zero(gs.qd_float, 2)
                     corner_0 = su.qd_lane_slot_read(hull_plane, 0, block_dim)
                     depth_0 = qd.max(su.qd_lane_slot_read(hull_depths, 0, block_dim), 0.0)
-                    for i_row in range(n_hull_rows):
-                        i_k = i_row * block_dim + tid
-                        corner_1 = su.qd_lane_local_get(hull_plane, i_row, block_dim)
+                    for i_chunk_ in range(n_hull_rows):
+                        i_k = i_chunk_ * block_dim + tid
+                        corner_1 = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
                         corner_2 = su.qd_lane_slot_gather(hull_plane, (i_k + 1) % N_HULL, block_dim)
                         depth_2 = su.qd_lane_slot_gather(hull_depths, (i_k + 1) % N_HULL, block_dim)
                         if i_k >= 1 and i_k < n_hull - 1:
                             edge_1 = corner_1 - corner_0
                             edge_2 = corner_2 - corner_0
                             triangle_area = 0.5 * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
-                            depth_1 = qd.max(su.qd_lane_local_get(hull_depths, i_row, block_dim), 0.0)
+                            depth_1 = qd.max(su.qd_lane_local_get(hull_depths, i_chunk_, block_dim), 0.0)
                             depth_2 = qd.max(depth_2, 0.0)
                             depths_sum = depth_0 + depth_1 + depth_2
                             depths_moment = depth_0 * corner_0 + depth_1 * corner_1 + depth_2 * corner_2
@@ -2879,12 +2879,12 @@ def func_contact_mpr_terrain(
                 )
             if qd.static(block_dim > 1):
                 i_c_base = su.qd_block_shuffle(i_c_base, 0)
-        for i_row in range(candidates.n):
-            k = i_row * block_dim + tid
-            i_c = i_c_base + k
-            if k < n_candidates and i_c < collider_info.max_raw_contacts[None]:
+        for i_chunk_ in range(candidates.n):
+            i_c_ = i_chunk_ * block_dim + tid
+            i_c = i_c_base + i_c_
+            if i_c_ < n_candidates and i_c < collider_info.max_raw_contacts[None]:
                 # The candidates stand in the frame of the terrain
-                candidate = su.qd_lane_local_get(candidates, i_row, block_dim)
+                candidate = su.qd_lane_local_get(candidates, i_chunk_, block_dim)
                 normal_world = gu.qd_transform_by_quat(qd.Vector([candidate[3], candidate[4], candidate[5]]), gb_quat)
                 contact_pos_world = (
                     gu.qd_transform_by_quat(qd.Vector([candidate[0], candidate[1], candidate[2]]), gb_quat) + gb_pos
