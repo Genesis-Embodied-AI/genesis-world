@@ -677,8 +677,6 @@ class Mesh(RBC, serialization.SerializationMixin):
             case gs.options.morphs.Sphere():
                 tmesh = mu.create_sphere(radius=morph.radius)
             case gs.options.morphs.Capsule():
-                # The default tessellation crowds tiny triangles at the poles, whose tetrahedra make explicit FEM diverge at
-                # time steps a sphere of the same size withstands.
                 tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height, count=(16, 16))
             case gs.options.morphs.Ellipsoid():
                 tmesh = mu.create_ellipsoid(radii=morph.radii)
