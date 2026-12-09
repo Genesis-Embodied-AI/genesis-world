@@ -731,7 +731,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                     use_atomic=qd.static(rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL),
                                     errno=errno,
                                 )
-                                if i_c >= collider_info.max_candidate_contacts[None]:
+                                if i_c >= collider_info.max_raw_contacts[None]:
                                     i_c = -1
                             if qd.static(block_dim > 1):
                                 i_c = su.qd_block_shuffle(i_c, 0)
@@ -784,7 +784,7 @@ def func_add_polytope_vertex_contacts_sdf(
                             errno=errno,
                         )
                     i_c_base = su.qd_block_shuffle(i_c_base, 0)
-                    max_contacts = collider_info.max_candidate_contacts[None]
+                    max_contacts = collider_info.max_raw_contacts[None]
                     # The contacts take the reserved slots in the order of the slots of their verts
                     n_emitted_before = 0
                     for i_k in range(N_SLOTS):
@@ -2040,8 +2040,8 @@ def func_contact_mpr_terrain(
         # func_reduce_contacts_by_wrench). They fill one row per lane of a 32-lane block, the size of a warp, which
         # keeps them in registers on GPU, and hold a patch more than the contacts of the pair whatever their number.
         # The capacity is the same on every backend, so that every backend reduces them at the same passes.
-        n_candidates_max = qd.static(max(32, n_max + N_PATCH_MAX + 1))
-        candidates = qd.Matrix.zero(gs.qd_float, (n_candidates_max + block_dim - 1) // block_dim, 7)
+        max_candidates = qd.static(max(32, n_max + N_PATCH_MAX + 1))
+        candidates = qd.Matrix.zero(gs.qd_float, (max_candidates + block_dim - 1) // block_dim, 7)
         n_candidates = 0
         # A search finds the same contact with every prism, the kept contacts only filtering some out, so running MPR on
         # every prism at every search would repeat the same detections. Each lane holds instead the deepest contacts of
@@ -2864,7 +2864,7 @@ def func_contact_mpr_terrain(
             # a choice made patch after patch could not balance against each other. It runs once the search ends, and
             # before the candidates of another patch would overflow their buffer, its contacts then competing with
             # those of the patches that follow.
-            is_full = n_candidates > n_candidates_max - (N_PATCH_MAX + 1)
+            is_full = n_candidates > max_candidates - (N_PATCH_MAX + 1)
             if n_candidates > n_max and (is_full or not is_searching):
                 n_candidates = func_reduce_contacts_by_wrench(tid, n_candidates, n_max, candidates, tol, block_dim)
             if not is_searching:
@@ -2882,7 +2882,7 @@ def func_contact_mpr_terrain(
         for i_row in range(candidates.n):
             k = i_row * block_dim + tid
             i_c = i_c_base + k
-            if k < n_candidates and i_c < collider_info.max_candidate_contacts[None]:
+            if k < n_candidates and i_c < collider_info.max_raw_contacts[None]:
                 # The candidates stand in the frame of the terrain
                 candidate = su.qd_lane_local_get(candidates, i_row, block_dim)
                 normal_world = gu.qd_transform_by_quat(qd.Vector([candidate[3], candidate[4], candidate[5]]), gb_quat)
@@ -5081,12 +5081,12 @@ def _func_multicontact_write(
     if n_con > 0:
         # Non-atomic pre-check to avoid reserving slots we cannot fill. A rare race between the read and the
         # atomic_add below may still overshoot; in that case we write only the contacts that fit and set errno.
-        max_candidate_contacts = collider_info.max_candidate_contacts[None]
-        if collider_state.n_contacts[i_b] + n_con > max_candidate_contacts:
+        max_raw_contacts = collider_info.max_raw_contacts[None]
+        if collider_state.n_contacts[i_b] + n_con > max_raw_contacts:
             errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_COLLISION_PAIRS
         else:
             start_idx = qd.atomic_add(collider_state.n_contacts[i_b], n_con)
-            n_con = qd.math.clamp(max_candidate_contacts - start_idx, 0, n_con)
+            n_con = qd.math.clamp(max_raw_contacts - start_idx, 0, n_con)
             if n_con == 0:
                 errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_COLLISION_PAIRS
             for i in range(n_con):
@@ -5441,7 +5441,7 @@ def func_narrowphase_contact0(
     n_envs = collider_state.n_broad_pairs.shape[0]
     n_chunks = (collider_config.gpu_cores + n_envs - 1) // n_envs
     _grid_size = n_envs * n_chunks
-    max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
+    max_broad_pairs = collider_state.broad_pairs.shape[0]
 
     # The queue the loop below fills is emptied first. The top-level loops of a kernel run in order, so the reset
     # costs no launch of its own
@@ -5462,8 +5462,8 @@ def func_narrowphase_contact0(
             if i_pair_idx >= pair_end:
                 break
 
-            i_ga = collider_state.broad_collision_pairs[i_pair_idx, i_b][0]
-            i_gb = collider_state.broad_collision_pairs[i_pair_idx, i_b][1]
+            i_ga = collider_state.broad_pairs[i_pair_idx, i_b][0]
+            i_gb = collider_state.broad_pairs[i_pair_idx, i_b][1]
 
             if not (
                 dyn_info.geoms.is_convex[i_ga]
@@ -5694,9 +5694,9 @@ def func_narrow_phase_convex_vs_convex(
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        for i_pair in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_collision_pairs.shape[0])):
-            i_ga = collider_state.broad_collision_pairs[i_pair, i_b][0]
-            i_gb = collider_state.broad_collision_pairs[i_pair, i_b][1]
+        for i_pair in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs.shape[0])):
+            i_ga = collider_state.broad_pairs[i_pair, i_b][0]
+            i_gb = collider_state.broad_pairs[i_pair, i_b][1]
 
             if (
                 dyn_info.geoms.is_convex[i_ga]
@@ -5987,9 +5987,9 @@ def func_narrow_phase_convex_specializations(
     _B = collider_state.active_buffer.shape[1]
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        for i_pair in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_collision_pairs.shape[0])):
-            i_ga = collider_state.broad_collision_pairs[i_pair, i_b][0]
-            i_gb = collider_state.broad_collision_pairs[i_pair, i_b][1]
+        for i_pair in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs.shape[0])):
+            i_ga = collider_state.broad_pairs[i_pair, i_b][0]
+            i_gb = collider_state.broad_pairs[i_pair, i_b][1]
 
             if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.BOX:
                 func_plane_box_contact(
@@ -6048,7 +6048,7 @@ def func_narrow_phase_any_vs_terrain(
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
         _B = collider_state.active_buffer.shape[1]
-        max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
+        max_broad_pairs = collider_state.broad_pairs.shape[0]
         n_threads = collider_state.prism.shape[1]
 
         # The top-level loops of a kernel run in order, so the reset costs no launch of its own
@@ -6059,8 +6059,8 @@ def func_narrow_phase_any_vs_terrain(
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_b, i_pair in qd.ndrange(_B, max_broad_pairs):
             if i_pair < collider_state.n_broad_pairs[i_b]:
-                i_ga = collider_state.broad_collision_pairs[i_pair, i_b][0]
-                i_gb = collider_state.broad_collision_pairs[i_pair, i_b][1]
+                i_ga = collider_state.broad_pairs[i_pair, i_b][0]
+                i_gb = collider_state.broad_pairs[i_pair, i_b][1]
                 if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
                     # The terrain is detected against the convex hull of the other geom, which would fill the cavities
                     # of a non-convex geom
@@ -6136,7 +6136,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
         _B = collider_state.active_buffer.shape[1]
-        max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
+        max_broad_pairs = collider_state.broad_pairs.shape[0]
         n_chunks = qd.max(qd.min((8 * collider_config.gpu_cores // BLOCK_DIM + _B - 1) // _B, max_broad_pairs), 1)
         qd.loop_config(
             name="narrowphase_nonconvex",
@@ -6150,8 +6150,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
             i_chunk = i_b_chunk // _B
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_collision_pairs[i_pair, i_b][0]
-                i_gb = collider_state.broad_collision_pairs[i_pair, i_b][1]
+                i_ga = collider_state.broad_pairs[i_pair, i_b][0]
+                i_gb = collider_state.broad_pairs[i_pair, i_b][1]
                 if (
                     not (dyn_info.geoms.is_convex[i_ga] and dyn_info.geoms.is_convex[i_gb])
                     and dyn_info.geoms.type[i_gb] != gs.GEOM_TYPE.TERRAIN

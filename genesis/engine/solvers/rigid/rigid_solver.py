@@ -430,13 +430,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.register_errors(
             self._errno,
             {
-                RigidErrorCode.OVERFLOW_CANDIDATE_CONTACTS: lambda: (
-                    "Exceeding max number of broad phase candidate contact pairs "
-                    f"({collider_info.max_collision_pairs_broad[None]}). Please increase the value of "
+                RigidErrorCode.OVERFLOW_BROAD_PAIRS: lambda: (
+                    "Exceeding max number of geom pairs whose bounding boxes overlap "
+                    f"({collider_info.max_broad_pairs[None]}). Please increase the value of "
                     f"{type(self).__name__}'s option 'multiplier_collision_broad_phase'."
                 ),
                 RigidErrorCode.OVERFLOW_COLLISION_PAIRS: lambda: (
-                    f"Exceeding max number of candidate contact points ({collider_info.max_candidate_contacts[None]}). "
+                    f"Exceeding max number of contact points before pruning ({collider_info.max_raw_contacts[None]}). "
                     f"Please increase the value of {type(self).__name__}'s option 'max_collision_pairs'."
                 ),
                 RigidErrorCode.OVERFLOW_CONTACTS: lambda: (

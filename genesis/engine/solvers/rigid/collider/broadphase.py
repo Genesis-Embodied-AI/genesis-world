@@ -81,17 +81,17 @@ def func_collision_clear(
     rigid_config: qd.template(),
     collider_config: qd.template(),
 ):
-    """Clear the contacts and the candidate link pairs of every environment, and fit the bounding box of every link.
+    """Clear the contacts and the broad link pairs of every environment, and fit the bounding box of every link.
 
-    The contact cache of the candidate pairs of the last broad phase whose bounding boxes no longer overlap is cleared
-    too. The narrow phase writes the cache of the candidate pairs alone, so a pair holding a cached normal was a
-    candidate of the last broad phase. Clearing those that left the overlap makes a later re-contact cold, at a cost
-    scaling with the candidate count instead of the valid pair count. Every chunk of an environment reads its candidate
-    geom pairs, so their count is reset by the link sweep that follows.
+    The contact cache of the broad pairs of the last broad phase whose bounding boxes no longer overlap is cleared too.
+    The narrow phase writes the cache of the broad pairs alone, so a pair holding a cached normal was a broad pair of
+    the last broad phase. Clearing those that left the overlap makes a later re-contact cold, at a cost scaling with the
+    broad pair count instead of the valid pair count. Every chunk of an environment reads its broad pairs, so their
+    count is reset by the link sweep that follows.
     """
     _B = collider_state.n_contacts.shape[0]
     n_links = dyn_info.links.geom_start.shape[0]
-    max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
+    max_broad_pairs = collider_state.broad_pairs.shape[0]
 
     # The pairs and links of an env are split over chunks so that the GPU cores are kept busy whatever the env count,
     # as in func_narrowphase_contact0, the first chunk clearing the contacts of the env
@@ -106,8 +106,8 @@ def func_collision_clear(
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_collision_pairs[i_pair_, i_b][0]
-                i_gb = collider_state.broad_collision_pairs[i_pair_, i_b][1]
+                i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
+                i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
                     i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -145,7 +145,7 @@ def func_add_broad_link_pair(
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
 ):
-    """Record a link pair as a candidate of an environment when it is valid and the boxes of its links overlap."""
+    """Record a link pair as a broad link pair of an environment when it is valid and the boxes of its links overlap."""
     i_lp = collider_info.link_pair_idx[i_la, i_lb]
     if i_lp != -1:
         is_link_aabbs_overlapping = not (
@@ -262,7 +262,7 @@ def _func_broad_phase_links_all_vs_all(
 
     qd.loop_config(name="traverse_valid_links", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_lp, i_b in qd.ndrange(n_valid_link_pairs, _B, axes=qd.static(eoa(dyn_state.geoms.pos))):
-        # See func_collision_clear. No geom pair is ever a candidate when no link pair is valid.
+        # See func_collision_clear. No geom pair is ever a broad pair when no link pair is valid.
         if i_lp == 0:
             collider_state.n_broad_pairs[i_b] = 0
         link_pair = collider_info.valid_link_pairs[i_lp]
@@ -290,15 +290,13 @@ def func_broad_phase_geoms(
     rigid_config: qd.template(),
     errno: qd.Tensor,
 ):
-    """Find the geom pairs whose boxes overlap under the candidate link pairs of every environment.
+    """Find the geom pairs whose boxes overlap under the broad link pairs of every environment.
 
-    Each geom of the outer link of a candidate pair, the link holding the most geoms, is tested against the box of the
+    Each geom of the outer link of a broad link pair, the link holding the most geoms, is tested against the box of the
     inner link first, then against each geom of the inner link, so the work spreads over the geoms of the larger link.
     """
     qd.loop_config(name="traverse_link_pairs_geoms", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_g, i_b in qd.ndrange(
-        *dyn_state.geoms.aabb_min.shape, axes=qd.static(eoa(collider_state.broad_collision_pairs))
-    ):
+    for i_g, i_b in qd.ndrange(*dyn_state.geoms.aabb_min.shape, axes=qd.static(eoa(collider_state.broad_pairs))):
         i_l = dyn_info.geoms.link_idx[i_g]
         for i_lp_ in range(collider_state.n_broad_link_pairs[i_b]):
             i_lp = collider_state.broad_link_pairs[i_lp_, i_b]
@@ -320,12 +318,12 @@ def func_broad_phase_geoms(
                             if dyn_info.geoms.type[i_ga] > dyn_info.geoms.type[i_gb]:
                                 i_ga, i_gb = i_gb, i_ga
                             if func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
-                                n_broad = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
-                                if n_broad < collider_info.max_collision_pairs_broad[None]:
-                                    collider_state.broad_collision_pairs[n_broad, i_b][0] = i_ga
-                                    collider_state.broad_collision_pairs[n_broad, i_b][1] = i_gb
+                                i_pair = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
+                                if i_pair < collider_info.max_broad_pairs[None]:
+                                    collider_state.broad_pairs[i_pair, i_b][0] = i_ga
+                                    collider_state.broad_pairs[i_pair, i_b][1] = i_gb
                                 else:
-                                    errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_CANDIDATE_CONTACTS
+                                    errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_BROAD_PAIRS
 
 
 @qd.func

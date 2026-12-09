@@ -17,7 +17,7 @@ class RigidErrorCode(ErrorCode):
     """The error flags of the rigid solver, its collider and its constraint solver (see 'Solver.register_errors')."""
 
     OVERFLOW_COLLISION_PAIRS = auto()
-    OVERFLOW_CANDIDATE_CONTACTS = auto()
+    OVERFLOW_BROAD_PAIRS = auto()
     OVERFLOW_CONTACTS = auto()
     UNSUPPORTED_COLLISION_PAIR = auto()
     INVALID_CONTACT_NAN = auto()

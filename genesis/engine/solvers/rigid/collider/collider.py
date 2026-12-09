@@ -231,7 +231,7 @@ class Collider:
 
         # Compute collision pairs and algorithm flags in a single pass
         (
-            self._n_possible_pairs,
+            self._n_valid_geom_pairs,
             self._collision_pair_idx,
             self._valid_collision_pairs,
             has_terrain,
@@ -291,7 +291,7 @@ class Collider:
         link_pair_idx[valid_link_pairs[:, 0], valid_link_pairs[:, 1]] = np.arange(n_valid_link_pairs, dtype=gs.np_int)
         link_pair_idx[valid_link_pairs[:, 1], valid_link_pairs[:, 0]] = np.arange(n_valid_link_pairs, dtype=gs.np_int)
 
-        max_collision_pairs = min(self._solver.max_collision_pairs, self._n_possible_pairs)
+        max_collision_pairs = min(self._solver.max_collision_pairs, self._n_valid_geom_pairs)
         # The worst case fills the pair budget with the pairs of largest cap. The two vertex scans of a nonconvex pair
         # share its cap: the second one only displaces the least-penetrating contact once the pair is full.
         is_terrain_pair = (self._geoms_type[self._valid_collision_pairs] == gs.GEOM_TYPE.TERRAIN).any(axis=1)
@@ -300,17 +300,17 @@ class Collider:
             (self.collider_config.n_contacts_per_nonconvex_pair, self.collider_config.n_contacts_per_terrain_pair),
             self.collider_config.n_contacts_per_convex_pair,
         )
-        max_candidate_contacts = int(np.sort(pairs_n_contacts)[::-1][:max_collision_pairs].sum())
-        # The broad phase reports each possible pair at most once per environment
-        max_collision_pairs_broad = min(
-            max_collision_pairs * self._solver._options.multiplier_collision_broad_phase, self._n_possible_pairs
+        max_raw_contacts = int(np.sort(pairs_n_contacts)[::-1][:max_collision_pairs].sum())
+        # The broad phase reports each valid geom pair at most once per environment
+        max_broad_pairs = min(
+            max_collision_pairs * self._solver._options.multiplier_collision_broad_phase, self._n_valid_geom_pairs
         )
 
         # The constraint solver only sees the contacts surviving link-pair pruning, roughly the support polygon of each
         # link pair, so its budget caps a link pair at _prune_max_contacts_per_link_pair points. A conforming patch is
         # left unpruned and can exceed it, which halts the simulation with a request to increase 'max_contacts'. The
         # floor keeps that risk away from small scenes, where the cap would save no meaningful memory.
-        max_contacts = max_candidate_contacts
+        max_contacts = max_raw_contacts
         if (
             self.collider_config.has_prunable_contacts
             and not self._solver._requires_grad
@@ -325,13 +325,13 @@ class Collider:
             max_contacts_pruned_total = max(int(max_contacts_pruned.sum()), self._prune_max_contacts_floor)
             max_contacts = min(max_contacts, max_contacts_pruned_total)
 
-        # The option 'max_contacts' replaces the post-pruning budget, capped by the candidate budget. It is resolved in
-        # place, since the constraint solver reads it.
+        # The option 'max_contacts' replaces the post-pruning budget, capped by the raw-contact budget. It is resolved
+        # in place, since the constraint solver reads it.
         options = self._solver._options
         if options.max_contacts is None:
             options.max_contacts = max_contacts
         else:
-            options.max_contacts = min(options.max_contacts, max_candidate_contacts)
+            options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
         terrain_hf_shape = (1, 1)
         for geom in self._solver.geoms:
@@ -352,8 +352,8 @@ class Collider:
                 terrain_cols=terrain_hf_shape[1],
             ),
             values=dict(
-                max_candidate_contacts=max_candidate_contacts,
-                max_collision_pairs_broad=max_collision_pairs_broad,
+                max_raw_contacts=max_raw_contacts,
+                max_broad_pairs=max_broad_pairs,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
                 mc_perturbation=self._mc_perturbation,
@@ -397,9 +397,9 @@ class Collider:
                 envs=self._solver.n_envs_,
                 links=self._solver.n_links_,
                 valid_link_pairs=n_valid_link_pairs,
-                possible_pairs=self._n_possible_pairs,
-                broad_pairs=max_collision_pairs_broad,
-                candidate_contacts=max_candidate_contacts,
+                valid_geom_pairs=self._n_valid_geom_pairs,
+                broad_pairs=max_broad_pairs,
+                raw_contacts=max_raw_contacts,
                 nonconvex_pair_contacts=self.collider_config.n_contacts_per_nonconvex_pair,
                 contact_slots=1 if self._solver._options.enable_contact_patch else 5,
                 terrain_threads=self._n_terrain_threads,
@@ -438,7 +438,7 @@ class Collider:
         For each pair of geoms, determine if they can collide based on their properties and the solver configuration.
         Pairs that are already colliding at the initial configuration (qpos0) are filtered out with a warning.
 
-        Returns (n_possible_pairs, collision_pair_idx, pair_flags) where pair_flags is a dict of booleans
+        Returns (n_valid_geom_pairs, collision_pair_idx, pair_flags) where pair_flags is a dict of booleans
         for has_terrain, has_convex_specialization, has_nonconvex_nonterrain.
         """
         # Links whose contact is handled by an external solver (e.g. IPC) are excluded from GJK collision.
@@ -661,11 +661,11 @@ class Collider:
 
         # --- Build collision_pair_idx, valid pairs list, and count ---
         valid_indices = np.where(valid)[0]
-        n_possible_pairs = len(valid_indices)
+        n_valid_geom_pairs = len(valid_indices)
         # Symmetric, so a pair finds its index in whichever order it comes (see func_broad_phase_geoms)
         collision_pair_idx = np.full((n_geoms, n_geoms), fill_value=-1, dtype=gs.np_int)
-        collision_pair_idx[row[valid_indices], col[valid_indices]] = np.arange(n_possible_pairs, dtype=gs.np_int)
-        collision_pair_idx[col[valid_indices], row[valid_indices]] = np.arange(n_possible_pairs, dtype=gs.np_int)
+        collision_pair_idx[row[valid_indices], col[valid_indices]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
+        collision_pair_idx[col[valid_indices], row[valid_indices]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
 
         valid_collision_pairs = np.stack([row[valid_indices], col[valid_indices]], axis=1).astype(gs.np_int)
 
@@ -733,7 +733,7 @@ class Collider:
             )
 
         return (
-            n_possible_pairs,
+            n_valid_geom_pairs,
             collision_pair_idx,
             valid_collision_pairs,
             has_any_vs_terrain,
@@ -812,7 +812,7 @@ class Collider:
         verts_spatial_grid.geoms_inv_cell_size.from_numpy(geoms_inv_cell_size)
 
     def _init_collision_pair_idx(self, collision_pair_idx):
-        if self._n_possible_pairs == 0:
+        if self._n_valid_geom_pairs == 0:
             self.collider_info.collision_pair_idx.fill(-1)
             return
         self.collider_info.collision_pair_idx.from_numpy(collision_pair_idx)
@@ -942,7 +942,7 @@ class Collider:
             self._solver.rigid_config,
             self.collider_config,
             self.gjk.gjk_config,
-            self._n_possible_pairs > 0,
+            self._n_valid_geom_pairs > 0,
             self._use_split_narrowphase,
             self._use_coop_dedup,
             self._solver._errno,
@@ -1056,7 +1056,7 @@ class Collider:
 
             for key, data in zip(keys, fields):
                 if not is_padded:
-                    # data shape is (n_envs_, max_candidate_contacts) for scalars, with a trailing 3 axis for vectors.
+                    # data shape is (n_envs_, max_raw_contacts) for scalars, with a trailing 3 axis for vectors.
                     gidx = gather_idx_vec if data.dim() == 3 else gather_idx_flat
                     data = data.gather(dim=1, index=gidx)
                     if pad_mask is not None:
@@ -1118,8 +1118,8 @@ class Collider:
             fout = fout.reshape((nb, n_contacts_max, n_floats))
             if padded:
                 # Widen from the live count to the fixed capacity the zero-copy path returns (contact buffers are
-                # sized max(max_candidate_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
-                capacity = max(self.collider_info.max_candidate_contacts[None], 1)
+                # sized max(max_raw_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
+                capacity = max(self.collider_info.max_raw_contacts[None], 1)
                 if to_torch:
                     iout_full = torch.full((nb, capacity, 4), -1, dtype=gs.tc_int, device=gs.device)
                     fout_full = torch.zeros((nb, capacity, n_floats), dtype=gs.tc_float, device=gs.device)
@@ -1245,18 +1245,18 @@ def func_detection(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
-    has_possible_pairs: qd.template(),
+    has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
     coop_dedup: qd.template(),
     errno: qd.Tensor,
 ):
     """Run the broad phase, the narrow phase and the contact pruning on the geom boxes of the forward kinematics.
 
-    has_possible_pairs is False when no geom pair can collide, in which case nothing runs. split_narrowphase runs the
+    has_valid_geom_pairs is False when no geom pair can collide, in which case nothing runs. split_narrowphase runs the
     convex narrow phase as a contact 0 pass followed by a multi-contact pass, on their own scratch states. coop_dedup
     prunes the contacts cooperatively.
     """
-    if qd.static(has_possible_pairs):
+    if qd.static(has_valid_geom_pairs):
         func_broad_phase(
             dyn_state,
             collider_state,
@@ -1387,7 +1387,7 @@ def kernel_detection(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
-    has_possible_pairs: qd.template(),
+    has_valid_geom_pairs: qd.template(),
     split_narrowphase: qd.template(),
     coop_dedup: qd.template(),
     errno: qd.Tensor,
@@ -1414,7 +1414,7 @@ def kernel_detection(
         rigid_config=rigid_config,
         collider_config=collider_config,
         gjk_config=gjk_config,
-        has_possible_pairs=has_possible_pairs,
+        has_valid_geom_pairs=has_valid_geom_pairs,
         split_narrowphase=split_narrowphase,
         coop_dedup=coop_dedup,
         errno=errno,

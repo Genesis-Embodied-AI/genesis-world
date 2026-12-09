@@ -1884,22 +1884,22 @@ def test_contact_pruning_degenerated_hull(model_name, xml_path, show_viewer):
 @pytest.mark.parametrize(
     "scene_kind, max_collision_pairs, max_contacts, error_pattern, is_warned_by_build",
     [
-        # Post-pruning contact budget overflow, with the candidate buffer large enough (2x margin) that it cannot
+        # Post-pruning contact budget overflow, with the raw-contact buffer large enough (2x margin) that it cannot
         # trip first. The automatic budget resolves to 32 contact points per link pair floored at 512, far below
         # what the bowls produce once they pile up. Its phase is left unpinned: the coincident bowls put the contact
         # count of the step taken by the build close to the budget, on either side depending on rounding.
         pytest.param(
             "bowls", 1_000, None, "max number of post-pruning contact points", None, marks=pytest.mark.required
         ),
-        # Candidate contact buffer overflow. The explicit contact budget is clamped down to the buffer size, so only
+        # Raw-contact buffer overflow. The explicit contact budget is clamped down to the buffer size, so only
         # the buffer itself can overflow. Its phase is left unpinned, for the same reason as above. Debug mode is
-        # forced, as fast-math moves the candidate count of the steps after the build across the buffer size.
+        # forced, as fast-math moves the raw-contact count of the steps after the build across the buffer size.
         pytest.param(
-            "bowls", 150, 1_000, "max number of candidate contact points", None, marks=pytest.mark.debug(True)
+            "bowls", 150, 1_000, "max number of contact points before pruning", None, marks=pytest.mark.debug(True)
         ),
-        # Broad phase candidate pair overflow on the step taken by the build, the bowls starting fully overlapping.
+        # Broad pair overflow on the step taken by the build, the bowls starting fully overlapping.
         pytest.param(
-            "bowls", 20, None, "max number of broad phase candidate contact pairs", True, marks=pytest.mark.required
+            "bowls", 20, None, "max number of geom pairs whose bounding boxes overlap", True, marks=pytest.mark.required
         ),
         # Buffers large enough for the whole pile: no overflow at all. Both values keep a 2x margin over the peaks
         # reached within the stepped window (about 500 colliding geom pairs and 1040 post-pruning contact points).
@@ -1984,7 +1984,7 @@ def test_num_contact_overflow(
         expected_max_contacts = max(32 * n_link_pairs, 512)
     else:
         expected_max_contacts = max_contacts
-    expected_max_contacts = min(expected_max_contacts, int(collider_info.max_candidate_contacts[None]))
+    expected_max_contacts = min(expected_max_contacts, int(collider_info.max_raw_contacts[None]))
     assert int(collider_info.max_contacts[None]) == expected_max_contacts
     expected_len_constraints = (
         4 * expected_max_contacts

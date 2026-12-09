@@ -207,7 +207,7 @@ def _kernel_compute_contact_areas(
     collider_state: ColliderState,
     eps: float,
 ):
-    # contact_area shape (n_c_max, n_batches). scratch (n_batches, n_c_max, len(_ScratchIdx)).
+    # contact_area shape (max_raw_contacts, n_batches). scratch (n_batches, max_raw_contacts, len(_ScratchIdx)).
     n_batches = contact_area.shape[1]
     for i_b in range(n_batches):
         n_c = collider_state.n_contacts[i_b]
@@ -302,7 +302,7 @@ def _kernel_contact_heat(
     dt: float,
     eps: float,
 ):
-    # contact_area shape (n_c_max, n_batches)
+    # contact_area shape (max_raw_contacts, n_batches)
     n_batches = output.shape[-1]
     n_sensors = links_idx.shape[0]
     use_link_temps = link_temps.shape[0] > 0
@@ -660,12 +660,12 @@ class TemperatureGridSensor(
         )
 
         # Contact area buffers
-        n_c_max = int(solver.collider.collider_info.max_candidate_contacts[None])
+        max_raw_contacts = int(solver.collider.collider_info.max_raw_contacts[None])
         self._shared_metadata.contact_area_buffer = torch.zeros(
-            (n_c_max, solver.n_envs_), device=gs.device, dtype=gs.tc_float
+            (max_raw_contacts, solver.n_envs_), device=gs.device, dtype=gs.tc_float
         )
         self._shared_metadata.contact_area_scratch = torch.empty(
-            (solver.n_envs_, n_c_max, len(_ScratchIdx)), device=gs.device, dtype=gs.tc_float
+            (solver.n_envs_, max_raw_contacts, len(_ScratchIdx)), device=gs.device, dtype=gs.tc_float
         )
 
     def _get_return_format(self) -> tuple[int, ...]:

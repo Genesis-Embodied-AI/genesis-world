@@ -513,7 +513,7 @@ def func_add_contact(
         errno=errno,
     )
     i_c_added = -1
-    if i_c < collider_info.max_candidate_contacts[None]:
+    if i_c < collider_info.max_raw_contacts[None]:
         i_c_added = i_c
         func_set_contact(
             i_ga,
@@ -552,7 +552,7 @@ def func_reserve_contacts(
         i_c = qd.atomic_add(collider_state.n_contacts[i_b], n_contacts)
     else:
         i_c = collider_state.n_contacts[i_b]
-    if i_c + n_contacts <= collider_info.max_candidate_contacts[None]:
+    if i_c + n_contacts <= collider_info.max_raw_contacts[None]:
         if not qd.static(use_atomic):
             collider_state.n_contacts[i_b] = i_c + n_contacts
     else:
@@ -624,7 +624,7 @@ def func_add_diff_contact_input(
     collider_info: ColliderInfo,
 ):
     i_c = collider_state.n_contacts[i_b]
-    if i_c < collider_info.max_candidate_contacts[None]:
+    if i_c < collider_info.max_raw_contacts[None]:
         collider_state.diff_contact_input.geom_a[i_c, i_b] = i_ga
         collider_state.diff_contact_input.geom_b[i_c, i_b] = i_gb
         collider_state.diff_contact_input.local_pos1_a[i_c, i_b] = gjk_state.diff_contact_input.local_pos1_a[i_d, i_b]
@@ -810,7 +810,7 @@ def func_wrench_transfer(
 def func_reduce_contacts_by_wrench(
     tid: int,
     n_con: int,
-    n_con_max: int,
+    max_contacts_kept: int,
     contacts: qd.template(),
     length_tolerance: float,
     block_dim: qd.template(),
@@ -818,11 +818,11 @@ def func_reduce_contacts_by_wrench(
     """Remove the contacts whose removal loses the least wrench, down to a cap.
 
     The contacts are the rows of a buffer spread over the lanes of a block (see su.qd_lane_vector_get), each holding the
-    position, the unit normal and the depth of a contact. Past 'n_con_max', the contact whose removal loses the least
-    goes next, its force carried by one or two of the contacts around it (see func_wrench_transfer): the least change of
-    the total wrench of the contacts removed so far, relative to the extent of the support of all the contacts along
-    each direction but never below 'length_tolerance', and the least depth that those miss, relative to the deepest
-    contact. The contacts left keep their order at the front of the buffer, and their number is returned.
+    position, the unit normal and the depth of a contact. Past 'max_contacts_kept', the contact whose removal loses the
+    least goes next, its force carried by one or two of the contacts around it (see func_wrench_transfer): the least
+    change of the total wrench of the contacts removed so far, relative to the extent of the support of all the contacts
+    along each direction but never below 'length_tolerance', and the least depth that those miss, relative to the
+    deepest contact. The contacts left keep their order at the front of the buffer, and their number is returned.
 
     The contacts left withstand the wrenches that all of them did as closely as their number allows. The total wrench
     pairs the removals whose changes cancel, the two ends of a line of contact say, so that the contacts left stay
@@ -858,7 +858,7 @@ def func_reduce_contacts_by_wrench(
     # stands for none, a finite sentinel under fast math.
     costs = qd.Vector([1e30] * n_rows, dt=gs.qd_float)
     changes = qd.Matrix.zero(gs.qd_float, n_rows, 6)
-    is_reducing = n_con > n_con_max
+    is_reducing = n_con > max_contacts_kept
     # The loop runs over the capacity of the buffer rather than over 'n_con', which it decrements: Metal reads a bound
     # set from a local that the loop then changes at its latest value, so that a loop over 'n_con' stops halfway
     for _ in range(n_rows * block_dim):
@@ -941,7 +941,7 @@ def func_reduce_contacts_by_wrench(
                     row = su.qd_lane_slot_read(contacts, k + 1, block_dim)
                     su.qd_lane_slot_write(contacts, k, row, tid, block_dim)
                 n_con = n_con - 1
-                is_reducing = n_con > n_con_max
+                is_reducing = n_con > max_contacts_kept
     return n_con
 
 
@@ -1566,7 +1566,7 @@ def func_clamp_prune_contacts(
     contact_data.X[contact_sort_idx[i_col, i_b], i_b]. The physical layout of contact_data is left intact.
 
     Phases per env (gated at compile time by collider_config):
-    - Always: clamp n_contacts to max_candidate_contacts; initialise contact_sort_idx to the identity.
+    - Always: clamp n_contacts to max_raw_contacts; initialise contact_sort_idx to the identity.
     - If has_prunable_contacts and not requires_grad: prune redundant contacts via 2D convex hull on the
       contact-patch plane (skipped at runtime when contact_pruning_tolerance is 0). Drops are realised by compacting
       contact_sort_idx rather than contact_data.
@@ -1586,7 +1586,7 @@ def func_clamp_prune_contacts(
     dimensionless slop fraction:
       max |out-of-plane offset| / in-plane radius <= tol.
 
-    Phases (per env, scratch sized to max_candidate_contacts):
+    Phases (per env, scratch sized to max_raw_contacts):
     1. Group by canonical link-pair: heapsort ``contact_sort_idx`` by (min_link, max_link), then each bucket by the
        intrinsic data of its contacts (see CONTACT_ORDER), then group each bucket into patches.
     2. Per patch of >= 3 contacts: compute mean normal (folded to a common hemisphere). Check depth coplanarity of
@@ -1595,7 +1595,7 @@ def func_clamp_prune_contacts(
     3. Compact: squeeze dropped slots out of ``contact_sort_idx`` and update ``n_contacts``.
     """
     _B = collider_state.n_contacts.shape[0]
-    max_candidate_contacts = collider_info.max_candidate_contacts[None]
+    max_raw_contacts = collider_info.max_raw_contacts[None]
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
     # The normals of a patch lie along the axis of its first contact within the angle 'tol' (see
@@ -1606,7 +1606,7 @@ def func_clamp_prune_contacts(
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        n_con = qd.min(collider_state.n_contacts[i_b], max_candidate_contacts)
+        n_con = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         collider_state.n_contacts[i_b] = n_con
         # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_env gave them, and the
         # prune runs on the live contacts after them (see n_contacts_hibernated in collider/data.py)
@@ -1816,7 +1816,7 @@ def func_clamp_prune_contacts_coop(
       - SERIAL on lane 0: grouping of a bucket of several patches.
     """
     _B = collider_state.n_contacts.shape[0]
-    max_candidate_contacts = collider_info.max_candidate_contacts[None]
+    max_raw_contacts = collider_info.max_raw_contacts[None]
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
     # See func_clamp_prune_contacts
@@ -1845,7 +1845,7 @@ def func_clamp_prune_contacts_coop(
         sh_sort_geoms = qd.simt.block.SharedArray((_N_STAGED, 2), gs.qd_int)
         sh_sort_v = qd.simt.block.SharedArray((_N_STAGED,), gs.qd_float)
         sh_sort_idx = qd.simt.block.SharedArray((_N_STAGED,), gs.qd_int)
-        n_con = qd.min(collider_state.n_contacts[i_b], max_candidate_contacts)
+        n_con = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         n_hib = collider_state.n_contacts_hibernated[i_b]
         qd.simt.block.sync()
         if i_thread == 0:

@@ -7,13 +7,13 @@ from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, WORKERS, Config, Data, DataKind, Size, field
 
 
-# Sizes of the collision detection: the link pairs holding a valid geom pair, the possible geom pairs and those the
+# Sizes of the collision detection: the link pairs holding a valid geom pair, the valid geom pairs and those the
 # broad phase keeps at most
 VALID_LINK_PAIRS = Size("valid_link_pairs")
-POSSIBLE_PAIRS = Size("possible_pairs")
+VALID_GEOM_PAIRS = Size("valid_geom_pairs")
 BROAD_PAIRS = Size("broad_pairs")
 # Contacts the narrow phase detects at most per environment, and per nonconvex pair
-CANDIDATE_CONTACTS = Size("candidate_contacts")
+RAW_CONTACTS = Size("raw_contacts")
 NONCONVEX_PAIR_CONTACTS = Size("nonconvex_pair_contacts")
 # A pair holds its first contact and its four perturbed ones (see N_PERTURBATIONS in narrowphase.py), or its first
 # contact alone under the contact patch
@@ -40,7 +40,7 @@ CONTACT_TORQUE = "contact_torque"
 class ContactData(
     Data,
     kind=DataKind.DERIVED,
-    shape=(CANDIDATE_CONTACTS, ENVS),
+    shape=(RAW_CONTACTS, ENVS),
     # The contact points follow the model as well, since the dynamic constraints are model data and drop the pairs of
     # the links they hold (see 'func_is_link_pair_bound').
     invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL),
@@ -106,7 +106,7 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
     is_max: qd.Tensor = field(bool)
 
 
-class ContactCache(Data, kind=DataKind.STATE, shape=(POSSIBLE_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
+class ContactCache(Data, kind=DataKind.STATE, shape=(VALID_GEOM_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
     """The contact normal and penetration of each geom pair at the previous step, in each environment.
 
     It warm-starts the next detection, until a write of the configuration leaves it stale (see 'Collider.reset').
@@ -179,25 +179,25 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     contact_cache: ContactCache = field(labels=CONTACT_CACHE)
-    broad_collision_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
+    broad_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData
     # Input data for differentiable contact detection used in the backward pass
-    diff_contact_input: DiffContactInput = field(shape=(CANDIDATE_CONTACTS, ENVS), labels=DIFF_CONTACTS)
+    diff_contact_input: DiffContactInput = field(shape=(RAW_CONTACTS, ENVS), labels=DIFF_CONTACTS)
     work_queue: NarrowphaseWorkQueue
-    contact_sort_key: qd.Tensor = field(float, shape=(CANDIDATE_CONTACTS, ENVS))
+    contact_sort_key: qd.Tensor = field(float, shape=(RAW_CONTACTS, ENVS))
     # The order of the contacts follows their points (see 'ContactData')
     contact_sort_idx: qd.Tensor = field(
         int,
-        shape=(CANDIDATE_CONTACTS, ENVS),
+        shape=(RAW_CONTACTS, ENVS),
         kind=DataKind.DERIVED,
         invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL),
     )
-    contact_proj_v: qd.Tensor = field(float, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
-    contact_keep: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
-    contact_hull_stack: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
+    contact_proj_v: qd.Tensor = field(float, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
+    contact_keep: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
+    contact_hull_stack: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
     # Permutation of the (u, v) lexicographic sort of the cooperative contact deduplication (see
     # func_clamp_prune_contacts_coop)
-    contact_lex_idx: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
+    contact_lex_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
 
 
 class VertsSpatialGrid(Data, kind=DataKind.CONSTANT):
@@ -437,17 +437,17 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     vert_neighbor_start: qd.Tensor = field(int, shape=(VERTS,))
     vert_n_neighbors: qd.Tensor = field(int, shape=(VERTS,))
     verts_spatial_grid: VertsSpatialGrid
-    # Index of the pair of geoms (i_ga, i_gb) among the possible pairs, -1 for an invalid pair
+    # Index of the pair of geoms (i_ga, i_gb) among the valid geom pairs, -1 for an invalid pair
     collision_pair_idx: qd.Tensor = field(int, shape=(GEOMS, GEOMS))
     # Index of the pair of links (i_la, i_lb) in valid_link_pairs, -1 for a pair without a valid geom pair
     link_pair_idx: qd.Tensor = field(int, shape=(LINKS, LINKS))
     # Lower and upper corners of the box of every link in its own frame, bounding the boxes of its geoms
     links_init_aabb_min: qd.Tensor = field((float, 3), shape=(LINKS,))
     links_init_aabb_max: qd.Tensor = field((float, 3), shape=(LINKS,))
-    max_candidate_contacts: qd.Tensor = field(int, shape=())
-    max_collision_pairs_broad: qd.Tensor = field(int, shape=())
+    max_raw_contacts: qd.Tensor = field(int, shape=())
+    max_broad_pairs: qd.Tensor = field(int, shape=())
     # Contacts per environment after pruning, which sizes the contact rows of the constraint solve. Below
-    # max_candidate_contacts under contact pruning or the option 'max_contacts'.
+    # max_raw_contacts under contact pruning or the option 'max_contacts'.
     max_contacts: qd.Tensor = field(int, shape=())
     # Link pairs holding at least one valid geom pair, the link carrying most geoms first (see func_broad_phase_geoms)
     n_valid_link_pairs: qd.Tensor = field(int, shape=())
