@@ -20,37 +20,22 @@ from .data import ColliderInfo, ColliderState, GJKState
 
 @qd.func
 def func_smooth_surface_point(
-    i_ga: int,
-    i_gb: int,
-    normal: qd.types.vector(3),
+    i_g: int,
+    normal_g: qd.types.vector(3),
     contact_pos: qd.types.vector(3),
-    ga_pos: qd.types.vector(3),
-    ga_quat: qd.types.vector(4),
-    gb_pos: qd.types.vector(3),
-    gb_quat: qd.types.vector(4),
+    geom_pos: qd.types.vector(3),
+    geom_quat: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
-    """Locate the point of the smooth side of a contact, if it has one, deepest into the other side along the normal.
+    """Locate the point of a smooth geom deepest into the other side of a contact along its normal.
 
-    The normal points from geom B to geom A, and the poses must be in the frame of the contact. Returns the smooth
-    geom, -1 if neither side is smooth, its surface point, and the normal pointing from the other geom into it.
+    The normal points from the other geom into geom 'i_g', and the pose must be in the frame of the contact. Returns
+    whether the geom is smooth, then its surface point, the contact position for a geom that is not smooth.
     """
-    i_g_smooth = -1
+    is_smooth = False
     surface_pos = contact_pos
-    normal_g = normal
     if qd.static(not rigid_config.enable_mujoco_compatibility):
-        # Geom pairs are sorted by ascending type, so a smooth primitive sits on the A side when paired with a polytope,
-        # and a pair of two smooth primitives gives the point of its A side. The B side takes the opposite normal.
-        type_a = dyn_info.geoms.type[i_ga]
-        i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
-        if (
-            type_a != gs.GEOM_TYPE.SPHERE
-            and type_a != gs.GEOM_TYPE.ELLIPSOID
-            and type_a != gs.GEOM_TYPE.CAPSULE
-            and type_a != gs.GEOM_TYPE.CYLINDER
-        ):
-            i_g, geom_pos, geom_quat, normal_g = i_gb, gb_pos, gb_quat, -normal
         geom_type = dyn_info.geoms.type[i_g]
         geom_data = dyn_info.geoms.data[i_g]
 
@@ -83,9 +68,7 @@ def func_smooth_surface_point(
             surface_pos = geom_pos + t_axial * axis_dir - geom_data[0] * normal_across
         else:
             is_smooth = False
-        if is_smooth:
-            i_g_smooth = i_g
-    return i_g_smooth, surface_pos, normal_g
+    return is_smooth, surface_pos
 
 
 @qd.func
@@ -117,41 +100,33 @@ def func_apply_smooth_refinement(
     the frame of the contact: the detection pose for a contact added directly, the unperturbed pose for a perturbed
     contact of the multi-contact search. Returns the contact position, then the depth.
     """
-    # The surface point of each smooth side, geom A then geom B, the helper giving the side passed first if smooth
-    surfaces_pos = qd.Matrix.zero(gs.qd_float, 2, 3)
-    is_side_smooth = qd.Vector.zero(gs.qd_int, 2)
+    # The surface of a side that is not smooth lies half the depth beyond the contact position
+    surface_a = contact_pos - 0.5 * penetration * normal
+    surface_b = contact_pos + 0.5 * penetration * normal
+    is_a_smooth = False
+    has_smooth_side = False
+    # A runtime loop over both sides would carry its locals across iterations, which the reverse pass of the
+    # differentiable narrowphase cannot bound inside its loop over the contacts
     for i_side in qd.static(range(2)):
-        i_g_side, i_g_other = (i_ga, i_gb) if qd.static(i_side == 0) else (i_gb, i_ga)
-        side_pos, side_quat, other_pos, other_quat = (
-            (ga_pos, ga_quat, gb_pos, gb_quat) if qd.static(i_side == 0) else (gb_pos, gb_quat, ga_pos, ga_quat)
+        i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
+        if qd.static(i_side == 1):
+            i_g, geom_pos, geom_quat, normal_g = i_gb, gb_pos, gb_quat, -normal
+        is_smooth, surface_pos = func_smooth_surface_point(
+            i_g, normal_g, contact_pos, geom_pos, geom_quat, dyn_info, rigid_config
         )
-        normal_side = normal if qd.static(i_side == 0) else -normal
-        i_g_smooth, surface_pos, _ = func_smooth_surface_point(
-            i_g_side,
-            i_g_other,
-            normal_side,
-            contact_pos,
-            side_pos,
-            side_quat,
-            other_pos,
-            other_quat,
-            dyn_info,
-            rigid_config,
-        )
-        if i_g_smooth == i_g_side:
-            is_side_smooth[i_side] = 1
-            surfaces_pos[i_side, :] = surface_pos
-    if is_side_smooth[0] == 1 or is_side_smooth[1] == 1:
-        surface_a, surface_b = surfaces_pos[0, :], surfaces_pos[1, :]
-        if is_side_smooth[0] == 0:
-            surface_a = contact_pos - 0.5 * penetration * normal
-        if is_side_smooth[1] == 0:
-            surface_b = contact_pos + 0.5 * penetration * normal
+        if is_smooth:
+            has_smooth_side = True
+            if qd.static(i_side == 0):
+                is_a_smooth = True
+                surface_a = surface_pos
+            else:
+                surface_b = surface_pos
+    if has_smooth_side:
         depth_refined = normal.dot(surface_b - surface_a)
         penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
-        contact_pos = surface_a + 0.5 * penetration * normal
-        if is_side_smooth[0] == 0:
-            contact_pos = surface_b - 0.5 * penetration * normal
+        contact_pos = surface_b - 0.5 * penetration * normal
+        if is_a_smooth:
+            contact_pos = surface_a + 0.5 * penetration * normal
     return contact_pos, penetration
 
 

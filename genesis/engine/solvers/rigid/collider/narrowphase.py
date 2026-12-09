@@ -626,10 +626,10 @@ def func_add_polytope_vertex_contacts_sdf(
                 # point of its analytic surface deepest into B along the normal. The measurement is carried over to that
                 # point before the regimes interpret it, and the contact sits half the depth off it, which also keeps
                 # the inboard offset of the vertex from acting as a lever arm that drifts a settled geom.
-                i_g_smooth, surface_pos, normal_g = func_smooth_surface_point(
-                    i_ga, i_gb, normal_v, vertex_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
+                is_smooth, surface_pos = func_smooth_surface_point(
+                    i_ga, normal_v, vertex_pos, ga_pos, ga_quat, dyn_info, rigid_config
                 )
-                if i_g_smooth == i_ga:
+                if is_smooth:
                     pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
                 # Per-vertex grad magnitude classifies the local grid SDF regime.
                 # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
@@ -656,8 +656,8 @@ def func_add_polytope_vertex_contacts_sdf(
                 if is_closing_regime and pen_v > 0.0 and approach_depth_pair > pen_emit:
                     pen_emit = approach_depth_pair
                 contact_pos_v = vertex_pos
-                if i_g_smooth >= 0:
-                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
+                if is_smooth:
+                    contact_pos_v = surface_pos + 0.5 * pen_emit * normal_v
                 su.qd_lane_local_set(emit_pos, i_k, contact_pos_v, block_dim)
                 su.qd_lane_local_set(emit_pen, i_k, pen_emit, block_dim)
                 su.qd_lane_local_set(emit_normal, i_k, normal_v, block_dim)
