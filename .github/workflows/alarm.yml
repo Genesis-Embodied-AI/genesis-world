@@ -43,7 +43,9 @@ jobs:
           # The comparison script beside this very workflow file, whichever repository the run belongs to.
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
-          fetch-depth: 1
+          # Commit metadata (dates and subjects) enriches the benchmark time-series hover tooltips without fetching blobs.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -54,7 +56,16 @@ jobs:
         run: |
           # Pin wandb<0.25: 0.25.x changed api.runs() to no longer populate
           # run.config in batch queries, breaking alarm.py's config["revision"] lookup.
-          python -m pip install --quiet --upgrade 'wandb<0.25' frozendict
+          python -m pip install --quiet --upgrade 'wandb<0.25' frozendict plotly
+
+      - name: Restore W&B benchmark history cache
+        uses: actions/cache/restore@v6
+        with:
+          path: /tmp/wandb_benchmark_cache.json.gz
+          key: >-
+            wandb-benchmark-history-${{ inputs.wandb_project || (github.repository == job.workflow_repository && 'genesis-benchmarks-2' || '') }}-${{ github.run_id }}
+          restore-keys: |
+            wandb-benchmark-history-${{ inputs.wandb_project || (github.repository == job.workflow_repository && 'genesis-benchmarks-2' || '') }}-
 
       # The completed Production run when the run belongs to the repository of this file, the calling run otherwise:
       # a call's benchmark jobs ran in that run, the workflow run of its event being the caller's own trigger, which
@@ -139,6 +150,32 @@ jobs:
           # Export status
           echo "HAS_REGRESSIONS=$([ "$EXIT_CODE" = 42 ] && echo 1 || echo 0)" >> "$GITHUB_ENV"
           echo "HAS_ALERTS=$([ "$EXIT_CODE" = 43 ] && echo 1 || echo 0)" >> "$GITHUB_ENV"
+      - name: Build interactive Plotly benchmark time series
+        id: plot
+        continue-on-error: true
+        env:
+          WANDB_API_KEY: ${{ secrets.WANDB_API_KEY }}
+          WANDB_ENTITY: genesis-ai-company
+          WANDB_SILENT: "true"
+          BASELINE_PROJECT: >-
+            ${{ inputs.wandb_project || (github.repository == job.workflow_repository && 'genesis-benchmarks-2' || '') }}
+          BASELINE_FILTERS: ${{ inputs.wandb_filters || '{}' }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python .github/workflows/scripts/plot_benchmarks.py \
+            --wandb-project "$BASELINE_PROJECT" \
+            --wandb-filters "$BASELINE_FILTERS" \
+            --cache-path /tmp/wandb_benchmark_cache.json.gz \
+            --speed-artifacts-dir ${{ steps.dl_speed.outputs.download-path }} \
+            --mem-artifacts-dir ${{ steps.dl_mem.outputs.download-path }} \
+            --pr-label "PR (${HEAD_SHA:0:7})" \
+            --repo-dir . \
+            --output-html /tmp/benchmark_history.html
+
+      - name: Warn if interactive plot generation failed
+        if: ${{ !cancelled() && steps.plot.outcome != 'success' }}
+        run: echo "::warning::Interactive benchmark time-series plot generation failed (non-blocking)."
+
       - name: Upload benchmark comparisons in CSV
         id: upload
         uses: actions/upload-artifact@v7
@@ -148,6 +185,24 @@ jobs:
             /tmp/runtime_fps.csv
             /tmp/compile_time.csv
             /tmp/mem.csv
+          if-no-files-found: warn
+
+      - name: Save updated W&B benchmark history cache
+        if: ${{ !cancelled() && steps.plot.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: /tmp/wandb_benchmark_cache.json.gz
+          key: >-
+            wandb-benchmark-history-${{ inputs.wandb_project || (github.repository == job.workflow_repository && 'genesis-benchmarks-2' || '') }}-${{ github.run_id }}
+
+      - name: Upload interactive benchmark time-series plots
+        id: upload_plots
+        if: ${{ !cancelled() && steps.plot.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-history-plots
+          path: /tmp/benchmark_history.html
           if-no-files-found: warn
 
       # The token of the workflow files a check run it creates under an arbitrary workflow run of the tested commit,
@@ -176,13 +231,19 @@ jobs:
           HAS_ERRORS: >-
             ${{ (steps.analyze.outcome != 'success' || steps.upload.outcome != 'success') && '1' || env.HAS_ERRORS }}
           ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+          PLOTS_URL: ${{ steps.upload_plots.outputs.artifact-url }}
           APP_TOKEN: ${{ steps.token.outputs.token }}
         with:
           script: |
             const artifactUrl = process.env.ARTIFACT_URL || '';
+            const plotsUrl = process.env.PLOTS_URL || '';
             let body = process.env.CHECK_OUTPUT || '';
             if (body && artifactUrl) {
               body += `\n\n**Artifact:** [Download raw data](${artifactUrl})`;
+            }
+            if (plotsUrl) {
+              const sep = body ? (artifactUrl ? '\n' : '\n\n') : '';
+              body += `${sep}**Time Series:** [Download interactive Plotly plots (HTML)](${plotsUrl})`;
             }
 
             let summary;
