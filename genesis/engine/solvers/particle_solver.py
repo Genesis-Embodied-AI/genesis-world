@@ -24,7 +24,7 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, mutates
 from genesis.options.solvers import MPMOptions, PBDOptions, SPHOptions
-from genesis.typing import UnitIntervalVec4Type
+from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
 from genesis.utils.geom import (
     PARTICLES,
@@ -562,10 +562,11 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             )
         return tuple(meshes)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: IndexType | None = None) -> None:
         super().reset(envs_idx)
         if self._tearable_entities:
-            kernel_reset_skinned_tear(envs_idx, self._skinned)
+            envs_idx_sanitized = self._context._sanitize_envs_idx(envs_idx)
+            kernel_reset_skinned_tear(envs_idx_sanitized, self._skinned)
 
 
 @qd.kernel(fastcache=True)

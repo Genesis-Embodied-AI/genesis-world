@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import field
 from importlib import import_module
 from itertools import combinations
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 import numpy as np
 import torch
@@ -28,7 +28,8 @@ import quadrants as qd
 from quadrants.lang import kernel_impl
 from quadrants.lang._fast_caching import args_hasher, src_hasher
 from quadrants.lang._perf_dispatch import PerformanceDispatcher
-from quadrants.lang.kernel import Kernel
+from quadrants.lang._quadrants_callable import QuadrantsCallable
+from quadrants.lang.kernel import _GRAPH_ENABLED, _TENSOR_WRAPPER_TYPES, Kernel
 from quadrants.lang.util import to_pytorch_type
 from quadrants.types.enums import AutodiffMode
 
@@ -1186,6 +1187,133 @@ def _perf_dispatcher_init_released_on_reset(dispatcher, *args, **kwargs):
 PerformanceDispatcher.__init__ = _perf_dispatcher_init_released_on_reset
 
 
+# FIXME: quadrants#1206 - repeated calls to a compiled kernel with identical arguments still pay 4-13 us of Python
+# dispatch overhead (4 wrapper frames, KernelLaunchContext allocation, fuse_args, mapper.lookup, launch_ctx.copy) even
+# on a 100% LaunchContextBufferCache hit. Bypass that dispatch when the call is already cached, untracked, and pure
+# launch-only; evict entries on program reset or when any referenced argument is garbage-collected.
+class _FastLaunchEntry(NamedTuple):
+    prog: Any
+    t_kernel: Any
+    compiled_kernel_data: Any
+    cached_ctx: Any
+    use_graph: bool
+    lcache: dict
+    args_hash: tuple
+
+
+_quadrants_callable_call = QuadrantsCallable.__call__
+_FAST_LAUNCH_CACHE: dict[tuple, _FastLaunchEntry] = {}
+_FAST_LAUNCH_WEAKREFS: dict[tuple, list[weakref.ref]] = {}
+
+
+def _clear_fast_launch_cache() -> None:
+    _FAST_LAUNCH_CACHE.clear()
+    _FAST_LAUNCH_WEAKREFS.clear()
+
+
+def _evict_fast_launch_entry(key_sig: tuple, _ref: Any = None) -> None:
+    _FAST_LAUNCH_CACHE.pop(key_sig, None)
+    _FAST_LAUNCH_WEAKREFS.pop(key_sig, None)
+
+
+def _quadrants_callable_fast_call(self, *args, **kwargs):
+    kernel = self._primal
+    if isinstance(kernel, Kernel):
+        rt = kernel.runtime
+        if rt.target_tape is None and not rt.fwd_mode_manager:
+            if kwargs:
+                key_sig = (id(self), tuple(map(id, args)), tuple((k, id(v)) for k, v in kwargs.items()))
+            else:
+                key_sig = (id(self), tuple(map(id, args)))
+            entry = _FAST_LAUNCH_CACHE.get(key_sig)
+            if entry is not None:
+                if rt.prog is entry.prog and entry.args_hash in entry.lcache:
+                    # 'prog.launch_kernel' consumes its launch context, so copy from the cached backup on each launch.
+                    launch_ctx = entry.t_kernel.make_launch_context()
+                    launch_ctx.copy(entry.cached_ctx)
+                    launch_ctx.use_graph = entry.use_graph
+                    entry.prog.launch_kernel(entry.compiled_kernel_data, launch_ctx)
+                    return None
+                _FAST_LAUNCH_CACHE.pop(key_sig, None)
+                _FAST_LAUNCH_WEAKREFS.pop(key_sig, None)
+
+    ret = _quadrants_callable_call(self, *args, **kwargs)
+
+    if (
+        isinstance(kernel, Kernel)
+        and kernel.autodiff_mode == AutodiffMode.NONE
+        and not kernel.use_checkpoints
+        and not kernel.return_type
+        and not kernel.has_print
+        and not kernel.graph_do_while_levels
+        and not kernel._mutable_nd_cached_val
+        and "qd_stream" not in kwargs
+        and "_qd_from_checkpoint" not in kwargs
+    ):
+        rt = kernel.runtime
+        prog = rt.prog
+        if rt.target_tape is None and not rt.fwd_mode_manager and prog is not None and not prog.config().debug:
+            compiled_key = kernel.current_launch.compiled_kernel_key
+            if compiled_key is not None:
+                t_kernel = kernel.materialized_kernels.get(compiled_key)
+                compiled_kernel_data = kernel.compiled_kernel_data_by_key.get(compiled_key)
+                lcache = kernel.launch_context_buffer_cache._launch_ctx_cache
+                if t_kernel is not None and compiled_kernel_data is not None and lcache:
+                    py_args = kernel.fuse_args(
+                        is_func=False, is_pyfunc=False, py_args=args, kwargs=kwargs, kernel_compile_context=None
+                    )
+                    unwrap_indices = kernel._tensor_unwrap_indices
+                    if unwrap_indices:
+                        py_args_l = None
+                        for idx in unwrap_indices:
+                            arg = py_args[idx]
+                            if type(arg) in _TENSOR_WRAPPER_TYPES:
+                                if py_args_l is None:
+                                    py_args_l = list(py_args)
+                                py_args_l[idx] = arg._impl
+                        if py_args_l is not None:
+                            py_args = tuple(py_args_l)
+                    args_hash = (id(t_kernel), *[id(a) for a in py_args])
+                    cached_ctx = lcache.get(args_hash)
+                    if cached_ctx is not None:
+                        if kwargs:
+                            key_sig = (
+                                id(self),
+                                tuple(map(id, args)),
+                                tuple((k, id(v)) for k, v in kwargs.items()),
+                            )
+                        else:
+                            key_sig = (id(self), tuple(map(id, args)))
+                        evict = functools.partial(_evict_fast_launch_entry, key_sig)
+                        arg_weakrefs: list[weakref.ref] = [weakref.ref(self, evict)]
+                        can_cache = True
+                        for val in (*args, *kwargs.values()):
+                            val_type = type(val)
+                            if val is None or val_type is bool or (val_type is int and -5 <= val <= 256):
+                                continue
+                            try:
+                                arg_weakrefs.append(weakref.ref(val, evict))
+                            except TypeError:
+                                can_cache = False
+                                break
+                        if can_cache:
+                            _FAST_LAUNCH_CACHE[key_sig] = _FastLaunchEntry(
+                                prog=prog,
+                                t_kernel=t_kernel,
+                                compiled_kernel_data=compiled_kernel_data,
+                                cached_ctx=cached_ctx,
+                                use_graph=kernel.use_graph and _GRAPH_ENABLED,
+                                lcache=lcache,
+                                args_hash=args_hash,
+                            )
+                            _FAST_LAUNCH_WEAKREFS[key_sig] = arg_weakrefs
+    return ret
+
+
+QuadrantsCallable.__call__ = _quadrants_callable_fast_call
+qd.lang.impl.on_reset(_clear_fast_launch_cache)
+
+
 def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor) -> None:
     """Write a torch tensor into a Quadrants field / ndarray, in the native layout of the latter (see qd_to_torch).
 
@@ -1597,6 +1725,19 @@ def assign_indexed_tensor(
         value = torch.as_tensor(value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
         tensor = tensor.view(signed_dtype)
     is_value_scalar = isinstance(value, (int, float))
+    # On CPU, writing scalars or numpy arrays through a zero-copy numpy view skips PyTorch's index dispatch.
+    if (
+        isinstance(tensor, torch.Tensor)
+        and tensor.device.type == "cpu"
+        and not tensor.requires_grad
+        and (is_value_scalar or isinstance(value, np.ndarray))
+        and all(isinstance(index, (int, slice)) or index is Ellipsis for index in indices)
+    ):
+        try:
+            tensor.numpy()[indices] = value
+            return
+        except (ValueError, TypeError):
+            pass
 
     # A selection holding a boolean mask, its other axes being sliced or selected by indices (see 'boolean_mask' in
     # 'indices_to_mask'), writes through one mask over the selected entries. Indexing by a boolean mask would count its

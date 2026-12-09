@@ -1589,13 +1589,15 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
             )
         self._shapes = tuple(shapes)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Show the first variant of the DynamicVertices of every visual geom again, and stop the propellers."""
         super().reset(envs_idx)
-        if self._n_posed_vgeoms < len(self._slots_vgeom):
-            kernel_reset_vverts_variant(envs_idx, self._data.dynamic_vverts)
-        if self._drones_propeller_start:
-            kernel_reset_propellers_revs(envs_idx, self._data.propellers)
+        if self._n_posed_vgeoms < len(self._slots_vgeom) or self._drones_propeller_start:
+            envs_idx_sanitized = self._context._sanitize_envs_idx(envs_idx)
+            if self._n_posed_vgeoms < len(self._slots_vgeom):
+                kernel_reset_vverts_variant(envs_idx_sanitized, self._data.dynamic_vverts)
+            if self._drones_propeller_start:
+                kernel_reset_propellers_revs(envs_idx_sanitized, self._data.propellers)
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
         solver = self.owner

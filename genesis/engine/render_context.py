@@ -780,15 +780,19 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         """Return the surfaces reconstructed from particles standing for them, one per environment."""
         raise NotImplementedError(f"{type(self).__name__} reconstructs no surface.")
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped context holds in some environments, as a reset of the scene asks.
 
         The dynamic textures show their first variant there again. A scoped context holding appearance of its own resets
         it too, after this.
         """
         # A reset of every environment shows the authored appearance again, which a file exporting the scene holds
-        if envs_idx.numel() == self._context._envs_idx.numel():
-            self.entities_written.clear()
+        if self.entities_written:
+            envs_idx_sanitized = (
+                self._context._envs_idx if envs_idx is None else self._context._sanitize_envs_idx(envs_idx)
+            )
+            if envs_idx_sanitized.numel() == self._context._envs_idx.numel():
+                self.entities_written.clear()
         if self.dynamic_textures is not None:
             self.dynamic_textures.reset(envs_idx)
 
@@ -1052,11 +1056,15 @@ class DynamicTextures:
             images = torch.where((variants_idx < 0)[..., None, None, None], texture_variants.batched[mask], images)
         return images
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Show the first variant of every dynamic texture in some environments."""
+        if not self._textures_record:
+            return
+        envs_mask = self._get_envs_mask(envs_idx)
+        recorded_envs_idx = envs_mask[0] if envs_mask else None
         for texture, record in self._textures_record.items():
-            texture.variants_idx[envs_idx] = int(record.images_idx[0])
-            texture.changelog.add(StateChange.VISUAL, envs_idx=envs_idx)
+            assign_indexed_tensor(texture.variants_idx, envs_mask, int(record.images_idx[0]))
+            texture.changelog.add(StateChange.VISUAL, envs_idx=recorded_envs_idx)
 
 
 class DynamicTextureMixin(BuildableMixin):
@@ -1364,7 +1372,7 @@ class RenderContext:
         for subscriber in self._subscribers:
             subscriber.notify(change)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped contexts hold in some environments, as a reset of the scene asks."""
         for record in self._records:
             record.scoped_context.reset(envs_idx)
