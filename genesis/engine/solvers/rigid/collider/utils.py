@@ -37,12 +37,16 @@ def func_closest_points_on_segments(
     t = gs.qd_float(0.0)
 
     if denom < eps:
-        # Segments are parallel or one/both are degenerate
-        s = 0.0
+        # Segments are parallel or one/both are degenerate. Every point of the overlap of parallel segments is closest,
+        # and its midpoint stays the same whichever way either segment runs.
+        if a_squared_len > eps:
+            s_b_1 = -d / a_squared_len
+            s_b_2 = (dot_product_dir - d) / a_squared_len
+            s_low = qd.max(qd.min(s_b_1, s_b_2), 0.0)
+            s_high = qd.min(qd.max(s_b_1, s_b_2), 1.0)
+            s = qd.math.clamp(0.5 * (s_low + s_high), 0.0, 1.0)
         if b_squared_len > eps:
-            t = qd.math.clamp(e / b_squared_len, 0.0, 1.0)
-        else:
-            t = 0.0
+            t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
         s = (dot_product_dir * e - b_squared_len * d) / denom

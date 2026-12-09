@@ -41,8 +41,7 @@ def func_smooth_surface_point(
     normal_g = normal
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         # Geom pairs are sorted by ascending type, so a smooth primitive sits on the A side when paired with a polytope,
-        # and smooth-vs-smooth pairs go through closed-form detections that never reach this helper: at most one side
-        # is smooth. The B side takes the opposite normal.
+        # and a pair of two smooth primitives gives the point of its A side. The B side takes the opposite normal.
         type_a = dyn_info.geoms.type[i_ga]
         i_g, geom_pos, geom_quat, normal_g = i_ga, ga_pos, ga_quat, normal
         if (
@@ -103,12 +102,13 @@ def func_apply_smooth_refinement(
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
-    """Reconstruct the position and the depth of a contact analytically from its smooth side, if it has one.
+    """Reconstruct the position and the depth of a contact analytically from its smooth sides, if it has any.
 
     MPR and GJK approximate the curved surface of a smooth primitive by a polytope, so the position and the depth they
-    report are both off. The smooth geom gives in closed form its surface point along the normal of the contact, and
-    the other surface lies half the depth beyond the contact position: the depth becomes the distance between both
-    along the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
+    report are both off, as is a contact of the multi-contact search brought back from the perturbed pose. Each smooth
+    geom gives in closed form its surface point along the normal of the contact, and the surface of a side that is not
+    smooth lies half the depth beyond the contact position: the depth becomes the distance between both surfaces along
+    the normal, and the position their midpoint. Its lever arm then lies along the normal, and the contacts
     holding a geom on several faces press it evenly, so that the constraint forces turn no resting geom. A contact of a
     closed-form detection comes out unchanged.
 
@@ -117,13 +117,41 @@ def func_apply_smooth_refinement(
     the frame of the contact: the detection pose for a contact added directly, the unperturbed pose for a perturbed
     contact of the multi-contact search. Returns the contact position, then the depth.
     """
-    i_g_smooth, surface_pos, normal_g = func_smooth_surface_point(
-        i_ga, i_gb, normal, contact_pos, ga_pos, ga_quat, gb_pos, gb_quat, dyn_info, rigid_config
-    )
-    if i_g_smooth >= 0:
-        depth_refined = normal_g.dot(contact_pos - surface_pos) + 0.5 * penetration
+    # The surface point of each smooth side, geom A then geom B, the helper giving the side passed first if smooth
+    surfaces_pos = qd.Matrix.zero(gs.qd_float, 2, 3)
+    is_side_smooth = qd.Vector.zero(gs.qd_int, 2)
+    for i_side in qd.static(range(2)):
+        i_g_side, i_g_other = (i_ga, i_gb) if qd.static(i_side == 0) else (i_gb, i_ga)
+        side_pos, side_quat, other_pos, other_quat = (
+            (ga_pos, ga_quat, gb_pos, gb_quat) if qd.static(i_side == 0) else (gb_pos, gb_quat, ga_pos, ga_quat)
+        )
+        normal_side = normal if qd.static(i_side == 0) else -normal
+        i_g_smooth, surface_pos, _ = func_smooth_surface_point(
+            i_g_side,
+            i_g_other,
+            normal_side,
+            contact_pos,
+            side_pos,
+            side_quat,
+            other_pos,
+            other_quat,
+            dyn_info,
+            rigid_config,
+        )
+        if i_g_smooth == i_g_side:
+            is_side_smooth[i_side] = 1
+            surfaces_pos[i_side, :] = surface_pos
+    if is_side_smooth[0] == 1 or is_side_smooth[1] == 1:
+        surface_a, surface_b = surfaces_pos[0, :], surfaces_pos[1, :]
+        if is_side_smooth[0] == 0:
+            surface_a = contact_pos - 0.5 * penetration * normal
+        if is_side_smooth[1] == 0:
+            surface_b = contact_pos + 0.5 * penetration * normal
+        depth_refined = normal.dot(surface_b - surface_a)
         penetration = qd.select(penetration < 0.0, depth_refined, qd.max(depth_refined, 0.0))
-        contact_pos = surface_pos + 0.5 * penetration * normal_g
+        contact_pos = surface_a + 0.5 * penetration * normal
+        if is_side_smooth[0] == 0:
+            contact_pos = surface_b - 0.5 * penetration * normal
     return contact_pos, penetration
 
 

@@ -52,8 +52,8 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
         # resting flat, its contact between parallel faces would have no defined position, and the slightest rocking
         # would change the contact set.
         if shape == "ground_box":
-            # A box and a sphere on a ground box, and beside it a capsule lying on a fixed capsule along it, which
-            # multi-contact touches at both ends.
+            # A box and a sphere on a ground box, and beside it two capsules each lying on a fixed capsule along it,
+            # which multi-contact touches at both ends. The fixed capsules point opposite ways.
             ground = scene.add_entity(
                 gs.morphs.Box(
                     size=(2.0, 2.0, 0.2),
@@ -80,12 +80,15 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
                         pos=(0.6, 0.0, 0.2),
                     ),
                 ),
-                scene.add_entity(
-                    gs.morphs.MJCF(
-                        file=mjcf_capsule,
-                        pos=(1.5, 0.0, 0.1),
-                        euler=(0.0, 90.0, 0.0),
-                    ),
+                *(
+                    scene.add_entity(
+                        gs.morphs.MJCF(
+                            file=mjcf_capsule,
+                            pos=(1.5, y, 0.1),
+                            euler=(0.0, 90.0, 0.0),
+                        ),
+                    )
+                    for y in (0.0, 0.5)
                 ),
             )
         else:
@@ -170,8 +173,9 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
         assert_allclose(entity.get_dofs_velocity()[2], 0.0, atol=5e-4)
     nc = _n_contacts(entities_ana)
     if shape == "ground_box":
-        n_contacts_capsule = _n_contacts(entities_ana[2:])
-        assert n_contacts_capsule > 1, "setup error: multi-contact found no perturbed contact between the capsules"
+        for entity in entities_ana[2:]:
+            n_contacts_capsule = _n_contacts((entity,))
+            assert n_contacts_capsule > 1, "setup error: multi-contact found no perturbed contact between the capsules"
     # The fixed ground box is set back at its height through a tensor tracking gradients, which reaches the contact
     # through the poses of its fixed geoms
     ground_pos = torch.tensor((0.0, 0.0, -0.1), dtype=gs.tc_float, device=gs.device, requires_grad=True)
@@ -185,6 +189,15 @@ def test_contact_per_step_force_grad(shape, grad_capsule, grad_capsule_ground, p
         assert _n_contacts(entities_ana) == nc, "contact set changed during grad window - FD invalid"
     scene_ana.backward(sum(_losses(scene_ana, entities_ana)))
     ana = forces.grad
+    # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules move
+    # and respond to their forces alike
+    if shape == "ground_box":
+        capsule_0, capsule_1 = entities_ana[2:]
+        assert_allclose(
+            capsule_0.get_pos() + capsule_0.get_pos().new_tensor((0.0, 0.5, 0.0)), capsule_1.get_pos(), tol=gs.EPS
+        )
+        assert_allclose(capsule_0.get_quat(), capsule_1.get_quat(), tol=gs.EPS)
+        assert_allclose(ana[:, 2], ana[:, 3], rtol=fd_rtol, atol=fd_atol)
 
     # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
     # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would
