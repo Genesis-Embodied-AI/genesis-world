@@ -82,7 +82,7 @@ def color_u8_to_f32(color) -> np.ndarray:
 
 
 def color_to_rgba(color: "tuple[float, ...] | np.ndarray") -> np.ndarray:
-    """Return a color of one to four channels as an RGBA color.
+    """Return one or more colors of one to four channels as RGBA colors.
 
     A gray or gray-alpha color spans the three color channels, as an image of one or two channels does, and the alpha
     is 1.0 for a color without one.
@@ -90,8 +90,15 @@ def color_to_rgba(color: "tuple[float, ...] | np.ndarray") -> np.ndarray:
     Parameters
     ----------
     color : tuple[float, ...] | np.ndarray
-        The color, gray, gray-alpha, RGB or RGBA, with channels within [0.0, 1.0].
+        Color or array of colors along the last axis (gray, gray-alpha, RGB or RGBA), with channels within [0.0, 1.0].
     """
+    if isinstance(color, np.ndarray):
+        n_channels = color.shape[-1]
+        rgba = np.ones((*color.shape[:-1], 4), dtype=gs.np_float)
+        rgba[..., :3] = color[..., :3] if n_channels >= 3 else color[..., :1]
+        if n_channels in (2, 4):
+            rgba[..., 3] = color[..., -1]
+        return rgba
     rgba = np.ones(4, dtype=gs.np_float)
     rgba[:3] = color[:3] if len(color) >= 3 else color[:1]
     if len(color) in (2, 4):
