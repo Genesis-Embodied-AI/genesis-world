@@ -3052,11 +3052,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         g_dot_p = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
         potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
 
-        # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
-        # energy integrates directly against it whatever the neutral configuration.
+        # `dofs.pos` holds the deflection `qpos - qpos0`. The spring force is proportional to its distance from
+        # `springref`, so the elastic energy integrates directly against it whatever the neutral configuration.
         dofs_pos = qd_to_torch(self.dyn_state.dofs.pos, envs_idx, dofs_idx, transpose=True)
         stiffness = self.get_dofs_stiffness(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
-        spring_energy = 0.5 * torch.sum(stiffness * dofs_pos * dofs_pos, dim=-1)
+        dofs_envs_idx = envs_idx if self._options.batch_dofs_info else None
+        springref = qd_to_torch(self.dyn_info.dofs.springref, dofs_envs_idx, dofs_idx, transpose=True)
+        spring_energy = 0.5 * torch.sum(stiffness * (dofs_pos - springref) ** 2, dim=-1)
         if self.n_envs == 0:
             spring_energy = spring_energy[0]
 

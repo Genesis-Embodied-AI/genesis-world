@@ -1813,7 +1813,8 @@ def func_torque_and_passive_force(
                         # instead 0: dofs_state.pos = qpos - qpos0
                         func_add_safe_backward(
                             [dof_start + j_d, i_b],
-                            -dyn_state.dofs.pos[dof_start + j_d, i_b] * dyn_info.dofs.stiffness[I_d],
+                            -(dyn_state.dofs.pos[dof_start + j_d, i_b] - dyn_info.dofs.springref[I_d])
+                            * dyn_info.dofs.stiffness[I_d],
                             dyn_state.dofs.qf_passive,
                             BW,
                         )

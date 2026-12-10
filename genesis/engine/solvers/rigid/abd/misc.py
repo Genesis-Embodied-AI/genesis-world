@@ -326,6 +326,7 @@ def kernel_init_dof_fields(
     dofs_limit: qd.types.ndarray(),
     dofs_invweight: qd.types.ndarray(),
     dofs_stiffness: qd.types.ndarray(),
+    dofs_springref: qd.types.ndarray(),
     dofs_damping: qd.types.ndarray(),
     dofs_frictionloss: qd.types.ndarray(),
     dofs_armature: qd.types.ndarray(),
@@ -361,6 +362,7 @@ def kernel_init_dof_fields(
         dyn_info.dofs.armature[I_d] = dofs_armature[i_d]
         dyn_info.dofs.invweight[I_d] = dofs_invweight[i_d]
         dyn_info.dofs.stiffness[I_d] = dofs_stiffness[i_d]
+        dyn_info.dofs.springref[I_d] = dofs_springref[i_d]
         dyn_info.dofs.damping[I_d] = dofs_damping[i_d]
         dyn_info.dofs.frictionloss[I_d] = dofs_frictionloss[i_d]
         dyn_info.dofs.act_gain[I_d] = dofs_act_gain[i_d]

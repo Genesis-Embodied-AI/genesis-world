@@ -1395,3 +1395,36 @@ def test_cholesky_tiling_large_shared_memory(show_viewer):
 
     scene.step()
     assert not scene.get_error_envs_mask().any()
+
+
+@pytest.mark.required
+def test_mjcf_joint_spring_rests_at_springref():
+    """A joint spring pulls towards `springref`, which is its own attribute and does not default to `ref`."""
+    mjcf = """
+    <mujoco>
+      <compiler angle="radian"/>
+      <option gravity="0 0 0" timestep="0.005"/>
+      <worldbody>
+        <body name="b1" pos="0 0 1">
+          <joint name="h" type="hinge" axis="0 1 0" stiffness="5" damping="1" springref="0.4"/>
+          <geom type="capsule" fromto="0 0 0 0.5 0 0" size="0.05"/>
+          <body name="b2" pos="0.5 0 0">
+            <joint name="s" type="slide" axis="1 0 0" stiffness="50" damping="5" ref="0.1" springref="0.3"/>
+            <geom type="box" size="0.05 0.05 0.05"/>
+          </body>
+        </body>
+      </worldbody>
+    </mujoco>
+    """
+    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=0.005, gravity=(0, 0, 0)), show_viewer=False)
+    robot = scene.add_entity(gs.morphs.MJCF(file=mjcf))
+    scene.build()
+
+    # At the modelling pose (hinge 0, slide at its `ref` of 0.1) the springs are deflected from their rest positions
+    assert_allclose(robot.get_potential_energy(), 0.5 * 5 * 0.4**2 + 0.5 * 50 * (0.3 - 0.1) ** 2, tol=1e-3)
+
+    for _ in range(4000):
+        scene.step()
+
+    assert_allclose(robot.get_qpos(), (0.4, 0.3), atol=1e-3)
+    assert_allclose(robot.get_potential_energy(), 0.0, atol=1e-4)

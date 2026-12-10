@@ -212,6 +212,7 @@ class RigidJointDescription:
     dofs_invweight: np.ndarray | None = None
     dofs_frictionloss: np.ndarray | None = None
     dofs_stiffness: np.ndarray | None = None
+    dofs_springref: np.ndarray | None = None
     dofs_damping: np.ndarray | None = None
     dofs_armature: np.ndarray | None = None
     dofs_act_gain: np.ndarray | None = None
@@ -242,6 +243,8 @@ class RigidJointDescription:
             self.dofs_frictionloss = np.zeros(self.n_dofs)
         if self.dofs_stiffness is None:
             self.dofs_stiffness = np.zeros(self.n_dofs)
+        if self.dofs_springref is None:
+            self.dofs_springref = np.zeros(self.n_dofs)
         if self.dofs_damping is None:
             self.dofs_damping = np.zeros(self.n_dofs)
         if self.dofs_armature is None:
