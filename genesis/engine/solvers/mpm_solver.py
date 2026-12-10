@@ -525,7 +525,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         """Create an entity from its description, resolved from the entity spec and its surface when none is given."""
         if desc is None:
             desc = MPMEntityDescription.resolve(
-                spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper, self._sim.rigid_solver
+                spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
             )
         entity = MPMEntity(
             scene=self._sim.scene,
