@@ -1,0 +1,19 @@
+genesis/engine/entities/rigid_entity/description.py
+  s_fda14aa83cb99b::t_b4d74e6653768e 822,825
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "e15a07c815e5c0de3a37c930b7f271b6001ad3a7",
+  "prompts": {},
+  "sessions": {
+    "s_fda14aa83cb99b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25d07-9d7c-75a1-9e43-f30f4989f5f1",
+        "model": "gpt-6-astra"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
