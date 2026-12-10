@@ -44,13 +44,13 @@ def _func_update_constraint_forces_body(
         floss_force = gs.qd_float(0.0)
 
         if ne <= i_row and i_row < nef:
-            f = constraint_state.efc_frictionloss[i_row, i_b]
-            r = constraint_state.diag[i_row, i_b]
-            rf = r * f
-            linear_neg = constraint_state.Jaref[i_row, i_b] <= -rf
-            linear_pos = constraint_state.Jaref[i_row, i_b] >= rf
-            constraint_state.is_active[i_row, i_b] = not (linear_neg or linear_pos)
-            floss_force = linear_neg * f + linear_pos * -f
+            floss = constraint_state.efc_frictionloss[i_row, i_b]
+            diag = constraint_state.diag[i_row, i_b]
+            bound = diag * floss
+            is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
+            is_pos = constraint_state.Jaref[i_row, i_b] >= bound
+            constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
+            floss_force = is_neg * floss + is_pos * -floss
         elif nef <= i_row:
             constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
@@ -283,31 +283,31 @@ def _func_islands_update_search_direction(
     for i_b, tid in qd.ndrange(_B, _K):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                improved = linesearch.func_exit_single_island_per_env(
+                is_improved = linesearch.func_exit_single_island_per_env(
                     i_b, tid, _K, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
                 )
                 if tid == 0:
-                    constraint_state.is_improved[i_b] = improved
-                    if improved:
+                    constraint_state.is_improved[i_b] = is_improved
+                    if is_improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 sh_acc = qd.simt.block.SharedArray((7 * _K,), gs.qd_float)
                 sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
                 sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
-                improved = linesearch.func_exit_islands_coop_per_env(
+                is_improved = linesearch.func_exit_islands_coop_per_env(
                     i_b, tid, sh_acc, sh_pending, sh_alpha, constraint_state, rigid_info, rigid_config, certify=False
                 )
                 if tid == 0:
-                    constraint_state.is_improved[i_b] = improved
-                    if improved:
+                    constraint_state.is_improved[i_b] = is_improved
+                    if is_improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
             else:
                 if tid == 0:
-                    improved = linesearch.func_exit_islands_serial_per_env(
+                    is_improved = linesearch.func_exit_islands_serial_per_env(
                         i_b, constraint_state, rigid_info, rigid_config, certify=False
                     )
-                    constraint_state.is_improved[i_b] = improved
-                    if improved:
+                    constraint_state.is_improved[i_b] = is_improved
+                    if is_improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
 
 

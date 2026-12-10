@@ -79,12 +79,12 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
     # in abd/misc.py).
     dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
-    # Skyline envelope of the CPU per-island path: dof_env_start_local[dof_slices.start[i] + ld] is the smallest
-    # island-local column structurally nonzero in local row ld of island i's Hessian block, 0 (dense) when uncomputed.
-    # dof_env_col_end is its transpose, the largest local row whose envelope reaches column ld, which bounds the
-    # column-oriented factor and solve sweeps to the band: a tall island of a few hundred dofs otherwise tests every
-    # row below the diagonal against its envelope, an O(n^2) scan per sweep. It has no safe uncomputed default (0
-    # truncates), so only the CPU per-island path reads it.
+    # Skyline envelope of the CPU per-island path: dof_env_start_local[dof_slices.start[i_island] + i_d_] is the
+    # smallest island-local column structurally nonzero in local row i_d_ of the Hessian block of island i_island, 0
+    # (dense) when uncomputed. dof_env_col_end is its transpose, the largest local row whose envelope reaches column
+    # i_d_, which bounds the column-oriented factor and solve sweeps to the band: a tall island of a few hundred dofs
+    # otherwise tests every row below the diagonal against its envelope, an O(n^2) scan per sweep. It has no safe
+    # uncomputed default (0 truncates), so only the CPU per-island path reads it.
     dof_env_start_local: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dof_env_col_end: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Contact lists of the islands, for the CPU skyline reorder (see rcm_tree_pos). contacts_idx also carries the input
@@ -226,7 +226,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # M^-1 J^T of the two rows of the pair the noslip sweep updates, in the two columns of the env, or of the lane of
     # the cooperative sweep at [i_d, 2 * (i_b * 32 + tid) + i_row_] (see func_noslip_update_row in noslip.py)
     noslip_MinvJT: qd.Tensor = field(float, shape=(DOFS, 2 * NOSLIP_LANES * ENVS), labels=NOSLIP)
-    # Row coloring of the cooperative noslip sweep (see func_color_rows_per_env in noslip.py): the color of each row,
+    # Row coloring of the cooperative noslip sweep (see func_color_rows_per_island in noslip.py): the color of each row,
     # the color count of each island and the next free color of the mass block starting at each dof
     noslip_rows_color: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_islands_n_colors: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))

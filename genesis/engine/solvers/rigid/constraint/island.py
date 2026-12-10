@@ -22,24 +22,24 @@ from .data import ConstraintState
 @qd.func
 def func_find_tree_root(i_t: int, i_b: int, constraint_state: ConstraintState):
     # Path-halving find over the trees
-    root = i_t
-    while constraint_state.island.trees_parent_idx[root, i_b] != root:
-        constraint_state.island.trees_parent_idx[root, i_b] = constraint_state.island.trees_parent_idx[
-            constraint_state.island.trees_parent_idx[root, i_b], i_b
+    i_rt = i_t
+    while constraint_state.island.trees_parent_idx[i_rt, i_b] != i_rt:
+        constraint_state.island.trees_parent_idx[i_rt, i_b] = constraint_state.island.trees_parent_idx[
+            constraint_state.island.trees_parent_idx[i_rt, i_b], i_b
         ]
-        root = constraint_state.island.trees_parent_idx[root, i_b]
-    return root
+        i_rt = constraint_state.island.trees_parent_idx[i_rt, i_b]
+    return i_rt
 
 
 @qd.func
 def func_union_trees(i_ta: int, i_tb: int, i_b: int, constraint_state: ConstraintState):
     # Union by minimum index: the root of a component is its smallest tree, regardless of the order edges are processed
-    root_a = func_find_tree_root(i_ta, i_b, constraint_state)
-    root_b = func_find_tree_root(i_tb, i_b, constraint_state)
-    if root_a < root_b:
-        constraint_state.island.trees_parent_idx[root_b, i_b] = root_a
-    elif root_b < root_a:
-        constraint_state.island.trees_parent_idx[root_a, i_b] = root_b
+    i_rta = func_find_tree_root(i_ta, i_b, constraint_state)
+    i_rtb = func_find_tree_root(i_tb, i_b, constraint_state)
+    if i_rta < i_rtb:
+        constraint_state.island.trees_parent_idx[i_rtb, i_b] = i_rta
+    elif i_rtb < i_rta:
+        constraint_state.island.trees_parent_idx[i_rta, i_b] = i_rtb
 
 
 @qd.func
@@ -201,17 +201,17 @@ def func_group_rows_by_island_coop_per_env(
                 qd.atomic_add(constraint_state.island.row_slices.n[i_island, i_b], 1)
             i_row = i_row + _K
         qd.simt.block.sync()
-        carry = 0
+        i_row_start = 0
         for i_chunk_ in range((n_islands + _K - 1) // _K):
             i_island = i_chunk_ * _K + tid
-            count = 0
+            n_rows_island = 0
             if i_island < n_islands:
-                count = constraint_state.island.row_slices.n[i_island, i_b]
-            count_incl, count_total = su.qd_block_scan(count)
+                n_rows_island = constraint_state.island.row_slices.n[i_island, i_b]
+            n_rows_incl, n_rows_chunk = su.qd_block_scan(n_rows_island)
             if i_island < n_islands:
-                constraint_state.island.row_slices.start[i_island, i_b] = carry + count_incl - count
-                constraint_state.island.row_slices.next[i_island, i_b] = carry + count_incl - count
-            carry = carry + count_total
+                constraint_state.island.row_slices.start[i_island, i_b] = i_row_start + n_rows_incl - n_rows_island
+                constraint_state.island.row_slices.next[i_island, i_b] = i_row_start + n_rows_incl - n_rows_island
+            i_row_start = i_row_start + n_rows_chunk
         qd.simt.block.sync()
         for i_chunk_ in range((n_rows + _K - 1) // _K):
             i_row = i_chunk_ * _K + tid
@@ -461,10 +461,10 @@ def func_build_single_island_coop_per_env(
 @qd.func
 def func_tree_component(i_t: int, i_b: int, constraint_state: ConstraintState):
     # Root of a tree's component in the union-find forest, reading only
-    root = i_t
-    while constraint_state.island.trees_parent_idx[root, i_b] != root:
-        root = constraint_state.island.trees_parent_idx[root, i_b]
-    return root
+    i_rt = i_t
+    while constraint_state.island.trees_parent_idx[i_rt, i_b] != i_rt:
+        i_rt = constraint_state.island.trees_parent_idx[i_rt, i_b]
+    return i_rt
 
 
 @qd.func
@@ -536,11 +536,11 @@ def func_build_islands_coop_per_env(
                 rigid_config,
             )
             if i_ta >= 0 and i_tb >= 0:
-                root_a = func_tree_component(i_ta, i_b, constraint_state)
-                root_b = func_tree_component(i_tb, i_b, constraint_state)
-                if root_a != root_b:
+                i_rta = func_tree_component(i_ta, i_b, constraint_state)
+                i_rtb = func_tree_component(i_tb, i_b, constraint_state)
+                if i_rta != i_rtb:
                     qd.atomic_min(
-                        constraint_state.island.trees_parent_idx[qd.max(root_a, root_b), i_b], qd.min(root_a, root_b)
+                        constraint_state.island.trees_parent_idx[qd.max(i_rta, i_rtb), i_b], qd.min(i_rta, i_rtb)
                     )
                     constraint_state.island.n_islands[i_b] = 1
             i_edge = i_edge + _K
@@ -567,10 +567,10 @@ def func_build_islands_coop_per_env(
             # The padding slot of a tree-less scene labels no island, see func_build_islands_per_env
             if constraint_state.island.trees_parent_idx[i_t, i_b] == i_t and rigid_info.trees_n_dofs[i_t] > 0:
                 is_root = 1
-        roots_incl, roots_total = su.qd_block_scan(is_root)
+        n_roots_incl, n_roots_chunk = su.qd_block_scan(is_root)
         if is_root == 1:
-            constraint_state.island.trees_island_idx[i_t, i_b] = n_islands + roots_incl - 1
-        n_islands = n_islands + roots_total
+            constraint_state.island.trees_island_idx[i_t, i_b] = n_islands + n_roots_incl - 1
+        n_islands = n_islands + n_roots_chunk
     qd.simt.block.sync()
     i_t = tid
     while i_t < n_trees:
@@ -595,8 +595,8 @@ def func_build_islands_coop_per_env(
 
     # The list starts by a scan over the islands, the cursors of the fill starting there, the inertia and the sleeping
     # flag of every island from their neutral values.
-    links_carry = 0
-    dofs_carry = 0
+    i_l_start = 0
+    i_d_start = 0
     for i_chunk_ in range((n_islands + _K - 1) // _K):
         i_island = i_chunk_ * _K + tid
         n_links_island = 0
@@ -605,21 +605,19 @@ def func_build_islands_coop_per_env(
             n_dofs_island = constraint_state.island.dof_slices.n[i_island, i_b]
             if qd.static(rigid_config.use_hibernation):
                 n_links_island = constraint_state.island.link_slices.n[i_island, i_b]
-        links_incl, links_total = su.qd_block_scan(n_links_island)
-        dofs_incl, dofs_total = su.qd_block_scan(n_dofs_island)
+        n_links_incl, n_links_chunk = su.qd_block_scan(n_links_island)
+        n_dofs_incl, n_dofs_chunk = su.qd_block_scan(n_dofs_island)
         if i_island < n_islands:
-            i_l_start = links_carry + links_incl - n_links_island
-            i_d_start = dofs_carry + dofs_incl - n_dofs_island
             if qd.static(rigid_config.use_hibernation):
-                constraint_state.island.link_slices.start[i_island, i_b] = i_l_start
-                constraint_state.island.link_slices.next[i_island, i_b] = i_l_start
-            constraint_state.island.dof_slices.start[i_island, i_b] = i_d_start
-            constraint_state.island.dof_slices.next[i_island, i_b] = i_d_start
+                constraint_state.island.link_slices.start[i_island, i_b] = i_l_start + n_links_incl - n_links_island
+                constraint_state.island.link_slices.next[i_island, i_b] = i_l_start + n_links_incl - n_links_island
+            constraint_state.island.dof_slices.start[i_island, i_b] = i_d_start + n_dofs_incl - n_dofs_island
+            constraint_state.island.dof_slices.next[i_island, i_b] = i_d_start + n_dofs_incl - n_dofs_island
             constraint_state.island.inertia[i_island, i_b] = 0.0
             if qd.static(rigid_config.use_hibernation):
                 constraint_state.island.is_hibernated[i_island, i_b] = 1
-        links_carry = links_carry + links_total
-        dofs_carry = dofs_carry + dofs_total
+        i_l_start = i_l_start + n_links_chunk
+        i_d_start = i_d_start + n_dofs_chunk
     qd.simt.block.sync()
 
     # The fill, per chunk of _K trees: a tree's items follow those of the earlier trees of its island, the ones of this
@@ -630,7 +628,7 @@ def func_build_islands_coop_per_env(
         i_island = -1
         if i_t < n_trees:
             i_island = constraint_state.island.trees_island_idx[i_t, i_b]
-            i_root = rigid_info.trees_root_idx[i_t]
+            i_rl = rigid_info.trees_root_idx[i_t]
             i_l_next = 0
             i_d_next = 0
             if i_island >= 0:
@@ -641,7 +639,7 @@ def func_build_islands_coop_per_env(
                     if constraint_state.island.trees_island_idx[j_t, i_b] == i_island:
                         i_l_next = i_l_next + rigid_info.trees_n_links[j_t]
                         i_d_next = i_d_next + rigid_info.trees_n_dofs[j_t]
-            for i_l in range(i_root, rigid_info.trees_link_end[i_t]):
+            for i_l in range(i_rl, rigid_info.trees_link_end[i_t]):
                 if rigid_info.links_tree_idx[i_l] == i_t:
                     constraint_state.island.links_island_idx[i_l, i_b] = i_island
                     if qd.static(rigid_config.use_hibernation):
@@ -757,16 +755,16 @@ def func_reorder_island_dofs_per_env(
     """
     n_trees = rigid_info.trees_root_idx.shape[0]
     n_islands = constraint_state.island.n_islands[i_b]
-    n_first_contact = collider_state.n_contacts_hibernated[i_b]
+    i_c_live_start = collider_state.n_contacts_hibernated[i_b]
     n_contacts = collider_state.n_contacts[i_b]
 
     # Per-island contact lists (island -> contact ranges in contacts_idx) over the live contacts, in contact_sort_idx
     # order
     for i_island in range(n_islands):
         constraint_state.island.contact_slices.n[i_island, i_b] = 0
-    for i_c_ in range(n_contacts - n_first_contact):
+    for i_c_ in range(n_contacts - i_c_live_start):
         i_island = func_contact_island(
-            collider_state.contact_sort_idx[n_first_contact + i_c_, i_b], i_b, collider_state, constraint_state
+            collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b], i_b, collider_state, constraint_state
         )
         if i_island >= 0:
             constraint_state.island.contact_slices.n[i_island, i_b] = (
@@ -777,8 +775,8 @@ def func_reorder_island_dofs_per_env(
         constraint_state.island.contact_slices.start[i_island, i_b] = i_c_next
         constraint_state.island.contact_slices.next[i_island, i_b] = i_c_next
         i_c_next = i_c_next + constraint_state.island.contact_slices.n[i_island, i_b]
-    for i_c_ in range(n_contacts - n_first_contact):
-        i_c = collider_state.contact_sort_idx[n_first_contact + i_c_, i_b]
+    for i_c_ in range(n_contacts - i_c_live_start):
+        i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
         i_island = func_contact_island(i_c, i_b, collider_state, constraint_state)
         if i_island >= 0:
             constraint_state.island.contacts_idx[constraint_state.island.contact_slices.next[i_island, i_b], i_b] = i_c
@@ -790,26 +788,26 @@ def func_reorder_island_dofs_per_env(
     i_t_start = 0
     for i_island in range(n_islands):
         i_c_start = constraint_state.island.contact_slices.start[i_island, i_b]
-        n_island_contacts = constraint_state.island.contact_slices.n[i_island, i_b]
+        n_contacts_island = constraint_state.island.contact_slices.n[i_island, i_b]
 
         # Island-local tree slots, in ascending tree order
-        n_island_trees = 0
+        n_trees_island = 0
         for i_t in range(n_trees):
             if constraint_state.island.trees_island_idx[i_t, i_b] == i_island:
-                constraint_state.island.rcm_tree_pos[i_t, i_b] = n_island_trees
-                n_island_trees = n_island_trees + 1
+                constraint_state.island.rcm_tree_pos[i_t, i_b] = n_trees_island
+                n_trees_island = n_trees_island + 1
 
         # Reordering cannot shrink the envelope of at most two trees; keep the ascending build order there so small
         # islands stay bit-identical to the unordered path (and the common tiny-island case costs nothing).
-        if n_island_trees <= 2:
-            i_t_start = i_t_start + n_island_trees
+        if n_trees_island <= 2:
+            i_t_start = i_t_start + n_trees_island
             continue
 
         # Contact degree per tree (duplicate contacts inflate degrees, which only biases the tie-break)
-        for i_t_ in range(n_island_trees):
+        for i_t_ in range(n_trees_island):
             constraint_state.island.rcm_tree_degree[i_t_start + i_t_, i_b] = 0
             constraint_state.island.rcm_tree_is_ordered[i_t_start + i_t_, i_b] = False
-        for i_c_ in range(n_island_contacts):
+        for i_c_ in range(n_contacts_island):
             i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
             i_ta_, i_tb_ = func_contact_tree_slots(i_c, i_b, collider_state, constraint_state, rigid_info)
             if i_ta_ >= 0 and i_tb_ >= 0 and i_ta_ != i_tb_:
@@ -823,9 +821,9 @@ def func_reorder_island_dofs_per_env(
         # Cuthill-McKee: BFS from the lowest-degree unordered tree, appending each frontier sorted by degree
         n_ordered = 0
         i_t_curr = 0
-        while n_ordered < n_island_trees:
+        while n_ordered < n_trees_island:
             j_t_ = -1
-            for i_t_ in range(n_island_trees):
+            for i_t_ in range(n_trees_island):
                 if not constraint_state.island.rcm_tree_is_ordered[i_t_start + i_t_, i_b] and (
                     j_t_ == -1
                     or constraint_state.island.rcm_tree_degree[i_t_start + i_t_, i_b]
@@ -837,8 +835,8 @@ def func_reorder_island_dofs_per_env(
             n_ordered = n_ordered + 1
             while i_t_curr < n_ordered:
                 i_t_ = constraint_state.island.rcm_tree_order[i_t_start + i_t_curr, i_b]
-                n_frontier_start = n_ordered
-                for i_c_ in range(n_island_contacts):
+                k_t_start = n_ordered
+                for i_c_ in range(n_contacts_island):
                     i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
                     i_ta_, i_tb_ = func_contact_tree_slots(i_c, i_b, collider_state, constraint_state, rigid_info)
                     j_t_ = -1
@@ -849,7 +847,7 @@ def func_reorder_island_dofs_per_env(
                     if j_t_ >= 0 and not constraint_state.island.rcm_tree_is_ordered[i_t_start + j_t_, i_b]:
                         # Insert into the current frontier keeping it sorted by ascending degree
                         k_t_ = n_ordered
-                        while k_t_ > n_frontier_start and (
+                        while k_t_ > k_t_start and (
                             constraint_state.island.rcm_tree_degree[
                                 i_t_start + constraint_state.island.rcm_tree_order[i_t_start + k_t_ - 1, i_b], i_b
                             ]
@@ -865,13 +863,13 @@ def func_reorder_island_dofs_per_env(
                 i_t_curr = i_t_curr + 1
 
         # Rebuild dofs_idx with trees in REVERSE Cuthill-McKee order, each tree's dofs in ascending order. The per-slot
-        # tree scan is O(n_island_trees * n_trees), dominated by the BFS neighbor sweep above (O(n_island_trees *
-        # n_island_contacts)), so it is not worth a per-slot tree buffer. The list leaves build order, so the sweeps
+        # tree scan is O(n_trees_island * n_trees), dominated by the BFS neighbor sweep above (O(n_trees_island *
+        # n_contacts_island)), so it is not worth a per-slot tree buffer. The list leaves build order, so the sweeps
         # read it.
         constraint_state.island.dof_range_start[i_island, i_b] = -1
         i_d_next = constraint_state.island.dof_slices.start[i_island, i_b]
-        for i_t_ in range(n_island_trees):
-            j_t_ = constraint_state.island.rcm_tree_order[i_t_start + (n_island_trees - 1 - i_t_), i_b]
+        for i_t_ in range(n_trees_island):
+            j_t_ = constraint_state.island.rcm_tree_order[i_t_start + (n_trees_island - 1 - i_t_), i_b]
             for i_t in range(n_trees):
                 if (
                     constraint_state.island.trees_island_idx[i_t, i_b] == i_island
@@ -884,7 +882,7 @@ def func_reorder_island_dofs_per_env(
                             i_d_next - constraint_state.island.dof_slices.start[i_island, i_b]
                         )
                         i_d_next = i_d_next + 1
-        i_t_start = i_t_start + n_island_trees
+        i_t_start = i_t_start + n_trees_island
 
 
 @qd.func
@@ -905,10 +903,9 @@ def func_sort_contacts_coop_per_env(
     i_c_ = tid
     while i_c_ < i_c_end - i_c_start:
         i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-        geom_b = collider_state.contact_data.geom_b[i_c, i_b]
+        i_gb = collider_state.contact_data.geom_b[i_c, i_b]
         pos = gu.qd_inv_transform_by_quat(
-            collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[geom_b, i_b],
-            dyn_state.geoms.quat[geom_b, i_b],
+            collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
         )
         constraint_state.island.contacts_idx[i_c_start + i_c_, i_b] = i_c
         collider_state.contact_sort_key[i_c_start + i_c_, i_b] = func_contact_order_key(pos)
@@ -917,22 +914,22 @@ def func_sort_contacts_coop_per_env(
     i_c_ = tid
     while i_c_ < i_c_end - i_c_start:
         i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
-        geom_a = collider_state.contact_data.geom_a[i_c, i_b]
-        geom_b = collider_state.contact_data.geom_b[i_c, i_b]
+        i_ga = collider_state.contact_data.geom_a[i_c, i_b]
+        i_gb = collider_state.contact_data.geom_b[i_c, i_b]
         key = collider_state.contact_sort_key[i_c_start + i_c_, i_b]
         rank = 0
         for j_c_ in range(i_c_end - i_c_start):
             j_c = constraint_state.island.contacts_idx[i_c_start + j_c_, i_b]
-            geom_a_j = collider_state.contact_data.geom_a[j_c, i_b]
-            precedes = geom_a_j < geom_a
-            if not precedes and geom_a_j == geom_a:
-                geom_b_j = collider_state.contact_data.geom_b[j_c, i_b]
-                if geom_b_j < geom_b:
-                    precedes = True
-                elif geom_b_j == geom_b:
+            j_ga = collider_state.contact_data.geom_a[j_c, i_b]
+            is_before = j_ga < i_ga
+            if not is_before and j_ga == i_ga:
+                j_gb = collider_state.contact_data.geom_b[j_c, i_b]
+                if j_gb < i_gb:
+                    is_before = True
+                elif j_gb == i_gb:
                     key_j = collider_state.contact_sort_key[i_c_start + j_c_, i_b]
-                    precedes = key_j < key or (key_j == key and j_c_ < i_c_)
-            if precedes:
+                    is_before = key_j < key or (key_j == key and j_c_ < i_c_)
+            if is_before:
                 rank = rank + 1
         collider_state.contact_sort_idx[i_c_start + rank, i_b] = i_c
         i_c_ = i_c_ + _K
@@ -954,24 +951,24 @@ def func_sort_contacts_per_env(
     """
     for i_c_ in range(1, i_c_end - i_c_start):
         i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-        geom_a_i = collider_state.contact_data.geom_a[i_c, i_b]
-        geom_b_i = collider_state.contact_data.geom_b[i_c, i_b]
-        pos_rel_i = collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[geom_b_i, i_b]
-        pos_i = gu.qd_inv_transform_by_quat(pos_rel_i, dyn_state.geoms.quat[geom_b_i, i_b])
+        i_ga = collider_state.contact_data.geom_a[i_c, i_b]
+        i_gb = collider_state.contact_data.geom_b[i_c, i_b]
+        pos_rel_i = collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[i_gb, i_b]
+        pos_i = gu.qd_inv_transform_by_quat(pos_rel_i, dyn_state.geoms.quat[i_gb, i_b])
         j_c_ = i_c_ - 1
         while j_c_ >= 0:
             j_c = collider_state.contact_sort_idx[i_c_start + j_c_, i_b]
-            geom_a_j = collider_state.contact_data.geom_a[j_c, i_b]
-            geom_b_j = collider_state.contact_data.geom_b[j_c, i_b]
-            precedes = geom_a_j < geom_a_i
-            if not precedes and geom_a_j == geom_a_i:
-                if geom_b_j < geom_b_i:
-                    precedes = True
-                elif geom_b_j == geom_b_i:
-                    pos_rel_j = collider_state.contact_data.pos[j_c, i_b] - dyn_state.geoms.pos[geom_b_j, i_b]
-                    pos_j = gu.qd_inv_transform_by_quat(pos_rel_j, dyn_state.geoms.quat[geom_b_j, i_b])
-                    precedes = func_contact_order_key(pos_j) <= func_contact_order_key(pos_i)
-            if precedes:
+            j_ga = collider_state.contact_data.geom_a[j_c, i_b]
+            j_gb = collider_state.contact_data.geom_b[j_c, i_b]
+            is_before = j_ga < i_ga
+            if not is_before and j_ga == i_ga:
+                if j_gb < i_gb:
+                    is_before = True
+                elif j_gb == i_gb:
+                    pos_rel_j = collider_state.contact_data.pos[j_c, i_b] - dyn_state.geoms.pos[j_gb, i_b]
+                    pos_j = gu.qd_inv_transform_by_quat(pos_rel_j, dyn_state.geoms.quat[j_gb, i_b])
+                    is_before = func_contact_order_key(pos_j) <= func_contact_order_key(pos_i)
+            if is_before:
                 break
             collider_state.contact_sort_idx[i_c_start + j_c_ + 1, i_b] = j_c
             j_c_ = j_c_ - 1
