@@ -2224,18 +2224,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def set_geoms_friction_ratio(self, friction_ratio, geoms_idx=None, envs_idx=None):
-        if gs.use_zerocopy:
-            if self.n_envs == 0 and envs_idx is not None:
-                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
-            if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
-                gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
-            data = qd_to_torch(self.dyn_state.geoms.friction_ratio, transpose=True, copy=False)
-            mask = (0, *indices_to_mask(geoms_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, geoms_idx)
-            assign_indexed_tensor(data, mask, friction_ratio)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-            return
-
         friction_ratio, geoms_idx, envs_idx = self._sanitize_io_variables(
             friction_ratio, geoms_idx, self.n_geoms, "geoms_idx", envs_idx, skip_allocation=True
         )

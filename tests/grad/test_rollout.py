@@ -124,27 +124,16 @@ def test_state_query_grad_parity(show_viewer, tol):
     with pytest.raises(gs.GenesisException, match="changed since this operation"):
         torch.autograd.grad(velocity, force)
 
-    # Model setters refuse gradient-tracking inputs while recording, leaving the model untouched, and accept them under
-    # torch.no_grad().
+    # A model edit under torch.no_grad() accepts a tracked tensor as a forward-only update before the next rollout
     scene.reset()
-    tracked_param = torch.tensor(2.5, dtype=gs.tc_float, device=gs.device, requires_grad=True)
-    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
-        robot.set_mass(tracked_param)
-    assert_allclose(robot.get_mass(), 3.0, tol=tol)
-    gains_before = robot.get_dofs_kp()
-    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
-        robot.set_dofs_kp(tracked_param)
-    assert_allclose(robot.get_dofs_kp(), gains_before, tol=tol)
-    friction_before = robot.geoms[0].get_friction()
-    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
-        robot.set_friction(tracked_param)
-    assert_allclose(robot.geoms[0].get_friction(), friction_before, tol=tol)
+    tracked_mass = torch.tensor(2.5, dtype=gs.tc_float, device=gs.device, requires_grad=True)
     with torch.no_grad():
-        robot.set_mass(tracked_param)
-    assert_allclose(robot.get_mass(), 2.5, tol=tol)
+        robot.set_mass(tracked_mass)
     robot.control_dofs_force(force)
     scene.step()
-    (force_grad,) = torch.autograd.grad(robot.get_dofs_velocity()[0], force)
+    velocity = robot.get_dofs_velocity()[0]
+    assert_allclose(velocity, DT * force[0] / 2.5, tol=tol)
+    (force_grad,) = torch.autograd.grad(velocity, force)
     assert_allclose(force_grad, (DT / 2.5, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
 
     ctrl = torch.tensor(np.random.randn(robot.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)

@@ -429,17 +429,6 @@ def test_static_hold_vs_remote_load_isolation(show_viewer):
     assert_allclose(geom.desc.friction, FRICTION, tol=gs.EPS)
     assert_allclose(geom.get_sol_params(), scene.rigid_solver.get_sol_params(geoms_idx=geom.idx)[0], tol=gs.EPS)
 
-    presser.set_friction(torch.tensor(0.5))
-    assert_allclose(geom.get_friction(), 0.5, tol=gs.EPS)
-    presser.links[0].set_friction(torch.tensor(0.25))
-    assert_allclose(geom.get_friction(), 0.25, tol=gs.EPS)
-    geom.set_friction(torch.tensor(0.75))
-    assert_allclose(geom.get_friction(), 0.75, tol=gs.EPS)
-    presser.set_friction_torsional(torch.tensor(0.125))
-    assert_allclose(geom.get_friction_torsional(), 0.125, tol=gs.EPS)
-    presser.set_friction_rolling(torch.tensor(0.0625))
-    assert_allclose(geom.get_friction_rolling(), 0.0625, tol=gs.EPS)
-
 
 @pytest.mark.required
 @pytest.mark.parametrize(

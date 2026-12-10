@@ -1209,7 +1209,7 @@ class Scene(BuildableMixin, RBC):
             self._sim.step()
 
         if update_visualizer:
-            with step_timer.phase("rendering"), torch.no_grad():
+            with step_timer.phase("rendering"):
                 self._visualizer.update_on_sim_step(advanced=advance, auto=refresh_visualizer)
 
         # A vetoed step never happened for the timings: the next 'start' discards the one it opened
