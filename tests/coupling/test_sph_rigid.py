@@ -1,5 +1,4 @@
-import math
-
+import numpy as np
 import pytest
 import torch
 
@@ -8,6 +7,63 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import qd_to_numpy
 
 from ..utils.assertions import assert_allclose, assert_equal
+
+
+# On CPU the host reads the state of the liquid through shared memory, which the other backends copy. Without parallel
+# environments, the activity of the particles is a single row, which the coupler selects before writing it.
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_liquid_removal_inside_entities(n_envs):
+    PARTICLE_SIZE = 0.02
+    BALL_RADIUS = 0.06
+    BOX_SIZE = (0.1, 0.1, 0.04)
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.15),
+            size=(0.4, 0.3, 0.3),
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    ball = scene.add_entity(
+        morph=gs.morphs.Sphere(
+            pos=(-0.1, 0.0, 0.15),
+            radius=BALL_RADIUS,
+        ),
+    )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.1, 0.0, 0.15),
+            euler=(30.0, 0.0, 0.0),
+            size=BOX_SIZE,
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    # The liquid sampled inside the rigid entities, or within half a particle size of their surface where liquid rests
+    # against a wall, is removed at build. The ball is a mesh inscribed in its sphere, whose faces lie up to their
+    # sagitta inside it, so a particle that close to the inflated sphere may lie on either side of the inflated mesh.
+    offset = 0.5 * PARTICLE_SIZE
+    (ball_geom,) = ball.geoms
+    tris = ball_geom.init_verts[ball_geom.init_faces]
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    sagitta = BALL_RADIUS - (np.abs((normals * tris[:, 0]).sum(axis=-1)) / np.linalg.norm(normals, axis=-1)).min()
+    particles_pos = liquid.get_particles_pos()
+    ball_gaps = (particles_pos - ball.get_pos()[..., None, :]).norm(dim=-1) - (BALL_RADIUS + offset)
+    particles_pos_box = gu.inv_transform_by_trans_quat(
+        particles_pos, box.get_pos()[..., None, :], box.get_quat()[..., None, :]
+    )
+    box_offsets = particles_pos_box.abs() - 0.5 * torch.tensor(BOX_SIZE, device=gs.device)
+    box_gaps = box_offsets.clamp(min=0.0).norm(dim=-1) + box_offsets.amax(dim=-1).clamp(max=0.0) - offset
+    is_far = ball_gaps.abs() > sagitta
+    is_removed = ~liquid.get_particles_active().bool()
+    assert_equal(is_removed[is_far], ((ball_gaps < 0.0) | (box_gaps < 0.0))[is_far])
 
 
 # On a GPU with a core per particle, the non-batched scene sums the boundaries around each particle over a subgroup of
@@ -142,23 +198,6 @@ def test_flotation(n_envs, show_viewer):
         ),
     )
     scene.build(n_envs=n_envs)
-
-    # The liquid sampled inside the rigid bodies, or within half a particle size of their surface where liquid rests
-    # against a wall, is removed at build: the volume of the removed particles is that of the bodies inflated by half a
-    # particle size, the balls as larger balls and the raft as a box with rounded edges and corners.
-    offset = 0.5 * PARTICLE_SIZE
-    raft_volume = (
-        math.prod(RAFT_SIZE)
-        + 2 * (RAFT_SIZE[0] * RAFT_SIZE[1] + RAFT_SIZE[1] * RAFT_SIZE[2] + RAFT_SIZE[2] * RAFT_SIZE[0]) * offset
-        + math.pi * offset**2 * sum(RAFT_SIZE)
-        + 4.0 / 3.0 * math.pi * offset**3
-    )
-    # The pressing ball, inflated, dips below the plane where no liquid is sampled
-    cap_height = BALL_RADIUS + offset - PRESSING_BALL_POS[2]
-    cap_volume = math.pi * cap_height**2 * (3.0 * (BALL_RADIUS + offset) - cap_height) / 3.0
-    bodies_volume = 3 * 4.0 / 3.0 * math.pi * (BALL_RADIUS + offset) ** 3 - cap_volume + raft_volume
-    removed_volume = (~liquid.get_particles_active().bool()).sum(dim=-1) * PARTICLE_SIZE**3
-    assert_allclose(removed_volume, bodies_volume, rtol=5e-3)
 
     # The liquid that the pillar lands in is removed with it, as the liquid sampled inside the bodies at build
     pillar_pos, pillar_size = torch.tensor(PILLAR_POS, device=gs.device), torch.tensor(PILLAR_SIZE, device=gs.device)
