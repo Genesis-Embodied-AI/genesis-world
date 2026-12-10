@@ -1432,7 +1432,7 @@ def test_mjcf_joint_springref(spring_springref_arm, show_viewer, batch_dofs_info
         scene.step()
     assert_allclose(robot.get_qpos(), (0.4, 0.3), tol=tol)
 
-    # Away from them, each spring pulls its joint back towards its rest position
+    # Away from them, each spring exerts stiffness * (springref - deflection) on a joint at rest
     robot.set_qpos((0.0, 0.1))
     scene.step()
-    assert (robot.get_dofs_velocity() > 0.0).all()
+    assert_allclose(robot.get_dofs_force(), (5 * 0.4, 50 * 0.2), tol=tol)
