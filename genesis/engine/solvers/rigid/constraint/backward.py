@@ -945,7 +945,7 @@ def kernel_manual_add_equality_constraints_bw(
                 # dyn_state.links.{pos,quat} only once per anchor.
                 g_anchor1 = gs.qd_vec3(0.0, 0.0, 0.0)
                 g_anchor2 = gs.qd_vec3(0.0, 0.0, 0.0)
-                # The stored rows are aref - jdotv[i_axis] (see func_equality_links in solver.py); collect the bias
+                # The stored rows are aref - jdotv[i_axis] (see func_add_link_equality in solver.py); collect the bias
                 # gradient per row and reverse it through both chains after the row loop.
                 g_jdotv = gs.qd_vec3(0.0, 0.0, 0.0)
 
@@ -1143,7 +1143,7 @@ def kernel_manual_add_equality_constraints_bw(
                 # Per-row jac_qvel grad (for the orientation chain walk below).
                 dL_d_jac_qvel_orient = gs.qd_vec3(0.0, 0.0, 0.0)
                 # The stored position rows are aref - jdotv[i_axis] and the rotation rows carry the rotational bias
-                # 0.5 * (t1 + t2 + t3)[i_axis + 1] * torquescale (see func_equality_links in solver.py); collect both
+                # 0.5 * (t1 + t2 + t3)[i_axis + 1] * torquescale (see func_add_link_equality in solver.py); collect both
                 # bias gradients per row and reverse them after the row loops.
                 g_jdotv = gs.qd_vec3(0.0, 0.0, 0.0)
                 g_bias_quat = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
@@ -1323,7 +1323,7 @@ def kernel_manual_add_equality_constraints_bw(
                 g_inv_quat2 = g_inv_quat2 + g_inv_quat2_eq
                 g_quat_ref = g_quat_ref + g_quat_ref_eq
 
-                # ---- Rotational bias t1 + t2 + t3 (see func_equality_links in solver.py) ----
+                # ---- Rotational bias t1 + t2 + t3 (see func_add_link_equality in solver.py) ----
                 # Replay the bias intermediates from the same state the forward read.
                 omega1 = dyn_state.links.cd_ang[i_l1, i_b]
                 omega2 = dyn_state.links.cd_ang[i_l2, i_b]

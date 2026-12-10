@@ -1766,7 +1766,7 @@ class RigidEntityDescription(KinematicEntityDescription):
             )
 
         # The anchors and the relative orientation of a connect or a weld are stated in the authored frames of its
-        # links, which the anchoring moves (see 'func_equality_links' for the data layout).
+        # links, which the anchoring moves (see 'func_equality_link_rows' for the data layout).
         transform_identity = (gu.zero_pos(), gu.identity_quat())
         links_idx = {link_desc.name: i_l for i_l, link_desc in enumerate(self.links)}
         for eq_desc in self.equalities:

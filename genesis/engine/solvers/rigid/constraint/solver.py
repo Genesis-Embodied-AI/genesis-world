@@ -1360,7 +1360,7 @@ def func_equality_link_rows(
 
 
 @qd.func
-def func_equality_links(
+def func_add_link_equality(
     i_b: int,
     i_eq: int,
     dyn_state: DynState,
@@ -1464,7 +1464,7 @@ def func_equality_links(
 
 
 @qd.func
-def func_equality_joint(
+def func_add_joint_equality(
     i_b: int,
     i_eq: int,
     dyn_state: DynState,
@@ -1567,9 +1567,9 @@ def func_add_equality_constraints(
 
         for i_eq in range(constraint_state.qd_n_equalities[i_b]):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
-                func_equality_joint(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                func_add_joint_equality(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
             else:
-                func_equality_links(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                func_add_link_equality(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -2199,7 +2199,7 @@ def kernel_add_dynamic_constraint(
     [0:3]   the anchor, in the frame of link2
     [3:6]   the anchor, in the frame of link1
     [6:10]  the orientation of link2 relative to link1
-    [10:18] the type-specific entries (see func_equality_links and func_screw_frame)
+    [10:18] the type-specific entries (see func_equality_link_rows and func_screw_frame)
     Every selected env has an equality slot left (see ConstraintSolver.add_dynamic_constraint).
     """
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
