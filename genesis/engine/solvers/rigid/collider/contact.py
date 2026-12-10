@@ -251,8 +251,9 @@ def func_collider_clear_per_env(
         # n_contacts_hibernated in collider/data.py for what reads the kept range). The contacts are first flagged on
         # their raw slot, in the sort key the narrowphase rewrites before reading it, then compacted in raw order: every
         # slot written to was already read, so no kept contact is overwritten. The kept range then lists them in their
-        # last logical order (see func_sort_contacts), the raw order following the narrowphase's slot allocation, which
-        # the GPU leaves to atomics. An env with no sleeper keeps none (see n_awake_dofs in rigid/data.py).
+        # last logical order (see func_sort_contacts_per_env), the raw order following the narrowphase's slot
+        # allocation, which the GPU leaves to atomics. An env with no sleeper keeps none
+        # (see n_awake_dofs in rigid/data.py).
         n_contacts_hibernated = 0
         if rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]:
             n_raw = 0
@@ -324,7 +325,7 @@ def func_collider_clear_per_env(
 
 
 @qd.func
-def func_promote_woken_contacts(
+def func_promote_woken_contacts_per_env(
     i_b: int, dyn_state: DynState, collider_state: ColliderState, dyn_info: DynInfo, rigid_config: qd.template()
 ):
     """Move the kept contacts of the links of env i_b that woke this step among the live contacts.

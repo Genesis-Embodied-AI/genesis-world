@@ -2150,7 +2150,7 @@ def kernel_update_contact(
     contact_handlers = qd.static(handlers.contacts)
     for i_b in range(errno.shape[0]):
         for contact in qd.static(contact_handlers):
-            contact.func_clear_contacts(i_b)
+            contact.func_clear_contacts_per_env(i_b)
     for contact in qd.static(contact_handlers):
         contact.func_detection(
             fem_state,
@@ -2974,7 +2974,7 @@ def func_chunks_total(
 
 
 @qd.func
-def func_constraints_total(i_b: int, i_sum: int, sap_state: SAPState):
+def func_constraints_total_per_env(i_b: int, i_sum: int, sap_state: SAPState):
     """Return a sum of the constraints of an environment, added up over their chunks in order."""
     total = gs.qd_float(0.0)
     for i_u in range(
@@ -4536,7 +4536,7 @@ def func_init_pcg_solve(
         i_lane = i_t % N_LANES
         i_b = i_t // N_LANES
         is_active = sap_state.envs.is_pcg_active[i_b]
-        rTz_fem, rTz_rigid = func_pcg_residuals(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
+        rTz_fem, rTz_rigid = func_pcg_residuals_per_env(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
         if is_active and i_lane == 0:
             sap_state.envs.rTz[i_b] = rTz_fem
             sap_state.envs.rTz_rigid[i_b] = rTz_rigid
@@ -4553,7 +4553,7 @@ def func_init_pcg_solve(
 
 
 @qd.func
-def func_pcg_residuals(
+def func_pcg_residuals_per_env(
     i_b: int, i_lane: int, is_active: bool, sap_state: SAPState, sap_info: SAPInfo, sap_config: qd.template()
 ):
     """
@@ -4725,7 +4725,7 @@ def func_one_pcg_iter(
         i_lane = i_t % N_LANES
         i_b = i_t // N_LANES
         is_active = sap_state.envs.is_pcg_active[i_b]
-        rTz_fem, rTz_rigid = func_pcg_residuals(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
+        rTz_fem, rTz_rigid = func_pcg_residuals_per_env(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
         if is_active and i_lane == 0:
             rTz_fem_prev = sap_state.envs.rTz[i_b]
             rTz_rigid_prev = sap_state.envs.rTz_rigid[i_b]
@@ -5044,7 +5044,7 @@ def func_one_exact_linesearch_iter(
             if qd.static(sap_config.has_fem):
                 for i_u in range(sap_info.n_element_chunks[None]):
                     energy_elastic = energy_elastic + sap_state.elements_partials[i_u, i_b]
-            energy_constraints = func_constraints_total(i_b, qd.static(ConstraintSum.ENERGY), sap_state)
+            energy_constraints = func_constraints_total_per_env(i_b, qd.static(ConstraintSum.ENERGY), sap_state)
             energy = totals[VertexDofSum.ENERGY] + energy_elastic + energy_constraints
             energy_scale = (
                 func_chunks_total(
@@ -5080,10 +5080,10 @@ def func_one_exact_linesearch_iter(
             n_lanes=1,
             n_sums=1,
         )[0]
-        sap_state.envs.dell_dalpha[i_b] = dell_dalpha + func_constraints_total(
+        sap_state.envs.dell_dalpha[i_b] = dell_dalpha + func_constraints_total_per_env(
             i_b, qd.static(ConstraintSum.DELL), sap_state
         )
-        sap_state.envs.d2ell_dalpha2[i_b] = sap_state.envs.d2ellA_dalpha2[i_b] + func_constraints_total(
+        sap_state.envs.d2ell_dalpha2[i_b] = sap_state.envs.d2ellA_dalpha2[i_b] + func_constraints_total_per_env(
             i_b, qd.static(ConstraintSum.D2ELL), sap_state
         )
         if is_first_pass:
@@ -5899,7 +5899,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return qd.min(i_body0, i_body1), qd.max(i_body0, i_body1)
 
     @qd.func
-    def func_clear_contacts(self, i_b: int):
+    def func_clear_contacts_per_env(self, i_b: int):
         """Forget the contact pairs, the candidates and the results of the box query of an environment, before its
         detection."""
         self.contact_pairs.n_pairs[i_b] = 0

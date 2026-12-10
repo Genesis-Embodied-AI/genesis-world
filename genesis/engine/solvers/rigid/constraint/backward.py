@@ -11,7 +11,7 @@ from .data import ConstraintState
 
 
 @qd.func
-def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo):
+def func_matvec_Ap_per_env(i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo):
     """
     Compute Ap = (M + J^T * diag(D) * J) * p on the current active set, which is used for solving the adjoint u.
 
@@ -50,8 +50,8 @@ def func_solve_adjoint_u_cg_per_env(
 ):
     """Conjugate-gradient (CG) solve of A u = g for a single environment [i_b].
 
-    A = M + J^T diag(D) J is applied implicitly by func_matvec_Ap, which reads rigid_info.mass_mat directly and loops
-    only over the active rows, so this also solves the unconstrained case A = M (empty J term).
+    A = M + J^T diag(D) J is applied implicitly by func_matvec_Ap_per_env, which reads rigid_info.mass_mat directly and
+    loops only over the active rows, so this also solves the unconstrained case A = M (empty J term).
     """
     n_dofs = constraint_state.bw_u.shape[0]
 
@@ -72,7 +72,7 @@ def func_solve_adjoint_u_cg_per_env(
     for _ in range(rigid_info.iterations[None]):
         if num <= num_target:
             break
-        func_matvec_Ap(i_b, constraint_state, dyn_info, rigid_info)
+        func_matvec_Ap_per_env(i_b, constraint_state, dyn_info, rigid_info)
 
         # alpha = (r,r)/(p,Ap)
         den = gs.qd_float(0.0)

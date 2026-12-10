@@ -7,7 +7,7 @@ from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 
 from ..abd.misc import func_equality_links, func_wakeup_link
-from ..collider.contact import func_contact_order_key, func_promote_woken_contacts
+from ..collider.contact import func_contact_order_key, func_promote_woken_contacts_per_env
 from .data import ConstraintState
 
 
@@ -255,7 +255,7 @@ def func_dof_range_start(i_island: int, i_b: int, constraint_state: ConstraintSt
 
 
 @qd.func
-def func_build_islands(
+def func_build_islands_per_env(
     i_b: int,
     dyn_state: DynState,
     collider_state: ColliderState,
@@ -268,11 +268,12 @@ def func_build_islands(
 
     The components of the trees come from a union-find over the edges, labeled in ascending order of their smallest
     tree. Each island then lists its dofs (the trees in ascending order, the dofs of each in ascending order, so an
-    island's dofs ascend) and, under hibernation, which alone reads them, its links, and holds its inertia (the trace
-    of the mass matrix over its dofs, the scale of its convergence tests) and, under hibernation, its sleeping flag.
-    The sleepers of an island an awake body reaches wake here, with their kept contacts (func_promote_woken_contacts).
-    A settled island falls asleep after the solve (func_hibernate_island_if_settled). The caller sorts the live contacts
-    and, on the CPU skyline path, reorders each island's dofs by contact adjacency (func_reorder_island_dofs).
+    island's dofs ascend) and, under hibernation, which alone reads them, its links, and holds its inertia (the trace of
+    the mass matrix over its dofs, the scale of its convergence tests) and, under hibernation, its sleeping flag. The
+    sleepers of an island an awake body reaches wake here, with their kept contacts
+    (func_promote_woken_contacts_per_env). A settled island falls asleep after the solve
+    (func_hibernate_island_if_settled). The caller sorts the live contacts and, on the CPU skyline path, reorders each
+    island's dofs by contact adjacency (func_reorder_island_dofs_per_env).
     """
     n_trees = rigid_info.trees_root_idx.shape[0]
     n_links = rigid_info.links_tree_idx.shape[0]
@@ -394,14 +395,14 @@ def func_build_islands(
                 if i_island >= 0 and constraint_state.island.is_hibernated[i_island, i_b] == 0:
                     func_wakeup_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
             if rigid_info.n_awake_dofs[i_b] != n_awake_dofs_before:
-                func_promote_woken_contacts(i_b, dyn_state, collider_state, dyn_info, rigid_config)
+                func_promote_woken_contacts_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_config)
         else:
             for i_island in range(n_islands):
                 constraint_state.island.is_hibernated[i_island, i_b] = 0
 
 
 @qd.func
-def func_build_single_island(
+def func_build_single_island_per_env(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Write the partition of one env of a single-island scene serially: one island holding every dof in order.
@@ -429,11 +430,11 @@ def func_build_single_island(
 
 
 @qd.func
-def func_build_single_island_coop(
+def func_build_single_island_coop_per_env(
     i_b: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Write the partition of one env of a single-island scene with the _K lanes of its block, see
-    func_build_single_island."""
+    func_build_single_island_per_env."""
     _K = qd.static(32)
     n_dofs = constraint_state.island.dofs_idx.shape[0]
     if tid == 0:
@@ -467,7 +468,7 @@ def func_tree_component(i_t: int, i_b: int, constraint_state: ConstraintState):
 
 
 @qd.func
-def func_build_islands_coop(
+def func_build_islands_coop_per_env(
     i_b: int,
     tid: int,
     dyn_state: DynState,
@@ -479,8 +480,8 @@ def func_build_islands_coop(
 ):
     """Build one env's island partition with the _K lanes of its block.
 
-    The partition is the very one func_build_islands builds serially: the same labels and the same lists in the same
-    order, so a per-island result depends on the partition alone.
+    The partition is the very one func_build_islands_per_env builds serially: the same labels and the same lists in the
+    same order, so a per-island result depends on the partition alone.
 
     Every pass is lane-strided over the trees, the edges or the islands and fenced from the next by a block barrier,
     and n_islands holds the change flag of the hooking rounds until the label count takes its place. The components
@@ -498,7 +499,7 @@ def func_build_islands_coop(
     n_contacts = collider_state.n_contacts[i_b] - i_c_start
     n_equalities = constraint_state.qd_n_equalities[i_b]
     n_edges = n_contacts + n_equalities
-    # Every lane reads the env's sleeper gate, see func_build_islands
+    # Every lane reads the env's sleeper gate, see func_build_islands_per_env
     has_sleepers = False
     if qd.static(rigid_config.use_hibernation):
         has_sleepers = rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]
@@ -563,7 +564,7 @@ def func_build_islands_coop(
         i_t = i_chunk_ * _K + tid
         is_root = 0
         if i_t < n_trees:
-            # The padding slot of a tree-less scene labels no island, see func_build_islands
+            # The padding slot of a tree-less scene labels no island, see func_build_islands_per_env
             if constraint_state.island.trees_parent_idx[i_t, i_b] == i_t and rigid_info.trees_n_dofs[i_t] > 0:
                 is_root = 1
         roots_incl, roots_total = su.qd_block_scan(is_root)
@@ -667,7 +668,7 @@ def func_build_islands_coop(
         i_island = i_island + _K
 
     # An island is hibernated unless one of its links is awake, the sleeping links of an awake island then waking, see
-    # func_build_islands
+    # func_build_islands_per_env
     if qd.static(rigid_config.use_hibernation):
         if has_sleepers:
             i_l = tid
@@ -686,7 +687,7 @@ def func_build_islands_coop(
                 i_l = i_l + _K
             qd.simt.block.sync()
             if tid == 0 and rigid_info.n_awake_dofs[i_b] != n_awake_dofs_before:
-                func_promote_woken_contacts(i_b, dyn_state, collider_state, dyn_info, rigid_config)
+                func_promote_woken_contacts_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_config)
         else:
             i_island = tid
             while i_island < n_islands:
@@ -742,7 +743,7 @@ def func_contact_tree_slots(
 
 
 @qd.func
-def func_reorder_island_dofs(
+def func_reorder_island_dofs_per_env(
     i_b: int, collider_state: ColliderState, constraint_state: ConstraintState, rigid_info: RigidInfo
 ):
     """Fill-reducing DOF reordering for the CPU per-island skyline path: rebuild each island's dofs_idx in reverse
@@ -887,10 +888,10 @@ def func_reorder_island_dofs(
 
 
 @qd.func
-def func_sort_contacts_coop(
+def func_sort_contacts_coop_per_env(
     i_b: int, tid: int, dyn_state: DynState, collider_state: ColliderState, constraint_state: ConstraintState
 ):
-    """Sort the contacts of one env in the order of func_sort_contacts with the _K lanes of its block.
+    """Sort the contacts of one env in the order of func_sort_contacts_per_env with the _K lanes of its block.
 
     Every contact takes the rank of its key among all of them, equal keys ranking by input position, which is the
     stable order the serial insertion sort yields.
@@ -938,7 +939,9 @@ def func_sort_contacts_coop(
 
 
 @qd.func
-def func_sort_contacts(i_b: int, i_c_start: int, i_c_end: int, dyn_state: DynState, collider_state: ColliderState):
+def func_sort_contacts_per_env(
+    i_b: int, i_c_start: int, i_c_end: int, dyn_state: DynState, collider_state: ColliderState
+):
     """Insertion-sort contact_sort_idx[i_c_start : i_c_end] of one env by a deterministic total order.
 
     The order is (geom_a, geom_b, then the contact position along one direction in geom_b's own frame), a pure function

@@ -88,7 +88,7 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     dof_env_start_local: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dof_env_col_end: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Contact lists of the islands, for the CPU skyline reorder (see rcm_tree_pos). contacts_idx also carries the input
-    # order of the cooperative contact sort (see func_sort_contacts_coop in island.py).
+    # order of the cooperative contact sort (see func_sort_contacts_coop_per_env in island.py).
     contact_slices: IslandSlices = field(labels=RCM)
     contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, CONTACT_GROUPING))
     row_slices: IslandSlices

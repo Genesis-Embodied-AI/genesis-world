@@ -621,7 +621,7 @@ def func_certify_decision(
 
 
 @qd.func
-def func_mv_jv_dense(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
+def func_mv_jv_dense_per_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
     """mv = M @ search over the mass blocks and jv = J @ search over every row and dof of one env, the dense read of an
     env whose single island spans it (see is_single_island), whose loads carry no dependent index."""
     n_dofs = constraint_state.search.shape[0]
@@ -638,7 +638,9 @@ def func_mv_jv_dense(i_b: int, constraint_state: ConstraintState, rigid_info: Ri
 
 
 @qd.func
-def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def func_mv_jv_islands_per_env(
+    i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+):
     """mv = M @ search and jv = J @ search of the islands of one env still iterating, so the cost follows the islands'
     sizes."""
     for i_island in range(constraint_state.island.n_islands[i_b]):
@@ -676,7 +678,7 @@ def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: 
 
 
 @qd.func
-def func_row_p0_sums_by_class(
+def func_row_p0_sums_by_class_per_env(
     i_b: int,
     i_first: int,
     stride: int,
@@ -723,7 +725,7 @@ def func_row_p0_sums_by_class(
 
 
 @qd.func
-def func_row_alpha_sums_by_class(
+def func_row_alpha_sums_by_class_per_env(
     i_b: int,
     i_first: int,
     stride: int,
@@ -739,7 +741,7 @@ def func_row_alpha_sums_by_class(
     """Sum the candidate terms of every stride-th row of each row class of one env, from row i_first.
 
     The terms are those of func_row_alpha_terms, summed class by class over the rows read by index as in
-    func_row_p0_sums_by_class, with the nearest of their regime changes beyond each candidate.
+    func_row_p0_sums_by_class_per_env, with the nearest of their regime changes beyond each candidate.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     acc = qd.Vector.zero(gs.qd_float, 9)
@@ -818,7 +820,7 @@ def func_search_single_island_per_env(
                 i_d = constraint_state.island.dofs_idx[i_d_, i_b]
             sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
-        sums_rows, kink_0 = func_row_p0_sums_by_class(
+        sums_rows, kink_0 = func_row_p0_sums_by_class_per_env(
             i_b, tid, stride, ne, nef, ncone, n_rows, constraint_state, rigid_config
         )
         if qd.static(is_coop):
@@ -843,7 +845,7 @@ def func_search_single_island_per_env(
         # Under is_coop the lanes hold identical state, the block sums handing every lane the same bits, so the
         # rounds are uniform across the block
         while phase < 3:
-            acc, kinks = func_row_alpha_sums_by_class(
+            acc, kinks = func_row_alpha_sums_by_class_per_env(
                 i_b, tid, stride, n_alphas, ne, nef, ncone, n_rows, alphas, constraint_state, rigid_config
             )
             if qd.static(is_coop):
@@ -999,12 +1001,12 @@ def func_linesearch_islands_serial_per_env(
 
     is_moved = False
     if qd.static(rigid_config.is_single_island):
-        func_mv_jv_dense(i_b, constraint_state, rigid_info)
+        func_mv_jv_dense_per_env(i_b, constraint_state, rigid_info)
         is_moved = func_search_single_island_per_env(
             i_b, 0, 1, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=False
         )
     else:
-        func_mv_jv_islands(i_b, constraint_state, rigid_info, rigid_config)
+        func_mv_jv_islands_per_env(i_b, constraint_state, rigid_info, rigid_config)
         for i_island in range(n_islands):
             if constraint_state.island.is_improved[i_island, i_b]:
                 i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
@@ -1180,7 +1182,7 @@ def func_exit_islands_serial_per_env(
 
 
 @qd.func
-def func_mv_jv_coop(i_b: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
+def func_mv_jv_coop_per_env(i_b: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
     """Form mv = M @ search over the dofs and jv = J @ search over the rows of one env, by the _K lanes of its block."""
     _K = qd.static(32)
     n_dofs = constraint_state.search.shape[0]
@@ -1238,7 +1240,7 @@ def func_linesearch_islands_coop_per_env(
     ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
         ncone = ncone + constraint_state.n_rows_cone[i_b]
-    func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
+    func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
 
     is_moved = False
     for i_chunk_ in range((n_islands + _K - 1) // _K):

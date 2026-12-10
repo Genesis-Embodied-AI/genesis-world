@@ -221,7 +221,7 @@ def _func_islands_linesearch_and_apply(
             graph_counter[()] = 0
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                linesearch.func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
+                linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
                 is_moved = linesearch.func_search_single_island_per_env(
                     i_b, tid, _K, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
                 )

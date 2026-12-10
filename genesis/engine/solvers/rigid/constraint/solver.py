@@ -33,15 +33,15 @@ from ..collider.contact import func_add_contacts_force_to_links_per_env
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
 from .island import (
-    func_build_islands,
-    func_build_islands_coop,
-    func_build_single_island,
-    func_build_single_island_coop,
-    func_group_rows_by_island_per_env,
+    func_build_islands_coop_per_env,
+    func_build_islands_per_env,
+    func_build_single_island_coop_per_env,
+    func_build_single_island_per_env,
     func_group_rows_by_island_coop_per_env,
-    func_reorder_island_dofs,
-    func_sort_contacts,
-    func_sort_contacts_coop,
+    func_group_rows_by_island_per_env,
+    func_reorder_island_dofs_per_env,
+    func_sort_contacts_coop_per_env,
+    func_sort_contacts_per_env,
 )
 
 
@@ -277,16 +277,17 @@ class ConstraintSolver:
 
         self.reset()
 
-        # A static link belongs to no tree, so the partition build labels it with no island (see func_build_islands):
-        # its slot of links_island_idx holds -1 for the life of the scene. The hibernated-island daisy chain must start
-        # empty (-1 = no successor); it persists across steps, written when an island hibernates and cleared on wakeup.
+        # A static link belongs to no tree, so the partition build labels it with no island (see
+        # func_build_islands_per_env): its slot of links_island_idx holds -1 for the life of the scene. The
+        # hibernated-island daisy chain must start empty (-1 = no successor); it persists across steps, written when an
+        # island hibernates and cleared on wakeup.
         self.constraint_state.island.links_island_idx.fill(-1)
         if self._solver._use_hibernation:
             self.constraint_state.island.hibernated_next_link.fill(-1)
         # A single-island scene keeps one island holding the links of its one tree. The labels of these links, and under
-        # hibernation the list of the links of the island that the sleep and wake paths read, are written once here.
-        # The partition build leaves them (see func_build_single_island). The reads are copies, since a view of an array
-        # on CPU is read-only.
+        # hibernation the list of the links of the island that the sleep and wake paths read, are written once here. The
+        # partition build leaves them (see func_build_single_island_per_env). The reads are copies, since a view of an
+        # array on CPU is read-only.
         if self._solver.rigid_config.is_single_island:
             links_idx = np.flatnonzero(qd_to_numpy(self._solver.rigid_info.links_tree_idx) == 0)
             links_island_idx = qd_to_numpy(self.constraint_state.island.links_island_idx, copy=True)
@@ -1613,10 +1614,11 @@ def _func_sort_contacts_and_build_islands(
     launch.
 
     Where the cooperative kernels run, a block serves each env: the lanes build the partition together
-    (func_build_islands_coop), then sort together (func_sort_contacts_coop); elsewhere one thread per env does both.
-    Both ways give the same partition and order. The build comes first: waking a struck sleeper promotes its kept
-    contacts among the live ones, which the sort then orders with the rest. A single-island scene writes its partition
-    outright (func_build_single_island), off the CPU skyline path and in every env where nothing sleeps.
+    (func_build_islands_coop_per_env), then sort together (func_sort_contacts_coop_per_env); elsewhere one thread per
+    env does both. Both ways give the same partition and order. The build comes first: waking a struck sleeper promotes
+    its kept contacts among the live ones, which the sort then orders with the rest. A single-island scene writes its
+    partition outright (func_build_single_island_per_env), off the CPU skyline path and in every env where
+    nothing sleeps.
     """
     _B = constraint_state.jac.shape[2]
     # Under hibernation the trivial partition serves the envs where nothing sleeps, the full build the others
@@ -1638,18 +1640,18 @@ def _func_sort_contacts_and_build_islands(
                 if qd.static(rigid_config.use_hibernation):
                     is_partition_trivial = rigid_info.n_awake_dofs[i_b] >= dyn_state.dofs.is_hibernated.shape[0]
                 if is_partition_trivial:
-                    func_build_single_island_coop(i_b, tid, constraint_state, rigid_info, rigid_config)
+                    func_build_single_island_coop_per_env(i_b, tid, constraint_state, rigid_info, rigid_config)
                 else:
                     if qd.static(rigid_config.use_hibernation):
-                        func_build_islands_coop(
+                        func_build_islands_coop_per_env(
                             i_b, tid, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                         )
             else:
-                func_build_islands_coop(
+                func_build_islands_coop_per_env(
                     i_b, tid, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                 )
             qd.simt.block.sync()
-            func_sort_contacts_coop(i_b, tid, dyn_state, collider_state, constraint_state)
+            func_sort_contacts_coop_per_env(i_b, tid, dyn_state, collider_state, constraint_state)
             qd.simt.block.sync()
             if qd.static(not rigid_config.is_single_island):
                 i_island = tid
@@ -1666,15 +1668,17 @@ def _func_sort_contacts_and_build_islands(
                 if qd.static(rigid_config.use_hibernation):
                     is_partition_trivial = rigid_info.n_awake_dofs[i_b] >= dyn_state.dofs.is_hibernated.shape[0]
                 if is_partition_trivial:
-                    func_build_single_island(i_b, constraint_state, rigid_info, rigid_config)
+                    func_build_single_island_per_env(i_b, constraint_state, rigid_info, rigid_config)
                 else:
                     if qd.static(rigid_config.use_hibernation):
-                        func_build_islands(
+                        func_build_islands_per_env(
                             i_b, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
                         )
             else:
-                func_build_islands(i_b, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
-            func_sort_contacts(
+                func_build_islands_per_env(
+                    i_b, dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
+                )
+            func_sort_contacts_per_env(
                 i_b,
                 collider_state.n_contacts_hibernated[i_b],
                 collider_state.n_contacts[i_b],
@@ -1682,7 +1686,7 @@ def _func_sort_contacts_and_build_islands(
                 collider_state,
             )
             if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
-                func_reorder_island_dofs(i_b, collider_state, constraint_state, rigid_info)
+                func_reorder_island_dofs_per_env(i_b, collider_state, constraint_state, rigid_info)
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
                 for i_island in range(constraint_state.island.n_islands[i_b]):
                     func_append_factor_worklist(i_b, i_island, constraint_state, rigid_config)
@@ -2272,7 +2276,7 @@ def kernel_delete_dynamic_constraint(
                 (i_la == i_l1 and i_lb == i_l2) or (i_la == i_l2 and i_lb == i_l1)
             ):
                 # Nothing else wakes a link held asleep by the deleted constraint (see the hibernation pass of
-                # func_build_islands)
+                # func_build_islands_per_env)
                 if qd.static(rigid_config.use_hibernation):
                     for i_side in range(2):
                         i_l = i_la
@@ -2365,7 +2369,7 @@ def func_compute_island_envelope(
 
 
 @qd.func
-def func_add_cone_hessian_block(
+def func_add_cone_hessian_block_per_env(
     i_b: int,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
@@ -2432,7 +2436,7 @@ def func_add_cone_hessian_block(
 
 
 @qd.func
-def func_add_cone_hessian_block_coop(
+def func_add_cone_hessian_block_coop_per_env(
     i_b: int,
     tid: int,
     constraint_state: ConstraintState,
@@ -2440,7 +2444,8 @@ def func_add_cone_hessian_block_coop(
     is_removal: qd.template(),
     scale_by_jacobi: qd.template(),
 ):
-    """Accumulate J_c^T H_c J_c into nt_H[i_b] (see func_add_cone_hessian_block) by the _K lanes of the env's block.
+    """Accumulate J_c^T H_c J_c into nt_H[i_b] (see func_add_cone_hessian_block_per_env) by the _K lanes of the
+    env's block.
 
     The cones are taken in turn, every lane forming the cone's local block and the lanes striping the square of its
     dof support, the lower triangle written and the upper one skipped, one entry of nt_H per pair. Two cones on the
@@ -2502,12 +2507,12 @@ def func_wrap_cone_hessian(
     if qd.static(rigid_config.enable_elliptic_friction):
         _B = constraint_state.jac.shape[2]
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
-            # The cones of an env by the lanes of its block, see func_add_cone_hessian_block_coop.
+            # The cones of an env by the lanes of its block, see func_add_cone_hessian_block_coop_per_env.
             _K = qd.static(32)
             qd.loop_config(name="wrap_cone_hessian", block_dim=_K)
             for i_b, tid in qd.ndrange(_B, _K):
                 if is_enabled and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-                    func_add_cone_hessian_block_coop(
+                    func_add_cone_hessian_block_coop_per_env(
                         i_b,
                         tid,
                         constraint_state,
@@ -2521,7 +2526,7 @@ def func_wrap_cone_hessian(
             )
             for i_b in range(_B):
                 if is_enabled and constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
-                    func_add_cone_hessian_block(
+                    func_add_cone_hessian_block_per_env(
                         i_b,
                         constraint_state,
                         rigid_config,
@@ -2540,7 +2545,7 @@ def func_add_cone_hessian_block_island(
 ):
     """Accumulate the coupled elliptic-cone contribution J_c^T H_c J_c of one island's middle-zone cones into nt_H.
 
-    Island analogue of func_add_cone_hessian_block: a cone's rows share one DOF support and land in one island,
+    Island analogue of func_add_cone_hessian_block_per_env: a cone's rows share one DOF support and land in one island,
     so its middle-zone coupling is scattered over that support in the same island-local orientation as the
     assembly's J^T D J loop; the per-row J^T D J of the active rows is the caller's job. On the CPU backend every
     cone's cone_prev_jaref is seeded from its current residuals, so the incremental factor's downdate targets
@@ -3753,7 +3758,7 @@ def func_hessian_and_cholesky_factor_direct(
 
 
 @qd.func
-def func_build_changed_row_list(i_b: int, constraint_state: ConstraintState):
+def func_build_changed_row_list_per_env(i_b: int, constraint_state: ConstraintState):
     """Build a compact list of the rows whose active state changed.
 
     This reduces GPU thread divergence in the subsequent incremental Cholesky update by ensuring threads iterate
@@ -4298,7 +4303,7 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
     elif qd.static(rigid_config.is_single_island):
         # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
         # taking a dof count the compiler knows.
-        func_build_changed_row_list(i_b, constraint_state)
+        func_build_changed_row_list_per_env(i_b, constraint_state)
         is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_per_env(
             i_b, constraint_state, rigid_info, rigid_config
         )
@@ -5043,7 +5048,7 @@ def func_is_row_moving(i_row: int, i_b: int, constraint_state: ConstraintState, 
 
 
 @qd.func
-def func_qfrc_scatter_sparse(i_b: int, constraint_state: ConstraintState, walk_islands: qd.template()):
+def func_qfrc_scatter_sparse_per_env(i_b: int, constraint_state: ConstraintState, walk_islands: qd.template()):
     """Accumulate qfrc_constraint = J^T @ efc_force of one env by scattering each row over its sparse support.
 
     The dofs are cleared first. Under walk_islands the rows and dofs are those of the islands still moving, walked
@@ -5084,7 +5089,7 @@ def func_qfrc_scatter_sparse(i_b: int, constraint_state: ConstraintState, walk_i
 
 
 @qd.func
-def func_qfrc_gather_dense(i_b: int, constraint_state: ConstraintState):
+def func_qfrc_gather_dense_per_env(i_b: int, constraint_state: ConstraintState):
     """qfrc_constraint = J^T @ efc_force of one env by gathering every dof over every row."""
     n_dofs = constraint_state.qfrc_constraint.shape[0]
     for i_d in range(n_dofs):
@@ -5157,9 +5162,9 @@ def func_update_constraint_per_env(
     # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
     # sizes. A scene holding one island per env gathers every dof over every row, whose loads carry no dependent index.
     if qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve):
-        func_qfrc_gather_dense(i_b, constraint_state)
+        func_qfrc_gather_dense_per_env(i_b, constraint_state)
     else:
-        func_qfrc_scatter_sparse(i_b, constraint_state, walk_islands)
+        func_qfrc_scatter_sparse_per_env(i_b, constraint_state, walk_islands)
 
     # (Mx - Mx') * (x - x') over the dofs, D * (Jx - aref) ** 2 over the rows
     for i_group in range(n_groups):
@@ -5417,7 +5422,7 @@ def func_update_gradient_per_env(
             for i_d_ in range(i_d_end - i_d_start):
                 i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 # dofs.force holds the smooth force only where the forward dynamics ran this step: a body woken at the
-                # island build (see func_build_islands) still carries the total force of its last solve there.
+                # island build (see func_build_islands_per_env) still carries the total force of its last solve there.
                 constraint_state.grad[i_d, i_b] = (
                     constraint_state.Ma[i_d, i_b]
                     - dyn_state.dofs.qf_smooth[i_d, i_b]
@@ -5474,7 +5479,7 @@ def func_initialize_Jaref(qacc: qd.Tensor, constraint_state: ConstraintState, ri
     if qd.static(rigid_config.parallel_init):
         _func_initialize_Jaref_parallel(qacc, constraint_state, rigid_config)
     else:
-        _func_initialize_Jaref_per_env(qacc, constraint_state, rigid_config)
+        _func_initialize_Jaref_serial(qacc, constraint_state, rigid_config)
 
 
 @qd.func
@@ -5487,7 +5492,7 @@ def _func_initialize_Jaref_body(i_row: int, i_b: int, qacc: qd.template(), const
 
 
 @qd.func
-def _func_initialize_Jaref_per_env(qacc: qd.template(), constraint_state: ConstraintState, rigid_config: qd.template()):
+def _func_initialize_Jaref_serial(qacc: qd.template(), constraint_state: ConstraintState, rigid_config: qd.template()):
     _B = constraint_state.jac.shape[2]
 
     qd.loop_config(name="init_jaref", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
