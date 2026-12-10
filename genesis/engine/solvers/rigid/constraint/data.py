@@ -77,7 +77,7 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     dof_local_pos: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dofs_island_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
-    # in linesearch.py).
+    # in abd/misc.py).
     dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
     # Skyline envelope of the CPU per-island path: dof_env_start_local[dof_slices.start[i] + ld] is the smallest
     # island-local column structurally nonzero in local row ld of island i's Hessian block, 0 (dense) when uncomputed.

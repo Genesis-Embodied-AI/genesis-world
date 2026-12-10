@@ -3076,25 +3076,21 @@ def func_island_assemble_factor_solve_tiled(
             k_blk_lo = k_blk * T
             k_n = qd.min(T, n - k_blk_lo)
             k_d = func_list_item(
-                constraint_state.island.dofs_idx,
-                i_d_start + qd.min(k_blk_lo + tid, n - 1),
-                i_d_start,
-                i_d_range_start,
-                i_b,
+                constraint_state.island.dofs_idx, qd.min(k_blk_lo + tid, n - 1), i_d_start, i_d_range_start, i_b
             )
             L_kk = TileCls.eye(dtype=gs.qd_float)
             if tid < k_n:
                 for j in qd.static(range(T)):
                     if j < k_n:
                         j_d = func_list_item(
-                            constraint_state.island.dofs_idx, i_d_start + k_blk_lo + j, i_d_start, i_d_range_start, i_b
+                            constraint_state.island.dofs_idx, k_blk_lo + j, i_d_start, i_d_range_start, i_b
                         )
                         L_kk.r[j] = constraint_state.nt_H[i_b, k_d, j_d]
             for j_blk in range(k_blk):
                 j_blk_lo = j_blk * T
                 for j_d_ in range(T):
                     j_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + j_blk_lo + j_d_, i_d_start, i_d_range_start, i_b
+                        constraint_state.island.dofs_idx, j_blk_lo + j_d_, i_d_start, i_d_range_start, i_b
                     )
                     v = gs.qd_float(0.0)
                     if tid < k_n:
@@ -3110,28 +3106,20 @@ def func_island_assemble_factor_solve_tiled(
                 i_blk_lo = i_blk * T
                 i_n = qd.min(T, n - i_blk_lo)
                 i_d = func_list_item(
-                    constraint_state.island.dofs_idx,
-                    i_d_start + qd.min(i_blk_lo + tid, n - 1),
-                    i_d_start,
-                    i_d_range_start,
-                    i_b,
+                    constraint_state.island.dofs_idx, qd.min(i_blk_lo + tid, n - 1), i_d_start, i_d_range_start, i_b
                 )
                 L_ik = TileCls.zeros(dtype=gs.qd_float)
                 if tid < i_n:
                     for j in qd.static(range(T)):
                         j_d = func_list_item(
-                            constraint_state.island.dofs_idx, i_d_start + k_blk_lo + j, i_d_start, i_d_range_start, i_b
+                            constraint_state.island.dofs_idx, k_blk_lo + j, i_d_start, i_d_range_start, i_b
                         )
                         L_ik.r[j] = constraint_state.nt_H[i_b, i_d, j_d]
                 for j_blk in range(k_blk):
                     j_blk_lo = j_blk * T
                     for j_d_ in range(T):
                         j_d = func_list_item(
-                            constraint_state.island.dofs_idx,
-                            i_d_start + j_blk_lo + j_d_,
-                            i_d_start,
-                            i_d_range_start,
-                            i_b,
+                            constraint_state.island.dofs_idx, j_blk_lo + j_d_, i_d_start, i_d_range_start, i_b
                         )
                         v_own = gs.qd_float(0.0)
                         if tid < i_n:
@@ -3142,14 +3130,14 @@ def func_island_assemble_factor_solve_tiled(
                 if tid < i_n:
                     for j in qd.static(range(T)):
                         j_d = func_list_item(
-                            constraint_state.island.dofs_idx, i_d_start + k_blk_lo + j, i_d_start, i_d_range_start, i_b
+                            constraint_state.island.dofs_idx, k_blk_lo + j, i_d_start, i_d_range_start, i_b
                         )
                         constraint_state.nt_H[i_b, i_d, j_d] = L_ik.r[j]
             if tid < k_n:
                 for j in qd.static(range(T)):
                     if j < k_n:
                         j_d = func_list_item(
-                            constraint_state.island.dofs_idx, i_d_start + k_blk_lo + j, i_d_start, i_d_range_start, i_b
+                            constraint_state.island.dofs_idx, k_blk_lo + j, i_d_start, i_d_range_start, i_b
                         )
                         constraint_state.nt_H[i_b, k_d, j_d] = L_kk.r[j]
         qd.simt.block.sync()
@@ -3158,9 +3146,7 @@ def func_island_assemble_factor_solve_tiled(
         # so no dof cap); the T threads stripe each row's dot product and lane 0 writes the solved entry.
         i_d_local = tid
         while i_d_local < n:
-            i_d = func_list_item(
-                constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-            )
+            i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
             constraint_state.Mgrad[i_d, i_b] = constraint_state.grad[i_d, i_b]
             # L factors the scaled block, so the solve wraps with nt_jacobi (see constraint/data.py).
             if qd.static(rigid_config.enable_jacobi_equilibration):
@@ -3170,13 +3156,11 @@ def func_island_assemble_factor_solve_tiled(
             i_d_local = i_d_local + T
         qd.simt.block.sync()
         for i_d_ in range(n):
-            i_d = func_list_item(constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b)
+            i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             dot = gs.qd_float(0.0)
             j_d_ = tid
             while j_d_ < i_d_:
-                j_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + j_d_, i_d_start, i_d_range_start, i_b
-                )
+                j_d = func_list_item(constraint_state.island.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                 dot = dot + constraint_state.nt_H[i_b, i_d, j_d] * constraint_state.Mgrad[j_d, i_b]
                 j_d_ = j_d_ + T
             dot = su.qd_block_sum(dot, LOG2_T)
@@ -3187,13 +3171,11 @@ def func_island_assemble_factor_solve_tiled(
             qd.simt.block.sync()
         for i_rev in range(n):
             i_d_ = n - 1 - i_rev
-            i_d = func_list_item(constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b)
+            i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
             dot = gs.qd_float(0.0)
             j_d_ = i_d_ + 1 + tid
             while j_d_ < n:
-                j_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + j_d_, i_d_start, i_d_range_start, i_b
-                )
+                j_d = func_list_item(constraint_state.island.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                 dot = dot + constraint_state.nt_H[i_b, j_d, i_d] * constraint_state.Mgrad[j_d, i_b]
                 j_d_ = j_d_ + T
             dot = su.qd_block_sum(dot, LOG2_T)
@@ -3205,9 +3187,7 @@ def func_island_assemble_factor_solve_tiled(
         if qd.static(rigid_config.enable_jacobi_equilibration):
             i_d_local = tid
             while i_d_local < n:
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
                 constraint_state.Mgrad[i_d, i_b] = (
                     constraint_state.Mgrad[i_d, i_b] * constraint_state.nt_jacobi[i_d, i_b]
                 )
@@ -3255,12 +3235,8 @@ def func_island_hessian_assemble_block(
             i_d_local, j_d_local = func_linear_to_lower_tri(i_tri)
             i_d, j_d = i_d_local, j_d_local
             if qd.static(not rigid_config.is_single_island):
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                )
-                j_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + j_d_local, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
+                j_d = func_list_item(constraint_state.island.dofs_idx, j_d_local, i_d_start, i_d_range_start, i_b)
             constraint_state.nt_H[i_b, i_d, j_d] = rigid_info.mass_mat[i_d, j_d, i_b]
     is_staged = True
     if qd.static(rigid_config.has_island_above_tile_cap):
@@ -3295,7 +3271,7 @@ def func_island_hessian_assemble_block(
                         i_d = i_d_local
                         if qd.static(not rigid_config.is_single_island):
                             i_d = func_list_item(
-                                constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
+                                constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b
                             )
                         weight = sh_weights[i_row_]
                         sh_jac[i_row_, i_d_local] = constraint_state.jac[i_row, i_d, i_b] * weight
@@ -3310,10 +3286,10 @@ def func_island_hessian_assemble_block(
                         i_d, j_d = i_d_local, j_d_local
                         if qd.static(not rigid_config.is_single_island):
                             i_d = func_list_item(
-                                constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
+                                constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b
                             )
                             j_d = func_list_item(
-                                constraint_state.island.dofs_idx, i_d_start + j_d_local, i_d_start, i_d_range_start, i_b
+                                constraint_state.island.dofs_idx, j_d_local, i_d_start, i_d_range_start, i_b
                             )
                         constraint_state.nt_H[i_b, i_d, j_d] += h
             else:
@@ -3345,11 +3321,7 @@ def func_island_hessian_assemble_block(
                                 i_d = i_d_local
                                 if qd.static(not rigid_config.is_single_island):
                                     i_d = func_list_item(
-                                        constraint_state.island.dofs_idx,
-                                        i_d_start + i_d_local,
-                                        i_d_start,
-                                        i_d_range_start,
-                                        i_b,
+                                        constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b
                                     )
                                 weight = sh_weights[i_row_]
                                 sh_jac[i_row_, j_sh] = constraint_state.jac[i_row, i_d, i_b] * weight
@@ -3372,14 +3344,14 @@ def func_island_hessian_assemble_block(
                                 if qd.static(not rigid_config.is_single_island):
                                     i_d = func_list_item(
                                         constraint_state.island.dofs_idx,
-                                        i_d_start + i_d_local_start + i_d_,
+                                        i_d_local_start + i_d_,
                                         i_d_start,
                                         i_d_range_start,
                                         i_b,
                                     )
                                     j_d = func_list_item(
                                         constraint_state.island.dofs_idx,
-                                        i_d_start + j_d_local_start + j_d_,
+                                        j_d_local_start + j_d_,
                                         i_d_start,
                                         i_d_range_start,
                                         i_b,
@@ -3391,9 +3363,7 @@ def func_island_hessian_assemble_block(
         for i_chunk_ in range((n + block_dim - 1) // block_dim):
             i_d_local = i_chunk_ * block_dim + tid
             if i_d_local < n:
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
                 hess_diag = constraint_state.nt_H[i_b, i_d, i_d]
                 s = gs.qd_float(1.0)
                 if hess_diag > 0.0:
@@ -3406,12 +3376,8 @@ def func_island_hessian_assemble_block(
                 i_d_local, j_d_local = func_linear_to_lower_tri(i_tri)
                 i_d, j_d = i_d_local, j_d_local
                 if qd.static(not rigid_config.is_single_island):
-                    i_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                    )
-                    j_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + j_d_local, i_d_start, i_d_range_start, i_b
-                    )
+                    i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
+                    j_d = func_list_item(constraint_state.island.dofs_idx, j_d_local, i_d_start, i_d_range_start, i_b)
                 constraint_state.nt_H[i_b, i_d, j_d] = (
                     constraint_state.nt_H[i_b, i_d, j_d]
                     * constraint_state.nt_jacobi[i_d, i_b]
@@ -3496,21 +3462,15 @@ def func_island_hessian_patch_block(
                     i_row_ = i_flat // n
                     i_d_local = i_flat % n
                     i_row = sh_rows[i_row_]
-                    i_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                    )
+                    i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
                     sh_jac[i_row_, i_d_local] = constraint_state.jac[i_row, i_d, i_b]
             qd.simt.block.sync()
             for i_chunk_ in range((n_tri + block_dim - 1) // block_dim):
                 i_tri = i_chunk_ * block_dim + tid
                 if i_tri < n_tri:
                     i_d_local, j_d_local = func_linear_to_lower_tri(i_tri)
-                    i_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + i_d_local, i_d_start, i_d_range_start, i_b
-                    )
-                    j_d = func_list_item(
-                        constraint_state.island.dofs_idx, i_d_start + j_d_local, i_d_start, i_d_range_start, i_b
-                    )
+                    i_d = func_list_item(constraint_state.island.dofs_idx, i_d_local, i_d_start, i_d_range_start, i_b)
+                    j_d = func_list_item(constraint_state.island.dofs_idx, j_d_local, i_d_start, i_d_range_start, i_b)
                     delta = gs.qd_float(0.0)
                     for i_row_ in range(n_rows_staged):
                         delta = delta + sh_weights[i_row_] * sh_jac[i_row_, i_d_local] * sh_jac[i_row_, j_d_local]
@@ -5124,14 +5084,10 @@ def func_qfrc_scatter_sparse(i_b: int, constraint_state: ConstraintState, walk_i
             i_d_range_start = constraint_state.island.dof_range_start[i_group, i_b]
         if is_moving:
             for i_d_ in range(i_d_end - i_d_start):
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 constraint_state.qfrc_constraint[i_d, i_b] = gs.qd_float(0.0)
             for i_row_ in range(i_row_end - i_row_start):
-                i_row = func_list_item(
-                    constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
-                )
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                     i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                     constraint_state.qfrc_constraint[i_d, i_b] = (
@@ -5202,15 +5158,13 @@ def func_update_constraint_per_env(
             ):
                 for i_row_ in range(i_row_end - i_row_start):
                     i_row = func_list_item(
-                        constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                        constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
                     )
                     constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
             # Beware 'active' does not refer to whether a row is active, but rather whether its quadratic cost
             # is active
             for i_row_ in range(i_row_end - i_row_start):
-                i_row = func_list_item(
-                    constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
-                )
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 cost_i = cost_i + _func_update_efc_force_body(i_row, i_b, constraint_state, rigid_config)
 
     # qfrc_constraint = J^T @ efc_force. Each row scatters over its sparse support, its cost following the islands'
@@ -5239,16 +5193,12 @@ def func_update_constraint_per_env(
             i_d_range_start = constraint_state.island.dof_range_start[i_group, i_b]
         if is_moving:
             for i_d_ in range(i_d_end - i_d_start):
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 cost_i = cost_i + 0.5 * (Ma[i_d, i_b] - dyn_state.dofs.qf_smooth[i_d, i_b]) * (
                     qacc[i_d, i_b] - dyn_state.dofs.acc_smooth[i_d, i_b]
                 )
             for i_row_ in range(i_row_end - i_row_start):
-                i_row = func_list_item(
-                    constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
-                )
+                i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
                 cost_i = cost_i + 0.5 * (
                     constraint_state.Jaref[i_row, i_b] ** 2
                     * constraint_state.efc_D[i_row, i_b]
@@ -5478,9 +5428,7 @@ def func_update_gradient_per_env(
             i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
         if constraint_state.island.is_improved[i_island, i_b]:
             for i_d_ in range(i_d_end - i_d_start):
-                i_d = func_list_item(
-                    constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
-                )
+                i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                 # dofs.force holds the smooth force only where the forward dynamics ran this step: a body woken at the
                 # island build (see func_build_islands) still carries the total force of its last solve there.
                 constraint_state.grad[i_d, i_b] = (

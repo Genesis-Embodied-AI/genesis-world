@@ -1100,27 +1100,27 @@ def kernel_clear_external_force(dyn_state: DynState, rigid_config: qd.template()
 
 
 @qd.func
-def func_list_range_start(ids: qd.Tensor, i_item_lo: int, i_item_hi: int, i_b: int):
-    """First index of the ascending id list ids[i_item_lo:i_item_hi] of one env when its indices are consecutive, -1
-    otherwise (0 for an empty range).
+def func_list_range_start(items_idx: qd.Tensor, i_item_start: int, i_item_end: int, i_b: int):
+    """First id of the ascending id list items_idx[i_item_start:i_item_end] of one env when its ids are consecutive, -1
+    otherwise (0 for an empty slice).
 
-    A sweep over a consecutive range indexes its items directly, see func_list_item. The constraint list ascends by
+    A sweep over a consecutive slice indexes its items directly, see func_list_item. The row list ascends by
     construction, and the dof list only where dof_range_start (constraint/data.py) says so, since the CPU skyline path
     reorders it.
     """
-    i_item_start = 0
-    if i_item_hi > i_item_lo:
-        i_item_start = ids[i_item_lo, i_b]
-        if ids[i_item_hi - 1, i_b] - i_item_start + 1 != i_item_hi - i_item_lo:
-            i_item_start = -1
-    return i_item_start
+    i_item_range_start = 0
+    if i_item_end > i_item_start:
+        i_item_range_start = items_idx[i_item_start, i_b]
+        if items_idx[i_item_end - 1, i_b] - i_item_range_start + 1 != i_item_end - i_item_start:
+            i_item_range_start = -1
+    return i_item_range_start
 
 
 @qd.func
-def func_list_item(ids: qd.Tensor, i_item_: int, i_item_lo: int, i_item_start: int, i_b: int):
-    """Item at position i_item_ of the id list ids[i_item_lo:...] of one env: an offset from ``i_item_start`` when the
-    range is consecutive (see func_list_range_start), otherwise the list entry."""
-    i_item = i_item_start + (i_item_ - i_item_lo)
-    if i_item_start < 0:
-        i_item = ids[i_item_, i_b]
+def func_list_item(items_idx: qd.Tensor, i_item_: int, i_item_start: int, i_item_range_start: int, i_b: int):
+    """Item at position i_item_ of the slice of the id list items_idx starting at i_item_start, of one env: an offset
+    from ``i_item_range_start`` when the slice is consecutive (see func_list_range_start), otherwise the list entry."""
+    i_item = i_item_range_start + i_item_
+    if i_item_range_start < 0:
+        i_item = items_idx[i_item_start + i_item_, i_b]
     return i_item
