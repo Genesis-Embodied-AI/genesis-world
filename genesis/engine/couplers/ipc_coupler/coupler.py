@@ -837,7 +837,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self._abd_state_feature = cast(
             AffineBodyStateAccessorFeature, self._ipc_world.features().find(AffineBodyStateAccessorFeature)
         )
-        n_bodies = self._abd_state_feature.n_bodies()
+        n_bodies = self._abd_state_feature.body_count()
 
         # Verify the count matches IPC's ABD body count
         if n_bodies != n_abd_links * self.n_envs_:
