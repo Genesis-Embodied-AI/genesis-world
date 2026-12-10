@@ -1311,7 +1311,7 @@ def kernel_mpm_grid_update(
         if mass_cell > rigid_info.EPS[None]:
             #################### MPM grid update ####################
             # Momentum to velocity, then gravity
-            vel_mpm = (1 / mass_cell) * mpm_state.grid.vel_in[i_x, i_y, i_z, i_b]
+            vel_mpm = (1 / mass_cell) * mpm_state.grid.momentum[i_x, i_y, i_z, i_b]
             vel_mpm += mpm_info.substep_dt[None] * mpm_info.gravity[i_b]
 
             pos = (qd.Vector([i_x, i_y, i_z]) + mpm_info.grid_offset[None]) * mpm_info.dx[None]

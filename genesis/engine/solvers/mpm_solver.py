@@ -133,14 +133,14 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     """
     The background grid of the material point method (MPM), one value per cell and environment.
 
-    `vel_in` holds the momentum the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
+    `momentum` holds what the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
     Without gradient, the cells touched by a substep are zeroed right after it, listed once across the environments:
     `dirty_flag` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
     With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
     """
 
     mass: qd.Tensor = field(float, grad=True)
-    vel_in: qd.Tensor = field((float, 3), grad=True)
+    momentum: qd.Tensor = field((float, 3), grad=True)
     vel_out: qd.Tensor = field((float, 3), grad=True)
     dirty_flag: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
     dirty_cells_idx: qd.Tensor = field(int, shape=(GRID_X * GRID_Y * GRID_Z,), labels=SPARSE_GRID_RESET)
@@ -296,7 +296,7 @@ class MPMData(Data):
                     MPMData.mpm_state.particles,
                     MPMData.mpm_state.particles_cpic,
                     MPMData.mpm_state.grid.mass,
-                    MPMData.mpm_state.grid.vel_in,
+                    MPMData.mpm_state.grid.momentum,
                     MPMData.mpm_state.grid.vel_out,
                     MPMData.mpm_state.hash_grid,
                 ): False
@@ -382,9 +382,9 @@ class MPMSolver(ParticleSolver):
         super().__init__(sim, options)
 
         self._grid_density = options.grid_density
-        self._is_cpic_enabled = options.enable_CPIC
+        self._enable_CPIC = options.enable_CPIC
         # The rigid geoms separate the particles from the cells by their SDF (see MPMParticlesCPIC)
-        opt_in(SDFInfo, cond=lambda: self.is_active and self._is_cpic_enabled)
+        opt_in(SDFInfo, cond=lambda: self.is_active and self._enable_CPIC)
         # The grid and the particles sum their forces on the rigid links exactly when the order of the sums is fixed
         opt_in(
             RigidData.dyn_state.links.cfrc_external_sums,
@@ -431,7 +431,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
     def build(self, n_envs: int) -> None:
         super().build(n_envs)
 
-        if self.is_active and self._is_cpic_enabled and self._requires_grad:
+        if self.is_active and self._enable_CPIC and self._requires_grad:
             gs.raise_exception(
                 "CPIC is not supported in differentiable mode yet. Submit a feature request if you need it."
             )
@@ -442,7 +442,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.mpm_config = MPMConfig(
             is_svd_needed=self._requires_grad or any([material.needs_svd for material in self._materials_idx]),
             requires_grad=self._requires_grad,
-            is_cpic=self._is_cpic_enabled and self._sim.rigid_solver.is_active,
+            is_cpic=self._enable_CPIC and self._sim.rigid_solver.is_active,
             is_deterministic=requires_deterministic_accumulation(),
         )
         self._mpm_materials = MPMMaterials(tuple(self._materials_idx))
@@ -613,7 +613,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     @property
     def is_differentiable(self) -> bool:
-        return not self._is_cpic_enabled
+        return not self._enable_CPIC
 
     @property
     def data(self) -> Iterator[DataItem | ConfigItem]:
@@ -859,7 +859,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     @property
     def enable_CPIC(self) -> bool:
-        return self._is_cpic_enabled
+        return self._enable_CPIC
 
 
 # ------------------------------------------------------------------------------------
@@ -1031,7 +1031,7 @@ def kernel_transfer_particles_to_grid(
                                 weight *= w[offset[i], i]
                             cell = base - grid_offset + offset
                             qd.atomic_add(
-                                mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b],
+                                mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b],
                                 weight * (mass * mpm_state.particles.vel[i_p, i_b] + affine @ dpos),
                             )
                             mass_contrib = weight * mass
@@ -1057,7 +1057,7 @@ def kernel_transfer_particles_to_grid(
                 base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                 for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
                     cell = base - mpm_info.grid_offset[None] + offset
-                    mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b] = qd.Vector.zero(gs.qd_float, 3)
+                    mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.func
@@ -1134,10 +1134,8 @@ def func_gather_particles(
     _B = mpm_state.particles.pos.shape[1]
     grid_res = qd.Vector([mpm_state.grid.mass.shape[0], mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]])
     tiles_res = (grid_res + TILE_SIZE - 1) // TILE_SIZE
-    for i_flat in range(mpm_state.tiles.n_active[0] * N_TILE_CELLS * ENVS_GROUP_SIZE):
-        i_t_ = i_flat // (ENVS_GROUP_SIZE * N_TILE_CELLS)
-        i_cell_ = i_flat // ENVS_GROUP_SIZE % N_TILE_CELLS
-        i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * ENVS_GROUP_SIZE + i_flat % ENVS_GROUP_SIZE
+    for i_t_, i_cell_, i_b_ in qd.ndrange(mpm_state.tiles.n_active[0], N_TILE_CELLS, ENVS_GROUP_SIZE):
+        i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * ENVS_GROUP_SIZE + i_b_
         i_t = mpm_state.tiles.active_tile_idx[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
         cell = tile * TILE_SIZE + qd.Vector(
@@ -1194,7 +1192,7 @@ def func_gather_particles(
                 if is_fixed:
                     momentum = qd.Vector.zero(gs.qd_float, 3)
                 mpm_state.grid.mass[cell[0], cell[1], cell[2], i_b] = mass_cell
-                mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b] = momentum
+                mpm_state.grid.momentum[cell[0], cell[1], cell[2], i_b] = momentum
                 # The first env holding mass in a cell lists it (see MPMGrid)
                 if qd.static(not mpm_config.requires_grad):
                     if mass_cell > 0.0:
@@ -1304,7 +1302,7 @@ def func_gather_grid_velocity(
     inv_dx = mpm_info.inv_dx[None]
     base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
     vel = qd.Vector.zero(gs.qd_float, 3)
-    vel_affine = qd.Matrix.zero(gs.qd_float, 3, 3)
+    C = qd.Matrix.zero(gs.qd_float, 3, 3)
     # A runtime loop over the cells of the stencil keeps a single inlined copy of the collision with the rigid geoms
     for i_offset in range(27):
         offset = qd.Vector([i_offset // 9, i_offset // 3 % 3, i_offset % 3])
@@ -1343,8 +1341,8 @@ def func_gather_grid_velocity(
                     )
 
         vel += weight * grid_vel
-        vel_affine += 4 * inv_dx * weight * grid_vel.outer_product(dpos)
-    return vel, vel_affine
+        C += 4 * inv_dx * weight * grid_vel.outer_product(dpos)
+    return vel, C
 
 
 @qd.func
@@ -1382,10 +1380,10 @@ def kernel_integrate_particles(
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.is_active))):
         if mpm_state.particles.is_active[i_p, i_b]:
-            vel, vel_affine = func_gather_grid_velocity(
+            vel, C = func_gather_grid_velocity(
                 i_p, i_b, mpm_state, links_state, mpm_info, geoms_info, rigid_info, mpm_config
             )
-            mpm_state.particles.C_next[i_p, i_b] = vel_affine
+            mpm_state.particles.C_next[i_p, i_b] = C
             func_advect_particle(i_p, i_b, vel, mpm_state, mpm_info, errno)
         else:
             mpm_state.particles.vel_next[i_p, i_b] = mpm_state.particles.vel[i_p, i_b]
@@ -1419,7 +1417,7 @@ def kernel_transfer_grid_to_particles_grad(
         if mpm_state.particles.is_active[i_p, i_b]:
             inv_dx = mpm_info.inv_dx[None]
             vel_grad = mpm_state.particles.vel_tmp.grad[i_p, i_b]
-            vel_affine_grad = mpm_state.particles.C_next.grad[i_p, i_b]
+            C_grad = mpm_state.particles.C_next.grad[i_p, i_b]
             base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
             # The derivatives of the weights of the quadratic B-spline along each axis, one row per cell offset
             dw = qd.Matrix.rows([frac - 1.5, -2.0 * (frac - 1.0), frac - 0.5])
@@ -1438,13 +1436,13 @@ def kernel_transfer_grid_to_particles_grad(
                         w[offset[0], 0] * w[offset[1], 1] * dw[offset[2], 2],
                     ]
                 )
-                vel_affine_grad_dpos = vel_affine_grad @ dpos
-                frac_grad += (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(vel_affine_grad_dpos)) * weight_grad
-                frac_grad -= 4 * inv_dx * weight * (vel_affine_grad.transpose() @ grid_vel)
+                C_grad_dpos = C_grad @ dpos
+                frac_grad += (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(C_grad_dpos)) * weight_grad
+                frac_grad -= 4 * inv_dx * weight * (C_grad.transpose() @ grid_vel)
                 if qd.static(not mpm_config.is_deterministic):
                     qd.atomic_add(
                         mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b],
-                        weight * (vel_grad + 4 * inv_dx * vel_affine_grad_dpos),
+                        weight * (vel_grad + 4 * inv_dx * C_grad_dpos),
                     )
             mpm_state.particles.pos.grad[i_p, i_b] = mpm_state.particles.pos.grad[i_p, i_b] + inv_dx * frac_grad
             mpm_state.particles.vel_tmp.grad[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -1482,11 +1480,11 @@ def kernel_transfer_grid_to_particles(
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.is_active))):
         if mpm_state.particles.is_active[i_p, i_b]:
-            vel, vel_affine = func_gather_grid_velocity(
+            vel, C = func_gather_grid_velocity(
                 i_p, i_b, mpm_state, links_state, mpm_info, geoms_info, rigid_info, mpm_config
             )
             mpm_state.particles.vel_tmp[i_p, i_b] = vel
-            mpm_state.particles.C_next[i_p, i_b] = vel_affine
+            mpm_state.particles.C_next[i_p, i_b] = C
         else:
             mpm_state.particles.C_next[i_p, i_b] = mpm_state.particles.C[i_p, i_b]
             mpm_state.particles.F_next[i_p, i_b] = mpm_state.particles.F[i_p, i_b]
@@ -1528,10 +1526,10 @@ def kernel_reset_grid_and_grad(mpm_state: MPMState):
     """Zero the grid of a substep, its adjoint included."""
     for i_x, i_y, i_z, i_b in qd.ndrange(*mpm_state.grid.mass.shape):
         mpm_state.grid.mass[i_x, i_y, i_z, i_b] = 0.0
-        mpm_state.grid.vel_in[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        mpm_state.grid.momentum[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
         mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
         mpm_state.grid.mass.grad[i_x, i_y, i_z, i_b] = 0.0
-        mpm_state.grid.vel_in.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
+        mpm_state.grid.momentum.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
         mpm_state.grid.vel_out.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
@@ -1553,7 +1551,7 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
             i_y = i_cell // grid_z % grid_y
             i_x = i_cell // grid_z // grid_y
             mpm_state.grid.mass[i_x, i_y, i_z, i_b] = 0.0
-            mpm_state.grid.vel_in[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            mpm_state.grid.momentum[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
             mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
             if i_b == 0:
                 mpm_state.grid.dirty_flag[i_x, i_y, i_z] = 0
@@ -1650,15 +1648,15 @@ def kernel_set_particle_constraints(
         if particles_mask[i_b, i_p_]:
             i_p = i_p_ + i_p_start
             pos = mpm_state.particles.pos[i_p, i_b]
-            pos_link = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
-            quat_link = qd.Vector(
+            l_pos = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
+            l_quat = qd.Vector(
                 [link_quat[i_b, 0], link_quat[i_b, 1], link_quat[i_b, 2], link_quat[i_b, 3]], dt=gs.qd_float
             )
             particle_constraints.is_constrained[i_p, i_b] = True
             particle_constraints.target_pos[i_p, i_b] = pos
             particle_constraints.stiffness[i_p, i_b] = stiffness
             particle_constraints.link_idx[i_p, i_b] = i_l
-            particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, pos_link, quat_link)
+            particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
 
 
 @qd.kernel(fastcache=True)
