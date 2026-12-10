@@ -71,7 +71,7 @@ class IKTargets(Data, kind=DataKind.SCRATCH):
     The caller writes every field before the solve.
     """
 
-    # Global indices of the target links, of the dofs to move and of the columns to solve
+    # Global indices of the target links, entity-local indices of the dofs to move, and the columns to solve
     links_idx: qd.Tensor = field(int, shape=(IK_TARGETS,))
     dofs_idx: qd.Tensor = field(int, shape=(ENTITY_DOFS,))
     envs_idx: qd.Tensor = field(int, shape=(ENVS,))
@@ -154,14 +154,14 @@ def func_forward_kinematics_scratch(
                 quat = base_quat / base_quat.norm()
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 # Three-DOF ball joint: the configuration carries a local orientation quaternion (4).
-                dquat = qd.Vector(
+                qloc = qd.Vector(
                     [qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b], qpos[i_q_ + 3, i_b]], dt=gs.qd_float
                 )
                 joints_xanchor[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
                 joints_xaxis[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(
                     qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat
                 )
-                quat = gu.qd_transform_quat_by_quat(dquat, quat)
+                quat = gu.qd_transform_quat_by_quat(qloc, quat)
                 pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
             elif joint_type != gs.JOINT_TYPE.FIXED:
                 axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
@@ -174,8 +174,8 @@ def func_forward_kinematics_scratch(
 
                 q_delta = qpos[i_q_, i_b] - rigid_info.qpos0[i_q_joint, i_b]
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
-                    dquat = gu.qd_rotvec_to_quat(axis * q_delta)
-                    quat = gu.qd_transform_quat_by_quat(dquat, quat)
+                    qloc = gu.qd_rotvec_to_quat(axis * q_delta)
+                    quat = gu.qd_transform_quat_by_quat(qloc, quat)
                     pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
                 else:
                     pos = pos + joints_xaxis[i_j - i_j_start, i_b] * q_delta
@@ -733,7 +733,7 @@ def kernel_set_ik_targets(
     links_idx: qd.types.ndarray(),
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    targets_pos: qd.types.ndarray(),
+    poss: qd.types.ndarray(),
     quats: qd.types.ndarray(),
     local_points: qd.types.ndarray(),
     init_qpos: qd.types.ndarray(),
@@ -751,9 +751,7 @@ def kernel_set_ik_targets(
         targets.local_point[i_ee] = qd.Vector([local_points[i_ee, 0], local_points[i_ee, 1], local_points[i_ee, 2]])
         for i_b_ in range(envs_idx.shape[0]):
             i_b = envs_idx[i_b_]
-            targets.pos[i_ee, i_b] = qd.Vector(
-                [targets_pos[i_ee, i_b_, 0], targets_pos[i_ee, i_b_, 1], targets_pos[i_ee, i_b_, 2]]
-            )
+            targets.pos[i_ee, i_b] = qd.Vector([poss[i_ee, i_b_, 0], poss[i_ee, i_b_, 1], poss[i_ee, i_b_, 2]])
             targets.quat[i_ee, i_b] = qd.Vector(
                 [quats[i_ee, i_b_, 0], quats[i_ee, i_b_, 1], quats[i_ee, i_b_, 2], quats[i_ee, i_b_, 3]]
             )

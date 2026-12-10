@@ -4,8 +4,8 @@ Rigid solver control, getter, and setter kernel functions.
 This module contains Quadrants kernel functions for controlling rigid body simulations, including state
 getters/setters, link position/quaternion manipulation, DOF control, and drone-specific operations.
 
-These functions are used by the RigidSolver class to interface with the Quadrants data structures for rigid body
-dynamics simulation.
+These functions are used by the RigidSolver class to interface with the Quadrants
+data structures for rigid body dynamics simulation.
 """
 
 from enum import IntEnum

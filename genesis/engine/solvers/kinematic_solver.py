@@ -106,15 +106,15 @@ def _select_links_offset(offset, links_idx, envs_idx):
     return offset[indices_to_mask(envs_idx, links_idx, boolean_mask=False)]
 
 
-def _offset_world_shift(offset_pos, offset_quat, quat_world):
+def _offset_world_shift(offset_pos, offset_quat, world_quat):
     """World-frame displacement contributed by a link-frame offset position at a given world orientation.
 
-    The authored orientation is 'quat_world' with the offset stripped, and 'offset_pos' rotates with it. Relative
+    The authored orientation is 'world_quat' with the offset stripped, and 'offset_pos' rotates with it. Relative
     getters subtract this from the world position to recover the authored position; relative setters add it to do the
     reverse.
     """
-    quat_authored = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat_world)
-    return gu.transform_by_quat(offset_pos, quat_authored)
+    authored_quat = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), world_quat)
+    return gu.transform_by_quat(offset_pos, authored_quat)
 
 
 def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges):
@@ -303,9 +303,9 @@ class KinematicSolver(Solver):
             else:
                 # Each root link carries its own offset; children inherit it through the kinematic chain and stay
                 # identity. Visual geoms get the morph offset conjugated into their own frame.
-                for i_l_, link in enumerate(entity.links):
-                    links_offset_pos[..., entity._link_start + i_l_, :] = link.desc.offset_pos
-                    links_offset_quat[..., entity._link_start + i_l_, :] = link.desc.offset_quat
+                for local_idx, link in enumerate(entity.links):
+                    links_offset_pos[..., entity._link_start + local_idx, :] = link.desc.offset_pos
+                    links_offset_quat[..., entity._link_start + local_idx, :] = link.desc.offset_quat
                 vgeoms_ranges = None
             _fill_base_link_geom_offsets(vgeoms_offset_pos, vgeoms_offset_quat, entity, entity.vgeoms, vgeoms_ranges)
         # Per-link identity masks gate the relative get/set/backward paths: a relative set on a link whose offset is
@@ -725,8 +725,8 @@ class KinematicSolver(Solver):
                 entity, n_envs=self.n_envs_
             )
             links_slice = slice(entity.link_start, entity.link_end)
-            variants_links_pos = np.stack([[link.pos for link in links] for links in variants_links])
-            variants_links_quat = np.stack([[link.quat for link in links] for links in variants_links])
+            variants_links_pos = np.stack([[l_desc.pos for l_desc in links] for links in variants_links])
+            variants_links_quat = np.stack([[l_desc.quat for l_desc in links] for links in variants_links])
             links_pos[links_slice] = variants_links_pos[envs_variant_idx].swapaxes(0, 1)
             links_quat[links_slice] = variants_links_quat[envs_variant_idx].swapaxes(0, 1)
 
@@ -880,8 +880,8 @@ class KinematicSolver(Solver):
                     (self.dyn_state.links.pos, self.dyn_state.links.quat), envs_idx, links_idx
                 )
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                pos_authored = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
-                pos_world = pos_authored + gu.transform_by_quat(offset_pos, quat)
+                authored_pos = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
+                pos_world = authored_pos + gu.transform_by_quat(offset_pos, quat)
                 kernel_set_links_pos(
                     links_idx, envs_idx, pos_world, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )

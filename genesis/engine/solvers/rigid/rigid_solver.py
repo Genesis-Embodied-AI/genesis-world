@@ -831,14 +831,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     island_tile_cap_first=island_tile_cap_first,
                     island_tile_cap_last=island_tile_cap_last,
                     # An island holds at most every dof of the scene, so below this bound the factor paths above the
-                    # last cap (see func_island_assemble_factor_solve_tiled) are dead code and stay uncompiled.
+                    # last cap (see func_assemble_factor_solve_tiled_per_island) are dead code and stay uncompiled.
                     has_island_above_tile_cap=self.n_dofs > island_tile_cap_last,
                 )
 
                 # One thread block assembles and factors an island above the last cap for the Newton solver (see
-                # func_island_assemble_factor_solve_tiled), at a cost growing with the cube of its dof count whatever
-                # the environment count, where the skyline factor of the CPU backend exploits the sparsity of the
-                # contact graph.
+                # func_assemble_factor_solve_tiled_per_island), at a cost growing with the cube of its dof count
+                # whatever the environment count, where the skyline factor of the CPU backend exploits the sparsity of
+                # the contact graph.
                 if (
                     self._options.constraint_solver == gs.constraint_solver.Newton
                     and self.n_dofs > 4 * island_tile_cap_last
@@ -1025,8 +1025,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                             offset_com = None
                             rot_self_lower = eigvals[0]
                             rot_self_upper = eigvals[-1] + link_desc.mass * dist_com[link.idx] ** 2
-                        for i_d, dof_armature in enumerate(joint_desc.dofs_armature):
-                            armature = variant_default if is_rotor and dof_armature <= 0.0 else dof_armature
+                        for i_d, armature_d in enumerate(joint_desc.dofs_armature):
+                            armature = variant_default if is_rotor and armature_d <= 0.0 else armature_d
                             if joint.type == gs.JOINT_TYPE.PRISMATIC or (joint.type == gs.JOINT_TYPE.FREE and i_d < 3):
                                 lower.append(armature + sub_mass)
                                 upper.append(armature + sub_mass)
@@ -2363,14 +2363,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             else:
                 data = qd_to_torch(getattr(self.dyn_info.dofs, name), transpose=True, copy=False)
                 n_values = len(tensor_list)
-                for i, mask_i in enumerate(((*mask, ..., i) for i in range(n_values)) if n_values > 1 else (mask,)):
-                    assign_indexed_tensor(data, mask_i, tensor_list[i])
+                for j, mask_j in enumerate(((*mask, ..., j) for j in range(n_values)) if n_values > 1 else (mask,)):
+                    assign_indexed_tensor(data, mask_j, tensor_list[j])
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
 
         tensor_list = list(tensor_list)
-        for i, tensor in enumerate(tensor_list):
+        for j, tensor in enumerate(tensor_list):
             tensor, dofs_idx, envs_idx_sanitized = self._sanitize_io_variables(
                 tensor,
                 dofs_idx,
@@ -2382,7 +2382,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             )
             if self.n_envs == 0 and self._options.batch_dofs_info:
                 tensor = tensor[None]
-            tensor_list[i] = tensor
+            tensor_list[j] = tensor
         if name == "kp":
             kernel_set_dofs_kp(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "kv":
@@ -3126,7 +3126,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     @mutates
     def set_geoms_friction(self, friction, geoms_idx=None):
         friction, geoms_idx, _ = self._sanitize_io_variables(
-            friction, geoms_idx, self.n_geoms, "geoms_idx", is_batched=False, skip_allocation=True
+            friction, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, is_batched=False, skip_allocation=True
         )
         kernel_set_geoms_friction(geoms_idx, friction, self.dyn_info, self.rigid_config)
 

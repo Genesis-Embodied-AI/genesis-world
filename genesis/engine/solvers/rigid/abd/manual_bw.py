@@ -93,16 +93,16 @@ def func_forward_kinematics_link_bw(
             axis = dyn_info.dofs.motion_ang[I_d]
             angle = rigid_info.qpos[i_q_start, i_b] - rigid_info.qpos0[i_q_start, i_b]
             rotvec = axis * angle
-            dquat = gu.qd_rotvec_to_quat(rotvec)
-            # quat_out = transform_quat_by_quat(dquat, quat_in) = quat_mul(quat_in, dquat)
-            quat_out = gu.qd_transform_quat_by_quat(dquat, quat_in)
+            qloc = gu.qd_rotvec_to_quat(rotvec)
+            # quat_out = transform_quat_by_quat(qloc, quat_in) = quat_mul(quat_in, qloc)
+            quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
 
             # pos_out = xanchor - transform(joint_pos, quat_out)
             # xanchor = transform(joint_pos, quat_in) + pos_in
             quat_out_grad = quat_grad - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, pos_grad)
-            dquat_grad = gu.qd_quat_mul_grad_rhs(quat_in, dquat, quat_out_grad)
-            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, dquat, quat_out_grad)
-            rotvec_grad = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, dquat_grad)
+            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_grad)
+            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_grad)
+            rotvec_grad = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, qloc_grad)
             angle_grad = axis[0] * rotvec_grad[0] + axis[1] * rotvec_grad[1] + axis[2] * rotvec_grad[2]
             # The forward also publishes the angle as dofs.pos[i_d_start] = qpos - qpos0, whose grad (accumulated by the
             # force-stage reverses) folds back linearly.
@@ -153,10 +153,10 @@ def func_forward_kinematics_link_bw(
             quat_grad = quat_in_grad
 
         elif joint_type == gs.JOINT_TYPE.SPHERICAL:
-            # dquat = qpos[i_q_start:i_q_start+4] (direct), quat_out = quat_mul(quat_in, dquat).
+            # qloc = qpos[i_q_start:i_q_start+4] (direct), quat_out = quat_mul(quat_in, qloc).
             # axis defaults to [0,0,1] (xaxis = transform(axis, quat_in)).
             axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
-            dquat = qd.Vector(
+            qloc = qd.Vector(
                 [
                     rigid_info.qpos[i_q_start, i_b],
                     rigid_info.qpos[i_q_start + 1, i_b],
@@ -165,12 +165,12 @@ def func_forward_kinematics_link_bw(
                 ],
                 dt=gs.qd_float,
             )
-            quat_out = gu.qd_transform_quat_by_quat(dquat, quat_in)
+            quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
             quat_out_grad = quat_grad - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, pos_grad)
-            dquat_grad = gu.qd_quat_mul_grad_rhs(quat_in, dquat, quat_out_grad)
-            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, dquat, quat_out_grad)
-            # The forward also publishes the joint coordinate as dofs.pos = quat_to_xyz(dquat), whose grad
-            # (accumulated by the force-stage reverses) folds back through the Euler extraction.
+            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_grad)
+            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_grad)
+            # The forward also publishes the joint coordinate as dofs.pos = quat_to_xyz(qloc), whose grad (accumulated
+            # by the force-stage reverses) folds back through the Euler extraction.
             xyz_grad = qd.Vector(
                 [
                     dyn_state.dofs.pos.grad[i_d_start, i_b],
@@ -179,9 +179,9 @@ def func_forward_kinematics_link_bw(
                 ],
                 dt=gs.qd_float,
             )
-            dquat_grad = dquat_grad + gu.qd_quat_to_xyz_grad_quat(dquat, rigid_info.EPS[None], xyz_grad)
+            qloc_grad = qloc_grad + gu.qd_quat_to_xyz_grad_quat(qloc, rigid_info.EPS[None], xyz_grad)
             for i in qd.static(range(4)):
-                rigid_info.qpos.grad[i_q_start + i, i_b] = rigid_info.qpos.grad[i_q_start + i, i_b] + dquat_grad[i]
+                rigid_info.qpos.grad[i_q_start + i, i_b] = rigid_info.qpos.grad[i_q_start + i, i_b] + qloc_grad[i]
             for i_d_ in qd.static(range(3)):
                 dyn_state.dofs.pos.grad[i_d_start + i_d_, i_b] = 0.0
             xanchor_grad = pos_grad + xanchor_grad_in

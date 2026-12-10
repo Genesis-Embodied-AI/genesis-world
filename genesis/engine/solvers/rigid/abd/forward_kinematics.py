@@ -492,22 +492,22 @@ def func_forward_kinematics_link(
         elif joint_type == gs.JOINT_TYPE.FIXED:
             pass
         elif joint_type == gs.JOINT_TYPE.SPHERICAL:
-            dquat = qd.Vector(
+            qloc = qd.Vector(
                 [qpos[i_q_start, i_b], qpos[i_q_start + 1, i_b], qpos[i_q_start + 2, i_b], qpos[i_q_start + 3, i_b]],
                 dt=gs.qd_float,
             )
-            xyz = gu.qd_quat_to_xyz(dquat, rigid_info.EPS[None])
+            xyz = gu.qd_quat_to_xyz(qloc, rigid_info.EPS[None])
             for i in qd.static(range(3)):
                 dyn_state.dofs.pos[i_d_start + i, i_b] = xyz[i]
-            quat_slot = gu.qd_transform_quat_by_quat(dquat, func_read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
+            quat_slot = gu.qd_transform_quat_by_quat(qloc, func_read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
             quat = func_write_read_if(I_j_next, quat_slot, dyn_state.links.quat_bw, BW)
             pos_slot = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
             pos = func_write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
         elif joint_type == gs.JOINT_TYPE.REVOLUTE:
             axis = dyn_info.dofs.motion_ang[I_d]
             dyn_state.dofs.pos[i_d_start, i_b] = qpos[i_q_start, i_b] - rigid_info.qpos0[i_q_start, i_b]
-            dquat = gu.qd_rotvec_to_quat(axis * dyn_state.dofs.pos[i_d_start, i_b])
-            quat_slot = gu.qd_transform_quat_by_quat(dquat, func_read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
+            qloc = gu.qd_rotvec_to_quat(axis * dyn_state.dofs.pos[i_d_start, i_b])
+            quat_slot = gu.qd_transform_quat_by_quat(qloc, func_read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
             quat = func_write_read_if(I_j_next, quat_slot, dyn_state.links.quat_bw, BW)
             pos_slot = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
             pos = func_write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
@@ -519,16 +519,16 @@ def func_forward_kinematics_link(
             )
             pos = func_write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
             # A prismatic joint leaves the link orientation unchanged, but the backward per-joint cache still needs the
-            # next slot populated: the final func_read_if(I_j_end, ...) below reads it in backward mode and would get
+            # next slot populated: the final func_read_if(I_j_last, ...) below reads it in backward mode and would get
             # uninitialized memory (NaN gradients on qpos) otherwise.
             quat = func_write_if(I_j_next, quat, dyn_state.links.quat_bw, BW)
 
     # The pose of a fixed root link is state, which the setters write (see FixedRootsState in rigid/data.py)
-    I_j_end = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
+    I_j_last = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
     i_fr = dyn_info.links.fixed_root_idx[I_l]
     if i_fr == -1:
-        dyn_state.links.pos[i_l, i_b] = func_read_if(I_j_end, pos, dyn_state.links.pos_bw, BW)
-        dyn_state.links.quat[i_l, i_b] = func_read_if(I_j_end, quat, dyn_state.links.quat_bw, BW)
+        dyn_state.links.pos[i_l, i_b] = func_read_if(I_j_last, pos, dyn_state.links.pos_bw, BW)
+        dyn_state.links.quat[i_l, i_b] = func_read_if(I_j_last, quat, dyn_state.links.quat_bw, BW)
     else:
         dyn_state.links.pos[i_l, i_b] = dyn_state.fixed_roots.pos[i_fr, i_b]
         dyn_state.links.quat[i_l, i_b] = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr, i_b], rigid_info.EPS[None])
@@ -583,11 +583,11 @@ def func_update_geom_aabb(
     aabb_min = gu.qd_vec3(qd.math.inf)
     aabb_max = gu.qd_vec3(-qd.math.inf)
     if is_carried:
-        geom_pos = dyn_state.geoms.pos[i_g, i_b]
-        geom_quat = dyn_state.geoms.quat[i_g, i_b]
+        g_pos = dyn_state.geoms.pos[i_g, i_b]
+        g_quat = dyn_state.geoms.quat[i_g, i_b]
         # The first and last corners are the lower and upper ones (see kernel_init_geom_fields)
         aabb_min, aabb_max = gu.qd_transform_aabb(
-            rigid_info.geoms_AABB0[i_g, 0], rigid_info.geoms_AABB0[i_g, 7], geom_pos, geom_quat
+            rigid_info.geoms_AABB0[i_g, 0], rigid_info.geoms_AABB0[i_g, 7], g_pos, g_quat
         )
 
     dyn_state.geoms.aabb_min[i_g, i_b] = aabb_min
@@ -794,9 +794,9 @@ def func_forward_velocity_link(
                 cvel_vel = cvel_vel + func_atomic_add_if(I_j_next, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
                 cvel_ang = cvel_ang + func_atomic_add_if(I_j_next, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
 
-    I_j_end = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
-    dyn_state.links.cd_vel[i_l, i_b] = func_read_if(I_j_end, cvel_vel, dyn_state.links.cd_vel_bw, BW)
-    dyn_state.links.cd_ang[i_l, i_b] = func_read_if(I_j_end, cvel_ang, dyn_state.links.cd_ang_bw, BW)
+    I_j_last = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
+    dyn_state.links.cd_vel[i_l, i_b] = func_read_if(I_j_last, cvel_vel, dyn_state.links.cd_vel_bw, BW)
+    dyn_state.links.cd_ang[i_l, i_b] = func_read_if(I_j_last, cvel_ang, dyn_state.links.cd_ang_bw, BW)
 
 
 @qd.func
@@ -1050,11 +1050,8 @@ def func_sweep_links_by_level(
     _B = dyn_state.links.pos.shape[1]
     n_env_blocks = (_B + N_ENVS_PER_BLOCK - 1) // N_ENVS_PER_BLOCK
     qd.loop_config(name="sweep_links_by_level", block_dim=BLOCK_DIM)
-    for i_flat in range(groups_n_levels.shape[0] * n_env_blocks * BLOCK_DIM):
-        tid = i_flat % BLOCK_DIM
-        i_block = i_flat // BLOCK_DIM
-        i_group = i_block // n_env_blocks
-        i_b = (i_block % n_env_blocks) * N_ENVS_PER_BLOCK + tid // N_LANES
+    for i_group, i_env_block, tid in qd.ndrange(groups_n_levels.shape[0], n_env_blocks, BLOCK_DIM):
+        i_b = i_env_block * N_ENVS_PER_BLOCK + tid // N_LANES
         i_lane = tid % N_LANES
         is_awake = i_b < _B
         if qd.static(not IS_PER_ROOT):
