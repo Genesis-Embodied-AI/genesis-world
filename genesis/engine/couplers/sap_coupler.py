@@ -2176,7 +2176,9 @@ def kernel_update_contact(
 
 
 @qd.func
-def func_sort_env_keys(i_b: int, key: qd.Tensor, order: qd.Tensor, constraint_order: SAPConstraintOrder, n_passes: int):
+def func_sort_keys_per_env(
+    i_b: int, key: qd.Tensor, order: qd.Tensor, constraint_order: SAPConstraintOrder, n_passes: int
+):
     """Sort the keys of the constraints of an environment with the slots they carry.
 
     The radix sort is stable and orders 8 bits per pass over the n_passes lowest bytes of the keys.
@@ -2335,7 +2337,7 @@ def kernel_order_constraints(
                             qd.atomic_add(incidence.starts[i_x + 1, i_b], 1)
     if qd.static(gs.backend == gs.cpu):
         for i_b in range(n_envs):
-            func_sort_env_keys(
+            func_sort_keys_per_env(
                 i_b,
                 sap_state.constraint_order.key,
                 sap_state.constraint_order.order,
@@ -2500,7 +2502,7 @@ def kernel_sum_contact_patches(
         sap_state.constraint_order.patch_order[i_key] = i_key
     if qd.static(gs.backend == gs.cpu):
         for i_b in range(n_envs):
-            func_sort_env_keys(
+            func_sort_keys_per_env(
                 i_b,
                 sap_state.constraint_order.patch_key,
                 sap_state.constraint_order.patch_order,

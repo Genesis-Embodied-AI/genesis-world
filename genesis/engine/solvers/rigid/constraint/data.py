@@ -160,7 +160,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     cg_prev_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_prev_Mgrad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
-    # of the per-island factor (see func_rank_batch_update_island), one for the factor of a single-island scene. The
+    # of the per-island factor (see func_rank_k_update_island), one for the factor of a single-island scene. The
     # flat index keeps the rank and the layout of the other dof vectors.
     nt_vec: qd.Tensor = field(float, shape=(DOFS * NT_VEC_SLOTS, ENVS), labels=(COOPERATIVE, NEWTON))
     # Cholesky factor L of the Hessian H = L @ L.T, in its lower triangle. The strictly upper triangle is undefined,
@@ -225,8 +225,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # M^-1 J^T of the two rows of the pair the noslip sweep updates, in the two columns of the env, or of the lane of
     # the cooperative sweep at [i_d, 2 * (i_b * 32 + tid) + i_row_] (see func_noslip_update_row in noslip.py)
     noslip_MinvJT: qd.Tensor = field(float, shape=(DOFS, 2 * NOSLIP_LANES * ENVS), labels=NOSLIP)
-    # Row coloring of the cooperative noslip sweep (see func_color_rows_batch in noslip.py): the color of each row, the
-    # color count of each island and the next free color of the mass block starting at each dof
+    # Row coloring of the cooperative noslip sweep (see func_color_rows_per_env in noslip.py): the color of each row,
+    # the color count of each island and the next free color of the mass block starting at each dof
     noslip_rows_color: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_islands_n_colors: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_blocks_n_colors: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))

@@ -260,7 +260,7 @@ def func_jacobian_scratch(
 
 
 @qd.func
-def func_get_jacobian(
+def func_get_jacobian_per_env(
     i_b: int,
     i_l_target: int,
     i_d_start: int,
@@ -344,7 +344,7 @@ def kernel_get_jacobian(
     p_vec = qd.Vector([p_local[0], p_local[1], p_local[2]], dt=gs.qd_float)
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(n_batch):
-        func_get_jacobian(i_b, i_l_target, i_d_start, p_vec, jacobian, dyn_state, dyn_info, rigid_config)
+        func_get_jacobian_per_env(i_b, i_l_target, i_d_start, p_vec, jacobian, dyn_state, dyn_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -360,7 +360,7 @@ def kernel_get_jacobian_zero(
     """Full spatial Jacobian of a link origin, for every environment column."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(n_batch):
-        func_get_jacobian(
+        func_get_jacobian_per_env(
             i_b, i_l_target, i_d_start, qd.Vector.zero(gs.qd_float, 3), jacobian, dyn_state, dyn_info, rigid_config
         )
 

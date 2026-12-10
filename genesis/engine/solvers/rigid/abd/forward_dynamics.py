@@ -1243,7 +1243,7 @@ def func_solve_mass_block(
 
 
 @qd.func
-def func_solve_mass_batch(
+def func_solve_mass_per_env(
     i_b: qd.int32,
     vec: qd.Tensor,
     out: qd.Tensor,
@@ -1900,9 +1900,9 @@ def func_bias_force(dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.tem
 
 @qd.func
 def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
-    # The smooth acceleration, one block of the mass matrix at a time over every environment (see func_solve_mass_batch
-    # for what a block is), the blocks of the sleeping dofs left as they are. The fused mass factor solves it already
-    # where enable_fused_smooth_acc_solve holds (see rigid/data.py).
+    # The smooth acceleration, one block of the mass matrix at a time over every environment (see
+    # func_solve_mass_per_env for what a block is), the blocks of the sleeping dofs left as they are. The fused mass
+    # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py).
     if qd.static(not rigid_config.enable_fused_smooth_acc_solve):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc_smooth.shape, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
@@ -2508,7 +2508,7 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
             if is_solved:
                 is_solved = func_has_implicit_damping_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
         if is_solved:
-            # One solve per mass block of the tree (see func_solve_mass_batch), in a form autodiff accepts
+            # One solve per mass block of the tree (see func_solve_mass_per_env), in a form autodiff accepts
             i_d_tree_start = rigid_info.trees_dof_start[i_t]
             i_d_tree_end = i_d_tree_start + rigid_info.trees_n_dofs[i_t]
             for i_d in range(i_d_tree_start, i_d_tree_end):

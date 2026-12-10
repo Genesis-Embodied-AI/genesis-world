@@ -9,7 +9,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.abd.forward_dynamics import func_solve_mass_batch, func_vel_at_point
+from genesis.engine.solvers.rigid.abd.forward_dynamics import func_solve_mass_per_env, func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import (
     func_hibernate_island_if_settled,
     func_list_item,
@@ -29,7 +29,7 @@ from genesis.utils.misc import (
     qd_to_torch,
 )
 
-from ..collider.contact import func_add_contacts_force_to_links
+from ..collider.contact import func_add_contacts_force_to_links_per_env
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
 from .island import (
@@ -37,8 +37,8 @@ from .island import (
     func_build_islands_coop,
     func_build_single_island,
     func_build_single_island_coop,
-    func_group_rows_by_island,
-    func_group_rows_by_island_coop,
+    func_group_rows_by_island_per_env,
+    func_group_rows_by_island_coop_per_env,
     func_reorder_island_dofs,
     func_sort_contacts,
     func_sort_contacts_coop,
@@ -629,7 +629,7 @@ def kernel_get_equality_constraints(
 
 
 @qd.func
-def func_reset_warm_start(i_b: int, constraint_state: ConstraintState):
+def func_reset_warm_start_per_env(i_b: int, constraint_state: ConstraintState):
     constraint_state.is_warmstart[i_b] = False
     for i_d in range(constraint_state.qacc_ws.shape[0]):
         constraint_state.qacc_ws[i_d, i_b] = 0.0
@@ -643,7 +643,7 @@ def constraint_solver_kernel_reset(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_reset_warm_start(i_b, constraint_state)
+        func_reset_warm_start_per_env(i_b, constraint_state)
 
 
 @no_grad
@@ -654,11 +654,11 @@ def constraint_solver_kernel_masked_reset(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
-            func_reset_warm_start(i_b, constraint_state)
+            func_reset_warm_start_per_env(i_b, constraint_state)
 
 
 @qd.func
-def func_clear_row_counts_at_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
+def func_clear_row_counts_per_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
     """Reset the constraint counts of env i_b (see constraint_solver_kernel_clear)."""
     constraint_state.n_rows[i_b] = 0
     constraint_state.n_rows_equality[i_b] = 0
@@ -678,7 +678,7 @@ def constraint_solver_kernel_clear(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_clear_row_counts_at_env(i_b, constraint_state, rigid_info)
+        func_clear_row_counts_per_env(i_b, constraint_state, rigid_info)
 
     # One thread per row of an env, consecutive threads following the memory order of the layout so that their writes
     # coalesce (see constraint_layout_batch_first)
@@ -705,7 +705,7 @@ def constraint_solver_kernel_masked_clear(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
-            func_clear_row_counts_at_env(i_b, constraint_state, rigid_info)
+            func_clear_row_counts_per_env(i_b, constraint_state, rigid_info)
 
     # See constraint_solver_kernel_clear
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -1917,7 +1917,7 @@ def func_add_relative_motion_rows(
 
 
 @qd.func
-def func_add_dynamic_constraint_rows_batch(
+def func_add_dynamic_constraint_rows_per_env(
     tid: int,
     i_b: int,
     i_row_limit_next: int,
@@ -2056,7 +2056,7 @@ def func_add_limit_constraints(
     """Add the rows of the joints past their limits, then the rows along the free motion of the dynamic constraints.
 
     The dynamic constraints are handled in the same loop over the envs as the joints, sparing a launch of their own, and
-    share its cooperative path (see func_add_dynamic_constraint_rows_batch).
+    share its cooperative path (see func_add_dynamic_constraint_rows_per_env).
     """
     _B = constraint_state.jac.shape[2]
     n_links = dyn_info.links.root_idx.shape[0]
@@ -2095,7 +2095,7 @@ def func_add_limit_constraints(
                         rigid_config,
                     )
                 i_row_limit_next = i_row_limit_next + n_rows_chunk
-            i_row_limit_next = func_add_dynamic_constraint_rows_batch(
+            i_row_limit_next = func_add_dynamic_constraint_rows_per_env(
                 tid, i_b, i_row_limit_next, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
             )
             if tid == 0:
@@ -2128,7 +2128,7 @@ def func_add_limit_constraints(
                                 rigid_info,
                                 rigid_config,
                             )
-            constraint_state.n_rows[i_b] = func_add_dynamic_constraint_rows_batch(
+            constraint_state.n_rows[i_b] = func_add_dynamic_constraint_rows_per_env(
                 0,
                 i_b,
                 constraint_state.n_rows[i_b],
@@ -2191,7 +2191,8 @@ def func_add_frictionloss_constraints(
                         constraint_state.jac_dofs_idx[i_row, 0, i_b] = i_d
                         constraint_state.jac_n_dofs[i_row, i_b] = 1
 
-        # The dry friction rows of the screw constraints close the block, written by func_add_dynamic_constraint_rows_batch.
+        # The dry friction rows of the screw constraints close the block, written by
+        # func_add_dynamic_constraint_rows_per_env.
         for i_eq in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.SCREW:
                 if dyn_info.equalities.eq_data[i_eq, i_b][17] > EPS:
@@ -2684,7 +2685,7 @@ def func_update_cone_free_hessian_flip(
 
 
 @qd.func
-def func_hessian_direct_batch(
+def func_hessian_direct_per_env(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute the Hessian block H = M + J.T @ D @ J of island i_island.
@@ -2759,8 +2760,8 @@ def func_hessian_direct_batch(
     n_rows = constraint_state.island.row_slices.n[i_island, i_b]
     # The assembly and the factor visit only the row's skyline envelope, from dof_env_start_local to the diagonal: the
     # entries below it are structurally zero (no constraint or mass coupling reaches them). The skyline solve reads
-    # within the same band. The dense block solve (see func_cholesky_solve_batch) reads the whole lower triangle, so off
-    # the skyline path the entries below the envelope are zeroed here rather than left as an earlier step's factor
+    # within the same band. The dense block solve (see func_cholesky_solve_per_env) reads the whole lower triangle, so
+    # off the skyline path the entries below the envelope are zeroed here rather than left as an earlier step's factor
     # wrote them. The extra stores run once per seed, which the per-iteration dense reads of the solve amortize.
     for i_d_local in range(n):
         i_d = constraint_state.island.dof_id[i_d_start + i_d_local, i_b]
@@ -3056,7 +3057,7 @@ def func_island_assemble_factor_solve_tiled(
 
         # Persist the factor: store L's lower triangle (local sh_L) at the island's global dof rows and columns of
         # nt_H so a caller that reads L from nt_H instead of re-factoring (the monolith's incremental rank-1
-        # iterations, see func_cholesky_solve_batch) finds it there.
+        # iterations, see func_cholesky_solve_per_env) finds it there.
         if write_L:
             i_d_local = tid
             while i_d_local < n:
@@ -3698,7 +3699,7 @@ def func_island_tiled_factor_solve_all(
 
 
 @qd.func
-def func_cholesky_factor_direct_batch(
+def func_cholesky_factor_direct_per_env(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute the Cholesky factorization L of the Hessian block H = L @ L.T of island i_island in place, at its
@@ -3754,7 +3755,7 @@ def func_cholesky_factor_direct_batch(
 
 
 @qd.func
-def func_hessian_and_cholesky_factor_direct_batch(
+def func_hessian_and_cholesky_factor_direct_per_env(
     i_b: int,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -3768,8 +3769,8 @@ def func_hessian_and_cholesky_factor_direct_batch(
         if constraint_state.island.improved[i_island, i_b]:
             if qd.static(compute_envelope):
                 func_compute_island_envelope(i_b, i_island, constraint_state, rigid_info, rigid_config)
-            func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-            func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
+            func_hessian_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
+            func_cholesky_factor_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -3800,8 +3801,8 @@ def func_hessian_and_cholesky_factor_direct(
             if constraint_state.island.improved[i_island, i_b]:
                 if qd.static(compute_envelope):
                     func_compute_island_envelope(i_b, i_island, constraint_state, rigid_info, rigid_config)
-                func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-                func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                func_hessian_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                func_cholesky_factor_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -3890,7 +3891,7 @@ def func_rank1_flip_dense_block(
 
 
 @qd.func
-def func_hessian_and_cholesky_factor_incremental_dense_batch(
+def func_hessian_and_cholesky_factor_incremental_dense_per_env(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     n_dofs = constraint_state.nt_H.shape[1]
@@ -3992,11 +3993,11 @@ def func_apply_staged_rank_updates_island(
 
 
 @qd.func
-def func_rank_batch_update_island(
+def func_rank_k_update_island(
     i_b: int,
     i_island: int,
     n_u: int,
-    batch_rows,
+    updates_row_idx,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -4004,7 +4005,7 @@ def func_rank_batch_update_island(
     """Stage n_u flipped rows as per-row rank-1 J^T D J updates and apply them to the island's L.
 
     Each update's sign follows the row's active state (+1 turned active, -1 turned inactive), applied through
-    func_apply_staged_rank_updates_island. nt_vec holds one working vector per batch slot (slot-minor
+    func_apply_staged_rank_updates_island. nt_vec holds one working vector per update slot (slot-minor
     [i_d * hessian_rank_update_batch + i_u]); the caller zeroes the island's entries once per attempt.
     """
     n = constraint_state.island.dof_slices.n[i_island, i_b]
@@ -4012,11 +4013,12 @@ def func_rank_batch_update_island(
         # The env's one island holds every dof, a count the compiler knows and fixes the trip counts below with.
         n = constraint_state.nt_H.shape[1]
     signs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
-    # Rows before the batch's first support DOF hold an exact zero in every working vector, so the sweep starts there.
+    # Rows before the first support DOF of the updates hold an exact zero in every working vector, so the sweep starts
+    # there.
     i_d_local_start = n
     for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
         if i_u < n_u:
-            i_row = batch_rows[i_u]
+            i_row = updates_row_idx[i_u]
             signs[i_u] = 1.0 if constraint_state.active[i_row, i_b] else -1.0
             efc_D_sqrt = qd.sqrt(constraint_state.efc_D[i_row, i_b])
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
@@ -4036,13 +4038,13 @@ def func_rank_batch_update_island(
 
 
 @qd.func
-def func_factor_island_incremental_batch(
+def func_factor_island_incremental_per_env(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     """Fold the active-set flips of island i_island into its Cholesky factor by fused rank-1 updates.
 
-    The flipped rows are gathered into batches of hessian_rank_update_batch, each applied as one column sweep over the
-    island's dof list (see func_rank_batch_update_island), whatever global dofs the island holds. Returns True on a
+    The flipped rows are gathered into groups of hessian_rank_update_batch, each applied as one column sweep over the
+    island's dof list (see func_rank_k_update_island), whatever global dofs the island holds. Returns True on a
     degenerate downdate, the caller then refactoring the island directly.
     """
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
@@ -4057,22 +4059,22 @@ def func_factor_island_incremental_batch(
         for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
             constraint_state.nt_vec[i_u_start + i_u, i_b] = gs.qd_float(0.0)
     is_degenerated = False
-    batch_rows = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_batch)
+    updates_row_idx = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_batch)
     n_u = 0
     for i_row_ in range(n_rows):
         i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
         if constraint_state.active[i_row, i_b] ^ constraint_state.prev_active[i_row, i_b]:
-            batch_rows[n_u] = i_row
+            updates_row_idx[n_u] = i_row
             n_u = n_u + 1
             if n_u == rigid_config.hessian_rank_update_batch:
-                if func_rank_batch_update_island(
-                    i_b, i_island, n_u, batch_rows, constraint_state, rigid_info, rigid_config
+                if func_rank_k_update_island(
+                    i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config
                 ):
                     is_degenerated = True
                     break
                 n_u = 0
     if not is_degenerated and n_u > 0:
-        if func_rank_batch_update_island(i_b, i_island, n_u, batch_rows, constraint_state, rigid_info, rigid_config):
+        if func_rank_k_update_island(i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config):
             is_degenerated = True
     return is_degenerated
 
@@ -4179,7 +4181,7 @@ def func_cone_rank_update_island(
 
 
 @qd.func
-def func_cone_rank_update_whole_env(
+def func_cone_rank_update_per_env(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     """Maintain the whole-env coupled elliptic-cone contribution in the Cholesky factor L incrementally.
@@ -4324,7 +4326,7 @@ def func_factor_island_incremental_or_direct(
             > 2.0 * sum_span_sq
         )
         if not need_rebuild:
-            need_rebuild = func_factor_island_incremental_batch(
+            need_rebuild = func_factor_island_incremental_per_env(
                 i_b, i_island, constraint_state, rigid_info, rigid_config
             )
             # The active-set batch above maintains the per-row J^T D J of active rows; the coupled middle-zone cone
@@ -4347,12 +4349,12 @@ def func_factor_island_incremental_or_direct(
                     scale_by_jacobi=rigid_config.enable_jacobi_equilibration,
                 )
             else:
-                func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-            func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                func_hessian_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
+            func_cholesky_factor_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
-def func_hessian_and_cholesky_factor_incremental_batch(
+def func_hessian_and_cholesky_factor_incremental_per_env(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     is_degenerated = False
@@ -4360,12 +4362,12 @@ def func_hessian_and_cholesky_factor_incremental_batch(
         # The elliptic cone rides the incremental factor via a per-iteration block update backed by cone_prev_jaref,
         # which only the CPU backend allocates; a GPU scalar factor here instead rebuilds with the cone baked in each
         # iteration.
-        func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
+        func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
     elif qd.static(rigid_config.is_single_island):
         # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
         # taking a dof count the compiler knows.
         func_build_changed_row_list(i_b, constraint_state)
-        is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_batch(
+        is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_per_env(
             i_b, constraint_state, rigid_info, rigid_config
         )
         # The active-set update above maintains the per-row J^T D J of the flipped rows; the coupled middle-zone cone
@@ -4373,7 +4375,7 @@ def func_hessian_and_cholesky_factor_incremental_batch(
         # the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above).
         if qd.static(rigid_config.enable_elliptic_friction):
             if not is_degenerated:
-                if func_cone_rank_update_whole_env(i_b, constraint_state, rigid_info, rigid_config):
+                if func_cone_rank_update_per_env(i_b, constraint_state, rigid_info, rigid_config):
                     is_degenerated = True
     else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
@@ -4381,7 +4383,7 @@ def func_hessian_and_cholesky_factor_incremental_batch(
         # many islands the env holds. An island standing still keeps its factor (see improved in IslandState).
         for i_island in range(constraint_state.island.n_islands[i_b]):
             if constraint_state.island.improved[i_island, i_b]:
-                is_island_degenerated = func_factor_island_incremental_batch(
+                is_island_degenerated = func_factor_island_incremental_per_env(
                     i_b, i_island, constraint_state, rigid_info, rigid_config
                 )
                 if qd.static(rigid_config.enable_elliptic_friction):
@@ -4390,8 +4392,8 @@ def func_hessian_and_cholesky_factor_incremental_batch(
                             i_b, i_island, constraint_state, rigid_info, rigid_config
                         )
                 if is_island_degenerated:
-                    func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
-                    func_cholesky_factor_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                    func_hessian_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                    func_cholesky_factor_direct_per_env(i_b, i_island, constraint_state, rigid_info, rigid_config)
     return is_degenerated
 
 
@@ -4399,7 +4401,7 @@ def func_hessian_and_cholesky_factor_incremental_batch(
 
 
 @qd.func
-def func_cholesky_solve_batch(
+def func_cholesky_solve_per_env(
     i_b: int,
     i_island: int,
     rhs: qd.Tensor,
@@ -4414,8 +4416,8 @@ def func_cholesky_solve_batch(
     the global Hessian is block-diagonal, so the island solves are independent and equal the single dense solve. An
     island whose dofs are one ascending run (see dof_range_start in IslandState) solves its block by offset; the others
     go through the dof list, confined to the skyline envelope of their rows on the CPU skyline path. The dense block
-    read relies on the direct assembly zeroing the block below the envelope (see func_hessian_direct_batch). The forward
-    solve passes grad and Mgrad, the adjoint solve dL_dqacc and bw_u (see kernel_solve_adjoint_u in backward.py).
+    read relies on the direct assembly zeroing the block below the envelope (see func_hessian_direct_per_env). The
+    forward solve passes grad and Mgrad, the adjoint solve dL_dqacc and bw_u (kernel_solve_adjoint_u in backward.py).
     """
     n = constraint_state.island.dof_slices.n[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
@@ -5147,7 +5149,7 @@ def func_qfrc_scatter_sparse(i_b: int, constraint_state: ConstraintState, walk_i
     """Accumulate qfrc_constraint = J^T @ efc_force of one env by scattering each row over its sparse support.
 
     The dofs are cleared first. Under walk_islands the rows and dofs are those of the islands still moving, walked
-    through the island lists by offset where a list holds consecutive indices (see func_update_constraint_batch).
+    through the island lists by offset where a list holds consecutive indices (see func_update_constraint_per_env).
     """
     n_dofs = constraint_state.qfrc_constraint.shape[0]
     n_groups = 1
@@ -5199,7 +5201,7 @@ def func_qfrc_gather_dense(i_b: int, constraint_state: ConstraintState):
 
 
 @qd.func
-def func_update_constraint_batch(
+def func_update_constraint_per_env(
     i_b: int,
     qacc: qd.Tensor,
     Ma: qd.Tensor,
@@ -5501,11 +5503,11 @@ def func_update_constraint(
         _B = constraint_state.jac.shape[2]
         qd.loop_config(name="update_constraint", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
         for i_b in range(_B):
-            func_update_constraint_batch(i_b, qacc, Ma, cost, dyn_state, constraint_state, rigid_config)
+            func_update_constraint_per_env(i_b, qacc, Ma, cost, dyn_state, constraint_state, rigid_config)
 
 
 @qd.func
-def func_update_gradient_batch(
+def func_update_gradient_per_env(
     i_b: int, dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Gradient of every island of one env that still iterates and its Newton direction Mgrad through the island's
@@ -5532,11 +5534,11 @@ def func_update_gradient_batch(
                     - constraint_state.qfrc_constraint[i_d, i_b]
                 )
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
-        func_solve_mass_batch(i_b, constraint_state.grad, constraint_state.Mgrad, dyn_state, rigid_info, rigid_config)
+        func_solve_mass_per_env(i_b, constraint_state.grad, constraint_state.Mgrad, dyn_state, rigid_info, rigid_config)
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
         for i_island in range(constraint_state.island.n_islands[i_b]):
             if constraint_state.island.improved[i_island, i_b]:
-                func_cholesky_solve_batch(
+                func_cholesky_solve_per_env(
                     i_b, i_island, constraint_state.grad, constraint_state.Mgrad, constraint_state, rigid_config
                 )
 
@@ -5574,7 +5576,7 @@ def func_update_gradient(
 
     qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(_B):
-        func_update_gradient_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+        func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -5688,12 +5690,12 @@ def func_solve_init(
             sh_chunk = qd.simt.block.SharedArray((_K,), gs.qd_int)
             if tid == 0:
                 constraint_state.improved[i_b] = constraint_state.n_rows[i_b] > 0
-            func_group_rows_by_island_coop(i_b, tid, sh_chunk, constraint_state, rigid_config)
+            func_group_rows_by_island_coop_per_env(i_b, tid, sh_chunk, constraint_state, rigid_config)
     else:
         qd.loop_config(name="init_improved", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
         for i_b in qd.ndrange(_B):
             constraint_state.improved[i_b] = constraint_state.n_rows[i_b] > 0
-            func_group_rows_by_island(i_b, constraint_state, rigid_config)
+            func_group_rows_by_island_per_env(i_b, constraint_state, rigid_config)
 
     if qd.static(keep_qacc):
         func_initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
@@ -5809,7 +5811,7 @@ def func_solve_init(
         and not rigid_config.has_per_env_solve_seed
     ):
         # The certificate consumes the seed gradient, so the per-env seed certifies on its own (see
-        # func_solve_seed_batch). The differentiable path keeps its full iteration trace.
+        # func_solve_seed_per_env). The differentiable path keeps its full iteration trace.
         # TODO: Remove the MuJoCo compatibility gate once on MuJoCo 3.11, which carries this criterion natively.
         if qd.static(rigid_config.enable_cooperative_constraint_kernels):
             _K = qd.static(32)
@@ -5818,14 +5820,14 @@ def func_solve_init(
                 if constraint_state.n_rows[i_b] > 0:
                     improved = False
                     if qd.static(rigid_config.is_single_island):
-                        improved = linesearch.func_exit_single_island(
+                        improved = linesearch.func_exit_single_island_per_env(
                             i_b, tid, _K, constraint_state, rigid_info, rigid_config, is_coop=True, certify=True
                         )
                     else:
                         sh_acc = qd.simt.block.SharedArray((7 * _K,), gs.qd_float)
                         sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
                         sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
-                        improved = linesearch.func_exit_islands_coop(
+                        improved = linesearch.func_exit_islands_coop_per_env(
                             i_b,
                             tid,
                             sh_acc,
@@ -5842,7 +5844,7 @@ def func_solve_init(
             qd.loop_config(name="certify_converged", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
             for i_b in qd.ndrange(_B):
                 if constraint_state.n_rows[i_b] > 0:
-                    constraint_state.improved[i_b] = linesearch.func_exit_islands_serial(
+                    constraint_state.improved[i_b] = linesearch.func_exit_islands_serial_per_env(
                         i_b, constraint_state, rigid_info, rigid_config, certify=True
                     )
 
@@ -5854,7 +5856,7 @@ def func_solve_init(
             if qd.static(rigid_config.use_hibernation):
                 has_awake_work = has_awake_work and rigid_info.n_awake_dofs[i_b] > 0
             if has_awake_work:
-                func_solve_seed_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+                func_solve_seed_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
             else:
                 constraint_state.improved[i_b] = False
 
@@ -5873,7 +5875,7 @@ def func_solve_init(
 
 
 @qd.func
-def func_solve_iter(
+def func_solve_iter_per_env(
     i_b: int, dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """One Newton / CG iteration of one env, every pass confined to the islands still iterating.
@@ -5883,12 +5885,12 @@ def func_solve_iter(
     improved in IslandState). The line search and the exit test run per island in lockstep (see linesearch.py), each
     island holding its own direction, step and convergence state.
     """
-    constraint_state.improved[i_b] = linesearch.func_linesearch_islands_serial(
+    constraint_state.improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
         i_b, dyn_state, constraint_state, rigid_info, rigid_config
     )
 
     if constraint_state.improved[i_b]:
-        func_update_constraint_batch(
+        func_update_constraint_per_env(
             i_b,
             constraint_state.qacc,
             constraint_state.Ma,
@@ -5909,7 +5911,7 @@ def func_solve_iter(
             if qd.static(rigid_config.enable_signorini_contact):
                 # A damped update leaves the latch off the normal force of the residuals the incremental update
                 # reconstructs the previous disc block from, so the factor is rebuilt.
-                func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
+                func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
             elif qd.static(rigid_config.sparse_solve):
                 for i_island in range(constraint_state.island.n_islands[i_b]):
                     if constraint_state.island.improved[i_island, i_b]:
@@ -5917,21 +5919,21 @@ def func_solve_iter(
                             i_b, i_island, constraint_state, rigid_info, rigid_config
                         )
             else:
-                is_degenerated = func_hessian_and_cholesky_factor_incremental_batch(
+                is_degenerated = func_hessian_and_cholesky_factor_incremental_per_env(
                     i_b, constraint_state, rigid_info, rigid_config
                 )
                 if is_degenerated:
-                    func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
+                    func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
 
-        func_update_gradient_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+        func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
 
-        constraint_state.improved[i_b] = linesearch.func_exit_islands_serial(
+        constraint_state.improved[i_b] = linesearch.func_exit_islands_serial_per_env(
             i_b, constraint_state, rigid_info, rigid_config, certify=False
         )
 
 
 @qd.func
-def func_solve_seed_batch(
+def func_solve_seed_per_env(
     i_b: int, dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Seed the Newton solve of one env with its Hessian factor, its gradient, its first search direction and its
@@ -5944,17 +5946,17 @@ def func_solve_seed_batch(
     n_dofs = constraint_state.qacc.shape[0]
 
     if qd.static(rigid_config.enable_tiled_island_seed):
-        func_cholesky_factor_direct_batch(i_b, 0, constraint_state, rigid_info, rigid_config)
+        func_cholesky_factor_direct_per_env(i_b, 0, constraint_state, rigid_info, rigid_config)
     else:
-        func_hessian_and_cholesky_factor_direct_batch(
+        func_hessian_and_cholesky_factor_direct_per_env(
             i_b, constraint_state, rigid_info, rigid_config, compute_envelope=True
         )
-    func_update_gradient_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+    func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
     for i_d in range(n_dofs):
         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
     if qd.static(not rigid_config.requires_grad and not rigid_config.enable_mujoco_compatibility):
         # Certificate gating: see func_solve_init.
-        constraint_state.improved[i_b] = linesearch.func_exit_islands_serial(
+        constraint_state.improved[i_b] = linesearch.func_exit_islands_serial_per_env(
             i_b, constraint_state, rigid_info, rigid_config, certify=True
         )
 
@@ -6006,8 +6008,8 @@ def _kernel_solve_monolith(
     _B = constraint_state.grad.shape[1]
 
     # The monolith arm solves each env whole (32 envs packed per warp); islands change only the per-env factor's block
-    # structure, handled inside func_solve_iter, not the iteration scheme. Per-island parallelism is the decomposed
-    # arm's job, so there is no separate island body here - ON and OFF run the identical packed-env solve.
+    # structure, handled inside func_solve_iter_per_env, not the iteration scheme. Per-island parallelism is the
+    # decomposed arm's job, so there is no separate island body here - ON and OFF run the identical packed-env solve.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(_B):
         # A fully-asleep env has no awake DOF to move, so its Newton solve is a no-op. Skip the whole iteration loop
@@ -6020,7 +6022,7 @@ def _kernel_solve_monolith(
                 # Checked at the top so a solve certified converged on its seed runs zero iterations.
                 if not constraint_state.improved[i_b]:
                     break
-                func_solve_iter(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+                func_solve_iter_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
         else:
             constraint_state.improved[i_b] = False
 
@@ -6162,7 +6164,7 @@ def func_update_contact_force(
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        func_add_contacts_force_to_links(i_b, dyn_state, collider_state)
+        func_add_contacts_force_to_links_per_env(i_b, dyn_state, collider_state)
 
         # The settled islands fall asleep here, once the solve has written the forces their contacts and dofs keep
         # reporting for as long as they sleep, and before the integration skips their dofs.

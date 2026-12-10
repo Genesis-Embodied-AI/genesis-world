@@ -14,7 +14,7 @@ from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, EqualitiesInfo, RigidErrorCode, RigidInfo
 from genesis.utils.data import eoa
 
-from .contact import func_collider_clear_env, func_is_link_pair_hibernated
+from .contact import func_collider_clear_per_env, func_is_link_pair_hibernated
 from .data import ColliderInfo, ColliderState
 from .utils import func_is_geom_boxes_overlap
 
@@ -61,7 +61,7 @@ def func_check_links_collision_valid(
     """
     is_valid = not func_is_link_pair_bound(i_la, i_lb, i_b, constraint_state, dyn_info.equalities, rigid_info)
 
-    # A pair standing still keeps its contacts from the last awake solve (see func_collider_clear_env), and an awake
+    # A pair standing still keeps its contacts from the last awake solve (see func_collider_clear_per_env), and an awake
     # link striking either one is the only motion that reaches them.
     if qd.static(rigid_config.use_hibernation):
         if rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]:
@@ -101,7 +101,7 @@ def func_collision_clear(
         i_b = i_b_chunk // n_chunks
         i_chunk_ = i_b_chunk % n_chunks
         if i_chunk_ == 0:
-            func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
+            func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)

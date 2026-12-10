@@ -159,7 +159,7 @@ def func_rotmatx(i0: int, i1: int, i2: int, matin: qd.types.matrix(3, 3), f0: in
 
 
 @qd.func
-def func_collider_reset_env(i_b: int, collider_state: ColliderState):
+def func_collider_reset_per_env(i_b: int, collider_state: ColliderState):
     """Drop what the collision detection of env i_b carries over from the previous steps.
 
     The cache of contact normals and penetrations warm-starts the next detection, which also runs as the first one.
@@ -181,7 +181,7 @@ def collider_kernel_reset(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_collider_reset_env(i_b, collider_state)
+        func_collider_reset_per_env(i_b, collider_state)
 
 
 @no_grad
@@ -205,7 +205,7 @@ def collider_kernel_masked_reset(
 
 
 @qd.func
-def func_add_contacts_force_to_links(i_b: int, dyn_state: DynState, collider_state: ColliderState):
+def func_add_contacts_force_to_links_per_env(i_b: int, dyn_state: DynState, collider_state: ColliderState):
     """Add the force of every contact of env i_b to the contact force of the two links it pairs.
 
     The forces are summed in contact order, which keeps the rounding of the sum fixed.
@@ -237,7 +237,7 @@ def func_is_link_pair_hibernated(
 
 
 @qd.func
-def func_collider_clear_env(
+def func_collider_clear_per_env(
     i_b: int,
     dyn_state: DynState,
     collider_state: ColliderState,
@@ -378,12 +378,12 @@ def kernel_collider_clear(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         if qd.static(reset_warm_start):
-            func_collider_reset_env(i_b, collider_state)
-        func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
+            func_collider_reset_per_env(i_b, collider_state)
+        func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
         # Only the contacts of the sleepers remain listed, so their links alone keep a contact force
         for i_l in range(dyn_state.links.contact_force.shape[0]):
             dyn_state.links.contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        func_add_contacts_force_to_links(i_b, dyn_state, collider_state)
+        func_add_contacts_force_to_links_per_env(i_b, dyn_state, collider_state)
 
 
 @qd.kernel(fastcache=True)
@@ -400,12 +400,12 @@ def kernel_masked_collider_clear(
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
             if qd.static(reset_warm_start):
-                func_collider_reset_env(i_b, collider_state)
-            func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
+                func_collider_reset_per_env(i_b, collider_state)
+            func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             # See 'kernel_collider_clear'
             for i_l in range(dyn_state.links.contact_force.shape[0]):
                 dyn_state.links.contact_force[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            func_add_contacts_force_to_links(i_b, dyn_state, collider_state)
+            func_add_contacts_force_to_links_per_env(i_b, dyn_state, collider_state)
 
 
 @qd.kernel(fastcache=True)
@@ -1621,7 +1621,7 @@ def func_clamp_prune_contacts(
     for i_b in range(_B):
         n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         collider_state.n_contacts[i_b] = n_contacts
-        # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_env gave them, and the
+        # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_per_env gave them, and the
         # prune runs on the live contacts after them (see n_contacts_hibernated in collider/data.py)
         i_c_start = collider_state.n_contacts_hibernated[i_b]
 

@@ -2094,7 +2094,7 @@ def func_coarse_eliminate(
 
 
 @qd.func
-def func_precondition_env(
+def func_precondition_per_env(
     i_b: int,
     i_t: int,
     is_active: bool,
@@ -2452,7 +2452,7 @@ def func_init_pcg(
                     fem_state.vertices_solve.x[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
                     fem_state.vertices_solve.r[i_v, i_b] = r
                     rTr = rTr + r.dot(r)
-        rTz = func_precondition_env(i_b, i_t, is_active, fem_state, fem_info, vertex_constraints, n_threads)
+        rTz = func_precondition_per_env(i_b, i_t, is_active, fem_state, fem_info, vertex_constraints, n_threads)
         if is_active:
             for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
                 i_v = i_chunk_ * n_threads + i_t
@@ -2473,7 +2473,7 @@ def func_init_pcg(
 
 
 @qd.func
-def func_update_pcg_env(
+def func_update_pcg_per_env(
     i_b: int,
     i_t: int,
     pcg_counter: qd.Tensor,
@@ -2508,7 +2508,7 @@ def func_update_pcg_env(
                 fem_state.vertices_solve.x[i_v, i_b] = fem_state.vertices_solve.x[i_v, i_b] + alpha * p
                 fem_state.vertices_solve.r[i_v, i_b] = r
                 rTr_new = rTr_new + r.dot(r)
-    rTz_new = func_precondition_env(i_b, i_t, is_active, fem_state, fem_info, vertex_constraints, n_threads)
+    rTz_new = func_precondition_per_env(i_b, i_t, is_active, fem_state, fem_info, vertex_constraints, n_threads)
     rTr_new, rTz_new = func_block_sum(i_t, values=qd.Vector([rTr_new, rTz_new]), n_threads=n_threads)
 
     # Convergence check, then the new search direction
@@ -2559,7 +2559,7 @@ def func_pcg_iter(
     for i_flat in range(fem_state.envs_solve.is_active.shape[0] * n_threads):
         i_b = i_flat // n_threads
         i_t = i_flat % n_threads
-        func_update_pcg_env(
+        func_update_pcg_per_env(
             i_b, i_t, pcg_counter, fem_state, fem_info, vertex_constraints, n_threads, update_loop_flag=True
         )
 
@@ -2620,7 +2620,7 @@ def func_pcg_solve_per_env_block(
                 )
             qd.simt.grid.mem_fence()
             qd.simt.block.sync()
-            func_update_pcg_env(
+            func_update_pcg_per_env(
                 i_b,
                 i_t,
                 pcg_counter,
@@ -2650,7 +2650,7 @@ def func_pcg_solve(
 
 
 @qd.func
-def func_env_energy_part(
+def func_energy_part_per_env(
     i_b: int,
     i_t: int,
     fem_state: FEMState,
@@ -2708,7 +2708,7 @@ def func_init_linesearch(
                 if i_v < n_vertices:
                     fem_state.vertices_solve.x_prev[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
                     m = m - fem_state.vertices_solve.x[i_v, i_b].dot(fem_state.vertices_energy.force[i_v, i_b])
-            prev_energy = func_env_energy_part(
+            prev_energy = func_energy_part_per_env(
                 i_b, i_t, fem_state, fem_info, fem_config, n_threads, add_damping_alpha=False
             )
         prev_energy, m = func_block_sum(i_t, values=qd.Vector([prev_energy, m]), n_threads=n_threads)
@@ -2766,7 +2766,9 @@ def func_linesearch_iter(
         is_active = fem_state.envs_solve.is_linesearch_active[i_b]
         energy = gs.qd_float(0.0)
         if is_active:
-            energy = func_env_energy_part(i_b, i_t, fem_state, fem_info, fem_config, n_threads, add_damping_alpha=True)
+            energy = func_energy_part_per_env(
+                i_b, i_t, fem_state, fem_info, fem_config, n_threads, add_damping_alpha=True
+            )
         energy = func_block_sum(i_t, values=qd.Vector([energy]), n_threads=n_threads)[0]
 
         step_size = fem_state.envs_solve.step_size[i_b]

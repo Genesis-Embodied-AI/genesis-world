@@ -98,7 +98,7 @@ def func_row_island(i_row: int, i_b: int, constraint_state: ConstraintState):
 
 
 @qd.func
-def func_group_rows_by_island(i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
+def func_group_rows_by_island_per_env(i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()):
     """Group the rows of one env by island and start every island iterating.
 
     The island of each row is resolved and the rows are listed in contiguous per-island ranges of row_id, so the
@@ -165,14 +165,14 @@ def func_chunk_island_rank(tid: int, i_island: int, sh_chunk):
 
 
 @qd.func
-def func_group_rows_by_island_coop(
+def func_group_rows_by_island_coop_per_env(
     i_b: int, tid: int, sh_chunk, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Group the rows of one env by island with the _K lanes of its block, in row index order.
 
-    The grouping of func_group_rows_by_island: the labels resolved lane by lane, the counts by atomics, the starts by a
-    subgroup scan, and the fill per chunk of _K rows, each ranked among the chunk's rows of its island through sh_chunk
-    (one slot per lane) and placed at its island's cursor, so the lists stay in row index order.
+    The grouping of func_group_rows_by_island_per_env: the labels resolved lane by lane, the counts by atomics, the
+    starts by a subgroup scan, and the fill per chunk of _K rows, each ranked among the chunk's rows of its island
+    through sh_chunk (one slot per lane) and placed at its island's cursor, so the lists stay in row index order.
     """
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
@@ -229,7 +229,7 @@ def func_group_rows_by_island_coop(
                 qd.atomic_add(constraint_state.island.row_slices.curr[i_island, i_b], 1)
             qd.simt.block.sync()
 
-    # Every awake island starts iterating, a constraint-free one included, see func_group_rows_by_island
+    # Every awake island starts iterating, a constraint-free one included, see func_group_rows_by_island_per_env
     i_island = tid
     while i_island < n_islands:
         is_awake = n_rows > 0

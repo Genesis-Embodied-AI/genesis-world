@@ -78,7 +78,7 @@ def _func_update_constraint_forces_row(
 def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_config: qd.template()):
     """Compute active flags and efc_force, parallelized over (row, env).
 
-    The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_batch.
+    The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_per_env.
     """
     max_rows = constraint_state.active.shape[0]
     _B = constraint_state.grad.shape[1]
@@ -93,7 +93,7 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
                 constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
 
     # A row of an island standing still keeps its values and shows no flip to the incremental factor, see
-    # func_update_constraint_batch.
+    # func_update_constraint_per_env.
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.active))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
@@ -101,7 +101,7 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
 
 
 @qd.func
-def _func_update_constraint_forces_batch(
+def _func_update_constraint_forces_per_env(
     i_b: int, tid: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Compute the active flags and efc_force of the rows of one env that moved, by the _K lanes of its block.
@@ -148,7 +148,7 @@ def _func_update_qfrc_constraint_per_dof(
         axes=qd.static((1, 0) if rigid_config.enable_cooperative_constraint_kernels else None),
     ):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
-            # A dof of an island standing still keeps its value, see func_update_constraint_batch. A single-island
+            # A dof of an island standing still keeps its value, see func_update_constraint_per_env. A single-island
             # scene sums the env's rows by index, its one island holding every row in order.
             is_island_moving = True
             i_row_start = 0
@@ -186,8 +186,8 @@ def _func_update_gradient(
     for i_b in range(_B):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
             if qd.static(rigid_config.has_per_env_solve_seed):
-                solver.func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
-            solver.func_update_gradient_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+                solver.func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
+            solver.func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.func
@@ -202,11 +202,11 @@ def _func_islands_linesearch_and_apply(
     block (see linesearch.py).
 
     A single-island scene runs the search of its one island by the lanes with the state in registers
-    (func_search_single_island). Without the cooperative kernels (a GPU where they are disabled, the arm pinned
+    (func_search_single_island_per_env). Without the cooperative kernels (a GPU where they are disabled, the arm pinned
     regardless) lane 0 runs the serial sweeps.
 
     Under the cooperative kernels the lanes of an env that moved then update the active flag and the force of its rows
-    (_func_update_constraint_forces_batch), while its rows are still in cache.
+    (_func_update_constraint_forces_per_env), while its rows are still in cache.
 
     The first lane opens the iteration of the graph loop: it counts the iteration and ends the loop, which the search
     direction of any env that iterates on resumes (see _func_islands_update_search_direction).
@@ -222,13 +222,13 @@ def _func_islands_linesearch_and_apply(
         if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
-                is_moved = linesearch.func_search_single_island(
+                is_moved = linesearch.func_search_single_island_per_env(
                     i_b, tid, _K, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
                 )
                 if tid == 0:
                     constraint_state.improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_batch(i_b, tid, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 sh_acc = qd.simt.block.SharedArray((10 * _K,), gs.qd_float)
                 # The regime changes of the 'signorini' cost alone, a single slot otherwise (see func_cone_head_kinks in
@@ -240,7 +240,7 @@ def _func_islands_linesearch_and_apply(
                 sh_n_alphas = qd.simt.block.SharedArray((_K,), gs.qd_int)
                 sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
                 sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
-                is_moved = linesearch.func_linesearch_islands_coop(
+                is_moved = linesearch.func_linesearch_islands_coop_per_env(
                     i_b,
                     tid,
                     sh_acc,
@@ -257,10 +257,10 @@ def _func_islands_linesearch_and_apply(
                 if tid == 0:
                     constraint_state.improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_batch(i_b, tid, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
             else:
                 if tid == 0:
-                    constraint_state.improved[i_b] = linesearch.func_linesearch_islands_serial(
+                    constraint_state.improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
                         i_b, dyn_state, constraint_state, rigid_info, rigid_config
                     )
 
@@ -283,7 +283,7 @@ def _func_islands_update_search_direction(
     for i_b, tid in qd.ndrange(_B, _K):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
-                improved = linesearch.func_exit_single_island(
+                improved = linesearch.func_exit_single_island_per_env(
                     i_b, tid, _K, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
                 )
                 if tid == 0:
@@ -294,7 +294,7 @@ def _func_islands_update_search_direction(
                 sh_acc = qd.simt.block.SharedArray((7 * _K,), gs.qd_float)
                 sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
                 sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
-                improved = linesearch.func_exit_islands_coop(
+                improved = linesearch.func_exit_islands_coop_per_env(
                     i_b, tid, sh_acc, sh_pending, sh_alpha, constraint_state, rigid_info, rigid_config, certify=False
                 )
                 if tid == 0:
@@ -303,7 +303,7 @@ def _func_islands_update_search_direction(
                         graph_counter[()] = constraint_state.graph_counter_next[()]
             else:
                 if tid == 0:
-                    improved = linesearch.func_exit_islands_serial(
+                    improved = linesearch.func_exit_islands_serial_per_env(
                         i_b, constraint_state, rigid_info, rigid_config, certify=False
                     )
                     constraint_state.improved[i_b] = improved

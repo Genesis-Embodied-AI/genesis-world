@@ -389,7 +389,7 @@ def kernel_clear_hibernated_mass_mat_updated(envs_idx: qd.types.ndarray(), rigid
 
 
 @qd.func
-def func_reset_hibernation_env(
+def func_reset_hibernation_per_env(
     i_b: int,
     dyn_state: DynState,
     constraint_state: ConstraintState,
@@ -436,11 +436,11 @@ def kernel_reset_hibernation(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake every link of the given envs (see func_reset_hibernation_env)."""
+    """Wake every link of the given envs (see func_reset_hibernation_per_env)."""
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_reset_hibernation_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+        func_reset_hibernation_per_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -452,11 +452,11 @@ def kernel_masked_reset_hibernation(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake every link of the envs the mask selects (see func_reset_hibernation_env)."""
+    """Wake every link of the envs the mask selects (see func_reset_hibernation_per_env)."""
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
-            func_reset_hibernation_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_reset_hibernation_per_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)

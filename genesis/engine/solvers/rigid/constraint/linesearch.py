@@ -826,7 +826,7 @@ def func_row_alpha_sums_by_class(
 
 
 @qd.func
-def func_search_single_island(
+def func_search_single_island_per_env(
     i_b: int,
     tid: int,
     stride: int,
@@ -974,7 +974,7 @@ def func_search_single_island(
 
 
 @qd.func
-def func_exit_single_island(
+def func_exit_single_island_per_env(
     i_b: int,
     tid: int,
     stride: int,
@@ -987,8 +987,8 @@ def func_exit_single_island(
     """Test the convergence of the one island of an env of a single-island scene, or under certify its warm-start
     certificate, and set the search direction of its dofs.
 
-    The lanes sweep the dofs as in func_search_single_island, the exit terms reduced across the block under is_coop,
-    every lane deciding alike.
+    The lanes sweep the dofs as in func_search_single_island_per_env, the exit terms reduced across the block under
+    is_coop, every lane deciding alike.
 
     Returns whether the island iterates on.
     """
@@ -1035,14 +1035,14 @@ def func_exit_single_island(
 
 
 @qd.func
-def func_linesearch_islands_serial(
+def func_linesearch_islands_serial_per_env(
     i_b: int, dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Line search of every island of one env by a single thread, then the step applied.
 
     mv and jv are formed over the islands still moving, then each of them is searched in turn, its state in registers,
     its sums and evaluations sweeping its own dofs and rows through the island-ordered dof_id / row_id lists. A
-    single-island scene forms them over the env and searches its one island by index (func_search_single_island).
+    single-island scene forms them over the env, and func_search_single_island_per_env searches its one island by index.
 
     Returns whether any island moved.
     """
@@ -1056,7 +1056,7 @@ def func_linesearch_islands_serial(
     is_moved = False
     if qd.static(rigid_config.is_single_island):
         func_mv_jv_dense(i_b, constraint_state, rigid_info)
-        is_moved = func_search_single_island(
+        is_moved = func_search_single_island_per_env(
             i_b, 0, 1, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=False
         )
     else:
@@ -1194,7 +1194,7 @@ def func_linesearch_islands_serial(
 
 
 @qd.func
-def func_exit_islands_serial(
+def func_exit_islands_serial_per_env(
     i_b: int,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -1204,14 +1204,14 @@ def func_exit_islands_serial(
     """Convergence test, or under certify the warm-start certificate, of every awake island of one env, serially.
 
     Each island's exit terms are summed over its own dofs, then the search direction of the dofs of every island that
-    iterates on is set. A single-island scene tests its one island by index (func_exit_single_island).
+    iterates on is set. A single-island scene tests its one island by index (func_exit_single_island_per_env).
 
     Returns whether any island does.
     """
     n_islands = constraint_state.island.n_islands[i_b]
     improved_any = False
     if qd.static(rigid_config.is_single_island):
-        improved_any = func_exit_single_island(
+        improved_any = func_exit_single_island_per_env(
             i_b, 0, 1, constraint_state, rigid_info, rigid_config, is_coop=False, certify=certify
         )
     else:
@@ -1282,7 +1282,7 @@ def func_mv_jv_coop(i_b: int, tid: int, constraint_state: ConstraintState, rigid
 
 
 @qd.func
-def func_linesearch_islands_coop(
+def func_linesearch_islands_coop_per_env(
     i_b: int,
     tid: int,
     sh_acc,
@@ -1692,7 +1692,7 @@ def func_linesearch_islands_coop(
 
 
 @qd.func
-def func_exit_islands_coop(
+def func_exit_islands_coop_per_env(
     i_b: int,
     tid: int,
     sh_acc,
@@ -1705,9 +1705,9 @@ def func_exit_islands_coop(
 ):
     """Convergence test, or under certify the warm-start certificate, of every island of one env by its block.
 
-    Islands come in groups of _K as in func_linesearch_islands_coop: the exit terms are reduced per island over the
-    group's dofs into sh_acc, the owner lane decides, then the search direction of every dof follows its island, whose
-    decision and conjugate coefficient it reads from sh_pending and sh_alpha.
+    Islands come in groups of _K as in func_linesearch_islands_coop_per_env: the exit terms are reduced per island over
+    the group's dofs into sh_acc, the owner lane decides, then the search direction of every dof follows its island,
+    whose decision and conjugate coefficient it reads from sh_pending and sh_alpha.
 
     Returns whether any island iterates on.
     """

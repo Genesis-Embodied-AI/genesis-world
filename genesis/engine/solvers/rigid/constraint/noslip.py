@@ -127,7 +127,9 @@ def func_dot_row(
 
 
 @qd.func
-def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
+def func_color_rows_per_env(
+    i_b: int, i_island: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo
+):
     """Color the constraint rows of one island so that the rows of a color touch disjoint mass blocks.
 
     A color is a set of rows that a Gauss-Seidel sweep may update in any order, in parallel included, for the same
@@ -174,7 +176,7 @@ def func_color_rows_batch(i_b: int, i_island: int, tid: int, constraint_state: C
 
 
 @qd.func
-def func_refresh_qacc_batch(
+def func_refresh_qacc_per_env(
     i_b: int,
     i_island: int,
     tid: int,
@@ -190,7 +192,7 @@ def func_refresh_qacc_batch(
     the accumulated floating-point drift bounded to a single sweep. Only the island's own dofs and constraint rows are
     visited (mass blocks never straddle islands, and each block's first dof appears exactly once in the island's dof
     list regardless of the skyline dof reorder). The lanes of a cooperative block stride the dofs and scatter J^T f one
-    color of rows at a time, the rows of a color touching disjoint dofs (see func_color_rows_batch).
+    color of rows at a time, the rows of a color touching disjoint dofs (see func_color_rows_per_env).
     """
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
@@ -432,7 +434,7 @@ def func_noslip_update_row(
 
 
 @qd.func
-def func_noslip_batch(
+def func_noslip_per_env(
     i_b: int,
     i_island: int,
     tid: int,
@@ -455,7 +457,7 @@ def func_noslip_batch(
 
     One thread sweeps the island's rows in index order (the per-island grouping is index-ordered). A cooperative
     block sweeps them one color at a time, its lanes updating the rows of the color in parallel: the rows of a color
-    touch disjoint mass blocks (see func_color_rows_batch), so their updates read and write disjoint entries of qacc
+    touch disjoint mass blocks (see func_color_rows_per_env), so their updates read and write disjoint entries of qacc
     and the sweep stays a Gauss-Seidel process, every color seeing the updates of the colors before it.
     """
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
@@ -475,7 +477,7 @@ def func_noslip_batch(
     scale = 1.0 / (rigid_info.meaninertia[i_b] * qd.max(1.0, n_dofs))
 
     for i_iter in range(rigid_info.noslip_iterations[None]):
-        func_refresh_qacc_batch(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
+        func_refresh_qacc_per_env(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
 
         improvement = gs.qd_float(0.0)
 
@@ -518,7 +520,7 @@ def func_noslip_batch(
 
 
 @qd.func
-def func_dual_finish_batch(
+def func_dual_finish_per_env(
     i_b: int,
     i_island: int,
     tid: int,
@@ -534,7 +536,7 @@ def func_dual_finish_batch(
     forces; the remaining work is copying them into the per-dof state.
     """
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
-    func_refresh_qacc_batch(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
+    func_refresh_qacc_per_env(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
 
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
     i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
@@ -561,7 +563,7 @@ def func_noslip(
 
     Islands are independent (A is block-diagonal by island and both phases touch only the island's own rows and dofs),
     so each (island, env) pair runs sweep and finish end-to-end, in one thread, or under enable_cooperative_noslip in
-    one block of 32 lanes sharing the island's rows by color (see func_color_rows_batch).
+    one block of 32 lanes sharing the island's rows by color (see func_color_rows_per_env).
     """
     _B = constraint_state.jac.shape[2]
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
@@ -583,12 +585,12 @@ def func_noslip(
             if run_island:
                 n_colors = 1
                 if qd.static(rigid_config.enable_cooperative_noslip):
-                    func_color_rows_batch(i_b, i_island, tid, constraint_state, rigid_info)
+                    func_color_rows_per_env(i_b, i_island, tid, constraint_state, rigid_info)
                     n_colors = constraint_state.noslip_islands_n_colors[i_island, i_b]
-                func_noslip_batch(
+                func_noslip_per_env(
                     i_b, i_island, tid, n_colors, dyn_state, collider_state, constraint_state, rigid_info, rigid_config
                 )
-                func_dual_finish_batch(
+                func_dual_finish_per_env(
                     i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config
                 )
 

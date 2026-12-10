@@ -45,7 +45,7 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
 
 
 @qd.func
-def func_solve_adjoint_u_cg_batch(
+def func_solve_adjoint_u_cg_per_env(
     i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo
 ):
     """Conjugate-gradient (CG) solve of A u = g for a single environment [i_b].
@@ -135,19 +135,19 @@ def kernel_solve_adjoint_u(
                 # No active constraint: A = M. The forward's constrained-Hessian Cholesky nt_H is unreliable for
                 # these envs (the GPU tiled factorization skips them), so solve M u = g via CG, which reads mass_mat
                 # directly and never touches nt_H.
-                func_solve_adjoint_u_cg_batch(i_b, constraint_state, dyn_info, rigid_info)
+                func_solve_adjoint_u_cg_per_env(i_b, constraint_state, dyn_info, rigid_info)
             else:
                 # Reuse the forward's Cholesky factor A = L L^T through the forward's own solve, which reads L per
-                # island where the per-island factor wrote it (see func_cholesky_solve_batch).
+                # island where the per-island factor wrote it (see func_cholesky_solve_per_env).
                 for i_island in range(constraint_state.island.n_islands[i_b]):
-                    solver.func_cholesky_solve_batch(
+                    solver.func_cholesky_solve_per_env(
                         i_b, i_island, constraint_state.dL_dqacc, constraint_state.bw_u, constraint_state, rigid_config
                     )
     else:
         # CG solver for A * u = g (parallelized over the batch dimension).
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
         for i_b in range(_B):
-            func_solve_adjoint_u_cg_batch(i_b, constraint_state, dyn_info, rigid_info)
+            func_solve_adjoint_u_cg_per_env(i_b, constraint_state, dyn_info, rigid_info)
 
 
 @qd.kernel(fastcache=True)
