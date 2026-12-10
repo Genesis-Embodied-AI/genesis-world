@@ -373,7 +373,7 @@ def func_gjk_contact(
     gjk_state.penetration[i_wk] = -gjk_state.distance[i_wk] if gjk_state.is_col[i_wk] else 0.0
 
     if gjk_state.is_col[i_wk]:
-        for i_witness in range(gjk_state.n_witnesses[i_wk]):
+        for i_witness in range(gjk_state.n_witness[i_wk]):
             witness_a = gjk_state.witness.point_a[i_witness, i_wk]
             witness_b = gjk_state.witness.point_b[i_witness, i_wk]
             contact_pos = 0.5 * (witness_a + witness_b)
@@ -461,7 +461,7 @@ def func_gjk(
     # Final number of simplex vertices
     n_verts_final = gs.qd_int(0)
     # Number of witness points and distance
-    n_witnesses = gs.qd_int(0)
+    n_witness = gs.qd_int(0)
     dist = gs.qd_float(0.0)
     # Lambda for barycentric coordinates
     lambda_ = gs.qd_vec4(1.0, 0.0, 0.0, 0.0)
@@ -547,7 +547,7 @@ def func_gjk(
             is_separated = support_k.dot(mink) > 0.0
             if is_separated:
                 n_verts_final = 0
-                n_witnesses = 0
+                n_witness = 0
                 dist = gjk_info.FLOAT_MAX[None]
                 is_stopped_early = True
                 break
@@ -572,14 +572,14 @@ def func_gjk(
             )
             if intersect_code == GJK_RETURN_CODE.SEPARATED:
                 # No intersection, geoms are separated
-                n_witnesses = 0
+                n_witness = 0
                 dist = gjk_info.FLOAT_MAX[None]
                 n_verts_final = 0
                 is_stopped_early = True
                 break
             elif intersect_code == GJK_RETURN_CODE.INTERSECT:
                 # Intersection found
-                n_witnesses = 0
+                n_witness = 0
                 dist = 0.0
                 n_verts_final = 4
                 is_stopped_early = True
@@ -608,7 +608,7 @@ def func_gjk(
         # Should not occur
         if n_verts < 1:
             n_verts_final = 0
-            n_witnesses = 0
+            n_witness = 0
             dist = gjk_info.FLOAT_MAX[None]
             is_stopped_early = True
             break
@@ -631,7 +631,7 @@ def func_gjk(
 
     if not is_stopped_early:
         # If [is_dist_needed] was True and there was no numerical error, [return_code] would be SUCCESS.
-        n_witnesses = 1
+        n_witness = 1
         n_verts_final = n_verts
         dist = support_vector_norm
 
@@ -643,7 +643,7 @@ def func_gjk(
             else:
                 gjk_state.witness.point_b[0, i_wk] = witness_point
 
-    gjk_state.n_witnesses[i_wk] = n_witnesses
+    gjk_state.n_witness[i_wk] = n_witness
     gjk_state.distance[i_wk] = dist
     gjk_state.n_simplex_verts[i_wk] = n_verts_final
 
@@ -1409,10 +1409,10 @@ def func_is_colinear(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.type
 
     This function assumes that every pair of points is non-degenerate, i.e. no pair of points is identical.
     """
-    edge_1 = v2 - v1
-    edge_2 = v3 - v1
-    normal = edge_1.cross(edge_2)
-    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * edge_1.norm_sqr() * edge_2.norm_sqr()
+    e1 = v2 - v1
+    e2 = v3 - v1
+    normal = e1.cross(e2)
+    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * e1.norm_sqr() * e2.norm_sqr()
 
 
 @qd.func
@@ -1424,9 +1424,9 @@ def func_is_coplanar(
 
     This function assumes that every triplet of points is non-degenerate, i.e. no triplet of points is collinear.
     """
-    edge1 = (v2 - v1).normalized()
-    edge2 = (v3 - v1).normalized()
-    normal = edge1.cross(edge2)
+    e1 = (v2 - v1).normalized()
+    e2 = (v3 - v1).normalized()
+    normal = e1.cross(e2)
     diff = v4 - v1
     return (normal.dot(diff) ** 2) < (gjk_info.simplex_max_degeneracy_sq[None]) * normal.norm_sqr() * diff.norm_sqr()
 

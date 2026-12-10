@@ -955,19 +955,19 @@ def func_reduce_contacts_by_wrench(
                 cost_min = qd.min(cost_min, su.qd_lane_local_get(costs, i_chunk_, block_dim))
             if qd.static(block_dim > 1):
                 cost_min = su.qd_block_min(cost_min)
-            j_c = n_contacts
+            i_c_min = n_contacts
             for i_chunk_ in range(n_live_rows):
                 i_c = i_chunk_ * block_dim + tid
-                if i_c < j_c and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
-                    j_c = i_c
+                if i_c < i_c_min and su.qd_lane_local_get(costs, i_chunk_, block_dim) <= cost_min + TIE_BAND:
+                    i_c_min = i_c
             if qd.static(block_dim > 1):
-                j_c = su.qd_block_min(j_c)
-            is_reducing = j_c < n_contacts
+                i_c_min = su.qd_block_min(i_c_min)
+            is_reducing = i_c_min < n_contacts
             if is_reducing:
-                change = su.qd_lane_slot_read(changes, j_c, block_dim)
+                change = su.qd_lane_slot_read(changes, i_c_min, block_dim)
                 force_removed = force_removed + qd.Vector([change[0], change[1], change[2]])
                 torque_removed = torque_removed + qd.Vector([change[3], change[4], change[5]])
-                for i_c in range(j_c, n_contacts - 1):
+                for i_c in range(i_c_min, n_contacts - 1):
                     row = su.qd_lane_slot_read(contacts, i_c + 1, block_dim)
                     su.qd_lane_slot_write(contacts, i_c, row, tid, block_dim)
                 n_contacts = n_contacts - 1
@@ -1862,11 +1862,9 @@ def func_clamp_prune_contacts_coop(
     # Contacts whose sort keys the block holds in shared memory, two per thread (see phase 1)
     MAX_STAGED = qd.static(2 * _K * N_WARPS)
     qd.loop_config(name="clamp_prune_contacts_coop", block_dim=_K * N_WARPS)
-    for i_flat in range(_B * _K * N_WARPS):
-        i_lane = i_flat % (_K * N_WARPS)
-        tid = i_lane % _K
-        i_warp = i_lane // _K
-        i_b = i_flat // (_K * N_WARPS)
+    for i_b, i_thread in qd.ndrange(_B, _K * N_WARPS):
+        tid = i_thread % _K
+        i_warp = i_thread // _K
         sh_patch_start = qd.simt.block.SharedArray((_K * N_WARPS,), gs.qd_int)
         sh_patch_end = qd.simt.block.SharedArray((_K * N_WARPS,), gs.qd_int)
         sh_is_hull = qd.simt.block.SharedArray((_K * N_WARPS,), gs.qd_int)
@@ -1878,7 +1876,7 @@ def func_clamp_prune_contacts_coop(
         n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         i_c_start = collider_state.n_contacts_hibernated[i_b]
         qd.simt.block.sync()
-        if i_lane == 0:
+        if i_thread == 0:
             collider_state.n_contacts[i_b] = n_contacts
 
         # PARALLEL: clamp+init. Mirrors the fused kernel's unconditional init block: every env (including
@@ -1887,7 +1885,7 @@ def func_clamp_prune_contacts_coop(
         # sensors) read valid permutations rather than stale data from the previous step. contact_is_kept is set here
         # for the same reason.
         for i_chunk_ in range((n_contacts - i_c_start + _K * N_WARPS - 1) // (_K * N_WARPS)):
-            i_c = i_c_start + i_chunk_ * _K * N_WARPS + i_lane
+            i_c = i_c_start + i_chunk_ * _K * N_WARPS + i_thread
             if i_c < n_contacts:
                 collider_state.contact_is_kept[i_c, i_b] = 1
                 collider_state.contact_sort_idx[i_c, i_b] = i_c
@@ -1907,7 +1905,7 @@ def func_clamp_prune_contacts_coop(
             n_live = n_contacts - i_c_start
             is_staged = n_live <= MAX_STAGED and _B > 1
             for i_chunk_ in range((n_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
-                i_c_ = i_chunk_ * _K * N_WARPS + i_lane
+                i_c_ = i_chunk_ * _K * N_WARPS + i_thread
                 if i_c_ < n_live:
                     i_c = i_c_start + i_c_
                     frame_key = func_contact_frame_order_key(i_c, i_b, dyn_state, collider_state)
@@ -1931,7 +1929,7 @@ def func_clamp_prune_contacts_coop(
                     # the pairs directly by inserting a cleared bit at that position into their comparator index
                     i_bit_pair = i_level - i_step
                     for i_chunk_ in range(((1 << (n_level - 1)) + _K * N_WARPS - 1) // (_K * N_WARPS)):
-                        i_cmp = i_chunk_ * _K * N_WARPS + i_lane
+                        i_cmp = i_chunk_ * _K * N_WARPS + i_thread
                         i_c_ = ((i_cmp >> i_bit_pair) << (i_bit_pair + 1)) | (i_cmp & ((1 << i_bit_pair) - 1))
                         j_c_ = i_c_ ^ slot_mask
                         if j_c_ < n_live:
@@ -1985,7 +1983,7 @@ def func_clamp_prune_contacts_coop(
                     qd.simt.block.sync()
             if is_staged:
                 for i_chunk_ in range((n_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
-                    i_c_ = i_chunk_ * _K * N_WARPS + i_lane
+                    i_c_ = i_chunk_ * _K * N_WARPS + i_thread
                     if i_c_ < n_live:
                         collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = sh_sort_idx[i_c_]
                 qd.simt.block.sync()
@@ -2136,14 +2134,13 @@ def func_clamp_prune_contacts_coop(
                                 j_c_ = j_c_start + tid
                                 while j_c_ < j_c_end:
                                     j_c_rank_ = j_c_start
-                                    coord_u = collider_state.contact_sort_key[j_c_, i_b]
-                                    coord_v = collider_state.contact_proj_v[j_c_, i_b]
+                                    pos_u = collider_state.contact_sort_key[j_c_, i_b]
+                                    pos_v = collider_state.contact_proj_v[j_c_, i_b]
                                     for k_c_ in range(j_c_start, j_c_end):
-                                        coord_u_k = collider_state.contact_sort_key[k_c_, i_b]
-                                        coord_v_k = collider_state.contact_proj_v[k_c_, i_b]
-                                        if coord_u_k < coord_u or (
-                                            coord_u_k <= coord_u
-                                            and (coord_v_k < coord_v or (coord_v_k <= coord_v and k_c_ < j_c_))
+                                        pos_u_k = collider_state.contact_sort_key[k_c_, i_b]
+                                        pos_v_k = collider_state.contact_proj_v[k_c_, i_b]
+                                        if pos_u_k < pos_u or (
+                                            pos_u_k <= pos_u and (pos_v_k < pos_v or (pos_v_k <= pos_v and k_c_ < j_c_))
                                         ):
                                             j_c_rank_ += 1
                                     collider_state.contact_lex_idx[j_c_rank_, i_b] = j_c_
@@ -2245,7 +2242,7 @@ def func_clamp_prune_contacts_coop(
         # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that budget
         # would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a request to
         # increase 'max_contacts'.
-        if i_lane == 0:
+        if i_thread == 0:
             if collider_state.n_contacts[i_b] > max_contacts:
                 collider_state.n_contacts[i_b] = max_contacts
                 errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_CONTACTS

@@ -204,11 +204,11 @@ def func_epa(
         # Nearest face found
         dist_sq = gjk_state.polytope_faces.dist_sq[i_f_nearest, i_wk]
         func_epa_witness(i_wk, i_f_nearest, gjk_state)
-        gjk_state.n_witnesses[i_wk] = 1
+        gjk_state.n_witness[i_wk] = 1
         gjk_state.distance[i_wk] = -qd.sqrt(dist_sq)
     else:
         # No face found, so the geoms are not colliding
-        gjk_state.n_witnesses[i_wk] = 0
+        gjk_state.n_witness[i_wk] = 0
         gjk_state.distance[i_wk] = 0
 
     return i_f_nearest
@@ -449,12 +449,12 @@ def func_epa_init_polytope_2d(
     diff = v2 - v1
 
     # Find the element in [diff] with the smallest magnitude, because it will give us the largest cross product
-    diff_abs_min = qd.abs(diff[0])
+    min_val = qd.abs(diff[0])
     i_axis = 0
     for i in qd.static(range(1, 3)):
-        diff_abs = qd.abs(diff[i])
-        if diff_abs < diff_abs_min:
-            diff_abs_min = diff_abs
+        abs_diff_i = qd.abs(diff[i])
+        if abs_diff_i < min_val:
+            min_val = abs_diff_i
             i_axis = i
 
     # Cross product with the found axis, then rotate it by 120 degrees around the axis [diff] to get three more
@@ -1168,16 +1168,16 @@ def func_safe_epa(
         dist_sq = gjk_state.polytope_faces.dist_sq[i_f_nearest, i_wk]
         status = func_safe_epa_witness(i_wk, i_f_nearest, gjk_state, gjk_info)
         if status == RETURN_CODE.SUCCESS:
-            gjk_state.n_witnesses[i_wk] = 1
+            gjk_state.n_witness[i_wk] = 1
             gjk_state.distance[i_wk] = -qd.sqrt(dist_sq)
         else:
             # Failed to compute witness points, so the geoms are not colliding
-            gjk_state.n_witnesses[i_wk] = 0
+            gjk_state.n_witness[i_wk] = 0
             gjk_state.distance[i_wk] = 0.0
             i_f_nearest = -1
     else:
         # No face found, so the geoms are not colliding
-        gjk_state.n_witnesses[i_wk] = 0
+        gjk_state.n_witness[i_wk] = 0
         gjk_state.distance[i_wk] = 0.0
 
     return i_f_nearest

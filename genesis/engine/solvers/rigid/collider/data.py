@@ -360,7 +360,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     is_multi_contact: qd.Tensor = field(bool, shape=(WORKERS,))
     # Results
     witness: Witness
-    n_witnesses: qd.Tensor = field(int, shape=(WORKERS,))
+    n_witness: qd.Tensor = field(int, shape=(WORKERS,))
     n_contacts: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
     contact_pos: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
     normal: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
@@ -372,7 +372,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     nearest_face_idx: qd.Tensor = field(int, shape=(WORKERS,))
     # Differentiable contact detection
     diff_contact_input: DiffContactInput = field(shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
-    n_diff_contact_inputs: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
+    n_diff_contact_input: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
     diff_penetration: qd.Tensor = field(float, shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
 
 

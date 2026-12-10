@@ -234,11 +234,11 @@ def func_box_box_contact(
 
     R_a, R_b = gu.qd_quat_to_R(quat_a, EPS), gu.qd_quat_to_R(quat_b, EPS)
 
-    vec = pos_b - pos_a
-    pos_ab = R_a.transpose() @ vec
+    tmp1 = pos_b - pos_a
+    pos_ab = R_a.transpose() @ tmp1
 
-    vec = pos_a - pos_b
-    pos_ba = R_b.transpose() @ vec
+    tmp1 = pos_a - pos_b
+    pos_ba = R_b.transpose() @ tmp1
 
     R_ab = R_a.transpose() @ R_b
     R_ba = R_ab.transpose()
@@ -377,16 +377,16 @@ def func_box_box_contact(
             if i_side:
                 R = R_face @ R_ab.transpose()
                 pos = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, pos_ba, sign_x, sign_y, sign_z)
-                vec = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_b, sign_x, sign_y, sign_z)
+                tmp1 = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_b, sign_x, sign_y, sign_z)
                 size = size_a
             else:
                 R = func_rotmatx(i_axis_x, i_axis_y, i_axis_z, R_ab, sign_x, sign_y, sign_z)
                 pos = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, pos_ab, sign_x, sign_y, sign_z)
-                vec = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_a, sign_x, sign_y, sign_z)
+                tmp1 = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_a, sign_x, sign_y, sign_z)
                 size = size_b
 
             R_inv = R.transpose()
-            half = qd.abs(vec)
+            half = qd.abs(tmp1)
             half_x = half[0]
             half_y = half[1]
             half_z = half[2]
@@ -609,9 +609,9 @@ def func_box_box_contact(
             R = func_rotmatx(i_axis_x, i_axis_y, i_axis_z, R_ab, sign_x, sign_y, sign_z)
 
             # TODO
-            vec = R_face.transpose() @ size_a
+            tmp1 = R_face.transpose() @ size_a
 
-            half = qd.abs(vec)
+            half = qd.abs(tmp1)
             R_inv = R.transpose()
 
             half_x, half_y, half_z = half[0], half[1], half[2]

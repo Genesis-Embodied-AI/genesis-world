@@ -403,7 +403,7 @@ def func_add_polytope_vertex_contacts_sdf(
                 if qd.static(block_dim > 1):
                     lanes_inserted = su.qd_block_ballot(is_inserted)
                     n_inserted = qd.cast(qd.math.popcnt(lanes_inserted), gs.qd_int)
-                for _ in range(n_inserted):
+                for i_rank in range(n_inserted):
                     i_v_new = i_v
                     pos_new = vertex_pos
                     penetration_new = penetration_v
@@ -421,10 +421,10 @@ def func_add_polytope_vertex_contacts_sdf(
                         for j_chunk_ in range(N_SLOTS):
                             j_v_ = j_chunk_ * block_dim + tid
                             if j_v_ < MAX_CONTACTS:
-                                j_v = su.qd_lane_local_get(top_verts_idx, j_chunk_, block_dim)
-                                if j_v >= 0:
+                                i_v_kept = su.qd_lane_local_get(top_verts_idx, j_chunk_, block_dim)
+                                if i_v_kept >= 0:
                                     other_pos = gu.qd_transform_by_trans_quat(
-                                        dyn_info.verts.init_pos[j_v], pos_a, quat_a
+                                        dyn_info.verts.init_pos[i_v_kept], pos_a, quat_a
                                     )
                                     if (pos_new - other_pos).norm() < diversity_radius:
                                         j_v_close_ = j_v_
@@ -1505,7 +1505,7 @@ def func_convex_hull_insert(
     block calls it with the same arguments but 'tid', the lanes sharing the edges and vertices of the polygon.
     """
     N_ROWS = qd.static(hull.n)
-    n_hull_result = n_hull
+    n_result = n_hull
     point_offset = qd.Vector([point[0], point[1], point[2]]) - origin
     point_2d = qd.Vector([axis_1.dot(point_offset), axis_2.dot(point_offset)])
     row_1 = su.qd_lane_slot_read(hull, 0, block_dim)
@@ -1516,11 +1516,11 @@ def func_convex_hull_insert(
     v2_2d = qd.Vector([axis_1.dot(v2), axis_2.dot(v2)])
     if n_hull == 0:
         su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
-        n_hull_result = 1
+        n_result = 1
     elif n_hull == 1:
         if (point_2d - v1_2d).norm() > length_tol:
             su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
-            n_hull_result = 2
+            n_result = 2
     elif n_hull == 2:
         edge = v2_2d - v1_2d
         cross = edge[0] * (point_2d[1] - v1_2d[1]) - edge[1] * (point_2d[0] - v1_2d[0])
@@ -1537,7 +1537,7 @@ def func_convex_hull_insert(
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
             else:
                 su.qd_lane_slot_write(hull, 2, point, tid, block_dim)
-            n_hull_result = 3
+            n_result = 3
     else:
         # A point lying past no edge by more than the tolerance is within the polygon. Otherwise, the point replaces
         # every edge it lies past or along within the tolerance, so that no vertex is left on an edge of the polygon.
@@ -1626,8 +1626,8 @@ def func_convex_hull_insert(
                         su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
                 n_kept = n_kept - 1
             su.qd_lane_slot_write(hull, n_kept, point, tid, block_dim)
-            n_hull_result = n_kept + 1
-    return n_hull_result
+            n_result = n_kept + 1
+    return n_result
 
 
 @qd.func
@@ -4625,10 +4625,10 @@ def _func_multicontact_detect(
     i_ga = collider_state.work_queue.geom_a_idx[i_work]
     i_gb = collider_state.work_queue.geom_b_idx[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
-    status_0 = collider_state.work_queue.contact_0_status[i_work]
-    is_gjk_preferred_0 = status_0 == MULTICONTACT_ENTRY.GJK
+    contact_0_status = collider_state.work_queue.contact_0_status[i_work]
+    is_gjk_preferred_0 = contact_0_status == MULTICONTACT_ENTRY.GJK
     # Whether GJK detected contact 0, in an earlier stage (see MULTICONTACT_ENTRY) or in this one below
-    is_gjk_used_0 = status_0 == MULTICONTACT_ENTRY.DETECTED
+    is_gjk_used_0 = contact_0_status == MULTICONTACT_ENTRY.DETECTED
 
     pos_a_original = dyn_state.geoms.pos[i_ga, i_b]
     quat_a_original = dyn_state.geoms.quat[i_ga, i_b]
@@ -4657,9 +4657,9 @@ def _func_multicontact_detect(
     normal_0 = collider_state.work_queue.contact_normal[i_work, 0]
     contact_pos_0 = collider_state.work_queue.contact_pos[i_work, 0]
     penetration_0 = collider_state.work_queue.contact_penetration[i_work, 0]
-    has_contact_0 = status_0 == MULTICONTACT_ENTRY.SEED or status_0 == MULTICONTACT_ENTRY.DETECTED
+    has_contact_0 = contact_0_status == MULTICONTACT_ENTRY.SEED or contact_0_status == MULTICONTACT_ENTRY.DETECTED
     is_gjk_multi_done = False
-    n_contacts = gs.qd_int(0)
+    n_contacts_kept = gs.qd_int(0)
     contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
     normal_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
     penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 1)
@@ -4816,10 +4816,10 @@ def _func_multicontact_detect(
                             rigid_config,
                         )
                         for i in qd.static(range(3)):
-                            contact_pos_local[n_contacts, i] = manifold_pos[i]
-                            normal_local[n_contacts, i] = manifold_normal[i]
-                        penetration_local[n_contacts, 0] = manifold_penetration
-                        n_contacts = n_contacts + 1
+                            contact_pos_local[n_contacts_kept, i] = manifold_pos[i]
+                            normal_local[n_contacts_kept, i] = manifold_normal[i]
+                        penetration_local[n_contacts_kept, 0] = manifold_penetration
+                        n_contacts_kept = n_contacts_kept + 1
                     contact_pos, penetration = func_apply_smooth_refinement(
                         i_ga,
                         i_gb,
@@ -4890,7 +4890,7 @@ def _func_multicontact_detect(
         if qd.static(gjk_config.enable_contact_patch):
             if slot_status != MULTICONTACT_SLOT.EMPTY:
                 is_contact_kept, slot_penetration = _func_multicontact_accept(
-                    n_contacts,
+                    n_contacts_kept,
                     slot_status,
                     slot_pos,
                     slot_normal,
@@ -4906,10 +4906,10 @@ def _func_multicontact_detect(
                 )
                 if is_contact_kept:
                     for i in qd.static(range(3)):
-                        contact_pos_local[n_contacts, i] = slot_pos[i]
-                        normal_local[n_contacts, i] = slot_normal[i]
-                    penetration_local[n_contacts, 0] = slot_penetration
-                    n_contacts = n_contacts + 1
+                        contact_pos_local[n_contacts_kept, i] = slot_pos[i]
+                        normal_local[n_contacts_kept, i] = slot_normal[i]
+                    penetration_local[n_contacts_kept, 0] = slot_penetration
+                    n_contacts_kept = n_contacts_kept + 1
         elif not is_slot_written:
             # The MPR seed marks its slot above, and every other detection stores its outcome here, empty when it did
             # not run or found no contact
@@ -4922,16 +4922,16 @@ def _func_multicontact_detect(
     # seed, for the stages that aim and perturb around it, unless nothing is left to detect for the pair
     is_detected_for_later = False
     if is_gjk_preferred_0:
-        status_0 = MULTICONTACT_ENTRY.DONE
+        contact_0_status = MULTICONTACT_ENTRY.DONE
         if has_contact_0 and is_multi_contact and not is_gjk_multi_done:
-            status_0 = MULTICONTACT_ENTRY.DETECTED if is_gjk_used_0 else MULTICONTACT_ENTRY.SEED
+            contact_0_status = MULTICONTACT_ENTRY.DETECTED if is_gjk_used_0 else MULTICONTACT_ENTRY.SEED
             is_detected_for_later = True
             # Without the contact patch, detection 0 stored its contact in slot 0 already
             if qd.static(gjk_config.enable_contact_patch):
                 collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
                 collider_state.work_queue.contact_normal[i_work, 0] = normal_0
                 collider_state.work_queue.contact_penetration[i_work, 0] = penetration_0
-        collider_state.work_queue.contact_0_status[i_work] = status_0
+        collider_state.work_queue.contact_0_status[i_work] = contact_0_status
 
     if qd.static(gjk_config.enable_contact_patch):
         if not is_detected_for_later:
@@ -4940,7 +4940,7 @@ def _func_multicontact_detect(
                 i_ga,
                 i_gb,
                 i_pair,
-                n_contacts,
+                n_contacts_kept,
                 contact_pos_local,
                 normal_local,
                 penetration_local,
@@ -4955,7 +4955,7 @@ def _func_multicontact_detect(
 
 @qd.func
 def _func_multicontact_accept(
-    n_contacts: int,
+    n_contacts_kept: int,
     status: int,
     contact_pos: qd.types.vector(3),
     normal: qd.types.vector(3),
@@ -4971,10 +4971,10 @@ def _func_multicontact_accept(
 ):
     """Decide whether a contact found for a pair is kept, given the contacts of the pair kept so far.
 
-    The first n_contacts rows of contact_pos_local, normal_local and penetration_local hold the contacts kept so far. A
-    contact of status BASE (see MULTICONTACT_SLOT in constants.py) is kept as it is. A perturbed contact is kept unless
-    it lies within the tolerance of a contact already kept whose normal agrees with its own, the cosine of their angle
-    being at least normal_cos_tol. Returns whether the contact is kept and its penetration.
+    The first n_contacts_kept rows of contact_pos_local, normal_local and penetration_local hold the contacts kept so
+    far. A contact of status BASE (see MULTICONTACT_SLOT in constants.py) is kept as it is. A perturbed contact is kept
+    unless it lies within the tolerance of a contact already kept whose normal agrees with its own, the cosine of their
+    angle being at least normal_cos_tol. Returns whether the contact is kept and its penetration.
 
     A contact projected onto the patch of the initial contact carries the normal of the initial contact, and a contact
     left on its own patch carries the normal of a face of the Minkowski difference, or the normal of its detection
@@ -4989,7 +4989,7 @@ def _func_multicontact_accept(
         if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)):
             penetration = penetration_local[0, 0]
 
-        for i_c_ in range(n_contacts):
+        for i_c_ in range(n_contacts_kept):
             if not is_contact_duplicate:
                 contact_pos_kept = qd.Vector(
                     [contact_pos_local[i_c_, 0], contact_pos_local[i_c_, 1], contact_pos_local[i_c_, 2]], dt=gs.qd_float
@@ -5021,7 +5021,7 @@ def _func_multicontact_write(
     i_ga: int,
     i_gb: int,
     i_pair: int,
-    n_contacts: int,
+    n_contacts_kept: int,
     contact_pos_local,
     normal_local,
     penetration_local,
@@ -5034,22 +5034,22 @@ def _func_multicontact_write(
 ):
     """Write the contacts kept for a pair contiguously via a single atomic reservation.
 
-    The first n_contacts rows of the local arrays hold the contacts, and the single reservation gives deterministic
+    The first n_contacts_kept rows of the local arrays hold the contacts, and the single reservation gives deterministic
     per-pair contact ordering. The contacts that no longer fit in the contact buffer are dropped and flag the overflow
     in errno.
     """
-    if n_contacts > 0:
+    if n_contacts_kept > 0:
         # Non-atomic pre-check to avoid reserving slots we cannot fill. A rare race between the read and the
         # atomic_add below may still overshoot; in that case we write only the contacts that fit and set errno.
         max_raw_contacts = collider_info.max_raw_contacts[None]
-        if collider_state.n_contacts[i_b] + n_contacts > max_raw_contacts:
+        if collider_state.n_contacts[i_b] + n_contacts_kept > max_raw_contacts:
             errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
         else:
-            i_c_start = qd.atomic_add(collider_state.n_contacts[i_b], n_contacts)
-            n_contacts = qd.math.clamp(max_raw_contacts - i_c_start, 0, n_contacts)
-            if n_contacts == 0:
+            i_c_start = qd.atomic_add(collider_state.n_contacts[i_b], n_contacts_kept)
+            n_contacts_kept = qd.math.clamp(max_raw_contacts - i_c_start, 0, n_contacts_kept)
+            if n_contacts_kept == 0:
                 errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
-            for i_c_ in range(n_contacts):
+            for i_c_ in range(n_contacts_kept):
                 i_c = i_c_start + i_c_
                 contact_pos = qd.Vector(
                     [contact_pos_local[i_c_, 0], contact_pos_local[i_c_, 1], contact_pos_local[i_c_, 2]], dt=gs.qd_float
@@ -5104,7 +5104,7 @@ def _func_multicontact_gather(
     geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
-    n_contacts = gs.qd_int(0)
+    n_contacts_kept = gs.qd_int(0)
     contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
     normal_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
     penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 1)
@@ -5114,7 +5114,7 @@ def _func_multicontact_gather(
             contact_pos = collider_state.work_queue.contact_pos[i_work, i_det]
             normal = collider_state.work_queue.contact_normal[i_work, i_det]
             is_contact_kept, penetration = _func_multicontact_accept(
-                n_contacts,
+                n_contacts_kept,
                 status,
                 contact_pos,
                 normal,
@@ -5130,17 +5130,17 @@ def _func_multicontact_gather(
             )
             if is_contact_kept:
                 for i in qd.static(range(3)):
-                    contact_pos_local[n_contacts, i] = contact_pos[i]
-                    normal_local[n_contacts, i] = normal[i]
-                penetration_local[n_contacts, 0] = penetration
-                n_contacts = n_contacts + 1
+                    contact_pos_local[n_contacts_kept, i] = contact_pos[i]
+                    normal_local[n_contacts_kept, i] = normal[i]
+                penetration_local[n_contacts_kept, 0] = penetration
+                n_contacts_kept = n_contacts_kept + 1
 
     _func_multicontact_write(
         i_b,
         i_ga,
         i_gb,
         i_pair,
-        n_contacts,
+        n_contacts_kept,
         contact_pos_local,
         normal_local,
         penetration_local,
@@ -5226,10 +5226,12 @@ def func_narrowphase_multicontact(
                     for i_det in range(1, N_PERTURBATIONS + 1):
                         collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
             for i_stage in range(3):
-                status_0 = MULTICONTACT_ENTRY.DONE
+                contact_0_status = MULTICONTACT_ENTRY.DONE
                 if i_work < n_queue:
-                    status_0 = collider_state.work_queue.contact_0_status[i_work]
-                has_contact_0 = status_0 == MULTICONTACT_ENTRY.SEED or status_0 == MULTICONTACT_ENTRY.DETECTED
+                    contact_0_status = collider_state.work_queue.contact_0_status[i_work]
+                has_contact_0 = (
+                    contact_0_status == MULTICONTACT_ENTRY.SEED or contact_0_status == MULTICONTACT_ENTRY.DETECTED
+                )
                 if i_stage == 1:
                     if qd.static(rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility):
                         if i_unit == 0 and has_contact_0:
@@ -5295,7 +5297,7 @@ def func_narrowphase_multicontact(
                         if i_stage == 0:
                             if i_unit == 0:
                                 if qd.static(gjk_config.enable_contact_patch):
-                                    if status_0 == MULTICONTACT_ENTRY.GJK:
+                                    if contact_0_status == MULTICONTACT_ENTRY.GJK:
                                         i_det_end = 1
                                 else:
                                     i_det_end = 1
@@ -5420,7 +5422,14 @@ def func_narrowphase_contact_0(
         i_b = i_flat // n_chunks
         i_chunk = i_flat % n_chunks
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-        for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
+        i_pair_start = i_chunk * n_pairs // n_chunks
+        i_pair_end = (i_chunk + 1) * n_pairs // n_chunks
+
+        for j_pair_ in range(max_broad_pairs):
+            i_pair_ = i_pair_start + j_pair_
+            if i_pair_ >= i_pair_end:
+                break
+
             i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
             i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
@@ -6095,11 +6104,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
             serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL,
             block_dim=qd.static(BLOCK_DIM if is_coop else None),
         )
-        for i_flat in range(_B * n_chunks * BLOCK_DIM):
-            tid = i_flat % BLOCK_DIM
-            i_blk = i_flat // BLOCK_DIM
-            i_b = i_blk % _B
-            i_chunk = i_blk // _B
+        for i_chunk, i_b, tid in qd.ndrange(n_chunks, _B, BLOCK_DIM):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]

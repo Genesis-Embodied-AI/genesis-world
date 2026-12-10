@@ -420,22 +420,22 @@ def func_cmp_bit(i_v1: int, i_v2: int, i_v3: int, n_verts: int, shift: int):
         0  if bits differ
     """
 
-    bit1 = (i_v1 >> shift) & 1  # 0 or 1
-    bit2 = (i_v2 >> shift) & 1  # 0 or 1
-    bit3 = (i_v3 >> shift) & 1  # 0 or 1
+    b1 = (i_v1 >> shift) & 1  # 0 or 1
+    b2 = (i_v2 >> shift) & 1  # 0 or 1
+    b3 = (i_v3 >> shift) & 1  # 0 or 1
 
     bit_cmp = 0
     if n_verts == 3:
-        is_all_set = bit1 & bit2 & bit3  # 1 when 11, else 0
-        is_all_clear = (bit1 ^ 1) & (bit2 ^ 1) & (bit3 ^ 1)  # 1 when 00, else 0
+        is_all_set = b1 & b2 & b3  # 1 when 11, else 0
+        is_all_clear = (b1 ^ 1) & (b2 ^ 1) & (b3 ^ 1)  # 1 when 00, else 0
         bit_cmp = is_all_set - is_all_clear
     elif n_verts == 2:
-        is_all_set = bit1 & bit2  # 1 when 11, else 0
-        is_all_clear = (bit1 ^ 1) & (bit2 ^ 1)  # 1 when 00, else 0
+        is_all_set = b1 & b2  # 1 when 11, else 0
+        is_all_clear = (b1 ^ 1) & (b2 ^ 1)  # 1 when 00, else 0
         bit_cmp = is_all_set - is_all_clear
     elif n_verts == 1:
-        is_all_set = bit1  # 1 when 1, else 0
-        is_all_clear = bit1 ^ 1  # 1 when 0, else 0
+        is_all_set = b1  # 1 when 1, else 0
+        is_all_clear = b1 ^ 1  # 1 when 0, else 0
         bit_cmp = is_all_set - is_all_clear
 
     return bit_cmp
@@ -790,20 +790,20 @@ def func_box_face(
     verts = qd.Vector([0.0 for _ in range(3 * 4)], dt=gs.qd_float)
     if n_verts:
         for i_v in qd.static(range(4)):
-            bit0 = i_v & 1
-            bit1 = i_v >> 1
+            b0 = i_v & 1
+            b1 = i_v >> 1
             # +1, +1, -1, -1
-            sign0 = 1 - 2 * bit1
+            su = 1 - 2 * b1
             # +1, -1, -1, +1
-            sign1 = 1 - 2 * (bit0 ^ bit1)
+            sv = 1 - 2 * (b0 ^ b1)
 
-            # Flip sign1 based on [side]
-            sign1 = sign1 * side
+            # Flip sv based on [side]
+            sv = sv * side
 
             signs = gs.qd_vec3(0, 0, 0)
             signs[i_axis] = side
-            signs[(i_axis + 1) % 3] = sign0
-            signs[(i_axis + 2) % 3] = sign1
+            signs[(i_axis + 1) % 3] = su
+            signs[(i_axis + 2) % 3] = sv
 
             verts[3 * i_v + 0] = signs[0] * g_size_x
             verts[3 * i_v + 1] = signs[1] * g_size_y
@@ -988,7 +988,7 @@ def func_clip_polygon(
         if n_verts_clipped >= 1:
             if max_contacts < 5 and n_verts_clipped > 4:
                 # Approximate the clipped polygon with a convex quadrilateral
-                gjk_state.n_witnesses[i_wk] = 4
+                gjk_state.n_witness[i_wk] = 4
                 rect = func_approximate_polygon_with_quad(i_wk, i_poly, n_verts_clipped, gjk_state)
 
                 for i_witness in range(4):
@@ -997,7 +997,7 @@ def func_clip_polygon(
 
             elif n_verts_clipped > max_contacts:
                 # If the number of contacts exceeds the budget, only use the first [max_contacts] contacts.
-                gjk_state.n_witnesses[i_wk] = max_contacts
+                gjk_state.n_witness[i_wk] = max_contacts
 
                 for i_v in range(max_contacts):
                     witness = gjk_state.contact_clipped_polygons[i_poly, i_v, i_wk]
@@ -1019,7 +1019,7 @@ def func_clip_polygon(
                             dist_max = dist_sq
                             i_v_best = i_v
                             j_v_best = j_v
-                gjk_state.n_witnesses[i_wk] = 2
+                gjk_state.n_witness[i_wk] = 2
                 func_set_witness_pair(
                     i_wk,
                     0,
@@ -1039,7 +1039,7 @@ def func_clip_polygon(
 
             else:
                 # Every clipped vertex is a contact, in polygon order, duplicates included, like the reference.
-                gjk_state.n_witnesses[i_wk] = n_verts_clipped
+                gjk_state.n_witness[i_wk] = n_verts_clipped
                 for i_v in range(n_verts_clipped):
                     witness = gjk_state.contact_clipped_polygons[i_poly, i_v, i_wk]
                     func_set_witness_pair(i_wk, i_v, witness, approx_dir, gjk_state, is_edge_a)
