@@ -580,9 +580,9 @@ def test_raytracer(n_envs, png_snapshot):
     scene.build(n_envs=n_envs)
 
     camera_offset_T = pos_lookat_up_to_T(
-        np.array(camera_common_options["pos"]),
-        np.array(camera_common_options["lookat"]),
-        np.array(camera_common_options["up"]),
+        np.array(camera_common_options["pos"], dtype=gs.np_float),
+        np.array(camera_common_options["lookat"], dtype=gs.np_float),
+        np.array(camera_common_options["up"], dtype=gs.np_float),
     )
     scene_camera.attach(sphere.base_link, offset_T=camera_offset_T)
 
