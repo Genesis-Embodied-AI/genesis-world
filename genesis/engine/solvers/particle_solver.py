@@ -634,13 +634,13 @@ def kernel_update_skinned_vverts(envs_idx: qd.Tensor, particles_pos: qd.Tensor, 
 def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
     """Mark torn the tearable entities an edge of whose skinned visual mesh stretched past its limit, in the
     environments `envs_idx`."""
-    for i_ed, i_b_ in qd.ndrange(skinned.edges_rest_length.shape[0], envs_idx.shape[0]):
+    for i_edge, i_b_ in qd.ndrange(skinned.edges_rest_length.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        i_va = skinned.edges_vverts_idx[i_ed][0]
-        i_vb = skinned.edges_vverts_idx[i_ed][1]
-        edge_length = (skinned.pos[i_va, i_b] - skinned.pos[i_vb, i_b]).norm()
-        if edge_length > skinned.STRETCH_MAX[None] * skinned.edges_rest_length[i_ed]:
-            i_e = skinned.edges_entity_idx[i_ed]
+        i_vva = skinned.edges_vverts_idx[i_edge][0]
+        i_vvb = skinned.edges_vverts_idx[i_edge][1]
+        edge_length = (skinned.pos[i_vva, i_b] - skinned.pos[i_vvb, i_b]).norm()
+        if edge_length > skinned.STRETCH_MAX[None] * skinned.edges_rest_length[i_edge]:
+            i_e = skinned.edges_entity_idx[i_edge]
             skinned.entities_is_intact[i_e, i_b] = False
 
 

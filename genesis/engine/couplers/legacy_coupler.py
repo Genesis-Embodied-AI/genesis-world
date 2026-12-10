@@ -2561,19 +2561,19 @@ def func_task_sum_each_boundary(
     # when it is marked -2 (see func_boundaries_merge)
     N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
     if volume_grad.norm_sqr() > 0.0:
-        i_k = -1
-        for i_s in qd.static(range(N_BOUNDARIES)):
-            if ret.boundaries_idx[i_s] == i_bd:
-                i_k = i_s
-        if i_k < 0 and ret.boundaries_idx[N_BOUNDARIES - 1] == -2:
-            i_k = N_BOUNDARIES - 1
-        for i_s in qd.static(range(N_BOUNDARIES)):
-            if i_k == i_s:
-                ret.volumes[i_s] = ret.volumes[i_s] + volume
+        i_bd_ = -1
+        for j_bd_ in qd.static(range(N_BOUNDARIES)):
+            if ret.boundaries_idx[j_bd_] == i_bd:
+                i_bd_ = j_bd_
+        if i_bd_ < 0 and ret.boundaries_idx[N_BOUNDARIES - 1] == -2:
+            i_bd_ = N_BOUNDARIES - 1
+        for j_bd_ in qd.static(range(N_BOUNDARIES)):
+            if i_bd_ == j_bd_:
+                ret.volumes[j_bd_] = ret.volumes[j_bd_] + volume
                 for i_d in qd.static(range(3)):
-                    ret.volume_grads[i_s, i_d] = ret.volume_grads[i_s, i_d] + volume_grad[i_d]
-                ret.vel_fluxes[i_s] = ret.vel_fluxes[i_s] + vel_flux
-                ret.surface_dists[i_s] = qd.min(ret.surface_dists[i_s], surface_dist)
+                    ret.volume_grads[j_bd_, i_d] = ret.volume_grads[j_bd_, i_d] + volume_grad[i_d]
+                ret.vel_fluxes[j_bd_] = ret.vel_fluxes[j_bd_] + vel_flux
+                ret.surface_dists[j_bd_] = qd.min(ret.surface_dists[j_bd_], surface_dist)
 
 
 @qd.func
@@ -2588,25 +2588,25 @@ def func_boundaries_add(i_bd: int, ret: qd.template()):
     N_SLOTS = qd.static(ret.boundaries_idx.n)
     is_known = False
     i_free = -1
-    i_highest = 0
+    i_bd_highest_ = 0
     i_bd_highest = ret.boundaries_idx[0]
-    for i_s in qd.static(range(N_SLOTS)):
-        if ret.boundaries_idx[i_s] == i_bd:
+    for j_bd_ in qd.static(range(N_SLOTS)):
+        if ret.boundaries_idx[j_bd_] == i_bd:
             is_known = True
-        if ret.boundaries_idx[i_s] < 0 and i_free < 0:
-            i_free = i_s
-        if ret.boundaries_idx[i_s] > i_bd_highest:
-            i_highest = i_s
-            i_bd_highest = ret.boundaries_idx[i_s]
+        if ret.boundaries_idx[j_bd_] < 0 and i_free < 0:
+            i_free = j_bd_
+        if ret.boundaries_idx[j_bd_] > i_bd_highest:
+            i_bd_highest_ = j_bd_
+            i_bd_highest = ret.boundaries_idx[j_bd_]
     if not is_known:
-        i_k = i_free
+        i_bd_ = i_free
         if i_free < 0:
             ret.has_more_boundaries = True
             if i_bd < i_bd_highest:
-                i_k = i_highest
-        for i_s in qd.static(range(N_SLOTS)):
-            if i_k == i_s:
-                ret.boundaries_idx[i_s] = i_bd
+                i_bd_ = i_bd_highest_
+        for j_bd_ in qd.static(range(N_SLOTS)):
+            if i_bd_ == j_bd_:
+                ret.boundaries_idx[j_bd_] = i_bd
 
 
 @qd.func
@@ -2622,7 +2622,7 @@ def func_boundaries_merge(ret: qd.template(), n_lanes: qd.template()):
     i_bds = qd.Vector([-1] * N_SLOTS, dt=gs.qd_int)
     is_merged = ret.has_more_boundaries
     i_bd_prev = -1
-    for i_s in qd.static(range(N_SLOTS + 1)):
+    for i_bd_ in qd.static(range(N_SLOTS + 1)):
         i_bd_next = 2147483647
         for k in qd.static(range(N_SLOTS)):
             if ret.boundaries_idx[k] > i_bd_prev:
@@ -2630,8 +2630,8 @@ def func_boundaries_merge(ret: qd.template(), n_lanes: qd.template()):
         if qd.static(n_lanes > 1):
             i_bd_next = qd_block_min(i_bd_next)
         if i_bd_next < 2147483647:
-            if qd.static(i_s < N_SLOTS):
-                i_bds[i_s] = i_bd_next
+            if qd.static(i_bd_ < N_SLOTS):
+                i_bds[i_bd_] = i_bd_next
             else:
                 is_merged = True
         i_bd_prev = i_bd_next
@@ -2698,48 +2698,48 @@ def func_project_on_bounds(
     lambdas_best = qd.Vector.zero(gs.qd_float, 3)
     violation_best = gs.qd_float(0.0)
     is_found = False
-    # The sets are taken as (i_k0 <= i_k1 <= i_k2) of distinct indices, a repeated index ending the set
-    for i_k0 in range(n_bounds):
-        for i_k1 in range(i_k0, n_bounds):
-            for i_k2 in range(i_k1, n_bounds):
-                n_set = 1 + qd.select(i_k1 > i_k0, 1, 0) + qd.select(i_k2 > i_k1, 1, 0)
-                i_ks = qd.Vector([i_k0, i_k1, i_k2], dt=gs.qd_int)
-                if i_k2 > i_k1 and i_k1 == i_k0:
+    # The sets are taken as (i_bound0 <= i_bound1 <= i_bound2) of distinct indices, a repeated index ending the set
+    for i_bound0 in range(n_bounds):
+        for i_bound1 in range(i_bound0, n_bounds):
+            for i_bound2 in range(i_bound1, n_bounds):
+                n_set = 1 + qd.select(i_bound1 > i_bound0, 1, 0) + qd.select(i_bound2 > i_bound1, 1, 0)
+                i_bounds = qd.Vector([i_bound0, i_bound1, i_bound2], dt=gs.qd_int)
+                if i_bound2 > i_bound1 and i_bound1 == i_bound0:
                     n_set = 0
-                elif i_k1 > i_k0 and i_k2 == i_k1:
-                    i_ks = qd.Vector([i_k0, i_k1, -1], dt=gs.qd_int)
+                elif i_bound1 > i_bound0 and i_bound2 == i_bound1:
+                    i_bounds = qd.Vector([i_bound0, i_bound1, -1], dt=gs.qd_int)
                 elif n_set == 1:
-                    i_ks = qd.Vector([i_k0, -1, -1], dt=gs.qd_int)
+                    i_bounds = qd.Vector([i_bound0, -1, -1], dt=gs.qd_int)
                 if n_set > 0 and (not is_found or violation_best > violation_tol):
                     # The bounds of the set as columns, the unused ones left zero with identity equations
                     normals_set = qd.Matrix.zero(gs.qd_float, 3, 3)
                     bounds_set = qd.Vector.zero(gs.qd_float, 3)
-                    for i_s in qd.static(range(3)):
-                        if i_s < n_set:
-                            i_k = i_ks[i_s]
+                    for i_bound_ in qd.static(range(3)):
+                        if i_bound_ < n_set:
+                            i_bound = i_bounds[i_bound_]
                             for i_d in qd.static(range(3)):
-                                normals_set[i_d, i_s] = normals[i_k, i_d]
-                            bounds_set[i_s] = bounds_relaxed[i_k]
+                                normals_set[i_d, i_bound_] = normals[i_bound, i_d]
+                            bounds_set[i_bound_] = bounds_relaxed[i_bound]
                     gram = normals_set.transpose() @ normals_set
                     rhs = bounds_set - normals_set.transpose() @ vel_free
-                    for i_s in qd.static(range(3)):
-                        if i_s >= n_set:
-                            gram[i_s, i_s] = 1.0
-                            rhs[i_s] = 0.0
+                    for i_bound_ in qd.static(range(3)):
+                        if i_bound_ >= n_set:
+                            gram[i_bound_, i_bound_] = 1.0
+                            rhs[i_bound_] = 0.0
                     # The normals are unit vectors, so the determinant of their Gram matrix measures their independence
                     if gram.determinant() > legacy_coupler_info.normals_independence_min[None]:
                         lambdas_set = gram.inverse() @ rhs
                         if lambdas_set.min() >= 0.0:
                             vel_set = vel_free + normals_set @ lambdas_set
                             violation = gs.qd_float(0.0)
-                            for i_k in range(n_bounds):
-                                normal_k = qd.Vector([normals[i_k, 0], normals[i_k, 1], normals[i_k, 2]])
-                                violation = qd.max(violation, bounds_relaxed[i_k] - normal_k.dot(vel_set))
+                            for j_bound in range(n_bounds):
+                                normal = qd.Vector([normals[j_bound, 0], normals[j_bound, 1], normals[j_bound, 2]])
+                                violation = qd.max(violation, bounds_relaxed[j_bound] - normal.dot(vel_set))
                             if not is_found or violation < violation_best:
                                 is_found = True
                                 violation_best = violation
                                 vel = vel_set
-                                set_best = i_ks
+                                set_best = i_bounds
                                 lambdas_best = lambdas_set
     return vel, set_best, lambdas_best
 
@@ -2816,12 +2816,12 @@ def kernel_sph_boundaries_impulse(
                 n_lanes=N_PARTICLE_LANES,
             )
         if qd.static(N_PARTICLE_LANES > 1):
-            for i_s in qd.static(range(N_BOUNDARIES)):
-                ret.volumes[i_s] = qd_block_sum(ret.volumes[i_s])
-                ret.vel_fluxes[i_s] = qd_block_sum(ret.vel_fluxes[i_s])
-                ret.surface_dists[i_s] = qd_block_min(ret.surface_dists[i_s])
+            for i_bd_ in qd.static(range(N_BOUNDARIES)):
+                ret.volumes[i_bd_] = qd_block_sum(ret.volumes[i_bd_])
+                ret.vel_fluxes[i_bd_] = qd_block_sum(ret.vel_fluxes[i_bd_])
+                ret.surface_dists[i_bd_] = qd_block_min(ret.surface_dists[i_bd_])
                 for i_d in qd.static(range(3)):
-                    ret.volume_grads[i_s, i_d] = qd_block_sum(ret.volume_grads[i_s, i_d])
+                    ret.volume_grads[i_bd_, i_d] = qd_block_sum(ret.volume_grads[i_bd_, i_d])
         if is_bounded and i_lane == 0:
             pos = sph_state.particles_reordered.pos[i_r, i_b]
             vel_free = sph_state.particles_reordered.vel[i_r, i_b]
@@ -2834,9 +2834,9 @@ def kernel_sph_boundaries_impulse(
             else:
                 # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that
                 # encloses it, which turns it negative
-                for i_s in qd.static(range(N_BOUNDARIES)):
-                    if ret.volumes[i_s] < -1e-3:
-                        ret.surface_dists[i_s] = -ret.surface_dists[i_s]
+                for i_bd_ in qd.static(range(N_BOUNDARIES)):
+                    if ret.volumes[i_bd_] < -1e-3:
+                        ret.surface_dists[i_bd_] = -ret.surface_dists[i_bd_]
             # The approach velocity of the particle toward each boundary close to it, along the volume gradient of the
             # boundary relative to its segments, is bounded from below by zero
             normals = qd.Matrix.zero(gs.qd_float, 4, 3)
@@ -2844,37 +2844,39 @@ def kernel_sph_boundaries_impulse(
             bounds_boundary = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
             n_bounds = 0
             pos_shift = qd.Vector.zero(gs.qd_float, 3)
-            for i_s in qd.static(range(N_BOUNDARIES)):
-                volume_grad = qd.Vector([ret.volume_grads[i_s, 0], ret.volume_grads[i_s, 1], ret.volume_grads[i_s, 2]])
+            for i_bd_ in qd.static(range(N_BOUNDARIES)):
+                volume_grad = qd.Vector(
+                    [ret.volume_grads[i_bd_, 0], ret.volume_grads[i_bd_, 1], ret.volume_grads[i_bd_, 2]]
+                )
                 boundary_grad_norm = volume_grad.norm()
-                surface_dist = ret.surface_dists[i_s]
+                surface_dist = ret.surface_dists[i_bd_]
                 if (
-                    ret.boundaries_idx[i_s] != -1
+                    ret.boundaries_idx[i_bd_] != -1
                     and boundary_grad_norm > 0.0
                     and surface_dist < 0.25 * sph_info.particle_size[None]
                 ):
                     normal = -volume_grad / boundary_grad_norm
                     for i_d in qd.static(range(3)):
                         normals[n_bounds, i_d] = normal[i_d]
-                    bounds[n_bounds] = -ret.vel_fluxes[i_s] / boundary_grad_norm
-                    bounds_boundary[n_bounds] = i_s
+                    bounds[n_bounds] = -ret.vel_fluxes[i_bd_] / boundary_grad_norm
+                    bounds_boundary[n_bounds] = i_bd_
                     n_bounds = n_bounds + 1
                     if surface_dist < 0.0:
                         pos_shift = pos_shift - surface_dist * normal
             violation_tol = legacy_coupler_info.velocity_tol[None] * (1.0 + vel_free.norm())
-            vel, i_ks, lambdas = func_project_on_bounds(
+            vel, i_bounds, lambdas = func_project_on_bounds(
                 vel_free, normals, bounds, violation_tol, legacy_coupler_info, n_bounds
             )
             # The multiplier of each bound met as an equality is the velocity the particle takes along its normal
             impulse_coefs = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
-            for i_s in qd.static(range(3)):
-                i_k = i_ks[i_s]
-                if i_k >= 0:
-                    i_bs = bounds_boundary[i_k]
+            for i_bound_ in qd.static(range(3)):
+                i_bound = i_bounds[i_bound_]
+                if i_bound >= 0:
+                    i_bd_ = bounds_boundary[i_bound]
                     volume_grad = qd.Vector(
-                        [ret.volume_grads[i_bs, 0], ret.volume_grads[i_bs, 1], ret.volume_grads[i_bs, 2]]
+                        [ret.volume_grads[i_bd_, 0], ret.volume_grads[i_bd_, 1], ret.volume_grads[i_bd_, 2]]
                     )
-                    impulse_coefs[i_bs] = sph_info.particles.mass[i_p] * lambdas[i_s] / volume_grad.norm()
+                    impulse_coefs[i_bd_] = sph_info.particles.mass[i_p] * lambdas[i_bound_] / volume_grad.norm()
             sph_state.particles_reordered.vel[i_r, i_b] = vel
             sph_state.particles_reordered.pos[i_r, i_b] = pos + pos_shift
             sph_state.boundary.boundaries_impulse_coef[i_p, i_b] = impulse_coefs
@@ -2971,12 +2973,12 @@ def kernel_sph_boundaries_impulse(
                             i_bds = sph_state.boundary.boundaries_idx[i_p, i_b]
                             boundaries_impulse_coef = sph_state.boundary.boundaries_impulse_coef[i_p, i_b]
                             impulse_coef = sph_state.boundary.impulse_coef[i_p, i_b]
-                            i_s_matched = qd.select(i_bds[3] == -2, 3, -1)
-                            for i_s in qd.static(range(4)):
-                                if i_bds[i_s] == i_bd:
-                                    i_s_matched = i_s
-                            if i_s_matched >= 0:
-                                impulse_coef = impulse_coef + boundaries_impulse_coef[i_s_matched]
+                            i_bd_ = qd.select(i_bds[3] == -2, 3, -1)
+                            for j_bd_ in qd.static(range(4)):
+                                if i_bds[j_bd_] == i_bd:
+                                    i_bd_ = j_bd_
+                            if i_bd_ >= 0:
+                                impulse_coef = impulse_coef + boundaries_impulse_coef[i_bd_]
                             impulse = (
                                 impulse
                                 + impulse_coef * seg_volume_grad

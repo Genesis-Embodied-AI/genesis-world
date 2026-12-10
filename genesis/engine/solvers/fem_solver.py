@@ -2236,7 +2236,7 @@ def func_accumulate_vertex(
     if qd.static(clip_vertex):
         is_active = is_active and i_v < n_vertices
     if is_active:
-        i_c_start = 0
+        i_corner_start = 0
         n_corners = 4 * n_elements
         if qd.static(is_serial):
             for j_v in range(n_vertices):
@@ -2246,57 +2246,57 @@ def func_accumulate_vertex(
                     fem_state.vertices_energy.force[j_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
                     fem_state.vertices_solve.diag3x3[j_v, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
         if qd.static(not is_serial):
-            i_c_start = fem_info.vertices_corners_start[i_v]
-            n_corners = fem_info.vertices_corners_start[i_v + 1] - i_c_start
+            i_corner_start = fem_info.vertices_corners_start[i_v]
+            n_corners = fem_info.vertices_corners_start[i_v + 1] - i_corner_start
 
         # On CPU the corners of an element follow each other, sharing its mapping matrix, stress or force
         S = qd.Matrix.zero(gs.qd_float, 4, 3)
         stress = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i_chunk_ in range((n_corners + n_lanes - 1) // n_lanes):
-            i_c = i_chunk_ * n_lanes + i_lane
-            if i_c < n_corners:
-                i_corner = i_c
+            i_corner_ = i_chunk_ * n_lanes + i_lane
+            if i_corner_ < n_corners:
+                i_corner = i_corner_
                 if qd.static(not is_serial):
-                    i_corner = fem_info.vertices_corners_idx[i_c_start + i_c]
+                    i_corner = fem_info.vertices_corners_idx[i_corner_start + i_corner_]
                 i_el = i_corner // 4
-                i_k = i_corner % 4
+                j_v_ = i_corner % 4
                 V = fem_info.elements.V[i_el]
                 i_vs = fem_info.elements.el2v[i_el]
                 is_new_element = True
                 if qd.static(is_serial):
-                    is_new_element = i_k == 0
+                    is_new_element = j_v_ == 0
                 if is_new_element:
                     S = func_element_mapping_matrix(i_el, fem_info)
                     if qd.static(gather_Ap and is_serial):
-                        p = qd.Matrix.cols([fem_state.vertices_solve.p[i_vs[i_j], i_b] for i_j in qd.static(range(4))])
+                        p = qd.Matrix.cols([fem_state.vertices_solve.p[i_vs[k], i_b] for k in qd.static(range(4))])
                         _, dP = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                         stress = V * damping_beta_factor * dP
                 # On GPU, each element computes its stress once for all its corners (see 'FEMElementsEnergy')
                 if qd.static(not (gather_Ap and is_serial)):
                     stress = fem_state.elements_energy.stress[i_el, i_b]
-                S_k = S[i_k, :]
+                S_corner = S[j_v_, :]
 
-                vec_corner = stress @ S_k
+                vec_corner = stress @ S_corner
                 mat_corner = qd.Matrix.zero(gs.qd_float, 3, 3)
                 if qd.static(not gather_Ap):
                     # Column i_3 of the block is the force that a unit displacement of the vertex along axis i_3
                     # induces on it
-                    corner_k = qd.Matrix.identity(gs.qd_float, 4)[i_k, :]
+                    e_corner = qd.Matrix.identity(gs.qd_float, 4)[j_v_, :]
                     for i_3 in range(3):
                         _, dP = func_elastic_product(
-                            i_el, i_b, S, I_3[:, i_3].outer_product(corner_k), fem_state, fem_info, fem_config
+                            i_el, i_b, S, I_3[:, i_3].outer_product(e_corner), fem_state, fem_info, fem_config
                         )
-                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_k).outer_product(I_3[:, i_3])
+                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_corner).outer_product(I_3[:, i_3])
 
                 if qd.static(is_serial):
-                    i_v_k = i_vs[i_k]
+                    j_v = i_vs[j_v_]
                     if qd.static(gather_Ap):
-                        fem_state.vertices_solve.Ap[i_v_k, i_b] = fem_state.vertices_solve.Ap[i_v_k, i_b] + vec_corner
+                        fem_state.vertices_solve.Ap[j_v, i_b] = fem_state.vertices_solve.Ap[j_v, i_b] + vec_corner
                     else:
-                        force = fem_state.vertices_energy.force[i_v_k, i_b] + vec_corner
-                        fem_state.vertices_energy.force[i_v_k, i_b] = force
-                        diag3x3 = fem_state.vertices_solve.diag3x3[i_v_k, i_b] + mat_corner
-                        fem_state.vertices_solve.diag3x3[i_v_k, i_b] = diag3x3
+                        force = fem_state.vertices_energy.force[j_v, i_b] + vec_corner
+                        fem_state.vertices_energy.force[j_v, i_b] = force
+                        diag3x3 = fem_state.vertices_solve.diag3x3[j_v, i_b] + mat_corner
+                        fem_state.vertices_solve.diag3x3[j_v, i_b] = diag3x3
                 else:
                     vec_elastic = vec_elastic + vec_corner
                     mat_elastic = mat_elastic + mat_corner
@@ -2313,31 +2313,31 @@ def func_accumulate_vertex(
         if qd.static(is_serial):
             n_owned = n_vertices
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
-        for i_o in range(n_owned):
-            i_v_o = i_v
+        for j_v_ in range(n_owned):
+            j_v = i_v
             if qd.static(is_serial):
-                i_v_o = i_o
-                vec_elastic = fem_state.vertices_energy.force[i_v_o, i_b]
-                mat_elastic = fem_state.vertices_solve.diag3x3[i_v_o, i_b]
+                j_v = j_v_
+                vec_elastic = fem_state.vertices_energy.force[j_v, i_b]
+                mat_elastic = fem_state.vertices_solve.diag3x3[j_v, i_b]
                 if qd.static(gather_Ap):
-                    vec_elastic = fem_state.vertices_solve.Ap[i_v_o, i_b]
+                    vec_elastic = fem_state.vertices_solve.Ap[j_v, i_b]
             # A constrained vertex follows its target, the elastic forces on it dropped
-            if not func_is_vertex_free(i_v_o, i_b, has_constraints, vertex_constraints):
+            if not func_is_vertex_free(j_v, i_b, has_constraints, vertex_constraints):
                 vec_elastic = qd.Vector.zero(gs.qd_float, 3)
                 mat_elastic = qd.Matrix.zero(gs.qd_float, 3, 3)
-            mass_over_dt2 = fem_info.vertices.mass_over_dt2[i_v_o]
+            mass_over_dt2 = fem_info.vertices.mass_over_dt2[j_v]
             if qd.static(gather_Ap):
-                p = fem_state.vertices_solve.p[i_v_o, i_b]
-                fem_state.vertices_solve.Ap[i_v_o, i_b] = mass_over_dt2 * (damping_alpha_dt + 1.0) * p + vec_elastic
+                p = fem_state.vertices_solve.p[j_v, i_b]
+                fem_state.vertices_solve.Ap[j_v, i_b] = mass_over_dt2 * (damping_alpha_dt + 1.0) * p + vec_elastic
             else:
                 force_inertia = func_vertex_inertia_force(
-                    i_v_o, i_b, has_constraints, fem_state, fem_info, vertex_constraints
+                    j_v, i_b, has_constraints, fem_state, fem_info, vertex_constraints
                 )
-                fem_state.vertices_energy.force[i_v_o, i_b] = force_inertia + vec_elastic
+                fem_state.vertices_energy.force[j_v, i_b] = force_inertia + vec_elastic
                 diag3x3 = mat_elastic + mass_over_dt2 * (damping_alpha_dt + 1.0) * I_3
-                fem_state.vertices_solve.diag3x3[i_v_o, i_b] = diag3x3
+                fem_state.vertices_solve.diag3x3[j_v, i_b] = diag3x3
                 # 3-by-3 block Jacobi preconditioner
-                fem_state.vertices_solve.prec[i_v_o, i_b] = diag3x3.inverse()
+                fem_state.vertices_solve.prec[j_v, i_b] = diag3x3.inverse()
 
 
 @qd.func

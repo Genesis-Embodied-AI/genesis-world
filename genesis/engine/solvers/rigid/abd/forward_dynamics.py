@@ -324,12 +324,12 @@ def func_mass_mat_assemble_tree_cooperative(
 
             n_lower_tri = n_block_dofs * (n_block_dofs + 1) // 2
             for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                i_pair = i_chunk_ * BLOCK_DIM + tid
-                if i_pair < n_lower_tri:
-                    # Compressed lower-tri-inclusive index: i_pair = i_d_ * (i_d_ + 1) / 2 + j_d_, with j_d_ in [0,
+                i_tri = i_chunk_ * BLOCK_DIM + tid
+                if i_tri < n_lower_tri:
+                    # Compressed lower-tri-inclusive index: i_tri = i_d_ * (i_d_ + 1) / 2 + j_d_, with j_d_ in [0,
                     # i_d_]. The fast-math-robust inversion is required: a raw sqrt drops the j=0 entry of every
                     # perfect-square row on GPU, leaving M indefinite.
-                    i_d_, j_d_ = func_linear_to_lower_tri(i_pair)
+                    i_d_, j_d_ = func_linear_to_lower_tri(i_tri)
                     i_d = i_d_start + i_d_
                     j_d = i_d_start + j_d_
                     val = gs.qd_float(0.0)
@@ -672,11 +672,11 @@ def func_factor_mass_tree_tiled(
                 # Phase 3: scatter the LTDL factor of M from G_rev (scratch) into canonical mass_mat_L / mass_mat_D_inv.
                 # Reads the scratch, writes the distinct mass_mat_L (no in-place hazard). Only the strict-lower triangle
                 # and unit diagonal are meaningful to the solve, the upper triangle is left untouched.
-                n_strict_lower = n_block_dofs * (n_block_dofs - 1) // 2
-                for i_chunk_ in range((n_strict_lower + T - 1) // T):
-                    i_pair = i_chunk_ * T + tid
-                    if i_pair < n_strict_lower:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair, strict=True)
+                n_strict_lower_tri = n_block_dofs * (n_block_dofs - 1) // 2
+                for i_chunk_ in range((n_strict_lower_tri + T - 1) // T):
+                    i_tri = i_chunk_ * T + tid
+                    if i_tri < n_strict_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri, strict=True)
                         i_d_rev_ = n_block_dofs - 1 - i_d_
                         # i_d_ > j_d_  =>  j_d_rev_ > i_d_rev_  (a lower G_rev entry)
                         j_d_rev_ = n_block_dofs - 1 - j_d_
@@ -966,9 +966,9 @@ def func_factor_mass_tree_shared(
                 n_lower_tri = n_block_dofs * (n_block_dofs + 1) // 2
 
                 for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                    i_pair = i_chunk_ * BLOCK_DIM + tid
-                    if i_pair < n_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair)
+                    i_tri = i_chunk_ * BLOCK_DIM + tid
+                    if i_tri < n_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri)
                         mass_mat[i_d_, j_d_] = rigid_info.mass_mat[i_d_start + i_d_, i_d_start + j_d_, i_b]
                 qd.simt.block.sync()
 
@@ -1016,9 +1016,9 @@ def func_factor_mass_tree_shared(
 
                 n_strict_lower_tri = n_block_dofs * (n_block_dofs - 1) // 2
                 for i_chunk_ in range((n_strict_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                    i_pair = i_chunk_ * BLOCK_DIM + tid
-                    if i_pair < n_strict_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_pair, strict=True)
+                    i_tri = i_chunk_ * BLOCK_DIM + tid
+                    if i_tri < n_strict_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri, strict=True)
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = mass_mat[i_d_, j_d_]
                 qd.simt.block.sync()
 

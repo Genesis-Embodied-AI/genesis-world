@@ -162,20 +162,20 @@ def sdf_kernel_init_geom_fields(
 
 
 @qd.func
-def sdf_func_world(geom_idx, batch_idx, pos_world, geoms_state: GeomsState, geoms_info: GeomsInfo, sdf_info: SDFInfo):
+def sdf_func_world(i_g, i_b, pos_world, geoms_state: GeomsState, geoms_info: GeomsInfo, sdf_info: SDFInfo):
     """
     sdf value from world coordinate
     """
 
-    g_pos = geoms_state.pos[geom_idx, batch_idx]
-    g_quat = geoms_state.quat[geom_idx, batch_idx]
+    geom_pos = geoms_state.pos[i_g, i_b]
+    geom_quat = geoms_state.quat[i_g, i_b]
 
-    return sdf_func_world_local(geom_idx, pos_world, g_pos, g_quat, geoms_info, sdf_info)
+    return sdf_func_world_local(i_g, pos_world, geom_pos, geom_quat, geoms_info, sdf_info)
 
 
 @qd.func
 def sdf_func_world_local(
-    geom_idx,
+    i_g,
     pos_world: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
@@ -188,36 +188,36 @@ def sdf_func_world_local(
     """
     sd = gs.qd_float(0.0)
 
-    if geoms_info.type[geom_idx] == gs.GEOM_TYPE.SPHERE:
-        sd = (pos_world - geom_pos).norm() - geoms_info.data[geom_idx][0]
+    if geoms_info.type[i_g] == gs.GEOM_TYPE.SPHERE:
+        sd = (pos_world - geom_pos).norm() - geoms_info.data[i_g][0]
 
-    elif geoms_info.type[geom_idx] == gs.GEOM_TYPE.PLANE:
+    elif geoms_info.type[i_g] == gs.GEOM_TYPE.PLANE:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        geom_data = geoms_info.data[geom_idx]
+        geom_data = geoms_info.data[i_g]
         plane_normal = gs.qd_vec3([geom_data[0], geom_data[1], geom_data[2]])
         sd = pos_mesh.dot(plane_normal)
 
     else:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[geom_idx])
-        sd = sdf_func_sdf(geom_idx, pos_sdf, sdf_info)
+        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
+        sd = sdf_func_sdf(i_g, pos_sdf, sdf_info)
 
     return sd
 
 
 @qd.func
-def sdf_func_coarse_sd_lower_bound(geom_idx, pos_sdf, sdf_info: SDFInfo):
+def sdf_func_coarse_sd_lower_bound(i_g, pos_sdf, sdf_info: SDFInfo):
     """
     Certified lower bound on the trilinear sd at an in-grid point: the minimum node value over the 4^3-cell node
     block containing its interpolation cell. Exact by convexity - the interpolant only combines nodes of that
     block - at the cost of a single load instead of the 8-node gather.
     """
-    res = sdf_info.geoms_info.sdf_res[geom_idx]
+    res = sdf_info.geoms_info.sdf_res[i_g]
     base = qd.min(qd.floor(pos_sdf, gs.qd_int), res - 2)
     coarse_cell = base // 4
-    coarse_res = sdf_info.geoms_info.sdf_coarse_res[geom_idx]
+    coarse_res = sdf_info.geoms_info.sdf_coarse_res[i_g]
     return sdf_info.geoms_sdf_coarse_val[
-        sdf_info.geoms_info.sdf_coarse_cell_start[geom_idx]
+        sdf_info.geoms_info.sdf_coarse_cell_start[i_g]
         + (coarse_cell[0] * coarse_res[1] + coarse_cell[1]) * coarse_res[2]
         + coarse_cell[2]
     ]
@@ -225,7 +225,7 @@ def sdf_func_coarse_sd_lower_bound(geom_idx, pos_sdf, sdf_info: SDFInfo):
 
 @qd.func
 def sdf_func_world_local_banded(
-    geom_idx,
+    i_g,
     pos_world: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
@@ -243,30 +243,30 @@ def sdf_func_world_local_banded(
     is_in_band = False
     sd = gs.qd_float(0.0)
 
-    if dyn_info.geoms.type[geom_idx] == gs.GEOM_TYPE.SPHERE:
-        sd = (pos_world - geom_pos).norm() - dyn_info.geoms.data[geom_idx][0]
+    if dyn_info.geoms.type[i_g] == gs.GEOM_TYPE.SPHERE:
+        sd = (pos_world - geom_pos).norm() - dyn_info.geoms.data[i_g][0]
         is_in_band = sd < band
 
-    elif dyn_info.geoms.type[geom_idx] == gs.GEOM_TYPE.PLANE:
+    elif dyn_info.geoms.type[i_g] == gs.GEOM_TYPE.PLANE:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        geom_data = dyn_info.geoms.data[geom_idx]
+        geom_data = dyn_info.geoms.data[i_g]
         plane_normal = gs.qd_vec3([geom_data[0], geom_data[1], geom_data[2]])
         sd = pos_mesh.dot(plane_normal)
         is_in_band = sd < band
 
     else:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[geom_idx])
-        if sdf_func_is_outside_sdf_grid(geom_idx, pos_sdf, sdf_info):
-            sd = sdf_func_proxy_sdf(geom_idx, pos_sdf, sdf_info)
+        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
+        if sdf_func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+            sd = sdf_func_proxy_sdf(i_g, pos_sdf, sdf_info)
             is_in_band = sd < band
         else:
-            coarse_lower_bound = sdf_func_coarse_sd_lower_bound(geom_idx, pos_sdf, sdf_info)
+            coarse_lower_bound = sdf_func_coarse_sd_lower_bound(i_g, pos_sdf, sdf_info)
             # The bound holds in exact arithmetic, but the floating-point evaluation of the trilinear sum can
             # round below the block minimum; the relative guard keeps a vertex whose exact interpolant clears the
             # band from being misclassified when its rounded value dips just inside.
             if not (coarse_lower_bound - 1e-6 * (1.0 + qd.abs(coarse_lower_bound)) >= band):
-                sd = sdf_func_true_sdf(geom_idx, pos_sdf, sdf_info)
+                sd = sdf_func_true_sdf(i_g, pos_sdf, sdf_info)
                 is_in_band = sd < band
 
     return is_in_band, sd
@@ -274,7 +274,7 @@ def sdf_func_world_local_banded(
 
 @qd.func
 def sdf_func_ray_exit_distance(
-    geom_idx,
+    i_g,
     origin: qd.types.vector(3),
     direction: qd.types.vector(3),
     max_dist,
@@ -288,16 +288,14 @@ def sdf_func_ray_exit_distance(
     Distance from a point inside the geom to its surface along a unit direction, bisected down to tolerance.
     """
     dist = max_dist
-    sd_end = sdf_func_world_local(
-        geom_idx, origin + max_dist * direction, geom_pos, geom_quat, dyn_info.geoms, sdf_info
-    )
+    sd_end = sdf_func_world_local(i_g, origin + max_dist * direction, geom_pos, geom_quat, dyn_info.geoms, sdf_info)
     if sd_end > 0.0:
         t_lo = gs.qd_float(0.0)
         t_hi = max_dist
         while t_hi - t_lo > tolerance:
             t_mid = 0.5 * (t_lo + t_hi)
             sd_mid = sdf_func_world_local(
-                geom_idx, origin + t_mid * direction, geom_pos, geom_quat, dyn_info.geoms, sdf_info
+                i_g, origin + t_mid * direction, geom_pos, geom_quat, dyn_info.geoms, sdf_info
             )
             if sd_mid < 0.0:
                 t_lo = t_mid
@@ -308,28 +306,28 @@ def sdf_func_ray_exit_distance(
 
 
 @qd.func
-def sdf_func_sdf(geom_idx, pos_sdf, sdf_info: SDFInfo):
+def sdf_func_sdf(i_g, pos_sdf, sdf_info: SDFInfo):
     """
     sdf value at sdf frame coordinate.
     Note that the stored sdf magnitude is already w.r.t world/mesh frame.
     """
     signed_dist = gs.qd_float(0.0)
-    if sdf_func_is_outside_sdf_grid(geom_idx, pos_sdf, sdf_info):
-        signed_dist = sdf_func_proxy_sdf(geom_idx, pos_sdf, sdf_info)
+    if sdf_func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+        signed_dist = sdf_func_proxy_sdf(i_g, pos_sdf, sdf_info)
     else:
-        signed_dist = sdf_func_true_sdf(geom_idx, pos_sdf, sdf_info)
+        signed_dist = sdf_func_true_sdf(i_g, pos_sdf, sdf_info)
     return signed_dist
 
 
 @qd.func
-def sdf_func_is_outside_sdf_grid(geom_idx, pos_sdf, sdf_info: SDFInfo):
-    res = sdf_info.geoms_info.sdf_res[geom_idx]
+def sdf_func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info: SDFInfo):
+    res = sdf_info.geoms_info.sdf_res[i_g]
     # A non-finite position fails every comparison of the inside test, so it counts as outside and indexes no cell
     return not ((pos_sdf > 0).all() and (pos_sdf < res - 1).all())
 
 
 @qd.func
-def sdf_func_proxy_sdf(geom_idx, pos_sdf, sdf_info: SDFInfo):
+def sdf_func_proxy_sdf(i_g, pos_sdf, sdf_info: SDFInfo):
     """
     Use distance to center as a proxy sdf, strictly greater than any point inside the cube to ensure value comparison
     is valid.
@@ -337,19 +335,19 @@ def sdf_func_proxy_sdf(geom_idx, pos_sdf, sdf_info: SDFInfo):
     Only considers region outside of cube. For anisotropic SDF grids the per-axis cell sizes are applied before taking
     the norm so the result remains a world distance.
     """
-    center = (sdf_info.geoms_info.sdf_res[geom_idx] - 1) / 2.0
+    center = (sdf_info.geoms_info.sdf_res[i_g] - 1) / 2.0
     delta = pos_sdf - center
-    cs = sdf_info.geoms_info.sdf_cell_size[geom_idx]
-    scaled = qd.Vector([delta[0] * cs[0], delta[1] * cs[1], delta[2] * cs[2]], dt=gs.qd_float)
-    return scaled.norm() + sdf_info.geoms_info.sdf_max[geom_idx]
+    cell_size = sdf_info.geoms_info.sdf_cell_size[i_g]
+    scaled = qd.Vector([delta[0] * cell_size[0], delta[1] * cell_size[1], delta[2] * cell_size[2]], dt=gs.qd_float)
+    return scaled.norm() + sdf_info.geoms_info.sdf_max[i_g]
 
 
 @qd.func
-def sdf_func_true_sdf(geom_idx, pos_sdf, sdf_info: SDFInfo):
+def sdf_func_true_sdf(i_g, pos_sdf, sdf_info: SDFInfo):
     """
     True sdf interpolated using stored sdf grid.
     """
-    geom_sdf_res = sdf_info.geoms_info.sdf_res[geom_idx]
+    geom_sdf_res = sdf_info.geoms_info.sdf_res[i_g]
     base = qd.min(qd.floor(pos_sdf, gs.qd_int), geom_sdf_res - 2)
     signed_dist = gs.qd_float(0.0)
     for offset in qd.grouped(qd.ndrange(2, 2, 2)):
@@ -357,27 +355,21 @@ def sdf_func_true_sdf(geom_idx, pos_sdf, sdf_info: SDFInfo):
         w_xyz = 1 - qd.abs(pos_sdf - pos_cell)
         w = w_xyz[0] * w_xyz[1] * w_xyz[2]
         signed_dist = (
-            signed_dist
-            + w * sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
+            signed_dist + w * sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, i_g, geom_sdf_res, sdf_info)]
         )
 
     return signed_dist
 
 
 @qd.func
-def sdf_func_ravel_cell_idx(cell_idx, geom_idx, sdf_res, sdf_info: SDFInfo):
-    return (
-        sdf_info.geoms_info.sdf_cell_start[geom_idx]
-        + cell_idx[0] * sdf_res[1] * sdf_res[2]
-        + cell_idx[1] * sdf_res[2]
-        + cell_idx[2]
-    )
+def sdf_func_ravel_cell_idx(cell, i_g, sdf_res, sdf_info: SDFInfo):
+    return sdf_info.geoms_info.sdf_cell_start[i_g] + cell[0] * sdf_res[1] * sdf_res[2] + cell[1] * sdf_res[2] + cell[2]
 
 
 @qd.func
 def sdf_func_grad_world(
-    geom_idx,
-    batch_idx,
+    i_g,
+    i_b,
     pos_world,
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -385,17 +377,17 @@ def sdf_func_grad_world(
     sdf_info: SDFInfo,
     collider_config: qd.template(),
 ):
-    g_pos = dyn_state.geoms.pos[geom_idx, batch_idx]
-    g_quat = dyn_state.geoms.quat[geom_idx, batch_idx]
+    geom_pos = dyn_state.geoms.pos[i_g, i_b]
+    geom_quat = dyn_state.geoms.quat[i_g, i_b]
 
     return sdf_func_grad_world_local(
-        geom_idx, pos_world, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
+        i_g, pos_world, geom_pos, geom_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
     )
 
 
 @qd.func
 def sdf_func_grad(
-    geom_idx, pos_sdf, geoms_info: GeomsInfo, rigid_info: RigidInfo, sdf_info: SDFInfo, collider_config: qd.template()
+    i_g, pos_sdf, geoms_info: GeomsInfo, rigid_info: RigidInfo, sdf_info: SDFInfo, collider_config: qd.template()
 ):
     """
     sdf grad at sdf frame coordinate.
@@ -403,39 +395,39 @@ def sdf_func_grad(
     Note that the stored sdf magnitude is already w.r.t world/mesh frame.
     """
     grad_sdf = qd.Vector.zero(gs.qd_float, 3)
-    if sdf_func_is_outside_sdf_grid(geom_idx, pos_sdf, sdf_info):
-        grad_sdf = sdf_func_proxy_grad(geom_idx, pos_sdf, rigid_info, sdf_info)
+    if sdf_func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+        grad_sdf = sdf_func_proxy_grad(i_g, pos_sdf, rigid_info, sdf_info)
     else:
-        grad_sdf = sdf_func_true_grad(geom_idx, pos_sdf, geoms_info, sdf_info, collider_config)
+        grad_sdf = sdf_func_true_grad(i_g, pos_sdf, geoms_info, sdf_info, collider_config)
     return grad_sdf
 
 
 @qd.func
-def sdf_func_proxy_grad(geom_idx, pos_sdf, rigid_info: RigidInfo, sdf_info: SDFInfo):
+def sdf_func_proxy_grad(i_g, pos_sdf, rigid_info: RigidInfo, sdf_info: SDFInfo):
     """
     Use direction from sdf center, scaled per-axis by the anisotropic cell size, to approximate the gradient
     direction outside the cube.
 
-    The matching :func:`sdf_func_proxy_sdf` distance is `||(pos_sdf - center) * cs||` in world units, whose gradient
-    direction (after the chain rule for the diagonal SDF<->mesh transform) is the per-axis-scaled delta. Using the raw
-    `pos_sdf - center` would skew outside-grid normals toward fine-resolution axes on anisotropic grids and yield
+    The matching :func:`sdf_func_proxy_sdf` distance is `||(pos_sdf - center) * cell_size||` in world units, whose
+    gradient direction (after the chain rule for the diagonal SDF<->mesh transform) is the per-axis-scaled delta. Using
+    the raw `pos_sdf - center` would skew outside-grid normals toward fine-resolution axes on anisotropic grids and yield
     directionally wrong contact normals for points falling back on this proxy.
     """
-    center = (sdf_info.geoms_info.sdf_res[geom_idx] - 1) / 2.0
+    center = (sdf_info.geoms_info.sdf_res[i_g] - 1) / 2.0
     delta = pos_sdf - center
-    cs = sdf_info.geoms_info.sdf_cell_size[geom_idx]
-    scaled = qd.Vector([delta[0] * cs[0], delta[1] * cs[1], delta[2] * cs[2]], dt=gs.qd_float)
+    cell_size = sdf_info.geoms_info.sdf_cell_size[i_g]
+    scaled = qd.Vector([delta[0] * cell_size[0], delta[1] * cell_size[1], delta[2] * cell_size[2]], dt=gs.qd_float)
     proxy_sdf_grad = gu.qd_normalize(scaled, rigid_info.EPS[None])
     return proxy_sdf_grad
 
 
 @qd.func
-def sdf_func_true_grad(geom_idx, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFInfo, collider_config: qd.template()):
+def sdf_func_true_grad(i_g, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFInfo, collider_config: qd.template()):
     """
     True sdf grad interpolated using stored sdf grad grid.
     """
     sdf_grad_sdf = qd.Vector.zero(gs.qd_float, 3)
-    if geoms_info.type[geom_idx] == gs.GEOM_TYPE.TERRAIN:  # Terrain uses finite difference
+    if geoms_info.type[i_g] == gs.GEOM_TYPE.TERRAIN:  # Terrain uses finite difference
         if qd.static(collider_config.has_terrain):  # for speed up compilation
             # since we are in sdf frame, delta can be a relatively big value
             delta = gs.qd_float(1e-2)
@@ -445,12 +437,12 @@ def sdf_func_true_grad(geom_idx, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFIn
                 dec = pos_sdf
                 inc[i] += delta
                 dec[i] -= delta
-                sdf_grad_sdf[i] = (
-                    sdf_func_true_sdf(geom_idx, inc, sdf_info) - sdf_func_true_sdf(geom_idx, dec, sdf_info)
-                ) / (2 * delta)
+                sdf_grad_sdf[i] = (sdf_func_true_sdf(i_g, inc, sdf_info) - sdf_func_true_sdf(i_g, dec, sdf_info)) / (
+                    2 * delta
+                )
 
     else:
-        geom_sdf_res = sdf_info.geoms_info.sdf_res[geom_idx]
+        geom_sdf_res = sdf_info.geoms_info.sdf_res[i_g]
         base = qd.min(qd.floor(pos_sdf, gs.qd_int), geom_sdf_res - 2)
         for offset in qd.grouped(qd.ndrange(2, 2, 2)):
             pos_cell = base + offset
@@ -458,7 +450,7 @@ def sdf_func_true_grad(geom_idx, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFIn
             w = w_xyz[0] * w_xyz[1] * w_xyz[2]
             sdf_grad_sdf = (
                 sdf_grad_sdf
-                + w * sdf_info.geoms_sdf_grad[sdf_func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
+                + w * sdf_info.geoms_sdf_grad[sdf_func_ravel_cell_idx(pos_cell, i_g, geom_sdf_res, sdf_info)]
             )
 
     return sdf_grad_sdf
@@ -466,7 +458,7 @@ def sdf_func_true_grad(geom_idx, pos_sdf, geoms_info: GeomsInfo, sdf_info: SDFIn
 
 @qd.func
 def sdf_func_grad_world_local_consistent(
-    geom_idx,
+    i_g,
     pos_world: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
@@ -485,37 +477,37 @@ def sdf_func_grad_world_local_consistent(
     """
     EPS = rigid_info.EPS[None]
     grad_world = qd.Vector.zero(gs.qd_float, 3)
-    if dyn_info.geoms.type[geom_idx] == gs.GEOM_TYPE.SPHERE:
+    if dyn_info.geoms.type[i_g] == gs.GEOM_TYPE.SPHERE:
         grad_world = gu.qd_normalize(pos_world - geom_pos, EPS)
-    elif dyn_info.geoms.type[geom_idx] == gs.GEOM_TYPE.PLANE:
-        geom_data = dyn_info.geoms.data[geom_idx]
+    elif dyn_info.geoms.type[i_g] == gs.GEOM_TYPE.PLANE:
+        geom_data = dyn_info.geoms.data[i_g]
         plane_normal = gs.qd_vec3([geom_data[0], geom_data[1], geom_data[2]])
         grad_world = gu.qd_transform_by_quat(plane_normal, geom_quat)
     else:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[geom_idx])
+        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
         grad_mesh = qd.Vector.zero(gs.qd_float, 3)
-        if sdf_func_is_outside_sdf_grid(geom_idx, pos_sdf, sdf_info):
-            grad_mesh = sdf_func_proxy_grad(geom_idx, pos_sdf, rigid_info, sdf_info)
+        if sdf_func_is_outside_sdf_grid(i_g, pos_sdf, sdf_info):
+            grad_mesh = sdf_func_proxy_grad(i_g, pos_sdf, rigid_info, sdf_info)
         else:
-            geom_sdf_res = sdf_info.geoms_info.sdf_res[geom_idx]
-            cs = sdf_info.geoms_info.sdf_cell_size[geom_idx]
+            geom_sdf_res = sdf_info.geoms_info.sdf_res[i_g]
+            cell_size = sdf_info.geoms_info.sdf_cell_size[i_g]
             base = qd.min(qd.floor(pos_sdf, gs.qd_int), geom_sdf_res - 2)
             for offset in qd.grouped(qd.ndrange(2, 2, 2)):
                 pos_cell = base + offset
                 w_xyz = 1 - qd.abs(pos_sdf - pos_cell)
-                val = sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, geom_idx, geom_sdf_res, sdf_info)]
-                grad_mesh[0] += (2 * offset[0] - 1) * w_xyz[1] * w_xyz[2] * val / cs[0]
-                grad_mesh[1] += w_xyz[0] * (2 * offset[1] - 1) * w_xyz[2] * val / cs[1]
-                grad_mesh[2] += w_xyz[0] * w_xyz[1] * (2 * offset[2] - 1) * val / cs[2]
+                val = sdf_info.geoms_sdf_val[sdf_func_ravel_cell_idx(pos_cell, i_g, geom_sdf_res, sdf_info)]
+                grad_mesh[0] += (2 * offset[0] - 1) * w_xyz[1] * w_xyz[2] * val / cell_size[0]
+                grad_mesh[1] += w_xyz[0] * (2 * offset[1] - 1) * w_xyz[2] * val / cell_size[1]
+                grad_mesh[2] += w_xyz[0] * w_xyz[1] * (2 * offset[2] - 1) * val / cell_size[2]
         grad_world = gu.qd_transform_by_quat(grad_mesh, geom_quat)
     return grad_world
 
 
 @qd.func
 def sdf_func_normal_world(
-    geom_idx,
-    batch_idx,
+    i_g,
+    i_b,
     pos_world,
     geoms_state: GeomsState,
     geoms_info: GeomsInfo,
@@ -523,17 +515,17 @@ def sdf_func_normal_world(
     sdf_info: SDFInfo,
     collider_config: qd.template(),
 ):
-    g_pos = geoms_state.pos[geom_idx, batch_idx]
-    g_quat = geoms_state.quat[geom_idx, batch_idx]
+    geom_pos = geoms_state.pos[i_g, i_b]
+    geom_quat = geoms_state.quat[i_g, i_b]
 
     return sdf_func_normal_world_local(
-        geom_idx, pos_world, g_pos, g_quat, geoms_info, rigid_info, sdf_info, collider_config
+        i_g, pos_world, geom_pos, geom_quat, geoms_info, rigid_info, sdf_info, collider_config
     )
 
 
 @qd.func
 def sdf_func_normal_world_local(
-    geom_idx,
+    i_g,
     pos_world: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
@@ -548,7 +540,7 @@ def sdf_func_normal_world_local(
     """
     return gu.qd_normalize(
         sdf_func_grad_world_local(
-            geom_idx, pos_world, geom_pos, geom_quat, geoms_info, rigid_info, sdf_info, collider_config
+            i_g, pos_world, geom_pos, geom_quat, geoms_info, rigid_info, sdf_info, collider_config
         ),
         rigid_info.EPS[None],
     )
@@ -556,7 +548,7 @@ def sdf_func_normal_world_local(
 
 @qd.func
 def sdf_func_grad_world_local(
-    geom_idx,
+    i_g,
     pos_world: qd.types.vector(3),
     geom_pos: qd.types.vector(3),
     geom_quat: qd.types.vector(4),
@@ -573,18 +565,18 @@ def sdf_func_grad_world_local(
 
     grad_world = qd.Vector.zero(gs.qd_float, 3)
 
-    if geoms_info.type[geom_idx] == gs.GEOM_TYPE.SPHERE:
+    if geoms_info.type[i_g] == gs.GEOM_TYPE.SPHERE:
         grad_world = gu.qd_normalize(pos_world - geom_pos, EPS)
 
-    elif geoms_info.type[geom_idx] == gs.GEOM_TYPE.PLANE:
-        geom_data = geoms_info.data[geom_idx]
+    elif geoms_info.type[i_g] == gs.GEOM_TYPE.PLANE:
+        geom_data = geoms_info.data[i_g]
         plane_normal = gs.qd_vec3([geom_data[0], geom_data[1], geom_data[2]])
         grad_world = gu.qd_transform_by_quat(plane_normal, geom_quat)
 
     else:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
-        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[geom_idx])
-        grad_sdf = sdf_func_grad(geom_idx, pos_sdf, geoms_info, rigid_info, sdf_info, collider_config)
+        pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
+        grad_sdf = sdf_func_grad(i_g, pos_sdf, geoms_info, rigid_info, sdf_info, collider_config)
 
         grad_mesh = grad_sdf  # no rotation between mesh and sdf frame
         grad_world = gu.qd_transform_by_quat(grad_mesh, geom_quat)
@@ -593,17 +585,17 @@ def sdf_func_grad_world_local(
 
 
 @qd.func
-def sdf_func_find_closest_vert(geom_idx, i_b, pos_world, dyn_state: DynState, dyn_info: DynInfo, sdf_info: SDFInfo):
+def sdf_func_find_closest_vert(i_g, i_b, pos_world, dyn_state: DynState, dyn_info: DynInfo, sdf_info: SDFInfo):
     """
     Returns vert of geom that's closest to pos_world
     """
-    g_pos = dyn_state.geoms.pos[geom_idx, i_b]
-    g_quat = dyn_state.geoms.quat[geom_idx, i_b]
-    geom_sdf_res = sdf_info.geoms_info.sdf_res[geom_idx]
-    pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, g_pos, g_quat)
-    pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[geom_idx])
+    geom_pos = dyn_state.geoms.pos[i_g, i_b]
+    geom_quat = dyn_state.geoms.quat[i_g, i_b]
+    geom_sdf_res = sdf_info.geoms_info.sdf_res[i_g]
+    pos_mesh = gu.qd_inv_transform_by_trans_quat(pos_world, geom_pos, geom_quat)
+    pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_g])
     nearest_cell = qd.cast(qd.math.clamp(pos_sdf, 0, geom_sdf_res - 1), gs.qd_int)
     return (
-        sdf_info.geoms_sdf_closest_vert[sdf_func_ravel_cell_idx(nearest_cell, geom_idx, geom_sdf_res, sdf_info)]
-        + dyn_info.geoms.vert_start[geom_idx]
+        sdf_info.geoms_sdf_closest_vert[sdf_func_ravel_cell_idx(nearest_cell, i_g, geom_sdf_res, sdf_info)]
+        + dyn_info.geoms.vert_start[i_g]
     )

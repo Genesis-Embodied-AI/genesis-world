@@ -2523,17 +2523,22 @@ def kernel_sum_contact_patches(
 
     # The first constraint of each patch sums the stiffness of its pairs in their order, then gives it to each of them.
     # The first pass sums, the second one writes.
-    for i_p in range(n_sorted):
-        if i_p == 0 or sap_state.constraint_order.patch_key[i_p] != sap_state.constraint_order.patch_key[i_p - 1]:
+    for i_patch_key in range(n_sorted):
+        if (
+            i_patch_key == 0
+            or sap_state.constraint_order.patch_key[i_patch_key]
+            != sap_state.constraint_order.patch_key[i_patch_key - 1]
+        ):
             k_patch = gs.qd_float(0.0)
             for i_pass in range(2):
-                for i_m in range(i_p, n_sorted):
+                for j_patch_key in range(i_patch_key, n_sorted):
                     if (
-                        i_m > i_p
-                        and sap_state.constraint_order.patch_key[i_m] != sap_state.constraint_order.patch_key[i_p]
+                        j_patch_key > i_patch_key
+                        and sap_state.constraint_order.patch_key[j_patch_key]
+                        != sap_state.constraint_order.patch_key[i_patch_key]
                     ):
                         break
-                    i_key = sap_state.constraint_order.patch_order[i_m]
+                    i_key = sap_state.constraint_order.patch_order[j_patch_key]
                     i_con = sap_state.constraint_order.order[i_key]
                     for i_h, handler in qd.static(enumerate(constraint_handlers)):
                         if qd.static(isinstance(handler, BaseContactHandler)):
