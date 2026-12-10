@@ -255,8 +255,8 @@ def func_noslip_update_row(
     i_row: int,
     i_b: int,
     i_lane: int,
-    n_rows_equality: int,
-    i_row_contact: int,
+    ne: int,
+    nef: int,
     i_row_contact_end: int,
     eps: float,
     constraint_state: ConstraintState,
@@ -277,7 +277,7 @@ def func_noslip_update_row(
 
     cost_change = gs.qd_float(0.0)
 
-    if i_row >= n_rows_equality and i_row < i_row_contact:
+    if i_row >= ne and i_row < nef:
         func_apply_Minv_rows(
             i_row,
             i_row,
@@ -335,7 +335,7 @@ def func_noslip_update_row(
                 constraint_state.jac_n_dofs,
                 rigid_info,
             )
-    elif i_row >= i_row_contact and i_row < i_row_contact_end and (i_row - i_row_contact) % 2 == 0:
+    elif i_row >= nef and i_row < i_row_contact_end and (i_row - nef) % 2 == 0:
         # Two phases through the single func_apply_Minv_rows call site, each solving M^{-1} J^T of one row of the pair
         # into its own column: together they give the symmetric 2x2 block of A (both rows share the same dof support,
         # so two block solves and three sparse dots suffice), then the force update runs at the end of phase 1, and the
@@ -463,10 +463,10 @@ def func_noslip_per_env(
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     EPS = rigid_info.EPS[None]
 
-    n_rows_equality = constraint_state.n_rows_equality[i_b]
+    ne = constraint_state.n_rows_equality[i_b]
     n_rows_frictionloss = constraint_state.n_rows_frictionloss[i_b]
-    i_row_contact = n_rows_equality + n_rows_frictionloss
-    i_row_contact_end = i_row_contact + qd.static(rigid_config.rows_per_contact) * (
+    nef = ne + n_rows_frictionloss
+    i_row_contact_end = nef + qd.static(rigid_config.rows_per_contact) * (
         collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b]
     )
 
@@ -496,15 +496,7 @@ def func_noslip_per_env(
                                 0.5 * constraint_state.efc_force[i_row, i_b] ** 2 * constraint_state.diag[i_row, i_b]
                             )
                         improvement -= func_noslip_update_row(
-                            i_row,
-                            i_b,
-                            i_b * _K + tid,
-                            n_rows_equality,
-                            i_row_contact,
-                            i_row_contact_end,
-                            EPS,
-                            constraint_state,
-                            rigid_info,
+                            i_row, i_b, i_b * _K + tid, ne, nef, i_row_contact_end, EPS, constraint_state, rigid_info
                         )
             if qd.static(rigid_config.enable_cooperative_noslip):
                 qd.simt.block.sync()

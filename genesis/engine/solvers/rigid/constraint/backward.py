@@ -272,14 +272,12 @@ def kernel_accumulate_constraint_solver_grads(
 # (see add_equality_constraints / add_inequality_constraints in solver.py). All three equality sub-types (JOINT,
 # CONNECT, WELD) are differentiated by kernel_manual_add_equality_constraints_bw. The manual reverses re-walk the
 # same forward loops deterministically to recover their own i_row:
-#   n_rows_equality     = constraint_state.n_rows_equality[i_b]
-#   n_rows_frictionloss = constraint_state.n_rows_frictionloss[i_b]
+#   ne  = constraint_state.n_rows_equality[i_b]
+#   nef = ne + constraint_state.n_rows_frictionloss[i_b]
 #   equality     : seed counter at 0
-#   frictionloss : seed counter at n_rows_equality
-#   contact      : i_row = n_rows_equality + n_rows_frictionloss + i_c_ * rows_per_contact + i_friction, with i_c_
-#                  the logical (sorted) contact index
-#   joint-limit  : seed counter at n_rows_equality + n_rows_frictionloss (+ rows_per_contact * n_contacts when
-#                  collision is on)
+#   frictionloss : seed counter at ne
+#   contact      : i_row = nef + i_c_ * rows_per_contact + i_friction, with i_c_ the logical (sorted) contact index
+#   joint-limit  : seed counter at nef (+ rows_per_contact * n_contacts when collision is on)
 # ---------------------------------------------------------------------------
 @qd.kernel(fastcache=True)
 def kernel_manual_add_joint_limit_constraints_bw(
@@ -505,12 +503,12 @@ def kernel_manual_add_contact_constraints_bw(
 
             # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
             # Offset past equality + frictionloss.
-            i_row_contact = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+            nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
             for i_friction in range(qd.static(rigid_config.rows_per_contact)):
                 s_i = gs.qd_float(2 * (i_friction % 2) - 1)
                 d = s_i * d1 if i_friction < 2 else s_i * d2
                 n = d * friction - normal
-                i_row = i_row_contact + i_c_ * qd.static(rigid_config.rows_per_contact) + i_friction
+                i_row = nef + i_c_ * qd.static(rigid_config.rows_per_contact) + i_friction
 
                 g_aref = constraint_state.dL_daref[i_row, i_b]
                 g_efc_D = constraint_state.dL_defc_D[i_row, i_b]

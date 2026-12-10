@@ -694,12 +694,12 @@ def check_mujoco_data_consistency(
             gs_counted = qd_to_numpy(gs_constraint_solver.active)[:gs_n_rows, 0].copy()
             gs_n_rows_cone = qd_to_numpy(gs_constraint_solver.n_rows_cone)[0]
             if gs_n_rows_cone:
-                gs_i_row_contact = (
+                gs_nef = (
                     qd_to_numpy(gs_constraint_solver.n_rows_equality)[0]
                     + qd_to_numpy(gs_constraint_solver.n_rows_frictionloss)[0]
                 )
                 rows_per_contact = gs_sim.rigid_solver.rigid_config.rows_per_contact
-                gs_cone_rows = slice(gs_i_row_contact, gs_i_row_contact + gs_n_rows_cone)
+                gs_cone_rows = slice(gs_nef, gs_nef + gs_n_rows_cone)
                 gs_cone_rows_counted = gs_counted[gs_cone_rows] | (np.abs(gs_efc_force[gs_cone_rows]) > 0.0)
                 gs_cones_counted = gs_cone_rows_counted.reshape(-1, rows_per_contact).any(axis=1)
                 gs_counted[gs_cone_rows] = np.repeat(gs_cones_counted, rows_per_contact)

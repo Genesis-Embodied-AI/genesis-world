@@ -67,9 +67,9 @@ def func_group_dof_range_start(
 def func_row_p0_terms(
     i_row: int,
     i_b: int,
-    n_rows_equality: int,
-    i_row_contact: int,
-    i_row_cone_end: int,
+    ne: int,
+    nef: int,
+    ncone: int,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
     row_kind: qd.template(),
@@ -89,7 +89,7 @@ def func_row_p0_terms(
     if qd.static(row_kind in (0, 1)):
         is_equality_row = True
         if qd.static(row_kind == 0):
-            is_equality_row = i_row < n_rows_equality
+            is_equality_row = i_row < ne
         if is_equality_row:
             Jaref_c = constraint_state.Jaref[i_row, i_b]
             jv_c = constraint_state.jv[i_row, i_b]
@@ -100,16 +100,7 @@ def func_row_p0_terms(
             terms[3] = terms[1]
     if qd.static(row_kind != 1):
         terms_alpha, kinks_alpha = func_row_alpha_terms(
-            i_row,
-            i_b,
-            1,
-            n_rows_equality,
-            i_row_contact,
-            i_row_cone_end,
-            qd.Vector.zero(gs.qd_float, 3),
-            constraint_state,
-            rigid_config,
-            row_kind,
+            i_row, i_b, 1, ne, nef, ncone, qd.Vector.zero(gs.qd_float, 3), constraint_state, rigid_config, row_kind
         )
         terms[2] = terms[2] + terms_alpha[1]
         terms[3] = terms[3] + terms_alpha[2]
@@ -124,9 +115,9 @@ def func_row_alpha_terms(
     i_row: int,
     i_b: int,
     n_alphas: int,
-    n_rows_equality: int,
-    i_row_contact: int,
-    i_row_cone_end: int,
+    ne: int,
+    nef: int,
+    ncone: int,
     alphas: qd.types.vector(3),
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
@@ -149,7 +140,7 @@ def func_row_alpha_terms(
     if qd.static(row_kind in (0, 2)):
         is_friction_row = True
         if qd.static(row_kind == 0):
-            is_friction_row = n_rows_equality <= i_row and i_row < i_row_contact
+            is_friction_row = ne <= i_row and i_row < nef
         if is_friction_row:
             Jaref_c = constraint_state.Jaref[i_row, i_b]
             jv_c = constraint_state.jv[i_row, i_b]
@@ -182,9 +173,7 @@ def func_row_alpha_terms(
         rows_per_cone = qd.static(rigid_config.rows_per_contact)
         is_cone_head = True
         if qd.static(row_kind == 0):
-            is_cone_head = (
-                i_row_contact <= i_row and i_row < i_row_cone_end and (i_row - i_row_contact) % rows_per_cone == 0
-            )
+            is_cone_head = nef <= i_row and i_row < ncone and (i_row - nef) % rows_per_cone == 0
         if is_cone_head:
             rows_efc_D, rows_friction, contact_mu, rows_jaref, latch = constraint_solver._func_cone_head_load(
                 i_row, i_b, constraint_state, rigid_config
@@ -208,7 +197,7 @@ def func_row_alpha_terms(
     if qd.static(row_kind in (0, 4)):
         is_contact_row = True
         if qd.static(row_kind == 0):
-            is_contact_row = i_row >= i_row_cone_end
+            is_contact_row = i_row >= ncone
         if is_contact_row:
             Jaref_c = constraint_state.Jaref[i_row, i_b]
             jv_c = constraint_state.jv[i_row, i_b]
@@ -695,9 +684,9 @@ def func_row_p0_sums_by_class(
     i_b: int,
     i_first: int,
     stride: int,
-    n_rows_equality: int,
-    i_row_contact: int,
-    i_row_cone_end: int,
+    ne: int,
+    nef: int,
+    ncone: int,
     n_rows: int,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
@@ -710,41 +699,28 @@ def func_row_p0_sums_by_class(
     sums_rows = qd.Vector.zero(gs.qd_float, 5)
     kink_0 = gs.qd_float(qd.math.inf)
     i_row = i_first
-    while i_row < n_rows_equality:
-        terms, _kink = func_row_p0_terms(
-            i_row, i_b, n_rows_equality, i_row_contact, i_row_cone_end, constraint_state, rigid_config, row_kind=1
-        )
+    while i_row < ne:
+        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=1)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
-    i_row = n_rows_equality + i_first
-    while i_row < i_row_contact:
-        terms, _kink = func_row_p0_terms(
-            i_row, i_b, n_rows_equality, i_row_contact, i_row_cone_end, constraint_state, rigid_config, row_kind=2
-        )
+    i_row = ne + i_first
+    while i_row < nef:
+        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=2)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     if qd.static(rigid_config.enable_elliptic_friction):
         rows_per_cone = qd.static(rigid_config.rows_per_contact)
         i_cone = i_first
-        while i_cone < (i_row_cone_end - i_row_contact) // rows_per_cone:
+        while i_cone < (ncone - nef) // rows_per_cone:
             terms, kink = func_row_p0_terms(
-                i_row_contact + i_cone * rows_per_cone,
-                i_b,
-                n_rows_equality,
-                i_row_contact,
-                i_row_cone_end,
-                constraint_state,
-                rigid_config,
-                row_kind=3,
+                nef + i_cone * rows_per_cone, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
             )
             sums_rows = sums_rows + terms
             kink_0 = qd.min(kink_0, kink)
             i_cone = i_cone + stride
-    i_row = i_row_cone_end + i_first
+    i_row = ncone + i_first
     while i_row < n_rows:
-        terms, _kink = func_row_p0_terms(
-            i_row, i_b, n_rows_equality, i_row_contact, i_row_cone_end, constraint_state, rigid_config, row_kind=4
-        )
+        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=4)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     return sums_rows, kink_0
@@ -756,9 +732,9 @@ def func_row_alpha_sums_by_class(
     i_first: int,
     stride: int,
     n_alphas: int,
-    n_rows_equality: int,
-    i_row_contact: int,
-    i_row_cone_end: int,
+    ne: int,
+    nef: int,
+    ncone: int,
     n_rows: int,
     alphas: qd.types.vector(3),
     constraint_state: ConstraintState,
@@ -771,33 +747,24 @@ def func_row_alpha_sums_by_class(
     """
     acc = qd.Vector.zero(gs.qd_float, 9)
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
-    i_row = n_rows_equality + i_first
-    while i_row < i_row_contact:
+    i_row = ne + i_first
+    while i_row < nef:
         terms, _kinks = func_row_alpha_terms(
-            i_row,
-            i_b,
-            n_alphas,
-            n_rows_equality,
-            i_row_contact,
-            i_row_cone_end,
-            alphas,
-            constraint_state,
-            rigid_config,
-            row_kind=2,
+            i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=2
         )
         acc = acc + terms
         i_row = i_row + stride
     if qd.static(rigid_config.enable_elliptic_friction):
         rows_per_cone = qd.static(rigid_config.rows_per_contact)
         i_cone = i_first
-        while i_cone < (i_row_cone_end - i_row_contact) // rows_per_cone:
+        while i_cone < (ncone - nef) // rows_per_cone:
             terms, kinks_row = func_row_alpha_terms(
-                i_row_contact + i_cone * rows_per_cone,
+                nef + i_cone * rows_per_cone,
                 i_b,
                 n_alphas,
-                n_rows_equality,
-                i_row_contact,
-                i_row_cone_end,
+                ne,
+                nef,
+                ncone,
                 alphas,
                 constraint_state,
                 rigid_config,
@@ -806,19 +773,10 @@ def func_row_alpha_sums_by_class(
             acc = acc + terms
             kinks = qd.min(kinks, kinks_row)
             i_cone = i_cone + stride
-    i_row = i_row_cone_end + i_first
+    i_row = ncone + i_first
     while i_row < n_rows:
         terms, _kinks = func_row_alpha_terms(
-            i_row,
-            i_b,
-            n_alphas,
-            n_rows_equality,
-            i_row_contact,
-            i_row_cone_end,
-            alphas,
-            constraint_state,
-            rigid_config,
-            row_kind=4,
+            i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=4
         )
         acc = acc + terms
         i_row = i_row + stride
@@ -847,11 +805,11 @@ def func_search_single_island_per_env(
     Returns whether the island moved.
     """
     n_dofs = constraint_state.search.shape[0]
-    n_rows_equality = constraint_state.n_rows_equality[i_b]
-    i_row_contact = n_rows_equality + constraint_state.n_rows_frictionloss[i_b]
-    i_row_cone_end = i_row_contact
+    ne = constraint_state.n_rows_equality[i_b]
+    nef = ne + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
-        i_row_cone_end = i_row_cone_end + constraint_state.n_rows_cone[i_b]
+        ncone = ncone + constraint_state.n_rows_cone[i_b]
     n_rows = constraint_state.n_rows[i_b]
 
     is_moved = False
@@ -865,7 +823,7 @@ def func_search_single_island_per_env(
             sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
         sums_rows, kink_0 = func_row_p0_sums_by_class(
-            i_b, tid, stride, n_rows_equality, i_row_contact, i_row_cone_end, n_rows, constraint_state, rigid_config
+            i_b, tid, stride, ne, nef, ncone, n_rows, constraint_state, rigid_config
         )
         if qd.static(is_coop):
             for k in qd.static(range(5)):
@@ -890,17 +848,7 @@ def func_search_single_island_per_env(
         # rounds are uniform across the block
         while phase < 3:
             acc, kinks = func_row_alpha_sums_by_class(
-                i_b,
-                tid,
-                stride,
-                n_alphas,
-                n_rows_equality,
-                i_row_contact,
-                i_row_cone_end,
-                n_rows,
-                alphas,
-                constraint_state,
-                rigid_config,
+                i_b, tid, stride, n_alphas, ne, nef, ncone, n_rows, alphas, constraint_state, rigid_config
             )
             if qd.static(is_coop):
                 for k in qd.static(range(9)):
@@ -1047,11 +995,11 @@ def func_linesearch_islands_serial_per_env(
     Returns whether any island moved.
     """
     n_islands = constraint_state.island.n_islands[i_b]
-    n_rows_equality = constraint_state.n_rows_equality[i_b]
-    i_row_contact = n_rows_equality + constraint_state.n_rows_frictionloss[i_b]
-    i_row_cone_end = i_row_contact
+    ne = constraint_state.n_rows_equality[i_b]
+    nef = ne + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
-        i_row_cone_end = i_row_cone_end + constraint_state.n_rows_cone[i_b]
+        ncone = ncone + constraint_state.n_rows_cone[i_b]
 
     is_moved = False
     if qd.static(rigid_config.is_single_island):
@@ -1082,14 +1030,7 @@ def func_linesearch_islands_serial_per_env(
                         constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                     )
                     terms, kink = func_row_p0_terms(
-                        i_row,
-                        i_b,
-                        n_rows_equality,
-                        i_row_contact,
-                        i_row_cone_end,
-                        constraint_state,
-                        rigid_config,
-                        row_kind=0,
+                        i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                     )
                     sums_rows = sums_rows + terms
                     kink_0 = qd.min(kink_0, kink)
@@ -1119,16 +1060,7 @@ def func_linesearch_islands_serial_per_env(
                             constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                         )
                         terms, kinks_row = func_row_alpha_terms(
-                            i_row,
-                            i_b,
-                            n_alphas,
-                            n_rows_equality,
-                            i_row_contact,
-                            i_row_cone_end,
-                            alphas,
-                            constraint_state,
-                            rigid_config,
-                            row_kind=0,
+                            i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=0
                         )
                         acc = acc + terms
                         kinks = qd.min(kinks, kinks_row)
@@ -1311,11 +1243,11 @@ def func_linesearch_islands_coop_per_env(
     """
     _K = qd.static(32)
     n_islands = constraint_state.island.n_islands[i_b]
-    n_rows_equality = constraint_state.n_rows_equality[i_b]
-    i_row_contact = n_rows_equality + constraint_state.n_rows_frictionloss[i_b]
-    i_row_cone_end = i_row_contact
+    ne = constraint_state.n_rows_equality[i_b]
+    nef = ne + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
-        i_row_cone_end = i_row_cone_end + constraint_state.n_rows_cone[i_b]
+        ncone = ncone + constraint_state.n_rows_cone[i_b]
     func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
 
     is_moved = False
@@ -1391,14 +1323,7 @@ def func_linesearch_islands_coop_per_env(
                             constraint_state.island.row_id, j_row_start + i_row_, j_row_start, j_row_range_start, i_b
                         )
                         terms, kink = func_row_p0_terms(
-                            i_row,
-                            i_b,
-                            n_rows_equality,
-                            i_row_contact,
-                            i_row_cone_end,
-                            constraint_state,
-                            rigid_config,
-                            row_kind=0,
+                            i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                         sums_rows_i = sums_rows_i + terms
                         kink_0_i = qd.min(kink_0_i, kink)
@@ -1446,14 +1371,7 @@ def func_linesearch_islands_coop_per_env(
                         j_island_ = constraint_state.island.rows_island_idx[i_row, i_b] - i_island_start
                     if constraint_state.island.improved[i_island_start + j_island_, i_b]:
                         terms_rows, kink_0_row = func_row_p0_terms(
-                            i_row,
-                            i_b,
-                            n_rows_equality,
-                            i_row_contact,
-                            i_row_cone_end,
-                            constraint_state,
-                            rigid_config,
-                            row_kind=0,
+                            i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
                 for k in qd.static(range(5)):
@@ -1538,9 +1456,9 @@ def func_linesearch_islands_coop_per_env(
                                 i_row,
                                 i_b,
                                 n_alphas_i,
-                                n_rows_equality,
-                                i_row_contact,
-                                i_row_cone_end,
+                                ne,
+                                nef,
+                                ncone,
                                 row_alphas,
                                 constraint_state,
                                 rigid_config,
@@ -1580,9 +1498,9 @@ def func_linesearch_islands_coop_per_env(
                                 i_row,
                                 i_b,
                                 sh_n_alphas[j_island_],
-                                n_rows_equality,
-                                i_row_contact,
-                                i_row_cone_end,
+                                ne,
+                                nef,
+                                ncone,
                                 row_alphas,
                                 constraint_state,
                                 rigid_config,

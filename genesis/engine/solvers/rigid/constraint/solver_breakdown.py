@@ -23,17 +23,17 @@ def _func_update_constraint_forces_body(
 ):
     """Per-element body for ``_func_update_constraint_forces``. Factored out so the two
     ndrange orderings (coalescing-optimal for each layout) share a single implementation."""
-    n_rows_equality = constraint_state.n_rows_equality[i_b]
-    i_row_contact = n_rows_equality + constraint_state.n_rows_frictionloss[i_b]
-    i_row_cone_end = i_row_contact
+    ne = constraint_state.n_rows_equality[i_b]
+    nef = ne + constraint_state.n_rows_frictionloss[i_b]
+    ncone = nef
     if qd.static(rigid_config.enable_elliptic_friction):
-        i_row_cone_end = i_row_cone_end + constraint_state.n_rows_cone[i_b]
+        ncone = ncone + constraint_state.n_rows_cone[i_b]
 
-    if qd.static(rigid_config.enable_elliptic_friction) and (i_row_contact <= i_row and i_row < i_row_cone_end):
+    if qd.static(rigid_config.enable_elliptic_friction) and (nef <= i_row and i_row < ncone):
         # Elliptic cone (one-thread-per-row): only the head thread resolves the coupled rows and writes all of
         # them; the friction-row threads are no-ops (race-free). The coupled middle-zone cost is discarded here; the
         # linesearch evaluates the cone cost delta directly.
-        if (i_row - i_row_contact) % qd.static(rigid_config.rows_per_contact) == 0:
+        if (i_row - nef) % qd.static(rigid_config.rows_per_contact) == 0:
             solver.func_cone_update_rows(i_row, i_b, constraint_state, rigid_config)
     else:
         if qd.static(
@@ -43,7 +43,7 @@ def _func_update_constraint_forces_body(
         constraint_state.active[i_row, i_b] = True
         floss_force = gs.qd_float(0.0)
 
-        if n_rows_equality <= i_row and i_row < i_row_contact:
+        if ne <= i_row and i_row < nef:
             f = constraint_state.efc_frictionloss[i_row, i_b]
             r = constraint_state.diag[i_row, i_b]
             rf = r * f
@@ -51,7 +51,7 @@ def _func_update_constraint_forces_body(
             linear_pos = constraint_state.Jaref[i_row, i_b] >= rf
             constraint_state.active[i_row, i_b] = not (linear_neg or linear_pos)
             floss_force = linear_neg * f + linear_pos * -f
-        elif i_row_contact <= i_row:
+        elif nef <= i_row:
             constraint_state.active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
         constraint_state.efc_force[i_row, i_b] = floss_force + (
