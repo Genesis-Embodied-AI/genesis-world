@@ -587,8 +587,8 @@ class RigidConfig(Config):
     def hessian_rank_update_k(self) -> int:
         """Rank-1 Cholesky updates the per-island incremental factor fuses into one column sweep.
 
-        It sizes the nt_vec slots and the unroll of func_rank_k_update_island, and covers the two slots per cone row
-        of the coupled elliptic-cone update (see func_cone_rank_update_island).
+        It sizes the nt_vec slots and the unroll of func_rank_k_update_per_island, and covers the two slots per cone row
+        of the coupled elliptic-cone update (see func_cone_rank_update_per_island).
         """
         return max(8, 2 * self.rows_per_contact)
 

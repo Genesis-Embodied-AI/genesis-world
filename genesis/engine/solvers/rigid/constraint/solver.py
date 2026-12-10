@@ -2290,7 +2290,7 @@ def kernel_delete_dynamic_constraint(
 
 
 @qd.func
-def func_compute_island_envelope(
+def func_compute_envelope_per_island(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute one island's skyline envelope: the smallest island-local column that can be structurally nonzero in
@@ -2519,7 +2519,7 @@ def func_wrap_cone_hessian(
 
 
 @qd.func
-def func_add_cone_hessian_block_island(
+def func_add_cone_hessian_block_per_island(
     i_b: int,
     i_island: int,
     constraint_state: ConstraintState,
@@ -2592,7 +2592,9 @@ def func_add_cone_hessian_block_island(
 
 
 @qd.func
-def func_copy_cone_free_hessian_island(i_b: int, i_island: int, constraint_state: ConstraintState, save: qd.template()):
+def func_copy_cone_free_hessian_per_island(
+    i_b: int, i_island: int, constraint_state: ConstraintState, save: qd.template()
+):
     """Copy one island's skyline-envelope block between nt_H's factor slots and its packed cone-free mirror.
 
     save=True snapshots the freshly assembled cone-free block (before the cone blocks land) into each slot's mirror
@@ -2812,14 +2814,14 @@ def func_hessian_direct_per_island(
             if qd.static(rigid_config.enable_jacobi_equilibration):
                 mass = mass * constraint_state.nt_jacobi[i_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
             constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + mass
-    # Persist the cone-free block before the cone blocks land, so a rebuild restores it by an envelope copy and
-    # bakes the current cone blocks on top instead of reassembling J^T D J (func_factor_island_incremental_or_direct).
+    # Persist the cone-free block before the cone blocks land, so a rebuild restores it by an envelope copy and bakes
+    # the current cone blocks on top instead of reassembling J^T D J (func_factor_incremental_or_direct_per_island).
     if qd.static(rigid_config.enable_cone_free_hessian_reuse):
-        func_copy_cone_free_hessian_island(i_b, i_island, constraint_state, save=True)
+        func_copy_cone_free_hessian_per_island(i_b, i_island, constraint_state, save=True)
     # Coupled elliptic-cone Hessian block for this island's middle-zone cones; the per-row J^T D J of the active
     # rows was already added above.
     if qd.static(rigid_config.enable_elliptic_friction):
-        func_add_cone_hessian_block_island(
+        func_add_cone_hessian_block_per_island(
             i_b, i_island, constraint_state, rigid_config, scale_by_jacobi=rigid_config.enable_jacobi_equilibration
         )
 
@@ -3707,7 +3709,7 @@ def func_hessian_and_cholesky_factor_direct_per_env(
     for i_island in range(constraint_state.island.n_islands[i_b]):
         if constraint_state.island.is_improved[i_island, i_b]:
             if qd.static(compute_envelope):
-                func_compute_island_envelope(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                func_compute_envelope_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
             func_hessian_direct_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
             func_cholesky_factor_direct_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
 
@@ -3739,7 +3741,7 @@ def func_hessian_and_cholesky_factor_direct(
         if i_island < constraint_state.island.n_islands[i_b]:
             if constraint_state.island.is_improved[i_island, i_b]:
                 if qd.static(compute_envelope):
-                    func_compute_island_envelope(i_b, i_island, constraint_state, rigid_info, rigid_config)
+                    func_compute_envelope_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
                 func_hessian_direct_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
                 func_cholesky_factor_direct_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
 
@@ -3843,7 +3845,7 @@ def func_hessian_and_cholesky_factor_incremental_dense_per_env(
 
 
 @qd.func
-def func_apply_staged_rank_updates_island(
+def func_apply_staged_rank_updates_per_island(
     i_b: int,
     i_island: int,
     i_d_min_: int,
@@ -3932,7 +3934,7 @@ def func_apply_staged_rank_updates_island(
 
 
 @qd.func
-def func_rank_k_update_island(
+def func_rank_k_update_per_island(
     i_b: int,
     i_island: int,
     n_u: int,
@@ -3944,7 +3946,7 @@ def func_rank_k_update_island(
     """Stage n_u flipped rows as per-row rank-1 J^T D J updates and apply them to the island's L.
 
     Each update's sign follows the row's active state (+1 turned active, -1 turned inactive), applied through
-    func_apply_staged_rank_updates_island. nt_vec holds one working vector per update slot (slot-minor
+    func_apply_staged_rank_updates_per_island. nt_vec holds one working vector per update slot (slot-minor
     [i_d * hessian_rank_update_k + i_u]); the caller zeroes the island's entries once per attempt.
     """
     n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
@@ -3969,7 +3971,7 @@ def func_rank_k_update_island(
                     vec = vec * constraint_state.nt_jacobi[i_d, i_b]
                 constraint_state.nt_vec[i_u_start + i_u, i_b] = vec
                 i_d_min_ = qd.min(i_d_min_, constraint_state.island.dof_local_pos[i_d, i_b])
-    return func_apply_staged_rank_updates_island(
+    return func_apply_staged_rank_updates_per_island(
         i_b, i_island, i_d_min_, n_u, signs, constraint_state, rigid_info, rigid_config
     )
 
@@ -3981,7 +3983,7 @@ def func_factor_incremental_per_island(
     """Fold the active-set flips of island i_island into its Cholesky factor by fused rank-1 updates.
 
     The flipped rows are gathered into groups of hessian_rank_update_k, each applied as one column sweep over the
-    island's dof list (see func_rank_k_update_island), whatever global dofs the island holds. Returns True on a
+    island's dof list (see func_rank_k_update_per_island), whatever global dofs the island holds. Returns True on a
     degenerate downdate, the caller then refactoring the island directly.
     """
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
@@ -4004,20 +4006,22 @@ def func_factor_incremental_per_island(
             updates_row_idx[n_u] = i_row
             n_u = n_u + 1
             if n_u == rigid_config.hessian_rank_update_k:
-                if func_rank_k_update_island(
+                if func_rank_k_update_per_island(
                     i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config
                 ):
                     is_degenerated = True
                     break
                 n_u = 0
     if not is_degenerated and n_u > 0:
-        if func_rank_k_update_island(i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config):
+        if func_rank_k_update_per_island(
+            i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config
+        ):
             is_degenerated = True
     return is_degenerated
 
 
 @qd.func
-def func_cone_rank_update_island(
+def func_cone_rank_update_per_island(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ) -> bool:
     """Maintain this island's coupled elliptic-cone contribution in the Cholesky factor L incrementally.
@@ -4092,7 +4096,7 @@ def func_cone_rank_update_island(
                             constraint_state.nt_vec[i_u_start + CONE_DIM + j, i_b] = vec_cur
                         i_d_min_ = qd.min(i_d_min_, constraint_state.island.dof_local_pos[i_d, i_b])
 
-                    if func_apply_staged_rank_updates_island(
+                    if func_apply_staged_rank_updates_per_island(
                         i_b, i_island, i_d_min_, 2 * CONE_DIM, signs, constraint_state, rigid_info, rigid_config
                     ):
                         is_degenerated = True
@@ -4108,7 +4112,7 @@ def func_cone_rank_update_per_env(
 ) -> bool:
     """Maintain the whole-env coupled elliptic-cone contribution in the Cholesky factor L incrementally.
 
-    Whole-env analogue of func_cone_rank_update_island: per middle-zone contact it applies the factor of H_c as one
+    Whole-env analogue of func_cone_rank_update_per_island: per middle-zone contact it applies the factor of H_c as one
     column sweep per cone row of the previous block (-1) then of the current block (+1), reusing the same single
     rank-1 sweep as the active-set update. Downdating first keeps the intermediate factor the well-conditioned
     cone-free system. cone_prev_jaref holds the previous residuals. Returns True on a degenerate downdate, so the caller
@@ -4175,7 +4179,7 @@ def func_cone_rank_update_per_env(
 
 
 @qd.func
-def func_factor_island_incremental_or_direct(
+def func_factor_incremental_or_direct_per_island(
     i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Maintain one island's Cholesky factor for the current active set, choosing per island between an incremental
@@ -4251,15 +4255,15 @@ def func_factor_island_incremental_or_direct(
             # block (its rows inactive) is disjoint from that and is maintained here by its downdate/update.
             if qd.static(rigid_config.enable_elliptic_friction):
                 if not is_rebuild_needed:
-                    if func_cone_rank_update_island(i_b, i_island, constraint_state, rigid_info, rigid_config):
+                    if func_cone_rank_update_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config):
                         is_rebuild_needed = True
         if is_rebuild_needed:
             # The persisted cone-free Hessian already reflects the current active set (flip scatters above), so the
             # rebuild restores it by an envelope copy and bakes the current cone blocks on top; without it, the full
             # J^T D J reassembly runs.
             if qd.static(rigid_config.enable_cone_free_hessian_reuse):
-                func_copy_cone_free_hessian_island(i_b, i_island, constraint_state, save=False)
-                func_add_cone_hessian_block_island(
+                func_copy_cone_free_hessian_per_island(i_b, i_island, constraint_state, save=False)
+                func_add_cone_hessian_block_per_island(
                     i_b,
                     i_island,
                     constraint_state,
@@ -4306,7 +4310,7 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
                 )
                 if qd.static(rigid_config.enable_elliptic_friction):
                     if not is_island_degenerated:
-                        is_island_degenerated = func_cone_rank_update_island(
+                        is_island_degenerated = func_cone_rank_update_per_island(
                             i_b, i_island, constraint_state, rigid_info, rigid_config
                         )
                 if is_island_degenerated:
@@ -5776,7 +5780,7 @@ def func_solve_iter_per_env(
             # seed's active set, and update_constraint above set was_active to it), so every iteration maintains it
             # by a rank-1 update/downdate per row that flipped active, a degenerate downdate falling back to a direct
             # refactor of the island. The CPU skyline path also refactors an island directly where the flips outnumber
-            # what its envelope makes cheaper to update (see func_factor_island_incremental_or_direct).
+            # what its envelope makes cheaper to update (see func_factor_incremental_or_direct_per_island).
             if qd.static(rigid_config.enable_signorini_contact):
                 # A damped update leaves the latch off the normal force of the residuals the incremental update
                 # reconstructs the previous disc block from, so the factor is rebuilt.
@@ -5784,7 +5788,7 @@ def func_solve_iter_per_env(
             elif qd.static(rigid_config.sparse_solve):
                 for i_island in range(constraint_state.island.n_islands[i_b]):
                     if constraint_state.island.is_improved[i_island, i_b]:
-                        func_factor_island_incremental_or_direct(
+                        func_factor_incremental_or_direct_per_island(
                             i_b, i_island, constraint_state, rigid_info, rigid_config
                         )
             else:

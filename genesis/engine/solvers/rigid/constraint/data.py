@@ -161,7 +161,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     cg_prev_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     cg_prev_Mgrad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # Rank-1 vectors of the incremental Cholesky update, slot-minor at [i_d * n_slots + i_u]: one slot per fused update
-    # of the per-island factor (see func_rank_k_update_island), one for the factor of a single-island scene. The
+    # of the per-island factor (see func_rank_k_update_per_island), one for the factor of a single-island scene. The
     # flat index keeps the rank and the layout of the other dof vectors.
     nt_vec: qd.Tensor = field(float, shape=(DOFS * NT_VEC_SLOTS, ENVS), labels=(COOPERATIVE, NEWTON))
     # Cholesky factor L of the Hessian H = L @ L.T, in its lower triangle. The strictly upper triangle is undefined,
