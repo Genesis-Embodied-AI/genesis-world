@@ -351,7 +351,7 @@ class ProximityPoints:
         return func_sphere_intersects_aabb(query.probe, bound, node_min, node_max)
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_k: int, i_a: int, query, bound: float) -> float:
+    def visit_leaf(self, i_t: int, i_q: int, i_inst: int, i_a: int, query, bound: float) -> float:
         if self.points.is_active[i_a, i_t]:
             radii = query.radii
             d_link = self.points.pos_link[i_a] - query.probe
@@ -1261,7 +1261,7 @@ class SurfacePoints:
         return func_aabb_intersects_aabb(node_min, node_max, query.aabb_min, query.aabb_max)
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_k: int, i_a: int, query, bound: float) -> float:
+    def visit_leaf(self, i_t: int, i_q: int, i_inst: int, i_a: int, query, bound: float) -> float:
         if self.points.is_active[i_a, i_t]:
             self.surface.is_candidate[i_a, i_t] = True
             point_world = gu.qd_transform_by_trans_quat(self.points.pos_link[i_a], query.track_pos, query.track_quat)

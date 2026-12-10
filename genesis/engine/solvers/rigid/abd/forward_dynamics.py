@@ -2349,12 +2349,12 @@ def func_integrate(
                     for j in qd.static(range(4)):
                         rigid_info.qpos_next[q_start + j + rot_offset, i_b] = rot[j]
                 else:
-                    for j_ in range(q_end - q_start):
-                        j = q_start + j_
-                        if j < q_end:
-                            rigid_info.qpos_next[j, i_b] = (
-                                rigid_info.qpos[j, i_b]
-                                + dyn_state.dofs.vel_next[dof_start + j_, i_b] * rigid_info.substep_dt[None]
+                    for i_q_ in range(q_end - q_start):
+                        i_q = q_start + i_q_
+                        if i_q < q_end:
+                            rigid_info.qpos_next[i_q, i_b] = (
+                                rigid_info.qpos[i_q, i_b]
+                                + dyn_state.dofs.vel_next[dof_start + i_q_, i_b] * rigid_info.substep_dt[None]
                             )
 
 

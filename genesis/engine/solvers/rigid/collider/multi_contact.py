@@ -60,13 +60,13 @@ def func_multi_contact(
 
     # Get the simplex dimension of geom 1 and 2
     nface1, nface2 = 0, 0
-    for i_o in range(2):
+    for i_side in range(2):
         v1i, v2i, v3i, v1, v2, v3 = v11i, v12i, v13i, v11, v12, v13
-        if i_o == 1:
+        if i_side == 1:
             v1i, v2i, v3i, v1, v2, v3 = v21i, v22i, v23i, v21, v22, v23
 
         nface, v1i, v2i, v3i, v1, v2, v3 = func_simplex_dim(v1i, v2i, v3i, v1, v2, v3)
-        if i_o == 0:
+        if i_side == 0:
             nface1, v11i, v12i, v13i, v11, v12, v13 = nface, v1i, v2i, v3i, v1, v2, v3
         else:
             nface2, v21i, v22i, v23i, v21, v22, v23 = nface, v1i, v2i, v3i, v1, v2, v3
@@ -78,27 +78,27 @@ def func_multi_contact(
     geom_type_a = dyn_info.geoms.type[i_ga]
     geom_type_b = dyn_info.geoms.type[i_gb]
 
-    for i_o in range(2):
-        geom_type = geom_type_a if i_o == 0 else geom_type_b
-        i_g = i_ga if i_o == 0 else i_gb
-        nface = nface1 if i_o == 0 else nface2
-        v1i = v11i if i_o == 0 else v21i
-        v2i = v12i if i_o == 0 else v22i
-        v3i = v13i if i_o == 0 else v23i
-        t_dir = dir_neg if i_o == 0 else dir
+    for i_side in range(2):
+        geom_type = geom_type_a if i_side == 0 else geom_type_b
+        i_g = i_ga if i_side == 0 else i_gb
+        nface = nface1 if i_side == 0 else nface2
+        v1i = v11i if i_side == 0 else v21i
+        v2i = v12i if i_side == 0 else v22i
+        v3i = v13i if i_side == 0 else v23i
+        t_dir = dir_neg if i_side == 0 else dir
 
         nnorms = 0
         if geom_type == gs.GEOM_TYPE.BOX:
-            quat = quat_a if i_o == 0 else quat_b
+            quat = quat_a if i_side == 0 else quat_b
             nnorms = func_potential_box_normals(
                 i_g, i_b, nface, v1i, v2i, v3i, quat, t_dir, gjk_state, dyn_info, gjk_info
             )
         elif geom_type == gs.GEOM_TYPE.MESH:
-            quat = quat_a if i_o == 0 else quat_b
+            quat = quat_a if i_side == 0 else quat_b
             nnorms = func_potential_mesh_normals(i_g, i_b, nface, v1i, v2i, v3i, quat, gjk_state, dyn_info, gjk_info)
 
         for i_n in range(nnorms):
-            if i_o == 0:
+            if i_side == 0:
                 gjk_state.contact_faces.normal1[i_n, i_b] = gjk_state.contact_normals.normal[i_n, i_b]
                 gjk_state.contact_faces.id1[i_n, i_b] = gjk_state.contact_normals.id[i_n, i_b]
                 nnorms1 = nnorms
@@ -179,14 +179,14 @@ def func_multi_contact(
         i_n, j_n = aligned_faces_idx[0], aligned_faces_idx[1]
 
         # Recover matching edge or face from geoms
-        for i_o in range(2):
-            edgecon = edgecon1 if i_o == 0 else edgecon2
-            geom_type = geom_type_a if i_o == 0 else geom_type_b
-            i_g = i_ga if i_o == 0 else i_gb
+        for i_side in range(2):
+            edgecon = edgecon1 if i_side == 0 else edgecon2
+            geom_type = geom_type_a if i_side == 0 else geom_type_b
+            i_g = i_ga if i_side == 0 else i_gb
 
             nface = 0
             if edgecon:
-                if i_o == 0:
+                if i_side == 0:
                     gjk_state.contact_faces.vert1[0, i_b] = gjk_state.polytope_verts.obj1[
                         gjk_state.polytope_faces.verts_idx[i_f, i_b][0], i_b
                     ]
@@ -202,22 +202,22 @@ def func_multi_contact(
                 nface = 2
             else:
                 normal_face_idx = gjk_state.contact_faces.id1[i_n, i_b]
-                if i_o == 0 and edgecon2:
+                if i_side == 0 and edgecon2:
                     # Since [i_n] is the edge idx, use [j_n]
                     normal_face_idx = gjk_state.contact_faces.id1[j_n, i_b]
-                elif i_o == 1:
+                elif i_side == 1:
                     normal_face_idx = gjk_state.contact_faces.id2[j_n, i_b]
 
                 if geom_type == gs.GEOM_TYPE.BOX:
-                    pos = pos_a if i_o == 0 else pos_b
-                    quat = quat_a if i_o == 0 else quat_b
-                    nface = func_box_face(i_g, i_b, i_o, normal_face_idx, pos, quat, gjk_state, dyn_info)
+                    pos = pos_a if i_side == 0 else pos_b
+                    quat = quat_a if i_side == 0 else quat_b
+                    nface = func_box_face(i_g, i_b, i_side, normal_face_idx, pos, quat, gjk_state, dyn_info)
                 elif geom_type == gs.GEOM_TYPE.MESH:
-                    pos = pos_a if i_o == 0 else pos_b
-                    quat = quat_a if i_o == 0 else quat_b
-                    nface = func_mesh_face(i_b, i_o, normal_face_idx, pos, quat, gjk_state, dyn_info)
+                    pos = pos_a if i_side == 0 else pos_b
+                    quat = quat_a if i_side == 0 else quat_b
+                    nface = func_mesh_face(i_b, i_side, normal_face_idx, pos, quat, gjk_state, dyn_info)
 
-            if i_o == 0:
+            if i_side == 0:
                 nface1 = nface
             else:
                 nface2 = nface
@@ -761,7 +761,7 @@ def func_find_aligned_edge_face(
 def func_box_face(
     i_g: int,
     i_b: int,
-    i_o: int,
+    i_side: int,
     face_idx: int,
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
@@ -811,7 +811,7 @@ def func_box_face(
     for i_v in range(nface):
         v = gs.qd_vec3(vs[3 * i_v + 0], vs[3 * i_v + 1], vs[3 * i_v + 2]) * 0.5
         v = gu.qd_transform_by_trans_quat(v, pos, quat)
-        if i_o == 0:
+        if i_side == 0:
             gjk_state.contact_faces.vert1[i_v, i_b] = v
         else:
             gjk_state.contact_faces.vert2[i_v, i_b] = v
@@ -822,7 +822,7 @@ def func_box_face(
 @qd.func
 def func_mesh_face(
     i_b: int,
-    i_o: int,
+    i_side: int,
     face_idx: int,
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
@@ -841,7 +841,7 @@ def func_mesh_face(
         i_v = dyn_info.faces.verts_idx[face_idx][i_v_]
         v = dyn_info.verts.init_pos[i_v]
         v = gu.qd_transform_by_trans_quat(v, pos, quat)
-        if i_o == 0:
+        if i_side == 0:
             gjk_state.contact_faces.vert1[i_v_, i_b] = v
         else:
             gjk_state.contact_faces.vert2[i_v_, i_b] = v

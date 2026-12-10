@@ -636,9 +636,9 @@ def func_gjk(
         dist = support_vector_norm
 
         # Compute witness points
-        for i_o in range(2):
-            witness_point = func_simplex_vertex_linear_comb(i_b, i_o, 0, 1, 2, 3, nsimplex, _lambda, gjk_state)
-            if i_o == 0:
+        for i_side in range(2):
+            witness_point = func_simplex_vertex_linear_comb(i_b, i_side, 0, 1, 2, 3, nsimplex, _lambda, gjk_state)
+            if i_side == 0:
                 gjk_state.witness.point_obj1[0, i_b] = witness_point
             else:
                 gjk_state.witness.point_obj2[0, i_b] = witness_point
@@ -777,11 +777,11 @@ def func_gjk_intersect(
             break
 
         # Swap vertices in the simplex to retain orientation
-        m = (i_f_min + 1) % 4
-        n = (i_f_min + 2) % 4
-        swap = simplex_order[m]
-        simplex_order[m] = simplex_order[n]
-        simplex_order[n] = swap
+        i_s_ = (i_f_min + 1) % 4
+        j_s_ = (i_f_min + 2) % 4
+        swap = simplex_order[i_s_]
+        simplex_order[i_s_] = simplex_order[j_s_]
+        simplex_order[j_s_] = swap
 
     return flag
 
@@ -971,20 +971,20 @@ def func_gjk_subdistance_2d(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state
         s1_2d, s2_2d, s3_2d = gs.qd_vec2(0, 0), gs.qd_vec2(0, 0), gs.qd_vec2(0, 0)
         proj_orig_2d = gs.qd_vec2(0, 0)
 
-        for i_3 in range(3):
-            if absms[i_3] >= absms[(i_3 + 1) % 3] and absms[i_3] >= absms[(i_3 + 2) % 3]:
-                # Remove row i_3 from the linear system
-                m_max = ms[i_3]
+        for i_axis in range(3):
+            if absms[i_axis] >= absms[(i_axis + 1) % 3] and absms[i_axis] >= absms[(i_axis + 2) % 3]:
+                # Remove row i_axis from the linear system
+                m_max = ms[i_axis]
 
-                j_3, k_3 = (i_3 + 1) % 3, (i_3 + 2) % 3
-                if i_3 == 1:
-                    j_3, k_3 = k_3, j_3
+                j_axis, k_axis = (i_axis + 1) % 3, (i_axis + 2) % 3
+                if i_axis == 1:
+                    j_axis, k_axis = k_axis, j_axis
 
-                s1_2d[0], s1_2d[1] = s1[j_3], s1[k_3]
-                s2_2d[0], s2_2d[1] = s2[j_3], s2[k_3]
-                s3_2d[0], s3_2d[1] = s3[j_3], s3[k_3]
-                proj_orig_2d[0] = proj_orig[j_3]
-                proj_orig_2d[1] = proj_orig[k_3]
+                s1_2d[0], s1_2d[1] = s1[j_axis], s1[k_axis]
+                s2_2d[0], s2_2d[1] = s2[j_axis], s2[k_axis]
+                s3_2d[0], s3_2d[1] = s3[j_axis], s3[k_axis]
+                proj_orig_2d[0] = proj_orig[j_axis]
+                proj_orig_2d[1] = proj_orig[k_axis]
                 break
 
         # Now we find the barycentric coordinates of the projected point by solving the linear system:
@@ -1453,9 +1453,9 @@ def func_search_valid_simplex_vertex(
     flag = RETURN_CODE.FAIL
 
     geom_nverts = gs.qd_ivec2(0, 0)
-    for i_obj in range(2):
-        i_g = i_ga if i_obj == 0 else i_gb
-        geom_nverts[i_obj] = func_num_discrete_geom_vertices(i_g, dyn_info)
+    for i_side in range(2):
+        i_g = i_ga if i_side == 0 else i_gb
+        geom_nverts[i_side] = func_num_discrete_geom_vertices(i_g, dyn_info)
 
     n_cases = geom_nverts[0] * geom_nverts[1]
     for i_case_ in range(n_cases):
@@ -1465,13 +1465,13 @@ def func_search_valid_simplex_vertex(
 
         id1 = dyn_info.geoms.vert_start[i_ga] + i_va
         id2 = dyn_info.geoms.vert_start[i_gb] + i_vb
-        for i_obj in range(2):
-            i_g = i_ga if i_obj == 0 else i_gb
-            i_v = i_va if i_obj == 0 else i_vb
-            pos = pos_a if i_obj == 0 else pos_b
-            quat = quat_a if i_obj == 0 else quat_b
+        for i_side in range(2):
+            i_g = i_ga if i_side == 0 else i_gb
+            i_v = i_va if i_side == 0 else i_vb
+            pos = pos_a if i_side == 0 else pos_b
+            quat = quat_a if i_side == 0 else quat_b
             obj, local_obj = func_get_discrete_geom_vertex(i_g, i_v, pos, quat, dyn_info)
-            if i_obj == 0:
+            if i_side == 0:
                 obj1 = obj
                 local_obj1 = local_obj
             else:
@@ -1621,16 +1621,16 @@ def func_safe_gjk_support(
         n_dir *= 2.0 - n_dir.dot(dir)
 
         # Use the current direction to find the support points.
-        for i_o in range(2):
-            d = n_dir if i_o == 0 else -n_dir
-            i_g = i_ga if i_o == 0 else i_gb
-            pos = pos_a if i_o == 0 else pos_b
-            quat = quat_a if i_o == 0 else quat_b
+        for i_side in range(2):
+            d = n_dir if i_side == 0 else -n_dir
+            i_g = i_ga if i_side == 0 else i_gb
+            pos = pos_a if i_side == 0 else pos_b
+            quat = quat_a if i_side == 0 else quat_b
 
             support_pos, support_localpos, support_id = func_support_driver(
                 i_g,
                 i_b,
-                i_o,
+                i_side,
                 d,
                 pos,
                 quat,
@@ -1643,7 +1643,7 @@ def func_safe_gjk_support(
                 collider_config,
                 shrink_sphere=False,
             )
-            if i_o == 0:
+            if i_side == 0:
                 obj1 = support_pos
                 local_obj1 = support_localpos
                 id1 = support_id
@@ -1709,11 +1709,11 @@ def func_count_support(
     in the given direction, using thread-local pos/quat for both geometries.
     """
     count = 1
-    for i_o in range(2):
+    for i_side in range(2):
         count *= func_count_support_driver(
-            i_ga if i_o == 0 else i_gb,
-            dir if i_o == 0 else -dir,
-            quat_a if i_o == 0 else quat_b,
+            i_ga if i_side == 0 else i_gb,
+            dir if i_side == 0 else -dir,
+            quat_a if i_side == 0 else quat_b,
             dyn_info,
             support_field_info,
         )

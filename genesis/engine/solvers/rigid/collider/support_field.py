@@ -238,13 +238,13 @@ def _func_direction_cell(i_g: int, d_mesh: qd.types.vector(3), support_field_inf
         phi = qd.acos(d_chart[2])
     # The azimuth wraps around once at most, past either end of [-pi, pi]: the arctangent of a direction along -x whose
     # second component is a vanishing negative rounds below -pi on some backends
-    i = gs.qd_int(qd.math.floor((theta + math.pi) / math.pi / 2 * support_res))
-    if i >= support_res:
-        i = i - support_res
-    elif i < 0:
-        i = i + support_res
-    j = gs.qd_int(qd.math.clamp(qd.math.floor(phi / math.pi * support_res) - band_start, 0, band_rows - 1))
-    return support_field_info.support_cell_start[i_g] + (i_chart * support_res + i) * band_rows + j
+    i_theta = gs.qd_int(qd.math.floor((theta + math.pi) / math.pi / 2 * support_res))
+    if i_theta >= support_res:
+        i_theta = i_theta - support_res
+    elif i_theta < 0:
+        i_theta = i_theta + support_res
+    i_phi = gs.qd_int(qd.math.clamp(qd.math.floor(phi / math.pi * support_res) - band_start, 0, band_rows - 1))
+    return support_field_info.support_cell_start[i_g] + (i_chart * support_res + i_theta) * band_rows + i_phi
 
 
 @qd.func
@@ -393,19 +393,19 @@ def _func_support_cylinder(
 
 @qd.func
 def _func_support_prism(i_b: int, d: qd.types.vector(3), collider_state: ColliderState):
-    istart = 3
+    i_v_start = 3
     if d[2] < 0:
-        istart = 0
+        i_v_start = 0
 
-    ibest = istart
-    best = collider_state.prism[istart, i_b].dot(d)
-    for i in range(istart + 1, istart + 3):
-        dot = collider_state.prism[i, i_b].dot(d)
+    i_v_best = i_v_start
+    best = collider_state.prism[i_v_start, i_b].dot(d)
+    for i_v in range(i_v_start + 1, i_v_start + 3):
+        dot = collider_state.prism[i_v, i_b].dot(d)
         if dot > best:
-            ibest = i
+            i_v_best = i_v
             best = dot
 
-    return collider_state.prism[ibest, i_b], ibest
+    return collider_state.prism[i_v_best, i_b], i_v_best
 
 
 @qd.func

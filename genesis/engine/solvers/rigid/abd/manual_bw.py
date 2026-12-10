@@ -32,17 +32,17 @@ def func_forward_kinematics_link_bw(
     g_pos = dyn_state.links.pos.grad[i_l, i_b]
     g_quat = dyn_state.links.quat.grad[i_l, i_b]
 
-    for k_rev in range(n_joints):
-        k = n_joints - 1 - k_rev
-        i_j = dyn_info.links.joint_start[I_l] + k
+    for i_j_rev_ in range(n_joints):
+        i_j_ = n_joints - 1 - i_j_rev_
+        i_j = dyn_info.links.joint_start[I_l] + i_j_
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         joint_type = dyn_info.joints.type[I_j]
         q_start = dyn_info.joints.q_start[I_j]
         dof_start = dyn_info.joints.dof_start[I_j]
         I_d = [dof_start, i_b] if qd.static(rigid_config.batch_dofs_info) else dof_start
 
-        # Input pose to joint k (slot k), cached by the forward replay.
-        quat_in = dyn_state.links.quat_bw[i_l, k, i_b]
+        # Input pose to the joint at slot i_j_, cached by the forward replay.
+        quat_in = dyn_state.links.quat_bw[i_l, i_j_, i_b]
         joint_pos_off = dyn_info.joints.pos[I_j]
         xanchor_grad = dyn_state.joints.xanchor.grad[i_j, i_b]
         xaxis_grad = dyn_state.joints.xaxis.grad[i_j, i_b]

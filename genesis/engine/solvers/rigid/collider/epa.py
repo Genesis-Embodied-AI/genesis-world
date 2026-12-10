@@ -1402,19 +1402,19 @@ def func_plane_normal(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.typ
     # their edges, so the ordering leaving out the longest edge comes first: crossing the two long edges of a sliver
     # tilts its normal far beyond the rounding of its vertices. A vanishing product says nothing about the other
     # orderings, so all of them are tried before the triangle is reported degenerate, which discards the contact.
-    i_first = 1
+    i_order_start = 1
     if d21.norm_sqr() >= qd.max(d31.norm_sqr(), d32.norm_sqr()):
-        i_first = 2
+        i_order_start = 2
     elif d31.norm_sqr() >= d32.norm_sqr():
-        i_first = 0
-    for i_order in qd.static(range(3)):
+        i_order_start = 0
+    for k in qd.static(range(3)):
         if not finished:
-            i = (i_first + i_order) % 3
+            i_order = (i_order_start + k) % 3
             n = gs.qd_vec3(0.0, 0.0, 0.0)
-            if i == 0:
+            if i_order == 0:
                 # Normal = (v1 - v2) x (v3 - v2)
                 n = d32.cross(d21)
-            elif i == 1:
+            elif i_order == 1:
                 # Normal = (v2 - v1) x (v3 - v1)
                 n = d21.cross(d31)
             else:

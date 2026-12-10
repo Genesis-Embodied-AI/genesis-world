@@ -189,40 +189,40 @@ def _func_broad_phase_links_sap(
                 collider_state.sort_buffer.is_max[2 * i_l + 1, i_b] = True
             collider_state.first_time[i_b] = False
 
-        for i in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i, i_b]
-            if collider_state.sort_buffer.is_max[i, i_b]:
-                collider_state.sort_buffer.value[i, i_b] = collider_state.links_aabb_max[i_l, i_b][0]
+        for i_l_ in range(2 * n_links):
+            i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            if collider_state.sort_buffer.is_max[i_l_, i_b]:
+                collider_state.sort_buffer.value[i_l_, i_b] = collider_state.links_aabb_max[i_l, i_b][0]
             else:
-                collider_state.sort_buffer.value[i, i_b] = collider_state.links_aabb_min[i_l, i_b][0]
+                collider_state.sort_buffer.value[i_l_, i_b] = collider_state.links_aabb_min[i_l, i_b][0]
 
         # Insertion sort, whose complexity is near linear on the nearly sorted boxes of the last call
-        for i in range(1, 2 * n_links):
-            key_value = collider_state.sort_buffer.value[i, i_b]
-            key_is_max = collider_state.sort_buffer.is_max[i, i_b]
-            key_i_l = collider_state.sort_buffer.i_l[i, i_b]
-            j = i
-            for k in range(i):
-                if key_value >= collider_state.sort_buffer.value[i - 1 - k, i_b]:
+        for i_l_ in range(1, 2 * n_links):
+            key_value = collider_state.sort_buffer.value[i_l_, i_b]
+            key_is_max = collider_state.sort_buffer.is_max[i_l_, i_b]
+            key_i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            j_l_ = i_l_
+            for _ in range(i_l_):
+                if key_value >= collider_state.sort_buffer.value[j_l_ - 1, i_b]:
                     break
-                collider_state.sort_buffer.value[i - k, i_b] = collider_state.sort_buffer.value[i - 1 - k, i_b]
-                collider_state.sort_buffer.is_max[i - k, i_b] = collider_state.sort_buffer.is_max[i - 1 - k, i_b]
-                collider_state.sort_buffer.i_l[i - k, i_b] = collider_state.sort_buffer.i_l[i - 1 - k, i_b]
-                j = i - 1 - k
-            collider_state.sort_buffer.value[j, i_b] = key_value
-            collider_state.sort_buffer.is_max[j, i_b] = key_is_max
-            collider_state.sort_buffer.i_l[j, i_b] = key_i_l
+                collider_state.sort_buffer.value[j_l_, i_b] = collider_state.sort_buffer.value[j_l_ - 1, i_b]
+                collider_state.sort_buffer.is_max[j_l_, i_b] = collider_state.sort_buffer.is_max[j_l_ - 1, i_b]
+                collider_state.sort_buffer.i_l[j_l_, i_b] = collider_state.sort_buffer.i_l[j_l_ - 1, i_b]
+                j_l_ = j_l_ - 1
+            collider_state.sort_buffer.value[j_l_, i_b] = key_value
+            collider_state.sort_buffer.is_max[j_l_, i_b] = key_is_max
+            collider_state.sort_buffer.i_l[j_l_, i_b] = key_i_l
 
         # Sweep the sorted boxes, an opening box being tested against every box still open
         n_active = 0
-        for i in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i, i_b]
-            if not collider_state.sort_buffer.is_max[i, i_b]:
-                for j in range(n_active):
-                    i_l_active = collider_state.active_buffer[j, i_b]
+        for i_l_ in range(2 * n_links):
+            i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            if not collider_state.sort_buffer.is_max[i_l_, i_b]:
+                for j_l_ in range(n_active):
+                    j_l = collider_state.active_buffer[j_l_, i_b]
                     func_add_broad_link_pair(
                         i_l,
-                        i_l_active,
+                        j_l,
                         i_b,
                         dyn_state,
                         collider_state,
@@ -237,10 +237,10 @@ def _func_broad_phase_links_sap(
             else:
                 # The empty box of a link carrying no geom closes before it opens, so it is never found open
                 is_removed = False
-                for j in range(n_active):
+                for j_l_ in range(n_active):
                     if is_removed:
-                        collider_state.active_buffer[j - 1, i_b] = collider_state.active_buffer[j, i_b]
-                    elif collider_state.active_buffer[j, i_b] == i_l:
+                        collider_state.active_buffer[j_l_ - 1, i_b] = collider_state.active_buffer[j_l_, i_b]
+                    elif collider_state.active_buffer[j_l_, i_b] == i_l:
                         is_removed = True
                 if is_removed:
                     n_active = n_active - 1

@@ -18,7 +18,7 @@ from .support_field import SupportFieldInfo
 def func_support_mesh(
     i_g: int,
     i_b: int,
-    i_o: int,
+    i_side: int,
     direction: qd.types.vector(3),
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
@@ -39,7 +39,7 @@ def func_support_mesh(
     i_v_end = dyn_info.geoms.vert_end[i_g]
 
     # Use the previous maximum vertex if it is within the current range
-    i_v_max_prev = gjk_state.support_mesh_prev_vertex_id[i_o, i_b]
+    i_v_max_prev = gjk_state.support_mesh_prev_vertex_id[i_side, i_b]
     if (i_v_max_prev >= i_v_start) and (i_v_max_prev < i_v_end):
         pos_local = dyn_info.verts.init_pos[i_v_max_prev]
         fmax = d_mesh.dot(pos_local)
@@ -55,7 +55,7 @@ def func_support_mesh(
     v = dyn_info.verts.init_pos[i_v_max]
     vid = i_v_max
 
-    gjk_state.support_mesh_prev_vertex_id[i_o, i_b] = vid
+    gjk_state.support_mesh_prev_vertex_id[i_side, i_b] = vid
 
     v_world = gu.qd_transform_by_trans_quat(v, pos, quat)
     return v_world, v, vid
@@ -65,7 +65,7 @@ def func_support_mesh(
 def func_support_driver(
     i_g: int,
     i_b: int,
-    i_o: int,
+    i_side: int,
     direction: qd.types.vector(3),
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
@@ -102,7 +102,7 @@ def func_support_driver(
     elif qd.static(rigid_config.enable_mujoco_compatibility):
         # If mujoco-compatible, do exhaustive search for the vertex
         if geom_type == gs.GEOM_TYPE.MESH:
-            v, v_, vid = func_support_mesh(i_g, i_b, i_o, direction, pos, quat, gjk_state, dyn_info, gjk_info)
+            v, v_, vid = func_support_mesh(i_g, i_b, i_side, direction, pos, quat, gjk_state, dyn_info, gjk_info)
         else:
             v, v_, vid = support_field._func_support_world(
                 i_g, direction, pos, quat, dyn_info, support_field_info, exhaustive=True
@@ -148,16 +148,16 @@ def func_support(
     support_point_id_obj1 = -1
     support_point_id_obj2 = -1
 
-    for i_o in range(2):
-        d = dir if i_o == 0 else -dir
-        i_g = i_ga if i_o == 0 else i_gb
-        pos = pos_a if i_o == 0 else pos_b
-        quat = quat_a if i_o == 0 else quat_b
+    for i_side in range(2):
+        d = dir if i_side == 0 else -dir
+        i_g = i_ga if i_side == 0 else i_gb
+        pos = pos_a if i_side == 0 else pos_b
+        quat = quat_a if i_side == 0 else quat_b
 
         support_pos, support_localpos, support_id = func_support_driver(
             i_g,
             i_b,
-            i_o,
+            i_side,
             d,
             pos,
             quat,
@@ -171,7 +171,7 @@ def func_support(
             shrink_sphere,
         )
 
-        if i_o == 0:
+        if i_side == 0:
             support_point_obj1 = support_pos
             support_point_id_obj1 = support_id
             support_point_localpos1 = support_localpos

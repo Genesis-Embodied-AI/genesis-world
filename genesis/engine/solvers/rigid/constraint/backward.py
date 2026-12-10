@@ -444,11 +444,11 @@ def kernel_manual_add_contact_constraints_bw(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
     for i_c_, i_b in qd.ndrange(max_raw_contacts, _B):
-        n_hib = collider_state.n_contacts_hibernated[i_b]
-        if i_c_ < collider_state.n_contacts[i_b] - n_hib:
+        i_c_start = collider_state.n_contacts_hibernated[i_b]
+        if i_c_ < collider_state.n_contacts[i_b] - i_c_start:
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
-            # maps to physical contact contact_sort_idx[n_hib + i_c_] (see add_inequality_constraints).
-            i_c = collider_state.contact_sort_idx[n_hib + i_c_, i_b]
+            # maps to physical contact contact_sort_idx[i_c_start + i_c_] (see add_inequality_constraints).
+            i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
             i_la = collider_state.contact_data.link_a[i_c, i_b]
             i_lb = collider_state.contact_data.link_b[i_c, i_b]
             contact_pos = collider_state.contact_data.pos[i_c, i_b]

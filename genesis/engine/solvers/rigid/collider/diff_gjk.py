@@ -395,10 +395,10 @@ def func_extended_epa(
         # If the objects are discrete, we do not use tolerance.
         tolerance = rigid_info.EPS[None]
 
-    k = 0
+    n_iters = 0
     converged = False
-    while k < max_iter:
-        k += 1
+    while n_iters < max_iter:
+        n_iters += 1
 
         # Find the polytope face with the smallest distance to the origin
         lower2 = gjk_info.FLOAT_MAX_SQ[None]
@@ -568,7 +568,7 @@ def func_extended_epa(
         gjk_state.n_witness[i_b] = 0
         gjk_state.distance[i_b] = 0.0
 
-    return i_f_nearest, k
+    return i_f_nearest, n_iters
 
 
 @qd.func

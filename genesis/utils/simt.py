@@ -379,7 +379,7 @@ class ExactSums(Data, kind=DataKind.SCRATCH, shape=(EXACT_SUM_SLOTS, EXACT_SUM_B
 
 
 @qd.func
-def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
+def func_exact_sum_add(i_sum: int, i_b: int, value: float, exact_sums: ExactSums):
     """
     Add a term to a slot of exact sums.
 
@@ -388,36 +388,38 @@ def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
     halves, the low half carrying into the high one.
     """
     if not qd_isfinite(value):
-        qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
+        qd.atomic_add(exact_sums.slots_nonfinite[i_sum, i_b], value)
     remainder = qd.select(qd_isfinite(value), value, 0.0)
-    for k_ in range(exact_sums.bins_unit.shape[0]):
-        k = exact_sums.bins_unit.shape[0] - 1 - k_
-        unit = exact_sums.bins_unit[k]
+    for i_bin_ in range(exact_sums.bins_unit.shape[0]):
+        i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
+        unit = exact_sums.bins_unit[i_bin]
         count = qd.cast(remainder / unit, qd.i64)
         if count != 0:
             remainder = remainder - qd.cast(count, gs.qd_float) * unit
             count_lo = qd.cast(count & qd.i64(0xFFFFFFFF), qd.u32)
-            lo_prev = qd.cast(qd.atomic_add(exact_sums.bins_lo[i_s, k, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32)
+            lo_prev = qd.cast(
+                qd.atomic_add(exact_sums.bins_lo[i_sum, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32
+            )
             carry = qd.select(lo_prev + count_lo < lo_prev, 1, 0)
-            qd.atomic_add(exact_sums.bins_hi[i_s, k, i_b], qd.cast(count >> 32, gs.qd_int) + carry)
+            qd.atomic_add(exact_sums.bins_hi[i_sum, i_bin, i_b], qd.cast(count >> 32, gs.qd_int) + carry)
 
 
 @qd.func
-def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
+def func_exact_sum_take(i_sum: int, i_b: int, exact_sums: ExactSums):
     """
     Return the sum of a slot of exact sums, from the highest bin down, and empty the slot for the next sum.
 
     The sum is 'inf' or 'nan' if a term was, for the reader to detect.
     """
     total = gs.qd_float(0.0)
-    for k_ in range(exact_sums.bins_unit.shape[0]):
-        k = exact_sums.bins_unit.shape[0] - 1 - k_
-        count = (qd.cast(exact_sums.bins_hi[i_s, k, i_b], qd.i64) << 32) | qd.cast(
-            qd.cast(exact_sums.bins_lo[i_s, k, i_b], qd.u32), qd.i64
+    for i_bin_ in range(exact_sums.bins_unit.shape[0]):
+        i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
+        count = (qd.cast(exact_sums.bins_hi[i_sum, i_bin, i_b], qd.i64) << 32) | qd.cast(
+            qd.cast(exact_sums.bins_lo[i_sum, i_bin, i_b], qd.u32), qd.i64
         )
-        total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[k]
-        exact_sums.bins_lo[i_s, k, i_b] = 0
-        exact_sums.bins_hi[i_s, k, i_b] = 0
-    total = total + exact_sums.slots_nonfinite[i_s, i_b]
-    exact_sums.slots_nonfinite[i_s, i_b] = 0.0
+        total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
+        exact_sums.bins_lo[i_sum, i_bin, i_b] = 0
+        exact_sums.bins_hi[i_sum, i_bin, i_b] = 0
+    total = total + exact_sums.slots_nonfinite[i_sum, i_b]
+    exact_sums.slots_nonfinite[i_sum, i_b] = 0.0
     return total

@@ -231,7 +231,7 @@ def func_add_polytope_vertex_contacts_sdf(
             band = -0.25 * margin
         seen_verts = qd.Vector.zero(gs.qd_int, N_SLOTS)
         n_seen = 0
-        weakest_idx = 0
+        j_v_weakest_ = 0
         # The vert ranges of the columns of cells are read by the lanes at once, each holding a block_dim-th of them
         # (see su.qd_lane_vector_get). A column holds a few verts only, so with several lanes the full scan walks the
         # verts of all the columns as one sequence in column order, a batch of verts spanning as many columns as it
@@ -343,7 +343,7 @@ def func_add_polytope_vertex_contacts_sdf(
             # every lane updating its own copy of the buffer alike, so the buffer is the one the serial scan selects.
             for i_chunk_ in range((i_c_end - i_c_start + block_dim - 1) // block_dim):
                 # Read by every lane ahead of the per-vert branches, which only some lanes enter
-                pen_weakest = su.qd_lane_slot_read(top_pen, weakest_idx, block_dim)
+                pen_weakest = su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim)
                 i_c = i_c_start + i_chunk_ * block_dim + tid
                 is_vert = i_c < i_c_end
                 if qd.static(block_dim > 1):
@@ -390,7 +390,7 @@ def func_add_polytope_vertex_contacts_sdf(
                             i_gb, vertex_pos, gb_pos, gb_quat, band, dyn_info, sdf_info
                         )
                         pen_v = -sd_v
-                        # A vert no deeper than the shallowest kept one (at weakest_idx, the first of minimal pen, an
+                        # A vert no deeper than the shallowest kept one (at j_v_weakest_, the first of minimal pen, an
                         # empty slot being the shallowest) can neither replace a close kept vert nor displace the
                         # weakest, which spares the insertion for most verts of a dense mesh once the buffer is full.
                         # Insertions only ever deepen the buffer, so a vert failing this test at the start of its batch
@@ -413,10 +413,10 @@ def func_add_polytope_vertex_contacts_sdf(
                         pen_new = su.qd_block_shuffle(pen_v, i_lane)
                         for j in qd.static(range(3)):
                             pos_new[j] = su.qd_block_shuffle(vertex_pos[j], i_lane)
-                    if pen_new > su.qd_lane_slot_read(top_pen, weakest_idx, block_dim):
+                    if pen_new > su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim):
                         # Each lane tests the kept verts it holds, the block keeping the first one closer than the
                         # diversity radius.
-                        i_close = n_max
+                        j_v_close_ = n_max
                         for j_chunk_ in range(N_SLOTS):
                             j_v_ = j_chunk_ * block_dim + tid
                             if j_v_ < n_max:
@@ -426,33 +426,33 @@ def func_add_polytope_vertex_contacts_sdf(
                                         dyn_info.verts.init_pos[j_v], ga_pos, ga_quat
                                     )
                                     if (pos_new - other_pos).norm() < diversity_radius:
-                                        i_close = j_v_
+                                        j_v_close_ = j_v_
                                         break
                         if qd.static(block_dim > 1):
-                            i_close = su.qd_lane_slot_min(i_close, n_max, N_SLOTS, block_dim)
-                        i_put = weakest_idx
-                        if i_close < n_max:
-                            i_put = -1
-                            if pen_new > su.qd_lane_slot_read(top_pen, i_close, block_dim):
-                                i_put = i_close
-                        if i_put >= 0:
-                            su.qd_lane_slot_write(top_pen, i_put, pen_new, tid, block_dim)
-                            su.qd_lane_slot_write(top_iv, i_put, i_v_new, tid, block_dim)
+                            j_v_close_ = su.qd_lane_slot_min(j_v_close_, n_max, N_SLOTS, block_dim)
+                        i_v_new_ = j_v_weakest_
+                        if j_v_close_ < n_max:
+                            i_v_new_ = -1
+                            if pen_new > su.qd_lane_slot_read(top_pen, j_v_close_, block_dim):
+                                i_v_new_ = j_v_close_
+                        if i_v_new_ >= 0:
+                            su.qd_lane_slot_write(top_pen, i_v_new_, pen_new, tid, block_dim)
+                            su.qd_lane_slot_write(top_iv, i_v_new_, i_v_new, tid, block_dim)
                             # Each lane finds the first slot of minimal pen among the slots it holds, the block keeping
                             # the lowest slot holding the minimum.
-                            pen_min = su.qd_lane_slot_read(top_pen, weakest_idx, block_dim)
-                            weakest_idx = n_max
+                            pen_min = su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim)
+                            j_v_weakest_ = n_max
                             for j_chunk_ in range(N_SLOTS):
                                 j_v_ = j_chunk_ * block_dim + tid
                                 if j_v_ < n_max:
                                     pen_k = su.qd_lane_local_get(top_pen, j_chunk_, block_dim)
-                                    if weakest_idx == n_max or pen_k < pen_min:
+                                    if j_v_weakest_ == n_max or pen_k < pen_min:
                                         pen_min = pen_k
-                                        weakest_idx = j_v_
+                                        j_v_weakest_ = j_v_
                             if qd.static(block_dim > 1):
                                 pen_min_block = su.qd_block_min(pen_min)
-                                weakest_idx = su.qd_lane_slot_min(
-                                    weakest_idx if pen_min <= pen_min_block else n_max, n_max, N_SLOTS, block_dim
+                                j_v_weakest_ = su.qd_lane_slot_min(
+                                    j_v_weakest_ if pen_min <= pen_min_block else n_max, n_max, N_SLOTS, block_dim
                                 )
 
         # Pass 2: emit contacts at the selected vertices. Reference normal is the grid SDF gradient sampled at A's
@@ -2075,16 +2075,16 @@ def func_contact_mpr_terrain(
                 # Every held contact is tested in turn by every lane, which reads its rows by a static unroll that keeps
                 # them in registers on GPU (see su.qd_lane_local_get)
                 is_found = False
-                for k in range(N_HELD):
-                    held_pos_k = su.qd_lane_local_get(held_pos, k, block_dim)
-                    held_top_k = su.qd_lane_local_get(held_top, k, block_dim)
-                    held_plane_k = su.qd_lane_local_get(held_plane, k, block_dim)
+                for i_c_ in range(N_HELD):
+                    held_pos_c = su.qd_lane_local_get(held_pos, i_c_, block_dim)
+                    held_top_c = su.qd_lane_local_get(held_top, i_c_, block_dim)
+                    held_plane_c = su.qd_lane_local_get(held_plane, i_c_, block_dim)
                     is_redundant = func_is_terrain_contact_redundant(
                         n_contacts_tested,
                         n_contacts,
-                        held_pos_k,
-                        held_top_k,
-                        held_plane_k,
+                        held_pos_c,
+                        held_top_c,
+                        held_plane_c,
                         contacts_pos,
                         contacts_plane,
                         collider_info,
@@ -2094,10 +2094,10 @@ def func_contact_mpr_terrain(
                         depth_rounding,
                         FACE_COS_MIN,
                         block_dim,
-                        is_edge=held_plane_k.norm() < 0.5,
+                        is_edge=held_plane_c.norm() < 0.5,
                     )
                     for j in qd.static(range(N_HELD)):
-                        if j == k:
+                        if j == i_c_:
                             if is_redundant:
                                 held_prism[j] = n_prisms
                             if not is_found and held_prism[j] < n_prisms:
@@ -2247,13 +2247,13 @@ def func_contact_mpr_terrain(
                             j_hf_y = i_hf_y + (i_neighbor // 2) % 3 - 1
                             j_sub = i_neighbor % 2
                             is_sharing = False
-                            for i_p in qd.static(range(3)):
-                                j_vert_x = j_hf_x + (j_sub + i_p) % 2
-                                j_vert_y = j_hf_y + (j_sub + i_p) // 2
-                                for i_q in qd.static(range(3)):
+                            for j_p in qd.static(range(3)):
+                                j_vert_x = j_hf_x + (j_sub + j_p) % 2
+                                j_vert_y = j_hf_y + (j_sub + j_p) // 2
+                                for i_p in qd.static(range(3)):
                                     if (
-                                        j_vert_x == i_hf_x + (i_sub + i_q) % 2
-                                        and j_vert_y == i_hf_y + (i_sub + i_q) // 2
+                                        j_vert_x == i_hf_x + (i_sub + i_p) % 2
+                                        and j_vert_y == i_hf_y + (i_sub + i_p) // 2
                                     ):
                                         is_sharing = True
                             if j_hf_x == i_hf_x and j_hf_y == i_hf_y and j_sub == i_sub:
@@ -2484,30 +2484,30 @@ def func_contact_mpr_terrain(
                     extreme = qd.Vector.zero(gs.qd_float, 3)
                     has_extreme = 0
                     dot_best = gs.qd_float(-1e30)
-                    for k in range(N_DIRECTIONS + 1):
-                        point_k = qd.Vector.zero(gs.qd_float, 3)
-                        has_k = 0
-                        point_narrow_k = qd.Vector.zero(gs.qd_float, 3)
-                        has_narrow_k = 0
+                    for i_dir in range(N_DIRECTIONS + 1):
+                        sample_dir = qd.Vector.zero(gs.qd_float, 3)
+                        has_sample_dir = 0
+                        sample_narrow_dir = qd.Vector.zero(gs.qd_float, 3)
+                        has_sample_narrow_dir = 0
                         if qd.static(block_dim > 1):
-                            point_k = qd.Vector([su.qd_block_shuffle(sample[j], k) for j in qd.static(range(3))])
-                            has_k = su.qd_block_shuffle(has_sample, k)
-                            point_narrow_k = qd.Vector(
-                                [su.qd_block_shuffle(sample_narrow[j], k) for j in qd.static(range(3))]
+                            sample_dir = qd.Vector([su.qd_block_shuffle(sample[j], i_dir) for j in qd.static(range(3))])
+                            has_sample_dir = su.qd_block_shuffle(has_sample, i_dir)
+                            sample_narrow_dir = qd.Vector(
+                                [su.qd_block_shuffle(sample_narrow[j], i_dir) for j in qd.static(range(3))]
                             )
-                            has_narrow_k = su.qd_block_shuffle(has_sample_narrow, k)
+                            has_sample_narrow_dir = su.qd_block_shuffle(has_sample_narrow, i_dir)
                         else:
-                            point_k = samples[k, :]
-                            has_k = has_samples[k]
-                            point_narrow_k = samples_narrow[k, :]
-                            has_narrow_k = has_samples_narrow[k]
+                            sample_dir = samples[i_dir, :]
+                            has_sample_dir = has_samples[i_dir]
+                            sample_narrow_dir = samples_narrow[i_dir, :]
+                            has_sample_narrow_dir = has_samples_narrow[i_dir]
                         if i_extreme < N_DIRECTIONS:
-                            point_k = point_narrow_k
-                            has_k = has_narrow_k
-                        dot = direction_plane.dot(point_k - origin)
-                        if has_k == 1 and dot > dot_best:
+                            sample_dir = sample_narrow_dir
+                            has_sample_dir = has_sample_narrow_dir
+                        dot = direction_plane.dot(sample_dir - origin)
+                        if has_sample_dir == 1 and dot > dot_best:
                             dot_best = dot
-                            extreme = point_k
+                            extreme = sample_dir
                             has_extreme = 1
                     su.qd_lane_slot_write(extremes, i_extreme, extreme, tid, block_dim)
                     su.qd_lane_slot_write(has_extremes, i_extreme, has_extreme, tid, block_dim)
@@ -5414,15 +5414,17 @@ def _func_enqueue_for_multicontact(
     collider_state: ColliderState,
     prefer_gjk: bool,
 ):
-    idx = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
-    collider_state.work_queue.i_b[idx] = i_b
-    collider_state.work_queue.i_ga[idx] = i_ga
-    collider_state.work_queue.i_gb[idx] = i_gb
-    collider_state.work_queue.i_pair[idx] = i_pair
-    collider_state.work_queue.contact_pos[idx, 0] = contact_pos_0
-    collider_state.work_queue.contact_normal[idx, 0] = normal_0
-    collider_state.work_queue.contact_penetration[idx, 0] = penetration_0
-    collider_state.work_queue.contact0_status[idx] = MULTICONTACT_ENTRY.GJK if prefer_gjk else MULTICONTACT_ENTRY.SEED
+    i_work = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
+    collider_state.work_queue.i_b[i_work] = i_b
+    collider_state.work_queue.i_ga[i_work] = i_ga
+    collider_state.work_queue.i_gb[i_work] = i_gb
+    collider_state.work_queue.i_pair[i_work] = i_pair
+    collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
+    collider_state.work_queue.contact_normal[i_work, 0] = normal_0
+    collider_state.work_queue.contact_penetration[i_work, 0] = penetration_0
+    collider_state.work_queue.contact0_status[i_work] = (
+        MULTICONTACT_ENTRY.GJK if prefer_gjk else MULTICONTACT_ENTRY.SEED
+    )
 
 
 @qd.func
@@ -5453,20 +5455,13 @@ def func_narrowphase_contact0(
         collider_state.work_queue.n_claimed[0] = 0
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for flat_idx in range(_grid_size):
-        i_b = flat_idx // n_chunks
-        chunk = flat_idx % n_chunks
+    for i_b_chunk in range(_grid_size):
+        i_b = i_b_chunk // n_chunks
+        i_chunk_ = i_b_chunk % n_chunks
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-        pair_start = chunk * n_pairs // n_chunks
-        pair_end = (chunk + 1) * n_pairs // n_chunks
-
-        for i_pair_local in range(max_broad_pairs):
-            i_pair_idx = pair_start + i_pair_local
-            if i_pair_idx >= pair_end:
-                break
-
-            i_ga = collider_state.broad_pairs[i_pair_idx, i_b][0]
-            i_gb = collider_state.broad_pairs[i_pair_idx, i_b][1]
+        for i_pair_ in range(i_chunk_ * n_pairs // n_chunks, (i_chunk_ + 1) * n_pairs // n_chunks):
+            i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
+            i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
 
             if not (
                 dyn_info.geoms.is_convex[i_ga]
@@ -5539,11 +5534,11 @@ def func_narrowphase_contact0(
                     )
                 else:
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.GJK, CCD_ALGORITHM_CODE.MJ_GJK)):
-                        gjk.func_clear_cache(flat_idx, gjk_state)
+                        gjk.func_clear_cache(i_b_chunk, gjk_state)
                         distance = gjk.func_gjk(
                             i_ga,
                             i_gb,
-                            flat_idx,
+                            i_b_chunk,
                             ga_pos,
                             ga_quat,
                             gb_pos,
@@ -5582,7 +5577,7 @@ def func_narrowphase_contact0(
                                 is_col, normal, penetration, contact_pos = mpr.func_mpr_contact(
                                     i_ga,
                                     i_gb,
-                                    flat_idx,
+                                    i_b_chunk,
                                     normal_ws,
                                     ga_pos,
                                     ga_quat,
@@ -5605,8 +5600,8 @@ def func_narrowphase_contact0(
                                 i_gb,
                                 i_pair,
                                 i_b,
-                                flat_idx,
-                                mpr_state.portal_status[flat_idx],
+                                i_b_chunk,
+                                mpr_state.portal_status[i_b_chunk],
                                 penetration,
                                 ga_pos,
                                 ga_quat,

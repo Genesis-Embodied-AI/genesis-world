@@ -1547,14 +1547,14 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
     ):
         if i_cell_ < mpm_state.grid.dirty_count[0]:
             i_cell = mpm_state.grid.dirty_list[i_cell_]
-            k = i_cell % grid_z
-            j = i_cell // grid_z % grid_y
-            i = i_cell // grid_z // grid_y
-            mpm_state.grid.mass[i, j, k, i_b] = 0.0
-            mpm_state.grid.vel_in[i, j, k, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            mpm_state.grid.vel_out[i, j, k, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            i_z = i_cell % grid_z
+            i_y = i_cell // grid_z % grid_y
+            i_x = i_cell // grid_z // grid_y
+            mpm_state.grid.mass[i_x, i_y, i_z, i_b] = 0.0
+            mpm_state.grid.vel_in[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
             if i_b == 0:
-                mpm_state.grid.dirty_flag[i, j, k] = 0
+                mpm_state.grid.dirty_flag[i_x, i_y, i_z] = 0
 
 
 @qd.kernel(fastcache=True)

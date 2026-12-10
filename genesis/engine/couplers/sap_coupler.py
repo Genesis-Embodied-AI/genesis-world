@@ -1092,12 +1092,12 @@ class RigidTetsQuery(BoxQuery):
         )
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_k: int) -> bool:
-        i_g = self.rigid_geoms.tets_geom_idx[i_q]
-        is_kept = i_k < i_g and self.rigid_geoms.geoms_is_pair[i_k, i_g]
+    def is_instance_kept(self, i_t: int, i_q: int, i_ga: int) -> bool:
+        i_gb = self.rigid_geoms.tets_geom_idx[i_q]
+        is_kept = i_ga < i_gb and self.rigid_geoms.geoms_is_pair[i_ga, i_gb]
         if is_kept:
-            i_la = self.geoms_info.link_idx[i_k]
-            i_lb = self.geoms_info.link_idx[i_g]
+            i_la = self.geoms_info.link_idx[i_ga]
+            i_lb = self.geoms_info.link_idx[i_gb]
             is_kept = not func_is_link_pair_bound(
                 i_la, i_lb, i_t, self.constraint_state, self.equalities_info, self.rigid_info
             )
@@ -1145,7 +1145,7 @@ class RigidFacesQuery(BoxQuery):
         self.faces_info = faces_info
 
     @qd.func
-    def is_kept(self, i_t: int, i_q: int, i_k: int, i_a: int) -> bool:
+    def is_kept(self, i_t: int, i_q: int, i_g: int, i_a: int) -> bool:
         tri_vertices = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i in qd.static(range(3)):
             i_v = self.faces_info.verts_idx[i_a][i]
@@ -1223,12 +1223,12 @@ def func_add_slot(
     environment owns `max_slots_per_env` slots of the list, so that an environment past its share drops its new items
     alone, which flags `code` in its errors, while the list stays within its capacity.
     """
-    i_s = -1
+    i_item = -1
     if qd.atomic_add(n_items[i_b], 1) < max_slots_per_env:
-        i_s = qd.atomic_add(n_items_total[None], 1)
+        i_item = qd.atomic_add(n_items_total[None], 1)
     else:
         errno[i_b] = errno[i_b] | code
-    return i_s
+    return i_item
 
 
 @qd.func
@@ -2560,13 +2560,13 @@ def kernel_build_equality_constraints(
     n_env_constraints = joint_equalities.joint_equalities_idx.shape[0]
     n_envs = joint_equalities.constraints.batch_idx.shape[0] // n_env_constraints
     for i_b, i_con_ in qd.ndrange(n_envs, n_env_constraints):
-        i_e = joint_equalities.joint_equalities_idx[i_con_]
+        i_eq = joint_equalities.joint_equalities_idx[i_con_]
         i_con = i_b * n_env_constraints + i_con_
-        i_j1 = equalities_info.eq_obj1id[i_e, i_b]
-        i_j2 = equalities_info.eq_obj2id[i_e, i_b]
+        i_j1 = equalities_info.eq_obj1id[i_eq, i_b]
+        i_j2 = equalities_info.eq_obj2id[i_eq, i_b]
         I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
         joint_equalities.constraints.batch_idx[i_con] = i_b
-        joint_equalities.constraints.i_eq[i_con] = i_e
+        joint_equalities.constraints.i_eq[i_con] = i_eq
         joint_equalities.constraints.i_dof1[i_con] = joints_info.dof_start[I_j1]
         joint_equalities.constraints.i_qpos1[i_con] = joints_info.q_start[I_j1]
         i_dof2 = -1
@@ -2793,10 +2793,10 @@ def kernel_init_sap_solve(
             i_lane = i_t % N_LANES
             i_e = i_t // N_LANES % n_entities
             i_b = i_t // (N_LANES * n_entities)
-            i_k_start = sap_info.entities_chunk_start[i_e]
-            i_k_last = sap_info.entities_chunk_start[i_e + 1] - 1
-            i_v_start = sap_info.chunks_vertex_start[i_k_start]
-            i_v_end = sap_info.chunks_vertex_end[i_k_last]
+            i_u_start = sap_info.entities_chunk_start[i_e]
+            i_u_end = sap_info.entities_chunk_start[i_e + 1]
+            i_v_start = sap_info.chunks_vertex_start[i_u_start]
+            i_v_end = sap_info.chunks_vertex_end[i_u_end - 1]
             # The vertices of the entity holding a contact, summed over the lanes
             n_contact_verts = 0
             if qd.static(sap_config.has_fem_contacts):
@@ -2931,9 +2931,9 @@ def func_is_fem_element_free(i_e: int, i_b: int, fem_info: FEMInfo, vertex_const
 @qd.func
 def func_chunks_total(
     i_b: int,
-    i_k_start: int,
-    i_k_end: int,
-    i_q: int,
+    i_u_start: int,
+    i_u_end: int,
+    i_sum_start: int,
     i_lane: int,
     sap_state: SAPState,
     n_lanes: qd.template(),
@@ -2942,31 +2942,31 @@ def func_chunks_total(
     """
     Return sums over a range of chunks of an environment, each added up over the chunks in order.
 
-    The `n_sums` sums from i_q of the environment i_b run over the chunks [i_k_start, i_k_end) of the vertices then the
-    dofs (see func_compute_vertices_dofs). With `n_lanes` above one, every lane of a chunk calls it with the same
-    arguments but its own lane i_lane, and gets the same bits: the lanes stride the chunks, then sum their shares along
-    a fixed tree. A single thread sums them in a row.
+    The `n_sums` sums from i_sum_start of the environment i_b run over the chunks [i_u_start, i_u_end) of the vertices
+    then the dofs (see func_compute_vertices_dofs). With `n_lanes` above one, every lane of a chunk calls it with the
+    same arguments but its own lane i_lane, and gets the same bits: the lanes stride the chunks, then sum their shares
+    along a fixed tree. A single thread sums them in a row.
     """
     total = qd.Vector.zero(gs.qd_float, n_sums)
-    for i_chunk_ in range((i_k_end - i_k_start + n_lanes - 1) // n_lanes):
-        i_k = i_k_start + i_chunk_ * n_lanes + i_lane
-        if i_k < i_k_end:
-            for j in qd.static(range(n_sums)):
-                total[j] = total[j] + sap_state.vertices_dofs_partials[i_k, i_q + j, i_b]
+    for i_chunk_ in range((i_u_end - i_u_start + n_lanes - 1) // n_lanes):
+        i_u = i_u_start + i_chunk_ * n_lanes + i_lane
+        if i_u < i_u_end:
+            for i_sum_ in qd.static(range(n_sums)):
+                total[i_sum_] = total[i_sum_] + sap_state.vertices_dofs_partials[i_u, i_sum_start + i_sum_, i_b]
     if qd.static(n_lanes > 1):
-        for j in qd.static(range(n_sums)):
-            total[j] = su.qd_block_sum(total[j])
+        for i_sum_ in qd.static(range(n_sums)):
+            total[i_sum_] = su.qd_block_sum(total[i_sum_])
     return total
 
 
 @qd.func
-def func_constraints_total(i_b: int, i_q: int, sap_state: SAPState):
+def func_constraints_total(i_b: int, i_sum: int, sap_state: SAPState):
     """Return a sum of the constraints of an environment, added up over their chunks in order."""
     total = gs.qd_float(0.0)
     for i_u in range(
         sap_state.constraint_order.envs_unit_start[i_b], sap_state.constraint_order.envs_unit_start[i_b + 1]
     ):
-        total = total + sap_state.constraints_partials[i_u, i_q]
+        total = total + sap_state.constraints_partials[i_u, i_sum]
     return total
 
 
@@ -3019,11 +3019,11 @@ def func_gather_fem_vertex(
             if is_free:
                 n_contacts = sap_state.constraint_order.fem_incidence_start[i_v + 1, i_b] - i_n_start
         for i_chunk_ in range((n_corners + n_contacts + N_LANES - 1) // N_LANES):
-            i_k = i_chunk_ * N_LANES + i_lane
-            if i_k < n_corners:
-                elastic = elastic + sap_state.fem_corner_forces[i_corner_start + i_k, i_b]
-            elif i_k < n_corners + n_contacts:
-                i_entry = sap_state.constraint_order.fem_incidence[i_n_start + i_k - n_corners]
+            i_item_ = i_chunk_ * N_LANES + i_lane
+            if i_item_ < n_corners:
+                elastic = elastic + sap_state.fem_corner_forces[i_corner_start + i_item_, i_b]
+            elif i_item_ < n_corners + n_contacts:
+                i_entry = sap_state.constraint_order.fem_incidence[i_n_start + i_item_ - n_corners]
                 i_q = i_entry // N_CORNERS_MAX
                 i_corner = i_entry % N_CORNERS_MAX
                 for i_h, handler in qd.static(enumerate(constraint_handlers)):
@@ -3474,13 +3474,13 @@ def func_link_point_delassus(
     n_chain0 = 0
     n_chain1 = 0
     for i_side in range(2):
-        i_l_ = i_l0
+        i_l = i_l0
         if i_side == 1:
-            i_l_ = i_l1
+            i_l = i_l1
         n_dofs = 0
-        while i_l_ > -1:
-            I_l = [i_l_, i_b] if qd.static(sap_config.batch_links_info) else i_l_
-            t_pos = pos - links_state.root_COM[i_l_, i_b]
+        while i_l > -1:
+            I_l = [i_l, i_b] if qd.static(sap_config.batch_links_info) else i_l
+            t_pos = pos - links_state.root_COM[i_l, i_b]
             for i_d_ in range(links_info.n_dofs[I_l]):
                 i_d = links_info.dof_end[I_l] - 1 - i_d_
                 w_ang, w_lin = gu.qd_transform_motion_by_trans_quat(
@@ -3520,7 +3520,7 @@ def func_link_point_delassus(
                     qd.simt.block.sync()
                 n_dofs = n_dofs + 1
                 W = W + rigid_info.mass_mat_D_inv[i_d, i_b] * w.outer_product(w)
-            i_l_ = links_info.parent_idx[I_l]
+            i_l = links_info.parent_idx[I_l]
         if i_side == 0:
             n_chain0 = n_dofs
         else:
@@ -3866,7 +3866,7 @@ def func_compute_vertices_dofs(
         n_vertex_chunks = sap_info.n_vertex_chunks[None]
         n_chunks = sap_state.vertices_dofs_partials.shape[0]
         i_lane = i_t % N_LANES
-        i_k = i_t // N_LANES % n_chunks
+        i_u = i_t // N_LANES % n_chunks
         i_b = i_t // (N_LANES * n_chunks)
         if qd.static(op == VertexDofOp.PCG_SEARCH_DIRECTION):
             if i_t == 0:
@@ -3882,11 +3882,11 @@ def func_compute_vertices_dofs(
             pTAp_fem = gs.qd_float(0.0)
             pTAp_rigid = gs.qd_float(0.0)
             for i_part in range(2):
-                i_k_start, i_k_end = 0, n_vertex_chunks
+                i_u_start, i_u_end = 0, n_vertex_chunks
                 if i_part == 1:
-                    i_k_start, i_k_end = n_vertex_chunks, n_chunks
+                    i_u_start, i_u_end = n_vertex_chunks, n_chunks
                 pTAp_part = func_chunks_total(
-                    i_b, i_k_start, i_k_end, qd.static(VertexDofSum.PTAP), i_lane, sap_state, n_lanes=N_LANES, n_sums=1
+                    i_b, i_u_start, i_u_end, qd.static(VertexDofSum.PTAP), i_lane, sap_state, n_lanes=N_LANES, n_sums=1
                 )[0]
                 if i_part == 0:
                     pTAp_fem = pTAp_part
@@ -3898,7 +3898,7 @@ def func_compute_vertices_dofs(
             if sap_state.envs.is_pcg_coupled[i_b]:
                 rTz = rTz + sap_state.envs.rTz_rigid[i_b]
                 pTAp = pTAp_fem + pTAp_rigid
-            elif i_k >= n_vertex_chunks:
+            elif i_u >= n_vertex_chunks:
                 rTz = sap_state.envs.rTz_rigid[i_b]
                 pTAp = pTAp_rigid
                 is_part_active = sap_state.envs.is_pcg_rigid_active[i_b]
@@ -3913,10 +3913,10 @@ def func_compute_vertices_dofs(
                 has_constraints = vertex_constraints.n_constraints[i_b] > 0
             for i_chunk_ in range(CHUNK_DIM // N_LANES):
                 if qd.static(sap_config.has_fem):
-                    if i_k < n_vertex_chunks:
+                    if i_u < n_vertex_chunks:
                         i_v_ = i_chunk_ * N_LANES + i_lane
-                        i_v = sap_info.chunks_vertex_start[i_k] + i_v_
-                        if i_v < sap_info.chunks_vertex_end[i_k]:
+                        i_v = sap_info.chunks_vertex_start[i_u] + i_v_
+                        if i_v < sap_info.chunks_vertex_end[i_u]:
                             sums = sums + func_compute_fem_vertex(
                                 i_v,
                                 i_b,
@@ -3930,9 +3930,9 @@ def func_compute_vertices_dofs(
                                 op=op,
                             )
                 if qd.static(sap_config.has_rigid):
-                    if i_k >= n_vertex_chunks:
+                    if i_u >= n_vertex_chunks:
                         i_d_ = i_chunk_ * N_LANES + i_lane
-                        i_d = (i_k - n_vertex_chunks) * CHUNK_DIM + i_d_
+                        i_d = (i_u - n_vertex_chunks) * CHUNK_DIM + i_d_
                         if i_d < sap_state.rigid_dofs.v.shape[0]:
                             sums = sums + func_compute_rigid_dof(
                                 i_d,
@@ -3946,11 +3946,11 @@ def func_compute_vertices_dofs(
                                 joint_equality_handler,
                                 op=op,
                             )
-        for i_q in qd.static(SUMS_IDX):
+        for i_sum in qd.static(SUMS_IDX):
             if qd.static(N_LANES > 1):
-                sums[i_q] = su.qd_block_sum(sums[i_q])
+                sums[i_sum] = su.qd_block_sum(sums[i_sum])
             if i_lane == 0 and envs_is_active[i_b]:
-                sap_state.vertices_dofs_partials[i_k, i_q, i_b] = sums[i_q]
+                sap_state.vertices_dofs_partials[i_u, i_sum, i_b] = sums[i_sum]
 
 
 @qd.func
@@ -4008,11 +4008,11 @@ def func_compute_constraint_chunk(
                             sums[ConstraintSum.D2ELL] = sums[ConstraintSum.D2ELL] + d2ell
                         if qd.static(op == ConstraintOp.ENERGY):
                             sums[ConstraintSum.ENERGY] = sums[ConstraintSum.ENERGY] + energy
-    for i_q in qd.static(ConstraintSum.of_op(op)):
+    for i_sum in qd.static(ConstraintSum.of_op(op)):
         if qd.static(N_LANES > 1):
-            sums[i_q] = su.qd_block_sum(sums[i_q])
+            sums[i_sum] = su.qd_block_sum(sums[i_sum])
         if i_lane == 0 and is_active:
-            sap_state.constraints_partials[i_u, i_q] = sums[i_q]
+            sap_state.constraints_partials[i_u, i_sum] = sums[i_sum]
 
 
 @qd.func
@@ -4838,12 +4838,12 @@ def func_init_exact_linesearch(
             n_element_chunks = sap_state.elements_partials.shape[0]
             n_elements = fem_info.elements.V.shape[0]
             i_lane = i_t % N_LANES
-            i_k = i_t // N_LANES % n_element_chunks
+            i_u = i_t // N_LANES % n_element_chunks
             i_b = i_t // (N_LANES * n_element_chunks)
             energy = gs.qd_float(0.0)
             if sap_state.envs.is_linesearch_active[i_b]:
                 for i_chunk_ in range(CHUNK_DIM // N_LANES):
-                    i_e = i_k * CHUNK_DIM + i_chunk_ * N_LANES + i_lane
+                    i_e = i_u * CHUNK_DIM + i_chunk_ * N_LANES + i_lane
                     if i_e < n_elements:
                         S = func_element_mapping_matrix(i_e, fem_info)
                         i_vs = fem_info.elements.el2v[i_e]
@@ -4854,7 +4854,7 @@ def func_init_exact_linesearch(
             if qd.static(N_LANES > 1):
                 energy = su.qd_block_sum(energy)
             if i_lane == 0 and sap_state.envs.is_linesearch_active[i_b]:
-                sap_state.elements_partials[i_k, i_b] = energy
+                sap_state.elements_partials[i_u, i_b] = energy
     func_compute_constraints(
         sap_state.envs.is_linesearch_active,
         fem_state,
@@ -5032,8 +5032,8 @@ def func_one_exact_linesearch_iter(
             # FEM vertices being known up to a constant (see kernel_init_sap_solve).
             energy_elastic = gs.qd_float(0.0)
             if qd.static(sap_config.has_fem):
-                for i_k in range(sap_info.n_element_chunks[None]):
-                    energy_elastic = energy_elastic + sap_state.elements_partials[i_k, i_b]
+                for i_u in range(sap_info.n_element_chunks[None]):
+                    energy_elastic = energy_elastic + sap_state.elements_partials[i_u, i_b]
             energy_constraints = func_constraints_total(i_b, qd.static(ConstraintSum.ENERGY), sap_state)
             energy = totals[VertexDofSum.ENERGY] + energy_elastic + energy_constraints
             energy_scale = (
@@ -5275,7 +5275,7 @@ class JointEqualityHandler(RBC):
         rigid_solver = simulator.rigid_solver
         # The joint equalities are the same in every environment
         joint_equalities_idx = [
-            i_e for i_e, equality in enumerate(rigid_solver.equalities) if equality.type == gs.EQUALITY_TYPE.JOINT
+            i_eq for i_eq, equality in enumerate(rigid_solver.equalities) if equality.type == gs.EQUALITY_TYPE.JOINT
         ]
         n_env_constraints = len(joint_equalities_idx)
         self.max_constraints = n_env_constraints * rigid_solver.n_envs_
@@ -5324,14 +5324,14 @@ class JointEqualityHandler(RBC):
         dt_inv = 1.0 / sap_info.substep_dt[None]
         for i_con in range(self.func_n_constraints_total()):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
-            i_e = self.joint_equalities.constraints.i_eq[i_con]
+            i_eq = self.joint_equalities.constraints.i_eq[i_con]
             i_qpos1 = self.joint_equalities.constraints.i_qpos1[i_con]
             i_qpos2 = self.joint_equalities.constraints.i_qpos2[i_con]
             pos = rigid_info.qpos[i_qpos1, i_b] - rigid_info.qpos0[i_qpos1, i_b]
             diff = gs.qd_float(0.0)
             if i_qpos2 >= 0:
                 diff = rigid_info.qpos[i_qpos2, i_b] - rigid_info.qpos0[i_qpos2, i_b]
-            g0, deriv = gu.joint_equality_residual(pos, diff, equalities_info.eq_data[i_e, i_b])
+            g0, deriv = gu.joint_equality_residual(pos, diff, equalities_info.eq_data[i_eq, i_b])
             self.joint_equalities.constraints.jac_dof2[i_con] = -deriv
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -g0 * dt_inv
 
@@ -5538,20 +5538,20 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         self.link_equalities.n_constraints_total[None] = 0
         for i_b in range(n_envs):
             self.link_equalities.n_constraints[i_b] = 0
-        for i_b, i_e in qd.ndrange(n_envs, self.link_equalities.constraints.batch_idx.shape[0] // n_envs):
+        for i_b, i_eq in qd.ndrange(n_envs, self.link_equalities.constraints.batch_idx.shape[0] // n_envs):
             if (
-                i_e < constraint_state.qd_n_equalities[i_b]
-                and dyn_info.equalities.eq_type[i_e, i_b] != gs.EQUALITY_TYPE.JOINT
+                i_eq < constraint_state.qd_n_equalities[i_b]
+                and dyn_info.equalities.eq_type[i_eq, i_b] != gs.EQUALITY_TYPE.JOINT
             ):
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
                 i_con = qd.atomic_add(self.link_equalities.n_constraints_total[None], 1)
                 _n_rows, point0, point1, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
-                    i_b, i_e, dyn_state, dyn_info, rigid_info, rigid_config
+                    i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config
                 )
                 self.link_equalities.constraints.batch_idx[i_con] = i_b
-                self.link_equalities.constraints.equality_idx[i_con] = i_e
-                self.link_equalities.constraints.link_idx0[i_con] = dyn_info.equalities.eq_obj1id[i_e, i_b]
-                self.link_equalities.constraints.link_idx1[i_con] = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                self.link_equalities.constraints.equality_idx[i_con] = i_eq
+                self.link_equalities.constraints.link_idx0[i_con] = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+                self.link_equalities.constraints.link_idx1[i_con] = dyn_info.equalities.eq_obj2id[i_eq, i_b]
                 self.link_equalities.constraints.point0[i_con] = point0
                 self.link_equalities.constraints.point1[i_con] = point1
                 self.link_equalities.constraints.lin_dirs[i_con] = lin_dirs
@@ -7552,10 +7552,10 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
     ):
         i_b = self.contact_pairs.batch_idx[i_c]
         Jx = qd.Vector.zero(gs.qd_float, 3)
-        for i_s in range(2):
+        for i_side in range(2):
             i_l = self.contact_pairs.link_idx0[i_c]
             sign = 1.0
-            if i_s == 1:
+            if i_side == 1:
                 i_l = self.contact_pairs.link_idx1[i_c]
                 sign = -1.0
             Jx_link, _ = func_link_point_jacobian_product(

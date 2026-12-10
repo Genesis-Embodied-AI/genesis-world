@@ -756,7 +756,7 @@ class RaycastTarget:
         if self.meshes_aabb is not None:
             # The boxes of the meshes in the world, which the poses keep current, give the leaves of the trees as is
             kernel_build_instances_tree(
-                i_k_excluded=-1,
+                i_inst_excluded=-1,
                 instances_aabb_min=self.meshes_aabb[0],
                 instances_aabb_max=self.meshes_aabb[1],
                 bvh_state=self.tree_state,
