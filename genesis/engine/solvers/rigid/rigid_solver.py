@@ -3119,15 +3119,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
 
-        if self.n_geoms == 0:
-            return
-        if isinstance(geoms_idx, slice) and not range(*geoms_idx.indices(self.n_geoms)):
-            return
-        if isinstance(geoms_idx, (list, tuple, range)) and len(geoms_idx) == 0:
-            return
-        if isinstance(geoms_idx, np.ndarray) and geoms_idx.size == 0:
-            return
-        if isinstance(geoms_idx, torch.Tensor) and geoms_idx.numel() == 0:
+        if not self._has_selected_items((geoms_idx, self.n_geoms), batched=False):
             return
 
         self._write_geoms_friction(values, geoms_idx, name)
@@ -3151,8 +3143,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         values, geoms_idx, _ = self._sanitize_io_variables(
             values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
         )
-        if len(geoms_idx) == 0:
-            return
         kernel_set_info(geoms_idx, values, field)
 
     def set_geoms_friction(self, friction, geoms_idx=None):

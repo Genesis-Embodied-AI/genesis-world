@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from genesis.engine.render_context import ScopedRenderContext
     from genesis.engine.simulator import Simulator
     from genesis.options import Options
+    from genesis.typing import IndexType
 
 
 # The bits of an errno: those of an int32 without its sign bit, the flags being int32 kernel literals
@@ -596,6 +597,46 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     def _add_force_field(self, force_field: ForceField) -> None:
         self._force_fields.fields.append(force_field)
 
+    def _has_selected_items(
+        self,
+        *selections: tuple["IndexType | None", int],
+        envs_idx: "IndexType | None" = None,
+        batched: bool = True,
+    ) -> bool:
+        """
+        Return whether every selection axis names at least one item, without synchronizing the GPU.
+
+        Each entry of `selections` is an `(idx, size)` pair for one item axis. When `batched` holds in a parallelized
+        scene, `envs_idx` is checked against the environment axis as well. Device-resident boolean masks are treated as
+        non-empty to avoid reading their count back from the GPU.
+        """
+        axes = (*selections, (envs_idx, self.n_envs)) if batched and self.n_envs > 0 else selections
+        for idx, size in axes:
+            if size == 0:
+                return False
+            if idx is None or isinstance(idx, (int, np.integer)):
+                continue
+            if isinstance(idx, slice):
+                if not range(*idx.indices(size)):
+                    return False
+            elif isinstance(idx, range):
+                if len(idx) == 0:
+                    return False
+            elif isinstance(idx, (list, tuple)):
+                if len(idx) == 0:
+                    return False
+                if isinstance(idx[0], (list, tuple)) and len(idx[0]) == 0:
+                    return False
+                if isinstance(idx[0], bool) and not any(idx):
+                    return False
+            elif isinstance(idx, np.ndarray):
+                if idx.size == 0 or (idx.dtype == np.bool_ and not idx.any()):
+                    return False
+            elif isinstance(idx, torch.Tensor):
+                if idx.numel() == 0 or (idx.dtype == torch.bool and idx.device.type == "cpu" and not idx.any()):
+                    return False
+        return True
+
     def _sanitize_io_variables(
         self,
         tensor,
@@ -843,6 +884,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         every environment, or one row per environment (see '_sanitize_io_variables'). On Metal, the caller synchronizes
         the torch stream before the next kernel.
         """
+        if not self._has_selected_items((idx, n_items), envs_idx=envs_idx, batched=is_batched):
+            return
         n_envs = self.n_envs
         if gs.use_zerocopy:
             if n_envs == 0 and envs_idx is not None:
