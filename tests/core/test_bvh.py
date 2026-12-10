@@ -10,11 +10,11 @@ from genesis.engine.bvh import (
     BVHPackedTrees,
     BVHQueryResults,
     BVHTreeState,
-    build_bvh,
     build_packed_bvh,
     func_bvh_query_leaves,
     func_bvh_traverse,
     get_bvh_data,
+    kernel_build_bvh,
 )
 from genesis.utils.misc import qd_to_numpy
 
@@ -34,7 +34,7 @@ def bvh(n_leaves, n_trees, boxes_layout):
         leaves_max[:] = leaves_max[:, :1]
     bvh_state.leaves.aabbs_min.from_numpy(leaves_min)
     bvh_state.leaves.aabbs_max.from_numpy(leaves_max)
-    build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
+    kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
     return bvh_state, bvh_config
 
 

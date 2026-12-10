@@ -104,8 +104,8 @@ def func_group_rows_by_island_per_env(i_b: int, constraint_state: ConstraintStat
     The island of each row is resolved and the rows are listed in contiguous per-island ranges of rows_idx, so the
     per-island solve iterates its own rows. Every island's is_improved flag is then raised (see func_exit_decision in
     linesearch.py). The fill walks rows in index order, so each island's row list stays order-deterministic. The whole
-    pass is serial per env, folded into the per-env init loop of func_solve_init so the partition adds no kernel launch
-    of its own: its work is a few integer operations per row.
+    pass is serial per env, folded into the per-env init loop of kernel_solve_init so the partition adds no kernel
+    launch of its own: its work is a few integer operations per row.
     """
     n_islands = constraint_state.island.n_islands[i_b]
     n_rows = constraint_state.n_rows[i_b]
@@ -145,7 +145,7 @@ def func_group_rows_by_island_per_env(i_b: int, constraint_state: ConstraintStat
                 )
 
     # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
-    # the backward pass reads. It stands still from the seed on (see func_solve_init in solver.py).
+    # the backward pass reads. It stands still from the seed on (see kernel_solve_init in solver.py).
     for i_island in range(n_islands):
         is_awake = n_rows > 0
         if qd.static(rigid_config.use_hibernation):

@@ -538,7 +538,7 @@ class RigidConfig(Config):
     # Whether the shared-memory mass factor also solves the smooth acceleration against the factor it holds, after the
     # force passes, in place of func_compute_qacc. See its resolution in the rigid solver.
     enable_fused_smooth_acc_solve: bool = False
-    # Whether func_solve_init seeds the factor of every island with the tiled per-island kernels, else one env per
+    # Whether kernel_solve_init seeds the factor of every island with the tiled per-island kernels, else one env per
     # thread (see has_per_env_solve_seed). See its resolution in the rigid solver.
     enable_tiled_island_seed: bool = False
     # Whether the scene holds one dof-carrying kinematic tree, an env then forming one island at most, whose passes read
@@ -594,7 +594,7 @@ class RigidConfig(Config):
 
     @property
     def has_per_env_solve_seed(self) -> bool:
-        """Whether func_solve_init seeds the Newton factor, the gradient and the convergence test one env per thread.
+        """Whether kernel_solve_init seeds the Newton factor, the gradient and the convergence test one env per thread.
 
         It holds on GPU wherever the tiled seed is off or leaves the factor to the scalar dense Cholesky (see
         has_scalar_seed_factor). The decomposed arm then factors one env per thread at every iteration too, its tiled

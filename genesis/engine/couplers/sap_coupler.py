@@ -20,18 +20,18 @@ import genesis.utils.simt as su
 from genesis.constants import IntEnum
 from genesis.engine.bvh import (
     BVH_NODES,
+    BoxQuery,
     BVHLeaves,
     BVHQueryResults,
     BVHState,
-    BoxQuery,
     InstancesQuery,
-    build_bvh,
     build_packed_instances,
     func_aabb_intersects_aabb,
     func_bvh_query_leaves,
     func_bvh_traverse,
     get_bvh_data,
     get_meshes_trees,
+    kernel_build_bvh,
     kernel_build_instances_tree,
 )
 from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, ErrorCode
@@ -1847,7 +1847,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 fem_solver.fem_state, self.fem_surface_tet_bvh_state.leaves, fem_solver.fem_info
             )
         if self._has_fem_tet_contact:
-            build_bvh(
+            kernel_build_bvh(
                 self.fem_surface_tet_bvh_state,
                 self.fem_surface_tet_bvh_config,
                 eps=gs.EPS,

@@ -84,7 +84,7 @@ def _func_clear_jac_row(i_row: int, i_b: int, constraint_state: ConstraintState)
 
     Only the dofs of the support last recorded for row i_row are cleared, the row being zero elsewhere: every writer of
     a row records its support, and a cleared env records empty supports over zero rows (see
-    constraint_solver_kernel_clear).
+    kernel_constraint_solver_clear).
     """
     for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -327,9 +327,9 @@ class ConstraintSolver:
             return
 
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            reset_fn = constraint_solver_kernel_masked_reset
+            reset_fn = kernel_masked_constraint_solver_reset
         else:
-            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), constraint_solver_kernel_reset
+            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
         reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
@@ -368,9 +368,9 @@ class ConstraintSolver:
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            fn = constraint_solver_kernel_masked_clear
+            fn = kernel_masked_constraint_solver_clear
         else:
-            fn = constraint_solver_kernel_clear
+            fn = kernel_constraint_solver_clear
         fn(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
 
     def add_equality_constraints(self):
@@ -394,7 +394,7 @@ class ConstraintSolver:
 
     def resolve(self):
         """Solve the constraint forces, then update the accelerations and the contact forces from them."""
-        # func_solve_init is launched by each dispatch entrypoint (func_solve_body_monolith / func_solve_decomposed),
+        # kernel_solve_init is launched by each dispatch entrypoint (func_solve_body_monolith / func_solve_decomposed),
         # not here: only the entrypoint statically knows its arm, which determines whether the init factor/gradient is
         # done (monolith) or skipped (decomposed re-factors in-loop).
         func_solve_body(
@@ -638,7 +638,7 @@ def func_reset_warm_start_per_env(i_b: int, constraint_state: ConstraintState):
 
 @no_grad
 @qd.kernel(fastcache=True)
-def constraint_solver_kernel_reset(
+def kernel_constraint_solver_reset(
     envs_idx: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
@@ -649,7 +649,7 @@ def constraint_solver_kernel_reset(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def constraint_solver_kernel_masked_reset(
+def kernel_masked_constraint_solver_reset(
     envs_mask: qd.types.ndarray(), constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
@@ -660,7 +660,7 @@ def constraint_solver_kernel_masked_reset(
 
 @qd.func
 def func_clear_row_counts_per_env(i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo):
-    """Reset the constraint counts of env i_b (see constraint_solver_kernel_clear)."""
+    """Reset the constraint counts of env i_b (see kernel_constraint_solver_clear)."""
     constraint_state.n_rows[i_b] = 0
     constraint_state.n_rows_equality[i_b] = 0
     constraint_state.n_rows_frictionloss[i_b] = 0
@@ -669,7 +669,7 @@ def func_clear_row_counts_per_env(i_b: int, constraint_state: ConstraintState, r
 
 
 @qd.kernel(fastcache=True)
-def constraint_solver_kernel_clear(
+def kernel_constraint_solver_clear(
     envs_idx: qd.types.ndarray(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Clear the constraints of the given envs, every row of their Jacobian included (see _func_clear_jac_row)."""
@@ -694,10 +694,10 @@ def constraint_solver_kernel_clear(
 
 
 @qd.kernel(fastcache=True)
-def constraint_solver_kernel_masked_clear(
+def kernel_masked_constraint_solver_clear(
     envs_mask: qd.types.ndarray(), constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Clear the constraints of the envs the mask selects (see constraint_solver_kernel_clear)."""
+    """Clear the constraints of the envs the mask selects (see kernel_constraint_solver_clear)."""
     n_dofs = constraint_state.qacc_ws.shape[0]
     max_rows = constraint_state.jac.shape[0]
 
@@ -706,7 +706,7 @@ def constraint_solver_kernel_masked_clear(
         if envs_mask[i_b]:
             func_clear_row_counts_per_env(i_b, constraint_state, rigid_info)
 
-    # See constraint_solver_kernel_clear
+    # See kernel_constraint_solver_clear
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b in qd.ndrange(
         max_rows, envs_mask.shape[0], axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None)
@@ -1728,13 +1728,13 @@ def func_add_inequality_constraints(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    # Order the contacts deterministically BEFORE assembling the contact constraints below: the contact-constraint
-    # index i_c follows the logical contact order (contact_sort_idx), so fixing that order here makes both the solve
-    # order and get_contacts deterministic despite the racy atomic_add narrowphase layout. Done here rather than in the
-    # collider (which has no notion of constraints) or in func_solve_init (too late - contacts are consumed just below).
-    # The collider's compacted contact_sort_idx is sorted in place. The island partition of the env rides the same
-    # launch (see _func_sort_contacts_and_build_islands); the constraint grouping it feeds waits for the assembled
-    # constraints, in func_solve_init.
+    # Order the contacts deterministically BEFORE assembling the contact constraints below: the contact-constraint index
+    # i_c follows the logical contact order (contact_sort_idx), so fixing that order here makes both the solve order and
+    # get_contacts deterministic despite the racy atomic_add narrowphase layout. Done here rather than in the collider
+    # (which has no notion of constraints) or in kernel_solve_init (too late - contacts are consumed just below). The
+    # collider's compacted contact_sort_idx is sorted in place. The island partition of the env rides the same launch
+    # (see _func_sort_contacts_and_build_islands); the constraint grouping it feeds waits for the assembled constraints,
+    # in kernel_solve_init.
     _func_sort_contacts_and_build_islands(
         dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config
     )
@@ -2498,7 +2498,7 @@ def func_wrap_cone_hessian(
 ):
     """Add (is_removal=False) or remove (is_removal=True) the coupled elliptic-cone Hessian block of every improved
     env, a no-op unless the elliptic cone is active and is_enabled holds. is_enabled is a runtime value: the seed
-    passes it the arm flag write_L it takes at runtime (see func_solve_init).
+    passes it the arm flag write_L it takes at runtime (see kernel_solve_init).
 
     Bracketing the per-island tiled factor+solve, which reads nt_H without consuming it, with add then remove lets the
     cone ride the incrementally maintained nt_H: the current cone block is present while the factor reads nt_H, then
@@ -3735,7 +3735,7 @@ def func_hessian_and_cholesky_factor_direct(
     """Assemble and factor the Hessian block of every island still iterating, over the flat (env, island) grid.
 
     compute_envelope computes each island's structural skyline envelope before factoring; it is structural, so callers
-    set it once per step (func_solve_init) and leave it False for the per-iteration re-factorizations.
+    set it once per step (kernel_solve_init) and leave it False for the per-iteration re-factorizations.
     """
     _B = constraint_state.jac.shape[2]
 
@@ -5549,7 +5549,7 @@ def func_initialize_Ma(Ma: qd.Tensor, qacc: qd.Tensor, rigid_info: RigidInfo, ri
 
 
 @qd.kernel(fastcache=True)
-def func_solve_init(
+def kernel_solve_init(
     dyn_state: DynState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -5796,7 +5796,7 @@ def func_solve_iter_per_env(
 
         if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
             # Within a step jac, M and efc_D are fixed, so H = M + J.T diag(D active) J depends only on the active mask;
-            # the linesearch only moves qacc, never H. func_solve_init already seeded the factor (nt_H holds L for the
+            # the linesearch only moves qacc, never H. kernel_solve_init already seeded the factor (nt_H holds L for the
             # seed's active set, and update_constraint above set was_active to it), so every iteration maintains it
             # by a rank-1 update/downdate per row that flipped active, a degenerate downdate falling back to a direct
             # refactor of the island. The CPU skyline path also refactors an island directly where the flips outnumber
@@ -5832,7 +5832,7 @@ def func_solve_seed_per_env(
     """Seed the Newton solve of one env with its Hessian factor, its gradient, its first search direction and its
     convergence certificate.
 
-    func_solve_init runs it one env per thread, for both solve arms, where the solve is seeded per env (see
+    kernel_solve_init runs it one env per thread, for both solve arms, where the solve is seeded per env (see
     has_per_env_solve_seed in rigid/data.py). The Hessian block of the env is already assembled into nt_H where the
     tiled seed is on (see has_scalar_seed_factor), so only its factor remains to compute there.
     """
@@ -5848,7 +5848,7 @@ def func_solve_seed_per_env(
     for i_d in range(n_dofs):
         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
     if qd.static(not rigid_config.requires_grad and not rigid_config.enable_mujoco_compatibility):
-        # Certificate gating: see func_solve_init.
+        # Certificate gating: see kernel_solve_init.
         constraint_state.is_improved[i_b] = linesearch.func_exit_islands_serial_per_env(
             i_b, constraint_state, rigid_info, rigid_config, certify=True
         )
@@ -5871,7 +5871,7 @@ def func_solve_body_replay(dyn_state, constraint_state, dyn_info, rigid_info, ri
 
     The init factors the Hessian there, which is all the backward pass of the solve reads.
     """
-    func_solve_init(dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=True, write_L=True)
+    kernel_solve_init(dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=True, write_L=True)
 
 
 # The replay of a step restores the solution of the solve rather than searching for it again (see replayed_by)
@@ -5926,12 +5926,12 @@ def _kernel_solve_monolith(
     is_compatible=lambda *args, **kwargs: _get_config(*args, **kwargs).prefer_decomposed_solver != 1
 )
 def func_solve_body_monolith(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
-    # This entrypoint statically IS the monolith arm, so it owns its init: func_solve_init groups the rows by
+    # This entrypoint statically IS the monolith arm, so it owns its init: kernel_solve_init groups the rows by
     # island, factors (persisting L in nt_H for the incremental iterations) and seeds the gradient the packed-env body
     # consumes, then the solve kernel runs. Keeping the init inside the entrypoint (rather than in resolve, before the
     # dispatch) is what lets each arm declare its own init behavior - the dispatcher may run a different arm on the next
     # step during autotuning.
-    func_solve_init(dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=True)
+    kernel_solve_init(dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=True)
     _kernel_solve_monolith(dyn_state, constraint_state, rigid_info, rigid_config)
 
 

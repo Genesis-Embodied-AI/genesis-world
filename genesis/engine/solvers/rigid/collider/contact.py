@@ -173,7 +173,7 @@ def func_collider_reset_per_env(i_b: int, collider_state: ColliderState):
 
 @no_grad
 @qd.kernel(fastcache=True)
-def collider_kernel_reset(
+def kernel_collider_reset(
     envs_idx: qd.types.ndarray(),
     collider_state: ColliderState,
     rigid_config: qd.template(),
@@ -186,7 +186,7 @@ def collider_kernel_reset(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def collider_kernel_masked_reset(
+def kernel_masked_collider_reset(
     envs_mask: qd.types.ndarray(),
     is_first_time: qd.Tensor,
     contact_cache_normal: qd.Tensor,
@@ -398,7 +398,7 @@ def kernel_masked_collider_clear(
 
 
 @qd.kernel(fastcache=True)
-def collider_kernel_get_contacts(
+def kernel_collider_get_contacts(
     iout: qd.types.ndarray(),
     fout: qd.types.ndarray(),
     collider_state: ColliderState,
@@ -442,7 +442,7 @@ def collider_kernel_get_contacts(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def collider_kernel_get_contact_points_padded(
+def kernel_collider_get_contact_points_padded(
     iout: qd.types.ndarray(ndim=3),
     penetration: qd.types.ndarray(ndim=2),
     vout: qd.types.ndarray(ndim=4),
@@ -468,7 +468,7 @@ def collider_kernel_get_contact_points_padded(
 
 @no_grad
 @qd.kernel(fastcache=True)
-def collider_kernel_get_contact_forces_padded(
+def kernel_collider_get_contact_forces_padded(
     vout: qd.types.ndarray(ndim=4),
     collider_state: ColliderState,
     rigid_config: qd.template(),
@@ -2226,7 +2226,7 @@ def func_clamp_prune_contacts_coop(
 
 
 @qd.kernel(fastcache=True)
-def func_set_upstream_grad(
+def kernel_set_upstream_grad(
     dL_dposition: qd.types.ndarray(),
     dL_dnormal: qd.types.ndarray(),
     dL_dpenetration: qd.types.ndarray(),

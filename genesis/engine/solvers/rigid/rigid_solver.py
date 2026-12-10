@@ -124,8 +124,8 @@ from .abd.forward_dynamics import (
     kernel_refresh_invweight_and_meaninertia,
     kernel_update_acc,
     kernel_update_mass_mat,
-    update_qacc_from_qvel_delta,
-    update_qvel,
+    kernel_update_qacc_from_qvel_delta,
+    kernel_update_qvel,
 )
 from .abd.forward_kinematics import (
     func_forward_velocity,
@@ -1485,7 +1485,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 substep_status,
             )
-            update_qvel(self.dyn_state, self.rigid_info, self.rigid_config)
+            kernel_update_qvel(self.dyn_state, self.rigid_info, self.rigid_config)
         else:
             # The work before the constraint solve is captured as three graphs, since the compile time of a kernel grows
             # faster than its size while one more graph replay costs next to nothing. The collision detection takes a
@@ -1780,7 +1780,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if isinstance(self.sim.coupler, SAPCoupler):
             # The integration belongs to the substep, which recorded it (see 'substep')
             with untracked_launches():
-                update_qacc_from_qvel_delta(self.dyn_state, self.rigid_info, self.rigid_config)
+                kernel_update_qacc_from_qvel_delta(self.dyn_state, self.rigid_info, self.rigid_config)
                 kernel_step_2(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno)
         elif isinstance(self.sim.coupler, IPCCoupler):
             # If any rigid entity is coupled to IPC, perform rigid simulation in post-coupling phase.

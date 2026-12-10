@@ -40,16 +40,16 @@ from . import gjk, mpr, support_field
 from .broadphase import func_broad_phase
 from .constants import CCD_ALGORITHM_CODE
 from .contact import (
-    collider_kernel_get_contact_forces_padded,
-    collider_kernel_get_contact_points_padded,
-    collider_kernel_get_contacts,
-    collider_kernel_masked_reset,
-    collider_kernel_reset,
     func_clamp_prune_contacts,
     func_clamp_prune_contacts_coop,
-    func_set_upstream_grad,
     kernel_collider_clear,
+    kernel_collider_get_contact_forces_padded,
+    kernel_collider_get_contact_points_padded,
+    kernel_collider_get_contacts,
+    kernel_collider_reset,
     kernel_masked_collider_clear,
+    kernel_masked_collider_reset,
+    kernel_set_upstream_grad,
 )
 from .data import ColliderConfig, ColliderInfo, ColliderState, DiffContactInput, GJKInfo, GJKScratch, GJKState
 from .mpr import MPRInfo, MPRScratch, MPRState
@@ -58,10 +58,10 @@ from .narrowphase import (
     func_narrow_phase_any_vs_terrain,
     func_narrow_phase_convex_specializations,
     func_narrow_phase_convex_vs_convex,
-    func_narrow_phase_diff_convex_vs_convex,
     func_narrow_phase_nonconvex_vs_nonterrain,
     func_narrowphase_contact0,
     func_narrowphase_multicontact,
+    kernel_narrow_phase_diff_convex_vs_convex,
 )
 from .support_field import SupportFieldInfo
 
@@ -692,7 +692,7 @@ class Collider:
             # Minkowski difference. A sphere or ellipsoid has no flat facet, so a pair of them yields an everywhere
             # smoothly curved Minkowski boundary on which EPA never converges, and no contact is ever generated: the
             # bodies silently tunnel. Faceted partners (box, mesh) and the analytical plane branch are unaffected, and
-            # an analytic detection is rebuilt by rerunning it (see func_narrow_phase_diff_convex_vs_convex).
+            # an analytic detection is rebuilt by rerunning it (see kernel_narrow_phase_diff_convex_vs_convex).
             is_smooth_a = (valid_type_a == gs.GEOM_TYPE.SPHERE) | (valid_type_a == gs.GEOM_TYPE.ELLIPSOID)
             is_smooth_b = (valid_type_b == gs.GEOM_TYPE.SPHERE) | (valid_type_b == gs.GEOM_TYPE.ELLIPSOID)
             is_sphere_sphere = (valid_type_a == gs.GEOM_TYPE.SPHERE) & (valid_type_b == gs.GEOM_TYPE.SPHERE)
@@ -879,7 +879,7 @@ class Collider:
         if is_bool_mask:
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-            collider_kernel_masked_reset(
+            kernel_masked_collider_reset(
                 envs_idx,
                 self.collider_state.is_first_time,
                 self.collider_state.contact_cache.normal,
@@ -888,7 +888,7 @@ class Collider:
             )
             return
         envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        collider_kernel_reset(envs_idx, self.collider_state, self._solver.rigid_config)
+        kernel_collider_reset(envs_idx, self.collider_state, self._solver.rigid_config)
 
     # What it writes is no result, until the next detection or step computes it anew
     @scoped_kind(DataKind.SCRATCH)
@@ -1028,7 +1028,7 @@ class Collider:
                     vout = torch.zeros((2, nb, capacity, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
-                    collider_kernel_get_contact_points_padded(
+                    kernel_collider_get_contact_points_padded(
                         iout, penetration, vout, self.collider_state, self._solver.rigid_config
                     )
                     fields = (*iout.unbind(0), penetration, *vout.unbind(0))
@@ -1036,7 +1036,7 @@ class Collider:
                     vout = torch.zeros((len(keys), nb, capacity, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
-                    collider_kernel_get_contact_forces_padded(vout, self.collider_state, self._solver.rigid_config)
+                    kernel_collider_get_contact_forces_padded(vout, self.collider_state, self._solver.rigid_config)
                     fields = vout.unbind(0)
                 if gs.backend == gs.metal:
                     qd.sync()
@@ -1109,7 +1109,7 @@ class Collider:
 
         # Copy contact data
         if n_contacts_max > 0:
-            collider_kernel_get_contacts(iout, fout, self.collider_state, self._solver.rigid_config, dense)
+            kernel_collider_get_contacts(iout, fout, self.collider_state, self._solver.rigid_config, dense)
 
         # Build structured view (no copy)
         if dense:
@@ -1202,11 +1202,11 @@ class Collider:
         return contact_data
 
     def backward(self, dL_dposition, dL_dnormal, dL_dpenetration):
-        func_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)
+        kernel_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)
         self.backward_narrowphase()
 
     def backward_narrowphase(self):
-        func_narrow_phase_diff_convex_vs_convex.grad(
+        kernel_narrow_phase_diff_convex_vs_convex.grad(
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,

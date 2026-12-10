@@ -533,7 +533,7 @@ def test_contact_detection_jacobian():
 def test_constraint_solver_backward(monkeypatch):
     # Engine modules resolve gs dtypes at import time, which requires gs.init: import after initialization
     from genesis.engine.solvers.rigid.abd.misc import FORWARD_STATUS
-    from genesis.engine.solvers.rigid.constraint.solver import func_solve_body, func_solve_init
+    from genesis.engine.solvers.rigid.constraint.solver import func_solve_body, kernel_solve_init
     from genesis.engine.solvers.rigid.rigid_solver import kernel_step_1
 
     # fp64 is required: the parameter-side inputs (aref, efc_D, jac, mass) move the loss by far less than its own
@@ -591,7 +591,7 @@ def test_constraint_solver_backward(monkeypatch):
     franka.set_qpos([-1.0124, 1.5559, 1.3662, -1.6878, -1.5799, 1.7757, 1.4602, 0.04, 0.04])
 
     def constraint_solver_resolve():
-        func_solve_init(
+        kernel_solve_init(
             rigid_solver.dyn_state,
             constraint_solver.constraint_state,
             rigid_solver.rigid_info,

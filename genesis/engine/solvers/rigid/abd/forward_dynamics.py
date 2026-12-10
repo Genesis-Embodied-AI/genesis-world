@@ -43,7 +43,7 @@ from .misc import (
 
 
 @qd.kernel(fastcache=True)
-def update_qacc_from_qvel_delta(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def kernel_update_qacc_from_qvel_delta(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.acc))):
         is_awake = True
@@ -57,7 +57,7 @@ def update_qacc_from_qvel_delta(dyn_state: DynState, rigid_info: RigidInfo, rigi
 
 
 @qd.kernel(fastcache=True)
-def update_qvel(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
+def kernel_update_qvel(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.vel.shape, axes=qd.static(eoa(dyn_state.dofs.vel_prev))):
         is_awake = True

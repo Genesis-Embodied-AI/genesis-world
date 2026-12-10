@@ -623,7 +623,7 @@ def func_build_bvh(
 
 
 @qd.kernel(fastcache=True)
-def build_bvh(bvh_state: BVHState, bvh_config: qd.template(), eps: float, node_fit: qd.template()):
+def kernel_build_bvh(bvh_state: BVHState, bvh_config: qd.template(), eps: float, node_fit: qd.template()):
     """Build every tree of the set from the boxes of its leaves, and the data of its nodes that `node_fit` fits.
 
     The kernel runs func_build_bvh for a caller outside a kernel.
@@ -665,7 +665,7 @@ def build_packed_bvh(
         # The boxes come in the dtype of their source, which a device without double precision cannot copy from
         bvh_state.leaves.aabbs_min.from_numpy(np.stack([trees_aabb_min[i_t] for i_t in trees_idx], dtype=gs.np_float))
         bvh_state.leaves.aabbs_max.from_numpy(np.stack([trees_aabb_max[i_t] for i_t in trees_idx], dtype=gs.np_float))
-        build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
+        kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
         # The nodes and the leaves of each tree, its rows first, the children of a packed node being absolute
         tree_left = qd_to_numpy(bvh_state.tree.nodes_left, transpose=True).T
         tree_right = qd_to_numpy(bvh_state.tree.nodes_right, transpose=True).T

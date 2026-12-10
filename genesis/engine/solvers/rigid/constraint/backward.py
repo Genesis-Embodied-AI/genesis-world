@@ -239,7 +239,7 @@ def kernel_accumulate_constraint_solver_grads(
     """Fold the constraint-solver adjoint outputs into the autodiff grad fields:
     dyn_state.dofs.qf_smooth.grad += constraint_state.dL_dforce
     rigid_info.mass_mat.grad      += constraint_state.dL_dM
-    The solve reads its smooth force from qf_smooth (see func_solve_init), so its gradient lands there.
+    The solve reads its smooth force from qf_smooth (see kernel_solve_init), so its gradient lands there.
     """
     _B = dyn_state.dofs.qf_smooth.shape[1]
     n_dofs = dyn_state.dofs.qf_smooth.shape[0]

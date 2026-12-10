@@ -4476,7 +4476,7 @@ def func_convex_convex_contact(
             if qd.static(rigid_config.requires_grad):
                 # The differentiable narrowphase replays the detection from the geom poses, and a perturbed one from
                 # contact 0 of the pair, which needs the discrete choices of the forward pass (see
-                # func_narrow_phase_diff_convex_vs_convex)
+                # kernel_narrow_phase_diff_convex_vs_convex)
                 if is_analytic and i_c_added >= 0:
                     collider_state.diff_contact_input.geom_a[i_c_added, i_b] = i_ga
                     collider_state.diff_contact_input.geom_b[i_c_added, i_b] = i_gb
@@ -5729,7 +5729,7 @@ def func_narrow_phase_convex_vs_convex(
 
 
 @qd.kernel(fastcache=True)
-def func_narrow_phase_diff_convex_vs_convex(
+def kernel_narrow_phase_diff_convex_vs_convex(
     dyn_state: DynState,
     collider_state: ColliderState,
     mpr_state: MPRState,
