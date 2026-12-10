@@ -36,7 +36,7 @@ from torch.autograd.graph import increment_version
 from quadrants.lang import impl
 
 import genesis as gs
-from genesis.engine.state_change import no_read_guard, recorded_cleanings, untracked_launches
+from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recorded_cleanings, untracked_launches
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
@@ -167,9 +167,7 @@ class RolloutGraph:
         """
         if self._is_calling:
             return method(owner, *args, **kwargs)
-        if not differentiable and any(
-            isinstance(value, torch.Tensor) and value.requires_grad for value in (*args, *kwargs.values())
-        ):
+        if not differentiable and has_tracked_tensor((*args, *kwargs.values())):
             gs.raise_exception("Gradients with respect to this input are not supported.")
         if self._recorder is None:
             self._recorder = LaunchRecorder()

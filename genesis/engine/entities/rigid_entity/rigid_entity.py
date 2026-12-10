@@ -3180,14 +3180,114 @@ class RigidEntity(KinematicEntity):
 
         self._solver.set_geoms_friction_ratio(geoms_friction_ratio, geoms_idx, envs_idx)
 
+    @gs.assert_built
+    def set_geoms_friction(self, friction, geoms_idx_local=None):
+        """
+        Set the sliding friction coefficient of the given geoms.
+
+        Parameters
+        ----------
+        friction : float | array_like, shape (n_geoms,)
+            The sliding friction coefficient of each geom, in [1e-2, 5.0] for simulation stability.
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are considered. Defaults to None.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        self._solver.set_geoms_friction(friction, geoms_idx)
+
+    @gs.assert_built
+    def get_geoms_friction(self, geoms_idx_local=None):
+        """
+        Get the sliding friction coefficient of the given geoms.
+
+        Parameters
+        ----------
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are returned. Defaults to None.
+
+        Returns
+        -------
+        friction : torch.Tensor, shape (n_geoms,)
+            The sliding friction coefficient of each geom.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        return self._solver.get_geoms_friction(geoms_idx)
+
+    @gs.assert_built
+    def set_geoms_friction_torsional(self, friction_torsional, geoms_idx_local=None):
+        """
+        Set the torsional friction coefficient of the given geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_torsional : float | array_like, shape (n_geoms,)
+            The torsional friction coefficient of each geom, non-negative.
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are considered. Defaults to None.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        self._solver.set_geoms_friction_torsional(friction_torsional, geoms_idx)
+
+    @gs.assert_built
+    def get_geoms_friction_torsional(self, geoms_idx_local=None):
+        """
+        Get the torsional friction coefficient of the given geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are returned. Defaults to None.
+
+        Returns
+        -------
+        friction_torsional : torch.Tensor, shape (n_geoms,)
+            The torsional friction coefficient of each geom.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        return self._solver.get_geoms_friction_torsional(geoms_idx)
+
+    @gs.assert_built
+    def set_geoms_friction_rolling(self, friction_rolling, geoms_idx_local=None):
+        """
+        Set the rolling friction coefficient of the given geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | array_like, shape (n_geoms,)
+            The rolling friction coefficient of each geom, non-negative.
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are considered. Defaults to None.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        self._solver.set_geoms_friction_rolling(friction_rolling, geoms_idx)
+
+    @gs.assert_built
+    def get_geoms_friction_rolling(self, geoms_idx_local=None):
+        """
+        Get the rolling friction coefficient of the given geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        geoms_idx_local : None | array_like, optional
+            The local indices of the geoms. If None, all geoms are returned. Defaults to None.
+
+        Returns
+        -------
+        friction_rolling : torch.Tensor, shape (n_geoms,)
+            The rolling friction coefficient of each geom.
+        """
+        geoms_idx = self._get_global_idx(geoms_idx_local, self.n_geoms, self._geom_start, unsafe=True)
+        return self._solver.get_geoms_friction_rolling(geoms_idx)
+
+    @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the sliding friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
         The friction coefficient associated with a pair of geometries in contact is defined as the maximum between
-        their respective values, so one must be careful the set the friction coefficient properly for both of them.
+        their respective values, so one must be careful to set the friction coefficient properly for both of them.
 
         Warning
         -------
@@ -3195,19 +3295,19 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction : float
+        friction : float | torch.Tensor
             The friction coefficient to set.
         """
-
         if friction < 1e-2 or friction > 5.0:
             gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
 
-        for link in self._links:
-            link.set_friction(friction)
+        if self.n_geoms > 0:
+            self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the torsional friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
@@ -3217,18 +3317,19 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction_torsional : float
+        friction_torsional : float | torch.Tensor
             The torsional friction coefficient to set.
         """
         if friction_torsional < 0:
             gs.raise_exception("`friction_torsional` must be non-negative.")
 
-        for link in self._links:
-            link.set_friction_torsional(friction_torsional)
+        if self.n_geoms > 0:
+            self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
 
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the rolling friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
@@ -3238,14 +3339,14 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction_rolling : float
+        friction_rolling : float | torch.Tensor
             The rolling friction coefficient to set.
         """
         if friction_rolling < 0:
             gs.raise_exception("`friction_rolling` must be non-negative.")
 
-        for link in self._links:
-            link.set_friction_rolling(friction_rolling)
+        if self.n_geoms > 0:
+            self._solver.set_geoms_friction_rolling(friction_rolling, slice(self.geom_start, self.geom_end))
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- mass / inertia -----------------------------------
