@@ -2871,6 +2871,14 @@ def func_packed_tile_pos(i: int, j: int, tile_size: qd.template(), max_dofs: qd.
 
 
 @qd.func
+def func_next_cholesky_shift(diag_shift: float, n: int, eps: float) -> float:
+    """Next relative diagonal shift after a Cholesky pivot breakdown (0 -> 4 * n * eps, then x16 per retry)."""
+    SHIFT_BASE = qd.static(4.0)
+    SHIFT_GROWTH = qd.static(16.0)
+    return SHIFT_BASE * gs.qd_float(n) * eps if diag_shift == 0.0 else diag_shift * SHIFT_GROWTH
+
+
+@qd.func
 def func_island_assemble_factor_solve_tiled(
     i_b: int,
     i_island: int,
@@ -2924,11 +2932,9 @@ def func_island_assemble_factor_solve_tiled(
         i_d_start = constraint_state.island.dof_id[dof_base, i_b]
         is_contiguous = constraint_state.island.dof_id[dof_base + n - 1, i_b] == i_d_start + n - 1
 
-    # Flooring a cancelled Cholesky pivot alone amplifies off-diagonal cancellation error across subsequent columns and
-    # can overflow float32 to inf/NaN. Retry with a growing relative diagonal shift (H + shift * diag(H)) whenever any
-    # pivot hits the floor so the factored block stays SPD and every entry stays bounded by sqrt((1 + shift) * H_ii).
-    SHIFT_BASE = qd.static(4.0)
-    SHIFT_GROWTH = qd.static(16.0)
+    # Retry with a growing relative diagonal shift (H + shift * diag(H)) whenever any Cholesky pivot cancels below
+    # EPS * max(H_ii, EPS), discarding the partial factor rather than flooring pivots, so every accepted L is an exact
+    # SPD Cholesky factor with |L_ij| <= sqrt((1 + shift) * H_ii).
     MAX_RETRIES = qd.static(6)
 
     # The island's gathered DOFs are ascending, so the block is contiguous iff first and last span exactly n indices.
@@ -2995,12 +3001,12 @@ def func_island_assemble_factor_solve_tiled(
                         for i_col in range(T):
                             v = sh_L[kj_tile_row : kj_tile_row + k_n, i_col]
                             L_kk -= qd.outer(v, v)
-                    # Floored relative to the row's original diagonal; see the tiled factor's floor comment.
+                    # Reject any pivot below EPS * max(H_ii, EPS) and retry with a larger diagonal shift (no flooring).
                     diag_orig = gs.qd_float(1.0)
                     if tid < k_n:
                         diag_orig = sh_L[k_tile_row + tid, tid]
-                    floor_val = EPS * qd.max(diag_orig, EPS)
-                    L_kk.cholesky_(floor_val)
+                    pivot_tol = EPS * qd.max(diag_orig, EPS)
+                    L_kk.cholesky_(gs.qd_float(0.0))
                     for i_blk in range(k_blk + 1, N_BLOCKS):
                         i_blk_lo = i_blk * T
                         i_n = qd.min(i_blk_lo + T, n) - i_blk_lo
@@ -3017,14 +3023,11 @@ def func_island_assemble_factor_solve_tiled(
                         L_kk.solve_triangular_(L_ik)
                         sh_L[ik_tile_row : ik_tile_row + i_n, 0:k_n] = L_ik
                     sh_L[k_tile_row : k_tile_row + k_n, 0:k_n] = L_kk
-                    if tid < k_n and not (sh_L[k_tile_row + tid, tid] > qd.sqrt(floor_val) * (1.0 + EPS)):
+                    if tid < k_n and not (sh_L[k_tile_row + tid, tid] > qd.sqrt(pivot_tol)):
                         is_indefinite = True
 
                 if qd.simt.subgroup.any_true_tiled(is_indefinite, LOG2_T) != 0:
-                    if diag_shift == 0.0:
-                        diag_shift = SHIFT_BASE * gs.qd_float(n) * EPS
-                    else:
-                        diag_shift = diag_shift * SHIFT_GROWTH
+                    diag_shift = func_next_cholesky_shift(diag_shift, n, EPS)
                     qd.simt.block.sync()
                 else:
                     is_factored = True
@@ -3159,12 +3162,12 @@ def func_island_assemble_factor_solve_tiled(
                             if tid < k_n:
                                 v = constraint_state.nt_H[i_b, k_d_row, j_d]
                             L_kk -= qd.outer(v, v)
-                    # Floored relative to the row's original diagonal; see the tiled factor's floor comment.
+                    # Reject any pivot below EPS * max(H_ii, EPS) and retry with a larger diagonal shift (no flooring).
                     diag_orig = gs.qd_float(1.0)
                     if tid < k_n:
                         diag_orig = constraint_state.nt_H[i_b, k_d_row, k_d_row]
-                    floor_val = EPS * qd.max(diag_orig, EPS)
-                    L_kk.cholesky_(floor_val)
+                    pivot_tol = EPS * qd.max(diag_orig, EPS)
+                    L_kk.cholesky_(gs.qd_float(0.0))
                     # Every column of block k_blk lies inside the island, k_blk coming before i_blk.
                     for i_blk in range(k_blk + 1, N_BLOCKS):
                         i_blk_lo = i_blk * T
@@ -3212,16 +3215,13 @@ def func_island_assemble_factor_solve_tiled(
                                     constraint_state.island.dof_id, dof_base + k_blk_lo + j, dof_base, dof_range, i_b
                                 )
                                 constraint_state.nt_H[i_b, k_d_row, k_d_col] = L_kk.r[j]
-                        if not (constraint_state.nt_H[i_b, k_d_row, k_d_row] > qd.sqrt(floor_val) * (1.0 + EPS)):
+                        if not (constraint_state.nt_H[i_b, k_d_row, k_d_row] > qd.sqrt(pivot_tol)):
                             is_indefinite = True
                 if qd.simt.subgroup.any_true_tiled(is_indefinite, LOG2_T) != 0:
-                    if diag_shift == 0.0:
-                        diag_shift = SHIFT_BASE * gs.qd_float(n) * EPS
-                    else:
-                        diag_shift = diag_shift * SHIFT_GROWTH
+                    diag_shift = func_next_cholesky_shift(diag_shift, n, EPS)
                 else:
                     is_factored = True
-        if tid == 0:
+        if write_L and tid == 0:
             constraint_state.island.is_factor_shifted[i_island, i_b] = diag_shift > 0.0
         qd.simt.block.sync()
 
@@ -3745,7 +3745,7 @@ def func_cholesky_factor_direct_batch(
     rigid_config: qd.template(),
 ) -> bool:
     """Compute the Cholesky factorization L of the Hessian block H = L @ L.T of island i_island in place, at its
-    global DOF rows/cols of nt_H[i_b], returning whether any pivot hit the relative floor.
+    global DOF rows/cols of nt_H[i_b], returning whether any pivot cancelled below the breakdown threshold.
 
     Beware the Hessian matrix is re-purposed to store its Cholesky factorization to spare memory resources. Only
     the lower triangular part is updated, because the Hessian matrix is symmetric. A single-island scene indexes its
@@ -3765,40 +3765,45 @@ def func_cholesky_factor_direct_batch(
     # within the envelope, so a large island factors as a band instead of densely.
     is_indefinite = False
     for i_d in range(n):
-        i_dg = i_d
-        if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
-            i_dg = constraint_state.island.dof_id[dof_base + i_d, i_b]
-        i_start = constraint_state.island.dof_env_start_local[dof_base + i_d, i_b]
-        hess_diag = constraint_state.nt_H[i_b, i_dg, i_dg] * (1.0 + diag_shift)
-        tmp = hess_diag
-        for j_d in range(i_start, i_d):
-            j_dg = j_d
+        if not is_indefinite:
+            i_dg = i_d
             if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
-                j_dg = constraint_state.island.dof_id[dof_base + j_d, i_b]
-            tmp = tmp - constraint_state.nt_H[i_b, i_dg, j_dg] ** 2
-        # Floored relative to the row's original diagonal; see func_island_assemble_factor_solve_tiled for the retry
-        floor_val = EPS * qd.max(hess_diag, EPS)
-        if not (tmp > floor_val):
-            is_indefinite = True
-        constraint_state.nt_H[i_b, i_dg, i_dg] = qd.sqrt(qd.max(tmp, floor_val))
-        inv = 1.0 / constraint_state.nt_H[i_b, i_dg, i_dg]
-        # Only rows whose envelope reaches column i_d can be nonzero there
-        j_d_end = n
-        if qd.static(rigid_config.sparse_solve):
-            j_d_end = constraint_state.island.dof_env_col_end[dof_base + i_d, i_b] + 1
-        for j_d in range(i_d + 1, j_d_end):
-            j_start = constraint_state.island.dof_env_start_local[dof_base + j_d, i_b]
-            if j_start <= i_d:
+                i_dg = constraint_state.island.dof_id[dof_base + i_d, i_b]
+            i_start = constraint_state.island.dof_env_start_local[dof_base + i_d, i_b]
+            hess_diag = constraint_state.nt_H[i_b, i_dg, i_dg] * (1.0 + diag_shift)
+            tmp = hess_diag
+            for j_d in range(i_start, i_d):
                 j_dg = j_d
                 if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
                     j_dg = constraint_state.island.dof_id[dof_base + j_d, i_b]
-                dot = gs.qd_float(0.0)
-                for k_d in range(qd.max(i_start, j_start), i_d):
-                    k_dg = k_d
-                    if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
-                        k_dg = constraint_state.island.dof_id[dof_base + k_d, i_b]
-                    dot = dot + (constraint_state.nt_H[i_b, j_dg, k_dg] * constraint_state.nt_H[i_b, i_dg, k_dg])
-                constraint_state.nt_H[i_b, j_dg, i_dg] = (constraint_state.nt_H[i_b, j_dg, i_dg] - dot) * inv
+                tmp = tmp - constraint_state.nt_H[i_b, i_dg, j_dg] ** 2
+            # Abort without flooring when a pivot cancels below EPS * max(H_ii, EPS); the caller retries with a shift.
+            pivot_tol = EPS * qd.max(hess_diag, EPS)
+            if not (tmp > pivot_tol):
+                is_indefinite = True
+            if not is_indefinite:
+                diag_val = qd.sqrt(tmp)
+                constraint_state.nt_H[i_b, i_dg, i_dg] = diag_val
+                inv = 1.0 / diag_val
+                # Only rows whose envelope reaches column i_d can be nonzero there
+                j_d_end = n
+                if qd.static(rigid_config.sparse_solve):
+                    j_d_end = constraint_state.island.dof_env_col_end[dof_base + i_d, i_b] + 1
+                for j_d in range(i_d + 1, j_d_end):
+                    j_start = constraint_state.island.dof_env_start_local[dof_base + j_d, i_b]
+                    if j_start <= i_d:
+                        j_dg = j_d
+                        if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
+                            j_dg = constraint_state.island.dof_id[dof_base + j_d, i_b]
+                        dot = gs.qd_float(0.0)
+                        for k_d in range(qd.max(i_start, j_start), i_d):
+                            k_dg = k_d
+                            if qd.static(not rigid_config.is_single_island or rigid_config.sparse_solve):
+                                k_dg = constraint_state.island.dof_id[dof_base + k_d, i_b]
+                            dot = dot + (
+                                constraint_state.nt_H[i_b, j_dg, k_dg] * constraint_state.nt_H[i_b, i_dg, k_dg]
+                            )
+                        constraint_state.nt_H[i_b, j_dg, i_dg] = (constraint_state.nt_H[i_b, j_dg, i_dg] - dot) * inv
     return is_indefinite
 
 
@@ -3815,8 +3820,6 @@ def func_hessian_and_cholesky_factor_direct_island(
     """Assemble and factor one island's Hessian block, retrying with a growing relative diagonal shift on pivot
     cancellation (see func_island_assemble_factor_solve_tiled)."""
     EPS = rigid_info.EPS[None]
-    SHIFT_BASE = qd.static(4.0)
-    SHIFT_GROWTH = qd.static(16.0)
     MAX_RETRIES = qd.static(6)
     n = constraint_state.island.dof_slices.n[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
@@ -3846,10 +3849,8 @@ def func_hessian_and_cholesky_factor_direct_island(
             )
             if not is_indefinite:
                 is_factored = True
-            elif diag_shift == 0.0:
-                diag_shift = SHIFT_BASE * gs.qd_float(n) * EPS
             else:
-                diag_shift = diag_shift * SHIFT_GROWTH
+                diag_shift = func_next_cholesky_shift(diag_shift, n, EPS)
     constraint_state.island.is_factor_shifted[i_island, i_b] = diag_shift > 0.0
 
 
@@ -4433,8 +4434,7 @@ def func_factor_island_incremental_or_direct(
 @qd.func
 def func_hessian_and_cholesky_factor_incremental_batch(
     i_b: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
-) -> bool:
-    is_degenerated = False
+):
     if qd.static(rigid_config.enable_elliptic_friction and rigid_config.backend != gs.cpu):
         # The elliptic cone rides the incremental factor via a per-iteration block update backed by cone_prev_jaref,
         # which only the CPU backend allocates; a GPU scalar factor here instead rebuilds with the cone baked in each
@@ -4462,6 +4462,8 @@ def func_hessian_and_cholesky_factor_incremental_batch(
             if not is_degenerated:
                 if func_cone_rank_update_whole_env(i_b, constraint_state, rigid_info, rigid_config):
                     is_degenerated = True
+        if is_degenerated:
+            func_hessian_and_cholesky_factor_direct_island(i_b, 0, constraint_state, rigid_info, rigid_config)
     else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
         # dof list, then of its middle-zone cone blocks, refactored directly where a downdate went indefinite or where
@@ -4483,7 +4485,6 @@ def func_hessian_and_cholesky_factor_incremental_batch(
                     func_hessian_and_cholesky_factor_direct_island(
                         i_b, i_island, constraint_state, rigid_info, rigid_config
                     )
-    return is_degenerated
 
 
 # ======================================== Cholesky Factorization and Solving =========================================
@@ -5995,11 +5996,7 @@ def func_solve_iter(
                             i_b, i_island, constraint_state, rigid_info, rigid_config
                         )
             else:
-                is_degenerated = func_hessian_and_cholesky_factor_incremental_batch(
-                    i_b, constraint_state, rigid_info, rigid_config
-                )
-                if is_degenerated:
-                    func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
+                func_hessian_and_cholesky_factor_incremental_batch(i_b, constraint_state, rigid_info, rigid_config)
 
         func_update_gradient_batch(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
 

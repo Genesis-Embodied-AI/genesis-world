@@ -907,7 +907,7 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
         # Pinned to ~3.4x the worst measured fp32 Newton residual (2.95e-3 on GPU convex, <5e-4 elsewhere) at default
         # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
         assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
-        assert (chain.links[-1].get_pos()[:, 2] >= TIP_HALF_Z - 1e-3).all()
+        assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
 
 
 @pytest.mark.slow  # ~250s
