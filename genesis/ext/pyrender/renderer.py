@@ -264,26 +264,26 @@ class Renderer:
             is_env_stacked = False
 
         retval_list = None
-        for i_e in envs_idx:
+        for i_b in envs_idx:
             # The shadow texture lives on the light, so one map serves every renderer of the scene (the viewer window
             # and each camera): it is rendered again once the scene changed, or another environment or kind of view is
             # drawn. The pass draws the meshes of the kind of view drawn alone, in fill mode whatever the flags, so that
             # a debug view and a view of the scene as it looks each cast the shadows of what they show.
             if not flags & (RenderFlags.SEG | RenderFlags.DEPTH_ONLY | RenderFlags.NORMAL):
-                shadow_map_revision = (scene.revision, i_e, self.jit.view)
+                shadow_map_revision = (scene.revision, i_b, self.jit.view)
                 for light_node in scene.light_nodes:
                     light = light_node.light
                     if flags & light.shadow_flag and light.shadow_map_revision != shadow_map_revision:
-                        self._shadow_mapping_pass(light_node, flags, env_idx=i_e)
+                        self._shadow_mapping_pass(light_node, flags, env_idx=i_b)
                         glBindFramebuffer(GL_FRAMEBUFFER, 0)
                         light.shadow_map_revision = shadow_map_revision
 
             if isinstance(scene.main_camera_node.camera, FisheyeCamera):
-                self._fisheye_pass(scene, flags, seg_node_map, env_idx=i_e)
+                self._fisheye_pass(scene, flags, seg_node_map, env_idx=i_b)
             else:
                 if flags & RenderFlags.REFLECTIVE_FLOOR:
-                    self._floor_pass(scene, flags, env_idx=i_e)
-                self._forward_pass(scene, flags, seg_node_map=seg_node_map, env_idx=i_e)
+                    self._floor_pass(scene, flags, env_idx=i_b)
+                self._forward_pass(scene, flags, seg_node_map=seg_node_map, env_idx=i_b)
 
             if flags & RenderFlags.OFFSCREEN:
                 retval = self._read_main_framebuffer(scene, flags)
@@ -295,7 +295,7 @@ class Renderer:
 
             # The normals are drawn over the image after it is read, so they show on screen alone
             if normal_flags:
-                self._normal_pass(scene, (flags & ~RenderFlags.REFLECTIVE_FLOOR) | normal_flags, env_idx=i_e)
+                self._normal_pass(scene, (flags & ~RenderFlags.REFLECTIVE_FLOOR) | normal_flags, env_idx=i_b)
 
         if retval_list is None:
             return

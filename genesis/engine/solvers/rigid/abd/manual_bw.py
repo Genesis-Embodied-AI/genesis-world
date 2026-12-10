@@ -104,7 +104,7 @@ def func_forward_kinematics_link_bw(
             g_quat_in_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, gq_out)
             rotvec_grad = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, g_qloc)
             angle_grad = axis[0] * rotvec_grad[0] + axis[1] * rotvec_grad[1] + axis[2] * rotvec_grad[2]
-            # The forward also publishes the angle as dofs.pos[dof_start] = qpos - qpos0, whose grad (accumulated by the
+            # The forward also publishes the angle as dofs.pos[i_d_start] = qpos - qpos0, whose grad (accumulated by the
             # force-stage reverses) folds back linearly.
             rigid_info.qpos.grad[i_q_start, i_b] = (
                 rigid_info.qpos.grad[i_q_start, i_b] + angle_grad + dyn_state.dofs.pos.grad[i_d_start, i_b]
@@ -127,7 +127,7 @@ def func_forward_kinematics_link_bw(
             xaxis = gu.qd_transform_by_quat(axis, quat_in)
             # pos_out = pos_in + xaxis * displacement, quat_out = quat_in
             displacement_grad = xaxis[0] * g_pos[0] + xaxis[1] * g_pos[1] + xaxis[2] * g_pos[2]
-            # The forward also publishes the displacement as dofs.pos[dof_start] = qpos - qpos0, whose grad (accumulated
+            # The forward also publishes the displacement as dofs.pos[i_d_start] = qpos - qpos0, whose grad (accumulated
             # by the force-stage reverses) folds back linearly.
             rigid_info.qpos.grad[i_q_start, i_b] = (
                 rigid_info.qpos.grad[i_q_start, i_b] + displacement_grad + dyn_state.dofs.pos.grad[i_d_start, i_b]
@@ -153,7 +153,7 @@ def func_forward_kinematics_link_bw(
             g_quat = g_quat_in
 
         elif joint_type == gs.JOINT_TYPE.SPHERICAL:
-            # qloc = qpos[q_start:q_start+4] (direct), quat_out = quat_mul(quat_in, qloc).
+            # qloc = qpos[i_q_start:i_q_start+4] (direct), quat_out = quat_mul(quat_in, qloc).
             # axis defaults to [0,0,1] (xaxis = transform(axis, quat_in)).
             axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
             qloc = qd.Vector(
@@ -389,7 +389,7 @@ def func_forward_velocity_link_bw(
                     dyn_state.dofs.cdofd_vel.grad[i_d, i_b][k] = 0.0
 
         # --- Reverse the FREE linear contraction into cd_*_bw[curr].
-        # Forward (FREE linear pre-motion_cross_motion): for i_3=0..2 at i_d = dof_start + i_3,
+        # Forward (FREE linear pre-motion_cross_motion): for i_3=0..2 at i_d = i_d_start + i_3,
         #   _vel = cdof_vel[i_d] * vel[i_d], atomic_add(cd_vel_bw[curr], _vel)
         #   _ang = cdof_ang[i_d] * vel[i_d], atomic_add(cd_ang_bw[curr], _ang)
         if joint_type == gs.JOINT_TYPE.FREE:

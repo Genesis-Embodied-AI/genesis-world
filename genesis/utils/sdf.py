@@ -409,9 +409,9 @@ def sdf_func_proxy_grad(i_g, pos_sdf, rigid_info: RigidInfo, sdf_info: SDFInfo):
     direction outside the cube.
 
     The matching :func:`sdf_func_proxy_sdf` distance is `||(pos_sdf - center) * cell_size||` in world units, whose
-    gradient direction (after the chain rule for the diagonal SDF<->mesh transform) is the per-axis-scaled delta. Using
-    the raw `pos_sdf - center` would skew outside-grid normals toward fine-resolution axes on anisotropic grids and yield
-    directionally wrong contact normals for points falling back on this proxy.
+    gradient direction (after the chain rule for the diagonal SDF<->mesh transform) is the per-axis-scaled delta.
+    Using the raw `pos_sdf - center` would skew outside-grid normals toward fine-resolution axes on anisotropic grids
+    and yield directionally wrong contact normals for points falling back on this proxy.
     """
     center = (sdf_info.geoms_info.sdf_res[i_g] - 1) / 2.0
     delta = pos_sdf - center
