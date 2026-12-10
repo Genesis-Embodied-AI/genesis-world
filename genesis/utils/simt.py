@@ -293,9 +293,8 @@ def qd_slot_neighbors(tid, i_slot):
 def qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next):
     """Whether lane tid of a 32-lane chunk opens and whether it closes the run of lanes sharing slot i_slot.
 
-    i_slot_prev and i_slot_next are the slots of the previous and next lanes, a lane holding no item carrying slot -1.
-    The chunk boundary closes every run, and the tail lane alone writes a segment out so segments accumulate in chunk
-    order.
+    i_slot_prev and i_slot_next are the slots of the neighboring lanes, a lane holding no item carrying slot -1. The
+    chunk boundary closes every run, and the tail lane alone writes a segment out so segments accumulate in chunk order.
     """
     WARP_SIZE = qd.static(32)
     is_head = 1
@@ -329,7 +328,7 @@ def qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value):
 
 @qd.func
 def qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_acc):
-    """Add the segmented sum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of its
+    """Add the segmented sum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of the
     segment.
 
     See qd_segmented_sum for the segments.
@@ -342,7 +341,7 @@ def qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, s
 @qd.func
 def qd_segment_min(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_min):
     """Fold the segmented minimum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of
-    its segment.
+    the segment.
 
     See qd_segmented_min for the segments.
     """
@@ -379,7 +378,7 @@ class ExactSums(Data, kind=DataKind.SCRATCH, shape=(EXACT_SUM_SLOTS, EXACT_SUM_B
 
 
 @qd.func
-def func_exact_sum_add(i_sum: int, i_b: int, value: float, exact_sums: ExactSums):
+def func_exact_sum_add(i_s: int, i_b: int, value: float, exact_sums: ExactSums):
     """
     Add a term to a slot of exact sums.
 
@@ -388,7 +387,7 @@ def func_exact_sum_add(i_sum: int, i_b: int, value: float, exact_sums: ExactSums
     halves, the low half carrying into the high one.
     """
     if not qd_isfinite(value):
-        qd.atomic_add(exact_sums.slots_nonfinite[i_sum, i_b], value)
+        qd.atomic_add(exact_sums.slots_nonfinite[i_s, i_b], value)
     remainder = qd.select(qd_isfinite(value), value, 0.0)
     for i_bin_ in range(exact_sums.bins_unit.shape[0]):
         i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
@@ -397,15 +396,13 @@ def func_exact_sum_add(i_sum: int, i_b: int, value: float, exact_sums: ExactSums
         if count != 0:
             remainder = remainder - qd.cast(count, gs.qd_float) * unit
             count_lo = qd.cast(count & qd.i64(0xFFFFFFFF), qd.u32)
-            lo_prev = qd.cast(
-                qd.atomic_add(exact_sums.bins_lo[i_sum, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32
-            )
+            lo_prev = qd.cast(qd.atomic_add(exact_sums.bins_lo[i_s, i_bin, i_b], qd.cast(count_lo, gs.qd_int)), qd.u32)
             carry = qd.select(lo_prev + count_lo < lo_prev, 1, 0)
-            qd.atomic_add(exact_sums.bins_hi[i_sum, i_bin, i_b], qd.cast(count >> 32, gs.qd_int) + carry)
+            qd.atomic_add(exact_sums.bins_hi[i_s, i_bin, i_b], qd.cast(count >> 32, gs.qd_int) + carry)
 
 
 @qd.func
-def func_exact_sum_take(i_sum: int, i_b: int, exact_sums: ExactSums):
+def func_exact_sum_take(i_s: int, i_b: int, exact_sums: ExactSums):
     """
     Return the sum of a slot of exact sums, from the highest bin down, and empty the slot for the next sum.
 
@@ -414,12 +411,12 @@ def func_exact_sum_take(i_sum: int, i_b: int, exact_sums: ExactSums):
     total = gs.qd_float(0.0)
     for i_bin_ in range(exact_sums.bins_unit.shape[0]):
         i_bin = exact_sums.bins_unit.shape[0] - 1 - i_bin_
-        count = (qd.cast(exact_sums.bins_hi[i_sum, i_bin, i_b], qd.i64) << 32) | qd.cast(
-            qd.cast(exact_sums.bins_lo[i_sum, i_bin, i_b], qd.u32), qd.i64
+        count = (qd.cast(exact_sums.bins_hi[i_s, i_bin, i_b], qd.i64) << 32) | qd.cast(
+            qd.cast(exact_sums.bins_lo[i_s, i_bin, i_b], qd.u32), qd.i64
         )
         total = total + qd.cast(count, gs.qd_float) * exact_sums.bins_unit[i_bin]
-        exact_sums.bins_lo[i_sum, i_bin, i_b] = 0
-        exact_sums.bins_hi[i_sum, i_bin, i_b] = 0
-    total = total + exact_sums.slots_nonfinite[i_sum, i_b]
-    exact_sums.slots_nonfinite[i_sum, i_b] = 0.0
+        exact_sums.bins_lo[i_s, i_bin, i_b] = 0
+        exact_sums.bins_hi[i_s, i_bin, i_b] = 0
+    total = total + exact_sums.slots_nonfinite[i_s, i_b]
+    exact_sums.slots_nonfinite[i_s, i_b] = 0.0
     return total
