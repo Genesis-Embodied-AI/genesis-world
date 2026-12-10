@@ -23,14 +23,15 @@ TERRAIN_THREADS = Size("terrain_threads")
 
 # The scratch of the box-box detection
 BOX_BOX = "box_box"
-# The contact cache, which the convex-convex detection alone reads
-CONTACT_CACHE = "contact_cache"
+# The warm start of the convex-convex detection, which alone reads the contact cache
+WARM_START = "warm_start"
 # The inputs of the differentiable contact detection, which the backward pass reads
 DIFF_CONTACTS = "diff_contacts"
-# The work queue of the split narrowphase and of the terrain pass, its contact slots, and the status of each slot
-WORK_QUEUE = "work_queue"
+# The passes over the queued pairs (the split narrowphase and the terrain pass), the split narrowphase alone, and its
+# perturbed detections
+QUEUED_PASSES = "queued_passes"
 SPLIT_NARROWPHASE = "split_narrowphase"
-PERTURBED_SLOTS = "perturbed_slots"
+PERTURBED = "perturbed"
 # The scratch of the link-pair contact pruning, read by the threads of the block running an environment
 PRUNING = "pruning"
 # The contact torque, solved when torsional or rolling friction is enabled
@@ -122,10 +123,10 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
 
     # The pair of every entry (see collision_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
     # terrain pass, which runs after it
-    batch_idx: qd.Tensor = field(int, labels=WORK_QUEUE)
-    geom_a: qd.Tensor = field(int, labels=WORK_QUEUE)
-    geom_b: qd.Tensor = field(int, labels=WORK_QUEUE)
-    pair_idx: qd.Tensor = field(int, labels=WORK_QUEUE)
+    batch_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
+    geom_a: qd.Tensor = field(int, labels=QUEUED_PASSES)
+    geom_b: qd.Tensor = field(int, labels=QUEUED_PASSES)
+    pair_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     # Candidate contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
     # accepts them in slot order according to their status (see MULTICONTACT_SLOT in collider/constants.py). Under the
@@ -133,14 +134,14 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     contact_pos: qd.Tensor = field((float, 3), shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_normal: qd.Tensor = field((float, 3), shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_penetration: qd.Tensor = field(float, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
-    contact_status: qd.Tensor = field(int, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=PERTURBED_SLOTS)
+    contact_status: qd.Tensor = field(int, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=PERTURBED)
     # Where contact 0 of the entry stands (see MULTICONTACT_ENTRY in collider/constants.py). The contact0 kernel leaves
     # it to Gilbert-Johnson-Keerthi (GJK) when the per-pair gate from Minkowski portal refinement (MPR) to GJK fired,
     # and each perturbed contact otherwise falls back from MPR to GJK.
     contact0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
     # The number of pairs queued and claimed so far
-    n_pairs: qd.Tensor = field(int, shape=(1,), labels=WORK_QUEUE)
-    n_claimed: qd.Tensor = field(int, shape=(1,), labels=WORK_QUEUE)
+    n_pairs: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
+    n_claimed: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
 
 
 class ColliderState(Data, kind=DataKind.SCRATCH):
@@ -178,7 +179,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
-    contact_cache: ContactCache = field(labels=CONTACT_CACHE)
+    contact_cache: ContactCache = field(labels=WARM_START)
     broad_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData
     # Input data for differentiable contact detection used in the backward pass

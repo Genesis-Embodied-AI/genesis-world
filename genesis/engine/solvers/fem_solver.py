@@ -143,8 +143,8 @@ IMPLICIT = "implicit"
 # implicit solver.
 COROTATED = "corotated"
 MUSCLE_FIBERS = "muscle_fibers"
-# The corners of the elements gathered by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
-CORNER_BLOCKS = "corner_blocks"
+# The gather of the element corners by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
+VERTEX_GATHER = "vertex_gather"
 
 
 class FEMVertices(Data, kind=DataKind.STATE, shape=(VERTICES, ENVS)):
@@ -404,8 +404,8 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     # The corners of each vertex in CSR layout, element by element, each one packed as 4 times its element plus its
     # local index. A vertex gathers the terms of its corners in this order, so the implicit solve and the internal force
     # getter sum them without atomics.
-    vertices_corners_start: qd.Tensor = field(int, shape=(VERTICES + 1,), labels=CORNER_BLOCKS)
-    vertices_corners_idx: qd.Tensor = field(int, shape=(4 * ELEMENTS,), labels=CORNER_BLOCKS)
+    vertices_corners_start: qd.Tensor = field(int, shape=(VERTICES + 1,), labels=VERTEX_GATHER)
+    vertices_corners_idx: qd.Tensor = field(int, shape=(4 * ELEMENTS,), labels=VERTEX_GATHER)
     # The cluster of each vertex (see 'FEMCoarseSolve'), -1 for a vertex of a cloth, which the solve leaves out
     vertices_cluster_idx: qd.Tensor = field(int, shape=(VERTICES,), labels=IMPLICIT)
     # The entity of elements each cluster belongs to, the clusters of an entity following each other
@@ -528,7 +528,7 @@ class FEMData(Data):
                 IMPLICIT: not is_implicit,
                 COROTATED: not config.has_linear_corotated,
                 MUSCLE_FIBERS: not (is_implicit and config.has_muscle),
-                CORNER_BLOCKS: not config.enable_cooperative_kernels and not is_implicit,
+                VERTEX_GATHER: not config.enable_cooperative_kernels and not is_implicit,
             }
         super().__init__(
             sizes=dict(

@@ -39,9 +39,10 @@ NOSLIP_COOPERATIVE = "noslip_cooperative"
 HIBERNATION = "hibernation"
 # The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_tree_pos)
 RCM = "rcm"
-# The contact lists of the islands, of the skyline reorder or of the cooperative contact sort (see contacts_idx)
-ISLAND_CONTACTS = "island_contacts"
-WORKLISTS = "worklists"
+# The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
+CONTACT_GROUPING = "contact_grouping"
+# The work-lists of the tiled island seed (see factor_worklist_i_b)
+TILED_ISLAND_SEED = "tiled_island_seed"
 
 
 class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
@@ -89,7 +90,7 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # Contact lists of the islands, for the CPU skyline reorder (see rcm_tree_pos). contacts_idx also carries the input
     # order of the cooperative contact sort (see func_sort_contacts_coop in island.py).
     contact_slices: IslandSlices = field(labels=RCM)
-    contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, ISLAND_CONTACTS))
+    contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, CONTACT_GROUPING))
     row_slices: IslandSlices
     rows_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Island of each row, -1 for one touching no island
@@ -103,9 +104,9 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # island_tile_caps): class c holds its factor_worklist_size[c] awake islands in its own region of the two index
     # lists, of n_trees * _B slots each, in the order of the atomic reservation of the partition pass. Read where an env
     # can hold several islands (see func_island_tiled_factor_solve_all in solver.py).
-    factor_worklist_i_b: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=WORKLISTS)
-    factor_worklist_i_island: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=WORKLISTS)
-    factor_worklist_size: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=WORKLISTS)
+    factor_worklist_i_b: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
+    factor_worklist_i_island: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
+    factor_worklist_size: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
     # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path: the island-local slot, the
     # contact degree and the ordered flag of each tree, and the resulting visit order.
     rcm_tree_pos: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))

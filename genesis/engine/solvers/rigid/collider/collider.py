@@ -406,15 +406,15 @@ class Collider:
             ),
             env_first={
                 (ColliderState.contact_sort_key, ColliderState.diff_contact_input): True,
-                "contact_cache": True,
+                "warm_start": True,
                 "pruning": True,
             },
             unused=dict(
                 box_box=not config.box_box_detection,
                 diff_contacts=not config.requires_grad,
-                work_queue=not (self._use_split_narrowphase or self.collider_config.has_terrain),
+                queued_passes=not (self._use_split_narrowphase or self.collider_config.has_terrain),
                 split_narrowphase=not self._use_split_narrowphase,
-                perturbed_slots=not (self._use_split_narrowphase and not self._solver._options.enable_contact_patch),
+                perturbed=not (self._use_split_narrowphase and not self._solver._options.enable_contact_patch),
                 pruning=not self.collider_config.has_prunable_contacts,
                 contact_torque=not config.enable_torsional_friction,
             ),
