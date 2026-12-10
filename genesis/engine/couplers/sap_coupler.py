@@ -320,7 +320,7 @@ FEM_INCIDENCE = Size("fem_incidence")
 LINK_INCIDENCE = Size("link_incidence")
 LINK_WRENCH_SHARES = Size("link_wrench_shares")
 # The contact pairs of each environment over every kind of contact
-SAP_ENV_CONTACTS = Size("sap_env_contacts")
+SAP_CONTACTS = Size("sap_contacts")
 # The entries of the mass blocks of the rigid dofs, each block holding the square of its dofs
 MASS_BLOCK_ENTRIES = Size("mass_block_entries")
 # The slots of the two kinematic chains of a contact of every CPU thread (see func_link_point_delassus)
@@ -539,8 +539,8 @@ class SAPLaggedFriction(Data, kind=DataKind.STATE):
 
     n_contacts: qd.Tensor = field(int, shape=(ENVS,))
     # Sorted keys of the contact pairs, and the normal impulse of each
-    key: qd.Tensor = field(qd.u64, shape=(SAP_ENV_CONTACTS, ENVS))
-    normal_impulse: qd.Tensor = field(float, shape=(SAP_ENV_CONTACTS, ENVS))
+    key: qd.Tensor = field(qd.u64, shape=(SAP_CONTACTS, ENVS))
+    normal_impulse: qd.Tensor = field(float, shape=(SAP_CONTACTS, ENVS))
 
 
 class SAPInfo(Data, kind=DataKind.CONSTANT):
@@ -1618,7 +1618,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             fem_incidence=self.n_envs_ * max_env_fem_entries,
             link_incidence=self.n_envs_ * max_env_link_entries,
             link_wrench_shares=n_links * n_link_wrench_shares,
-            sap_env_contacts=sum([handler.max_pairs_batch // self.n_envs_ for handler in self.handlers.contacts]),
+            sap_contacts=sum([handler.max_pairs_batch // self.n_envs_ for handler in self.handlers.contacts]),
             chain_slots=qd.cfg.cpu_max_num_threads * 2 * n_chain_dofs_max,
         )
         precision = np.finfo(gs.np_float).eps
