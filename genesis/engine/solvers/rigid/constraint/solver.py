@@ -2995,43 +2995,45 @@ def func_island_assemble_factor_solve_tiled(
                 # columns it subtracts already hold L, so the factor needs no second buffer.
                 is_indefinite = False
                 for k_blk in range(N_BLOCKS):
-                    k_blk_lo = k_blk * T
-                    k_blk_hi = qd.min(k_blk_lo + T, n)
-                    k_n = k_blk_hi - k_blk_lo
-                    k_tile_row, _ = func_packed_tile_pos(k_blk_lo, k_blk_lo, T, max_dofs)
-                    L_kk = TileCls.eye(dtype=gs.qd_float)
-                    L_kk[:] = sh_L[k_tile_row : k_tile_row + k_n, 0:k_n]
-                    for j_blk in range(k_blk):
-                        kj_tile_row, _ = func_packed_tile_pos(k_blk_lo, j_blk * T, T, max_dofs)
-                        for i_col in range(T):
-                            v = sh_L[kj_tile_row : kj_tile_row + k_n, i_col]
-                            L_kk -= qd.outer(v, v)
-                    # Reject any pivot below EPS * max(H_ii, EPS) and retry with a larger diagonal shift (no flooring).
-                    diag_orig = gs.qd_float(1.0)
-                    if tid < k_n:
-                        diag_orig = sh_L[k_tile_row + tid, tid]
-                    pivot_tol = EPS * qd.max(diag_orig, EPS)
-                    L_kk.cholesky_(gs.qd_float(0.0))
-                    for i_blk in range(k_blk + 1, N_BLOCKS):
-                        i_blk_lo = i_blk * T
-                        i_n = qd.min(i_blk_lo + T, n) - i_blk_lo
-                        ik_tile_row, _ = func_packed_tile_pos(i_blk_lo, k_blk_lo, T, max_dofs)
-                        L_ik = TileCls.zeros(dtype=gs.qd_float)
-                        L_ik[:] = sh_L[ik_tile_row : ik_tile_row + i_n, 0:k_n]
+                    if not is_indefinite:
+                        k_blk_lo = k_blk * T
+                        k_blk_hi = qd.min(k_blk_lo + T, n)
+                        k_n = k_blk_hi - k_blk_lo
+                        k_tile_row, _ = func_packed_tile_pos(k_blk_lo, k_blk_lo, T, max_dofs)
+                        L_kk = TileCls.eye(dtype=gs.qd_float)
+                        L_kk[:] = sh_L[k_tile_row : k_tile_row + k_n, 0:k_n]
                         for j_blk in range(k_blk):
-                            ij_tile_row, _ = func_packed_tile_pos(i_blk_lo, j_blk * T, T, max_dofs)
                             kj_tile_row, _ = func_packed_tile_pos(k_blk_lo, j_blk * T, T, max_dofs)
                             for i_col in range(T):
-                                v_own = sh_L[ij_tile_row : ij_tile_row + i_n, i_col]
-                                v_diag = sh_L[kj_tile_row : kj_tile_row + k_n, i_col]
-                                L_ik -= qd.outer(v_own, v_diag)
-                        L_kk.solve_triangular_(L_ik)
-                        sh_L[ik_tile_row : ik_tile_row + i_n, 0:k_n] = L_ik
-                    sh_L[k_tile_row : k_tile_row + k_n, 0:k_n] = L_kk
-                    if tid < k_n and not (sh_L[k_tile_row + tid, tid] > qd.sqrt(pivot_tol)):
-                        is_indefinite = True
+                                v = sh_L[kj_tile_row : kj_tile_row + k_n, i_col]
+                                L_kk -= qd.outer(v, v)
+                        # Reject any pivot below EPS * max(H_ii, EPS) and abort before panel updates (no flooring).
+                        diag_orig = gs.qd_float(1.0)
+                        if tid < k_n:
+                            diag_orig = sh_L[k_tile_row + tid, tid]
+                        pivot_tol = EPS * qd.max(diag_orig, EPS)
+                        L_kk.cholesky_(gs.qd_float(0.0))
+                        sh_L[k_tile_row : k_tile_row + k_n, 0:k_n] = L_kk
+                        is_lane_indefinite = tid < k_n and not (sh_L[k_tile_row + tid, tid] > qd.sqrt(pivot_tol))
+                        is_indefinite = qd.simt.subgroup.any_true_tiled(is_lane_indefinite, LOG2_T) != 0
+                        if not is_indefinite:
+                            for i_blk in range(k_blk + 1, N_BLOCKS):
+                                i_blk_lo = i_blk * T
+                                i_n = qd.min(i_blk_lo + T, n) - i_blk_lo
+                                ik_tile_row, _ = func_packed_tile_pos(i_blk_lo, k_blk_lo, T, max_dofs)
+                                L_ik = TileCls.zeros(dtype=gs.qd_float)
+                                L_ik[:] = sh_L[ik_tile_row : ik_tile_row + i_n, 0:k_n]
+                                for j_blk in range(k_blk):
+                                    ij_tile_row, _ = func_packed_tile_pos(i_blk_lo, j_blk * T, T, max_dofs)
+                                    kj_tile_row, _ = func_packed_tile_pos(k_blk_lo, j_blk * T, T, max_dofs)
+                                    for i_col in range(T):
+                                        v_own = sh_L[ij_tile_row : ij_tile_row + i_n, i_col]
+                                        v_diag = sh_L[kj_tile_row : kj_tile_row + k_n, i_col]
+                                        L_ik -= qd.outer(v_own, v_diag)
+                                L_kk.solve_triangular_(L_ik)
+                                sh_L[ik_tile_row : ik_tile_row + i_n, 0:k_n] = L_ik
 
-                if qd.simt.subgroup.any_true_tiled(is_indefinite, LOG2_T) != 0:
+                if is_indefinite:
                     diag_shift = func_next_cholesky_shift(diag_shift, n, EPS)
                     qd.simt.block.sync()
                 else:
@@ -3140,57 +3142,28 @@ def func_island_assemble_factor_solve_tiled(
                     qd.simt.block.sync()
                 is_indefinite = False
                 for k_blk in range(N_BLOCKS):
-                    k_blk_lo = k_blk * T
-                    k_n = qd.min(T, n - k_blk_lo)
-                    k_d_row = func_list_item(
-                        constraint_state.island.dof_id,
-                        dof_base + qd.min(k_blk_lo + tid, n - 1),
-                        dof_base,
-                        dof_range,
-                        i_b,
-                    )
-                    L_kk = TileCls.eye(dtype=gs.qd_float)
-                    if tid < k_n:
-                        for j in qd.static(range(T)):
-                            if j < k_n:
-                                k_d_col = func_list_item(
-                                    constraint_state.island.dof_id, dof_base + k_blk_lo + j, dof_base, dof_range, i_b
-                                )
-                                L_kk.r[j] = constraint_state.nt_H[i_b, k_d_row, k_d_col]
-                    for j_blk in range(k_blk):
-                        j_blk_lo = j_blk * T
-                        for i_col in range(T):
-                            j_d = func_list_item(
-                                constraint_state.island.dof_id, dof_base + j_blk_lo + i_col, dof_base, dof_range, i_b
-                            )
-                            v = gs.qd_float(0.0)
-                            if tid < k_n:
-                                v = constraint_state.nt_H[i_b, k_d_row, j_d]
-                            L_kk -= qd.outer(v, v)
-                    # Reject any pivot below EPS * max(H_ii, EPS) and retry with a larger diagonal shift (no flooring).
-                    diag_orig = gs.qd_float(1.0)
-                    if tid < k_n:
-                        diag_orig = constraint_state.nt_H[i_b, k_d_row, k_d_row]
-                    pivot_tol = EPS * qd.max(diag_orig, EPS)
-                    L_kk.cholesky_(gs.qd_float(0.0))
-                    # Every column of block k_blk lies inside the island, k_blk coming before i_blk.
-                    for i_blk in range(k_blk + 1, N_BLOCKS):
-                        i_blk_lo = i_blk * T
-                        i_n = qd.min(T, n - i_blk_lo)
-                        i_d_row = func_list_item(
+                    if not is_indefinite:
+                        k_blk_lo = k_blk * T
+                        k_n = qd.min(T, n - k_blk_lo)
+                        k_d_row = func_list_item(
                             constraint_state.island.dof_id,
-                            dof_base + qd.min(i_blk_lo + tid, n - 1),
+                            dof_base + qd.min(k_blk_lo + tid, n - 1),
                             dof_base,
                             dof_range,
                             i_b,
                         )
-                        L_ik = TileCls.zeros(dtype=gs.qd_float)
-                        if tid < i_n:
+                        L_kk = TileCls.eye(dtype=gs.qd_float)
+                        if tid < k_n:
                             for j in qd.static(range(T)):
-                                k_d_col = func_list_item(
-                                    constraint_state.island.dof_id, dof_base + k_blk_lo + j, dof_base, dof_range, i_b
-                                )
-                                L_ik.r[j] = constraint_state.nt_H[i_b, i_d_row, k_d_col]
+                                if j < k_n:
+                                    k_d_col = func_list_item(
+                                        constraint_state.island.dof_id,
+                                        dof_base + k_blk_lo + j,
+                                        dof_base,
+                                        dof_range,
+                                        i_b,
+                                    )
+                                    L_kk.r[j] = constraint_state.nt_H[i_b, k_d_row, k_d_col]
                         for j_blk in range(k_blk):
                             j_blk_lo = j_blk * T
                             for i_col in range(T):
@@ -3201,28 +3174,81 @@ def func_island_assemble_factor_solve_tiled(
                                     dof_range,
                                     i_b,
                                 )
-                                v_own = gs.qd_float(0.0)
-                                if tid < i_n:
-                                    v_own = constraint_state.nt_H[i_b, i_d_row, j_d]
-                                v_diag = constraint_state.nt_H[i_b, k_d_row, j_d]
-                                L_ik -= qd.outer(v_own, v_diag)
-                        L_kk.solve_triangular_(L_ik)
-                        if tid < i_n:
+                                v = gs.qd_float(0.0)
+                                if tid < k_n:
+                                    v = constraint_state.nt_H[i_b, k_d_row, j_d]
+                                L_kk -= qd.outer(v, v)
+                        # Reject any pivot below EPS * max(H_ii, EPS) and abort before panel updates (no flooring).
+                        diag_orig = gs.qd_float(1.0)
+                        if tid < k_n:
+                            diag_orig = constraint_state.nt_H[i_b, k_d_row, k_d_row]
+                        pivot_tol = EPS * qd.max(diag_orig, EPS)
+                        L_kk.cholesky_(gs.qd_float(0.0))
+                        is_lane_indefinite = False
+                        if tid < k_n:
                             for j in qd.static(range(T)):
-                                k_d_col = func_list_item(
-                                    constraint_state.island.dof_id, dof_base + k_blk_lo + j, dof_base, dof_range, i_b
+                                if j < k_n:
+                                    k_d_col = func_list_item(
+                                        constraint_state.island.dof_id,
+                                        dof_base + k_blk_lo + j,
+                                        dof_base,
+                                        dof_range,
+                                        i_b,
+                                    )
+                                    constraint_state.nt_H[i_b, k_d_row, k_d_col] = L_kk.r[j]
+                            if not (constraint_state.nt_H[i_b, k_d_row, k_d_row] > qd.sqrt(pivot_tol)):
+                                is_lane_indefinite = True
+                        is_indefinite = qd.simt.subgroup.any_true_tiled(is_lane_indefinite, LOG2_T) != 0
+                        if not is_indefinite:
+                            # Every column of block k_blk lies inside the island, k_blk coming before i_blk.
+                            for i_blk in range(k_blk + 1, N_BLOCKS):
+                                i_blk_lo = i_blk * T
+                                i_n = qd.min(T, n - i_blk_lo)
+                                i_d_row = func_list_item(
+                                    constraint_state.island.dof_id,
+                                    dof_base + qd.min(i_blk_lo + tid, n - 1),
+                                    dof_base,
+                                    dof_range,
+                                    i_b,
                                 )
-                                constraint_state.nt_H[i_b, i_d_row, k_d_col] = L_ik.r[j]
-                    if tid < k_n:
-                        for j in qd.static(range(T)):
-                            if j < k_n:
-                                k_d_col = func_list_item(
-                                    constraint_state.island.dof_id, dof_base + k_blk_lo + j, dof_base, dof_range, i_b
-                                )
-                                constraint_state.nt_H[i_b, k_d_row, k_d_col] = L_kk.r[j]
-                        if not (constraint_state.nt_H[i_b, k_d_row, k_d_row] > qd.sqrt(pivot_tol)):
-                            is_indefinite = True
-                if qd.simt.subgroup.any_true_tiled(is_indefinite, LOG2_T) != 0:
+                                L_ik = TileCls.zeros(dtype=gs.qd_float)
+                                if tid < i_n:
+                                    for j in qd.static(range(T)):
+                                        k_d_col = func_list_item(
+                                            constraint_state.island.dof_id,
+                                            dof_base + k_blk_lo + j,
+                                            dof_base,
+                                            dof_range,
+                                            i_b,
+                                        )
+                                        L_ik.r[j] = constraint_state.nt_H[i_b, i_d_row, k_d_col]
+                                for j_blk in range(k_blk):
+                                    j_blk_lo = j_blk * T
+                                    for i_col in range(T):
+                                        j_d = func_list_item(
+                                            constraint_state.island.dof_id,
+                                            dof_base + j_blk_lo + i_col,
+                                            dof_base,
+                                            dof_range,
+                                            i_b,
+                                        )
+                                        v_own = gs.qd_float(0.0)
+                                        if tid < i_n:
+                                            v_own = constraint_state.nt_H[i_b, i_d_row, j_d]
+                                        v_diag = constraint_state.nt_H[i_b, k_d_row, j_d]
+                                        L_ik -= qd.outer(v_own, v_diag)
+                                L_kk.solve_triangular_(L_ik)
+                                if tid < i_n:
+                                    for j in qd.static(range(T)):
+                                        k_d_col = func_list_item(
+                                            constraint_state.island.dof_id,
+                                            dof_base + k_blk_lo + j,
+                                            dof_base,
+                                            dof_range,
+                                            i_b,
+                                        )
+                                        constraint_state.nt_H[i_b, i_d_row, k_d_col] = L_ik.r[j]
+                if is_indefinite:
                     diag_shift = func_next_cholesky_shift(diag_shift, n, EPS)
                 else:
                     is_factored = True
