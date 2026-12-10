@@ -771,11 +771,11 @@ def func_reorder_island_dofs(
             constraint_state.island.contact_slices.n[i_island, i_b] = (
                 constraint_state.island.contact_slices.n[i_island, i_b] + 1
             )
-    i_c_start = 0
+    i_c_next = 0
     for i_island in range(n_islands):
-        constraint_state.island.contact_slices.start[i_island, i_b] = i_c_start
-        constraint_state.island.contact_slices.curr[i_island, i_b] = i_c_start
-        i_c_start = i_c_start + constraint_state.island.contact_slices.n[i_island, i_b]
+        constraint_state.island.contact_slices.start[i_island, i_b] = i_c_next
+        constraint_state.island.contact_slices.curr[i_island, i_b] = i_c_next
+        i_c_next = i_c_next + constraint_state.island.contact_slices.n[i_island, i_b]
     for i_c_ in range(n_contacts - n_first_contact):
         i_c = collider_state.contact_sort_idx[n_first_contact + i_c_, i_b]
         i_island = func_contact_island(i_c, i_b, collider_state, constraint_state)

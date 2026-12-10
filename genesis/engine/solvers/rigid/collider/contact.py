@@ -1776,13 +1776,14 @@ def func_clamp_prune_contacts(
                     i_cb_start = i_cb_end
 
                 # Phase 3: compact contact_sort_idx by squeezing out dropped slots.
-                i_cw = i_c_start
-                for i_cr in range(i_c_start, n_contacts):
-                    if collider_state.contact_keep[i_cr, i_b] != 0:
-                        if i_cw != i_cr:
-                            collider_state.contact_sort_idx[i_cw, i_b] = collider_state.contact_sort_idx[i_cr, i_b]
-                        i_cw = i_cw + 1
-                collider_state.n_contacts[i_b] = i_cw
+                i_c_next = i_c_start
+                for i_c_curr in range(i_c_start, n_contacts):
+                    if collider_state.contact_keep[i_c_curr, i_b] != 0:
+                        if i_c_next != i_c_curr:
+                            i_c = collider_state.contact_sort_idx[i_c_curr, i_b]
+                            collider_state.contact_sort_idx[i_c_next, i_b] = i_c
+                        i_c_next = i_c_next + 1
+                collider_state.n_contacts[i_b] = i_c_next
 
         # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that budget
         # would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a request to
@@ -2195,7 +2196,7 @@ def func_clamp_prune_contacts_coop(
             # patch prunes keep their identity permutation, which needs no compaction.
             qd.simt.block.sync()
             if i_warp == 0:
-                i_cw = i_c_start
+                i_c_next = i_c_start
                 for i_chunk_ in range((n_contacts - i_c_start + _K - 1) // _K):
                     i_c_ = i_chunk_ * _K + tid
                     i_c = 0
@@ -2206,10 +2207,10 @@ def func_clamp_prune_contacts_coop(
                             is_kept = 1
                     i_rank_incl, n_kept = su.qd_block_scan(is_kept)
                     if is_kept != 0:
-                        collider_state.contact_sort_idx[i_cw + i_rank_incl - 1, i_b] = i_c
-                    i_cw += n_kept
+                        collider_state.contact_sort_idx[i_c_next + i_rank_incl - 1, i_b] = i_c
+                    i_c_next += n_kept
                 if tid == 0:
-                    collider_state.n_contacts[i_b] = i_cw
+                    collider_state.n_contacts[i_b] = i_c_next
 
         # The contact constraint buffers are sized to 4 * max_contacts, so any surviving contact beyond that budget
         # would write out of bounds. Clamp and flag the env: check_errno halts the simulation with a request to
