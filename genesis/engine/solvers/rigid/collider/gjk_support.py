@@ -17,7 +17,7 @@ from .support_field import SupportFieldInfo
 @qd.func
 def func_support_mesh(
     i_g: int,
-    i_b: int,
+    i_wk: int,
     i_side: int,
     direction: qd.types.vector(3),
     pos: qd.types.vector(3),
@@ -39,7 +39,7 @@ def func_support_mesh(
     i_v_end = dyn_info.geoms.vert_end[i_g]
 
     # Use the previous maximum vertex if it is within the current range
-    i_v_max_prev = gjk_state.support_mesh_prev_vertex_id[i_side, i_b]
+    i_v_max_prev = gjk_state.support_mesh_prev_vertex_idx[i_side, i_wk]
     if (i_v_max_prev >= i_v_start) and (i_v_max_prev < i_v_end):
         pos_local = dyn_info.verts.init_pos[i_v_max_prev]
         dot_max = d_mesh.dot(pos_local)
@@ -55,7 +55,7 @@ def func_support_mesh(
     v = dyn_info.verts.init_pos[i_v_max]
     i_v = i_v_max
 
-    gjk_state.support_mesh_prev_vertex_id[i_side, i_b] = i_v
+    gjk_state.support_mesh_prev_vertex_idx[i_side, i_wk] = i_v
 
     v_world = gu.qd_transform_by_trans_quat(v, pos, quat)
     return v_world, v, i_v
@@ -64,7 +64,7 @@ def func_support_mesh(
 @qd.func
 def func_support_driver(
     i_g: int,
-    i_b: int,
+    i_wk: int,
     i_side: int,
     direction: qd.types.vector(3),
     pos: qd.types.vector(3),
@@ -98,18 +98,18 @@ def func_support_driver(
         v, v_local, i_v = support_field._func_support_box(i_g, direction, pos, quat, dyn_info)
     elif geom_type == gs.GEOM_TYPE.TERRAIN:
         if qd.static(collider_config.has_terrain):
-            v, i_v = support_field._func_support_prism(i_b, direction, collider_state)
+            v, i_v = support_field._func_support_prism(i_wk, direction, collider_state)
     elif qd.static(rigid_config.enable_mujoco_compatibility):
         # If mujoco-compatible, do exhaustive search for the vertex
         if geom_type == gs.GEOM_TYPE.MESH:
-            v, v_local, i_v = func_support_mesh(i_g, i_b, i_side, direction, pos, quat, gjk_state, dyn_info, gjk_info)
+            v, v_local, i_v = func_support_mesh(i_g, i_wk, i_side, direction, pos, quat, gjk_state, dyn_info, gjk_info)
         else:
             v, v_local, i_v = support_field._func_support_world(
-                i_g, direction, pos, quat, dyn_info, support_field_info, exhaustive=True
+                i_g, direction, pos, quat, dyn_info, support_field_info, scan_all=True
             )
     else:
         v, v_local, i_v = support_field._func_support_world(
-            i_g, direction, pos, quat, dyn_info, support_field_info, exhaustive=False
+            i_g, direction, pos, quat, dyn_info, support_field_info, scan_all=False
         )
     return v, v_local, i_v
 
@@ -118,7 +118,7 @@ def func_support_driver(
 def func_support(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     dir: qd.types.vector(3),
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
@@ -156,7 +156,7 @@ def func_support(
 
         support_pos, support_localpos, i_v = func_support_driver(
             i_g,
-            i_b,
+            i_wk,
             i_side,
             d,
             pos,

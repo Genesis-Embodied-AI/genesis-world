@@ -1,7 +1,7 @@
 """
-Collider module for rigid body collision detection.
+Collider module for the collision detection of the rigid solver.
 
-This module provides collision detection functionality for the rigid body solver,
+This module provides the collision detection of the rigid solver,
 including broad-phase (sweep-and-prune), narrow-phase (convex-convex, SDF-based,
 terrain), and contact management.
 """
@@ -213,27 +213,27 @@ class Collider:
         # The contact patch can hand back the full clipped polygon of a box-box pair, up to 8 contacts (see
         # func_clip_polygon), which the convex budget must hold or the extra witnesses of the patch are lost.
         if self._solver.rigid_config.requires_grad:
-            n_contacts_per_convex_pair = 20
+            max_contacts_per_convex_pair = 20
         elif self._solver._options.enable_contact_patch:
-            n_contacts_per_convex_pair = 8
+            max_contacts_per_convex_pair = 8
         else:
-            n_contacts_per_convex_pair = 5
+            max_contacts_per_convex_pair = 5
         # A terrain pair holds the contacts that best carry the wrench of the patches of all the faces it rests on, a
         # cap that sizes the buffers (see func_reduce_contacts_by_wrench)
-        n_contacts_per_terrain_pair = 8
+        max_contacts_per_terrain_pair = 8
 
         # Nonconvex pairs and box-box pairs emit a whole contact ring or face patch, so they share a cap of their own,
         # which keeps the buffer of ordinary convex pairs small. Fewer points let parts of an extended patch drop out
         # as the geometry moves, losing constraint directions and letting geoms slip.
-        n_contacts_per_nonconvex_pair = 40
+        max_contacts_per_nonconvex_pair = 40
         if self._solver._options.box_box_detection and sum(g.type == gs.GEOM_TYPE.BOX for g in self._solver.geoms) > 1:
-            n_contacts_per_nonconvex_pair = max(n_contacts_per_nonconvex_pair, self._max_box_pair_contacts)
+            max_contacts_per_nonconvex_pair = max(max_contacts_per_nonconvex_pair, self._max_box_pair_contacts)
 
-        # Compute collision pairs and algorithm flags in a single pass
+        # Compute the valid geom pairs and algorithm flags in a single pass
         (
             self._n_valid_geom_pairs,
             self._collision_pair_idx,
-            self._valid_collision_pairs,
+            self._valid_geom_pairs,
             has_terrain,
             has_convex_specialization,
             has_nonconvex_nonterrain,
@@ -251,9 +251,9 @@ class Collider:
         self._links_n_geoms = np.bincount(self._geoms_link_idx, minlength=self._solver.n_links_)
 
         has_prunable_contacts = gs.use_ndarray or has_nonconvex_nonterrain or has_terrain
-        if not has_prunable_contacts and len(self._valid_collision_pairs):
-            pairs_type = self._geoms_type[self._valid_collision_pairs]
-            pairs_link_idx = np.sort(self._geoms_link_idx[self._valid_collision_pairs], axis=1)
+        if not has_prunable_contacts and len(self._valid_geom_pairs):
+            pairs_type = self._geoms_type[self._valid_geom_pairs]
+            pairs_link_idx = np.sort(self._geoms_link_idx[self._valid_geom_pairs], axis=1)
             is_point_pair = np.isin(pairs_type, (gs.GEOM_TYPE.SPHERE, gs.GEOM_TYPE.ELLIPSOID)).any(axis=1)
             is_multi_point_pair = ~is_point_pair & (
                 self._solver._options.enable_multi_contact | (pairs_type == gs.GEOM_TYPE.BOX).any(axis=1)
@@ -270,20 +270,20 @@ class Collider:
             has_convex_specialization=has_convex_specialization or gs.use_ndarray,
             has_nonconvex_nonterrain=has_nonconvex_nonterrain,
             has_prunable_contacts=has_prunable_contacts,
-            n_contacts_per_convex_pair=n_contacts_per_convex_pair,
-            n_contacts_per_terrain_pair=n_contacts_per_terrain_pair,
-            n_contacts_per_nonconvex_pair=n_contacts_per_nonconvex_pair,
+            max_contacts_per_convex_pair=max_contacts_per_convex_pair,
+            max_contacts_per_terrain_pair=max_contacts_per_terrain_pair,
+            max_contacts_per_nonconvex_pair=max_contacts_per_nonconvex_pair,
             ccd_algorithm=ccd_algorithm,
         )
 
     def _init_collision_fields(self) -> None:
         # Pre-compute fields, as they are needed to initialize the collider state and info.
-        vert_neighbors, vert_neighbor_start, vert_n_neighbors = self._compute_verts_connectivity()
-        n_vert_neighbors = len(vert_neighbors)
+        verts_neighbors, verts_neighbor_start, verts_n_neighbors = self._compute_verts_connectivity()
+        n_verts_neighbors = len(verts_neighbors)
 
         # The link pairs holding a valid geom pair, oriented with the link carrying the most geoms first, whose geoms
         # the broad phase spreads its work over (see func_broad_phase_geoms).
-        valid_link_pairs, *_ = unique_rows(np.sort(self._geoms_link_idx[self._valid_collision_pairs], axis=1))
+        valid_link_pairs, *_ = unique_rows(np.sort(self._geoms_link_idx[self._valid_geom_pairs], axis=1))
         is_swapped = self._links_n_geoms[valid_link_pairs[:, 1]] > self._links_n_geoms[valid_link_pairs[:, 0]]
         valid_link_pairs[is_swapped] = valid_link_pairs[is_swapped, ::-1]
         n_valid_link_pairs = len(valid_link_pairs)
@@ -294,11 +294,11 @@ class Collider:
         max_collision_pairs = min(self._solver.max_collision_pairs, self._n_valid_geom_pairs)
         # The worst case fills the pair budget with the pairs of largest cap. The two vertex scans of a nonconvex pair
         # share its cap: the second one only displaces the least-penetrating contact once the pair is full.
-        is_terrain_pair = (self._geoms_type[self._valid_collision_pairs] == gs.GEOM_TYPE.TERRAIN).any(axis=1)
+        is_terrain_pair = (self._geoms_type[self._valid_geom_pairs] == gs.GEOM_TYPE.TERRAIN).any(axis=1)
         pairs_n_contacts = np.select(
             (self._large_contact_pair_mask, is_terrain_pair),
-            (self.collider_config.n_contacts_per_nonconvex_pair, self.collider_config.n_contacts_per_terrain_pair),
-            self.collider_config.n_contacts_per_convex_pair,
+            (self.collider_config.max_contacts_per_nonconvex_pair, self.collider_config.max_contacts_per_terrain_pair),
+            self.collider_config.max_contacts_per_convex_pair,
         )
         max_raw_contacts = int(np.sort(pairs_n_contacts)[::-1][:max_collision_pairs].sum())
         # The broad phase reports each valid geom pair at most once per environment
@@ -317,7 +317,7 @@ class Collider:
             and self._solver._options.contact_pruning_tolerance is not None
         ):
             geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=np.int64)
-            pairs_link_idx = geoms_link_idx[self._valid_collision_pairs]
+            pairs_link_idx = geoms_link_idx[self._valid_geom_pairs]
             pairs_key = self._solver.n_links * pairs_link_idx.min(axis=1) + pairs_link_idx.max(axis=1)
             _, pairs_group_idx = np.unique(pairs_key, return_inverse=True)
             links_pair_n_contacts = np.bincount(pairs_group_idx, weights=pairs_n_contacts)
@@ -346,7 +346,7 @@ class Collider:
                 geoms=self._solver.n_geoms,
                 links=self._solver.n_links,
                 verts=self._solver.n_verts,
-                vert_neighbors=n_vert_neighbors,
+                verts_neighbors=n_verts_neighbors,
                 valid_link_pairs=n_valid_link_pairs,
                 terrain_rows=terrain_hf_shape[0],
                 terrain_cols=terrain_hf_shape[1],
@@ -385,8 +385,8 @@ class Collider:
             self.collider_info.links_init_aabb_min.from_numpy(links_init_aabb_min.astype(gs.np_float))
             self.collider_info.links_init_aabb_max.from_numpy(links_init_aabb_max.astype(gs.np_float))
         if n_valid_link_pairs > 0:
-            self.collider_info.valid_link_pairs.from_numpy(valid_link_pairs)
-        self._init_verts_connectivity(vert_neighbors, vert_neighbor_start, vert_n_neighbors)
+            self.collider_info.valid_link_pairs_idx.from_numpy(valid_link_pairs)
+        self._init_verts_connectivity(verts_neighbors, verts_neighbor_start, verts_n_neighbors)
         self._init_verts_spatial_grid()
         self._init_terrain_state()
 
@@ -400,7 +400,7 @@ class Collider:
                 valid_geom_pairs=self._n_valid_geom_pairs,
                 broad_pairs=max_broad_pairs,
                 raw_contacts=max_raw_contacts,
-                nonconvex_pair_contacts=self.collider_config.n_contacts_per_nonconvex_pair,
+                nonconvex_pair_contacts=self.collider_config.max_contacts_per_nonconvex_pair,
                 contact_slots=1 if self._solver._options.enable_contact_patch else 5,
                 terrain_threads=self._n_terrain_threads,
             ),
@@ -423,7 +423,7 @@ class Collider:
 
         # The warp-per-env cooperative dedup kernel beats the one-env-per-thread fused kernel only while the GPU keeps
         # spare occupancy: past half the cores in envs, the launch oversubscribes the SMs and the fused kernel wins.
-        self._use_coop_dedup = (
+        self._is_coop_dedup = (
             gs.backend != gs.cpu
             and not self._solver.rigid_config.requires_grad
             and self.collider_config.has_prunable_contacts
@@ -433,7 +433,7 @@ class Collider:
 
     def _compute_collision_pair_idx(self):
         """
-        Compute flat indices of all valid collision pairs, plus algorithm flags.
+        Compute flat indices of all valid geom pairs, plus algorithm flags.
 
         For each pair of geoms, determine if they can collide based on their properties and the solver configuration.
         Pairs that are already colliding at the initial configuration (qpos0) are filtered out with a warning.
@@ -483,7 +483,7 @@ class Collider:
         geoms_conaffinity = np.array([g.conaffinity for g in geoms], dtype=np.int64)
         geoms_local_mask = np.array([g.entity.is_local_collision_mask for g in geoms], dtype=bool)
         geoms_is_ipc_only = np.array([g.link.idx in ipc_only_links_idx for g in geoms], dtype=bool)
-        geoms_is_ipc_deleg = np.array([g.link.idx in ipc_delegated_links_idx for g in geoms], dtype=bool)
+        geoms_is_ipc_delegated = np.array([g.link.idx in ipc_delegated_links_idx for g in geoms], dtype=bool)
         geoms_type = np.array([g.type for g in geoms], dtype=np.int32)
         geoms_is_convex = np.array([g.is_convex for g in geoms], dtype=bool)
 
@@ -495,33 +495,35 @@ class Collider:
                 weld_pairs.add((min(link1_idx, link2_idx), max(link1_idx, link2_idx)))
 
         # --- Vectorized filtering: build upper-triangular valid-pair mask ---
-        row, col = np.triu_indices(n_geoms, k=1)
+        geom_a, geom_b = np.triu_indices(n_geoms, k=1)
 
-        link_a = geoms_link_idx[row]
-        link_b = geoms_link_idx[col]
+        link_a = geoms_link_idx[geom_a]
+        link_b = geoms_link_idx[geom_b]
 
         # geoms in the same link
         is_valid = link_a != link_b
 
         # Skip all pairs involving ipc_only links
-        is_valid &= ~geoms_is_ipc_only[row]
-        is_valid &= ~geoms_is_ipc_only[col]
+        is_valid &= ~geoms_is_ipc_only[geom_a]
+        is_valid &= ~geoms_is_ipc_only[geom_b]
 
         # Skip pairs where both links are delegated to IPC
-        is_valid &= ~(geoms_is_ipc_deleg[row] & geoms_is_ipc_deleg[col])
+        is_valid &= ~(geoms_is_ipc_delegated[geom_a] & geoms_is_ipc_delegated[geom_b])
 
         # pair of fixed links wrt the world
-        is_valid &= ~(geoms_is_fixed[row] & geoms_is_fixed[col])
+        is_valid &= ~(geoms_is_fixed[geom_a] & geoms_is_fixed[geom_b])
 
         # contype and conaffinity
-        is_same_entity = geoms_entity_id[row] == geoms_entity_id[col]
-        has_local_mask = geoms_local_mask[row] | geoms_local_mask[col]
-        con_match = (geoms_contype[row] & geoms_conaffinity[col]) | (geoms_contype[col] & geoms_conaffinity[row])
+        is_same_entity = geoms_entity_id[geom_a] == geoms_entity_id[geom_b]
+        has_local_mask = geoms_local_mask[geom_a] | geoms_local_mask[geom_b]
+        con_match = (geoms_contype[geom_a] & geoms_conaffinity[geom_b]) | (
+            geoms_contype[geom_b] & geoms_conaffinity[geom_a]
+        )
         is_con_skipped = (is_same_entity | ~has_local_mask) & (con_match == 0)
         is_valid &= ~is_con_skipped
 
         # self collision (same root), disabled
-        is_same_root = geoms_root_idx[row] == geoms_root_idx[col]
+        is_same_root = geoms_root_idx[geom_a] == geoms_root_idx[geom_b]
         if not self._solver._enable_self_collision:
             is_valid &= ~is_same_root
 
@@ -529,7 +531,7 @@ class Collider:
         if weld_pairs:
             link_min = np.minimum(link_a, link_b)
             link_max = np.maximum(link_a, link_b)
-            is_weld = np.array([(link_min[i], link_max[i]) in weld_pairs for i in range(len(row))], dtype=bool)
+            is_weld = np.array([(link_min[i], link_max[i]) in weld_pairs for i in range(len(geom_a))], dtype=bool)
             is_valid &= ~is_weld
 
         # Link pairs that the description of their entity excludes from collision. Each variant of a heterogeneous
@@ -549,7 +551,7 @@ class Collider:
                         for i_ga, i_gb in product(*[range(*geoms_range) for geoms_range in links_geoms_range]):
                             excluded_geom_pairs.append(min(i_ga, i_gb) * n_geoms + max(i_ga, i_gb))
         if excluded_geom_pairs:
-            is_valid &= ~np.isin(row * n_geoms + col, excluded_geom_pairs)
+            is_valid &= ~np.isin(geom_a * n_geoms + geom_b, excluded_geom_pairs)
 
         # Heterogeneous variants that no environment carries together never collide, and keeping their pairs would
         # grow the pair count quadratically with the pool size. An entity dispatches the same variant to all of its
@@ -572,7 +574,7 @@ class Collider:
         envs_variant_key = np.stack(entities_envs_variant_key)
         variant_keys_is_co_carried = np.zeros((n_variant_keys, n_variant_keys), dtype=bool)
         variant_keys_is_co_carried[envs_variant_key[:, None], envs_variant_key[None, :]] = True
-        is_valid &= variant_keys_is_co_carried[geoms_variant_key[row], geoms_variant_key[col]]
+        is_valid &= variant_keys_is_co_carried[geoms_variant_key[geom_a], geoms_variant_key[geom_b]]
 
         # --- Self-collision: adjacent and neutral overlap checks (Python loop, only same-root pairs) ---
         # These checks only apply when self_collision is enabled and the pair passed all vectorized filters
@@ -589,7 +591,7 @@ class Collider:
         geoms_voxels: dict[int, tuple[trimesh.voxel.VoxelGrid, np.ndarray]] = {}
         if is_neutral_checked:
             self_root_pairs_idx = np.where(is_valid & is_same_root)[0]
-            self_root_geoms_idx = np.unique(np.concatenate([row[self_root_pairs_idx], col[self_root_pairs_idx]]))
+            self_root_geoms_idx = np.unique(np.concatenate([geom_a[self_root_pairs_idx], geom_b[self_root_pairs_idx]]))
             # Compute vertices only for geoms involved in self-collision pairs, shrunk by 0.1% to avoid false positive
             # when detecting self-collision. The pose of a heterogeneous geom is only meaningful in the environments
             # carrying its variant. The pair filter above leaves only variants that some environment carries, and every
@@ -609,7 +611,7 @@ class Collider:
         if is_self_checked:
             self_root_pairs_idx = np.where(is_valid & is_same_root)[0]
             for pair_idx in self_root_pairs_idx:
-                i_ga, i_gb = row[pair_idx], col[pair_idx]
+                i_ga, i_gb = geom_a[pair_idx], geom_b[pair_idx]
                 link_ga = geoms[i_ga].link
                 link_gb = geoms[i_gb].link
 
@@ -664,16 +666,20 @@ class Collider:
         n_valid_geom_pairs = len(valid_pairs_idx)
         # Symmetric, so a pair finds its index in whichever order it comes (see func_broad_phase_geoms)
         collision_pair_idx = np.full((n_geoms, n_geoms), fill_value=-1, dtype=gs.np_int)
-        collision_pair_idx[row[valid_pairs_idx], col[valid_pairs_idx]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
-        collision_pair_idx[col[valid_pairs_idx], row[valid_pairs_idx]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
+        collision_pair_idx[geom_a[valid_pairs_idx], geom_b[valid_pairs_idx]] = np.arange(
+            n_valid_geom_pairs, dtype=gs.np_int
+        )
+        collision_pair_idx[geom_b[valid_pairs_idx], geom_a[valid_pairs_idx]] = np.arange(
+            n_valid_geom_pairs, dtype=gs.np_int
+        )
 
-        valid_collision_pairs = np.stack([row[valid_pairs_idx], col[valid_pairs_idx]], axis=1).astype(gs.np_int)
+        valid_geom_pairs = np.stack([geom_a[valid_pairs_idx], geom_b[valid_pairs_idx]], axis=1).astype(gs.np_int)
 
         # --- Compute algorithm flags from valid pairs ---
-        valid_type_a = geoms_type[row[valid_pairs_idx]]
-        valid_type_b = geoms_type[col[valid_pairs_idx]]
-        valid_convex_a = geoms_is_convex[row[valid_pairs_idx]]
-        valid_convex_b = geoms_is_convex[col[valid_pairs_idx]]
+        valid_type_a = geoms_type[geom_a[valid_pairs_idx]]
+        valid_type_b = geoms_type[geom_b[valid_pairs_idx]]
+        valid_convex_a = geoms_is_convex[geom_a[valid_pairs_idx]]
+        valid_convex_b = geoms_is_convex[geom_b[valid_pairs_idx]]
 
         has_any_vs_terrain = bool(
             np.any((valid_type_a == gs.GEOM_TYPE.TERRAIN) | (valid_type_b == gs.GEOM_TYPE.TERRAIN))
@@ -735,7 +741,7 @@ class Collider:
         return (
             n_valid_geom_pairs,
             collision_pair_idx,
-            valid_collision_pairs,
+            valid_geom_pairs,
             has_any_vs_terrain,
             has_convex_specialization,
             has_nonconvex_vs_nonterrain,
@@ -746,22 +752,22 @@ class Collider:
         """
         Compute the vertex connectivity.
         """
-        vert_neighbors = []
-        vert_neighbor_start = []
-        vert_n_neighbors = []
+        verts_neighbors = []
+        verts_neighbor_start = []
+        verts_n_neighbors = []
         offset = 0
         for geom in self._solver.geoms:
-            vert_neighbors.append(geom.vert_neighbors + geom.vert_start)
-            vert_neighbor_start.append(geom.vert_neighbor_start + offset)
-            vert_n_neighbors.append(geom.vert_n_neighbors)
+            verts_neighbors.append(geom.vert_neighbors + geom.vert_start)
+            verts_neighbor_start.append(geom.vert_neighbor_start + offset)
+            verts_n_neighbors.append(geom.vert_n_neighbors)
             offset = offset + len(geom.vert_neighbors)
 
         if self._solver.n_verts > 0:
-            vert_neighbors = np.concatenate(vert_neighbors, dtype=gs.np_int)
-            vert_neighbor_start = np.concatenate(vert_neighbor_start, dtype=gs.np_int)
-            vert_n_neighbors = np.concatenate(vert_n_neighbors, dtype=gs.np_int)
+            verts_neighbors = np.concatenate(verts_neighbors, dtype=gs.np_int)
+            verts_neighbor_start = np.concatenate(verts_neighbor_start, dtype=gs.np_int)
+            verts_n_neighbors = np.concatenate(verts_n_neighbors, dtype=gs.np_int)
 
-        return vert_neighbors, vert_neighbor_start, vert_n_neighbors
+        return verts_neighbors, verts_neighbor_start, verts_n_neighbors
 
     def _init_verts_spatial_grid(self):
         """
@@ -817,11 +823,11 @@ class Collider:
             return
         self.collider_info.collision_pair_idx.from_numpy(collision_pair_idx)
 
-    def _init_verts_connectivity(self, vert_neighbors, vert_neighbor_start, vert_n_neighbors):
+    def _init_verts_connectivity(self, verts_neighbors, verts_neighbor_start, verts_n_neighbors):
         if self._solver.n_verts > 0:
-            self.collider_info.vert_neighbors.from_numpy(vert_neighbors)
-            self.collider_info.vert_neighbor_start.from_numpy(vert_neighbor_start)
-            self.collider_info.vert_n_neighbors.from_numpy(vert_n_neighbors)
+            self.collider_info.verts_neighbors_idx.from_numpy(verts_neighbors)
+            self.collider_info.verts_neighbor_start.from_numpy(verts_neighbor_start)
+            self.collider_info.verts_n_neighbors.from_numpy(verts_n_neighbors)
 
     def _init_terrain_state(self):
         if self.collider_config.has_terrain:
@@ -834,11 +840,11 @@ class Collider:
                 entity_idx = entity_idx[0]
             entity = solver._entities[entity_idx]
 
-            terrain_rc = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
+            terrain_shape = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
             xyz_maxmin = np.array(
                 [
-                    terrain_rc[0] * entity.terrain_scale[0],
-                    terrain_rc[1] * entity.terrain_scale[0],
+                    terrain_shape[0] * entity.terrain_scale[0],
+                    terrain_shape[1] * entity.terrain_scale[0],
                     entity.terrain_hf.max(),
                     0,
                     0,
@@ -848,7 +854,7 @@ class Collider:
             )
 
             self.collider_info.terrain_hf.from_numpy(entity.terrain_hf)
-            self.collider_info.terrain_rc.from_numpy(terrain_rc)
+            self.collider_info.terrain_shape.from_numpy(terrain_shape)
             self.collider_info.terrain_scale.from_numpy(entity.terrain_scale)
             self.collider_info.terrain_xyz_maxmin.from_numpy(xyz_maxmin)
 
@@ -944,7 +950,7 @@ class Collider:
             self.gjk.gjk_config,
             self._n_valid_geom_pairs > 0,
             self._use_split_narrowphase,
-            self._use_coop_dedup,
+            self._is_coop_dedup,
             self._solver._errno,
         )
 
@@ -1023,21 +1029,21 @@ class Collider:
             if is_padded:
                 n_envs_, max_raw_contacts_ = sort_idx_view.shape
                 if keys is _CONTACT_POINT_KEYS:
-                    iout = torch.full((4, n_envs_, max_raw_contacts_), -1, dtype=gs.tc_int, device=gs.device)
+                    ints = torch.full((4, n_envs_, max_raw_contacts_), -1, dtype=gs.tc_int, device=gs.device)
                     penetration = torch.zeros((n_envs_, max_raw_contacts_), dtype=gs.tc_float, device=gs.device)
-                    vout = torch.zeros((2, n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
+                    vecs = torch.zeros((2, n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
                     kernel_collider_get_contact_points_padded(
-                        iout, penetration, vout, self.collider_state, self._solver.rigid_config
+                        ints, penetration, vecs, self.collider_state, self._solver.rigid_config
                     )
-                    fields = (*iout.unbind(0), penetration, *vout.unbind(0))
+                    fields = (*ints.unbind(0), penetration, *vecs.unbind(0))
                 else:
-                    vout = torch.zeros((len(keys), n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
+                    vecs = torch.zeros((len(keys), n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
-                    kernel_collider_get_contact_forces_padded(vout, self.collider_state, self._solver.rigid_config)
-                    fields = vout.unbind(0)
+                    kernel_collider_get_contact_forces_padded(vecs, self.collider_state, self._solver.rigid_config)
+                    fields = vecs.unbind(0)
                 if gs.backend == gs.metal:
                     qd.sync()
             else:
@@ -1100,94 +1106,98 @@ class Collider:
         has_torque = self._solver.rigid_config.enable_torsional_friction
         n_floats = 13 if has_torque else 10
         if to_torch:
-            iout = torch.full((out_size, 4), -1, dtype=gs.tc_int, device=gs.device)
-            fout = torch.zeros((out_size, n_floats), dtype=gs.tc_float, device=gs.device)
+            ints = torch.full((out_size, 4), -1, dtype=gs.tc_int, device=gs.device)
+            floats = torch.zeros((out_size, n_floats), dtype=gs.tc_float, device=gs.device)
         else:
-            iout = np.full((out_size, 4), -1, dtype=gs.np_int)
-            fout = np.zeros((out_size, n_floats), dtype=gs.np_float)
+            ints = np.full((out_size, 4), -1, dtype=gs.np_int)
+            floats = np.zeros((out_size, n_floats), dtype=gs.np_float)
 
         # Copy contact data
         if n_contacts_max > 0:
-            kernel_collider_get_contacts(iout, fout, self.collider_state, self._solver.rigid_config, is_dense)
+            kernel_collider_get_contacts(ints, floats, self.collider_state, self._solver.rigid_config, is_dense)
 
         # Build structured view (no copy)
         if is_dense:
             n_envs_ = max(n_envs, 1)
-            iout = iout.reshape((n_envs_, n_contacts_max, 4))
-            fout = fout.reshape((n_envs_, n_contacts_max, n_floats))
+            ints = ints.reshape((n_envs_, n_contacts_max, 4))
+            floats = floats.reshape((n_envs_, n_contacts_max, n_floats))
             if is_padded:
                 # Widen from the live count to the fixed capacity the zero-copy path returns (contact buffers are
                 # sized max(max_raw_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
                 max_raw_contacts_ = max(self.collider_info.max_raw_contacts[None], 1)
                 if to_torch:
-                    iout_full = torch.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.tc_int, device=gs.device)
-                    fout_full = torch.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.tc_float, device=gs.device)
-                else:
-                    iout_full = np.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.np_int)
-                    fout_full = np.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.np_float)
-                iout_full[:, :n_contacts_max] = iout
-                fout_full[:, :n_contacts_max] = fout
-                iout, fout = iout_full, fout_full
-            if n_envs == 0 and not keep_batch_dim:
-                iout, fout = iout[0], fout[0]
-            if as_tensor or n_envs == 0:
-                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
-                if has_torque:
-                    fout_chunks = (*fout_chunks, fout[..., 10:13])
-                values = (*iout_chunks, *fout_chunks)
-            else:
-                # Ragged + padded, batched: one fixed-capacity slice per env (no host-side trim, no sync).
-                iout_envs = (iout[i_b : i_b + 1] if keep_batch_dim else iout[i_b] for i_b in range(n_envs))
-                fout_envs = (fout[i_b : i_b + 1] if keep_batch_dim else fout[i_b] for i_b in range(n_envs))
-                iout_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in iout_envs)
-                if has_torque:
-                    fout_chunks = (
-                        (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
-                        for out in fout_envs
+                    ints_full = torch.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.tc_int, device=gs.device)
+                    floats_full = torch.zeros(
+                        (n_envs_, max_raw_contacts_, n_floats), dtype=gs.tc_float, device=gs.device
                     )
                 else:
-                    fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in fout_envs)
-                values = (*zip(*iout_chunks), *zip(*fout_chunks))
+                    ints_full = np.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.np_int)
+                    floats_full = np.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.np_float)
+                ints_full[:, :n_contacts_max] = ints
+                floats_full[:, :n_contacts_max] = floats
+                ints, floats = ints_full, floats_full
+            if n_envs == 0 and not keep_batch_dim:
+                ints, floats = ints[0], floats[0]
+            if as_tensor or n_envs == 0:
+                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
+                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
+                if has_torque:
+                    floats_chunks = (*floats_chunks, floats[..., 10:13])
+                values = (*ints_chunks, *floats_chunks)
+            else:
+                # Ragged + padded, batched: one fixed-capacity slice per env (no host-side trim, no sync).
+                ints_envs = (ints[i_b : i_b + 1] if keep_batch_dim else ints[i_b] for i_b in range(n_envs))
+                floats_envs = (floats[i_b : i_b + 1] if keep_batch_dim else floats[i_b] for i_b in range(n_envs))
+                ints_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in ints_envs)
+                if has_torque:
+                    floats_chunks = (
+                        (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
+                        for out in floats_envs
+                    )
+                else:
+                    floats_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in floats_envs)
+                values = (*zip(*ints_chunks), *zip(*floats_chunks))
         else:
             # Split smallest dimension first, then largest dimension
             if n_envs == 0:
-                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
+                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
+                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
                 if has_torque:
-                    fout_chunks = (*fout_chunks, fout[..., 10:13])
-                values = (*iout_chunks, *fout_chunks)
+                    floats_chunks = (*floats_chunks, floats[..., 10:13])
+                values = (*ints_chunks, *floats_chunks)
             elif n_contacts_max >= n_envs:
                 if to_torch:
-                    iout_chunks = torch.split(iout, n_contacts)
-                    fout_chunks = torch.split(fout, n_contacts)
+                    ints_chunks = torch.split(ints, n_contacts)
+                    floats_chunks = torch.split(floats, n_contacts)
                 else:
-                    iout_chunks = np.split(iout, n_contacts_starts)
-                    fout_chunks = np.split(fout, n_contacts_starts)
-                iout_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in iout_chunks)
+                    ints_chunks = np.split(ints, n_contacts_starts)
+                    floats_chunks = np.split(floats, n_contacts_starts)
+                ints_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in ints_chunks)
                 if has_torque:
-                    fout_chunks = (
+                    floats_chunks = (
                         (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
-                        for out in fout_chunks
+                        for out in floats_chunks
                     )
                 else:
-                    fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in fout_chunks)
-                values = (*zip(*iout_chunks), *zip(*fout_chunks))
+                    floats_chunks = (
+                        (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in floats_chunks
+                    )
+                values = (*zip(*ints_chunks), *zip(*floats_chunks))
             else:
-                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
-                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
+                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
+                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
                 if has_torque:
-                    fout_chunks = (*fout_chunks, fout[..., 10:13])
+                    floats_chunks = (*floats_chunks, floats[..., 10:13])
                 if n_envs == 1:
-                    values = [(value,) for value in (*iout_chunks, *fout_chunks)]
+                    values = [(value,) for value in (*ints_chunks, *floats_chunks)]
                 else:
                     if to_torch:
-                        iout_chunks = (torch.split(out, n_contacts) for out in iout_chunks)
-                        fout_chunks = (torch.split(out, n_contacts) for out in fout_chunks)
+                        ints_chunks = (torch.split(out, n_contacts) for out in ints_chunks)
+                        floats_chunks = (torch.split(out, n_contacts) for out in floats_chunks)
                     else:
-                        iout_chunks = (np.split(out, n_contacts_starts) for out in iout_chunks)
-                        fout_chunks = (np.split(out, n_contacts_starts) for out in fout_chunks)
-                    values = (*iout_chunks, *fout_chunks)
+                        ints_chunks = (np.split(out, n_contacts_starts) for out in ints_chunks)
+                        floats_chunks = (np.split(out, n_contacts_starts) for out in floats_chunks)
+                    values = (*ints_chunks, *floats_chunks)
 
         names = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal", "force")
         if has_torque:

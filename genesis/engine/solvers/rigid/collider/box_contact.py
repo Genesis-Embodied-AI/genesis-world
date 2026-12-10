@@ -155,7 +155,7 @@ def func_plane_box_contact(
             for i_v in range(dyn_info.geoms.vert_start[i_gb], dyn_info.geoms.vert_end[i_gb]):
                 # Plane-box pairs are sized with the convex cap (they are not in the large-contact mask), so the
                 # emission must stay within it to avoid overflowing a buffer allocated as a convex pair.
-                if n_contacts < qd.static(collider_config.n_contacts_per_convex_pair):
+                if n_contacts < qd.static(collider_config.max_contacts_per_convex_pair):
                     pos_corner = gu.qd_transform_by_trans_quat_fast(dyn_info.verts.init_pos[i_v], pos_b, quat_b)
                     penetration = normal.dot(pos_corner - pos_a)
                     if penetration > 0.0:
@@ -205,14 +205,14 @@ def func_box_box_contact(
     """
     EPS = rigid_info.EPS[None]
 
-    n = 0
+    n_points = 0
     code = -1
     margin = gs.qd_float(0.0)
     is_return = False
-    cle_a, cle_b = 0, 0
+    edge_bits_a, edge_bits_b = 0, 0
     is_flipped = 0
-    tmp2 = qd.Vector.zero(gs.qd_float, 3)
-    rotmore = qd.Matrix.zero(gs.qd_float, 3, 3)
+    axis = qd.Vector.zero(gs.qd_float, 3)
+    R_face = qd.Matrix.zero(gs.qd_float, 3, 3)
 
     pos_a = dyn_state.geoms.pos[i_ga, i_b]
     pos_b = dyn_state.geoms.pos[i_gb, i_b]
@@ -234,11 +234,11 @@ def func_box_box_contact(
 
     R_a, R_b = gu.qd_quat_to_R(quat_a, EPS), gu.qd_quat_to_R(quat_b, EPS)
 
-    tmp1 = pos_b - pos_a
-    pos_ab = R_a.transpose() @ tmp1
+    vec = pos_b - pos_a
+    pos_ab = R_a.transpose() @ vec
 
-    tmp1 = pos_a - pos_b
-    pos_ba = R_b.transpose() @ tmp1
+    vec = pos_a - pos_b
+    pos_ba = R_b.transpose() @ vec
 
     R_ab = R_a.transpose() @ R_b
     R_ba = R_ab.transpose()
@@ -246,14 +246,14 @@ def func_box_box_contact(
     R_ab_abs = qd.abs(R_ab)
     R_ba_abs = qd.abs(R_ba)
 
-    plen_b = R_ab_abs @ size_b
-    plen_a = R_ab_abs.transpose() @ size_a
+    proj_len_b = R_ab_abs @ size_b
+    proj_len_a = R_ab_abs.transpose() @ size_a
     penetration = margin
     for i in qd.static(range(3)):
         penetration = penetration + size_a[i] * 3 + size_b[i] * 3
     for i in qd.static(range(3)):
-        overlap_a = -qd.abs(pos_ab[i]) + size_a[i] + plen_b[i]
-        overlap_b = -qd.abs(pos_ba[i]) + size_b[i] + plen_a[i]
+        overlap_a = -qd.abs(pos_ab[i]) + size_a[i] + proj_len_b[i]
+        overlap_b = -qd.abs(pos_ba[i]) + size_b[i] + proj_len_a[i]
 
         if (overlap_a < -margin) or (overlap_b < -margin):
             is_return = True
@@ -265,29 +265,29 @@ def func_box_box_contact(
         if overlap_b < penetration:
             penetration = overlap_b
             code = i + 3 * (pos_ba[i] < 0) + 6
-    clnorm = qd.Vector([0.0, 0.0, 0.0], dt=gs.qd_float)
+    normal_edge = qd.Vector([0.0, 0.0, 0.0], dt=gs.qd_float)
     for i, j in qd.static(qd.ndrange(3, 3)):
         x = R_ba[j, 0]
         y = R_ba[j, 1]
         z = R_ba[j, 2]
         if i == 0:
-            tmp2 = qd.Vector([0.0, -z, +y], dt=gs.qd_float)
+            axis = qd.Vector([0.0, -z, +y], dt=gs.qd_float)
         elif i == 1:
-            tmp2 = qd.Vector([+z, 0.0, -x], dt=gs.qd_float)
+            axis = qd.Vector([+z, 0.0, -x], dt=gs.qd_float)
         else:
-            tmp2 = qd.Vector([-y, +x, 0.0], dt=gs.qd_float)
+            axis = qd.Vector([-y, +x, 0.0], dt=gs.qd_float)
 
-        axis_norm = tmp2.norm()
-        tmp2 = tmp2 / axis_norm
+        axis_norm = axis.norm()
+        axis = axis / axis_norm
         if axis_norm >= EPS:
-            offset = pos_ab.dot(tmp2)
+            offset = pos_ab.dot(axis)
 
             # The overlap is computed by projecting both boxes on the normalized axis. Deriving it from the rotation
             # instead divides its rounding errors by the norm of a nearly vanishing cross product, which lets a
             # nearly parallel edge pair report less overlap than a face normal and win the separating axis test.
             overlap = gs.qd_float(0.0)
             for k in qd.static(range(3)):
-                overlap = overlap + size_a[k] * qd.abs(tmp2[k]) + size_b[k] * qd.abs(tmp2.dot(R_ab[:, k]))
+                overlap = overlap + size_a[k] * qd.abs(axis[k]) + size_b[k] * qd.abs(axis.dot(R_ab[:, k]))
             overlap = overlap - qd.abs(offset)
 
             if overlap < -margin:
@@ -295,12 +295,12 @@ def func_box_box_contact(
 
             if overlap < penetration * (1.0 - 1e-12):
                 penetration = overlap
-                cle_a = 0
+                edge_bits_a = 0
                 for k in qd.static(range(3)):
-                    if (k != i) and ((tmp2[k] > 0) ^ (offset < 0)):
-                        cle_a = cle_a + (1 << k)
+                    if (k != i) and ((axis[k] > 0) ^ (offset < 0)):
+                        edge_bits_a = edge_bits_a + (1 << k)
 
-                cle_b = 0
+                edge_bits_b = 0
                 for k in qd.static(range(3)):
                     if k != j:
                         i_axis = i
@@ -309,10 +309,10 @@ def func_box_box_contact(
                             i_axis = i_axis - 1
                             j_axis = j_axis + 3
                         if (R_ab[i_axis, j_axis] > 0) ^ (offset < 0) ^ (qd.raw_mod(k - j + 3, 3) == 1):
-                            cle_b = cle_b + (1 << k)
+                            edge_bits_b = edge_bits_b + (1 << k)
 
                 code = 12 + i * 3 + j
-                clnorm = tmp2
+                normal_edge = axis
                 is_flipped = offset < 0
     if code == -1:
         is_return = True
@@ -323,84 +323,84 @@ def func_box_box_contact(
             i_side = code // 6
 
             if i_f == 0:
-                rotmore[0, 2] = -1
-                rotmore[1, 1] = +1
-                rotmore[2, 0] = +1
+                R_face[0, 2] = -1
+                R_face[1, 1] = +1
+                R_face[2, 0] = +1
             elif i_f == 1:
-                rotmore[0, 0] = +1
-                rotmore[1, 2] = -1
-                rotmore[2, 1] = +1
+                R_face[0, 0] = +1
+                R_face[1, 2] = -1
+                R_face[2, 1] = +1
             elif i_f == 2:
-                rotmore[0, 0] = +1
-                rotmore[1, 1] = +1
-                rotmore[2, 2] = +1
+                R_face[0, 0] = +1
+                R_face[1, 1] = +1
+                R_face[2, 2] = +1
             elif i_f == 3:
-                rotmore[0, 2] = +1
-                rotmore[1, 1] = +1
-                rotmore[2, 0] = -1
+                R_face[0, 2] = +1
+                R_face[1, 1] = +1
+                R_face[2, 0] = -1
             elif i_f == 4:
-                rotmore[0, 0] = +1
-                rotmore[1, 2] = +1
-                rotmore[2, 1] = -1
+                R_face[0, 0] = +1
+                R_face[1, 2] = +1
+                R_face[2, 1] = -1
             elif i_f == 5:
-                rotmore[0, 0] = -1
-                rotmore[1, 1] = +1
-                rotmore[2, 2] = -1
+                R_face[0, 0] = -1
+                R_face[1, 1] = +1
+                R_face[2, 2] = -1
 
-            i0 = 0
-            i1 = 1
-            i2 = 2
-            sign0 = sign1 = sign2 = 1
+            i_axis_x = 0
+            i_axis_y = 1
+            i_axis_z = 2
+            sign_x = sign_y = sign_z = 1
             if i_f == 0:
-                i0 = 2
-                sign0 = -1
-                i2 = 0
+                i_axis_x = 2
+                sign_x = -1
+                i_axis_z = 0
             elif i_f == 1:
-                i1 = 2
-                sign1 = -1
-                i2 = 1
+                i_axis_y = 2
+                sign_y = -1
+                i_axis_z = 1
             elif i_f == 3:
-                i0 = 2
-                i2 = 0
-                sign2 = -1
+                i_axis_x = 2
+                i_axis_z = 0
+                sign_z = -1
             elif i_f == 4:
-                i1 = 2
-                i2 = 1
-                sign2 = -1
+                i_axis_y = 2
+                i_axis_z = 1
+                sign_z = -1
             elif i_f == 5:
-                sign0 = -1
-                sign2 = -1
+                sign_x = -1
+                sign_z = -1
 
             R = qd.Matrix.zero(gs.qd_float, 3, 3)
             pos = qd.Vector.zero(gs.qd_float, 3)
             size = qd.Vector.zero(gs.qd_float, 3)
             if i_side:
-                R = rotmore @ R_ab.transpose()
-                pos = func_rotaxis(i0, i1, i2, pos_ba, sign0, sign1, sign2)
-                tmp1 = func_rotaxis(i0, i1, i2, size_b, sign0, sign1, sign2)
+                R = R_face @ R_ab.transpose()
+                pos = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, pos_ba, sign_x, sign_y, sign_z)
+                vec = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_b, sign_x, sign_y, sign_z)
                 size = size_a
             else:
-                R = func_rotmatx(i0, i1, i2, R_ab, sign0, sign1, sign2)
-                pos = func_rotaxis(i0, i1, i2, pos_ab, sign0, sign1, sign2)
-                tmp1 = func_rotaxis(i0, i1, i2, size_a, sign0, sign1, sign2)
+                R = func_rotmatx(i_axis_x, i_axis_y, i_axis_z, R_ab, sign_x, sign_y, sign_z)
+                pos = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, pos_ab, sign_x, sign_y, sign_z)
+                vec = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, size_a, sign_x, sign_y, sign_z)
                 size = size_b
 
             R_inv = R.transpose()
-            half = qd.abs(tmp1)
+            half = qd.abs(vec)
             half_x = half[0]
             half_y = half[1]
             half_z = half[2]
             pos[2] = pos[2] - half_z
             pos_corner = pos
 
-            clcorner = 0
+            corner_bits = 0
 
             for i in qd.static(range(3)):
                 if R[2, i] < 0:
-                    clcorner = clcorner + (1 << i)
+                    corner_bits = corner_bits + (1 << i)
 
             for i in qd.static(range(3)):
-                pos_corner = pos_corner + R_inv[i, :] * size[i] * (1 if (clcorner & (1 << i)) else -1)
+                pos_corner = pos_corner + R_inv[i, :] * size[i] * (1 if (corner_bits & (1 << i)) else -1)
 
             n_pts, n_lines = 0, 0
             collider_state.box_pts[n_pts, i_b] = pos_corner
@@ -408,7 +408,7 @@ def func_box_box_contact(
 
             for i in qd.static(range(3)):
                 if qd.abs(R[2, i]) < 0.5:
-                    collider_state.box_pts[n_pts, i_b] = R_inv[i, :] * size[i] * (-2 if (clcorner & (1 << i)) else 2)
+                    collider_state.box_pts[n_pts, i_b] = R_inv[i, :] * size[i] * (-2 if (corner_bits & (1 << i)) else 2)
                     n_pts = n_pts + 1
 
             collider_state.box_pts[3, i_b] = collider_state.box_pts[0, i_b] + collider_state.box_pts[1, i_b]
@@ -435,23 +435,23 @@ def func_box_box_contact(
 
             for i_seg in range(n_lines):
                 for i in qd.static(range(2)):
-                    x0 = collider_state.box_lines[i_seg, i_b][0 + i]
+                    x_origin = collider_state.box_lines[i_seg, i_b][0 + i]
                     dx = collider_state.box_lines[i_seg, i_b][3 + i]
-                    y0 = collider_state.box_lines[i_seg, i_b][1 - i]
+                    y_origin = collider_state.box_lines[i_seg, i_b][1 - i]
                     dy = collider_state.box_lines[i_seg, i_b][4 - i]
                     if qd.abs(dx) > EPS:
                         for j in qd.static(range(2)):
                             sign = 2 * j - 1
                             x = half[i] * sign
-                            t = (x - x0) / dx
+                            t = (x - x_origin) / dx
                             if 0 <= t and t <= 1:
-                                y = y0 + dy * t
+                                y = y_origin + dy * t
                                 if qd.abs(y) <= half[1 - i]:
-                                    collider_state.box_points[n, i_b] = (
+                                    collider_state.box_points[n_points, i_b] = (
                                         collider_state.box_lines[i_seg, i_b][0:3]
                                         + collider_state.box_lines[i_seg, i_b][3:6] * t
                                     )
-                                    n = n + 1
+                                    n_points = n_points + 1
             x1 = collider_state.box_pts[1, i_b][0]
             x2 = collider_state.box_pts[2, i_b][0]
             y1 = collider_state.box_pts[1, i_b][1]
@@ -470,7 +470,7 @@ def func_box_box_contact(
                     s = (y * x1 - x * y1) / det
 
                     if 0 < t and t < 1 and 0 < s and s < 1:
-                        collider_state.box_points[n, i_b] = qd.Vector(
+                        collider_state.box_points[n_points, i_b] = qd.Vector(
                             [
                                 x_corner,
                                 y_corner,
@@ -479,41 +479,41 @@ def func_box_box_contact(
                                 + s * collider_state.box_pts[2, i_b][2],
                             ]
                         )
-                        n = n + 1
+                        n_points = n_points + 1
 
             # The deepest corner of the incident box is the sole candidate of a vertex lying on the face. Otherwise a
             # corner is a patch vertex only inside the reference face, as exactly aligned faces tie all their corners.
             for i_v in range(1 << (n_pts - 1)):
-                tmp1 = collider_state.box_pts[0 if i_v == 0 else i_v + 2, i_b]
+                corner = collider_state.box_pts[0 if i_v == 0 else i_v + 2, i_b]
                 if n_pts == 1 or not (
-                    tmp1[0] <= -half_x or tmp1[0] >= half_x or tmp1[1] <= -half_y or tmp1[1] >= half_y
+                    corner[0] <= -half_x or corner[0] >= half_x or corner[1] <= -half_y or corner[1] >= half_y
                 ):
-                    collider_state.box_points[n, i_b] = tmp1
-                    n = n + 1
-            n_points_found = n
-            n = 0
+                    collider_state.box_points[n_points, i_b] = corner
+                    n_points = n_points + 1
+            n_points_found = n_points
+            n_points = 0
 
-            for i_p in range(n_points_found):
-                if collider_state.box_points[i_p, i_b][2] <= margin:
-                    collider_state.box_points[n, i_b] = collider_state.box_points[i_p, i_b]
-                    collider_state.box_depth[n, i_b] = collider_state.box_points[n, i_b][2]
-                    collider_state.box_points[n, i_b][2] = collider_state.box_points[n, i_b][2] * 0.5
-                    n = n + 1
-            R = (R_b if i_side else R_a) @ rotmore.transpose()
+            for i_point in range(n_points_found):
+                if collider_state.box_points[i_point, i_b][2] <= margin:
+                    collider_state.box_points[n_points, i_b] = collider_state.box_points[i_point, i_b]
+                    collider_state.box_depth[n_points, i_b] = collider_state.box_points[n_points, i_b][2]
+                    collider_state.box_points[n_points, i_b][2] = collider_state.box_points[n_points, i_b][2] * 0.5
+                    n_points = n_points + 1
+            R = (R_b if i_side else R_a) @ R_face.transpose()
             pos = pos_b if i_side else pos_a
-            tmp2 = qd.Vector(
+            face_normal = qd.Vector(
                 [(-1 if i_side else 1) * R[0, 2], (-1 if i_side else 1) * R[1, 2], (-1 if i_side else 1) * R[2, 2]],
                 dt=gs.qd_float,
             )
-            normal = tmp2
+            normal = face_normal
 
             n_added = 0
             i_c_start = collider_state.n_contacts[i_b]
-            for i_p in range(n):
-                if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                    dist = collider_state.box_depth[i_p, i_b]
-                    collider_state.box_points[i_p, i_b][2] = collider_state.box_points[i_p, i_b][2] + half_z
-                    contact_pos = pos + R @ collider_state.box_points[i_p, i_b]
+            for i_point in range(n_points):
+                if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
+                    dist = collider_state.box_depth[i_point, i_b]
+                    collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + half_z
+                    contact_pos = pos + R @ collider_state.box_points[i_point, i_b]
 
                     # Filter out redundant contact points
                     is_valid = True
@@ -571,97 +571,105 @@ def func_box_box_contact(
                 i_axis2 = 3 - i_axis - i_axis1
 
             i_f = 0
-            if cle_a & (1 << i_axis2):
+            if edge_bits_a & (1 << i_axis2):
                 i_f = i_axis2
             else:
                 i_f = i_axis2 + 3
 
-            rotmore.fill(0.0)
+            R_face.fill(0.0)
             if i_f == 0:
-                rotmore[0, 2], rotmore[1, 1], rotmore[2, 0] = -1, +1, +1
+                R_face[0, 2], R_face[1, 1], R_face[2, 0] = -1, +1, +1
             elif i_f == 1:
-                rotmore[0, 0], rotmore[1, 2], rotmore[2, 1] = +1, -1, +1
+                R_face[0, 0], R_face[1, 2], R_face[2, 1] = +1, -1, +1
             elif i_f == 2:
-                rotmore[0, 0], rotmore[1, 1], rotmore[2, 2] = +1, +1, +1
+                R_face[0, 0], R_face[1, 1], R_face[2, 2] = +1, +1, +1
             elif i_f == 3:
-                rotmore[0, 2], rotmore[1, 1], rotmore[2, 0] = +1, +1, -1
+                R_face[0, 2], R_face[1, 1], R_face[2, 0] = +1, +1, -1
             elif i_f == 4:
-                rotmore[0, 0], rotmore[1, 2], rotmore[2, 1] = +1, +1, -1
+                R_face[0, 0], R_face[1, 2], R_face[2, 1] = +1, +1, -1
             elif i_f == 5:
-                rotmore[0, 0], rotmore[1, 1], rotmore[2, 2] = -1, +1, -1
+                R_face[0, 0], R_face[1, 1], R_face[2, 2] = -1, +1, -1
 
-            i0, i1, i2 = 0, 1, 2
-            sign0, sign1, sign2 = 1, 1, 1
+            i_axis_x, i_axis_y, i_axis_z = 0, 1, 2
+            sign_x, sign_y, sign_z = 1, 1, 1
 
             if i_f == 0:
-                i0, i2, sign0 = 2, 0, -1
+                i_axis_x, i_axis_z, sign_x = 2, 0, -1
             elif i_f == 1:
-                i1, i2, sign1 = 2, 1, -1
+                i_axis_y, i_axis_z, sign_y = 2, 1, -1
             elif i_f == 3:
-                i0, i2, sign2 = 2, 0, -1
+                i_axis_x, i_axis_z, sign_z = 2, 0, -1
             elif i_f == 4:
-                i1, i2, sign2 = 2, 1, -1
+                i_axis_y, i_axis_z, sign_z = 2, 1, -1
             elif i_f == 5:
-                sign0, sign2 = -1, -1
+                sign_x, sign_z = -1, -1
 
-            pos = func_rotaxis(i0, i1, i2, pos_ab, sign0, sign1, sign2)
-            rnorm = func_rotaxis(i0, i1, i2, clnorm, sign0, sign1, sign2)
-            R = func_rotmatx(i0, i1, i2, R_ab, sign0, sign1, sign2)
+            pos = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, pos_ab, sign_x, sign_y, sign_z)
+            normal_rot = func_rotaxis(i_axis_x, i_axis_y, i_axis_z, normal_edge, sign_x, sign_y, sign_z)
+            R = func_rotmatx(i_axis_x, i_axis_y, i_axis_z, R_ab, sign_x, sign_y, sign_z)
 
             # TODO
-            tmp1 = rotmore.transpose() @ size_a
+            vec = R_face.transpose() @ size_a
 
-            half = qd.abs(tmp1)
+            half = qd.abs(vec)
             R_inv = R.transpose()
 
             half_x, half_y, half_z = half[0], half[1], half[2]
             pos[2] = pos[2] - half_z
 
-            n = 0
-            collider_state.box_points[n, i_b] = pos
+            n_points = 0
+            collider_state.box_points[n_points, i_b] = pos
 
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + (
+            collider_state.box_points[n_points, i_b] = collider_state.box_points[n_points, i_b] + (
                 R_inv[j_axis1, :] * size_b[j_axis1]
-            ) * (1 if (cle_b & (1 << j_axis1)) else -1)
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + (
+            ) * (1 if (edge_bits_b & (1 << j_axis1)) else -1)
+            collider_state.box_points[n_points, i_b] = collider_state.box_points[n_points, i_b] + (
                 R_inv[j_axis2, :] * size_b[j_axis2]
-            ) * (1 if (cle_b & (1 << j_axis2)) else -1)
+            ) * (1 if (edge_bits_b & (1 << j_axis2)) else -1)
 
-            collider_state.box_points[n + 1, i_b] = collider_state.box_points[n, i_b]
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + R_inv[j_axis, :] * size_b[j_axis]
+            collider_state.box_points[n_points + 1, i_b] = collider_state.box_points[n_points, i_b]
+            collider_state.box_points[n_points, i_b] = (
+                collider_state.box_points[n_points, i_b] + R_inv[j_axis, :] * size_b[j_axis]
+            )
 
-            n = 1
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] - R_inv[j_axis, :] * size_b[j_axis]
+            n_points = 1
+            collider_state.box_points[n_points, i_b] = (
+                collider_state.box_points[n_points, i_b] - R_inv[j_axis, :] * size_b[j_axis]
+            )
 
-            n = 2
-            collider_state.box_points[n, i_b] = pos
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + (
+            n_points = 2
+            collider_state.box_points[n_points, i_b] = pos
+            collider_state.box_points[n_points, i_b] = collider_state.box_points[n_points, i_b] + (
                 R_inv[j_axis1, :] * size_b[j_axis1]
-            ) * (-1 if (cle_b & (1 << j_axis1)) else 1)
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + (
+            ) * (-1 if (edge_bits_b & (1 << j_axis1)) else 1)
+            collider_state.box_points[n_points, i_b] = collider_state.box_points[n_points, i_b] + (
                 R_inv[j_axis2, :] * size_b[j_axis2]
-            ) * (1 if (cle_b & (1 << j_axis2)) else -1)
+            ) * (1 if (edge_bits_b & (1 << j_axis2)) else -1)
 
-            collider_state.box_points[n + 1, i_b] = collider_state.box_points[n, i_b]
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + R_inv[j_axis, :] * size_b[j_axis]
+            collider_state.box_points[n_points + 1, i_b] = collider_state.box_points[n_points, i_b]
+            collider_state.box_points[n_points, i_b] = (
+                collider_state.box_points[n_points, i_b] + R_inv[j_axis, :] * size_b[j_axis]
+            )
 
-            n = 3
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] - R_inv[j_axis, :] * size_b[j_axis]
+            n_points = 3
+            collider_state.box_points[n_points, i_b] = (
+                collider_state.box_points[n_points, i_b] - R_inv[j_axis, :] * size_b[j_axis]
+            )
 
-            n = 4
+            n_points = 4
             collider_state.box_axi[0, i_b] = collider_state.box_points[0, i_b]
             collider_state.box_axi[1, i_b] = collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
             collider_state.box_axi[2, i_b] = collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
 
-            if qd.abs(rnorm[2]) < EPS:
+            if qd.abs(normal_rot[2]) < EPS:
                 is_return = True
             if not is_return:
-                innorm = (1 / rnorm[2]) * (-1 if is_flipped else 1)
+                normal_z_inv = (1 / normal_rot[2]) * (-1 if is_flipped else 1)
 
                 for i in qd.static(range(4)):
-                    t = -collider_state.box_points[i, i_b][2] / rnorm[2]
+                    t = -collider_state.box_points[i, i_b][2] / normal_rot[2]
                     collider_state.box_pu[i, i_b] = collider_state.box_points[i, i_b]
-                    collider_state.box_points[i, i_b] = collider_state.box_points[i, i_b] + t * rnorm
+                    collider_state.box_points[i, i_b] = collider_state.box_points[i, i_b] + t * normal_rot
 
                     collider_state.box_ppts2[i, 0, i_b] = collider_state.box_points[i, i_b][0]
                     collider_state.box_ppts2[i, 1, i_b] = collider_state.box_points[i, i_b][1]
@@ -671,7 +679,7 @@ def func_box_box_contact(
 
                 n_pts = 3
                 n_lines = 0
-                n = 0
+                n_points = 0
 
                 if n_pts > 1:
                     collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[0, i_b]
@@ -709,40 +717,40 @@ def func_box_box_contact(
 
                 for i_seg in range(n_lines):
                     for i in qd.static(range(2)):
-                        x0 = collider_state.box_lines[i_seg, i_b][i]
+                        x_origin = collider_state.box_lines[i_seg, i_b][i]
                         dx = collider_state.box_lines[i_seg, i_b][i + 3]
-                        y0 = collider_state.box_lines[i_seg, i_b][1 - i]
+                        y_origin = collider_state.box_lines[i_seg, i_b][1 - i]
                         dy = collider_state.box_lines[i_seg, i_b][4 - i]
 
                         if qd.abs(dx) > EPS:
                             for j in qd.static(range(2)):
                                 sign = 2 * j - 1
                                 x = half[i] * sign
-                                t = (x - x0) / dx
+                                t = (x - x_origin) / dx
                                 if 0 <= t and t <= 1:
-                                    y = y0 + dy * t
+                                    y = y_origin + dy * t
                                     if (qd.abs(y) <= half[1 - i]) and (
                                         (
                                             collider_state.box_linesu[i_seg, i_b][2]
                                             + collider_state.box_linesu[i_seg, i_b][5] * t
                                         )
-                                        * innorm
+                                        * normal_z_inv
                                         <= margin
                                     ):
-                                        collider_state.box_points[n, i_b] = (
+                                        collider_state.box_points[n_points, i_b] = (
                                             collider_state.box_linesu[i_seg, i_b][0:3] * 0.5
                                             + t * 0.5 * collider_state.box_linesu[i_seg, i_b][3:6]
                                         )
-                                        collider_state.box_points[n, i_b][i] = (
-                                            collider_state.box_points[n, i_b][i] + 0.5 * x
+                                        collider_state.box_points[n_points, i_b][i] = (
+                                            collider_state.box_points[n_points, i_b][i] + 0.5 * x
                                         )
-                                        collider_state.box_points[n, i_b][1 - i] = (
-                                            collider_state.box_points[n, i_b][1 - i] + 0.5 * y
+                                        collider_state.box_points[n_points, i_b][1 - i] = (
+                                            collider_state.box_points[n_points, i_b][1 - i] + 0.5 * y
                                         )
-                                        collider_state.box_depth[n, i_b] = (
-                                            collider_state.box_points[n, i_b][2] * innorm * 2
+                                        collider_state.box_depth[n_points, i_b] = (
+                                            collider_state.box_points[n_points, i_b][2] * normal_z_inv * 2
                                         )
-                                        n = n + 1
+                                        n_points = n_points + 1
 
                 # The corners of the reference face inside the projected incident face, then the corners of the incident
                 # face projected inside the reference face, complete the patch. Either lies on its own face, with its
@@ -764,37 +772,39 @@ def func_box_box_contact(
                     s = (y * x1 - x * y1) / det
 
                     if 0 <= t and t <= 1 and 0 <= s and s <= 1:
-                        tmp1 = (
+                        point_incident = (
                             collider_state.box_pu[0, i_b] * (1 - t - s)
                             + collider_state.box_pu[1, i_b] * t
                             + collider_state.box_pu[2, i_b] * s
                         )
-                        if tmp1[2] <= margin:
-                            tmp2 = qd.Vector([x_corner, y_corner, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n, i_b] = 0.5 * (tmp2 + tmp1)
-                            collider_state.box_depth[n, i_b] = -(tmp2 - tmp1).norm()
-                            n = n + 1
+                        if point_incident[2] <= margin:
+                            corner_ref = qd.Vector([x_corner, y_corner, 0.0], dt=gs.qd_float)
+                            collider_state.box_points[n_points, i_b] = 0.5 * (corner_ref + point_incident)
+                            collider_state.box_depth[n_points, i_b] = -(corner_ref - point_incident).norm()
+                            n_points = n_points + 1
 
                 for i_v in range(4):
                     x, y = collider_state.box_ppts2[i_v, 0, i_b], collider_state.box_ppts2[i_v, 1, i_b]
                     if -half_x <= x and x <= half_x and -half_y <= y and y <= half_y:
                         if collider_state.box_pu[i_v, i_b][2] <= margin:
-                            tmp1 = qd.Vector([x, y, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n, i_b] = 0.5 * (tmp1 + collider_state.box_pu[i_v, i_b])
-                            collider_state.box_depth[n, i_b] = collider_state.box_pu[i_v, i_b][2] / qd.abs(rnorm[2])
-                            n = n + 1
+                            corner = qd.Vector([x, y, 0.0], dt=gs.qd_float)
+                            collider_state.box_points[n_points, i_b] = 0.5 * (corner + collider_state.box_pu[i_v, i_b])
+                            collider_state.box_depth[n_points, i_b] = collider_state.box_pu[i_v, i_b][2] / qd.abs(
+                                normal_rot[2]
+                            )
+                            n_points = n_points + 1
 
-                R = R_a @ rotmore.transpose()
+                R = R_a @ R_face.transpose()
 
-                normal = (-1 if is_flipped else 1) * (R @ rnorm)
+                normal = (-1 if is_flipped else 1) * (R @ normal_rot)
 
                 n_added = 0
                 i_c_start = collider_state.n_contacts[i_b]
-                for i_p in range(n):
-                    if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                        dist = collider_state.box_depth[i_p, i_b]
-                        collider_state.box_points[i_p, i_b][2] = collider_state.box_points[i_p, i_b][2] + half_z
-                        contact_pos = pos_a + (R @ collider_state.box_points[i_p, i_b])
+                for i_point in range(n_points):
+                    if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
+                        dist = collider_state.box_depth[i_point, i_b]
+                        collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + half_z
+                        contact_pos = pos_a + (R @ collider_state.box_points[i_point, i_b])
 
                         # Filter out redundant contact points
                         is_valid = True

@@ -32,7 +32,7 @@ class GJK:
         gjk_max_iterations = 50
         epa_max_iterations = 50
         # 6 * epa_max_iterations is the maximum number of faces in the polytope.
-        polytope_max_faces = 6 * epa_max_iterations
+        max_polytope_faces = 6 * epa_max_iterations
 
         if rigid_solver.rigid_config.requires_grad:
             # For differentiable contact detection, we find multiple contact points for each pair.
@@ -71,7 +71,7 @@ class GJK:
                 # This value has been experimentally determined based on the examples that we currently have (e.g.
                 # pyramid, tower, ...), but it could be further tuned based on the future examples.
                 simplex_max_degeneracy_sq=1e-5**2,
-                polytope_max_faces=polytope_max_faces,
+                max_polytope_faces=max_polytope_faces,
                 # This value has been experimentally determined based on the examples that we currently have (e.g.
                 # pyramid, tower, ...). We observed the error usually reaches around 5e-4, so we set the threshold to
                 # 1e-4 to be safe. However, this value could be further tuned based on the future examples.
@@ -95,7 +95,7 @@ class GJK:
         scratch = GJKScratch(
             sizes=dict(
                 polytope_verts=5 + epa_max_iterations,
-                polytope_faces=polytope_max_faces,
+                polytope_faces=max_polytope_faces,
                 pair_contacts=max_contacts_per_pair,
                 polygon_verts=max_contact_polygon_verts,
             ),
@@ -114,23 +114,23 @@ class GJK:
 
 
 @qd.func
-def func_clear_cache(i_b: int, gjk_state: GJKState):
+def func_clear_cache(i_wk: int, gjk_state: GJKState):
     """
     Clear the cache information to prepare for the next GJK-EPA run.
 
     The cache includes the temporary information about simplex consturction or multi-contact detection.
     """
-    gjk_state.support_mesh_prev_vertex_id[0, i_b] = -1
-    gjk_state.support_mesh_prev_vertex_id[1, i_b] = -1
-    gjk_state.is_multi_contact[i_b] = False
-    gjk_state.last_searched_simplex_vertex_id[i_b] = 0
+    gjk_state.support_mesh_prev_vertex_idx[0, i_wk] = -1
+    gjk_state.support_mesh_prev_vertex_idx[1, i_wk] = -1
+    gjk_state.is_multi_contact[i_wk] = False
+    gjk_state.last_searched_simplex_vertex_idx[i_wk] = 0
 
 
 @qd.func
 def func_gjk_contact(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -158,10 +158,10 @@ def func_gjk_contact(
     https://github.com/google-deepmind/mujoco/blob/7dc7a349c5ba2db2d3f8ab50a367d08e2f1afbbc/src/engine/engine_collision_gjk.c#L2259
     """
     # Clear the cache to prepare for this GJK-EPA run
-    func_clear_cache(i_b, gjk_state)
+    func_clear_cache(i_wk, gjk_state)
 
     # No EPA penetration face yet; set to the nearest face index below if EPA runs.
-    gjk_state.nearest_face[i_b] = -1
+    gjk_state.nearest_face_idx[i_wk] = -1
 
     # We use MuJoCo's GJK implementation when the compatibility mode is enabled
     if qd.static(rigid_config.enable_mujoco_compatibility):
@@ -178,7 +178,7 @@ def func_gjk_contact(
             distance = func_gjk(
                 i_ga,
                 i_gb,
-                i_b,
+                i_wk,
                 pos_a,
                 quat_a,
                 pos_b,
@@ -205,43 +205,43 @@ def func_gjk_contact(
                     if is_sphere_swept_geom_b:
                         radius_b = dyn_info.geoms.data[i_gb][0]
 
-                    witness_a = gjk_state.witness.point_obj1[0, i_b]
-                    witness_b = gjk_state.witness.point_obj2[0, i_b]
+                    witness_a = gjk_state.witness.point_a[0, i_wk]
+                    witness_b = gjk_state.witness.point_b[0, i_wk]
                     d = func_safe_normalize(witness_b - witness_a, gjk_info)
 
-                    gjk_state.distance[i_b] = distance - (radius_a + radius_b)
-                    gjk_state.witness.point_obj1[0, i_b] = witness_a + (radius_a * d)
-                    gjk_state.witness.point_obj2[0, i_b] = witness_b - (radius_b * d)
+                    gjk_state.distance[i_wk] = distance - (radius_a + radius_b)
+                    gjk_state.witness.point_a[0, i_wk] = witness_a + (radius_a * d)
+                    gjk_state.witness.point_b[0, i_wk] = witness_b - (radius_b * d)
 
                     break
 
             # Only try shrinking the sphere once
             is_shrunk = False
 
-            distance = gjk_state.distance[i_b]
-            n_simplex_verts = gjk_state.nsimplex[i_b]
+            distance = gjk_state.distance[i_wk]
+            n_simplex_verts = gjk_state.n_simplex_verts[i_wk]
             is_col = distance < gjk_info.collision_eps[None]
 
             # To run EPA, we need following conditions:
             # 1. We did not find min. distance with the shrunk spheres
             # 2. We have a valid GJK simplex (n_simplex_verts > 0)
-            # 3. We have a collision (distance < collision_epsilon)
+            # 3. We have a collision (distance < collision_eps)
             is_epa_needed = (not is_shrunk) and is_col and (n_simplex_verts > 0)
 
             if is_epa_needed:
                 # Initialize polytope
-                gjk_state.polytope.nverts[i_b] = 0
-                gjk_state.polytope.nfaces[i_b] = 0
-                gjk_state.polytope.nfaces_map[i_b] = 0
-                gjk_state.polytope.horizon_nedges[i_b] = 0
+                gjk_state.polytope.n_verts[i_wk] = 0
+                gjk_state.polytope.n_faces[i_wk] = 0
+                gjk_state.polytope.n_faces_map[i_wk] = 0
+                gjk_state.polytope.n_horizon_edges[i_wk] = 0
 
                 # Construct the initial polytope from the GJK simplex
-                polytope_flag = EPA_POLY_INIT_RETURN_CODE.SUCCESS
+                polytope_status = EPA_POLY_INIT_RETURN_CODE.SUCCESS
                 if n_simplex_verts == 2:
-                    polytope_flag = func_epa_init_polytope_2d(
+                    polytope_status = func_epa_init_polytope_2d(
                         i_ga,
                         i_gb,
-                        i_b,
+                        i_wk,
                         pos_a,
                         quat_a,
                         pos_b,
@@ -255,18 +255,18 @@ def func_gjk_contact(
                         collider_config,
                     )
                 elif n_simplex_verts == 4:
-                    polytope_flag = func_epa_init_polytope_4d(i_b, gjk_state, gjk_info)
+                    polytope_status = func_epa_init_polytope_4d(i_wk, gjk_state, gjk_info)
 
                 # Polytope 3D could be used as a fallback for 2D and 4D cases
                 if (
                     n_simplex_verts == 3
-                    or (polytope_flag == EPA_POLY_INIT_RETURN_CODE.P2_FALLBACK3)
-                    or (polytope_flag == EPA_POLY_INIT_RETURN_CODE.P4_FALLBACK3)
+                    or (polytope_status == EPA_POLY_INIT_RETURN_CODE.P2_FALLBACK3)
+                    or (polytope_status == EPA_POLY_INIT_RETURN_CODE.P4_FALLBACK3)
                 ):
-                    polytope_flag = func_epa_init_polytope_3d(
+                    polytope_status = func_epa_init_polytope_3d(
                         i_ga,
                         i_gb,
-                        i_b,
+                        i_wk,
                         pos_a,
                         quat_a,
                         pos_b,
@@ -282,14 +282,14 @@ def func_gjk_contact(
 
                 # Assume touching. Zeroed only after the initialization above, whose 2-simplex path rejects a
                 # separated near-miss by reading the distance GJK reported (see func_epa_init_polytope_3d).
-                gjk_state.distance[i_b] = 0
+                gjk_state.distance[i_wk] = 0
 
                 # Run EPA from the polytope
-                if polytope_flag == EPA_POLY_INIT_RETURN_CODE.SUCCESS:
+                if polytope_status == EPA_POLY_INIT_RETURN_CODE.SUCCESS:
                     i_f = func_epa(
                         i_ga,
                         i_gb,
-                        i_b,
+                        i_wk,
                         pos_a,
                         quat_a,
                         pos_b,
@@ -302,20 +302,20 @@ def func_gjk_contact(
                         rigid_config,
                         collider_config,
                     )
-                    gjk_state.nearest_face[i_b] = i_f
+                    gjk_state.nearest_face_idx[i_wk] = i_f
 
                     if qd.static(gjk_config.enable_contact_patch):
                         # The patch needs a valid nearest polytope face and two discrete geometries to clip.
                         if i_f >= 0 and func_is_discrete_geoms(i_ga, i_gb, dyn_info):
                             func_multi_contact(
-                                i_ga, i_gb, i_b, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
+                                i_ga, i_gb, i_wk, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
                             )
-                            gjk_state.is_multi_contact[i_b] = True
+                            gjk_state.is_multi_contact[i_wk] = True
     else:
-        gjk_flag = func_safe_gjk(
+        gjk_status = func_safe_gjk(
             i_ga,
             i_gb,
-            i_b,
+            i_wk,
             pos_a,
             quat_a,
             pos_b,
@@ -329,21 +329,21 @@ def func_gjk_contact(
             rigid_config,
             collider_config,
         )
-        if gjk_flag == GJK_RETURN_CODE.INTERSECT:
+        if gjk_status == GJK_RETURN_CODE.INTERSECT:
             # Initialize polytope
-            gjk_state.polytope.nverts[i_b] = 0
-            gjk_state.polytope.nfaces[i_b] = 0
-            gjk_state.polytope.nfaces_map[i_b] = 0
-            gjk_state.polytope.horizon_nedges[i_b] = 0
+            gjk_state.polytope.n_verts[i_wk] = 0
+            gjk_state.polytope.n_faces[i_wk] = 0
+            gjk_state.polytope.n_faces_map[i_wk] = 0
+            gjk_state.polytope.n_horizon_edges[i_wk] = 0
 
             # Construct the initial polytope from the GJK simplex
-            func_safe_epa_init(i_b, gjk_state, gjk_info)
+            func_safe_epa_init(i_wk, gjk_state, gjk_info)
 
             # Run EPA from the polytope
-            gjk_state.nearest_face[i_b] = func_safe_epa(
+            gjk_state.nearest_face_idx[i_wk] = func_safe_epa(
                 i_ga,
                 i_gb,
-                i_b,
+                i_wk,
                 pos_a,
                 quat_a,
                 pos_b,
@@ -360,22 +360,22 @@ def func_gjk_contact(
 
             if qd.static(gjk_config.enable_contact_patch):
                 # The patch needs a valid nearest polytope face and two discrete geometries to clip.
-                i_f = gjk_state.nearest_face[i_b]
+                i_f = gjk_state.nearest_face_idx[i_wk]
                 if i_f >= 0 and func_is_discrete_geoms(i_ga, i_gb, dyn_info):
                     func_multi_contact(
-                        i_ga, i_gb, i_b, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
+                        i_ga, i_gb, i_wk, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
                     )
-                    gjk_state.is_multi_contact[i_b] = True
+                    gjk_state.is_multi_contact[i_wk] = True
 
     # Compute the final contact points and normals
     n_contacts = 0
-    gjk_state.is_col[i_b] = gjk_state.distance[i_b] < 0.0
-    gjk_state.penetration[i_b] = -gjk_state.distance[i_b] if gjk_state.is_col[i_b] else 0.0
+    gjk_state.is_col[i_wk] = gjk_state.distance[i_wk] < 0.0
+    gjk_state.penetration[i_wk] = -gjk_state.distance[i_wk] if gjk_state.is_col[i_wk] else 0.0
 
-    if gjk_state.is_col[i_b]:
-        for i_witness in range(gjk_state.n_witness[i_b]):
-            witness_a = gjk_state.witness.point_obj1[i_witness, i_b]
-            witness_b = gjk_state.witness.point_obj2[i_witness, i_b]
+    if gjk_state.is_col[i_wk]:
+        for i_witness in range(gjk_state.n_witness[i_wk]):
+            witness_a = gjk_state.witness.point_a[i_witness, i_wk]
+            witness_b = gjk_state.witness.point_b[i_witness, i_wk]
             contact_pos = 0.5 * (witness_a + witness_b)
 
             normal = witness_b - witness_a
@@ -392,26 +392,26 @@ def func_gjk_contact(
             # 'a - b', opposite to witness_b - witness_a. The witness normal remains when no polytope was built, and in
             # MuJoCo-compatibility mode to reproduce its contact set exactly.
             if qd.static(not rigid_config.enable_mujoco_compatibility):
-                i_f = gjk_state.nearest_face[i_b]
+                i_f = gjk_state.nearest_face_idx[i_wk]
                 if i_f >= 0:
-                    normal = -gjk_state.polytope_faces.normal[i_f, i_b]
+                    normal = -gjk_state.polytope_faces.normal[i_f, i_wk]
 
-            gjk_state.contact_pos[n_contacts, i_b] = contact_pos
-            gjk_state.normal[n_contacts, i_b] = normal
+            gjk_state.contact_pos[n_contacts, i_wk] = contact_pos
+            gjk_state.normal[n_contacts, i_wk] = normal
             n_contacts += 1
 
-    gjk_state.n_contacts[i_b] = n_contacts
+    gjk_state.n_contacts[i_wk] = n_contacts
     # If there are no contacts, we set the penetration and is_col to 0
     # FIXME: When we use if statement here, it leads to a bug in some backends (e.g. x86 cpu). Need to investigate.
-    gjk_state.is_col[i_b] = False if n_contacts == 0 else gjk_state.is_col[i_b]
-    gjk_state.penetration[i_b] = 0.0 if n_contacts == 0 else gjk_state.penetration[i_b]
+    gjk_state.is_col[i_wk] = False if n_contacts == 0 else gjk_state.is_col[i_wk]
+    gjk_state.penetration[i_wk] = 0.0 if n_contacts == 0 else gjk_state.penetration[i_wk]
 
 
 @qd.func
 def func_gjk(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -483,11 +483,11 @@ def func_gjk(
         support_vector = gs.qd_vec3(1.0, 0.0, 0.0)
 
     # Epsilon for convergence check.
-    epsilon = gs.qd_float(0.0)
+    eps = gs.qd_float(0.0)
     if not func_is_discrete_geoms(i_ga, i_gb, dyn_info):
         # If the geoms are smooth, finite convergence is not guaranteed, so we need to set some epsilon
         # to determine convergence.
-        epsilon = 0.5 * (gjk_info.tolerance[None] ** 2)
+        eps = 0.5 * (gjk_info.tolerance[None] ** 2)
 
     for i_iter in range(gjk_info.gjk_max_iterations[None]):
         # Compute the current support points
@@ -501,17 +501,17 @@ def func_gjk(
         dir = -support_vector * (1.0 / support_vector_norm)
 
         (
-            gjk_state.simplex_vertex.obj1[n_verts, i_b],
-            gjk_state.simplex_vertex.obj2[n_verts, i_b],
-            gjk_state.simplex_vertex.local_obj1[n_verts, i_b],
-            gjk_state.simplex_vertex.local_obj2[n_verts, i_b],
-            gjk_state.simplex_vertex.id1[n_verts, i_b],
-            gjk_state.simplex_vertex.id2[n_verts, i_b],
-            gjk_state.simplex_vertex.mink[n_verts, i_b],
+            gjk_state.simplex_vertex.pos_a[n_verts, i_wk],
+            gjk_state.simplex_vertex.pos_b[n_verts, i_wk],
+            gjk_state.simplex_vertex.local_pos_a[n_verts, i_wk],
+            gjk_state.simplex_vertex.local_pos_b[n_verts, i_wk],
+            gjk_state.simplex_vertex.vert_a_idx[n_verts, i_wk],
+            gjk_state.simplex_vertex.vert_b_idx[n_verts, i_wk],
+            gjk_state.simplex_vertex.mink[n_verts, i_wk],
         ) = func_support(
             i_ga,
             i_gb,
-            i_b,
+            i_wk,
             dir,
             pos_a,
             quat_a,
@@ -533,10 +533,10 @@ def func_gjk(
         # |x - x_min|^2 <= < grad f(x), x - s> = < 2x, x - s >,
         # where s ([mink]) is the vertex of the Minkowski difference found by x. Here < 2x, x - s > is guaranteed to be
         # non-negative, and 2 is cancelled out in the definition of the epsilon.
-        x_k = support_vector
-        mink = gjk_state.simplex_vertex.mink[n_verts, i_b]
-        diff = x_k - mink
-        if diff.dot(x_k) < epsilon:
+        support_k = support_vector
+        mink = gjk_state.simplex_vertex.mink[n_verts, i_wk]
+        diff = support_k - mink
+        if diff.dot(support_k) < eps:
             # Convergence condition is met, we can stop.
             if i_iter == 0:
                 n_verts = 1
@@ -544,7 +544,7 @@ def func_gjk(
 
         # Check if the geoms are separated using support vector
         if not is_dist_needed:
-            is_separated = x_k.dot(mink) > 0.0
+            is_separated = support_k.dot(mink) > 0.0
             if is_separated:
                 n_verts_final = 0
                 n_witness = 0
@@ -557,7 +557,7 @@ def func_gjk(
             intersect_code = func_gjk_intersect(
                 i_ga,
                 i_gb,
-                i_b,
+                i_wk,
                 pos_a,
                 quat_a,
                 pos_b,
@@ -585,23 +585,23 @@ def func_gjk(
                 is_stopped_early = True
                 break
             else:
-                # Since gjk_intersect failed (e.g. origin is on the simplex face), fallback to distance computation
+                # Since func_gjk_intersect failed (e.g. origin is on the simplex face), fallback to distance computation
                 is_intersect_usable = False
 
         # Compute the barycentric coordinates of the closest point to the origin in the simplex
-        lambda_ = func_gjk_subdistance(i_b, n_verts + 1, gjk_state, gjk_info)
+        lambda_ = func_gjk_subdistance(i_wk, n_verts + 1, gjk_state, gjk_info)
 
         # Remove vertices from the simplex with zero barycentric coordinates
         n_verts = 0
         for i_s in qd.static(range(4)):
             if lambda_[i_s] > 0:
-                gjk_state.simplex_vertex.obj1[n_verts, i_b] = gjk_state.simplex_vertex.obj1[i_s, i_b]
-                gjk_state.simplex_vertex.obj2[n_verts, i_b] = gjk_state.simplex_vertex.obj2[i_s, i_b]
-                gjk_state.simplex_vertex.local_obj1[n_verts, i_b] = gjk_state.simplex_vertex.local_obj1[i_s, i_b]
-                gjk_state.simplex_vertex.local_obj2[n_verts, i_b] = gjk_state.simplex_vertex.local_obj2[i_s, i_b]
-                gjk_state.simplex_vertex.id1[n_verts, i_b] = gjk_state.simplex_vertex.id1[i_s, i_b]
-                gjk_state.simplex_vertex.id2[n_verts, i_b] = gjk_state.simplex_vertex.id2[i_s, i_b]
-                gjk_state.simplex_vertex.mink[n_verts, i_b] = gjk_state.simplex_vertex.mink[i_s, i_b]
+                gjk_state.simplex_vertex.pos_a[n_verts, i_wk] = gjk_state.simplex_vertex.pos_a[i_s, i_wk]
+                gjk_state.simplex_vertex.pos_b[n_verts, i_wk] = gjk_state.simplex_vertex.pos_b[i_s, i_wk]
+                gjk_state.simplex_vertex.local_pos_a[n_verts, i_wk] = gjk_state.simplex_vertex.local_pos_a[i_s, i_wk]
+                gjk_state.simplex_vertex.local_pos_b[n_verts, i_wk] = gjk_state.simplex_vertex.local_pos_b[i_s, i_wk]
+                gjk_state.simplex_vertex.vert_a_idx[n_verts, i_wk] = gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk]
+                gjk_state.simplex_vertex.vert_b_idx[n_verts, i_wk] = gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk]
+                gjk_state.simplex_vertex.mink[n_verts, i_wk] = gjk_state.simplex_vertex.mink[i_s, i_wk]
                 lambda_[n_verts] = lambda_[i_s]
                 n_verts += 1
 
@@ -614,7 +614,7 @@ def func_gjk(
             break
 
         # Get the next support vector
-        next_support_vector = func_simplex_vertex_linear_comb(i_b, 2, 0, 1, 2, 3, n_verts, lambda_, gjk_state)
+        next_support_vector = func_simplex_vertex_linear_comb(i_wk, 2, 0, 1, 2, 3, n_verts, lambda_, gjk_state)
         if gu.qd_is_equal_vec(next_support_vector, support_vector, gjk_info.FLOAT_MIN[None]):
             # If the next support vector is equal to the previous one, we converged to the minimum distance
             break
@@ -637,24 +637,24 @@ def func_gjk(
 
         # Compute witness points
         for i_side in range(2):
-            witness_point = func_simplex_vertex_linear_comb(i_b, i_side, 0, 1, 2, 3, n_verts_final, lambda_, gjk_state)
+            witness_point = func_simplex_vertex_linear_comb(i_wk, i_side, 0, 1, 2, 3, n_verts_final, lambda_, gjk_state)
             if i_side == 0:
-                gjk_state.witness.point_obj1[0, i_b] = witness_point
+                gjk_state.witness.point_a[0, i_wk] = witness_point
             else:
-                gjk_state.witness.point_obj2[0, i_b] = witness_point
+                gjk_state.witness.point_b[0, i_wk] = witness_point
 
-    gjk_state.n_witness[i_b] = n_witness
-    gjk_state.distance[i_b] = dist
-    gjk_state.nsimplex[i_b] = n_verts_final
+    gjk_state.n_witness[i_wk] = n_witness
+    gjk_state.distance[i_wk] = dist
+    gjk_state.n_simplex_verts[i_wk] = n_verts_final
 
-    return gjk_state.distance[i_b]
+    return gjk_state.distance[i_wk]
 
 
 @qd.func
 def func_gjk_intersect(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -675,17 +675,17 @@ def func_gjk_intersect(
     """
     # Copy simplex to temporary storage
     for i_s in qd.static(range(4)):
-        gjk_state.simplex_vertex_intersect.obj1[i_s, i_b] = gjk_state.simplex_vertex.obj1[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.obj2[i_s, i_b] = gjk_state.simplex_vertex.obj2[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.local_obj1[i_s, i_b] = gjk_state.simplex_vertex.local_obj1[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.local_obj2[i_s, i_b] = gjk_state.simplex_vertex.local_obj2[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.id1[i_s, i_b] = gjk_state.simplex_vertex.id1[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.id2[i_s, i_b] = gjk_state.simplex_vertex.id2[i_s, i_b]
-        gjk_state.simplex_vertex_intersect.mink[i_s, i_b] = gjk_state.simplex_vertex.mink[i_s, i_b]
+        gjk_state.simplex_vertex_intersect.pos_a[i_s, i_wk] = gjk_state.simplex_vertex.pos_a[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.pos_b[i_s, i_wk] = gjk_state.simplex_vertex.pos_b[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.local_pos_a[i_s, i_wk] = gjk_state.simplex_vertex.local_pos_a[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.local_pos_b[i_s, i_wk] = gjk_state.simplex_vertex.local_pos_b[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.vert_a_idx[i_s, i_wk] = gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.vert_b_idx[i_s, i_wk] = gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk]
+        gjk_state.simplex_vertex_intersect.mink[i_s, i_wk] = gjk_state.simplex_vertex.mink[i_s, i_wk]
 
     simplex_order = qd.Vector([0, 1, 2, 3], dt=gs.qd_int)
 
-    flag = GJK_RETURN_CODE.NUM_ERROR
+    status = GJK_RETURN_CODE.NUM_ERROR
     for _ in range(gjk_info.gjk_max_iterations[None]):
         # Compute normal and signed distance of the triangle faces of the simplex with respect to the origin.
         # These normals are supposed to point outwards from the simplex.
@@ -698,10 +698,10 @@ def func_gjk_intersect(
             if i_f == 3:
                 i_s1, i_s2, i_s3 = simplex_order[0], simplex_order[1], simplex_order[2]
 
-            normal, sdist = func_gjk_triangle_info(i_b, i_s1, i_s2, i_s3, gjk_state, gjk_info)
+            normal, sdist = func_gjk_triangle_info(i_wk, i_s1, i_s2, i_s3, gjk_state, gjk_info)
 
-            gjk_state.simplex_buffer_intersect.normal[i_f, i_b] = normal
-            gjk_state.simplex_buffer_intersect.sdist[i_f, i_b] = sdist
+            gjk_state.simplex_buffer_intersect.normal[i_f, i_wk] = normal
+            gjk_state.simplex_buffer_intersect.sdist[i_f, i_wk] = sdist
 
             if qd.abs(sdist) > gjk_info.FLOAT_MIN[None]:
                 is_sdist_all_zero = False
@@ -714,45 +714,53 @@ def func_gjk_intersect(
         i_f_min = 0
         for i_f in qd.static(range(1, 4)):
             if (
-                gjk_state.simplex_buffer_intersect.sdist[i_f, i_b]
-                < gjk_state.simplex_buffer_intersect.sdist[i_f_min, i_b]
+                gjk_state.simplex_buffer_intersect.sdist[i_f, i_wk]
+                < gjk_state.simplex_buffer_intersect.sdist[i_f_min, i_wk]
             ):
                 i_f_min = i_f
 
         i_s_min = simplex_order[i_f_min]
-        min_normal = gjk_state.simplex_buffer_intersect.normal[i_f_min, i_b]
-        min_sdist = gjk_state.simplex_buffer_intersect.sdist[i_f_min, i_b]
+        min_normal = gjk_state.simplex_buffer_intersect.normal[i_f_min, i_wk]
+        min_sdist = gjk_state.simplex_buffer_intersect.sdist[i_f_min, i_wk]
 
         # If origin is inside the simplex, the signed distances will all be positive
         if min_sdist >= 0:
             # Origin is inside the simplex, so we can stop
-            flag = GJK_RETURN_CODE.INTERSECT
+            status = GJK_RETURN_CODE.INTERSECT
 
             # Copy the temporary simplex to the main simplex
             for i_s_ in qd.static(range(4)):
                 i_s = simplex_order[i_s_]
-                gjk_state.simplex_vertex.obj1[i_s_, i_b] = gjk_state.simplex_vertex_intersect.obj1[i_s, i_b]
-                gjk_state.simplex_vertex.obj2[i_s_, i_b] = gjk_state.simplex_vertex_intersect.obj2[i_s, i_b]
-                gjk_state.simplex_vertex.local_obj1[i_s_, i_b] = gjk_state.simplex_vertex_intersect.local_obj1[i_s, i_b]
-                gjk_state.simplex_vertex.local_obj2[i_s_, i_b] = gjk_state.simplex_vertex_intersect.local_obj2[i_s, i_b]
-                gjk_state.simplex_vertex.id1[i_s_, i_b] = gjk_state.simplex_vertex_intersect.id1[i_s, i_b]
-                gjk_state.simplex_vertex.id2[i_s_, i_b] = gjk_state.simplex_vertex_intersect.id2[i_s, i_b]
-                gjk_state.simplex_vertex.mink[i_s_, i_b] = gjk_state.simplex_vertex_intersect.mink[i_s, i_b]
+                gjk_state.simplex_vertex.pos_a[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.pos_a[i_s, i_wk]
+                gjk_state.simplex_vertex.pos_b[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.pos_b[i_s, i_wk]
+                gjk_state.simplex_vertex.local_pos_a[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.local_pos_a[
+                    i_s, i_wk
+                ]
+                gjk_state.simplex_vertex.local_pos_b[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.local_pos_b[
+                    i_s, i_wk
+                ]
+                gjk_state.simplex_vertex.vert_a_idx[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.vert_a_idx[
+                    i_s, i_wk
+                ]
+                gjk_state.simplex_vertex.vert_b_idx[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.vert_b_idx[
+                    i_s, i_wk
+                ]
+                gjk_state.simplex_vertex.mink[i_s_, i_wk] = gjk_state.simplex_vertex_intersect.mink[i_s, i_wk]
             break
 
         # Replace the worst vertex (which has the smallest signed distance) with new candidate
         (
-            gjk_state.simplex_vertex_intersect.obj1[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.obj2[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.local_obj1[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.local_obj2[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.id1[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.id2[i_s_min, i_b],
-            gjk_state.simplex_vertex_intersect.mink[i_s_min, i_b],
+            gjk_state.simplex_vertex_intersect.pos_a[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.pos_b[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.local_pos_a[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.local_pos_b[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.vert_a_idx[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.vert_b_idx[i_s_min, i_wk],
+            gjk_state.simplex_vertex_intersect.mink[i_s_min, i_wk],
         ) = func_support(
             i_ga,
             i_gb,
-            i_b,
+            i_wk,
             min_normal,
             pos_a,
             quat_a,
@@ -769,11 +777,11 @@ def func_gjk_intersect(
         )
 
         # Check if the origin is strictly outside of the Minkowski difference (which means there is no collision)
-        new_minkowski = gjk_state.simplex_vertex_intersect.mink[i_s_min, i_b]
+        new_minkowski = gjk_state.simplex_vertex_intersect.mink[i_s_min, i_wk]
 
         is_no_collision = new_minkowski.dot(min_normal) < 0
         if is_no_collision:
-            flag = GJK_RETURN_CODE.SEPARATED
+            status = GJK_RETURN_CODE.SEPARATED
             break
 
         # Swap vertices in the simplex to retain orientation
@@ -783,24 +791,24 @@ def func_gjk_intersect(
         simplex_order[i_s_] = simplex_order[j_s_]
         simplex_order[j_s_] = i_s
 
-    return flag
+    return status
 
 
 @qd.func
-def func_gjk_triangle_info(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state: GJKState, gjk_info: GJKInfo):
+def func_gjk_triangle_info(i_wk: int, i_s1: int, i_s2: int, i_s3: int, gjk_state: GJKState, gjk_info: GJKInfo):
     """
     Compute normal and signed distance of the triangle face on the simplex from the origin.
     """
-    vertex_1 = gjk_state.simplex_vertex_intersect.mink[i_s1, i_b]
-    vertex_2 = gjk_state.simplex_vertex_intersect.mink[i_s2, i_b]
-    vertex_3 = gjk_state.simplex_vertex_intersect.mink[i_s3, i_b]
+    vertex_1 = gjk_state.simplex_vertex_intersect.mink[i_s1, i_wk]
+    vertex_2 = gjk_state.simplex_vertex_intersect.mink[i_s2, i_wk]
+    vertex_3 = gjk_state.simplex_vertex_intersect.mink[i_s3, i_wk]
 
     normal = (vertex_3 - vertex_1).cross(vertex_2 - vertex_1)
-    normal_length = normal.norm()
+    normal_len = normal.norm()
 
     sdist = 0.0
-    if (normal_length > gjk_info.FLOAT_MIN[None]) and (normal_length < gjk_info.FLOAT_MAX[None]):
-        normal = normal * (1.0 / normal_length)
+    if (normal_len > gjk_info.FLOAT_MIN[None]) and (normal_len < gjk_info.FLOAT_MAX[None]):
+        normal = normal * (1.0 / normal_len)
         sdist = normal.dot(vertex_1)
     else:
         # If the normal length is unstable, return max distance.
@@ -810,7 +818,7 @@ def func_gjk_triangle_info(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state:
 
 
 @qd.func
-def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: GJKInfo):
+def func_gjk_subdistance(i_wk: int, n_verts: int, gjk_state: GJKState, gjk_info: GJKInfo):
     """
     Compute the barycentric coordinates of the closest point to the origin in the simplex of [n_verts] vertices.
 
@@ -822,15 +830,15 @@ def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: 
     lambda_ = qd.math.vec4(1.0, 0.0, 0.0, 0.0)
 
     # Whether or not the subdistance was computed successfully for the simplex.
-    flag = RETURN_CODE.SUCCESS
+    status = RETURN_CODE.SUCCESS
 
     dist_sq_min = gjk_info.FLOAT_MAX[None]
 
     if n_verts == 4:
-        lambda_, flag_3d = func_gjk_subdistance_3d(i_b, 0, 1, 2, 3, gjk_state)
-        flag = flag_3d
+        lambda_, status_3d = func_gjk_subdistance_3d(i_wk, 0, 1, 2, 3, gjk_state)
+        status = status_3d
 
-    if (flag == RETURN_CODE.FAIL) or n_verts == 3:
+    if (status == RETURN_CODE.FAIL) or n_verts == 3:
         is_3d_failed = n_verts == 4
         n_iters = 1
         if is_3d_failed:
@@ -839,12 +847,12 @@ def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: 
 
         for i_f in range(n_iters):
             i_s1, i_s2, i_s3 = i_f, (i_f + 1) % 4, (i_f + 2) % 4
-            lambda_2d, flag_2d = func_gjk_subdistance_2d(i_b, i_s1, i_s2, i_s3, gjk_state, gjk_info)
+            lambda_2d, status_2d = func_gjk_subdistance_2d(i_wk, i_s1, i_s2, i_s3, gjk_state, gjk_info)
 
             if is_3d_failed:
-                if flag_2d == RETURN_CODE.SUCCESS:
+                if status_2d == RETURN_CODE.SUCCESS:
                     closest_point = func_simplex_vertex_linear_comb(
-                        i_b, 2, i_s1, i_s2, i_s3, 0, 3, lambda_2d, gjk_state
+                        i_wk, 2, i_s1, i_s2, i_s3, 0, 3, lambda_2d, gjk_state
                     )
                     dist_sq = closest_point.dot(closest_point)
                     if dist_sq < dist_sq_min:
@@ -854,11 +862,11 @@ def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: 
                         lambda_[i_s2] = lambda_2d[1]
                         lambda_[i_s3] = lambda_2d[2]
             else:
-                if flag_2d == RETURN_CODE.SUCCESS:
+                if status_2d == RETURN_CODE.SUCCESS:
                     lambda_ = lambda_2d
-                flag = flag_2d
+                status = status_2d
 
-    if (flag == RETURN_CODE.FAIL) or n_verts == 2:
+    if (status == RETURN_CODE.FAIL) or n_verts == 2:
         is_3d_failed = n_verts == 4
         is_2d_failed = n_verts == 3
 
@@ -875,10 +883,10 @@ def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: 
             if i_edge >= 3:
                 i_s1, i_s2 = i_edge - 3, 3
 
-            lambda_1d = func_gjk_subdistance_1d(i_b, i_s1, i_s2, gjk_state)
+            lambda_1d = func_gjk_subdistance_1d(i_wk, i_s1, i_s2, gjk_state)
 
             if is_3d_failed or is_2d_failed:
-                closest_point = func_simplex_vertex_linear_comb(i_b, 2, i_s1, i_s2, 0, 0, 2, lambda_1d, gjk_state)
+                closest_point = func_simplex_vertex_linear_comb(i_wk, 2, i_s1, i_s2, 0, 0, 2, lambda_1d, gjk_state)
                 dist_sq = closest_point.dot(closest_point)
                 if dist_sq < dist_sq_min:
                     dist_sq_min = dist_sq
@@ -892,18 +900,18 @@ def func_gjk_subdistance(i_b: int, n_verts: int, gjk_state: GJKState, gjk_info: 
 
 
 @qd.func
-def func_gjk_subdistance_3d(i_b: int, i_s1: int, i_s2: int, i_s3: int, i_s4: int, gjk_state: GJKState):
+def func_gjk_subdistance_3d(i_wk: int, i_s1: int, i_s2: int, i_s3: int, i_s4: int, gjk_state: GJKState):
     """
     Compute the barycentric coordinates of the closest point to the origin in the 3-simplex (tetrahedron).
     """
-    flag = RETURN_CODE.FAIL
+    status = RETURN_CODE.FAIL
     lambda_ = gs.qd_vec4(0, 0, 0, 0)
 
     # Simplex vertices
-    v1 = gjk_state.simplex_vertex.mink[i_s1, i_b]
-    v2 = gjk_state.simplex_vertex.mink[i_s2, i_b]
-    v3 = gjk_state.simplex_vertex.mink[i_s3, i_b]
-    v4 = gjk_state.simplex_vertex.mink[i_s4, i_b]
+    v1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
+    v2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
+    v3 = gjk_state.simplex_vertex.mink[i_s3, i_wk]
+    v4 = gjk_state.simplex_vertex.mink[i_s4, i_wk]
 
     # Compute the cofactors to find det(M), which corresponds to the signed volume of the tetrahedron
     cofactors = qd.math.vec4(0.0, 0.0, 0.0, 0.0)
@@ -927,28 +935,28 @@ def func_gjk_subdistance_3d(i_b: int, i_s1: int, i_s2: int, i_s3: int, i_s4: int
     if is_same_sign.all():
         # If all barycentric coordinates are positive, the origin is inside the tetrahedron
         lambda_ = cofactors / det
-        flag = RETURN_CODE.SUCCESS
+        status = RETURN_CODE.SUCCESS
 
-    return lambda_, flag
+    return lambda_, status
 
 
 @qd.func
-def func_gjk_subdistance_2d(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state: GJKState, gjk_info: GJKInfo):
+def func_gjk_subdistance_2d(i_wk: int, i_s1: int, i_s2: int, i_s3: int, gjk_state: GJKState, gjk_info: GJKInfo):
     """
     Compute the barycentric coordinates of the closest point to the origin in the 2-simplex (triangle).
     """
     lambda_ = qd.math.vec4(0, 0, 0, 0)
-    flag = RETURN_CODE.FAIL
+    status = RETURN_CODE.FAIL
 
     # Project origin onto affine hull of the simplex (triangle)
-    proj_orig, proj_flag = func_project_origin_to_plane(
-        gjk_state.simplex_vertex.mink[i_s1, i_b],
-        gjk_state.simplex_vertex.mink[i_s2, i_b],
-        gjk_state.simplex_vertex.mink[i_s3, i_b],
+    proj_orig, proj_status = func_project_origin_to_plane(
+        gjk_state.simplex_vertex.mink[i_s1, i_wk],
+        gjk_state.simplex_vertex.mink[i_s2, i_wk],
+        gjk_state.simplex_vertex.mink[i_s3, i_wk],
         gjk_info,
     )
 
-    if proj_flag == RETURN_CODE.SUCCESS:
+    if proj_status == RETURN_CODE.SUCCESS:
         # We should find the barycentric coordinates of the projected point, but the linear system is not square:
         # [ v1.x, v2.x, v3.x ] [ l1 ] = [ proj_orig.x ]
         # [ v1.y, v2.y, v3.y ] [ l2 ] = [ proj_orig.y ]
@@ -956,9 +964,9 @@ def func_gjk_subdistance_2d(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state
         # [ 1,    1,    1,   ] [ ?  ] = [ 1.0 ]
         # So we remove one row before solving the system. We exclude the axis with the largest projection of the
         # simplex using the minors of the above linear system.
-        v1 = gjk_state.simplex_vertex.mink[i_s1, i_b]
-        v2 = gjk_state.simplex_vertex.mink[i_s2, i_b]
-        v3 = gjk_state.simplex_vertex.mink[i_s3, i_b]
+        v1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
+        v2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
+        v3 = gjk_state.simplex_vertex.mink[i_s3, i_wk]
 
         minors = gs.qd_vec3(
             v2[1] * v3[2] - v2[2] * v3[1] - v1[1] * v3[2] + v1[2] * v3[1] + v1[1] * v2[2] - v1[2] * v2[1],
@@ -1017,20 +1025,20 @@ def func_gjk_subdistance_2d(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state
             # If all barycentric coordinates are positive, the origin is inside the 2-simplex (triangle)
             for i in qd.static(range(3)):
                 lambda_[i] = cofactors[i] / minor_max
-            flag = RETURN_CODE.SUCCESS
+            status = RETURN_CODE.SUCCESS
 
-    return lambda_, flag
+    return lambda_, status
 
 
 @qd.func
-def func_gjk_subdistance_1d(i_b: int, i_s1: int, i_s2: int, gjk_state: GJKState):
+def func_gjk_subdistance_1d(i_wk: int, i_s1: int, i_s2: int, gjk_state: GJKState):
     """
     Compute the barycentric coordinates of the closest point to the origin in the 1-simplex (line segment).
     """
     lambda_ = gs.qd_vec4(0, 0, 0, 0)
 
-    v1 = gjk_state.simplex_vertex.mink[i_s1, i_b]
-    v2 = gjk_state.simplex_vertex.mink[i_s2, i_b]
+    v1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
+    v2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
     proj_orig = func_project_origin_to_line(v1, v2)
 
     delta_max = 0.0
@@ -1080,7 +1088,7 @@ def func_project_origin_to_line(v1: qd.types.vector(3), v2: qd.types.vector(3)):
 
 @qd.func
 def func_simplex_vertex_linear_comb(
-    i_b: int,
+    i_wk: int,
     i_side: int,
     i_s1: int,
     i_s2: int,
@@ -1100,22 +1108,22 @@ def func_simplex_vertex_linear_comb(
     n_verts: int
         Number of vertices to combine, combine the first n_verts vertices
     """
-    res = gs.qd_vec3(0, 0, 0)
+    v = gs.qd_vec3(0, 0, 0)
 
-    v1 = gjk_state.simplex_vertex.obj1[i_s1, i_b]
-    v2 = gjk_state.simplex_vertex.obj1[i_s2, i_b]
-    v3 = gjk_state.simplex_vertex.obj1[i_s3, i_b]
-    v4 = gjk_state.simplex_vertex.obj1[i_s4, i_b]
+    v1 = gjk_state.simplex_vertex.pos_a[i_s1, i_wk]
+    v2 = gjk_state.simplex_vertex.pos_a[i_s2, i_wk]
+    v3 = gjk_state.simplex_vertex.pos_a[i_s3, i_wk]
+    v4 = gjk_state.simplex_vertex.pos_a[i_s4, i_wk]
     if i_side == 1:
-        v1 = gjk_state.simplex_vertex.obj2[i_s1, i_b]
-        v2 = gjk_state.simplex_vertex.obj2[i_s2, i_b]
-        v3 = gjk_state.simplex_vertex.obj2[i_s3, i_b]
-        v4 = gjk_state.simplex_vertex.obj2[i_s4, i_b]
+        v1 = gjk_state.simplex_vertex.pos_b[i_s1, i_wk]
+        v2 = gjk_state.simplex_vertex.pos_b[i_s2, i_wk]
+        v3 = gjk_state.simplex_vertex.pos_b[i_s3, i_wk]
+        v4 = gjk_state.simplex_vertex.pos_b[i_s4, i_wk]
     elif i_side == 2:
-        v1 = gjk_state.simplex_vertex.mink[i_s1, i_b]
-        v2 = gjk_state.simplex_vertex.mink[i_s2, i_b]
-        v3 = gjk_state.simplex_vertex.mink[i_s3, i_b]
-        v4 = gjk_state.simplex_vertex.mink[i_s4, i_b]
+        v1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
+        v2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
+        v3 = gjk_state.simplex_vertex.mink[i_s3, i_wk]
+        v4 = gjk_state.simplex_vertex.mink[i_s4, i_wk]
 
     lambda_1 = lambda_[0]
     lambda_2 = lambda_[1]
@@ -1123,21 +1131,21 @@ def func_simplex_vertex_linear_comb(
     lambda_4 = lambda_[3]
 
     if n_verts == 1:
-        res = v1 * lambda_1
+        v = v1 * lambda_1
     elif n_verts == 2:
-        res = v1 * lambda_1 + v2 * lambda_2
+        v = v1 * lambda_1 + v2 * lambda_2
     elif n_verts == 3:
-        res = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3
+        v = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3
     else:
-        res = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3 + v4 * lambda_4
-    return res
+        v = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3 + v4 * lambda_4
+    return v
 
 
 @qd.func
 def func_safe_gjk(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -1183,8 +1191,8 @@ def func_safe_gjk(
     https://arxiv.org/abs/2205.09663
     """
     # Every stage (see GJK_STAGE in constants.py) goes through the single support query of the loop below
-    gjk_state.simplex.nverts[i_b] = 0
-    gjk_flag = GJK_RETURN_CODE.SEPARATED
+    gjk_state.simplex.n_verts[i_wk] = 0
+    gjk_status = GJK_RETURN_CODE.SEPARATED
     stage = GJK_STAGE.INITIAL_VERTEX
     i_s_next = 0
     n_iters = 0
@@ -1210,35 +1218,35 @@ def func_safe_gjk(
                 if i_f == 3:
                     i_s1, i_s2, i_s3 = 0, 1, 2
 
-                normal, sdist = func_safe_gjk_triangle_info(i_b, i_s1, i_s2, i_s3, i_f, gjk_state)
+                normal, sdist = func_safe_gjk_triangle_info(i_wk, i_s1, i_s2, i_s3, i_f, gjk_state)
 
-                gjk_state.simplex_buffer.normal[i_f, i_b] = normal
-                gjk_state.simplex_buffer.sdist[i_f, i_b] = sdist
+                gjk_state.simplex_buffer.normal[i_f, i_wk] = normal
+                gjk_state.simplex_buffer.sdist[i_f, i_wk] = sdist
 
             # Find the face with the smallest signed distance, the vertex opposite to it being the one to replace
             i_s_min = 0
             for i_f in qd.static(range(1, 4)):
-                if gjk_state.simplex_buffer.sdist[i_f, i_b] < gjk_state.simplex_buffer.sdist[i_s_min, i_b]:
+                if gjk_state.simplex_buffer.sdist[i_f, i_wk] < gjk_state.simplex_buffer.sdist[i_s_min, i_wk]:
                     i_s_min = i_f
 
-            min_normal = gjk_state.simplex_buffer.normal[i_s_min, i_b]
-            min_sdist = gjk_state.simplex_buffer.sdist[i_s_min, i_b]
+            min_normal = gjk_state.simplex_buffer.normal[i_s_min, i_wk]
+            min_sdist = gjk_state.simplex_buffer.sdist[i_s_min, i_wk]
 
             # If origin is inside the simplex, the signed distances will all be positive
             if min_sdist >= 0:
-                gjk_flag = GJK_RETURN_CODE.INTERSECT
+                gjk_status = GJK_RETURN_CODE.INTERSECT
                 stage = GJK_STAGE.DONE
             else:
                 # Move vertex 3 into the slot of the vertex to replace, the new candidate taking slot 3
-                gjk_state.simplex.nverts[i_b] = 3
+                gjk_state.simplex.n_verts[i_wk] = 3
                 if i_s_min != 3:
-                    gjk_state.simplex_vertex.obj1[i_s_min, i_b] = gjk_state.simplex_vertex.obj1[3, i_b]
-                    gjk_state.simplex_vertex.obj2[i_s_min, i_b] = gjk_state.simplex_vertex.obj2[3, i_b]
-                    gjk_state.simplex_vertex.local_obj1[i_s_min, i_b] = gjk_state.simplex_vertex.local_obj1[3, i_b]
-                    gjk_state.simplex_vertex.local_obj2[i_s_min, i_b] = gjk_state.simplex_vertex.local_obj2[3, i_b]
-                    gjk_state.simplex_vertex.id1[i_s_min, i_b] = gjk_state.simplex_vertex.id1[3, i_b]
-                    gjk_state.simplex_vertex.id2[i_s_min, i_b] = gjk_state.simplex_vertex.id2[3, i_b]
-                    gjk_state.simplex_vertex.mink[i_s_min, i_b] = gjk_state.simplex_vertex.mink[3, i_b]
+                    gjk_state.simplex_vertex.pos_a[i_s_min, i_wk] = gjk_state.simplex_vertex.pos_a[3, i_wk]
+                    gjk_state.simplex_vertex.pos_b[i_s_min, i_wk] = gjk_state.simplex_vertex.pos_b[3, i_wk]
+                    gjk_state.simplex_vertex.local_pos_a[i_s_min, i_wk] = gjk_state.simplex_vertex.local_pos_a[3, i_wk]
+                    gjk_state.simplex_vertex.local_pos_b[i_s_min, i_wk] = gjk_state.simplex_vertex.local_pos_b[3, i_wk]
+                    gjk_state.simplex_vertex.vert_a_idx[i_s_min, i_wk] = gjk_state.simplex_vertex.vert_a_idx[3, i_wk]
+                    gjk_state.simplex_vertex.vert_b_idx[i_s_min, i_wk] = gjk_state.simplex_vertex.vert_b_idx[3, i_wk]
+                    gjk_state.simplex_vertex.mink[i_s_min, i_wk] = gjk_state.simplex_vertex.mink[3, i_wk]
                 # Find a new candidate vertex to replace the worst vertex (which has the smallest signed distance)
                 dir = min_normal
         if stage == GJK_STAGE.DONE:
@@ -1247,7 +1255,7 @@ def func_safe_gjk(
         v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski = func_safe_gjk_support(
             i_ga,
             i_gb,
-            i_b,
+            i_wk,
             pos_a,
             quat_a,
             pos_b,
@@ -1263,20 +1271,20 @@ def func_safe_gjk(
             collider_config,
         )
 
-        is_vertex_valid = func_is_new_simplex_vertex_valid(i_b, i_va, i_vb, minkowski, gjk_state, gjk_info)
+        is_vertex_valid = func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, minkowski, gjk_state, gjk_info)
         if stage == GJK_STAGE.ITERATE:
             # A duplicate or degenerate new vertex, or the origin outside of the Minkowski difference, means separation
             if not is_vertex_valid or minkowski.dot(min_normal) < 0.0:
                 stage = GJK_STAGE.DONE
             else:
-                gjk_state.simplex_vertex.obj1[3, i_b] = v_a
-                gjk_state.simplex_vertex.obj2[3, i_b] = v_b
-                gjk_state.simplex_vertex.local_obj1[3, i_b] = v_a_local
-                gjk_state.simplex_vertex.local_obj2[3, i_b] = v_b_local
-                gjk_state.simplex_vertex.id1[3, i_b] = i_va
-                gjk_state.simplex_vertex.id2[3, i_b] = i_vb
-                gjk_state.simplex_vertex.mink[3, i_b] = minkowski
-                gjk_state.simplex.nverts[i_b] = 4
+                gjk_state.simplex_vertex.pos_a[3, i_wk] = v_a
+                gjk_state.simplex_vertex.pos_b[3, i_wk] = v_b
+                gjk_state.simplex_vertex.local_pos_a[3, i_wk] = v_a_local
+                gjk_state.simplex_vertex.local_pos_b[3, i_wk] = v_b_local
+                gjk_state.simplex_vertex.vert_a_idx[3, i_wk] = i_va
+                gjk_state.simplex_vertex.vert_b_idx[3, i_wk] = i_vb
+                gjk_state.simplex_vertex.mink[3, i_wk] = minkowski
+                gjk_state.simplex.n_verts[i_wk] = 4
                 n_iters += 1
         else:
             if stage == GJK_STAGE.VERTEX_SEARCH:
@@ -1289,18 +1297,18 @@ def func_safe_gjk(
                 # Fall back to a search of a valid vertex: brute force over the vertices of discrete geometries, or
                 # along the normal of the triangle so far otherwise.
                 if func_is_discrete_geoms(i_ga, i_gb, dyn_info):
-                    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski, search_flag = (
+                    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski, search_status = (
                         func_search_valid_simplex_vertex(
-                            i_ga, i_gb, i_b, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
+                            i_ga, i_gb, i_wk, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
                         )
                     )
-                    is_vertex_valid = search_flag == RETURN_CODE.SUCCESS
+                    is_vertex_valid = search_status == RETURN_CODE.SUCCESS
                     if not is_vertex_valid:
                         stage = GJK_STAGE.DONE
-                elif gjk_state.simplex.nverts[i_b] == 3:
-                    v1 = gjk_state.simplex_vertex.mink[0, i_b]
-                    v2 = gjk_state.simplex_vertex.mink[1, i_b]
-                    v3 = gjk_state.simplex_vertex.mink[2, i_b]
+                elif gjk_state.simplex.n_verts[i_wk] == 3:
+                    v1 = gjk_state.simplex_vertex.mink[0, i_wk]
+                    v2 = gjk_state.simplex_vertex.mink[1, i_wk]
+                    v3 = gjk_state.simplex_vertex.mink[2, i_wk]
                     search_dir = (v3 - v1).cross(v2 - v1).normalized()
                     i_search = 0
                     stage = GJK_STAGE.VERTEX_SEARCH
@@ -1308,28 +1316,28 @@ def func_safe_gjk(
                     stage = GJK_STAGE.DONE
 
             if is_vertex_valid:
-                gjk_state.simplex_vertex.obj1[i_s_next, i_b] = v_a
-                gjk_state.simplex_vertex.obj2[i_s_next, i_b] = v_b
-                gjk_state.simplex_vertex.local_obj1[i_s_next, i_b] = v_a_local
-                gjk_state.simplex_vertex.local_obj2[i_s_next, i_b] = v_b_local
-                gjk_state.simplex_vertex.id1[i_s_next, i_b] = i_va
-                gjk_state.simplex_vertex.id2[i_s_next, i_b] = i_vb
-                gjk_state.simplex_vertex.mink[i_s_next, i_b] = minkowski
-                gjk_state.simplex.nverts[i_b] += 1
+                gjk_state.simplex_vertex.pos_a[i_s_next, i_wk] = v_a
+                gjk_state.simplex_vertex.pos_b[i_s_next, i_wk] = v_b
+                gjk_state.simplex_vertex.local_pos_a[i_s_next, i_wk] = v_a_local
+                gjk_state.simplex_vertex.local_pos_b[i_s_next, i_wk] = v_b_local
+                gjk_state.simplex_vertex.vert_a_idx[i_s_next, i_wk] = i_va
+                gjk_state.simplex_vertex.vert_b_idx[i_s_next, i_wk] = i_vb
+                gjk_state.simplex_vertex.mink[i_s_next, i_wk] = minkowski
+                gjk_state.simplex.n_verts[i_wk] += 1
                 i_s_next += 1
                 stage = GJK_STAGE.ITERATE if i_s_next == 4 else GJK_STAGE.INITIAL_VERTEX
 
-    if gjk_flag == GJK_RETURN_CODE.INTERSECT:
-        gjk_state.distance[i_b] = 0.0
+    if gjk_status == GJK_RETURN_CODE.INTERSECT:
+        gjk_state.distance[i_wk] = 0.0
     else:
-        gjk_state.distance[i_b] = gjk_info.FLOAT_MAX[None]
+        gjk_state.distance[i_wk] = gjk_info.FLOAT_MAX[None]
 
-    return gjk_flag
+    return gjk_status
 
 
 @qd.func
 def func_is_new_simplex_vertex_valid(
-    i_b: int, i_va: int, i_vb: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo
+    i_wk: int, i_va: int, i_vb: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo
 ):
     """
     Check validity of the incoming simplex vertex (defined by i_va, i_vb and mink).
@@ -1338,22 +1346,22 @@ def func_is_new_simplex_vertex_valid(
     1) The vertex should not be already in the simplex.
     2) The simplex should not be degenerate after insertion.
     """
-    return (not func_is_new_simplex_vertex_duplicate(i_b, i_va, i_vb, gjk_state)) and (
-        not func_is_new_simplex_vertex_degenerate(i_b, mink, gjk_state, gjk_info)
+    return (not func_is_new_simplex_vertex_duplicate(i_wk, i_va, i_vb, gjk_state)) and (
+        not func_is_new_simplex_vertex_degenerate(i_wk, mink, gjk_state, gjk_info)
     )
 
 
 @qd.func
-def func_is_new_simplex_vertex_duplicate(i_b: int, i_va: int, i_vb: int, gjk_state: GJKState):
+def func_is_new_simplex_vertex_duplicate(i_wk: int, i_va: int, i_vb: int, gjk_state: GJKState):
     """
     Check if the incoming simplex vertex is already in the simplex.
     """
-    n_verts = gjk_state.simplex.nverts[i_b]
+    n_verts = gjk_state.simplex.n_verts[i_wk]
     is_found = False
     for i_s in range(n_verts):
-        if i_va == -1 or (gjk_state.simplex_vertex.id1[i_s, i_b] != i_va):
+        if i_va == -1 or (gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk] != i_va):
             continue
-        if i_vb == -1 or (gjk_state.simplex_vertex.id2[i_s, i_b] != i_vb):
+        if i_vb == -1 or (gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk] != i_vb):
             continue
         is_found = True
         break
@@ -1361,16 +1369,16 @@ def func_is_new_simplex_vertex_duplicate(i_b: int, i_va: int, i_vb: int, gjk_sta
 
 
 @qd.func
-def func_is_new_simplex_vertex_degenerate(i_b: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo):
+def func_is_new_simplex_vertex_degenerate(i_wk: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo):
     """
     Check if the simplex becomes degenerate after inserting a new vertex, assuming that the current simplex is okay.
     """
     is_simplex_degenerate = False
 
     # Check if the new vertex is not very close to the existing vertices
-    n_verts = gjk_state.simplex.nverts[i_b]
+    n_verts = gjk_state.simplex.n_verts[i_wk]
     for i_s in range(n_verts):
-        if (gjk_state.simplex_vertex.mink[i_s, i_b] - mink).norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]):
+        if (gjk_state.simplex_vertex.mink[i_s, i_wk] - mink).norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]):
             is_simplex_degenerate = True
             break
 
@@ -1379,14 +1387,14 @@ def func_is_new_simplex_vertex_degenerate(i_b: int, mink: qd.types.vector(3), gj
         if n_verts == 2:
             # Becomes a triangle if valid, check if the three vertices are not collinear
             is_simplex_degenerate = func_is_colinear(
-                gjk_state.simplex_vertex.mink[0, i_b], gjk_state.simplex_vertex.mink[1, i_b], mink, gjk_info
+                gjk_state.simplex_vertex.mink[0, i_wk], gjk_state.simplex_vertex.mink[1, i_wk], mink, gjk_info
             )
         elif n_verts == 3:
             # Becomes a tetrahedron if valid, check if the four vertices are not coplanar
             is_simplex_degenerate = func_is_coplanar(
-                gjk_state.simplex_vertex.mink[0, i_b],
-                gjk_state.simplex_vertex.mink[1, i_b],
-                gjk_state.simplex_vertex.mink[2, i_b],
+                gjk_state.simplex_vertex.mink[0, i_wk],
+                gjk_state.simplex_vertex.mink[1, i_wk],
+                gjk_state.simplex_vertex.mink[2, i_wk],
                 mink,
                 gjk_info,
             )
@@ -1401,10 +1409,10 @@ def func_is_colinear(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.type
 
     This function assumes that every pair of points is non-degenerate, i.e. no pair of points is identical.
     """
-    edge1 = v2 - v1
-    edge2 = v3 - v1
-    normal = edge1.cross(edge2)
-    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * edge1.norm_sqr() * edge2.norm_sqr()
+    edge_1 = v2 - v1
+    edge_2 = v3 - v1
+    normal = edge_1.cross(edge_2)
+    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * edge_1.norm_sqr() * edge_2.norm_sqr()
 
 
 @qd.func
@@ -1427,7 +1435,7 @@ def func_is_coplanar(
 def func_search_valid_simplex_vertex(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -1450,7 +1458,7 @@ def func_search_valid_simplex_vertex(
     i_va = -1
     i_vb = -1
     minkowski = gs.qd_vec3(0.0, 0.0, 0.0)
-    flag = RETURN_CODE.FAIL
+    status = RETURN_CODE.FAIL
 
     geoms_n_verts = gs.qd_ivec2(0, 0)
     for i_side in range(2):
@@ -1459,7 +1467,7 @@ def func_search_valid_simplex_vertex(
 
     n_cases = geoms_n_verts[0] * geoms_n_verts[1]
     for i_case_ in range(n_cases):
-        i_case = (i_case_ + gjk_state.last_searched_simplex_vertex_id[i_b]) % n_cases
+        i_case = (i_case_ + gjk_state.last_searched_simplex_vertex_idx[i_wk]) % n_cases
         i_va_ = i_case // geoms_n_verts[1]
         i_vb_ = i_case % geoms_n_verts[1]
 
@@ -1480,13 +1488,13 @@ def func_search_valid_simplex_vertex(
         minkowski = v_a - v_b
 
         # Check if the new vertex is valid
-        if func_is_new_simplex_vertex_valid(i_b, i_va, i_vb, minkowski, gjk_state, gjk_info):
-            flag = RETURN_CODE.SUCCESS
+        if func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, minkowski, gjk_state, gjk_info):
+            status = RETURN_CODE.SUCCESS
             # Update buffer
-            gjk_state.last_searched_simplex_vertex_id[i_b] = (i_case + 1) % n_cases
+            gjk_state.last_searched_simplex_vertex_idx[i_wk] = (i_case + 1) % n_cases
             break
 
-    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski, flag
+    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski, status
 
 
 @qd.func
@@ -1512,8 +1520,8 @@ def func_get_discrete_geom_vertex(
     # Get the vertex position in the local frame of the geometry.
     v_local = qd.Vector([0.0, 0.0, 0.0], dt=gs.qd_float)
     if geom_type == gs.GEOM_TYPE.BOX:
-        # For the consistency with the [func_support_box] function of [SupportField] class, we handle the box
-        # vertex positions in a different way than the general mesh.
+        # For consistency with _func_support_box in support_field.py, the box vertex positions are handled apart from
+        # the general mesh.
         v_local = qd.Vector(
             [
                 (1.0 if (i_v_ & 1 == 1) else -1.0) * dyn_info.geoms.data[i_g][0] * 0.5,
@@ -1533,7 +1541,7 @@ def func_get_discrete_geom_vertex(
 
 
 @qd.func
-def func_safe_gjk_triangle_info(i_b: int, i_s1: int, i_s2: int, i_s3: int, i_s_apex: int, gjk_state: GJKState):
+def func_safe_gjk_triangle_info(i_wk: int, i_s1: int, i_s2: int, i_s3: int, i_s_apex: int, gjk_state: GJKState):
     """
     Compute normal and signed distance of the triangle face on the simplex from the origin.
 
@@ -1541,10 +1549,10 @@ def func_safe_gjk_triangle_info(i_b: int, i_s1: int, i_s2: int, i_s3: int, i_s_a
     normal, so that it points outward from the simplex. Thus, if the origin is inside the simplex in terms of this
     triangle, the signed distance will be positive.
     """
-    vertex_1 = gjk_state.simplex_vertex.mink[i_s1, i_b]
-    vertex_2 = gjk_state.simplex_vertex.mink[i_s2, i_b]
-    vertex_3 = gjk_state.simplex_vertex.mink[i_s3, i_b]
-    apex_vertex = gjk_state.simplex_vertex.mink[i_s_apex, i_b]
+    vertex_1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
+    vertex_2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
+    vertex_3 = gjk_state.simplex_vertex.mink[i_s3, i_wk]
+    apex_vertex = gjk_state.simplex_vertex.mink[i_s_apex, i_wk]
 
     # This normal is guaranteed to be non-zero because we build the simplex avoiding degenerate vertices.
     normal = (vertex_3 - vertex_1).cross(vertex_2 - vertex_1).normalized()
@@ -1563,7 +1571,7 @@ def func_safe_gjk_triangle_info(i_b: int, i_s1: int, i_s2: int, i_s3: int, i_s_a
 def func_safe_gjk_support(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -1579,7 +1587,7 @@ def func_safe_gjk_support(
     collider_config: qd.template(),
 ):
     """
-    Find support points on the two geoms using [dir] to use in the [safe_gjk] algorithm.
+    Find support points on the two geoms using [dir] to use in func_safe_gjk.
     Uses thread-local pos/quat for both geometries.
 
     This is a more robust version of the support function that finds only one pair of support points, because this
@@ -1629,7 +1637,7 @@ def func_safe_gjk_support(
 
             support_pos, support_localpos, i_v = func_support_driver(
                 i_g,
-                i_b,
+                i_wk,
                 i_side,
                 d,
                 pos,
@@ -1671,7 +1679,7 @@ def func_safe_gjk_support(
             break
 
         # Check if the updated simplex would be a degenerate simplex.
-        if func_is_new_simplex_vertex_valid(i_b, i_va, i_vb, mink, gjk_state, gjk_info):
+        if func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info):
             break
 
     return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink

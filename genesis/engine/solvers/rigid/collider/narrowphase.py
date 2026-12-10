@@ -80,7 +80,7 @@ def func_add_polytope_vertex_contacts_sdf(
     pos_b: qd.types.vector(3),
     quat_b: qd.types.vector(4),
     tol: float,
-    n_prev: int,
+    n_contacts_prev: int,
     contacts_slot,
     dyn_state: DynState,
     collider_state: ColliderState,
@@ -91,7 +91,7 @@ def func_add_polytope_vertex_contacts_sdf(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     block_dim: qd.template(),
-    seeded: bool,
+    is_seeded: bool,
     errno: qd.Tensor,
 ):
     # Emit up to MAX_CONTACTS contacts at the deepest spatially-diverse vertices of A penetrating (or near-touching) B's
@@ -103,23 +103,25 @@ def func_add_polytope_vertex_contacts_sdf(
     # patch and not arbitrary geom verts that would starve the solver of normal-force capacity. The margin is sized to
     # B's smallest SDF cell so verts within one cell of the surface still register a contact even when the kernel pen
     # reads <= 0; the synthetic pen tapers smoothly across the band to avoid a discontinuity that would drive a settled
-    # geom into a limit-cycle oscillation. The pair's first n_prev contacts sit at the buffer slots contacts_slot lists,
-    # and the count and slots of its contacts once this scan emitted its own are returned. The block_dim lanes of a
-    # block detect the pair together, lane tid of the block being this thread, every lane returning the same result. The
-    # per-pair buffers (kept verts, visited minima, contact slots) are spread over the lanes (see
+    # geom into a limit-cycle oscillation. The pair's first n_contacts_prev contacts sit at the buffer slots
+    # contacts_slot lists, and the count and slots of its contacts once this scan emitted its own are returned. The
+    # block_dim lanes of a block detect the pair together, lane tid of the block being this thread, every lane returning
+    # the same result. The per-pair buffers (kept verts, visited minima, contact slots) are spread over the lanes (see
     # su.qd_lane_vector_get), which keeps a block_dim-th of each in every lane instead of a full copy in local memory.
-    MAX_CONTACTS = qd.static(collider_config.n_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1)
+    MAX_CONTACTS = qd.static(
+        collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
+    )
     N_SLOTS = qd.static((MAX_CONTACTS + block_dim - 1) // block_dim)
     EPS = rigid_info.EPS[None]
     cell_size_b = sdf_info.geoms_info.sdf_cell_size[i_gb]
     margin = qd.min(qd.min(cell_size_b[0], cell_size_b[1]), cell_size_b[2])
-    synthetic_pen_max = 1e-4
+    synthetic_penetration_max = 1e-4
 
     # Bounding-sphere-vs-SDF coarse reject at A's centre. Every point of A lies within rbound_a of
     # geoms_info.center[i_ga], so when B's SDF at A's centre exceeds rbound_a no point of A can reach B's surface and
     # the O(n_verts) scan is skipped. rbound_a is the tight sphere around A's AABB centred at geoms_info.center[i_ga]
     # (which is not necessarily the AABB midpoint for decomposed convex pieces). The reject is gated on
-    # is_sd_exact, which holds when B's SDF query is exact - true for SPHERE and PLANE (analytical) and for grid
+    # is_sdf_exact, which holds when B's SDF query is exact - true for SPHERE and PLANE (analytical) and for grid
     # B with the query point inside the grid; outside the grid the SDF falls back to a proxy that can over-report
     # distance and silently miss a contact. A directional/SAT bound that uses the SDF gradient at A's centre would be
     # tighter but is unsafe on nonconvex B: the centre gradient is a local linearisation, so an A vertex on the
@@ -133,17 +135,17 @@ def func_add_polytope_vertex_contacts_sdf(
             rbound_a_sq = dist_sq
     rbound_a = qd.sqrt(rbound_a_sq)
     center_a_world = gu.qd_transform_by_trans_quat(center_a_local, pos_a, quat_a)
-    is_sd_exact = dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.SPHERE or dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.PLANE
-    if not is_sd_exact:
+    is_sdf_exact = dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.SPHERE or dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.PLANE
+    if not is_sdf_exact:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(center_a_world, pos_b, quat_b)
         pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_gb])
-        is_sd_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
-    sd_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
+        is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
+    sdf_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
 
     # The pairs of an env are detected in parallel, so the contacts of the pair's first scan are found through their
     # slots: the repeated-contact check and the shared pair budget below cover both scans.
-    n_added = n_prev
-    if (not is_sd_exact) or sd_center <= rbound_a:
+    n_added = n_contacts_prev
+    if (not is_sdf_exact) or sdf_center <= rbound_a:
         # Pass 1: select the MAX_CONTACTS deepest spatially-diverse vertices of A by grid SDF pen. The buffer keeps
         # verts at least `diversity_radius` apart in world space: a candidate close to an existing entry replaces that
         # entry only when deeper, otherwise it displaces the weakest entry. The radius starts at the default `tolerance`
@@ -153,10 +155,10 @@ def func_add_polytope_vertex_contacts_sdf(
         # picking up rim verts whose grad is tilted relative to the surface and would inject torque; a 1:1:16 rod
         # recovers a radius near rbound_a/MAX_CONTACTS so the buffer spreads along the long axis instead of collapsing
         # onto the deepest tip and letting the geom pivot about a single contact patch.
-        ext = rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0]
-        ext_max = qd.max(qd.max(ext[0], ext[1]), ext[2])
-        ext_sum_other = ext[0] + ext[1] + ext[2] - ext_max
-        needle_extent = ext_max - gs.qd_float(2.0) * ext_sum_other
+        extent = rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0]
+        extent_max = qd.max(qd.max(extent[0], extent[1]), extent[2])
+        extent_sum_other = extent[0] + extent[1] + extent[2] - extent_max
+        needle_extent = extent_max - gs.qd_float(2.0) * extent_sum_other
         diversity_radius = qd.max(tol, needle_extent * gs.qd_float(0.5 / MAX_CONTACTS))
         rbound_b_sq = gs.qd_float(0.0)
         center_b_local = dyn_info.geoms.center[i_gb]
@@ -167,14 +169,14 @@ def func_add_polytope_vertex_contacts_sdf(
                 rbound_b_sq = dist_sq_b
         center_b_world = gu.qd_transform_by_trans_quat(center_b_local, pos_b, quat_b)
         top_verts_idx = qd.Vector.zero(gs.qd_int, N_SLOTS)
-        top_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
+        top_penetration = qd.Vector.zero(gs.qd_float, N_SLOTS)
         for i_chunk_ in range(N_SLOTS):
-            su.qd_lane_local_set(top_pen, i_chunk_, -1e30, block_dim)
+            su.qd_lane_local_set(top_penetration, i_chunk_, -1e30, block_dim)
             su.qd_lane_local_set(top_verts_idx, i_chunk_, -1, block_dim)
         # Both passes walk groups of candidate verts of A (all the columns of cells as one group for the full scan, a
         # 1-ring per seed for the verification) and pick the group and the vert in runtime branches, so that the SDF
         # query and the insertion below are inlined once. This trades some runtime for compile time: the per-vert
-        # branches on 'seeded' make the scan slower than two dedicated loops, each with its own copy of the query and
+        # branches on 'is_seeded' make the scan slower than two dedicated loops, each with its own copy of the query and
         # the insertion.
         N_CELLS_PER_AXIS = qd.static(8)
         cell_min = qd.Vector.zero(gs.qd_int, 3)
@@ -188,7 +190,7 @@ def func_add_polytope_vertex_contacts_sdf(
         # quarter-cell floor keeps grid noise out while a genuine wall crossing (at least half a wall thickness deep)
         # clears it long before locking.
         band = margin
-        if not seeded:
+        if not is_seeded:
             # Pull B's world AABB back into A's local frame (its exact enclosing box, padded to absorb the
             # rounding of the two transform paths) and walk only the spatial cells of A overlapping it: a vert
             # outside B's AABB contributes nothing, so far cells are skipped wholesale, without per-vertex work.
@@ -224,8 +226,8 @@ def func_add_polytope_vertex_contacts_sdf(
             # is a convergence dedup: seeds of the same patch resolve to an already-visited closest vert or climb into
             # a known minimum, so only the first seed of each basin pays for a climb. Cost is O(basins * climb * ring),
             # affordable for every pair including world-anchored meshes with huge vert counts. Only B's center and the
-            # n_prev contacts of the first scan seed a group.
-            n_groups = n_prev + 1
+            # n_contacts_prev contacts of the first scan seed a group.
+            n_groups = n_contacts_prev + 1
             band = -0.25 * margin
         seen_verts = qd.Vector.zero(gs.qd_int, N_SLOTS)
         n_seen = 0
@@ -238,7 +240,7 @@ def func_add_polytope_vertex_contacts_sdf(
         columns_vert_range = qd.Matrix.zero(gs.qd_int, N_COLUMN_SLOTS, 2)
         n_cells_y = cell_max[1] - cell_min[1] + 1
         n_scan_verts = 0
-        if not seeded:
+        if not is_seeded:
             cells_stride = qd.Vector([N_CELLS_PER_AXIS**2, N_CELLS_PER_AXIS, 1])
             for i_chunk_ in range(N_COLUMN_SLOTS):
                 i_column = i_chunk_ * block_dim + tid
@@ -271,7 +273,7 @@ def func_add_polytope_vertex_contacts_sdf(
             i_v_min = -1
             i_v_start = 0
             i_v_end = 0
-            if not seeded:
+            if not is_seeded:
                 if qd.static(block_dim > 1):
                     i_v_end = n_scan_verts
                 else:
@@ -281,8 +283,8 @@ def func_add_polytope_vertex_contacts_sdf(
             else:
                 if i_group == 0:
                     i_v_min = sdf.sdf_func_find_closest_vert(i_ga, i_b, center_b_world, dyn_state, dyn_info, sdf_info)
-                elif i_group <= n_prev:
-                    i_c_seed = su.qd_lane_slot_read(contacts_slot, n_prev - i_group, block_dim)
+                elif i_group <= n_contacts_prev:
+                    i_c_seed = su.qd_lane_slot_read(contacts_slot, n_contacts_prev - i_group, block_dim)
                     seed_pos = collider_state.contact_data.pos[i_c_seed, i_b]
                     i_v_min = sdf.sdf_func_find_closest_vert(i_ga, i_b, seed_pos, dyn_state, dyn_info, sdf_info)
                 if i_v_min >= 0:
@@ -291,37 +293,37 @@ def func_add_polytope_vertex_contacts_sdf(
                 if i_v_min >= 0:
                     i_v_seed = i_v_min
                     pos_min = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v_min], pos_a, quat_a)
-                    sd_min = sdf.sdf_func_world_local(i_gb, pos_min, pos_b, quat_b, dyn_info.geoms, sdf_info)
+                    sdf_min = sdf.sdf_func_world_local(i_gb, pos_min, pos_b, quat_b, dyn_info.geoms, sdf_info)
                     i_v_curr = -1
                     while i_v_curr != i_v_min:
                         i_v_curr = i_v_min
-                        i_v_neighbor_start = collider_info.vert_neighbor_start[i_v_curr]
-                        n_neighbors = collider_info.vert_n_neighbors[i_v_curr]
+                        i_v_neighbor_start = collider_info.verts_neighbor_start[i_v_curr]
+                        n_neighbors = collider_info.verts_n_neighbors[i_v_curr]
                         # The lanes evaluate a block_dim of neighbors at once, the block keeping the lowest SD and,
                         # among equal ones, the first neighbor in order, which is the one the serial walk keeps. A
                         # lane without neighbor holds the current minimum, which never displaces it.
                         for i_chunk_ in range((n_neighbors + block_dim - 1) // block_dim):
                             i_v_neighbor_ = i_chunk_ * block_dim + tid
                             i_v_neighbor = -1
-                            sd_neighbor = sd_min
+                            sdf_neighbor = sdf_min
                             if i_v_neighbor_ < n_neighbors:
-                                i_v_neighbor = collider_info.vert_neighbors[i_v_neighbor_start + i_v_neighbor_]
+                                i_v_neighbor = collider_info.verts_neighbors_idx[i_v_neighbor_start + i_v_neighbor_]
                                 pos_neighbor = gu.qd_transform_by_trans_quat(
                                     dyn_info.verts.init_pos[i_v_neighbor], pos_a, quat_a
                                 )
-                                sd_neighbor = sdf.sdf_func_world_local(
+                                sdf_neighbor = sdf.sdf_func_world_local(
                                     i_gb, pos_neighbor, pos_b, quat_b, dyn_info.geoms, sdf_info
                                 )
                             if qd.static(block_dim > 1):
-                                sd_best = su.qd_block_min(sd_neighbor)
-                                i_lane = qd.math.ffs(su.qd_block_ballot(sd_neighbor == sd_best)) - 1
+                                sdf_best = su.qd_block_min(sdf_neighbor)
+                                i_lane = qd.math.ffs(su.qd_block_ballot(sdf_neighbor == sdf_best)) - 1
                                 i_v_neighbor = su.qd_block_shuffle(i_v_neighbor, i_lane)
-                                sd_neighbor = sd_best
+                                sdf_neighbor = sdf_best
                             # Strict decrease guarantees termination: values strictly descend over a finite vertex
                             # set, so no vertex can be revisited even on numerically flat plateaus.
-                            if sd_neighbor < sd_min:
+                            if sdf_neighbor < sdf_min:
                                 i_v_min = i_v_neighbor
-                                sd_min = sd_neighbor
+                                sdf_min = sdf_neighbor
                     # The final minimum is checked against the basins found so far BEFORE this seed's own start is
                     # recorded, so a seed that starts at the minimum still emits.
                     if su.qd_is_lane_slot_seen(seen_verts, n_seen, i_v_min, tid, block_dim):
@@ -334,18 +336,18 @@ def func_add_polytope_vertex_contacts_sdf(
                         n_seen = n_seen + 1
                 if i_v_min >= 0:
                     # The leading index of the range selects the minimum itself, the others its 1-ring.
-                    i_v_start = collider_info.vert_neighbor_start[i_v_min] - 1
-                    i_v_end = collider_info.vert_neighbor_start[i_v_min] + collider_info.vert_n_neighbors[i_v_min]
+                    i_v_start = collider_info.verts_neighbor_start[i_v_min] - 1
+                    i_v_end = collider_info.verts_neighbor_start[i_v_min] + collider_info.verts_n_neighbors[i_v_min]
             # The lanes split the vert range in batches of block_dim verts, each lane running the gate and the SDF query
             # of one vert of the batch. The verts kept for insertion are then inserted one at a time in vert order,
             # every lane updating its own copy of the buffer alike, so the buffer is the one the serial scan selects.
             for i_chunk_ in range((i_v_end - i_v_start + block_dim - 1) // block_dim):
                 # Read by every lane ahead of the per-vert branches, which only some lanes enter
-                pen_weakest = su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim)
+                penetration_weakest = su.qd_lane_slot_read(top_penetration, j_v_weakest_, block_dim)
                 i_v_ = i_v_start + i_chunk_ * block_dim + tid
                 is_vert = i_v_ < i_v_end
                 if qd.static(block_dim > 1):
-                    if not seeded:
+                    if not is_seeded:
                         # The lanes take the next verts of the columns in order, from the column the last batch stopped in.
                         i_v_ = -1
                         n_lanes_filled = 0
@@ -368,32 +370,32 @@ def func_add_polytope_vertex_contacts_sdf(
                         is_vert = i_v_ >= 0
                 i_v = i_v_min
                 vertex_pos = qd.Vector.zero(gs.qd_float, 3)
-                pen_v = gs.qd_float(0.0)
+                penetration_v = gs.qd_float(0.0)
                 is_inserted = False
                 if is_vert:
                     vertex_local = qd.Vector.zero(gs.qd_float, 3)
-                    if not seeded:
+                    if not is_seeded:
                         i_v = collider_info.verts_spatial_grid.verts_idx[i_v_]
                         vertex_local = collider_info.verts_spatial_grid.verts_pos[i_v_]
                     else:
                         if i_v_ > i_v_start:
-                            i_v = collider_info.vert_neighbors[i_v_]
+                            i_v = collider_info.verts_neighbors_idx[i_v_]
                         vertex_local = dyn_info.verts.init_pos[i_v]
                     vertex_pos = gu.qd_transform_by_trans_quat(vertex_local, pos_a, quat_a)
                     is_candidate = True
-                    if not seeded:
+                    if not is_seeded:
                         is_candidate = func_point_in_geom_aabb(i_gb, i_b, vertex_pos, 0.0, dyn_state)
                     if is_candidate:
-                        is_in_band, sd_v = sdf.sdf_func_world_local_banded(
+                        is_in_band, sdf_v = sdf.sdf_func_world_local_banded(
                             i_gb, vertex_pos, pos_b, quat_b, band, dyn_info, sdf_info
                         )
-                        pen_v = -sd_v
+                        penetration_v = -sdf_v
                         # A vert no deeper than the shallowest kept one (at j_v_weakest_, the first of minimal pen, an
                         # empty slot being the shallowest) can neither replace a close kept vert nor displace the
                         # weakest, which spares the insertion for most verts of a dense mesh once the buffer is full.
                         # Insertions only ever deepen the buffer, so a vert failing this test at the start of its batch
                         # fails it at its turn as well.
-                        is_inserted = is_in_band and pen_v > pen_weakest
+                        is_inserted = is_in_band and penetration_v > penetration_weakest
                 # The lanes holding a vert to insert, taken in lane order, which is vert order
                 n_inserted = qd.cast(is_inserted, gs.qd_int)
                 lanes_inserted = qd.u32(0)
@@ -403,15 +405,15 @@ def func_add_polytope_vertex_contacts_sdf(
                 for _ in range(n_inserted):
                     i_v_new = i_v
                     pos_new = vertex_pos
-                    pen_new = pen_v
+                    penetration_new = penetration_v
                     if qd.static(block_dim > 1):
                         i_lane = qd.math.ffs(lanes_inserted) - 1
                         lanes_inserted = lanes_inserted & (lanes_inserted - 1)
                         i_v_new = su.qd_block_shuffle(i_v, i_lane)
-                        pen_new = su.qd_block_shuffle(pen_v, i_lane)
-                        for j in qd.static(range(3)):
-                            pos_new[j] = su.qd_block_shuffle(vertex_pos[j], i_lane)
-                    if pen_new > su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim):
+                        penetration_new = su.qd_block_shuffle(penetration_v, i_lane)
+                        for i in qd.static(range(3)):
+                            pos_new[i] = su.qd_block_shuffle(vertex_pos[i], i_lane)
+                    if penetration_new > su.qd_lane_slot_read(top_penetration, j_v_weakest_, block_dim):
                         # Each lane tests the kept verts it holds, the block keeping the first one closer than the
                         # diversity radius.
                         j_v_close_ = MAX_CONTACTS
@@ -431,26 +433,26 @@ def func_add_polytope_vertex_contacts_sdf(
                         i_v_new_ = j_v_weakest_
                         if j_v_close_ < MAX_CONTACTS:
                             i_v_new_ = -1
-                            if pen_new > su.qd_lane_slot_read(top_pen, j_v_close_, block_dim):
+                            if penetration_new > su.qd_lane_slot_read(top_penetration, j_v_close_, block_dim):
                                 i_v_new_ = j_v_close_
                         if i_v_new_ >= 0:
-                            su.qd_lane_slot_write(top_pen, i_v_new_, pen_new, tid, block_dim)
+                            su.qd_lane_slot_write(top_penetration, i_v_new_, penetration_new, tid, block_dim)
                             su.qd_lane_slot_write(top_verts_idx, i_v_new_, i_v_new, tid, block_dim)
                             # Each lane finds the first slot of minimal pen among the slots it holds, the block keeping
                             # the lowest slot holding the minimum.
-                            pen_min = su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim)
+                            penetration_min = su.qd_lane_slot_read(top_penetration, j_v_weakest_, block_dim)
                             j_v_weakest_ = MAX_CONTACTS
                             for j_chunk_ in range(N_SLOTS):
                                 j_v_ = j_chunk_ * block_dim + tid
                                 if j_v_ < MAX_CONTACTS:
-                                    pen_kept = su.qd_lane_local_get(top_pen, j_chunk_, block_dim)
-                                    if j_v_weakest_ == MAX_CONTACTS or pen_kept < pen_min:
-                                        pen_min = pen_kept
+                                    penetration_kept = su.qd_lane_local_get(top_penetration, j_chunk_, block_dim)
+                                    if j_v_weakest_ == MAX_CONTACTS or penetration_kept < penetration_min:
+                                        penetration_min = penetration_kept
                                         j_v_weakest_ = j_v_
                             if qd.static(block_dim > 1):
-                                pen_min_block = su.qd_block_min(pen_min)
+                                penetration_min_block = su.qd_block_min(penetration_min)
                                 j_v_weakest_ = su.qd_lane_slot_min(
-                                    j_v_weakest_ if pen_min <= pen_min_block else MAX_CONTACTS,
+                                    j_v_weakest_ if penetration_min <= penetration_min_block else MAX_CONTACTS,
                                     MAX_CONTACTS,
                                     N_SLOTS,
                                     block_dim,
@@ -484,7 +486,7 @@ def func_add_polytope_vertex_contacts_sdf(
         # the FINAL normal rather than letting per-vertex grad override it. The size-ratio gate keeps the existing
         # behavior for one-big-one-small pairs where the SDF grad at A's center is reliable and the closing-direction
         # line is wrong (sphere on a large floor mesh).
-        is_closing_regime = is_vert_kept and qd.abs(sd_center) < rbound_a and rbound_a_sq > 0.25 * rbound_b_sq
+        is_closing_regime = is_vert_kept and qd.abs(sdf_center) < rbound_a and rbound_a_sq > 0.25 * rbound_b_sq
         approach_depth_pair = gs.qd_float(0.0)
         closing_normal = qd.Vector.zero(gs.qd_float, 3)
         # Set when A wraps around B so that B passes through A along the center-to-center axis. There the SDF gradient
@@ -505,7 +507,7 @@ def func_add_polytope_vertex_contacts_sdf(
                 # solid A of the genuine crossed-thin-geom regime.
                 if dyn_info.geoms.is_hollow[i_ga]:
                     is_closing_regime = False
-                    if sd_center < 0.0:
+                    if sdf_center < 0.0:
                         # B's material occupies A's center: B passes through A's cavity (a nut around a bolt shaft).
                         # The grad at A's center is ill-conditioned (deep inside B), so trust each vertex's own grad,
                         # which is radial around B and balances across the contact ring.
@@ -522,16 +524,16 @@ def func_add_polytope_vertex_contacts_sdf(
                 else:
                     # Mirror the enclosure test on B: when B's own center sits in a cavity of B (mug, cup, torus),
                     # the center-to-center axis passes through that cavity, so the axis overlap measures pass-through
-                    # extent rather than material interpenetration - flooring pen_emit with it catapults a solid A
-                    # resting inside or beside the hollow B. The genuine crossed-thin-geom regime this override
+                    # extent rather than material interpenetration - flooring penetration_emit with it catapults a
+                    # solid A resting inside or beside the hollow B. The genuine crossed-thin-geom regime this override
                     # targets has both geoms solid (their centers inside their own material), so requiring a
                     # non-hollow B preserves it while restoring the standard SDF-gradient path for hollow B.
                     if dyn_info.geoms.is_hollow[i_gb]:
                         is_closing_regime = False
-                        sd_center_b = sdf.sdf_func_world_local(
+                        sdf_center_b = sdf.sdf_func_world_local(
                             i_ga, center_b_world, pos_a, quat_a, dyn_info.geoms, sdf_info
                         )
-                        if sd_center_b < 0.0:
+                        if sdf_center_b < 0.0:
                             # A's material occupies B's center: B wraps around A (scanning the bolt of a nut-on-bolt
                             # pair). Mirror of the hollow-A enclosed case: the reference grad at A's center is
                             # ill-conditioned (it sits on B's bore axis where the axisymmetric grad vanishes), so
@@ -564,12 +566,12 @@ def func_add_polytope_vertex_contacts_sdf(
                 is_closing_regime = False
         # The normal and the penetration of every kept vert depend on that vert alone, so each lane works out those of
         # the slots it holds (see su.qd_lane_vector_get), and the contacts are then emitted one slot after the other.
-        emit_pen = qd.Vector.zero(gs.qd_float, N_SLOTS)
-        emit_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-        emit_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+        slots_penetration = qd.Vector.zero(gs.qd_float, N_SLOTS)
+        slots_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
+        slots_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
         for i_chunk_ in range(N_SLOTS):
             i_v = su.qd_lane_local_get(top_verts_idx, i_chunk_, block_dim)
-            pen_v = su.qd_lane_local_get(top_pen, i_chunk_, block_dim)
+            penetration_v = su.qd_lane_local_get(top_penetration, i_chunk_, block_dim)
             if i_chunk_ * block_dim + tid < MAX_CONTACTS and i_v >= 0:
                 vertex_pos = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v], pos_a, quat_a)
                 grad_v = sdf.sdf_func_grad_world_local(
@@ -618,12 +620,12 @@ def func_add_polytope_vertex_contacts_sdf(
                     i_g, pos_g, quat_g, witness_pos = i_ga, pos_a, quat_a, vertex_pos
                     if not dyn_info.geoms.is_convex[i_ga]:
                         i_g, pos_g, quat_g, normal_g = i_gb, pos_b, quat_b, -normal_v
-                        witness_pos = vertex_pos + qd.max(pen_v, 0.0) * normal_v
+                        witness_pos = vertex_pos + qd.max(penetration_v, 0.0) * normal_v
                     is_smooth, surface_pos = func_smooth_surface_point(
                         i_g, normal_g, witness_pos, pos_g, quat_g, dyn_info, rigid_config
                     )
                     if is_smooth and i_g == i_ga:
-                        pen_v = pen_v + normal_v.dot(vertex_pos - surface_pos)
+                        penetration_v = penetration_v + normal_v.dot(vertex_pos - surface_pos)
                 # Per-vertex grad magnitude classifies the local grid SDF regime.
                 # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
                 #   unreliable. Emit a tapered synthetic pen for approach detection.
@@ -631,30 +633,30 @@ def func_add_polytope_vertex_contacts_sdf(
                 #   a bounded synthetic pen so the contact registers without dominating the clean face contacts that
                 #   wedge the geom at the seam.
                 # - Clean (|grad| > 0.9): trust the kernel pen.
-                pen_emit = gs.qd_float(0.0)
+                penetration_emit = gs.qd_float(0.0)
                 if grad_norm < 0.5:
-                    if pen_v > 0.0:
-                        pen_emit = qd.min(pen_v, margin)
+                    if penetration_v > 0.0:
+                        penetration_emit = qd.min(penetration_v, margin)
                     else:
-                        pen_emit = synthetic_pen_max * (1.0 + pen_v / margin)
+                        penetration_emit = synthetic_penetration_max * (1.0 + penetration_v / margin)
                 elif grad_norm > 0.9:
-                    if pen_v > 0.0:
-                        pen_emit = pen_v
-                elif pen_v > 0.0:
-                    pen_emit = synthetic_pen_max
+                    if penetration_v > 0.0:
+                        penetration_emit = penetration_v
+                elif penetration_v > 0.0:
+                    penetration_emit = synthetic_penetration_max
                 # In the closing-direction regime, the SDF "distance to nearest surface" measured at a vertex on A's
                 # outer skin is the small radial gap to B's lateral, not the much larger approach depth along the
-                # closing axis. Use the geometric approach depth as a floor on pen_emit so the constraint solver sees
-                # the actual overlap rather than just the radial gap.
-                if is_closing_regime and pen_v > 0.0 and approach_depth_pair > pen_emit:
-                    pen_emit = approach_depth_pair
+                # closing axis. Use the geometric approach depth as a floor on penetration_emit so the constraint solver
+                # sees the actual overlap rather than just the radial gap.
+                if is_closing_regime and penetration_v > 0.0 and approach_depth_pair > penetration_emit:
+                    penetration_emit = approach_depth_pair
                 contact_pos_v = vertex_pos
                 if qd.static(not rigid_config.enable_mujoco_compatibility):
                     if is_smooth:
-                        contact_pos_v = surface_pos + 0.5 * pen_emit * normal_g
-                su.qd_lane_local_set(emit_pos, i_chunk_, contact_pos_v, block_dim)
-                su.qd_lane_local_set(emit_pen, i_chunk_, pen_emit, block_dim)
-                su.qd_lane_local_set(emit_normal, i_chunk_, normal_v, block_dim)
+                        contact_pos_v = surface_pos + 0.5 * penetration_emit * normal_g
+                su.qd_lane_local_set(slots_pos, i_chunk_, contact_pos_v, block_dim)
+                su.qd_lane_local_set(slots_penetration, i_chunk_, penetration_emit, block_dim)
+                su.qd_lane_local_set(slots_normal, i_chunk_, normal_v, block_dim)
         # Most slots are left empty by the scan, so on GPU the emission only visits the occupied ones, taken in slot
         # order from a ballot of the lanes per row of slots.
         n_emit_slots = MAX_CONTACTS
@@ -681,9 +683,9 @@ def func_add_polytope_vertex_contacts_sdf(
                 i_v_ = su.qd_lane_mask_pop_first(lanes_occupied, MAX_CONTACTS, block_dim)
             i_v = su.qd_lane_slot_read(top_verts_idx, i_v_, block_dim)
             if i_v >= 0:
-                pen_emit = su.qd_lane_slot_read(emit_pen, i_v_, block_dim)
-                normal_v = su.qd_lane_slot_read(emit_normal, i_v_, block_dim)
-                contact_pos_v = su.qd_lane_slot_read(emit_pos, i_v_, block_dim)
+                penetration_emit = su.qd_lane_slot_read(slots_penetration, i_v_, block_dim)
+                normal_v = su.qd_lane_slot_read(slots_normal, i_v_, block_dim)
+                contact_pos_v = su.qd_lane_slot_read(slots_pos, i_v_, block_dim)
                 # Each lane tests the contacts of the pair whose slots it holds, the block combining the answers
                 is_repeated = False
                 for i_chunk_ in range(N_SLOTS):
@@ -694,10 +696,10 @@ def func_add_polytope_vertex_contacts_sdf(
                 if qd.static(block_dim > 1):
                     for i_chunk_ in qd.static(range(N_SLOTS)):
                         if (lanes_emitted[i_chunk_] >> qd.u32(tid)) & qd.u32(1) != 0:
-                            if (contact_pos_v - emit_pos[i_chunk_, :]).norm() < tol:
+                            if (contact_pos_v - slots_pos[i_chunk_, :]).norm() < tol:
                                 is_repeated = True
                     is_repeated = su.qd_block_any(is_repeated)
-                if not is_repeated and pen_emit > 0.0:
+                if not is_repeated and penetration_emit > 0.0:
                     if is_batched:
                         lanes = su.qd_lane_local_get(lanes_emitted, i_v_ // block_dim, block_dim)
                         lanes = lanes | (qd.u32(1) << qd.u32(i_v_ % block_dim))
@@ -727,12 +729,12 @@ def func_add_polytope_vertex_contacts_sdf(
                         else:
                             # The pair budget is shared between the two scans: at the cap, a new contact may only
                             # displace the pair's least-penetrating one, keeping the MAX_CONTACTS deepest.
-                            weakest_pen = pen_emit
+                            penetration_weakest = penetration_emit
                             for j_c_ in range(MAX_CONTACTS):
                                 if j_c_ < n_added:
                                     j_c = su.qd_lane_slot_read(contacts_slot, n_added - 1 - j_c_, block_dim)
-                                    if collider_state.contact_data.penetration[j_c, i_b] < weakest_pen:
-                                        weakest_pen = collider_state.contact_data.penetration[j_c, i_b]
+                                    if collider_state.contact_data.penetration[j_c, i_b] < penetration_weakest:
+                                        penetration_weakest = collider_state.contact_data.penetration[j_c, i_b]
                                         i_c = j_c
                         if i_c >= 0 and tid == 0:
                             func_set_contact(
@@ -743,7 +745,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                 i_pair,
                                 normal_v,
                                 contact_pos_v,
-                                pen_emit,
+                                penetration_emit,
                                 dyn_state,
                                 collider_state,
                                 dyn_info,
@@ -786,9 +788,9 @@ def func_add_polytope_vertex_contacts_sdf(
                                     i_b,
                                     i_c,
                                     i_pair,
-                                    su.qd_lane_local_get(emit_normal, i_chunk_, block_dim),
-                                    su.qd_lane_local_get(emit_pos, i_chunk_, block_dim),
-                                    su.qd_lane_local_get(emit_pen, i_chunk_, block_dim),
+                                    su.qd_lane_local_get(slots_normal, i_chunk_, block_dim),
+                                    su.qd_lane_local_get(slots_pos, i_chunk_, block_dim),
+                                    su.qd_lane_local_get(slots_penetration, i_chunk_, block_dim),
                                     dyn_state,
                                     collider_state,
                                     dyn_info,
@@ -838,9 +840,9 @@ def func_add_polytope_vertex_contacts_sdf_shell(
     """
     # The bucket table is sized at the pair budget: each bucket emits at most one contact, from whichever scan
     # covers it (see emission).
-    N_BUCKETS = qd.static(collider_config.n_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1)
+    N_BUCKETS = qd.static(collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1)
     EPS = rigid_info.EPS[None]
-    synthetic_pen_max = 1e-4
+    synthetic_penetration_max = 1e-4
     center_a_world = gu.qd_transform_by_trans_quat(dyn_info.geoms.center[i_ga], pos_a, quat_a)
     center_b_world = gu.qd_transform_by_trans_quat(dyn_info.geoms.center[i_gb], pos_b, quat_b)
     # Shared azimuthal-sector frame for both scan directions: a vertex found by the swapped scan joins the
@@ -859,21 +861,21 @@ def func_add_polytope_vertex_contacts_sdf_shell(
     frame_origin = 0.5 * (center_a_world + center_b_world)
 
     # Per-bucket accumulators, one table per scan direction. A vertex enters or leaves a bucket with weight
-    # pen_emit -> 0, which is what keeps the emitted force field continuous.
-    acc_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
-    acc_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
-    acc_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
-    acc_pen_max = qd.Vector.zero(gs.qd_float, N_BUCKETS)
+    # penetration_emit -> 0, which is what keeps the emitted force field continuous.
+    main_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
+    main_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    main_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    main_penetration_max = qd.Vector.zero(gs.qd_float, N_BUCKETS)
     # The swapped scan fills a shadow table consumed only where the primary scan is blind (see emission):
     # both scans sample the same patch through two different tessellations, and summing them makes their
     # sampling washboards beat - a low-frequency force modulation that ratchets a soft stack sideways.
-    acc2_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
-    acc2_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
-    acc2_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
-    acc2_pen_max = qd.Vector.zero(gs.qd_float, N_BUCKETS)
-    sup_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
-    sup_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
-    sup_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    shadow_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
+    shadow_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    shadow_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    shadow_penetration_max = qd.Vector.zero(gs.qd_float, N_BUCKETS)
+    support_w = qd.Vector.zero(gs.qd_float, N_BUCKETS)
+    support_pos = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
+    support_d = qd.Matrix.zero(gs.qd_float, N_BUCKETS, 3)
 
     for i_phase in qd.static(range(2)):
         # Phase 0 scans every vert of A against B's SDF; phase 1 scans B's verts against A's SDF into the shadow
@@ -909,15 +911,15 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 rbound_a_sq = dist_sq
         rbound_a = qd.sqrt(rbound_a_sq)
         center_ja_world = gu.qd_transform_by_trans_quat(center_ja_local, pos_ja, quat_ja)
-        is_sd_exact = (
+        is_sdf_exact = (
             dyn_info.geoms.type[j_gb] == gs.GEOM_TYPE.SPHERE or dyn_info.geoms.type[j_gb] == gs.GEOM_TYPE.PLANE
         )
-        if not is_sd_exact:
+        if not is_sdf_exact:
             pos_mesh = gu.qd_inv_transform_by_trans_quat(center_ja_world, pos_jb, quat_jb)
             pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[j_gb])
-            is_sd_exact = not sdf.sdf_func_is_outside_sdf_grid(j_gb, pos_sdf, sdf_info)
-        sd_center = sdf.sdf_func_world_local(j_gb, center_ja_world, pos_jb, quat_jb, dyn_info.geoms, sdf_info)
-        if is_phase_active and ((not is_sd_exact) or sd_center <= rbound_a):
+            is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(j_gb, pos_sdf, sdf_info)
+        sdf_center = sdf.sdf_func_world_local(j_gb, center_ja_world, pos_jb, quat_jb, dyn_info.geoms, sdf_info)
+        if is_phase_active and ((not is_sdf_exact) or sdf_center <= rbound_a):
             rbound_b_sq = gs.qd_float(0.0)
             center_jb_local = dyn_info.geoms.center[j_gb]
             for i_corner in qd.static(range(8)):
@@ -933,7 +935,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             normal_center = gu.qd_normalize(grad_center, EPS)
             # Regime detection and per-vertex pen/normal policy identical to the per-vertex manifold, which
             # documents the rationale of each test.
-            is_closing_regime = qd.abs(sd_center) < rbound_a and rbound_a_sq > gs.qd_float(0.25) * rbound_b_sq
+            is_closing_regime = qd.abs(sdf_center) < rbound_a and rbound_a_sq > gs.qd_float(0.25) * rbound_b_sq
             approach_depth_pair = gs.qd_float(0.0)
             closing_normal = qd.Vector.zero(gs.qd_float, 3)
             is_enclosed_regime = False
@@ -944,17 +946,17 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                     closing_normal = gu.qd_normalize(closing_dir, EPS)
                     if dyn_info.geoms.is_hollow[j_ga]:
                         is_closing_regime = False
-                        if sd_center < 0.0:
+                        if sdf_center < 0.0:
                             is_enclosed_regime = True
                         else:
                             normal_center = closing_normal
                             is_axis_normal_regime = True
                     elif dyn_info.geoms.is_hollow[j_gb]:
                         is_closing_regime = False
-                        sd_center_b = sdf.sdf_func_world_local(
+                        sdf_center_b = sdf.sdf_func_world_local(
                             j_ga, center_jb_world, pos_ja, quat_ja, dyn_info.geoms, sdf_info
                         )
-                        if sd_center_b < 0.0:
+                        if sdf_center_b < 0.0:
                             is_enclosed_regime = True
                     else:
                         normal_center = closing_normal
@@ -971,47 +973,47 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             # Both directions run the same full scan: phase 0 checks A's verts against B's SDF, phase 1
             # B's verts against A's (features of one geom crossing the other's faces BETWEEN its verts are
             # only visible to the swapped scan). A full scan keeps membership continuous in pose - verts
-            # enter and leave the admission band with weight pen_emit -> 0 - whereas a seeded local search
+            # enter and leave the admission band with weight penetration_emit -> 0 - whereas a seeded local search
             # toggles whole member clusters at finite weight whenever a hill-climb seed relocates, and that
             # force modulation ratchets a softly-stacked column sideways.
             for i_v in range(dyn_info.geoms.vert_start[j_ga], dyn_info.geoms.vert_end[j_ga]):
                 vertex_pos = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v], pos_ja, quat_ja)
                 if func_point_in_geom_aabb(j_gb, i_b, vertex_pos, 0.0, dyn_state):
-                    is_in_band, sd_v = sdf.sdf_func_world_local_banded(
+                    is_in_band, sdf_v = sdf.sdf_func_world_local_banded(
                         j_gb, vertex_pos, pos_jb, quat_jb, margin, dyn_info, sdf_info
                     )
-                    pen_v = -sd_v
+                    penetration_v = -sdf_v
                     if is_in_band:
                         grad_v = sdf.sdf_func_grad_world_local_consistent(
                             j_gb, vertex_pos, pos_jb, quat_jb, dyn_info, rigid_info, sdf_info
                         )
                         grad_norm = grad_v.norm()
-                        pen_emit = gs.qd_float(0.0)
+                        penetration_emit = gs.qd_float(0.0)
                         is_support = False
                         if grad_norm > 0.9:
-                            if pen_v > 0.0:
-                                pen_emit = pen_v
+                            if penetration_v > 0.0:
+                                penetration_emit = penetration_v
                             elif qd.static(i_phase == 0):
                                 # Zero-depth support contacts: verts touching within the grid-noise pen scale damp
                                 # the closing velocity without exerting static force. Crossed solids are excluded
                                 # (damping the far side of the overlap stalls the escape).
-                                is_support = pen_v > -synthetic_pen_max and not is_closing_regime
+                                is_support = penetration_v > -synthetic_penetration_max and not is_closing_regime
                         elif is_closing_regime or is_axis_normal_regime or is_enclosed_regime:
                             # Sub-cell thin walls are uncertifiable by the lattice, yet these band verts are the
                             # only carriers of the coupling across the wall: keep the synthetic depths, continuous
-                            # across pen_v = 0.
+                            # across penetration_v = 0.
                             if grad_norm < 0.5:
-                                if pen_v > 0.0:
-                                    pen_emit = qd.min(synthetic_pen_max + pen_v, margin)
+                                if penetration_v > 0.0:
+                                    penetration_emit = qd.min(synthetic_penetration_max + penetration_v, margin)
                                 else:
-                                    pen_emit = synthetic_pen_max * (1.0 + pen_v / margin)
-                            elif pen_v > 0.0:
-                                pen_emit = synthetic_pen_max
+                                    penetration_emit = synthetic_penetration_max * (1.0 + penetration_v / margin)
+                            elif penetration_v > 0.0:
+                                penetration_emit = synthetic_penetration_max
                         else:
                             # Outside the thin-wall regimes an uncertain (smoothed or seam) pen is not trusted at
                             # all; the vert still damps the closing velocity as a zero-depth support contact.
                             if qd.static(i_phase == 0):
-                                is_support = pen_v > -synthetic_pen_max
+                                is_support = penetration_v > -synthetic_penetration_max
                         normal_v = normal_center
                         if is_enclosed_regime or is_axis_normal_regime:
                             # Concave shells: the pair-level reference normal cannot resist lateral shear, so orient
@@ -1041,8 +1043,8 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             normal_v = gu.qd_normalize(grad_v, EPS)
                         # In the closing regime the per-vertex pen is only the radial gap to B's lateral; floor it
                         # with the geometric approach depth so the solver sees the actual overlap.
-                        if is_closing_regime and pen_v > 0.0 and approach_depth_pair > pen_emit:
-                            pen_emit = approach_depth_pair
+                        if is_closing_regime and penetration_v > 0.0 and approach_depth_pair > penetration_emit:
+                            penetration_emit = approach_depth_pair
                         rel_ref = vertex_pos - frame_origin
                         az_ref = qd.atan2(rel_ref.dot(tangent2), rel_ref.dot(tangent1))
                         # Two sub-buckets per azimuth sector, split by normal hemisphere: a crossed wall has
@@ -1079,20 +1081,20 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             if split_dot > 0.0:
                                 i_bucket1 = i_bucket1 + 1
                                 i_bucket2 = i_bucket2 + 1
-                        if pen_emit > 0.0:
+                        if penetration_emit > 0.0:
                             for i_side in qd.static(range(2)):
                                 i_bucket = i_bucket1 if i_side == 0 else i_bucket2
-                                w_bucket = (w_hat if i_side == 0 else 1.0 - w_hat) * pen_emit
+                                w_bucket = (w_hat if i_side == 0 else 1.0 - w_hat) * penetration_emit
                                 if qd.static(i_phase == 0):
-                                    acc_w[i_bucket] += w_bucket
-                                    for j in qd.static(range(3)):
-                                        acc_pos[i_bucket, j] += w_bucket * vertex_pos[j]
-                                        acc_d[i_bucket, j] += phase_sign * w_bucket * normal_v[j]
+                                    main_w[i_bucket] += w_bucket
+                                    for i in qd.static(range(3)):
+                                        main_pos[i_bucket, i] += w_bucket * vertex_pos[i]
+                                        main_d[i_bucket, i] += phase_sign * w_bucket * normal_v[i]
                                 else:
-                                    acc2_w[i_bucket] += w_bucket
-                                    for j in qd.static(range(3)):
-                                        acc2_pos[i_bucket, j] += w_bucket * vertex_pos[j]
-                                        acc2_d[i_bucket, j] += phase_sign * w_bucket * normal_v[j]
+                                    shadow_w[i_bucket] += w_bucket
+                                    for i in qd.static(range(3)):
+                                        shadow_pos[i_bucket, i] += w_bucket * vertex_pos[i]
+                                        shadow_d[i_bucket, i] += phase_sign * w_bucket * normal_v[i]
                             # Depth is a per-violation quantity: one physical violation provisions ONE contact
                             # constraint's corrective impulse, so a member's pen goes to its primary bucket only
                             # while the hat split shares its weight. A sector fed purely by secondary spill emits
@@ -1105,67 +1107,69 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             # for as long as the member sits in the overlap, pulsing the emitted forces at entry
                             # and exit.
                             if qd.static(i_phase == 0):
-                                if pen_emit > acc_pen_max[i_bucket1]:
-                                    acc_pen_max[i_bucket1] = pen_emit
-                            elif pen_emit > acc2_pen_max[i_bucket1]:
-                                acc2_pen_max[i_bucket1] = pen_emit
+                                if penetration_emit > main_penetration_max[i_bucket1]:
+                                    main_penetration_max[i_bucket1] = penetration_emit
+                            elif penetration_emit > shadow_penetration_max[i_bucket1]:
+                                shadow_penetration_max[i_bucket1] = penetration_emit
                         elif is_support:
                             for i_side in qd.static(range(2)):
                                 i_bucket = i_bucket1 if i_side == 0 else i_bucket2
                                 w_bucket = w_hat if i_side == 0 else 1.0 - w_hat
-                                sup_w[i_bucket] += w_bucket
-                                for j in qd.static(range(3)):
-                                    sup_pos[i_bucket, j] += w_bucket * vertex_pos[j]
-                                    sup_d[i_bucket, j] += phase_sign * w_bucket * normal_v[j]
+                                support_w[i_bucket] += w_bucket
+                                for i in qd.static(range(3)):
+                                    support_pos[i_bucket, i] += w_bucket * vertex_pos[i]
+                                    support_d[i_bucket, i] += phase_sign * w_bucket * normal_v[i]
     # Emit one aggregated contact per active bucket. A bucket whose members disagree on direction (the weighted
     # normal nearly cancels) is ambiguous and skipped; buckets holding only zero-depth support verts emit a support
     # contact at their weight-averaged centroid.
     for i_bucket in range(N_BUCKETS):
-        emit_pen = gs.qd_float(0.0)
+        penetration_bucket = gs.qd_float(0.0)
         is_emit = False
         contact_pos = qd.Vector.zero(gs.qd_float, 3)
         normal_c = qd.Vector.zero(gs.qd_float, 3)
-        if acc_w[i_bucket] > 0.0:
-            inv_w = 1.0 / acc_w[i_bucket]
+        if main_w[i_bucket] > 0.0:
+            inv_w = 1.0 / main_w[i_bucket]
             contact_pos = qd.Vector(
-                [acc_pos[i_bucket, 0] * inv_w, acc_pos[i_bucket, 1] * inv_w, acc_pos[i_bucket, 2] * inv_w],
+                [main_pos[i_bucket, 0] * inv_w, main_pos[i_bucket, 1] * inv_w, main_pos[i_bucket, 2] * inv_w],
                 dt=gs.qd_float,
             )
             # Rescale the pen-weighted sum to the mean member normal BEFORE normalizing: the sum's magnitude is
             # O(pen), where the eps guard under norm() is no longer negligible and would emit a non-unit normal
             # (a silently softened contact constraint). The mean is O(1) by the coherence gate, so the guard is inert.
-            normal_c = qd.Vector([acc_d[i_bucket, 0], acc_d[i_bucket, 1], acc_d[i_bucket, 2]], dt=gs.qd_float)
-            normal_c = normal_c / acc_w[i_bucket]
+            normal_c = qd.Vector([main_d[i_bucket, 0], main_d[i_bucket, 1], main_d[i_bucket, 2]], dt=gs.qd_float)
+            normal_c = normal_c / main_w[i_bucket]
             if normal_c.norm() > 0.1:
                 # The emitted depth is the deepest member pen: the solver consumes pen as a geometric depth (it
                 # drives impedance and error correction, and is reported by get_contacts), so a summed magnitude
                 # would inflate a shallow many-vert ring and saturate a genuinely deep crossing. The direction
                 # still composes the member forces via sum(pen_i * n_i).
-                emit_pen = acc_pen_max[i_bucket]
+                penetration_bucket = main_penetration_max[i_bucket]
                 normal_c = gu.qd_normalize(normal_c, EPS)
                 is_emit = True
-        elif acc2_w[i_bucket] > 0.0:
+        elif shadow_w[i_bucket] > 0.0:
             # The primary scan is blind in this sector (a feature of the other geom crosses between its verts):
             # fall back to the swapped scan's aggregate, which is the coverage this scan direction exists for.
-            inv_w = 1.0 / acc2_w[i_bucket]
+            inv_w = 1.0 / shadow_w[i_bucket]
             contact_pos = qd.Vector(
-                [acc2_pos[i_bucket, 0] * inv_w, acc2_pos[i_bucket, 1] * inv_w, acc2_pos[i_bucket, 2] * inv_w],
+                [shadow_pos[i_bucket, 0] * inv_w, shadow_pos[i_bucket, 1] * inv_w, shadow_pos[i_bucket, 2] * inv_w],
                 dt=gs.qd_float,
             )
-            normal_c = qd.Vector([acc2_d[i_bucket, 0], acc2_d[i_bucket, 1], acc2_d[i_bucket, 2]], dt=gs.qd_float)
-            normal_c = normal_c / acc2_w[i_bucket]
+            normal_c = qd.Vector([shadow_d[i_bucket, 0], shadow_d[i_bucket, 1], shadow_d[i_bucket, 2]], dt=gs.qd_float)
+            normal_c = normal_c / shadow_w[i_bucket]
             if normal_c.norm() > 0.1:
-                emit_pen = acc2_pen_max[i_bucket]
+                penetration_bucket = shadow_penetration_max[i_bucket]
                 normal_c = gu.qd_normalize(normal_c, EPS)
                 is_emit = True
-        elif sup_w[i_bucket] > 0.0:
-            inv_w = 1.0 / sup_w[i_bucket]
+        elif support_w[i_bucket] > 0.0:
+            inv_w = 1.0 / support_w[i_bucket]
             contact_pos = qd.Vector(
-                [sup_pos[i_bucket, 0] * inv_w, sup_pos[i_bucket, 1] * inv_w, sup_pos[i_bucket, 2] * inv_w],
+                [support_pos[i_bucket, 0] * inv_w, support_pos[i_bucket, 1] * inv_w, support_pos[i_bucket, 2] * inv_w],
                 dt=gs.qd_float,
             )
-            normal_c = qd.Vector([sup_d[i_bucket, 0], sup_d[i_bucket, 1], sup_d[i_bucket, 2]], dt=gs.qd_float)
-            if normal_c.norm() > 0.1 * sup_w[i_bucket]:
+            normal_c = qd.Vector(
+                [support_d[i_bucket, 0], support_d[i_bucket, 1], support_d[i_bucket, 2]], dt=gs.qd_float
+            )
+            if normal_c.norm() > 0.1 * support_w[i_bucket]:
                 normal_c = gu.qd_normalize(normal_c, EPS)
                 is_emit = True
         if is_emit:
@@ -1176,7 +1180,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 i_pair,
                 normal_c,
                 contact_pos,
-                emit_pen,
+                penetration_bucket,
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1294,14 +1298,14 @@ def func_contact_nonconvex_convex_sdf(
     # keeps the reject correct in all cases.
     center_a_world = gu.qd_transform_by_trans_quat(center_a_local, pos_a, quat_a)
     # SPHERE B has an analytical SDF; grid-based B is only safe when the query point falls inside the grid.
-    is_sd_exact = dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.SPHERE
-    if not is_sd_exact:
+    is_sdf_exact = dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.SPHERE
+    if not is_sdf_exact:
         pos_mesh = gu.qd_inv_transform_by_trans_quat(center_a_world, pos_b, quat_b)
         pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_gb])
-        is_sd_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
-    sd_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
+        is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
+    sdf_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
 
-    if (not is_sd_exact) or sd_center <= rbound_a:
+    if (not is_sdf_exact) or sdf_center <= rbound_a:
         is_col, normal, penetration, contact_pos = func_contact_vertex_sdf(
             i_ga, i_gb, i_b, pos_a, quat_a, pos_b, quat_b, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
         )
@@ -1343,19 +1347,19 @@ def func_contact_convex_convex_sdf(
         i_va = sdf.sdf_func_find_closest_vert(i_ga, i_b, pos_vb, dyn_state, dyn_info, sdf_info)
     i_va_closest = i_va
     pos_va_closest = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_va_closest], pos_a, quat_a)
-    sd_va_closest = sdf.sdf_func_world(i_gb, i_b, pos_va_closest, dyn_state.geoms, dyn_info.geoms, sdf_info)
+    sdf_va_closest = sdf.sdf_func_world(i_gb, i_b, pos_va_closest, dyn_state.geoms, dyn_info.geoms, sdf_info)
 
     while True:
         for j_va_ in range(
-            collider_info.vert_neighbor_start[i_va],
-            collider_info.vert_neighbor_start[i_va] + collider_info.vert_n_neighbors[i_va],
+            collider_info.verts_neighbor_start[i_va],
+            collider_info.verts_neighbor_start[i_va] + collider_info.verts_n_neighbors[i_va],
         ):
-            j_va = collider_info.vert_neighbors[j_va_]
+            j_va = collider_info.verts_neighbors_idx[j_va_]
             pos_neighbor = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[j_va], pos_a, quat_a)
-            sd_neighbor = sdf.sdf_func_world(i_gb, i_b, pos_neighbor, dyn_state.geoms, dyn_info.geoms, sdf_info)
-            if sd_neighbor < sd_va_closest - 1e-5:  # 1e-5 (0.01mm) to avoid endless loop due to numerical instability
+            sdf_neighbor = sdf.sdf_func_world(i_gb, i_b, pos_neighbor, dyn_state.geoms, dyn_info.geoms, sdf_info)
+            if sdf_neighbor < sdf_va_closest - 1e-5:  # 1e-5 (0.01mm) to avoid endless loop due to numerical instability
                 i_va_closest = j_va
-                sd_va_closest = sd_neighbor
+                sdf_va_closest = sdf_neighbor
                 pos_va_closest = pos_neighbor
 
         if i_va_closest == i_va:  # no better neighbor
@@ -1365,69 +1369,69 @@ def func_contact_convex_convex_sdf(
 
     # i_va is the deepest vertex
     pos_va = pos_va_closest
-    if sd_va_closest < 0.0:
+    if sdf_va_closest < 0.0:
         is_col = True
         normal = sdf.sdf_func_normal_world(
             i_gb, i_b, pos_va, dyn_state.geoms, dyn_info.geoms, rigid_info, sdf_info, collider_config
         )
-        penetration = -sd_va_closest
+        penetration = -sdf_va_closest
         contact_pos = pos_va
     elif enable_edge_detection_fallback:  # check edge surrounding it
         for j_va_ in range(
-            collider_info.vert_neighbor_start[i_va],
-            collider_info.vert_neighbor_start[i_va] + collider_info.vert_n_neighbors[i_va],
+            collider_info.verts_neighbor_start[i_va],
+            collider_info.verts_neighbor_start[i_va] + collider_info.verts_n_neighbors[i_va],
         ):
-            j_va = collider_info.vert_neighbors[j_va_]
+            j_va = collider_info.verts_neighbors_idx[j_va_]
 
-            pos_0 = pos_va_closest
-            pos_1 = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[j_va], pos_a, quat_a)
-            vec_01 = gu.qd_normalize(pos_1 - pos_0, EPS)
+            pos_1 = pos_va_closest
+            pos_2 = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[j_va], pos_a, quat_a)
+            vec_12 = gu.qd_normalize(pos_2 - pos_1, EPS)
 
-            sdf_grad_0_b = sdf.sdf_func_grad_world(
-                i_gb, i_b, pos_0, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
-            )
             sdf_grad_1_b = sdf.sdf_func_grad_world(
                 i_gb, i_b, pos_1, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
             )
+            sdf_grad_2_b = sdf.sdf_func_grad_world(
+                i_gb, i_b, pos_2, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
+            )
 
             # check if the edge on a is facing towards mesh b (I am not 100% sure about this, subject to removal)
-            sdf_grad_0_a = sdf.sdf_func_grad_world(
-                i_ga, i_b, pos_0, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
-            )
             sdf_grad_1_a = sdf.sdf_func_grad_world(
                 i_ga, i_b, pos_1, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
             )
-            normal_edge_0 = sdf_grad_0_a - sdf_grad_0_a.dot(vec_01) * vec_01
-            normal_edge_1 = sdf_grad_1_a - sdf_grad_1_a.dot(vec_01) * vec_01
+            sdf_grad_2_a = sdf.sdf_func_grad_world(
+                i_ga, i_b, pos_2, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
+            )
+            normal_edge_1 = sdf_grad_1_a - sdf_grad_1_a.dot(vec_12) * vec_12
+            normal_edge_2 = sdf_grad_2_a - sdf_grad_2_a.dot(vec_12) * vec_12
 
-            if normal_edge_0.dot(sdf_grad_0_b) < 0 or normal_edge_1.dot(sdf_grad_1_b) < 0:
+            if normal_edge_1.dot(sdf_grad_1_b) < 0 or normal_edge_2.dot(sdf_grad_2_b) < 0:
                 # check if closest point is between the two points
-                if sdf_grad_0_b.dot(vec_01) < 0 and sdf_grad_1_b.dot(vec_01) > 0:
-                    length = (pos_1 - pos_0).norm()
+                if sdf_grad_1_b.dot(vec_12) < 0 and sdf_grad_2_b.dot(vec_12) > 0:
+                    length = (pos_2 - pos_1).norm()
                     cell_size_a = sdf_info.geoms_info.sdf_cell_size[i_ga]
                     cell_size_min_a = qd.min(qd.min(cell_size_a[0], cell_size_a[1]), cell_size_a[2])
                     while length > cell_size_min_a:
-                        pos_mid = 0.5 * (pos_0 + pos_1)
+                        pos_mid = 0.5 * (pos_1 + pos_2)
                         side = sdf.sdf_func_grad_world(
                             i_gb, i_b, pos_mid, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
-                        ).dot(vec_01)
+                        ).dot(vec_12)
                         if side < 0:
-                            pos_0 = pos_mid
-                        else:
                             pos_1 = pos_mid
+                        else:
+                            pos_2 = pos_mid
 
                         length = 0.5 * length
 
-                    pos = 0.5 * (pos_0 + pos_1)
-                    new_penetration = -sdf.sdf_func_world(i_gb, i_b, pos, dyn_state.geoms, dyn_info.geoms, sdf_info)
+                    pos = 0.5 * (pos_1 + pos_2)
+                    penetration_new = -sdf.sdf_func_world(i_gb, i_b, pos, dyn_state.geoms, dyn_info.geoms, sdf_info)
 
-                    if new_penetration > 0.0:
+                    if penetration_new > 0.0:
                         is_col = True
                         normal = sdf.sdf_func_normal_world(
                             i_gb, i_b, pos, dyn_state.geoms, dyn_info.geoms, rigid_info, sdf_info, collider_config
                         )
                         contact_pos = pos
-                        penetration = new_penetration
+                        penetration = penetration_new
                         break
 
     # The contact point must be offsetted by half the penetration depth, for consistency with MPR
@@ -1447,11 +1451,11 @@ def func_terrain_triangle(i_hf_x: int, i_hf_y: int, i_sub: int, collider_info: C
     xy_scale = collider_info.terrain_scale[0]
     corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i_corner in qd.static(range(3)):
-        i_vert_x = i_hf_x + (i_sub + i_corner) % 2
-        i_vert_y = i_hf_y + (i_sub + i_corner) // 2
-        corners[i_corner, 0] = xy_scale * i_vert_x + collider_info.terrain_xyz_maxmin[3]
-        corners[i_corner, 1] = xy_scale * i_vert_y + collider_info.terrain_xyz_maxmin[4]
-        corners[i_corner, 2] = collider_info.terrain_hf[i_vert_x, i_vert_y]
+        i_v_x = i_hf_x + (i_sub + i_corner) % 2
+        i_v_y = i_hf_y + (i_sub + i_corner) // 2
+        corners[i_corner, 0] = xy_scale * i_v_x + collider_info.terrain_xyz_maxmin[3]
+        corners[i_corner, 1] = xy_scale * i_v_y + collider_info.terrain_xyz_maxmin[4]
+        corners[i_corner, 2] = collider_info.terrain_hf[i_v_x, i_v_y]
     # The normal comes from the differences of the heights along both axes rather than from the edges of the triangle,
     # whose corners the compiler may round differently, which would tilt it off an axis the heights do not change along
     slope_x = collider_info.terrain_hf[i_hf_x + 1, i_hf_y + i_sub] - collider_info.terrain_hf[i_hf_x, i_hf_y + i_sub]
@@ -1469,8 +1473,8 @@ def func_terrain_height(point: qd.types.vector(3), collider_info: ColliderInfo) 
     xy_scale = collider_info.terrain_scale[0]
     hf_x = (point[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale
     hf_y = (point[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale
-    i_hf_x = qd.max(qd.min(gs.qd_int(qd.floor(hf_x)), collider_info.terrain_rc[0] - 2), 0)
-    i_hf_y = qd.max(qd.min(gs.qd_int(qd.floor(hf_y)), collider_info.terrain_rc[1] - 2), 0)
+    i_hf_x = qd.max(qd.min(gs.qd_int(qd.floor(hf_x)), collider_info.terrain_shape[0] - 2), 0)
+    i_hf_y = qd.max(qd.min(gs.qd_int(qd.floor(hf_y)), collider_info.terrain_shape[1] - 2), 0)
     # The triangles of a cell part along the diagonal from corner (i_hf_x + 1, i_hf_y) to corner (i_hf_x, i_hf_y + 1)
     i_sub = 1 if hf_x - i_hf_x + hf_y - i_hf_y > 1.0 else 0
     _, normal, offset = func_terrain_triangle(i_hf_x, i_hf_y, i_sub, collider_info)
@@ -1483,8 +1487,8 @@ def func_convex_hull_insert(
     n_hull: int,
     point: qd.types.vector(4),
     origin: qd.types.vector(3),
-    axis_0: qd.types.vector(3),
     axis_1: qd.types.vector(3),
+    axis_2: qd.types.vector(3),
     hull: qd.template(),
     length_tol: float,
     block_dim: qd.template(),
@@ -1492,7 +1496,7 @@ def func_convex_hull_insert(
 ):
     """Add a point to a convex polygon of a plane in place, returning its number of vertices.
 
-    The polygon runs counterclockwise about 'axis_0 x axis_1' through the first 'n_hull' slots of 'hull', a buffer
+    The polygon runs counterclockwise about 'axis_1 x axis_2' through the first 'n_hull' slots of 'hull', a buffer
     spread over the lanes of a block (see su.qd_lane_vector_get), points in space measured by their coordinates along
     the two axes from 'origin', each row holding the position of a point then a value it carries along. A point
     within 'length_tol' of the polygon leaves it as it is. A polygon of fewer than three vertices is a point or a
@@ -1501,31 +1505,31 @@ def func_convex_hull_insert(
     block calls it with the same arguments but 'tid', the lanes sharing the edges and vertices of the polygon.
     """
     N_ROWS = qd.static(hull.n)
-    n_result = n_hull
+    n_hull_result = n_hull
     point_offset = qd.Vector([point[0], point[1], point[2]]) - origin
-    point_2d = qd.Vector([axis_0.dot(point_offset), axis_1.dot(point_offset)])
+    point_2d = qd.Vector([axis_1.dot(point_offset), axis_2.dot(point_offset)])
     row_1 = su.qd_lane_slot_read(hull, 0, block_dim)
     row_2 = su.qd_lane_slot_read(hull, 1, block_dim)
     v1 = qd.Vector([row_1[0], row_1[1], row_1[2]]) - origin
     v2 = qd.Vector([row_2[0], row_2[1], row_2[2]]) - origin
-    v1_2d = qd.Vector([axis_0.dot(v1), axis_1.dot(v1)])
-    v2_2d = qd.Vector([axis_0.dot(v2), axis_1.dot(v2)])
+    v1_2d = qd.Vector([axis_1.dot(v1), axis_2.dot(v1)])
+    v2_2d = qd.Vector([axis_1.dot(v2), axis_2.dot(v2)])
     if n_hull == 0:
         su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
-        n_result = 1
+        n_hull_result = 1
     elif n_hull == 1:
         if (point_2d - v1_2d).norm() > length_tol:
             su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
-            n_result = 2
+            n_hull_result = 2
     elif n_hull == 2:
         edge = v2_2d - v1_2d
         cross = edge[0] * (point_2d[1] - v1_2d[1]) - edge[1] * (point_2d[0] - v1_2d[0])
         if qd.abs(cross) <= length_tol * edge.norm():
             # Along the segment, the point replaces the end it lies past
-            along = (point_2d - v1_2d).dot(edge)
-            if along < -length_tol * edge.norm():
+            dist_along_edge = (point_2d - v1_2d).dot(edge)
+            if dist_along_edge < -length_tol * edge.norm():
                 su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
-            elif along > edge.norm_sqr() + length_tol * edge.norm():
+            elif dist_along_edge > edge.norm_sqr() + length_tol * edge.norm():
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
         else:
             if cross < 0.0:
@@ -1533,7 +1537,7 @@ def func_convex_hull_insert(
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
             else:
                 su.qd_lane_slot_write(hull, 2, point, tid, block_dim)
-            n_result = 3
+            n_hull_result = 3
     else:
         # A point lying past no edge by more than the tolerance is within the polygon. Otherwise, the point replaces
         # every edge it lies past or along within the tolerance, so that no vertex is left on an edge of the polygon.
@@ -1552,8 +1556,8 @@ def func_convex_hull_insert(
             if i_edge < n_hull:
                 v = qd.Vector([row_v[0], row_v[1], row_v[2]]) - origin
                 v_next = qd.Vector([row_v_next[0], row_v_next[1], row_v_next[2]]) - origin
-                v_2d = qd.Vector([axis_0.dot(v), axis_1.dot(v)])
-                edge = qd.Vector([axis_0.dot(v_next), axis_1.dot(v_next)]) - v_2d
+                v_2d = qd.Vector([axis_1.dot(v), axis_2.dot(v)])
+                edge = qd.Vector([axis_1.dot(v_next), axis_2.dot(v_next)]) - v_2d
                 dist = (edge[0] * (point_2d[1] - v_2d[1]) - edge[1] * (point_2d[0] - v_2d[0])) / edge.norm()
                 is_seen = dist < length_tol
                 if dist < dist_farthest:
@@ -1607,7 +1611,7 @@ def func_convex_hull_insert(
                     if i_v + 1 < n_kept:
                         v_next = qd.Vector([row_next[0], row_next[1], row_next[2]]) - origin
                     v_curr = qd.Vector([row_curr[0], row_curr[1], row_curr[2]]) - origin
-                    area = qd.abs((v_curr - v_prev).cross(v_next - v_prev).dot(axis_0.cross(axis_1)))
+                    area = qd.abs((v_curr - v_prev).cross(v_next - v_prev).dot(axis_1.cross(axis_2)))
                     if i_v < n_kept and area < area_min:
                         area_min = area
                         i_v_dropped = i_v
@@ -1622,8 +1626,8 @@ def func_convex_hull_insert(
                         su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
                 n_kept = n_kept - 1
             su.qd_lane_slot_write(hull, n_kept, point, tid, block_dim)
-            n_result = n_kept + 1
-    return n_result
+            n_hull_result = n_kept + 1
+    return n_hull_result
 
 
 @qd.func
@@ -1678,17 +1682,17 @@ def func_convex_polygon_select(
                 if is_chord and k_v != i_v and k_v != j_v:
                     is_left = i_v < k_v and k_v < j_v
                     # The triangle runs counterclockwise from the end of the chord before the vertex
-                    corner_0 = point_i if is_left else point_j
-                    corner_2 = point_j if is_left else point_i
-                    edge_0 = point_k - corner_0
-                    edge_1 = corner_2 - point_k
-                    offset_0 = center - corner_0
-                    offset_1 = center - point_k
+                    corner_1 = point_i if is_left else point_j
+                    corner_3 = point_j if is_left else point_i
+                    edge_1 = point_k - corner_1
+                    edge_2 = corner_3 - point_k
+                    offset_1 = center - corner_1
+                    offset_2 = center - point_k
                     margin = qd.min(
-                        (edge_0[0] * offset_0[1] - edge_0[1] * offset_0[0]) / edge_0.norm(),
                         (edge_1[0] * offset_1[1] - edge_1[1] * offset_1[0]) / edge_1.norm(),
+                        (edge_2[0] * offset_2[1] - edge_2[1] * offset_2[0]) / edge_2.norm(),
                     )
-                    distance = offset_1.norm_sqr()
+                    distance = offset_2.norm_sqr()
                     i_side = 0 if is_left else 1
                     band = TIE_BAND * qd.abs(margins[i_side])
                     is_better = margin > margins[i_side] + band
@@ -1707,8 +1711,8 @@ def func_convex_polygon_select(
                 # eigenvalue of their second moment about it
                 candidate = qd.Vector([i_v, j_v, vertices[0], vertices[1]], dt=qd.i32)
                 moment = qd.Matrix.zero(gs.qd_float, 2, 2)
-                for k in qd.static(range(4)):
-                    arm = su.qd_lane_slot_gather(points, qd.max(candidate[k], 0), block_dim) - center
+                for i in qd.static(range(4)):
+                    arm = su.qd_lane_slot_gather(points, qd.max(candidate[i], 0), block_dim) - center
                     moment = moment + arm.outer_product(arm)
                 trace = moment[0, 0] + moment[1, 1]
                 determinant = moment[0, 0] * moment[1, 1] - moment[0, 1] * moment[1, 0]
@@ -1728,7 +1732,7 @@ def func_convex_polygon_select(
                 spread_max = su.qd_block_max(spread_lane)
                 i_chord_best = su.qd_block_min(qd.select(spread_lane >= spread_max, i_chord_lane, n_chords))
                 i_lane = i_chord_best % block_dim
-                selection = qd.Vector([su.qd_block_shuffle(selection_lane[k], i_lane) for k in qd.static(range(4))])
+                selection = qd.Vector([su.qd_block_shuffle(selection_lane[i], i_lane) for i in qd.static(range(4))])
     return selection
 
 
@@ -1799,7 +1803,7 @@ def func_is_terrain_contact_redundant(
 def func_contact_mpr_terrain(
     i_ga: int,
     i_gb: int,
-    i_scratch: int,
+    i_wk: int,
     i_b: int,
     tid: int,
     dyn_state: DynState,
@@ -1823,7 +1827,7 @@ def func_contact_mpr_terrain(
     """
     pos_a, quat_a = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     pos_b, quat_b = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
-    MAX_CONTACTS = qd.static(collider_config.n_contacts_per_terrain_pair)
+    MAX_CONTACTS = qd.static(collider_config.max_contacts_per_terrain_pair)
     # Directions along which the patch is sampled and its corners are taken, which catch every corner of a polygon whose
     # angles are 135 deg or less. The extremes of both outlines along them take a bit each of a 32-bit mask, and so do
     # the vertices of a patch (see func_convex_hull_insert).
@@ -1878,7 +1882,7 @@ def func_contact_mpr_terrain(
             direction[i_axis] = 1.0 if i_dir < 3 else -1.0
             v = mpr.func_support_driver(
                 i_ga,
-                i_scratch,
+                i_wk,
                 direction,
                 pos_a_terrain_frame,
                 quat_a_terrain_frame,
@@ -1890,8 +1894,8 @@ def func_contact_mpr_terrain(
             )
             extent = v[i_axis]
         if qd.static(block_dim > 1):
-            for k in qd.static(range(6)):
-                xyz_max_min[k] = su.qd_block_shuffle(extent, k)
+            for i in qd.static(range(6)):
+                xyz_max_min[i] = su.qd_block_shuffle(extent, i)
         else:
             xyz_max_min[i_dir] = extent
 
@@ -1903,20 +1907,20 @@ def func_contact_mpr_terrain(
             is_return = True
 
     if not is_return:
-        # The samples under the bounds span height-field indices i_hf_x_start..i_hf_x_end along X and
-        # i_hf_y_start..i_hf_y_end along Y, both included, leaving no cell when the bounds lie past the last sample
+        # The samples under the bounds span height-field indices i_hf_x_start..i_hf_x_last along X and
+        # i_hf_y_start..i_hf_y_last along Y, both included, leaving no cell when the bounds lie past the last sample
         xy_scale = collider_info.terrain_scale[0]
         i_hf_x_start = gs.qd_int(qd.floor((xyz_max_min[3] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
-        i_hf_x_end = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
+        i_hf_x_last = gs.qd_int(qd.ceil((xyz_max_min[0] - collider_info.terrain_xyz_maxmin[3]) / xy_scale))
         i_hf_y_start = gs.qd_int(qd.floor((xyz_max_min[4] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
-        i_hf_y_end = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
+        i_hf_y_last = gs.qd_int(qd.ceil((xyz_max_min[1] - collider_info.terrain_xyz_maxmin[4]) / xy_scale))
         # The bounds of the terrain reach one cell past its last sample
-        i_hf_x_end = qd.min(collider_info.terrain_rc[0] - 1, i_hf_x_end)
-        i_hf_y_end = qd.min(collider_info.terrain_rc[1] - 1, i_hf_y_end)
-        i_hf_x_start = qd.min(qd.max(0, i_hf_x_start), i_hf_x_end)
-        i_hf_y_start = qd.min(qd.max(0, i_hf_y_start), i_hf_y_end)
-        n_cells_x = qd.max(i_hf_x_end - i_hf_x_start, 0)
-        n_cells_y = qd.max(i_hf_y_end - i_hf_y_start, 0)
+        i_hf_x_last = qd.min(collider_info.terrain_shape[0] - 1, i_hf_x_last)
+        i_hf_y_last = qd.min(collider_info.terrain_shape[1] - 1, i_hf_y_last)
+        i_hf_x_start = qd.min(qd.max(0, i_hf_x_start), i_hf_x_last)
+        i_hf_y_start = qd.min(qd.max(0, i_hf_y_start), i_hf_y_last)
+        n_cells_x = qd.max(i_hf_x_last - i_hf_x_start, 0)
+        n_cells_y = qd.max(i_hf_y_last - i_hf_y_start, 0)
         n_cells = n_cells_x * n_cells_y
 
         # The samples under the bounds are scanned for a height of their own once their corners share one
@@ -1924,9 +1928,9 @@ def func_contact_mpr_terrain(
         height_corner = collider_info.terrain_hf[i_hf_x_start, i_hf_y_start]
         is_flat = (
             n_cells > 0
-            and qd.abs(collider_info.terrain_hf[i_hf_x_end, i_hf_y_start] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_start, i_hf_y_end] - height_corner) <= EPS
-            and qd.abs(collider_info.terrain_hf[i_hf_x_end, i_hf_y_end] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_last, i_hf_y_start] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_start, i_hf_y_last] - height_corner) <= EPS
+            and qd.abs(collider_info.terrain_hf[i_hf_x_last, i_hf_y_last] - height_corner) <= EPS
         )
         n_samples = (n_cells_x + 1) * (n_cells_y + 1)
         n_scanned = n_samples if is_flat else 0
@@ -1949,8 +1953,8 @@ def func_contact_mpr_terrain(
         x_origin = collider_info.terrain_xyz_maxmin[3]
         y_origin = collider_info.terrain_xyz_maxmin[4]
         z_bottom = collider_info.terrain_xyz_maxmin[5]
-        extent_x = xy_scale * (collider_info.terrain_rc[0] - 1) + tol
-        extent_y = xy_scale * (collider_info.terrain_rc[1] - 1) + tol
+        extent_x = xy_scale * (collider_info.terrain_shape[0] - 1) + tol
+        extent_y = xy_scale * (collider_info.terrain_shape[1] - 1) + tol
         is_half_space = (
             is_flat
             and xyz_max_min[3] >= x_origin - tol
@@ -2046,17 +2050,17 @@ def func_contact_mpr_terrain(
                         block_dim,
                         is_edge=held_plane_c.norm() < 0.5,
                     )
-                    for j in qd.static(range(N_HELD)):
-                        if j == i_c_:
+                    for i in qd.static(range(N_HELD)):
+                        if i == i_c_:
                             if is_redundant:
-                                held_prism[j] = n_prisms
-                            if not is_found and held_prism[j] < n_prisms:
+                                held_prism[i] = n_prisms
+                            if not is_found and held_prism[i] < n_prisms:
                                 is_found = True
-                                depth_lane = held_depth[j]
-                                i_prism_lane = held_prism[j]
-                                normal_lane = held_normal[j, :]
-                                contact_pos_lane = held_pos[j, :]
-                                plane_lane = held_plane[j, :]
+                                depth_lane = held_depth[i]
+                                i_prism_lane = held_prism[i]
+                                normal_lane = held_normal[i, :]
+                                contact_pos_lane = held_pos[i, :]
+                                plane_lane = held_plane[i, :]
                 n_contacts_tested = n_contacts
                 is_scanning = i_try == 0 and not is_found and has_dropped
                 is_any_scanning = is_scanning
@@ -2065,9 +2069,9 @@ def func_contact_mpr_terrain(
                 n_prisms_scanned = n_prisms if is_any_scanning else 0
                 n_found = 0
                 if is_scanning:
-                    for k in qd.static(range(N_HELD)):
-                        held_depth[k] = -qd.math.inf
-                        held_prism[k] = n_prisms
+                    for i in qd.static(range(N_HELD)):
+                        held_depth[i] = -qd.math.inf
+                        held_prism[i] = n_prisms
                 for i_chunk_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
                     i_prism = i_chunk_ * block_dim + tid
                     i_cell = i_prism // 2
@@ -2089,10 +2093,10 @@ def func_contact_mpr_terrain(
                                 i_hf_x, i_hf_y, i_sub, collider_info
                             )
                             for i_corner in qd.static(range(3)):
-                                collider_state.prism[i_corner, i_scratch] = qd.Vector(
+                                collider_state.prism[i_corner, i_wk] = qd.Vector(
                                     [triangle[i_corner, 0], triangle[i_corner, 1], z_bottom]
                                 )
-                                collider_state.prism[i_corner + 3, i_scratch] = triangle[i_corner, :]
+                                collider_state.prism[i_corner + 3, i_wk] = triangle[i_corner, :]
                                 if triangle[i_corner, 2] >= xyz_max_min[5]:
                                     is_reachable = True
                             point_far[0] = (triangle[0, 0] + triangle[1, 0] + triangle[2, 0]) / 3.0
@@ -2121,7 +2125,7 @@ def func_contact_mpr_terrain(
                         direction_lowest = -top_normal
                         point_lowest = mpr.func_support_driver(
                             i_ga,
-                            i_scratch,
+                            i_wk,
                             direction_lowest,
                             pos_a_terrain_frame,
                             quat_a_terrain_frame,
@@ -2152,7 +2156,7 @@ def func_contact_mpr_terrain(
                     elif is_reachable and not is_skipped:
                         center_b = qd.Vector.zero(gs.qd_float, 3)
                         for i_corner in qd.static(range(6)):
-                            center_b = center_b + collider_state.prism[i_corner, i_scratch]
+                            center_b = center_b + collider_state.prism[i_corner, i_wk]
                         center_b = center_b / 6.0
                         center_a = gu.qd_transform_by_trans_quat(
                             dyn_info.geoms.center[i_ga], pos_a_terrain_frame, quat_a_terrain_frame
@@ -2160,7 +2164,7 @@ def func_contact_mpr_terrain(
                         is_col, normal, penetration, contact_pos = mpr.func_mpr_contact_from_centers(
                             i_ga,
                             i_gb,
-                            i_scratch,
+                            i_wk,
                             center_a,
                             center_b,
                             pos_a_terrain_frame,
@@ -2198,12 +2202,12 @@ def func_contact_mpr_terrain(
                             j_sub = i_neighbor % 2
                             is_sharing = False
                             for j_corner in qd.static(range(3)):
-                                j_vert_x = j_hf_x + (j_sub + j_corner) % 2
-                                j_vert_y = j_hf_y + (j_sub + j_corner) // 2
+                                j_v_x = j_hf_x + (j_sub + j_corner) % 2
+                                j_v_y = j_hf_y + (j_sub + j_corner) // 2
                                 for i_corner in qd.static(range(3)):
                                     if (
-                                        j_vert_x == i_hf_x + (i_sub + i_corner) % 2
-                                        and j_vert_y == i_hf_y + (i_sub + i_corner) // 2
+                                        j_v_x == i_hf_x + (i_sub + i_corner) % 2
+                                        and j_v_y == i_hf_y + (i_sub + i_corner) // 2
                                     ):
                                         is_sharing = True
                             if j_hf_x == i_hf_x and j_hf_y == i_hf_y and j_sub == i_sub:
@@ -2211,9 +2215,9 @@ def func_contact_mpr_terrain(
                             if (
                                 is_sharing
                                 and j_hf_x >= 0
-                                and j_hf_x <= collider_info.terrain_rc[0] - 2
+                                and j_hf_x <= collider_info.terrain_shape[0] - 2
                                 and j_hf_y >= 0
-                                and j_hf_y <= collider_info.terrain_rc[1] - 2
+                                and j_hf_y <= collider_info.terrain_shape[1] - 2
                             ):
                                 frac_x = hf_x - j_hf_x
                                 frac_y = hf_y - j_hf_y
@@ -2266,14 +2270,14 @@ def func_contact_mpr_terrain(
                         rank = penetration - edge_rank_offset
                     if is_col and not is_redundant and is_scanning:
                         n_found = n_found + 1
-                        for k in qd.static(range(N_HELD)):
-                            if rank > held_depth[k]:
-                                depth_k, i_prism_k = held_depth[k], held_prism[k]
-                                normal_k, contact_pos_k = held_normal[k, :], held_pos[k, :]
-                                plane_k, top_k = held_plane[k, :], held_top[k, :]
-                                held_depth[k], held_prism[k] = rank, i_prism
-                                held_normal[k, :], held_pos[k, :] = normal, contact_pos
-                                held_plane[k, :], held_top[k, :] = plane_face, top_plane
+                        for i in qd.static(range(N_HELD)):
+                            if rank > held_depth[i]:
+                                depth_k, i_prism_k = held_depth[i], held_prism[i]
+                                normal_k, contact_pos_k = held_normal[i, :], held_pos[i, :]
+                                plane_k, top_k = held_plane[i, :], held_top[i, :]
+                                held_depth[i], held_prism[i] = rank, i_prism
+                                held_normal[i, :], held_pos[i, :] = normal, contact_pos
+                                held_plane[i, :], held_top[i, :] = plane_face, top_plane
                                 rank, i_prism = depth_k, i_prism_k
                                 normal, contact_pos = normal_k, contact_pos_k
                                 plane_face, top_plane = plane_k, top_k
@@ -2294,11 +2298,11 @@ def func_contact_mpr_terrain(
                 penetration_best = depth_lane
                 if qd.static(block_dim > 1):
                     penetration_best = su.qd_block_shuffle(depth_lane, i_lane)
-                    normal_best = qd.Vector([su.qd_block_shuffle(normal_lane[k], i_lane) for k in qd.static(range(3))])
+                    normal_best = qd.Vector([su.qd_block_shuffle(normal_lane[i], i_lane) for i in qd.static(range(3))])
                     contact_pos_best = qd.Vector(
-                        [su.qd_block_shuffle(contact_pos_lane[k], i_lane) for k in qd.static(range(3))]
+                        [su.qd_block_shuffle(contact_pos_lane[i], i_lane) for i in qd.static(range(3))]
                     )
-                    plane_best = qd.Vector([su.qd_block_shuffle(plane_lane[k], i_lane) for k in qd.static(range(4))])
+                    plane_best = qd.Vector([su.qd_block_shuffle(plane_lane[i], i_lane) for i in qd.static(range(4))])
                 if plane_best[0] ** 2 + plane_best[1] ** 2 + plane_best[2] ** 2 < 0.25:
                     penetration_best = penetration_best + edge_rank_offset
 
@@ -2307,16 +2311,16 @@ def func_contact_mpr_terrain(
                 normal_0 = qd.Vector([plane_best[0], plane_best[1], plane_best[2]])
                 origin = contact_pos_best
                 n_dirs = 0
-                axis_0 = qd.Vector.zero(gs.qd_float, 3)
                 axis_1 = qd.Vector.zero(gs.qd_float, 3)
+                axis_2 = qd.Vector.zero(gs.qd_float, 3)
                 if is_multi_contact and normal_0.norm() > 0.5:
                     n_dirs = N_DIRECTIONS
                     normal_0_world = gu.qd_transform_by_quat(normal_0, quat_b)
-                    axis_0_world, axis_1_world = func_contact_orthogonals(
+                    axis_1_world, axis_2_world = func_contact_orthogonals(
                         i_ga, i_gb, i_b, normal_0_world, dyn_state, dyn_info, rigid_info, rigid_config
                     )
-                    axis_0 = gu.qd_inv_transform_by_quat(axis_0_world, quat_b)
                     axis_1 = gu.qd_inv_transform_by_quat(axis_1_world, quat_b)
+                    axis_2 = gu.qd_inv_transform_by_quat(axis_2_world, quat_b)
 
                 # The samples are supports of geom A along the normal of the face tilted toward each direction, at a
                 # narrow tilt and at the widest tilt that keeps them under the plane. A narrow tilt misses the far end
@@ -2360,7 +2364,7 @@ def func_contact_mpr_terrain(
                     if i_dir < n_samples:
                         is_deepest = i_dir == N_DIRECTIONS
                         angle = (i_dir % N_DIRECTIONS) * (2.0 * qd.math.pi / N_DIRECTIONS) + DIRECTION_OFFSET
-                        direction_tangent = qd.cos(angle) * axis_0 + qd.sin(angle) * axis_1
+                        direction_tangent = qd.cos(angle) * axis_1 + qd.sin(angle) * axis_2
                         slope_in, slope_out = gs.qd_float(0.0), slope_wide
                         for i_iter in range(2 + N_BISECTIONS):
                             # The support of a curved surface moves by its radius of curvature times the tilt, so that
@@ -2375,7 +2379,7 @@ def func_contact_mpr_terrain(
                             direction = (slope * direction_tangent - normal_0) / qd.sqrt(1.0 + slope * slope)
                             point = mpr.func_support_driver(
                                 i_ga,
-                                i_scratch,
+                                i_wk,
                                 direction,
                                 pos_a_terrain_frame,
                                 quat_a_terrain_frame,
@@ -2411,7 +2415,7 @@ def func_contact_mpr_terrain(
                 has_deepest = has_samples[N_DIRECTIONS]
                 if qd.static(block_dim > 1):
                     point_deepest = qd.Vector(
-                        [su.qd_block_shuffle(sample[j], N_DIRECTIONS) for j in qd.static(range(3))]
+                        [su.qd_block_shuffle(sample[i], N_DIRECTIONS) for i in qd.static(range(3))]
                     )
                     has_deepest = su.qd_block_shuffle(has_sample, N_DIRECTIONS)
 
@@ -2430,7 +2434,7 @@ def func_contact_mpr_terrain(
                 for i_chunk_ in range((n_extremes + block_dim - 1) // block_dim):
                     i_extreme = i_chunk_ * block_dim + tid
                     angle = (i_extreme % N_DIRECTIONS) * (2.0 * qd.math.pi / N_DIRECTIONS) + DIRECTION_OFFSET
-                    direction_plane = qd.cos(angle) * axis_0 + qd.sin(angle) * axis_1
+                    direction_plane = qd.cos(angle) * axis_1 + qd.sin(angle) * axis_2
                     extreme = qd.Vector.zero(gs.qd_float, 3)
                     has_extreme = 0
                     dot_best = gs.qd_float(-1e30)
@@ -2440,10 +2444,10 @@ def func_contact_mpr_terrain(
                         sample_narrow_dir = qd.Vector.zero(gs.qd_float, 3)
                         has_sample_narrow_dir = 0
                         if qd.static(block_dim > 1):
-                            sample_dir = qd.Vector([su.qd_block_shuffle(sample[j], i_dir) for j in qd.static(range(3))])
+                            sample_dir = qd.Vector([su.qd_block_shuffle(sample[i], i_dir) for i in qd.static(range(3))])
                             has_sample_dir = su.qd_block_shuffle(has_sample, i_dir)
                             sample_narrow_dir = qd.Vector(
-                                [su.qd_block_shuffle(sample_narrow[j], i_dir) for j in qd.static(range(3))]
+                                [su.qd_block_shuffle(sample_narrow[i], i_dir) for i in qd.static(range(3))]
                             )
                             has_sample_narrow_dir = su.qd_block_shuffle(has_sample_narrow, i_dir)
                         else:
@@ -2564,11 +2568,11 @@ def func_contact_mpr_terrain(
                     footprint_tol = pruning_tol * (footprint_radius + 2.0 * xy_scale) + depth_rounding
                     i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / xy_scale)), i_hf_x_start)
                     i_hf_x_hi = qd.min(
-                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)) + 1, i_hf_x_end
+                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)) + 1, i_hf_x_last
                     )
                     i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / xy_scale)), i_hf_y_start)
                     i_hf_y_hi = qd.min(
-                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)) + 1, i_hf_y_end
+                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)) + 1, i_hf_y_last
                     )
                     n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo, 0)
                     n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo, 0) * n_patch_cells_y
@@ -2609,8 +2613,8 @@ def func_contact_mpr_terrain(
                             is_joined = normal_0.dot(terrain_mid) - plane_best[3] > -penetration_best
                         for i_corner in qd.static(range(3)):
                             corner_offset = triangle[i_corner, :] - origin
-                            triangle_face[i_corner, 0] = corner_offset.dot(axis_0)
-                            triangle_face[i_corner, 1] = corner_offset.dot(axis_1)
+                            triangle_face[i_corner, 0] = corner_offset.dot(axis_1)
+                            triangle_face[i_corner, 1] = corner_offset.dot(axis_2)
                     if is_joined:
                         edge_1 = triangle_face[1, :] - triangle_face[0, :]
                         edge_2 = triangle_face[2, :] - triangle_face[0, :]
@@ -2618,17 +2622,17 @@ def func_contact_mpr_terrain(
                         for i_outline in range(2):
                             # The piece starts as the outline and each clip writes it into the other half of the
                             # buffer, which spares clearing and copying it at every clip
-                            n_piece = outlines_n_verts[i_outline]
+                            n_verts_piece = outlines_n_verts[i_outline]
                             for i_chunk_ in range(N_PIECE_ROWS):
                                 i_v_ = i_chunk_ * block_dim + tid
                                 # Every lane gathers a slot, the rows past the outline included, so the slot stays in
                                 # the half of the outline for the buffer to hold it
                                 i_v = i_outline * MAX_PIECE_VERTS + qd.min(i_v_, MAX_PIECE_VERTS - 1)
                                 row = su.qd_lane_slot_gather(outlines, i_v, block_dim)
-                                if i_v_ < n_piece:
+                                if i_v_ < n_verts_piece:
                                     su.qd_lane_local_set(pieces, i_chunk_, row, block_dim)
                             i_v_src_start = 0
-                            is_deepest_in = i_outline == 1 and n_piece > 0 and has_deepest == 1
+                            is_deepest_in = i_outline == 1 and n_verts_piece > 0 and has_deepest == 1
                             for i_edge in range(n_clip + 1):
                                 # Each clip keeps the side where 'offset + inward_normal . (p - origin)' is
                                 # non-negative: the inner side of each edge of the face, then the part touching the
@@ -2638,7 +2642,7 @@ def func_contact_mpr_terrain(
                                 corner = triangle_face[i_edge % 3, :]
                                 edge = triangle_face[(i_edge + 1) % 3, :] - corner
                                 inward_normal = orientation * qd.Vector([-edge[1], edge[0]])
-                                inward_normal_3d = inward_normal[0] * axis_0 + inward_normal[1] * axis_1
+                                inward_normal_3d = inward_normal[0] * axis_1 + inward_normal[1] * axis_2
                                 offset = depth_rounding * edge.norm() - inward_normal.dot(corner)
                                 if i_edge == n_clip:
                                     inward_normal_3d = -face_normal
@@ -2646,27 +2650,31 @@ def func_contact_mpr_terrain(
                                 if offset + inward_normal_3d.dot(point_deepest - origin) < 0.0:
                                     is_deepest_in = False
                                 i_v_dst_start = MAX_PIECE_VERTS - i_v_src_start
-                                n_out = 0
+                                n_verts_out = 0
                                 # Each edge starts where the previous one ends
                                 point_1 = su.qd_lane_slot_read(pieces, i_v_src_start, block_dim)
-                                for i_v_ in range(n_piece):
+                                for i_v_ in range(n_verts_piece):
                                     point_2 = su.qd_lane_slot_read(
-                                        pieces, i_v_src_start + (i_v_ + 1) % n_piece, block_dim
+                                        pieces, i_v_src_start + (i_v_ + 1) % n_verts_piece, block_dim
                                     )
                                     side_1 = offset + inward_normal_3d.dot(point_1 - origin)
                                     side_2 = offset + inward_normal_3d.dot(point_2 - origin)
-                                    if side_1 >= 0.0 and n_out < MAX_PIECE_VERTS:
-                                        su.qd_lane_slot_write(pieces, i_v_dst_start + n_out, point_1, tid, block_dim)
-                                        n_out = n_out + 1
-                                    if side_1 * side_2 < 0.0 and n_out < MAX_PIECE_VERTS:
+                                    if side_1 >= 0.0 and n_verts_out < MAX_PIECE_VERTS:
+                                        su.qd_lane_slot_write(
+                                            pieces, i_v_dst_start + n_verts_out, point_1, tid, block_dim
+                                        )
+                                        n_verts_out = n_verts_out + 1
+                                    if side_1 * side_2 < 0.0 and n_verts_out < MAX_PIECE_VERTS:
                                         crossing = point_1 + side_1 / (side_1 - side_2) * (point_2 - point_1)
-                                        su.qd_lane_slot_write(pieces, i_v_dst_start + n_out, crossing, tid, block_dim)
-                                        n_out = n_out + 1
+                                        su.qd_lane_slot_write(
+                                            pieces, i_v_dst_start + n_verts_out, crossing, tid, block_dim
+                                        )
+                                        n_verts_out = n_verts_out + 1
                                     point_1 = point_2
                                 i_v_src_start = i_v_dst_start
-                                n_piece = n_out
+                                n_verts_piece = n_verts_out
                             is_deepest_on_face = is_deepest_on_face or is_deepest_in
-                            for i_v_ in range(n_piece):
+                            for i_v_ in range(n_verts_piece):
                                 piece_point = su.qd_lane_slot_read(pieces, i_v_src_start + i_v_, block_dim)
                                 piece_depth = face_offset - face_normal.dot(piece_point)
                                 hull_row = qd.Vector([piece_point[0], piece_point[1], piece_point[2], piece_depth])
@@ -2675,8 +2683,8 @@ def func_contact_mpr_terrain(
                                     n_hull,
                                     hull_row,
                                     origin,
-                                    axis_0,
                                     axis_1,
+                                    axis_2,
                                     hull,
                                     length_tol=0.01 * tol,
                                     block_dim=block_dim,
@@ -2691,8 +2699,8 @@ def func_contact_mpr_terrain(
                 # the depths of their points.
                 deepest_offset = point_deepest - origin
                 deepest_depth = plane_best[3] - normal_0.dot(point_deepest)
-                deepest_x = deepest_offset.dot(axis_0)
-                deepest_y = deepest_offset.dot(axis_1)
+                deepest_x = deepest_offset.dot(axis_1)
+                deepest_y = deepest_offset.dot(axis_2)
                 # The vertices of the patch in the plane of the face, and their depths, spread over the lanes like it
                 hull_plane = qd.Matrix.zero(gs.qd_float, N_HULL_ROWS, 2)
                 hull_depths = qd.Vector.zero(gs.qd_float, N_HULL_ROWS)
@@ -2705,7 +2713,7 @@ def func_contact_mpr_terrain(
                         i_v = i_chunk_ * block_dim + tid
                         hull_row = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                         hull_offset = qd.Vector([hull_row[0], hull_row[1], hull_row[2]]) - origin
-                        hull_2d = qd.Vector([hull_offset.dot(axis_0), hull_offset.dot(axis_1)])
+                        hull_2d = qd.Vector([hull_offset.dot(axis_1), hull_offset.dot(axis_2)])
                         su.qd_lane_local_set(hull_plane, i_chunk_, hull_2d, block_dim)
                         su.qd_lane_local_set(hull_depths, i_chunk_, hull_row[3], block_dim)
                         if i_v < n_hull:
@@ -2746,32 +2754,32 @@ def func_contact_mpr_terrain(
                     load_moment = qd.Vector.zero(gs.qd_float, 2)
                     area = gs.qd_float(0.0)
                     area_moment = qd.Vector.zero(gs.qd_float, 2)
-                    corner_0 = su.qd_lane_slot_read(hull_plane, 0, block_dim)
-                    depth_0 = qd.max(su.qd_lane_slot_read(hull_depths, 0, block_dim), 0.0)
+                    corner_1 = su.qd_lane_slot_read(hull_plane, 0, block_dim)
+                    depth_1 = qd.max(su.qd_lane_slot_read(hull_depths, 0, block_dim), 0.0)
                     for i_chunk_ in range(N_HULL_ROWS):
                         i_v = i_chunk_ * block_dim + tid
-                        corner_1 = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
-                        corner_2 = su.qd_lane_slot_gather(hull_plane, (i_v + 1) % MAX_HULL_VERTS, block_dim)
-                        depth_2 = su.qd_lane_slot_gather(hull_depths, (i_v + 1) % MAX_HULL_VERTS, block_dim)
+                        corner_2 = su.qd_lane_local_get(hull_plane, i_chunk_, block_dim)
+                        corner_3 = su.qd_lane_slot_gather(hull_plane, (i_v + 1) % MAX_HULL_VERTS, block_dim)
+                        depth_3 = su.qd_lane_slot_gather(hull_depths, (i_v + 1) % MAX_HULL_VERTS, block_dim)
                         if i_v >= 1 and i_v < n_hull - 1:
-                            edge_1 = corner_1 - corner_0
-                            edge_2 = corner_2 - corner_0
+                            edge_1 = corner_2 - corner_1
+                            edge_2 = corner_3 - corner_1
                             triangle_area = 0.5 * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
-                            depth_1 = qd.max(su.qd_lane_local_get(hull_depths, i_chunk_, block_dim), 0.0)
-                            depth_2 = qd.max(depth_2, 0.0)
-                            depths_sum = depth_0 + depth_1 + depth_2
-                            depths_moment = depth_0 * corner_0 + depth_1 * corner_1 + depth_2 * corner_2
+                            depth_2 = qd.max(su.qd_lane_local_get(hull_depths, i_chunk_, block_dim), 0.0)
+                            depth_3 = qd.max(depth_3, 0.0)
+                            depths_sum = depth_1 + depth_2 + depth_3
+                            depths_moment = depth_1 * corner_1 + depth_2 * corner_2 + depth_3 * corner_3
                             load = load + triangle_area * depths_sum / 3.0
                             load_moment = load_moment + triangle_area / 12.0 * (
-                                depths_moment + depths_sum * (corner_0 + corner_1 + corner_2)
+                                depths_moment + depths_sum * (corner_1 + corner_2 + corner_3)
                             )
                             area = area + triangle_area
-                            area_moment = area_moment + triangle_area / 3.0 * (corner_0 + corner_1 + corner_2)
+                            area_moment = area_moment + triangle_area / 3.0 * (corner_1 + corner_2 + corner_3)
                     if qd.static(block_dim > 1):
                         load = su.qd_block_sum(load)
-                        load_moment = qd.Vector([su.qd_block_sum(load_moment[j]) for j in qd.static(range(2))])
+                        load_moment = qd.Vector([su.qd_block_sum(load_moment[i]) for i in qd.static(range(2))])
                         area = su.qd_block_sum(area)
-                        area_moment = qd.Vector([su.qd_block_sum(area_moment[j]) for j in qd.static(range(2))])
+                        area_moment = qd.Vector([su.qd_block_sum(area_moment[i]) for i in qd.static(range(2))])
                     # A patch touching the face without pressing it bears on its area alike
                     pressure_center = area_moment / qd.max(area, rigid_info.EPS[None])
                     if load > depth_rounding * area:
@@ -2801,8 +2809,8 @@ def func_contact_mpr_terrain(
                     if is_added:
                         contact_pos = point + 0.5 * depth * normal
                         raw_contact = qd.Vector(
-                            [contact_pos[j] for j in qd.static(range(3))]
-                            + [normal[j] for j in qd.static(range(3))]
+                            [contact_pos[i] for i in qd.static(range(3))]
+                            + [normal[i] for i in qd.static(range(3))]
                             + [qd.max(depth, 0.0)]
                         )
                         su.qd_lane_slot_write(raw_contacts, n_raw_contacts, raw_contact, tid, block_dim)
@@ -2882,14 +2890,14 @@ def func_contact_mpr_terrain(
 def func_recompute_perturbed_contact(
     i_ga: int,
     i_gb: int,
-    i_scratch: int,
+    i_wk: int,
     normal: qd.types.vector(3),
     penetration: float,
     contact_pos: qd.types.vector(3),
     normal_0: qd.types.vector(3),
     contact_pos_0: qd.types.vector(3),
     penetration_0: float,
-    qrot: qd.types.vector(4),
+    quat_rot: qd.types.vector(4),
     pos_a_original: qd.types.vector(3),
     quat_a_original: qd.types.vector(4),
     pos_b_original: qd.types.vector(3),
@@ -2909,7 +2917,7 @@ def func_recompute_perturbed_contact(
     """
     Bring a contact found on the perturbed geoms back to the unperturbed geoms, on the patch of contact 0 or its own.
 
-    The witnesses of the perturbed detection, un-rotated by the perturbation 'qrot' of their own geom, are exact
+    The witnesses of the perturbed detection, un-rotated by the perturbation 'quat_rot' of their own geom, are exact
     material points of the unperturbed geoms. A contact whose depth along the normal of contact 0 'normal_0' can be
     estimated at its witnesses lies on the patch of contact 0 and takes that normal, and one of negative depth, past the
     edge of the patch, moves towards contact 0 ('contact_pos_0', 'penetration_0') to where its depth vanishes. Any
@@ -2921,15 +2929,15 @@ def func_recompute_perturbed_contact(
     """
     EPS = rigid_info.EPS[None]
 
-    # qrot is applied to geom A and its inverse to geom B
-    R = gu.qd_quat_to_R(qrot, EPS)
+    # quat_rot is applied to geom A and its inverse to geom B
+    R = gu.qd_quat_to_R(quat_rot, EPS)
     R_inv = R.transpose()
     witness_a = contact_pos - 0.5 * penetration * normal
     witness_b = contact_pos + 0.5 * penetration * normal
     if is_gjk_used:
         # The polytope face normal can differ from the witness separation, so recover each material point directly
-        witness_a = gjk_state.witness.point_obj1[0, i_scratch]
-        witness_b = gjk_state.witness.point_obj2[0, i_scratch]
+        witness_a = gjk_state.witness.point_a[0, i_wk]
+        witness_b = gjk_state.witness.point_b[0, i_wk]
     witness_a = R_inv @ (witness_a - contact_pos_0) + contact_pos_0
     witness_b = R @ (witness_b - contact_pos_0) + contact_pos_0
 
@@ -2951,8 +2959,8 @@ def func_recompute_perturbed_contact(
         has_depth_estimate = True
     elif not (
         (dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CAPSULE and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.CAPSULE)
-        or (is_gjk_used and gjk_state.nearest_face[i_scratch] < 0)
-        or (not is_gjk_used and mpr_state.portal_status[i_scratch] == PORTAL_STATUS.NONE)
+        or (is_gjk_used and gjk_state.nearest_face_idx[i_wk] < 0)
+        or (not is_gjk_used and mpr_state.portal_status[i_wk] == PORTAL_STATUS.NONE)
     ):
         # Support points of the detection: the Minkowski portal refinement (MPR) portal (indices 1-3), or the face of
         # the expanding polytope algorithm (EPA) of Gilbert-Johnson-Keerthi (GJK) nearest to the origin. The analytic
@@ -2963,8 +2971,8 @@ def func_recompute_perturbed_contact(
             support_a = qd.Vector.zero(gs.qd_float, 3)
             support_b = qd.Vector.zero(gs.qd_float, 3)
             if is_gjk_used:
-                i_f = gjk_state.nearest_face[i_scratch]
-                i_v = gjk_state.polytope_faces.verts_idx[i_f, i_scratch][i_v_]
+                i_f = gjk_state.nearest_face_idx[i_wk]
+                i_v = gjk_state.polytope_faces.verts_idx[i_f, i_wk][i_v_]
                 # Boxes, meshes and spheres provide native local supports. Other supports are stored in world space.
                 geom_type_a = dyn_info.geoms.type[i_ga]
                 geom_type_b = dyn_info.geoms.type[i_gb]
@@ -2974,10 +2982,10 @@ def func_recompute_perturbed_contact(
                     or geom_type_a == gs.GEOM_TYPE.SPHERE
                 ):
                     support_a = gu.qd_transform_by_trans_quat(
-                        gjk_state.polytope_verts.local_obj1[i_v, i_scratch], pos_a_original, quat_a_original
+                        gjk_state.polytope_verts.local_pos_a[i_v, i_wk], pos_a_original, quat_a_original
                     )
                 else:
-                    support_a = gjk_state.polytope_verts.obj1[i_v, i_scratch]
+                    support_a = gjk_state.polytope_verts.pos_a[i_v, i_wk]
                     support_a = R_inv @ (support_a - contact_pos_0) + contact_pos_0
                 if (
                     geom_type_b == gs.GEOM_TYPE.BOX
@@ -2985,14 +2993,14 @@ def func_recompute_perturbed_contact(
                     or geom_type_b == gs.GEOM_TYPE.SPHERE
                 ):
                     support_b = gu.qd_transform_by_trans_quat(
-                        gjk_state.polytope_verts.local_obj2[i_v, i_scratch], pos_b_original, quat_b_original
+                        gjk_state.polytope_verts.local_pos_b[i_v, i_wk], pos_b_original, quat_b_original
                     )
                 else:
-                    support_b = gjk_state.polytope_verts.obj2[i_v, i_scratch]
+                    support_b = gjk_state.polytope_verts.pos_b[i_v, i_wk]
                     support_b = R @ (support_b - contact_pos_0) + contact_pos_0
             else:
-                support_a = mpr_state.simplex_support.v1[i_v_ + 1, i_scratch]
-                support_b = mpr_state.simplex_support.v2[i_v_ + 1, i_scratch]
+                support_a = mpr_state.simplex_support.v1[i_v_ + 1, i_wk]
+                support_b = mpr_state.simplex_support.v2[i_v_ + 1, i_wk]
                 support_a = R_inv @ (support_a - contact_pos_0) + contact_pos_0
                 support_b = R @ (support_b - contact_pos_0) + contact_pos_0
             supports_a[i_v_, :] = support_a
@@ -3011,41 +3019,41 @@ def func_recompute_perturbed_contact(
             # the un-rotation about contact 0 makes relative to their distance from the origin. Rounding alone can also
             # split one support vertex into two of its points, so the height is measured against its longest edge. Both
             # sides are compared squared, (a + b)^2 <= 2 (a^2 + b^2) widening the rounding bound by at most root two.
-            edge_max_sqr = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (v_3 - v_2).norm_sqr())
+            edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (v_3 - v_2).norm_sqr())
             area_normal = edge_1.cross(edge_2).dot(normal_0)
-            if area_normal**2 <= 2.0 * EPS**2 * edge_max_sqr * (edge_max_sqr + 4.0 * contact_pos_0.norm_sqr()):
+            if area_normal**2 <= 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos_0.norm_sqr()):
                 is_supports_degenerate[i_side] = 1
                 # The ends of the edge are the two points farthest apart along the contact plane, where it lies
                 span_12 = edge_1 - edge_1.dot(normal_0) * normal_0
                 span_13 = edge_2 - edge_2.dot(normal_0) * normal_0
                 span_23 = (v_3 - v_2) - (v_3 - v_2).dot(normal_0) * normal_0
-                end_0, end_1, span = v_1, v_2, span_12
+                end_1, end_2, span = v_1, v_2, span_12
                 if span_13.norm_sqr() > span.norm_sqr():
-                    end_1, span = v_3, span_13
+                    end_2, span = v_3, span_13
                 if span_23.norm_sqr() > span.norm_sqr():
-                    end_0, end_1, span = v_2, v_3, span_23
+                    end_1, end_2, span = v_2, v_3, span_23
                 if span.norm_sqr() > EPS * geom_pair_scale**2:
                     is_supports_edge[i_side] = 1
-                    ends[2 * i_side, :] = end_0
-                    ends[2 * i_side + 1, :] = end_1
+                    ends[2 * i_side, :] = end_1
+                    ends[2 * i_side + 1, :] = end_2
 
         if is_supports_edge[0] == 1 and is_supports_edge[1] == 1:
             # Two edges touch where they cross seen along the normal of contact 0, both closest points being material
             # points on one line along it, which makes the depth exact
-            edge_a_0, edge_a_1, edge_b_0, edge_b_1 = ends[0, :], ends[1, :], ends[2, :], ends[3, :]
-            proj_a_0 = edge_a_0 - edge_a_0.dot(normal_0) * normal_0
+            edge_a_1, edge_a_2, edge_b_1, edge_b_2 = ends[0, :], ends[1, :], ends[2, :], ends[3, :]
             proj_a_1 = edge_a_1 - edge_a_1.dot(normal_0) * normal_0
-            proj_b_0 = edge_b_0 - edge_b_0.dot(normal_0) * normal_0
+            proj_a_2 = edge_a_2 - edge_a_2.dot(normal_0) * normal_0
             proj_b_1 = edge_b_1 - edge_b_1.dot(normal_0) * normal_0
-            length_sqr_a = (proj_a_1 - proj_a_0).norm_sqr()
-            length_sqr_b = (proj_b_1 - proj_b_0).norm_sqr()
-            if length_sqr_a > EPS * geom_pair_scale**2 and length_sqr_b > EPS * geom_pair_scale**2:
-                closest_a, closest_b = func_closest_points_on_segments(proj_a_0, proj_a_1, proj_b_0, proj_b_1, EPS)
+            proj_b_2 = edge_b_2 - edge_b_2.dot(normal_0) * normal_0
+            length_sq_a = (proj_a_2 - proj_a_1).norm_sqr()
+            length_sq_b = (proj_b_2 - proj_b_1).norm_sqr()
+            if length_sq_a > EPS * geom_pair_scale**2 and length_sq_b > EPS * geom_pair_scale**2:
+                closest_a, closest_b = func_closest_points_on_segments(proj_a_1, proj_a_2, proj_b_1, proj_b_2, EPS)
                 if (closest_b - closest_a).norm_sqr() <= EPS * geom_pair_scale**2:
-                    ratio_a = (closest_a - proj_a_0).dot(proj_a_1 - proj_a_0) / length_sqr_a
-                    ratio_b = (closest_b - proj_b_0).dot(proj_b_1 - proj_b_0) / length_sqr_b
-                    witness_a = edge_a_0 + ratio_a * (edge_a_1 - edge_a_0)
-                    witness_b = edge_b_0 + ratio_b * (edge_b_1 - edge_b_0)
+                    ratio_a = (closest_a - proj_a_1).dot(proj_a_2 - proj_a_1) / length_sq_a
+                    ratio_b = (closest_b - proj_b_1).dot(proj_b_2 - proj_b_1) / length_sq_b
+                    witness_a = edge_a_1 + ratio_a * (edge_a_2 - edge_a_1)
+                    witness_b = edge_b_1 + ratio_b * (edge_b_2 - edge_b_1)
                     depth = normal_0.dot(witness_b - witness_a)
                     contact_pos = 0.5 * (witness_a + witness_b)
                     has_depth_estimate = True
@@ -3053,20 +3061,20 @@ def func_recompute_perturbed_contact(
             # Along an edge lying on the face of the other geom, the depth varies linearly, so that the point the
             # detection lands on along it is arbitrary up to rounding when the tilt hardly deepens one end more than
             # the other. The perturbation looks for the end of the patch that its tilt deepens, which is one end of the
-            # edge, an exact material point. Each geom turns about contact 0, geom A by 'qrot' towards the negative
+            # edge, an exact material point. Each geom turns about contact 0, geom A by 'quat_rot' towards the negative
             # side of the normal and geom B by its inverse towards the positive one.
             ends_deepened = qd.Matrix.zero(gs.qd_float, 2, 3)
             has_end_deepened = qd.Vector.zero(gs.qd_int, 2)
             for i_side in qd.static(range(2)):
                 if is_supports_edge[i_side] == 1:
-                    end_0, end_1 = ends[2 * i_side, :], ends[2 * i_side + 1, :]
+                    end_1, end_2 = ends[2 * i_side, :], ends[2 * i_side + 1, :]
                     R_side = R if qd.static(i_side == 0) else R_inv
-                    lift_0 = normal_0.dot(R_side @ (end_0 - contact_pos_0) - (end_0 - contact_pos_0))
                     lift_1 = normal_0.dot(R_side @ (end_1 - contact_pos_0) - (end_1 - contact_pos_0))
+                    lift_2 = normal_0.dot(R_side @ (end_2 - contact_pos_0) - (end_2 - contact_pos_0))
                     if qd.static(i_side == 0):
-                        lift_0, lift_1 = -lift_0, -lift_1
-                    if qd.abs(lift_1 - lift_0) > EPS * (qd.abs(lift_0) + qd.abs(lift_1)):
-                        end = end_1 if lift_1 > lift_0 else end_0
+                        lift_1, lift_2 = -lift_1, -lift_2
+                    if qd.abs(lift_2 - lift_1) > EPS * (qd.abs(lift_1) + qd.abs(lift_2)):
+                        end = end_2 if lift_2 > lift_1 else end_1
                         has_end_deepened[i_side] = 1
                         ends_deepened[i_side, :] = end
 
@@ -3139,8 +3147,8 @@ def func_recompute_perturbed_contact(
             edge_1, edge_2 = minkowski_2 - minkowski_1, minkowski_3 - minkowski_1
             face_normal = edge_1.cross(edge_2)
             # See the support triangles above for the degeneracy bound
-            edge_max_sqr = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (minkowski_3 - minkowski_2).norm_sqr())
-            if face_normal.norm_sqr() > 2.0 * EPS**2 * edge_max_sqr * (edge_max_sqr + 4.0 * contact_pos_0.norm_sqr()):
+            edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (minkowski_3 - minkowski_2).norm_sqr())
+            if face_normal.norm_sqr() > 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos_0.norm_sqr()):
                 contact_normal = face_normal.normalized()
                 if contact_normal.dot(normal) < 0.0:
                     contact_normal = -contact_normal
@@ -3185,7 +3193,7 @@ def func_prefer_gjk_refinement(
     i_gb: int,
     i_pair: int,
     i_b: int,
-    i_scratch: int,
+    i_wk: int,
     portal_status: int,
     penetration: float,
     pos_a: qd.types.vector(3),
@@ -3220,13 +3228,13 @@ def func_prefer_gjk_refinement(
         # Both senses of the frame axes of either geom, one per row
         directions = qd.Matrix.zero(gs.qd_float, 12, 3)
         for i_dir in qd.static(range(12)):
-            for k in qd.static(range(3)):
+            for i in qd.static(range(3)):
                 if qd.static(i_dir < 6):
-                    directions[i_dir, k] = R_a[k, i_dir // 2]
+                    directions[i_dir, i] = R_a[i, i_dir // 2]
                 else:
-                    directions[i_dir, k] = R_b[k, i_dir // 2 - 3]
+                    directions[i_dir, i] = R_b[i, i_dir // 2 - 3]
                 if qd.static(i_dir % 2 == 1):
-                    directions[i_dir, k] = -directions[i_dir, k]
+                    directions[i_dir, i] = -directions[i_dir, i]
         # The MPR convergence tolerance absorbs the depth error of a portal that is the minimal one
         depth_max = penetration - mpr_info.CCD_TOLERANCE[None] * geom_pair_scale
         # Any known point of the Minkowski difference bounds from below its depth along every direction, so a direction
@@ -3239,7 +3247,7 @@ def func_prefer_gjk_refinement(
             point = qd.Vector.zero(gs.qd_float, 3)
             if i_point < 3:
                 if portal_status != PORTAL_STATUS.NONE:
-                    point = mpr_state.simplex_support.v[i_point + 1, i_scratch]
+                    point = mpr_state.simplex_support.v[i_point + 1, i_wk]
                     has_point = True
             elif not is_portal_non_minimal:
                 i_dir = i_point - 3
@@ -3291,17 +3299,17 @@ def func_max_area_corners(
         # Twice the area of a candidate moves by at most four times the extent of the polygon times the displacement of
         # one of its corners. Equal forces on the corners carry a geom resting on the polygon without tilting it when
         # the mean of the corners lies at the centroid of the polygon, which stands for the center of mass of the geom.
-        extent_sqr = gs.qd_float(0.0)
+        extent_sq = gs.qd_float(0.0)
         area_polygon = gs.qd_float(0.0)
         centroid = qd.Vector.zero(gs.qd_float, 2)
         for i_v in range(n_corners):
             corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
             corner_next = qd.Vector([corners[(i_v + 1) % n_corners, 0], corners[(i_v + 1) % n_corners, 1]])
             cross = corner[0] * corner_next[1] - corner[1] * corner_next[0]
-            extent_sqr = qd.max(extent_sqr, corner.norm_sqr())
+            extent_sq = qd.max(extent_sq, corner.norm_sqr())
             area_polygon = area_polygon + cross
             centroid = centroid + cross * (corner + corner_next)
-        area_tol = 4.0 * qd.sqrt(extent_sqr) * tol
+        area_tol = 4.0 * qd.sqrt(extent_sq) * tol
         if qd.abs(area_polygon) > area_tol:
             centroid = centroid / (3.0 * area_polygon)
         else:
@@ -3316,65 +3324,65 @@ def func_max_area_corners(
         area_max = gs.qd_float(-1.0)
         offset_best = gs.qd_float(-1.0)
         for i_pass in range(2):
-            for i_v0_ in range(n_search - 3):
-                i_v0 = (i_v_start + i_v0_) % n_corners
-                corner_0 = qd.Vector([corners[i_v0, 0], corners[i_v0, 1]])
-                corner_anchor = corner_0
+            for i_v1_ in range(n_search - 3):
+                i_v1 = (i_v_start + i_v1_) % n_corners
+                corner_1 = qd.Vector([corners[i_v1, 0], corners[i_v1, 1]])
+                corner_anchor = corner_1
                 if i_v_anchor >= 0:
                     corner_anchor = qd.Vector([corners[i_v_anchor, 0], corners[i_v_anchor, 1]])
                 # Convexity makes each maximizing endpoint advance as the diagonal rotates. Each endpoint traverses
                 # its corner interval once for a fixed first corner, bounding the total search quadratically.
-                i_v1_best_ = i_v0_ + 1
-                i_v3_best_ = i_v0_ + 3
-                for i_v2_ in range(i_v0_ + 2, n_search - 1):
-                    i_v2 = (i_v_start + i_v2_) % n_corners
-                    corner_2 = qd.Vector([corners[i_v2, 0], corners[i_v2, 1]])
+                i_v2_best_ = i_v1_ + 1
+                i_v4_best_ = i_v1_ + 3
+                for i_v3_ in range(i_v1_ + 2, n_search - 1):
+                    i_v3 = (i_v_start + i_v3_) % n_corners
+                    corner_3 = qd.Vector([corners[i_v3, 0], corners[i_v3, 1]])
                     area_origin = gs.qd_float(0.0)
                     if i_v_anchor >= 0:
-                        edge_0, edge_2 = corner_0 - corner_anchor, corner_2 - corner_anchor
-                        area_origin = orientation * (edge_0[0] * edge_2[1] - edge_0[1] * edge_2[0])
-                    i_v3_best_ = qd.max(i_v3_best_, i_v2_ + 1)
+                        edge_1, edge_3 = corner_1 - corner_anchor, corner_3 - corner_anchor
+                        area_origin = orientation * (edge_1[0] * edge_3[1] - edge_1[1] * edge_3[0])
+                    i_v4_best_ = qd.max(i_v4_best_, i_v3_ + 1)
                     area_mid_best = gs.qd_float(0.0)
                     area_last_best = gs.qd_float(0.0)
                     for i_side in range(2):
-                        i_v_best_ = i_v1_best_
-                        i_v_end = i_v2_
+                        i_v_best_ = i_v2_best_
+                        i_v_end = i_v3_
                         if i_side == 1:
-                            i_v_best_ = i_v3_best_
+                            i_v_best_ = i_v4_best_
                             i_v_end = n_search
                         area_triangle_best = gs.qd_float(-1.0)
                         for i_v_ in range(i_v_best_, i_v_end):
                             i_v = (i_v_start + i_v_) % n_corners
                             corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
-                            edge_1, edge_2 = corner - corner_0, corner_2 - corner_0
+                            edge_2, edge_3 = corner - corner_1, corner_3 - corner_1
                             if i_side == 1:
-                                edge_1, edge_2 = corner_2 - corner_anchor, corner - corner_anchor
-                            area = orientation * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
+                                edge_2, edge_3 = corner_3 - corner_anchor, corner - corner_anchor
+                            area = orientation * (edge_2[0] * edge_3[1] - edge_2[1] * edge_3[0])
                             if area <= area_triangle_best + area_tol:
                                 break
                             area_triangle_best = area
                             i_v_best_ = i_v_
                         if i_side == 0:
-                            i_v1_best_ = i_v_best_
+                            i_v2_best_ = i_v_best_
                             area_mid_best = area_triangle_best
                         else:
-                            i_v3_best_ = i_v_best_
+                            i_v4_best_ = i_v_best_
                             area_last_best = area_triangle_best
                     area = area_origin + area_mid_best + area_last_best
                     if i_pass == 0:
                         area_max = qd.max(area_max, area)
                     elif area >= area_max - area_tol:
-                        i_v1_best = (i_v_start + i_v1_best_) % n_corners
-                        i_v3_best = (i_v_start + i_v3_best_) % n_corners
-                        corner_1 = qd.Vector([corners[i_v1_best, 0], corners[i_v1_best, 1]])
-                        corner_3 = qd.Vector([corners[i_v3_best, 0], corners[i_v3_best, 1]])
-                        corners_mean = 0.25 * (corner_0 + corner_1 + corner_2 + corner_3)
+                        i_v2_best = (i_v_start + i_v2_best_) % n_corners
+                        i_v4_best = (i_v_start + i_v4_best_) % n_corners
+                        corner_2 = qd.Vector([corners[i_v2_best, 0], corners[i_v2_best, 1]])
+                        corner_4 = qd.Vector([corners[i_v4_best, 0], corners[i_v4_best, 1]])
+                        corners_mean = 0.25 * (corner_1 + corner_2 + corner_3 + corner_4)
                         if i_v_anchor >= 0:
-                            corners_mean = 0.2 * (corner_0 + corner_1 + corner_2 + corner_3 + corner_anchor)
+                            corners_mean = 0.2 * (corner_1 + corner_2 + corner_3 + corner_4 + corner_anchor)
                         offset = (corners_mean - centroid).norm()
                         if offset_best < 0.0 or offset < offset_best - tol:
                             offset_best = offset
-                            targets = qd.Vector([i_v0, i_v1_best, i_v2, i_v3_best], dt=gs.qd_int)
+                            targets = qd.Vector([i_v1, i_v2_best, i_v3, i_v4_best], dt=gs.qd_int)
     return targets
 
 
@@ -3382,11 +3390,11 @@ def func_max_area_corners(
 def func_contact_overlap_axes(
     i_ga: int,
     i_gb: int,
-    i_b: int,
+    i_wk: int,
     normal: qd.types.vector(3),
     contact_pos: qd.types.vector(3),
-    axis_0: qd.types.vector(3),
     axis_1: qd.types.vector(3),
+    axis_2: qd.types.vector(3),
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -3404,7 +3412,7 @@ def func_contact_overlap_axes(
     """Aim the four perturbed detections of a contact at the corners of the overlap of both geoms around it.
 
     The face of each geom touching the other one is sampled along the contact normal 'normal' tilted toward directions
-    in the plane spanned by 'axis_0' and 'axis_1', with a fixed limit on support queries. The overlap intersects the
+    in the plane spanned by 'axis_1' and 'axis_2', with a fixed limit on support queries. The overlap intersects the
     convex hulls of these samples where the depth between their fitted planes is non-negative, in the plane coordinates
     around contact 0 'contact_pos'.
 
@@ -3466,32 +3474,32 @@ def func_contact_overlap_axes(
                     span_max = gs.qd_float(-1.0)
                     for j_edge in range(polygons_n_verts[i_side_refine]):
                         if edges_settled[i_side_refine] & (1 << j_edge) == 0:
-                            j_v0 = 8 * i_side_refine + j_edge
-                            j_v1 = 8 * i_side_refine + (j_edge + 1) % polygons_n_verts[i_side_refine]
-                            edge_x = polygons[j_v1, 0] - polygons[j_v0, 0]
-                            edge_y = polygons[j_v1, 1] - polygons[j_v0, 1]
-                            edge_length_sqr = edge_x**2 + edge_y**2
-                            edge_fraction = -(polygons[j_v0, 0] * edge_x + polygons[j_v0, 1] * edge_y)
-                            edge_fraction = qd.math.clamp(edge_fraction / qd.max(edge_length_sqr, EPS**2), 0.0, 1.0)
-                            distance = (polygons[j_v0, 0] + edge_fraction * edge_x) ** 2
-                            distance += (polygons[j_v0, 1] + edge_fraction * edge_y) ** 2
-                            span = edge_length_sqr / qd.max(distance, EPS**2)
+                            j_v1 = 8 * i_side_refine + j_edge
+                            j_v2 = 8 * i_side_refine + (j_edge + 1) % polygons_n_verts[i_side_refine]
+                            edge_x = polygons[j_v2, 0] - polygons[j_v1, 0]
+                            edge_y = polygons[j_v2, 1] - polygons[j_v1, 1]
+                            edge_length_sq = edge_x**2 + edge_y**2
+                            edge_fraction = -(polygons[j_v1, 0] * edge_x + polygons[j_v1, 1] * edge_y)
+                            edge_fraction = qd.math.clamp(edge_fraction / qd.max(edge_length_sq, EPS**2), 0.0, 1.0)
+                            distance = (polygons[j_v1, 0] + edge_fraction * edge_x) ** 2
+                            distance += (polygons[j_v1, 1] + edge_fraction * edge_y) ** 2
+                            span = edge_length_sq / qd.max(distance, EPS**2)
                             if span > span_max:
                                 span_max = span
                                 i_edge_refine = j_edge
                     # Both directed seed edges span the same segment. Contact 0 selects the side to refine first
                     if polygons_n_verts[i_side_refine] == 2 and edges_settled[i_side_refine] == 0:
-                        i_v0 = 8 * i_side_refine
-                        edge_x = polygons[i_v0 + 1, 0] - polygons[i_v0, 0]
-                        edge_y = polygons[i_v0 + 1, 1] - polygons[i_v0, 1]
-                        side = edge_y * polygons[i_v0, 0] - edge_x * polygons[i_v0, 1]
+                        i_v1 = 8 * i_side_refine
+                        edge_x = polygons[i_v1 + 1, 0] - polygons[i_v1, 0]
+                        edge_y = polygons[i_v1 + 1, 1] - polygons[i_v1, 1]
+                        side = edge_y * polygons[i_v1, 0] - edge_x * polygons[i_v1, 1]
                         i_edge_refine = 0 if side <= 0.0 else 1
                     i_side, i_edge = i_side_refine, i_edge_refine
                     n_points = polygons_n_verts[i_side]
-                    i_v0 = 8 * i_side + i_edge
-                    i_v1 = 8 * i_side + (i_edge + 1) % n_points
-                    edge_x = polygons[i_v1, 0] - polygons[i_v0, 0]
-                    edge_y = polygons[i_v1, 1] - polygons[i_v0, 1]
+                    i_v1 = 8 * i_side + i_edge
+                    i_v2 = 8 * i_side + (i_edge + 1) % n_points
+                    edge_x = polygons[i_v2, 0] - polygons[i_v1, 0]
+                    edge_y = polygons[i_v2, 1] - polygons[i_v1, 1]
                     edge_norm = qd.sqrt(edge_x**2 + edge_y**2)
                     direction_x, direction_y = edge_y / edge_norm, -edge_x / edge_norm
                     is_query = True
@@ -3499,12 +3507,12 @@ def func_contact_overlap_axes(
                 is_b = i_side == 1
                 # The relative perturbation sets the sampling angle so curved surfaces are sampled near the contact.
                 direction = 2.0 * collider_info.mc_perturbation[None] * (
-                    direction_x * axis_0 + direction_y * axis_1
+                    direction_x * axis_1 + direction_y * axis_2
                 ) + (normal if is_b else -normal)
                 support_offset = (
                     mpr.func_support_driver(
                         i_gb if is_b else i_ga,
-                        i_b,
+                        i_wk,
                         direction.normalized(EPS),
                         pos_b if is_b else pos_a,
                         quat_b if is_b else quat_a,
@@ -3516,7 +3524,7 @@ def func_contact_overlap_axes(
                     )
                     - contact_pos
                 )
-                corner = qd.Vector([support_offset.dot(axis_0), support_offset.dot(axis_1), support_offset.dot(normal)])
+                corner = qd.Vector([support_offset.dot(axis_1), support_offset.dot(axis_2), support_offset.dot(normal)])
                 n_points = polygons_n_verts[i_side]
                 if i_query < 4:
                     # Coincident opposite supports leave a single projected point.
@@ -3529,33 +3537,33 @@ def func_contact_overlap_axes(
                             gap_x, gap_y = corner[0] - polygons[8 * i_side, 0], corner[1] - polygons[8 * i_side, 1]
                             is_distinct = is_distinct and gap_x**2 + gap_y**2 > coincidence_tol**2
                     if is_distinct:
-                        for k in qd.static(range(3)):
-                            polygons[8 * i_side + n_points, k] = corner[k]
+                        for i in qd.static(range(3)):
+                            polygons[8 * i_side + n_points, i] = corner[i]
                         polygons_n_verts[i_side] = n_points + 1
                 else:
-                    i_v0 = 8 * i_side + i_edge
-                    i_v1 = 8 * i_side + (i_edge + 1) % n_points
-                    edge_x, edge_y = polygons[i_v1, 0] - polygons[i_v0, 0], polygons[i_v1, 1] - polygons[i_v0, 1]
-                    side = edge_x * (corner[1] - polygons[i_v0, 1]) - edge_y * (corner[0] - polygons[i_v0, 0])
+                    i_v1 = 8 * i_side + i_edge
+                    i_v2 = 8 * i_side + (i_edge + 1) % n_points
+                    edge_x, edge_y = polygons[i_v2, 0] - polygons[i_v1, 0], polygons[i_v2, 1] - polygons[i_v1, 1]
+                    side = edge_x * (corner[1] - polygons[i_v1, 1]) - edge_y * (corner[0] - polygons[i_v1, 0])
                     if side < -coincidence_tol * qd.sqrt(edge_x**2 + edge_y**2):
                         is_local = True
                         for j_edge_ in range(2):
                             j_edge = (i_edge + n_points - 1 + 2 * j_edge_) % n_points
-                            j_v0 = 8 * i_side + j_edge
-                            j_v1 = 8 * i_side + (j_edge + 1) % n_points
-                            neighbor_x = polygons[j_v1, 0] - polygons[j_v0, 0]
-                            neighbor_y = polygons[j_v1, 1] - polygons[j_v0, 1]
-                            neighbor_side = neighbor_x * (corner[1] - polygons[j_v0, 1])
-                            neighbor_side -= neighbor_y * (corner[0] - polygons[j_v0, 0])
+                            j_v1 = 8 * i_side + j_edge
+                            j_v2 = 8 * i_side + (j_edge + 1) % n_points
+                            neighbor_x = polygons[j_v2, 0] - polygons[j_v1, 0]
+                            neighbor_y = polygons[j_v2, 1] - polygons[j_v1, 1]
+                            neighbor_side = neighbor_x * (corner[1] - polygons[j_v1, 1])
+                            neighbor_side -= neighbor_y * (corner[0] - polygons[j_v1, 0])
                             if neighbor_side < 0.0:
                                 is_local = False
                         if is_local:
                             for i_v_ in range(n_points - i_edge - 1):
                                 i_v = 8 * i_side + n_points - i_v_
-                                for k in qd.static(range(3)):
-                                    polygons[i_v, k] = polygons[i_v - 1, k]
-                            for k in qd.static(range(3)):
-                                polygons[8 * i_side + i_edge + 1, k] = corner[k]
+                                for i in qd.static(range(3)):
+                                    polygons[i_v, i] = polygons[i_v - 1, i]
+                            for i in qd.static(range(3)):
+                                polygons[8 * i_side + i_edge + 1, i] = corner[i]
                             polygons_n_verts[i_side] = n_points + 1
                             edges_lower = edges_settled[i_side] & ((1 << i_edge) - 1)
                             edges_upper = (edges_settled[i_side] >> (i_edge + 1)) << (i_edge + 2)
@@ -3563,12 +3571,12 @@ def func_contact_overlap_axes(
                         else:
                             edges_visible = gs.qd_int(0)
                             for j_edge in range(n_points):
-                                j_v0 = 8 * i_side + j_edge
-                                j_v1 = 8 * i_side + (j_edge + 1) % n_points
-                                edge_x = polygons[j_v1, 0] - polygons[j_v0, 0]
-                                edge_y = polygons[j_v1, 1] - polygons[j_v0, 1]
-                                side = edge_x * (corner[1] - polygons[j_v0, 1])
-                                side -= edge_y * (corner[0] - polygons[j_v0, 0])
+                                j_v1 = 8 * i_side + j_edge
+                                j_v2 = 8 * i_side + (j_edge + 1) % n_points
+                                edge_x = polygons[j_v2, 0] - polygons[j_v1, 0]
+                                edge_y = polygons[j_v2, 1] - polygons[j_v1, 1]
+                                side = edge_x * (corner[1] - polygons[j_v1, 1])
+                                side -= edge_y * (corner[0] - polygons[j_v1, 0])
                                 if side < 0.0:
                                     edges_visible |= 1 << j_edge
                             i_v_kept_start = 0
@@ -3605,20 +3613,20 @@ def func_contact_overlap_axes(
                                         i_v_ = j_v_
                                         for _ in range(n_points // n_cycles - 1):
                                             i_v_next_ = (i_v_ + i_v_kept_start) % n_points
-                                            for k in qd.static(range(3)):
-                                                polygons[8 * i_side + i_v_, k] = polygons[8 * i_side + i_v_next_, k]
+                                            for i in qd.static(range(3)):
+                                                polygons[8 * i_side + i_v_, i] = polygons[8 * i_side + i_v_next_, i]
                                             i_v_ = i_v_next_
-                                        for k in qd.static(range(3)):
-                                            polygons[8 * i_side + i_v_, k] = corner_cycle[k]
-                                for k in qd.static(range(3)):
-                                    polygons[8 * i_side + n_kept, k] = corner[k]
+                                        for i in qd.static(range(3)):
+                                            polygons[8 * i_side + i_v_, i] = corner_cycle[i]
+                                for i in qd.static(range(3)):
+                                    polygons[8 * i_side + n_kept, i] = corner[i]
                                 polygons_n_verts[i_side] = n_kept + 1
                                 edges_settled[i_side] = edges_settled_next
                             else:
                                 # Roundoff can split nearly collinear visible edges into several chains. Rebuild the
                                 # hull to restore convex vertex order before clipping.
-                                for k in qd.static(range(3)):
-                                    polygons[8 * i_side + n_points, k] = corner[k]
+                                for i in qd.static(range(3)):
+                                    polygons[8 * i_side + n_points, i] = corner[i]
                                 n_points += 1
                                 i_v_min_ = 0
                                 for j_v_ in range(1, n_points):
@@ -3630,37 +3638,37 @@ def func_contact_overlap_axes(
                                     )
                                     if is_before:
                                         i_v_min_ = j_v_
-                                for k in qd.static(range(3)):
-                                    coordinate = polygons[8 * i_side, k]
-                                    polygons[8 * i_side, k] = polygons[8 * i_side + i_v_min_, k]
-                                    polygons[8 * i_side + i_v_min_, k] = coordinate
+                                for i in qd.static(range(3)):
+                                    coordinate = polygons[8 * i_side, i]
+                                    polygons[8 * i_side, i] = polygons[8 * i_side + i_v_min_, i]
+                                    polygons[8 * i_side + i_v_min_, i] = coordinate
                                 n_hull = 0
                                 is_closed = False
                                 for i_v_ in range(n_points):
                                     if not is_closed:
                                         n_hull = i_v_ + 1
-                                        i_v0 = 8 * i_side + i_v_
+                                        i_v1 = 8 * i_side + i_v_
                                         i_v_next_ = 1 if i_v_ == 0 and n_points > 1 else 0
                                         for j_v_ in range(i_v_ + 1, n_points):
-                                            i_v1 = 8 * i_side + i_v_next_
+                                            i_v2 = 8 * i_side + i_v_next_
                                             j_v = 8 * i_side + j_v_
-                                            edge_x = polygons[i_v1, 0] - polygons[i_v0, 0]
-                                            edge_y = polygons[i_v1, 1] - polygons[i_v0, 1]
-                                            delta_x = polygons[j_v, 0] - polygons[i_v0, 0]
-                                            delta_y = polygons[j_v, 1] - polygons[i_v0, 1]
+                                            edge_x = polygons[i_v2, 0] - polygons[i_v1, 0]
+                                            edge_y = polygons[i_v2, 1] - polygons[i_v1, 1]
+                                            delta_x = polygons[j_v, 0] - polygons[i_v1, 0]
+                                            delta_y = polygons[j_v, 1] - polygons[i_v1, 1]
                                             side = edge_x * delta_y - edge_y * delta_x
                                             distance = delta_x**2 + delta_y**2
-                                            edge_length_sqr = edge_x**2 + edge_y**2
-                                            side_tol = EPS * qd.sqrt(edge_length_sqr * distance)
-                                            is_farther = qd.abs(side) <= side_tol and distance > edge_length_sqr
+                                            edge_length_sq = edge_x**2 + edge_y**2
+                                            side_tol = EPS * qd.sqrt(edge_length_sq * distance)
+                                            is_farther = qd.abs(side) <= side_tol and distance > edge_length_sq
                                             if side < -side_tol or is_farther:
                                                 i_v_next_ = j_v_
                                         is_closed = i_v_next_ == 0
                                         if not is_closed:
-                                            for k in qd.static(range(3)):
-                                                coordinate = polygons[8 * i_side + n_hull, k]
-                                                polygons[8 * i_side + n_hull, k] = polygons[8 * i_side + i_v_next_, k]
-                                                polygons[8 * i_side + i_v_next_, k] = coordinate
+                                            for i in qd.static(range(3)):
+                                                coordinate = polygons[8 * i_side + n_hull, i]
+                                                polygons[8 * i_side + n_hull, i] = polygons[8 * i_side + i_v_next_, i]
+                                                polygons[8 * i_side + i_v_next_, i] = coordinate
                                 polygons_n_verts[i_side] = n_hull
                                 edges_settled[i_side] = 0
                     else:
@@ -3668,7 +3676,7 @@ def func_contact_overlap_axes(
 
     # Two eight-vertex hulls and the depth half-plane bound at most seventeen overlap vertices
     overlap = qd.Matrix.zero(gs.qd_float, 17, 2)
-    n_overlap = 0
+    n_verts_overlap = 0
     slope = qd.Vector.zero(gs.qd_float, 2)
     if is_outlined:
         # Depth in the contact plane, the height of the face of geom B minus that of geom A, from the plane of each
@@ -3681,13 +3689,13 @@ def func_contact_overlap_axes(
             centroid = qd.Vector.zero(gs.qd_float, 3)
             n_points = polygons_n_verts[i_side]
             for i_v_ in range(n_points):
-                i_v0 = 8 * i_side + i_v_
-                i_v1 = 8 * i_side + (i_v_ + 1) % n_points
-                plane_normal[0] += (polygons[i_v0, 1] - polygons[i_v1, 1]) * (polygons[i_v0, 2] + polygons[i_v1, 2])
-                plane_normal[1] += (polygons[i_v0, 2] - polygons[i_v1, 2]) * (polygons[i_v0, 0] + polygons[i_v1, 0])
-                plane_normal[2] += (polygons[i_v0, 0] - polygons[i_v1, 0]) * (polygons[i_v0, 1] + polygons[i_v1, 1])
-                for k in qd.static(range(3)):
-                    centroid[k] += polygons[i_v0, k] / n_points
+                i_v1 = 8 * i_side + i_v_
+                i_v2 = 8 * i_side + (i_v_ + 1) % n_points
+                plane_normal[0] += (polygons[i_v1, 1] - polygons[i_v2, 1]) * (polygons[i_v1, 2] + polygons[i_v2, 2])
+                plane_normal[1] += (polygons[i_v1, 2] - polygons[i_v2, 2]) * (polygons[i_v1, 0] + polygons[i_v2, 0])
+                plane_normal[2] += (polygons[i_v1, 0] - polygons[i_v2, 0]) * (polygons[i_v1, 1] + polygons[i_v2, 1])
+                for i in qd.static(range(3)):
+                    centroid[i] += polygons[i_v1, i] / n_points
             gradient = qd.Vector.zero(gs.qd_float, 2)
             if qd.abs(plane_normal[2]) > EPS * plane_normal.norm():
                 gradient = -qd.Vector([plane_normal[0], plane_normal[1]]) / plane_normal[2]
@@ -3702,19 +3710,19 @@ def func_contact_overlap_axes(
         # Clip the polygon of geom A by that of geom B (Sutherland-Hodgman), which keeps the orientation of the former,
         # then by the half-plane where the faces interpenetrate, the patch being the part of their overlap that the
         # depth bounds. A polygon of fewer than three points bounds no patch.
-        n_overlap = polygons_n_verts[0]
-        for i_v in range(n_overlap):
+        n_verts_overlap = polygons_n_verts[0]
+        for i_v in range(n_verts_overlap):
             overlap[i_v, 0] = polygons[i_v, 0]
             overlap[i_v, 1] = polygons[i_v, 1]
         n_clip = polygons_n_verts[1]
         if n_clip < 3:
-            n_overlap = 0
+            n_verts_overlap = 0
         # The overlap lies within the subject polygon, which clipping only cuts, and within the convex hull of the clip
         # polygon, which holds the intersection of the half-planes of its edges. It is thus empty when the depth, affine
         # in the plane, is negative at every corner of either polygon, which spares the clipping of the faces apart from
         # each other.
         is_pressed_subject = False
-        for i_v in range(n_overlap):
+        for i_v in range(n_verts_overlap):
             if depth_origin + slope[0] * overlap[i_v, 0] + slope[1] * overlap[i_v, 1] >= 0.0:
                 is_pressed_subject = True
         is_pressed_clip = False
@@ -3722,7 +3730,7 @@ def func_contact_overlap_axes(
             if depth_origin + slope[0] * polygons[8 + i_edge, 0] + slope[1] * polygons[8 + i_edge, 1] >= 0.0:
                 is_pressed_clip = True
         if not (is_pressed_subject and is_pressed_clip):
-            n_overlap = 0
+            n_verts_overlap = 0
             n_clip = 0
         clip_area = gs.qd_float(0.0)
         for i_edge in range(n_clip):
@@ -3743,28 +3751,28 @@ def func_contact_overlap_axes(
                 inward_normal = orientation * qd.Vector([-edge_y, edge_x])
                 offset = -(inward_normal[0] * corner_x + inward_normal[1] * corner_y)
             overlap_out = qd.Matrix.zero(gs.qd_float, 17, 2)
-            n_out = 0
-            for i_v in range(n_overlap):
+            n_verts_out = 0
+            for i_v in range(n_verts_overlap):
                 x1, y1 = overlap[i_v, 0], overlap[i_v, 1]
-                x2, y2 = overlap[(i_v + 1) % n_overlap, 0], overlap[(i_v + 1) % n_overlap, 1]
+                x2, y2 = overlap[(i_v + 1) % n_verts_overlap, 0], overlap[(i_v + 1) % n_verts_overlap, 1]
                 side_1 = offset + inward_normal[0] * x1 + inward_normal[1] * y1
                 side_2 = offset + inward_normal[0] * x2 + inward_normal[1] * y2
-                if side_1 >= 0.0 and n_out < 17:
-                    overlap_out[n_out, 0], overlap_out[n_out, 1] = x1, y1
-                    n_out += 1
-                if side_1 * side_2 < 0.0 and n_out < 17:
+                if side_1 >= 0.0 and n_verts_out < 17:
+                    overlap_out[n_verts_out, 0], overlap_out[n_verts_out, 1] = x1, y1
+                    n_verts_out += 1
+                if side_1 * side_2 < 0.0 and n_verts_out < 17:
                     crossing_fraction = side_1 / (side_1 - side_2)
-                    overlap_out[n_out, 0] = x1 + crossing_fraction * (x2 - x1)
-                    overlap_out[n_out, 1] = y1 + crossing_fraction * (y2 - y1)
-                    n_out += 1
+                    overlap_out[n_verts_out, 0] = x1 + crossing_fraction * (x2 - x1)
+                    overlap_out[n_verts_out, 1] = y1 + crossing_fraction * (y2 - y1)
+                    n_verts_out += 1
             overlap = overlap_out
-            n_overlap = n_out
+            n_verts_overlap = n_verts_out
 
         # Where an edge of one polygon crosses a corner of the other, clipping places a point of each polygon at that
         # corner, and both points are merged into one corner
         overlap_distinct = qd.Matrix.zero(gs.qd_float, 17, 2)
         n_distinct = 0
-        for i_v in range(n_overlap):
+        for i_v in range(n_verts_overlap):
             is_distinct = n_distinct == 0
             if n_distinct > 0:
                 gap = qd.Vector(
@@ -3787,17 +3795,17 @@ def func_contact_overlap_axes(
             if gap.norm_sqr() <= coincidence_tol**2:
                 n_distinct -= 1
         overlap = overlap_distinct
-        n_overlap = n_distinct
+        n_verts_overlap = n_distinct
 
     # An overlap spanning no area beyond the rounding of its corners, as that of an edge lying on a face, has no corner
     # to aim at, and its clipping keeps a number of corners that rounding decides
     overlap_area = gs.qd_float(0.0)
-    for i_v in range(n_overlap):
-        i_v_next = (i_v + 1) % n_overlap
+    for i_v in range(n_verts_overlap):
+        i_v_next = (i_v + 1) % n_verts_overlap
         overlap_area += 0.5 * (overlap[i_v, 0] * overlap[i_v_next, 1] - overlap[i_v, 1] * overlap[i_v_next, 0])
     overlap_perimeter = gs.qd_float(0.0)
-    for i_v in range(n_overlap):
-        i_v_next = (i_v + 1) % n_overlap
+    for i_v in range(n_verts_overlap):
+        i_v_next = (i_v + 1) % n_verts_overlap
         edge = qd.Vector([overlap[i_v_next, 0] - overlap[i_v, 0], overlap[i_v_next, 1] - overlap[i_v, 1]])
         overlap_perimeter += edge.norm()
     is_overlap_degenerate = qd.abs(overlap_area) <= EPS * geom_pair_scale * overlap_perimeter
@@ -3805,17 +3813,17 @@ def func_contact_overlap_axes(
     # The normal of each edge of the overlap, pointing outwards
     orientation = 1.0 if overlap_area >= 0.0 else -1.0
     edges_normal = qd.Matrix.zero(gs.qd_float, 17, 2)
-    for i_v in range(n_overlap):
-        i_v_next = (i_v + 1) % n_overlap
+    for i_v in range(n_verts_overlap):
+        i_v_next = (i_v + 1) % n_verts_overlap
         edges_normal[i_v, 0] = orientation * (overlap[i_v_next, 1] - overlap[i_v, 1])
         edges_normal[i_v, 1] = orientation * (overlap[i_v, 0] - overlap[i_v_next, 0])
 
     # Contact 0 lies at the origin of the overlap, which keeps it on top of the target corners
     i_v_origin = -1
-    for i_v in range(n_overlap):
+    for i_v in range(n_verts_overlap):
         if overlap[i_v, 0] ** 2 + overlap[i_v, 1] ** 2 <= coincidence_tol**2:
             i_v_origin = i_v
-    targets = func_max_area_corners(i_v_origin, n_overlap, overlap, orientation, coincidence_tol)
+    targets = func_max_area_corners(i_v_origin, n_verts_overlap, overlap, orientation, coincidence_tol)
 
     # Area divided by perimeter scales with the narrow width of a patch, protecting thin overlaps from merging
     overlap_merge_tol = collider_info.mc_tolerance[None] * geom_pair_scale
@@ -3823,21 +3831,21 @@ def func_contact_overlap_axes(
         overlap_merge_tol = qd.min(overlap_merge_tol, 0.005 * qd.abs(overlap_area) / overlap_perimeter)
     target_tol = qd.max(EPS * geom_pair_scale, overlap_merge_tol)
     # Unit axes keep the perturbation angle independent of the selected target corner
-    for i_t in qd.static(range(4)):
-        axis = qd.Vector([axes[i_t, 0], axes[i_t, 1], axes[i_t, 2]])
+    for i_axis in qd.static(range(4)):
+        axis = qd.Vector([axes[i_axis, 0], axes[i_axis, 1], axes[i_axis, 2]])
         if not is_overlap_degenerate:
             axis = qd.Vector.zero(gs.qd_float, 3)
-            i_v = targets[i_t]
-            if i_t < n_overlap:
+            i_v = targets[i_axis]
+            if i_axis < n_verts_overlap:
                 is_target_distinct = overlap[i_v, 0] ** 2 + overlap[i_v, 1] ** 2 > target_tol**2
-                for j_t in range(i_t):
-                    j_v = targets[j_t]
-                    axis_kept = qd.Vector([axes[j_t, 0], axes[j_t, 1], axes[j_t, 2]])
+                for j_axis in range(i_axis):
+                    j_v = targets[j_axis]
+                    axis_kept = qd.Vector([axes[j_axis, 0], axes[j_axis, 1], axes[j_axis, 2]])
                     gap = qd.Vector([overlap[i_v, 0] - overlap[j_v, 0], overlap[i_v, 1] - overlap[j_v, 1]])
                     if axis_kept.norm_sqr() > 0.0 and gap.norm_sqr() <= target_tol**2:
                         is_target_distinct = False
                 if is_target_distinct:
-                    i_v_prev = (i_v + n_overlap - 1) % n_overlap
+                    i_v_prev = (i_v + n_verts_overlap - 1) % n_verts_overlap
                     normal_prev = qd.Vector([edges_normal[i_v_prev, 0], edges_normal[i_v_prev, 1]]).normalized(EPS)
                     normal_next = qd.Vector([edges_normal[i_v, 0], edges_normal[i_v, 1]]).normalized(EPS)
                     # Inward normals of both sides of the normal cone of the corner, which the outward normals of its
@@ -3865,10 +3873,10 @@ def func_contact_overlap_axes(
                             direction_across
                         )
                     axis = gu.qd_normalize(
-                        normal.cross(deepening_direction[0] * axis_0 + deepening_direction[1] * axis_1), EPS
+                        normal.cross(deepening_direction[0] * axis_1 + deepening_direction[1] * axis_2), EPS
                     )
-        for k in qd.static(range(3)):
-            axes[i_t, k] = axis[k]
+        for i in qd.static(range(3)):
+            axes[i_axis, i] = axis[i]
     return axes, overlap_merge_tol
 
 
@@ -3996,10 +4004,10 @@ def func_convex_convex_contact(
         quat_b_original = dyn_state.geoms.quat[i_gb, i_b]
 
         # Current (possibly perturbed) state - initialized to original, updated during perturbations
-        pos_a_current = pos_a_original
-        quat_a_current = quat_a_original
-        pos_b_current = pos_b_original
-        quat_b_current = quat_b_original
+        pos_a_curr = pos_a_original
+        quat_a_curr = quat_a_original
+        pos_b_curr = pos_b_original
+        quat_b_curr = quat_b_original
 
         # Pre-allocate some buffers Note that the variables post-fixed with _0 are the values of these variables for
         # contact 0 (used for multi-contact).
@@ -4017,9 +4025,9 @@ def func_convex_convex_contact(
         contact_pos = qd.Vector.zero(gs.qd_float, 3)
 
         n_contacts_kept = gs.qd_int(0)
-        axis_0 = qd.Vector.zero(gs.qd_float, 3)
         axis_1 = qd.Vector.zero(gs.qd_float, 3)
-        qrot = qd.Vector.zero(gs.qd_float, 4)
+        axis_2 = qd.Vector.zero(gs.qd_float, 3)
+        quat_rot = qd.Vector.zero(gs.qd_float, 4)
         overlap_axes = qd.Matrix.zero(gs.qd_float, 4, 3)
         # A zero axis skips the detection: see func_contact_overlap_axes
         has_target_corner = True
@@ -4036,20 +4044,18 @@ def func_convex_convex_contact(
 
             # Apply perturbations to thread-local state, starting from the original state
             if is_multi_contact and is_col_0:
-                qrot, has_target_corner, pos_a_current, quat_a_current, pos_b_current, quat_b_current = (
-                    func_perturb_geom_pair(
-                        i_det,
-                        axis_0,
-                        axis_1,
-                        overlap_axes,
-                        contact_pos_0,
-                        pos_a_original,
-                        quat_a_original,
-                        pos_b_original,
-                        quat_b_original,
-                        collider_info,
-                        rigid_config,
-                    )
+                quat_rot, has_target_corner, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr = func_perturb_geom_pair(
+                    i_det,
+                    axis_1,
+                    axis_2,
+                    overlap_axes,
+                    contact_pos_0,
+                    pos_a_original,
+                    quat_a_original,
+                    pos_b_original,
+                    quat_b_original,
+                    collider_info,
+                    rigid_config,
                 )
 
             # A detection left without corner to target runs nothing, and must not pass on the outcome of the last one
@@ -4060,7 +4066,7 @@ def func_convex_convex_contact(
             is_analytic = False
             if is_detection_run:
                 is_analytic, is_col, normal, contact_pos, penetration = func_analytic_contact(
-                    i_ga, i_gb, pos_a_current, quat_a_current, pos_b_current, quat_b_current, dyn_info, rigid_info
+                    i_ga, i_gb, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr, dyn_info, rigid_info
                 )
             if is_detection_run and not is_analytic:
                 if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
@@ -4068,14 +4074,14 @@ def func_convex_convex_contact(
                         [dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2]],
                         dt=gs.qd_float,
                     )
-                    plane_dir = gu.qd_transform_by_quat(plane_dir, quat_a_current)
+                    plane_dir = gu.qd_transform_by_quat(plane_dir, quat_a_curr)
                     normal = -plane_dir.normalized()
                     v = mpr.func_support_driver(
                         i_gb,
                         i_b,
                         normal,
-                        pos_b_current,
-                        quat_b_current,
+                        pos_b_curr,
+                        quat_b_curr,
                         collider_state,
                         dyn_info,
                         support_field_info,
@@ -4083,7 +4089,7 @@ def func_convex_convex_contact(
                         collider_config,
                     )
                     is_col, penetration, contact_pos = func_half_space_contact(
-                        v, normal, pos_a_current, geom_pair_scale, rigid_info, rigid_config
+                        v, normal, pos_a_curr, geom_pair_scale, rigid_info, rigid_config
                     )
                 else:
                     ### MPR, MJ_MPR
@@ -4110,10 +4116,10 @@ def func_convex_convex_contact(
                                     i_gb,
                                     i_b,
                                     normal_ws,
-                                    pos_a_current,
-                                    quat_a_current,
-                                    pos_b_current,
-                                    quat_b_current,
+                                    pos_a_curr,
+                                    quat_a_curr,
+                                    pos_b_curr,
+                                    quat_b_curr,
                                     collider_state,
                                     mpr_state,
                                     dyn_info,
@@ -4134,10 +4140,10 @@ def func_convex_convex_contact(
                                 i_b,
                                 mpr_state.portal_status[i_b],
                                 penetration,
-                                pos_a_current,
-                                quat_a_current,
-                                pos_b_current,
-                                quat_b_current,
+                                pos_a_curr,
+                                quat_a_curr,
+                                pos_b_curr,
+                                quat_b_curr,
                                 geom_pair_scale,
                                 collider_state,
                                 mpr_state,
@@ -4158,10 +4164,10 @@ def func_convex_convex_contact(
                                     i_ga,
                                     i_gb,
                                     i_b,
-                                    pos_a_current,
-                                    quat_a_current,
-                                    pos_b_current,
-                                    quat_b_current,
+                                    pos_a_curr,
+                                    quat_a_curr,
+                                    pos_b_curr,
+                                    quat_b_curr,
                                     diff_pos_tolerance,
                                     diff_normal_tolerance,
                                     dyn_state,
@@ -4181,10 +4187,10 @@ def func_convex_convex_contact(
                                     i_ga,
                                     i_gb,
                                     i_b,
-                                    pos_a_current,
-                                    quat_a_current,
-                                    pos_b_current,
-                                    quat_b_current,
+                                    pos_a_curr,
+                                    quat_a_curr,
+                                    pos_b_curr,
+                                    quat_b_curr,
                                     dyn_state,
                                     collider_state,
                                     gjk_state,
@@ -4233,7 +4239,7 @@ def func_convex_convex_contact(
                                         # path, which accepts it on the initial detection alone
                                         for i_c in range(n_contacts):
                                             # Ignore contact points if the number of contacts exceeds the limit.
-                                            if i_c < collider_config.n_contacts_per_convex_pair:
+                                            if i_c < collider_config.max_contacts_per_convex_pair:
                                                 manifold_normal = gjk_state.normal[i_c, i_b]
                                                 manifold_pos, manifold_penetration = func_apply_smooth_refinement(
                                                     i_ga,
@@ -4241,10 +4247,10 @@ def func_convex_convex_contact(
                                                     manifold_normal,
                                                     penetration,
                                                     gjk_state.contact_pos[i_c, i_b],
-                                                    pos_a_current,
-                                                    quat_a_current,
-                                                    pos_b_current,
-                                                    quat_b_current,
+                                                    pos_a_curr,
+                                                    quat_a_curr,
+                                                    pos_b_curr,
+                                                    quat_b_curr,
                                                     dyn_info,
                                                     rigid_config,
                                                 )
@@ -4276,10 +4282,10 @@ def func_convex_convex_contact(
                     normal,
                     penetration,
                     contact_pos,
-                    pos_a_current,
-                    quat_a_current,
-                    pos_b_current,
-                    quat_b_current,
+                    pos_a_curr,
+                    quat_a_curr,
+                    pos_b_curr,
+                    quat_b_curr,
                     dyn_info,
                     rigid_config,
                 )
@@ -4309,11 +4315,11 @@ def func_convex_convex_contact(
                         i_c0 = i_c_added
                         if is_multi_contact:
                             # Perturb geom_a around two orthogonal axes to find multiple contacts
-                            axis_0, axis_1 = func_contact_orthogonals(
+                            axis_1, axis_2 = func_contact_orthogonals(
                                 i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
                             )
                             if qd.static(not rigid_config.enable_mujoco_compatibility):
-                                overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
+                                overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
                                 if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
                                     overlap_axes, overlap_merge_tol = func_contact_overlap_axes(
                                         i_ga,
@@ -4321,8 +4327,8 @@ def func_convex_convex_contact(
                                         i_b,
                                         normal,
                                         contact_pos,
-                                        axis_0,
                                         axis_1,
+                                        axis_2,
                                         pos_a_original,
                                         quat_a_original,
                                         pos_b_original,
@@ -4365,7 +4371,7 @@ def func_convex_convex_contact(
                         normal_0,
                         contact_pos_0,
                         penetration_0,
-                        qrot,
+                        quat_rot,
                         pos_a_original,
                         quat_a_original,
                         pos_b_original,
@@ -4438,9 +4444,9 @@ def func_convex_convex_contact(
                 if is_analytic and i_c_added >= 0:
                     collider_state.diff_contact_input.geom_a[i_c_added, i_b] = i_ga
                     collider_state.diff_contact_input.geom_b[i_c_added, i_b] = i_gb
-                    collider_state.diff_contact_input.ref_id[i_c_added, i_b] = i_c0
+                    collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_det
-                    collider_state.diff_contact_input.valid[i_c_added, i_b] = 1
+                    collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
             if is_manifold_done:
                 break
 
@@ -4449,7 +4455,7 @@ def func_convex_convex_contact(
 def _func_multicontact_run_detection(
     i_ga: int,
     i_gb: int,
-    i_scratch: int,
+    i_wk: int,
     i_b: int,
     i_pair: int,
     pos_a: qd.types.vector(3),
@@ -4528,7 +4534,7 @@ def _func_multicontact_run_detection(
                             is_col, normal, penetration, contact_pos = mpr.func_mpr_contact(
                                 i_ga,
                                 i_gb,
-                                i_scratch,
+                                i_wk,
                                 normal_ws,
                                 pos_a,
                                 quat_a,
@@ -4550,7 +4556,7 @@ def _func_multicontact_run_detection(
                     gjk.func_gjk_contact(
                         i_ga,
                         i_gb,
-                        i_scratch,
+                        i_wk,
                         pos_a,
                         quat_a,
                         pos_b,
@@ -4566,11 +4572,11 @@ def _func_multicontact_run_detection(
                         collider_config,
                         gjk_config,
                     )
-                    is_col = gjk_state.is_col[i_scratch] == 1
-                    penetration = gjk_state.penetration[i_scratch]
+                    is_col = gjk_state.is_col[i_wk] == 1
+                    penetration = gjk_state.penetration[i_wk]
                     if is_col:
-                        contact_pos = gjk_state.contact_pos[0, i_scratch]
-                        normal = gjk_state.normal[0, i_scratch]
+                        contact_pos = gjk_state.contact_pos[0, i_wk]
+                        normal = gjk_state.normal[0, i_wk]
                     is_gjk_used = True
 
     return is_col, normal, contact_pos, penetration, is_gjk_used
@@ -4578,7 +4584,7 @@ def _func_multicontact_run_detection(
 
 @qd.func
 def _func_multicontact_detect(
-    i_scratch: int,
+    i_wk: int,
     i_work: int,
     i_det_start: int,
     i_det_end: int,
@@ -4602,7 +4608,7 @@ def _func_multicontact_detect(
     """Run a range of the detections of a queued pair and store each contact it finds.
 
     The call runs the detections [i_det_start, i_det_end) of the pair of multicontact queue entry i_work, with the
-    Gilbert-Johnson-Keerthi (GJK) and Minkowski portal refinement (MPR) scratch of slot i_scratch. Detection 0 takes
+    Gilbert-Johnson-Keerthi (GJK) and Minkowski portal refinement (MPR) scratch of slot i_wk. Detection 0 takes
     contact 0 from slot 0 of the entry, or detects it with GJK when the contact0 kernel left it to GJK (see
     MULTICONTACT_ENTRY in constants.py). Detections 1 to 4 are the perturbed contacts, each tried again with GJK when
     its own gate fires, except under the pure GJK algorithm where every contact is detected with GJK. A range starting
@@ -4615,7 +4621,7 @@ def _func_multicontact_detect(
     """
     EPS = rigid_info.EPS[None]
 
-    i_b = collider_state.work_queue.batch_idx[i_work]
+    i_b = collider_state.work_queue.env_idx[i_work]
     i_ga = collider_state.work_queue.geom_a[i_work]
     i_gb = collider_state.work_queue.geom_b[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
@@ -4654,13 +4660,13 @@ def _func_multicontact_detect(
     has_contact_0 = status_0 == MULTICONTACT_ENTRY.SEED or status_0 == MULTICONTACT_ENTRY.DETECTED
     is_gjk_multi_done = False
     n_contacts = gs.qd_int(0)
-    contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
-    normal_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
-    penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 1)
+    contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
+    normal_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
+    penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 1)
 
     # One runtime loop drives every detection of the call, so the detection pipeline is inlined once in the kernel
-    axis_0 = qd.Vector.zero(gs.qd_float, 3)
     axis_1 = qd.Vector.zero(gs.qd_float, 3)
+    axis_2 = qd.Vector.zero(gs.qd_float, 3)
     is_axes_computed = False
     for i_det in range(i_det_start, i_det_end):
         # A zero axis skips the detection: see func_contact_overlap_axes
@@ -4687,31 +4693,29 @@ def _func_multicontact_detect(
         if is_active:
             if not is_initial_detection and not is_axes_computed:
                 if qd.static(rigid_config.enable_mujoco_compatibility):
-                    axis_0, axis_1 = func_contact_orthogonals(
+                    axis_1, axis_2 = func_contact_orthogonals(
                         i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
                     )
                 is_axes_computed = True
             # Declared ahead of the branches that assign them, as quadrants scoping requires.
-            qrot = qd.Vector.zero(gs.qd_float, 4)
-            pos_a_current = pos_a_original
-            quat_a_current = quat_a_original
-            pos_b_current = pos_b_original
-            quat_b_current = quat_b_original
+            quat_rot = qd.Vector.zero(gs.qd_float, 4)
+            pos_a_curr = pos_a_original
+            quat_a_curr = quat_a_original
+            pos_b_curr = pos_b_original
+            quat_b_curr = quat_b_original
             if not is_initial_detection:
-                qrot, has_target_corner, pos_a_current, quat_a_current, pos_b_current, quat_b_current = (
-                    func_perturb_geom_pair(
-                        i_det,
-                        axis_0,
-                        axis_1,
-                        overlap_axes,
-                        contact_pos_0,
-                        pos_a_original,
-                        quat_a_original,
-                        pos_b_original,
-                        quat_b_original,
-                        collider_info,
-                        rigid_config,
-                    )
+                quat_rot, has_target_corner, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr = func_perturb_geom_pair(
+                    i_det,
+                    axis_1,
+                    axis_2,
+                    overlap_axes,
+                    contact_pos_0,
+                    pos_a_original,
+                    quat_a_original,
+                    pos_b_original,
+                    quat_b_original,
+                    collider_info,
+                    rigid_config,
                 )
 
             # Perturbed contacts try MPR first under the MPR algorithm and fall back to GJK per contact. The pure GJK
@@ -4730,13 +4734,13 @@ def _func_multicontact_detect(
                     is_col, normal, contact_pos, penetration, is_gjk_used = _func_multicontact_run_detection(
                         i_ga,
                         i_gb,
-                        i_scratch,
+                        i_wk,
                         i_b,
                         i_pair,
-                        pos_a_current,
-                        quat_a_current,
-                        pos_b_current,
-                        quat_b_current,
+                        pos_a_curr,
+                        quat_a_curr,
+                        pos_b_curr,
+                        quat_b_curr,
                         dyn_state,
                         collider_state,
                         mpr_state,
@@ -4763,13 +4767,13 @@ def _func_multicontact_detect(
                                 i_gb,
                                 i_pair,
                                 i_b,
-                                i_scratch,
-                                mpr_state.portal_status[i_scratch],
+                                i_wk,
+                                mpr_state.portal_status[i_wk],
                                 penetration,
-                                pos_a_current,
-                                quat_a_current,
-                                pos_b_current,
-                                quat_b_current,
+                                pos_a_curr,
+                                quat_a_curr,
+                                pos_b_curr,
+                                quat_b_curr,
                                 geom_pair_scale,
                                 collider_state,
                                 mpr_state,
@@ -4791,19 +4795,19 @@ def _func_multicontact_detect(
                     # its contact directly.
                     n_contacts_manifold = 0
                     if qd.static(gjk_config.enable_contact_patch):
-                        if is_gjk_used and gjk_state.is_multi_contact[i_scratch] == 1:
+                        if is_gjk_used and gjk_state.is_multi_contact[i_wk] == 1:
                             n_contacts_manifold = qd.min(
-                                gjk_state.n_contacts[i_scratch], collider_config.n_contacts_per_convex_pair
+                                gjk_state.n_contacts[i_wk], collider_config.max_contacts_per_convex_pair
                             )
                             is_gjk_multi_done = True
                     for i_c in range(n_contacts_manifold):
-                        manifold_normal = gjk_state.normal[i_c, i_scratch]
+                        manifold_normal = gjk_state.normal[i_c, i_wk]
                         manifold_pos, manifold_penetration = func_apply_smooth_refinement(
                             i_ga,
                             i_gb,
                             manifold_normal,
                             penetration,
-                            gjk_state.contact_pos[i_c, i_scratch],
+                            gjk_state.contact_pos[i_c, i_wk],
                             pos_a_original,
                             quat_a_original,
                             pos_b_original,
@@ -4811,9 +4815,9 @@ def _func_multicontact_detect(
                             dyn_info,
                             rigid_config,
                         )
-                        for k in qd.static(range(3)):
-                            contact_pos_local[n_contacts, k] = manifold_pos[k]
-                            normal_local[n_contacts, k] = manifold_normal[k]
+                        for i in qd.static(range(3)):
+                            contact_pos_local[n_contacts, i] = manifold_pos[i]
+                            normal_local[n_contacts, i] = manifold_normal[i]
                         penetration_local[n_contacts, 0] = manifold_penetration
                         n_contacts = n_contacts + 1
                     contact_pos, penetration = func_apply_smooth_refinement(
@@ -4854,14 +4858,14 @@ def _func_multicontact_detect(
                     normal, penetration, contact_pos = func_recompute_perturbed_contact(
                         i_ga,
                         i_gb,
-                        i_scratch,
+                        i_wk,
                         normal,
                         penetration,
                         contact_pos,
                         normal_0,
                         contact_pos_0,
                         penetration_0,
-                        qrot,
+                        quat_rot,
                         pos_a_original,
                         quat_a_original,
                         pos_b_original,
@@ -4901,9 +4905,9 @@ def _func_multicontact_detect(
                     EPS,
                 )
                 if is_contact_kept:
-                    for k in qd.static(range(3)):
-                        contact_pos_local[n_contacts, k] = slot_pos[k]
-                        normal_local[n_contacts, k] = slot_normal[k]
+                    for i in qd.static(range(3)):
+                        contact_pos_local[n_contacts, i] = slot_pos[i]
+                        normal_local[n_contacts, i] = slot_normal[i]
                     penetration_local[n_contacts, 0] = slot_penetration
                     n_contacts = n_contacts + 1
         elif not is_slot_written:
@@ -5088,7 +5092,7 @@ def _func_multicontact_gather(
     The slots of multicontact queue entry i_work (see NarrowphaseWorkQueue in collider/data.py) go through
     _func_multicontact_accept in order, and the contacts kept are written by _func_multicontact_write.
     """
-    i_b = collider_state.work_queue.batch_idx[i_work]
+    i_b = collider_state.work_queue.env_idx[i_work]
     i_ga = collider_state.work_queue.geom_a[i_work]
     i_gb = collider_state.work_queue.geom_b[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
@@ -5101,9 +5105,9 @@ def _func_multicontact_gather(
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
     n_contacts = gs.qd_int(0)
-    contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
-    normal_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 3)
-    penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.n_contacts_per_convex_pair, 1)
+    contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
+    normal_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
+    penetration_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 1)
     for i_det in range(collider_state.work_queue.contact_status.shape[1]):
         status = collider_state.work_queue.contact_status[i_work, i_det]
         if status != MULTICONTACT_SLOT.EMPTY:
@@ -5125,9 +5129,9 @@ def _func_multicontact_gather(
                 EPS,
             )
             if is_contact_kept:
-                for k in qd.static(range(3)):
-                    contact_pos_local[n_contacts, k] = contact_pos[k]
-                    normal_local[n_contacts, k] = normal[k]
+                for i in qd.static(range(3)):
+                    contact_pos_local[n_contacts, i] = contact_pos[i]
+                    normal_local[n_contacts, i] = normal[i]
                 penetration_local[n_contacts, 0] = penetration
                 n_contacts = n_contacts + 1
 
@@ -5188,7 +5192,7 @@ def func_narrowphase_multicontact(
         sh_aim_axes = qd.simt.block.SharedArray((BLOCK_DIM, 4, 3), gs.qd_float)
         sh_n_aims = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
         sh_merge_tol = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
-        n_queue = collider_state.work_queue.n_pairs[0]
+        n_queue = collider_state.work_queue.n_pairs_batch[0]
         n_units = 1
         if qd.static(not gjk_config.enable_contact_patch):
             if N_PERTURBATIONS * n_queue <= collider_config.gpu_cores:
@@ -5202,7 +5206,9 @@ def func_narrowphase_multicontact(
             if i_claim > 0:
                 # FIXME: quadrants#925 - every lane of the block issues the claim atomic, the other lanes adding 0,
                 # instead of one atomic per block.
-                n_claimed = qd.atomic_add(collider_state.work_queue.n_claimed[0], n_works_per_claim if tid == 0 else 0)
+                n_claimed = qd.atomic_add(
+                    collider_state.work_queue.n_claimed_batch[0], n_works_per_claim if tid == 0 else 0
+                )
                 if tid == 0:
                     n_blocks = (collider_config.gpu_cores + BLOCK_DIM - 1) // BLOCK_DIM
                     sh_work_start[0] = n_blocks * n_works_per_claim + n_claimed
@@ -5229,16 +5235,16 @@ def func_narrowphase_multicontact(
                         if i_unit == 0 and has_contact_0:
                             # Contact 0 is read from slot 0, where the contact0 kernel stores the Minkowski portal
                             # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
-                            i_b = collider_state.work_queue.batch_idx[i_work]
+                            i_b = collider_state.work_queue.env_idx[i_work]
                             i_ga = collider_state.work_queue.geom_a[i_work]
                             i_gb = collider_state.work_queue.geom_b[i_work]
                             normal = collider_state.work_queue.contact_normal[i_work, 0]
                             contact_pos = collider_state.work_queue.contact_pos[i_work, 0]
                             geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
-                            axis_0, axis_1 = func_contact_orthogonals(
+                            axis_1, axis_2 = func_contact_orthogonals(
                                 i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
                             )
-                            overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
+                            overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
                             if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
                                 overlap_axes, overlap_merge_tol = func_contact_overlap_axes(
                                     i_ga,
@@ -5246,8 +5252,8 @@ def func_narrowphase_multicontact(
                                     i_b,
                                     normal,
                                     contact_pos,
-                                    axis_0,
                                     axis_1,
+                                    axis_2,
                                     dyn_state.geoms.pos[i_ga, i_b],
                                     dyn_state.geoms.quat[i_ga, i_b],
                                     dyn_state.geoms.pos[i_gb, i_b],
@@ -5265,16 +5271,18 @@ def func_narrowphase_multicontact(
                                 sh_merge_tol[tid // n_units] = overlap_merge_tol
                             # Compact valid aims so inactive lanes can skip the detection call entirely
                             n_aims = 0
-                            for i_t in range(N_PERTURBATIONS):
-                                axis = qd.Vector([overlap_axes[i_t, 0], overlap_axes[i_t, 1], overlap_axes[i_t, 2]])
+                            for i_aim in range(N_PERTURBATIONS):
+                                axis = qd.Vector(
+                                    [overlap_axes[i_aim, 0], overlap_axes[i_aim, 1], overlap_axes[i_aim, 2]]
+                                )
                                 if axis.norm_sqr() > 0.0:
-                                    for k in qd.static(range(3)):
-                                        sh_aim_axes[tid // n_units, n_aims, k] = axis[k]
+                                    for i in qd.static(range(3)):
+                                        sh_aim_axes[tid // n_units, n_aims, i] = axis[i]
                                     n_aims += 1
                             sh_n_aims[tid // n_units] = n_aims
-                            for i_t in range(n_aims, N_PERTURBATIONS):
-                                for k in qd.static(range(3)):
-                                    sh_aim_axes[tid // n_units, i_t, k] = 0.0
+                            for i_aim in range(n_aims, N_PERTURBATIONS):
+                                for i in qd.static(range(3)):
+                                    sh_aim_axes[tid // n_units, i_aim, i] = 0.0
                 else:
                     # The first stage stores contact 0, which marks the slot of the MPR seed and detects the contact the
                     # GJK pairs left to it. The last one runs the perturbed detections of the unit, all of them on a
@@ -5309,9 +5317,9 @@ def func_narrowphase_multicontact(
                             rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility
                         ):
                             if i_stage == 2 and has_contact_0:
-                                for i_t in qd.static(range(4)):
-                                    for k in qd.static(range(3)):
-                                        overlap_axes[i_t, k] = sh_aim_axes[tid // n_units, i_t, k]
+                                for i_aim in qd.static(range(4)):
+                                    for i in qd.static(range(3)):
+                                        overlap_axes[i_aim, i] = sh_aim_axes[tid // n_units, i_aim, i]
                         _func_multicontact_detect(
                             i_flat,
                             i_work,
@@ -5367,8 +5375,8 @@ def _func_enqueue_for_multicontact(
     collider_state: ColliderState,
     prefer_gjk: bool,
 ):
-    i_work = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
-    collider_state.work_queue.batch_idx[i_work] = i_b
+    i_work = qd.atomic_add(collider_state.work_queue.n_pairs_batch[0], 1)
+    collider_state.work_queue.env_idx[i_work] = i_b
     collider_state.work_queue.geom_a[i_work] = i_ga
     collider_state.work_queue.geom_b[i_work] = i_gb
     collider_state.work_queue.pair_idx[i_work] = i_pair
@@ -5399,13 +5407,13 @@ def func_narrowphase_contact0(
     n_envs = collider_state.n_broad_pairs.shape[0]
     n_chunks = (collider_config.gpu_cores + n_envs - 1) // n_envs
     n_threads = n_envs * n_chunks
-    max_broad_pairs = collider_state.broad_pairs.shape[0]
+    max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
     # The queue the loop below fills is emptied first. The top-level loops of a kernel run in order, so the reset
     # costs no launch of its own
     for _ in range(1):
-        collider_state.work_queue.n_pairs[0] = 0
-        collider_state.work_queue.n_claimed[0] = 0
+        collider_state.work_queue.n_pairs_batch[0] = 0
+        collider_state.work_queue.n_claimed_batch[0] = 0
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_flat in range(n_threads):
@@ -5413,8 +5421,8 @@ def func_narrowphase_contact0(
         i_chunk = i_flat % n_chunks
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
         for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-            i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-            i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+            i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+            i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
             if not (
                 dyn_info.geoms.is_convex[i_ga]
@@ -5641,13 +5649,13 @@ def func_narrow_phase_convex_vs_convex(
     gjk_config: qd.template(),
     errno: qd.Tensor,
 ):
-    _B = collider_state.active_buffer.shape[1]
+    _B = collider_state.active_links_idx.shape[1]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs.shape[0])):
-            i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-            i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
+            i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+            i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
             if (
                 dyn_info.geoms.is_convex[i_ga]
@@ -5706,11 +5714,11 @@ def kernel_narrow_phase_diff_convex_vs_convex(
 
     # Compute reference contacts
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b, i_lane in qd.ndrange(collider_state.active_buffer.shape[1], N_LANES):
+    for i_b, i_lane in qd.ndrange(collider_state.active_links_idx.shape[1], N_LANES):
         for i_chunk_ in range((collider_state.n_contacts[i_b] + N_LANES - 1) // N_LANES):
             i_c = i_chunk_ * N_LANES + i_lane
             if i_c < collider_state.n_contacts[i_b]:
-                j_c = collider_state.diff_contact_input.ref_id[i_c, i_b]
+                j_c = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == j_c
                 i_ga = collider_state.diff_contact_input.geom_a[i_c, i_b]
                 i_gb = collider_state.diff_contact_input.geom_b[i_c, i_b]
@@ -5764,11 +5772,11 @@ def kernel_narrow_phase_diff_convex_vs_convex(
 
     # Compute other contacts
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b, i_lane in qd.ndrange(collider_state.active_buffer.shape[1], N_LANES):
+    for i_b, i_lane in qd.ndrange(collider_state.active_links_idx.shape[1], N_LANES):
         for i_chunk_ in range((collider_state.n_contacts[i_b] + N_LANES - 1) // N_LANES):
             i_c = i_chunk_ * N_LANES + i_lane
             if i_c < collider_state.n_contacts[i_b]:
-                j_c = collider_state.diff_contact_input.ref_id[i_c, i_b]
+                j_c = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == j_c
                 i_ga = collider_state.diff_contact_input.geom_a[i_c, i_b]
                 i_gb = collider_state.diff_contact_input.geom_b[i_c, i_b]
@@ -5796,14 +5804,14 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                         penetration_0 = collider_state.contact_data.penetration[j_c, i_b]
                         i_det = collider_state.diff_contact_input.detection_idx[i_c, i_b]
 
-                        axis_0, axis_1 = func_contact_orthogonals(
+                        axis_1, axis_2 = func_contact_orthogonals(
                             i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
                         )
-                        overlap_axes = qd.Matrix.rows([axis_0, -axis_0, axis_1, -axis_1])
-                        qrot, _, pos_a_current, quat_a_current, pos_b_current, quat_b_current = func_perturb_geom_pair(
+                        overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
+                        quat_rot, _, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr = func_perturb_geom_pair(
                             i_det,
-                            axis_0,
                             axis_1,
+                            axis_2,
                             overlap_axes,
                             contact_pos_0,
                             pos_a,
@@ -5816,10 +5824,10 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                         _, contact_normal, contact_pos, penetration = capsule_contact.func_capsule_capsule_contact(
                             i_ga,
                             i_gb,
-                            pos_a_current,
-                            quat_a_current,
-                            pos_b_current,
-                            quat_b_current,
+                            pos_a_curr,
+                            quat_a_curr,
+                            pos_b_curr,
+                            quat_b_curr,
                             dyn_info,
                             rigid_info,
                         )
@@ -5834,7 +5842,7 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                             normal_0,
                             contact_pos_0,
                             penetration_0,
-                            qrot,
+                            quat_rot,
                             pos_a,
                             quat_a,
                             pos_b,
@@ -5911,8 +5919,8 @@ def func_fill_diff_contact_input_plane(
                 collider_state.diff_contact_input.geom_b[i_c, i_b] = i_gb
                 collider_state.diff_contact_input.core_local[i_c, i_b] = core_local
                 collider_state.diff_contact_input.has_zero_penetration[i_c, i_b] = penetration <= 0.0
-                collider_state.diff_contact_input.ref_id[i_c, i_b] = i_c
-                collider_state.diff_contact_input.valid[i_c, i_b] = 1
+                collider_state.diff_contact_input.ref_idx[i_c, i_b] = i_c
+                collider_state.diff_contact_input.is_valid[i_c, i_b] = 1
 
 
 @qd.func
@@ -5926,12 +5934,12 @@ def func_narrow_phase_convex_specializations(
     collider_config: qd.template(),
     errno: qd.Tensor,
 ):
-    _B = collider_state.active_buffer.shape[1]
+    _B = collider_state.active_links_idx.shape[1]
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
-        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs.shape[0])):
-            i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-            i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+        for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
+            i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+            i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
 
             if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.BOX:
                 func_plane_box_contact(
@@ -5989,26 +5997,26 @@ def func_narrow_phase_any_vs_terrain(
     if qd.static(collider_config.has_terrain):
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
-        _B = collider_state.active_buffer.shape[1]
-        max_broad_pairs = collider_state.broad_pairs.shape[0]
+        _B = collider_state.active_links_idx.shape[1]
+        max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
         n_threads = collider_state.prism.shape[1]
 
         # The top-level loops of a kernel run in order, so the reset costs no launch of its own
         for _ in range(1):
-            collider_state.work_queue.n_pairs[0] = 0
-            collider_state.work_queue.n_claimed[0] = 0
+            collider_state.work_queue.n_pairs_batch[0] = 0
+            collider_state.work_queue.n_claimed_batch[0] = 0
 
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_b, i_pair_ in qd.ndrange(_B, max_broad_pairs):
             if i_pair_ < collider_state.n_broad_pairs[i_b]:
-                i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-                i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+                i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+                i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
                     # The terrain is detected against the convex hull of the other geom, which would fill the cavities
                     # of a non-convex geom
                     if dyn_info.geoms.is_convex[i_ga]:
-                        i_work = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
-                        collider_state.work_queue.batch_idx[i_work] = i_b
+                        i_work = qd.atomic_add(collider_state.work_queue.n_pairs_batch[0], 1)
+                        collider_state.work_queue.env_idx[i_work] = i_b
                         collider_state.work_queue.geom_a[i_work] = i_ga
                         collider_state.work_queue.geom_b[i_work] = i_gb
                     else:
@@ -6021,7 +6029,7 @@ def func_narrow_phase_any_vs_terrain(
         )
         for i_flat in range(n_threads):
             tid = i_flat % BLOCK_DIM
-            n_queue = collider_state.work_queue.n_pairs[0]
+            n_queue = collider_state.work_queue.n_pairs_batch[0]
             # A block takes its first pair by its rank and the next ones from the counter, which spares an atomic to the
             # blocks a short queue leaves idle
             i_work = i_flat // BLOCK_DIM
@@ -6030,7 +6038,7 @@ def func_narrow_phase_any_vs_terrain(
                     # One claim per block, issued by its first lane
                     n_claimed = 0
                     if tid == 0:
-                        n_claimed = qd.atomic_add(collider_state.work_queue.n_claimed[0], 1)
+                        n_claimed = qd.atomic_add(collider_state.work_queue.n_claimed_batch[0], 1)
                     if qd.static(BLOCK_DIM > 1):
                         n_claimed = su.qd_block_shuffle(n_claimed, 0)
                     i_work = n_threads // BLOCK_DIM + n_claimed
@@ -6040,7 +6048,7 @@ def func_narrow_phase_any_vs_terrain(
                     collider_state.work_queue.geom_a[i_work],
                     collider_state.work_queue.geom_b[i_work],
                     i_flat,
-                    collider_state.work_queue.batch_idx[i_work],
+                    collider_state.work_queue.env_idx[i_work],
                     tid,
                     dyn_state,
                     collider_state,
@@ -6071,7 +6079,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
 ):
     if qd.static(collider_config.has_nonconvex_nonterrain):
         MAX_CONTACTS = qd.static(
-            collider_config.n_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
+            collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
         )
         # The pairs of an env are split over chunks, every pair detected by one block whose lanes split its work. Pair
         # costs span orders of magnitude, so the chunks outnumber the blocks the GPU holds at once 8 times, capped by
@@ -6079,8 +6087,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
         # which keeps the loaded chunks of envs with few pairs side by side.
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
-        _B = collider_state.active_buffer.shape[1]
-        max_broad_pairs = collider_state.broad_pairs.shape[0]
+        _B = collider_state.active_links_idx.shape[1]
+        max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
         n_chunks = qd.max(qd.min((8 * collider_config.gpu_cores // BLOCK_DIM + _B - 1) // _B, max_broad_pairs), 1)
         qd.loop_config(
             name="narrowphase_nonconvex",
@@ -6094,8 +6102,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
             i_chunk = i_blk // _B
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
-                i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
+                i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+                i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if (
                     not (dyn_info.geoms.is_convex[i_ga] and dyn_info.geoms.is_convex[i_gb])
                     and dyn_info.geoms.type[i_gb] != gs.GEOM_TYPE.TERRAIN
@@ -6123,7 +6131,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     )
 
                     # enable_multi_contact controls how many contacts the helper emits per pair (MAX_CONTACTS=1 vs
-                    # n_contacts_per_nonconvex_pair); the dispatch is unconditional so disabling multi-contact never
+                    # max_contacts_per_nonconvex_pair); the dispatch is unconditional so disabling multi-contact never
                     # drops collisions.
                     pos_a = dyn_state.geoms.pos[i_ga, i_b]
                     quat_a = dyn_state.geoms.quat[i_ga, i_b]
@@ -6144,7 +6152,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                             rbound_a_sq = delta_a.dot(delta_a)
                         if delta_b.dot(delta_b) > rbound_b_sq:
                             rbound_b_sq = delta_b.dot(delta_b)
-                    sd_center_ab = sdf.sdf_func_world_local(
+                    sdf_center_ab = sdf.sdf_func_world_local(
                         i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info
                     )
                     # Nested-only: A's center must lie inside B's local AABB. Adjacent shells share every
@@ -6156,19 +6164,19 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     # so the gate is stable in practice.
                     center_a_in_b = gu.qd_inv_transform_by_trans_quat(center_a_world, pos_b, quat_b)
                     is_nested = True
-                    for j in qd.static(range(3)):
+                    for i in qd.static(range(3)):
                         if (
-                            center_a_in_b[j] < rigid_info.geoms_init_AABB[i_gb, 0][j]
-                            or center_a_in_b[j] > rigid_info.geoms_init_AABB[i_gb, 7][j]
+                            center_a_in_b[i] < rigid_info.geoms_init_AABB[i_gb, 0][i]
+                            or center_a_in_b[i] > rigid_info.geoms_init_AABB[i_gb, 7][i]
                         ):
                             is_nested = False
                     if (
                         is_nested
                         and dyn_info.geoms.is_hollow[i_ga]
                         and dyn_info.geoms.is_hollow[i_gb]
-                        and qd.abs(sd_center_ab) < qd.sqrt(rbound_a_sq)
+                        and qd.abs(sdf_center_ab) < qd.sqrt(rbound_a_sq)
                         and rbound_a_sq > 0.25 * rbound_b_sq
-                        and sd_center_ab >= 0.0
+                        and sdf_center_ab >= 0.0
                     ):
                         is_shell_pair = True
                     if is_shell_pair and tid == 0:
@@ -6228,6 +6236,6 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                                 rigid_config,
                                 collider_config,
                                 block_dim=BLOCK_DIM,
-                                seeded=i_scan > 0,
+                                is_seeded=i_scan > 0,
                                 errno=errno,
                             )

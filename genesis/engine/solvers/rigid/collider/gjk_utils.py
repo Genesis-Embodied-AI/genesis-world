@@ -31,7 +31,7 @@ def func_ray_triangle_intersection(
     ray = ray_v2 - ray_v1
 
     # Signed volumes of the tetrahedrons formed by the ray and triangle edges
-    vols = gs.qd_vec3(0.0, 0.0, 0.0)
+    volumes = gs.qd_vec3(0.0, 0.0, 0.0)
     for i_edge in range(3):
         v1, v2 = gs.qd_vec3(0.0, 0.0, 0.0), gs.qd_vec3(0.0, 0.0, 0.0)
         if i_edge == 0:
@@ -40,9 +40,9 @@ def func_ray_triangle_intersection(
             v1, v2 = tri_v2 - ray_v1, tri_v3 - ray_v1
         elif i_edge == 2:
             v1, v2 = tri_v3 - ray_v1, tri_v1 - ray_v1
-        vols[i_edge] = func_det3(v1, v2, ray)
+        volumes[i_edge] = func_det3(v1, v2, ray)
 
-    return (vols >= 0.0).all() or (vols <= 0.0).all()
+    return (volumes >= 0.0).all() or (volumes <= 0.0).all()
 
 
 @qd.func
@@ -102,8 +102,8 @@ def func_point_triangle_intersection(
     # If any of the affine coordinates is negative, the point is outside the triangle
     if (lambda_ >= 0).all():
         # Check if the point predicted by the affine coordinates is equal to the point itself
-        pred = tri_v1 * lambda_[0] + tri_v2 * lambda_[1] + tri_v3 * lambda_[2]
-        diff = pred - point
+        point_pred = tri_v1 * lambda_[0] + tri_v2 * lambda_[1] + tri_v3 * lambda_[2]
+        diff = point_pred - point
         is_inside = diff.norm_sqr() < gjk_info.FLOAT_MIN_SQ[None]
 
     return is_inside
@@ -117,9 +117,9 @@ def func_point_plane_same_side(
     Check if the point is on the same side of the plane as the origin.
     """
     # Compute the normal of the plane
-    edge1 = plane_v2 - plane_v1
-    edge2 = plane_v3 - plane_v1
-    normal = edge1.cross(edge2)
+    edge_1 = plane_v2 - plane_v1
+    edge_2 = plane_v3 - plane_v1
+    normal = edge_1.cross(edge_2)
 
     diff1 = point - plane_v1
     dot1 = normal.dot(diff1)
@@ -138,7 +138,7 @@ def func_origin_tetra_intersection(
     """
     Check if the origin is inside the tetrahedron.
     """
-    flag = RETURN_CODE.SUCCESS
+    status = RETURN_CODE.SUCCESS
     for i_f in range(4):
         v1, v2, v3, v4 = tet_v1, tet_v2, tet_v3, tet_v4
         if i_f == 1:
@@ -147,10 +147,10 @@ def func_origin_tetra_intersection(
             v1, v2, v3, v4 = tet_v3, tet_v4, tet_v1, tet_v2
         elif i_f == 3:
             v1, v2, v3, v4 = tet_v4, tet_v1, tet_v2, tet_v3
-        flag = func_point_plane_same_side(v1, v2, v3, v4)
-        if flag == RETURN_CODE.FAIL:
+        status = func_point_plane_same_side(v1, v2, v3, v4)
+        if status == RETURN_CODE.FAIL:
             break
-    return flag
+    return status
 
 
 @qd.func
@@ -160,45 +160,45 @@ def func_project_origin_to_plane(
     """
     Project the origin onto the plane defined by the simplex vertices.
     """
-    point, flag = gs.qd_vec3(0, 0, 0), RETURN_CODE.SUCCESS
+    point, status = gs.qd_vec3(0, 0, 0), RETURN_CODE.SUCCESS
 
-    d21 = v2 - v1
-    d31 = v3 - v1
-    d32 = v3 - v2
+    edge_12 = v2 - v1
+    edge_13 = v3 - v1
+    edge_23 = v3 - v2
 
     for i_v in range(3):
         normal = gs.qd_vec3(0, 0, 0)
         v = gs.qd_vec3(0, 0, 0)
         if i_v == 0:
             # Normal = (v1 - v2) x (v3 - v2)
-            normal = d32.cross(d21)
+            normal = edge_23.cross(edge_12)
             v = v2
         elif i_v == 1:
             # Normal = (v2 - v1) x (v3 - v1)
-            normal = d21.cross(d31)
+            normal = edge_12.cross(edge_13)
             v = v1
         else:
             # Normal = (v1 - v3) x (v2 - v3)
-            normal = d31.cross(d32)
+            normal = edge_13.cross(edge_23)
             v = v3
         dot = normal.dot(v)
         normal_sq = normal.norm_sqr()
         if normal_sq == 0:
             # Zero normal, cannot project.
-            flag = RETURN_CODE.FAIL
+            status = RETURN_CODE.FAIL
             break
         elif normal_sq > gjk_info.FLOAT_MIN[None]:
             point = normal * (dot / normal_sq)
-            flag = RETURN_CODE.SUCCESS
+            status = RETURN_CODE.SUCCESS
             break
 
         # Last fallback if no valid normal was found
         if i_v == 2:
             # If the normal is still unreliable, cannot project.
             if normal_sq < gjk_info.FLOAT_MIN[None]:
-                flag = RETURN_CODE.FAIL
+                status = RETURN_CODE.FAIL
             else:
                 point = normal * (dot / normal_sq)
-                flag = RETURN_CODE.SUCCESS
+                status = RETURN_CODE.SUCCESS
 
-    return point, flag
+    return point, status

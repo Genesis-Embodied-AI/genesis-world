@@ -33,11 +33,11 @@ def func_capsule_capsule_contact(
 
     # Get capsule A parameters
     radius_a = dyn_info.geoms.data[i_ga][0]
-    halflength_a = 0.5 * dyn_info.geoms.data[i_ga][1]
+    half_length_a = 0.5 * dyn_info.geoms.data[i_ga][1]
 
     # Get capsule B parameters
     radius_b = dyn_info.geoms.data[i_gb][0]
-    halflength_b = 0.5 * dyn_info.geoms.data[i_gb][1]
+    half_length_b = 0.5 * dyn_info.geoms.data[i_gb][1]
 
     # Capsules are aligned along local Z-axis by convention
     local_z_unit = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
@@ -47,10 +47,10 @@ def func_capsule_capsule_contact(
     axis_b_unit = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute segment endpoints in world space
-    seg_a_v1 = pos_a - halflength_a * axis_a_unit
-    seg_a_v2 = pos_a + halflength_a * axis_a_unit
-    seg_b_v1 = pos_b - halflength_b * axis_b_unit
-    seg_b_v2 = pos_b + halflength_b * axis_b_unit
+    seg_a_v1 = pos_a - half_length_a * axis_a_unit
+    seg_a_v2 = pos_a + half_length_a * axis_a_unit
+    seg_b_v1 = pos_b - half_length_b * axis_b_unit
+    seg_b_v2 = pos_b + half_length_b * axis_b_unit
 
     closest_a, closest_b = utils.func_closest_points_on_segments(seg_a_v1, seg_a_v2, seg_b_v1, seg_b_v2, EPS)
 
@@ -179,15 +179,15 @@ def func_sphere_capsule_contact(
     # Caller guarantees sphere is i_ga and capsule is i_gb (geoms are sorted by ascending type).
     sphere_radius = dyn_info.geoms.data[i_ga][0]
     capsule_radius = dyn_info.geoms.data[i_gb][0]
-    capsule_halflength = 0.5 * dyn_info.geoms.data[i_gb][1]
+    capsule_half_length = 0.5 * dyn_info.geoms.data[i_gb][1]
 
     # Capsule is aligned along local Z-axis
     local_z_unit = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
     capsule_axis = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute capsule segment endpoints
-    v1 = pos_b - capsule_halflength * capsule_axis
-    v2 = pos_b + capsule_halflength * capsule_axis
+    v1 = pos_b - capsule_half_length * capsule_axis
+    v2 = pos_b + capsule_half_length * capsule_axis
 
     # Find closest point on capsule segment to sphere center
     # Using parametric form: v1 + t * (v2 - v1), t in [0, 1]
