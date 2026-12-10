@@ -35,7 +35,7 @@ PERTURBED = "perturbed"
 # The scratch of the link-pair contact pruning, read by the threads of the block running an environment
 PRUNING = "pruning"
 # The contact torque, solved when torsional or rolling friction is enabled
-CONTACT_TORQUE = "contact_torque"
+TORSIONAL_FRICTION = "torsional_friction"
 
 
 class ContactData(
@@ -62,7 +62,7 @@ class ContactData(
     torque: qd.Tensor = field(
         (float, 3),
         invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
-        labels=CONTACT_TORQUE,
+        labels=TORSIONAL_FRICTION,
     )
     link_a: qd.Tensor = field(int)
     link_b: qd.Tensor = field(int)

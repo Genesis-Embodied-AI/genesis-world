@@ -416,7 +416,7 @@ class Collider:
                 split_narrowphase=not self._use_split_narrowphase,
                 perturbed=not (self._use_split_narrowphase and not self._solver._options.enable_contact_patch),
                 pruning=not self.collider_config.has_prunable_contacts,
-                contact_torque=not config.enable_torsional_friction,
+                torsional_friction=not config.enable_torsional_friction,
             ),
             requires_grad=config.requires_grad,
         )

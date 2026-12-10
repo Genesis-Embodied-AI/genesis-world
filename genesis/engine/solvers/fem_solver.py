@@ -142,7 +142,7 @@ IMPLICIT = "implicit"
 # The rotation of the elements of the linear corotated model, and the fiber directions of the muscles under the
 # implicit solver.
 COROTATED = "corotated"
-MUSCLE_FIBERS = "muscle_fibers"
+MUSCLE = "muscle"
 # The gather of the element corners by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
 VERTEX_GATHER = "vertex_gather"
 
@@ -194,7 +194,7 @@ class FEMElementsMaterial(Data, kind=DataKind.SCRATCH, shape=(ELEMENTS, ENVS)):
     """
 
     rotation: qd.Tensor = field((float, (3, 3)), labels=COROTATED)
-    fiber_dir: qd.Tensor = field((float, 3), labels=MUSCLE_FIBERS)
+    fiber_dir: qd.Tensor = field((float, 3), labels=MUSCLE)
 
 
 class FEMVerticesEnergy(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
@@ -527,7 +527,7 @@ class FEMData(Data):
             unused = {
                 IMPLICIT: not is_implicit,
                 COROTATED: not config.has_linear_corotated,
-                MUSCLE_FIBERS: not (is_implicit and config.has_muscle),
+                MUSCLE: not (is_implicit and config.has_muscle),
                 VERTEX_GATHER: not config.enable_cooperative_kernels and not is_implicit,
             }
         super().__init__(

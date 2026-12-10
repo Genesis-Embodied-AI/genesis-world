@@ -331,12 +331,12 @@ FEM = "fem"
 RIGID = "rigid"
 FEM_PRESSURE = "fem_pressure"
 RIGID_VOLUME = "rigid_volume"
-TET_TABLES = "tet_tables"
+TET_CONTACT = "tet_contact"
 LINK_CONSTRAINTS = "link_constraints"
 HOST_SORT = "host_sort"
 DEVICE_SORT = "device_sort"
 LAGGED_FRICTION = "lagged_friction"
-CHAIN_SCRATCH = "chain_scratch"
+SCRATCH_CHAIN_STORAGE = "scratch_chain_storage"
 
 
 class SAPFEMVertices(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
@@ -530,8 +530,8 @@ class SAPState(Data, kind=DataKind.SCRATCH):
     rigid_hessian: qd.Tensor = field(float, shape=(MASS_BLOCK_ENTRIES, ENVS), labels=RIGID)
     # The dofs of the two kinematic chains of the contact each CPU thread takes, and their rows of L^-T J^T (see
     # func_link_point_delassus)
-    chains_dof: qd.Tensor = field(int, shape=(CHAIN_SLOTS,), labels=CHAIN_SCRATCH)
-    chains_w: qd.Tensor = field(float, shape=(3 * CHAIN_SLOTS,), labels=CHAIN_SCRATCH)
+    chains_dof: qd.Tensor = field(int, shape=(CHAIN_SLOTS,), labels=SCRATCH_CHAIN_STORAGE)
+    chains_w: qd.Tensor = field(float, shape=(3 * CHAIN_SLOTS,), labels=SCRATCH_CHAIN_STORAGE)
 
 
 class SAPLaggedFriction(Data, kind=DataKind.STATE):
@@ -554,8 +554,8 @@ class SAPInfo(Data, kind=DataKind.CONSTANT):
     rigid_volume_elems_geom_idx: qd.Tensor = field(int, shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
     rigid_pressure_gradient_rest: qd.Tensor = field((float, 3), shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
     # The edges of a tet cut by a plane, by the code of the vertices above it, and the vertices of the edges of a tet
-    marching_tets_edge_table: qd.Tensor = field((int, 4), shape=(len(MARCHING_TETS_EDGE_TABLE),), labels=TET_TABLES)
-    tet_edges: qd.Tensor = field((int, 2), shape=(len(TET_EDGES),), labels=TET_TABLES)
+    marching_tets_edge_table: qd.Tensor = field((int, 4), shape=(len(MARCHING_TETS_EDGE_TABLE),), labels=TET_CONTACT)
+    tet_edges: qd.Tensor = field((int, 2), shape=(len(TET_EDGES),), labels=TET_CONTACT)
     # Range of each chunk of the FEM vertices, and the first chunk of each entity
     chunks_vertex_start: qd.Tensor = field(int, shape=(VERTEX_CHUNKS,), labels=FEM)
     chunks_vertex_end: qd.Tensor = field(int, shape=(VERTEX_CHUNKS,), labels=FEM)
@@ -1684,12 +1684,12 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 rigid=not self.rigid_solver.is_active,
                 fem_pressure=not self._has_fem_pressure,
                 rigid_volume=not self._rigid_compliant,
-                tet_tables=not has_tet_tables,
+                tet_contact=not has_tet_tables,
                 link_constraints=not has_link_constraints,
                 host_sort=is_device_sort,
                 device_sort=not is_device_sort,
                 lagged_friction=not self._enable_lagged_friction,
-                chain_scratch=chain_storage != ChainStorage.SCRATCH,
+                scratch_chain_storage=chain_storage != ChainStorage.SCRATCH,
             ),
         )
         self.sap_state, self.sap_info = self.sap_data.sap_state, self.sap_data.sap_info
