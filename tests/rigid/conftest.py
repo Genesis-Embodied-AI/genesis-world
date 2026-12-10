@@ -1411,7 +1411,7 @@ def merged_arm_hand_models():
         _arm_tip(wb)
         if free_box_position == "last":
             _free_box(wb)
-        return mjcf
+        return ET.tostring(mjcf, encoding="unicode")
 
     mono_mjcf = ET.Element("mujoco")
     mono_a2, mono_tip = _arm_tip(ET.SubElement(mono_mjcf, "worldbody"))
@@ -1422,11 +1422,11 @@ def merged_arm_hand_models():
     hand_mjcf = ET.Element("mujoco")
     _palm(ET.SubElement(hand_mjcf, "worldbody"), is_root=True)
     return (
-        mono_mjcf,
+        ET.tostring(mono_mjcf, encoding="unicode"),
         _arm_model(free_box_position=None),
         _arm_model(free_box_position="last"),
         _arm_model(free_box_position="first"),
-        hand_mjcf,
+        ET.tostring(hand_mjcf, encoding="unicode"),
     )
 
 
@@ -1470,7 +1470,7 @@ def spring_double_pendulum():
     lower = ET.SubElement(upper, "body", name="arm_lower", pos="0.2 0 0")
     ET.SubElement(lower, "joint", name="elbow", type="hinge", axis="0 1 0", stiffness="20.0", damping="0")
     ET.SubElement(lower, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", density="1000")
-    return mjcf
+    return ET.tostring(mjcf, encoding="unicode")
 
 
 @pytest.fixture(scope="session")

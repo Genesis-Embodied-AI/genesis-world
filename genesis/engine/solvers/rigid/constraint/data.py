@@ -119,6 +119,10 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     inertia: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE_ROWS)
     improved: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=COOPERATIVE_ROWS)
     ls_improvement: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE_ROWS)
+    # Whether the island's Cholesky factor in nt_H carries a nonzero diagonal shift, so the next incremental iteration
+    # rebuilds from the unshifted Hessian instead of downdating a shifted factor (solver.py) and the adjoint solve
+    # refines out the shift (backward.py).
+    is_factor_shifted: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE_ROWS, NEWTON))
 
 
 class ConstraintState(Data, kind=DataKind.SCRATCH):

@@ -400,10 +400,10 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("model_names", [("spring_double_pendulum", "implicit_inertial_origin_chain")])
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.approximate_implicitfast])
-def test_energy_analytical_and_conservation(xml_paths, show_viewer, tol, integrator):
-    spring_double_pendulum, implicit_inertial_origin_chain = xml_paths
+def test_energy_analytical_and_conservation(
+    spring_double_pendulum, implicit_inertial_origin_chain, show_viewer, tol, integrator
+):
     g = 9.81
     dt = 0.001
     h0 = 0.5
@@ -904,6 +904,8 @@ def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer,
         force = chain.get_dofs_force()
         force_scale = force.abs().amax(dim=-1, keepdim=True).clamp(min=1.0)
         assert_allclose(chain.get_dofs_velocity(), vel_prev + DT * acc, tol=tol)
+        # Pinned to ~3.4x the worst measured fp32 Newton residual (2.95e-3 on GPU convex, <5e-4 elsewhere) at default
+        # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
         assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
         assert (chain.links[-1].get_pos()[:, 2] >= TIP_HALF_Z - 1e-3).all()
 
@@ -1072,7 +1074,6 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("model_names", ["merged_arm_hand_models"])
 @pytest.mark.parametrize(
     "box_position, n_envs",
     [
@@ -1083,12 +1084,12 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         ("inside_target", 2),
     ],
 )
-def test_merged_vs_attached_entities_consistency(xml_paths, box_position, n_envs, show_viewer, tol):
+def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
     # A tree merged across several entities by attach() - a hand on the arm tip, a second chained onto that hand's
     # palm, a third on another branch - has the same mass matrix, LTDL factor, and one-step dynamics as the single
     # equivalent entity, and a free body stays block-diagonal from it. Layouts interleaving the free body's DOFs
     # inside the merged block ('between', 'inside', 'inside_target') make attach() raise their cause-specific error.
-    mono_xml, arm_xml, arm_box_last_xml, arm_box_first_xml, hand_xml = xml_paths
+    mono_xml, arm_xml, arm_box_last_xml, arm_box_first_xml, hand_xml = merged_arm_hand_models
     arm_xml_by_box_position = {
         "after": arm_xml,
         "between": arm_xml,

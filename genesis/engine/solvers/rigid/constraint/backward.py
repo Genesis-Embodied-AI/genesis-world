@@ -97,6 +97,53 @@ def func_solve_adjoint_u_cg_batch(
             constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
 
 
+@qd.func
+def func_solve_adjoint_u_newton_batch(
+    i_b: int,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Solve A u = g for env i_b using the forward's per-island Cholesky factor, refining out any diagonal shift."""
+    n_dofs = constraint_state.bw_u.shape[0]
+    has_shifted_factor = False
+    for i_island in range(constraint_state.island.n_islands[i_b]):
+        if constraint_state.island.is_factor_shifted[i_island, i_b]:
+            has_shifted_factor = True
+
+    g_norm_sq = gs.qd_float(0.0)
+    for i_d in range(n_dofs):
+        g_i = constraint_state.dL_dqacc[i_d, i_b]
+        constraint_state.bw_r[i_d, i_b] = g_i
+        g_norm_sq = g_norm_sq + g_i * g_i
+
+    # When no island required a diagonal shift, one solve of L L^T u = g is exact and exits on iteration 0. When a
+    # pivot cancelled and L factors H + shift * diag(H), proximal-point refinement u <- u + (L L^T)^-1 (g - A u)
+    # against the exact unregularized active-set Hessian A = M + J^T D J removes the shift bias on every resolved mode.
+    res_target = g_norm_sq * rigid_info.EPS[None] * rigid_info.EPS[None]
+    n_iters = qd.max(rigid_info.iterations[None], 1) if has_shifted_factor else 1
+    for i_iter in range(n_iters):
+        for i_island in range(constraint_state.island.n_islands[i_b]):
+            solver.func_cholesky_solve_batch(
+                i_b, i_island, constraint_state.bw_r, constraint_state.bw_p, constraint_state, rigid_config
+            )
+        for i_d in range(n_dofs):
+            constraint_state.bw_u[i_d, i_b] = constraint_state.bw_u[i_d, i_b] + constraint_state.bw_p[i_d, i_b]
+        if not has_shifted_factor or i_iter + 1 >= n_iters:
+            break
+        for i_d in range(n_dofs):
+            constraint_state.bw_p[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
+        func_matvec_Ap(i_b, constraint_state, dyn_info, rigid_info)
+        r_norm_sq = gs.qd_float(0.0)
+        for i_d in range(n_dofs):
+            r_i = constraint_state.dL_dqacc[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
+            constraint_state.bw_r[i_d, i_b] = r_i
+            r_norm_sq = r_norm_sq + r_i * r_i
+        if r_norm_sq <= res_target:
+            break
+
+
 @qd.kernel(fastcache=True)
 def kernel_solve_adjoint_u(
     constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
@@ -137,12 +184,7 @@ def kernel_solve_adjoint_u(
                 # directly and never touches nt_H.
                 func_solve_adjoint_u_cg_batch(i_b, constraint_state, dyn_info, rigid_info)
             else:
-                # Reuse the forward's Cholesky factor A = L L^T through the forward's own solve, which reads L per
-                # island where the per-island factor wrote it (see func_cholesky_solve_batch).
-                for i_island in range(constraint_state.island.n_islands[i_b]):
-                    solver.func_cholesky_solve_batch(
-                        i_b, i_island, constraint_state.dL_dqacc, constraint_state.bw_u, constraint_state, rigid_config
-                    )
+                func_solve_adjoint_u_newton_batch(i_b, constraint_state, dyn_info, rigid_info, rigid_config)
     else:
         # CG solver for A * u = g (parallelized over the batch dimension).
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))

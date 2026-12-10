@@ -3086,6 +3086,8 @@ def func_island_assemble_factor_solve_tiled(
         # nt_H so a caller that reads L from nt_H instead of re-factoring (the monolith's incremental rank-1
         # iterations, see func_cholesky_solve_batch) finds it there.
         if write_L:
+            if tid == 0:
+                constraint_state.island.is_factor_shifted[i_island, i_b] = diag_shift > 0.0
             i_r = tid
             while i_r < n:
                 i_d = i_r
@@ -3118,13 +3120,15 @@ def func_island_assemble_factor_solve_tiled(
                     if tid == 0:
                         func_hessian_direct_batch(i_b, i_island, constraint_state, rigid_info, rigid_config)
                     qd.simt.block.sync()
-                    i_d_local = tid
-                    while i_d_local < n:
-                        i_d = func_list_item(
-                            constraint_state.island.dof_id, dof_base + i_d_local, dof_base, dof_range, i_b
-                        )
-                        constraint_state.nt_H[i_b, i_d, i_d] = constraint_state.nt_H[i_b, i_d, i_d] * (1.0 + diag_shift)
-                        i_d_local = i_d_local + T
+                    for i_blk in range(N_BLOCKS):
+                        i_d_local = i_blk * T + tid
+                        if i_d_local < n:
+                            i_d = func_list_item(
+                                constraint_state.island.dof_id, dof_base + i_d_local, dof_base, dof_range, i_b
+                            )
+                            constraint_state.nt_H[i_b, i_d, i_d] = constraint_state.nt_H[i_b, i_d, i_d] * (
+                                1.0 + diag_shift
+                            )
                     qd.simt.block.sync()
                 is_indefinite = False
                 for k_blk in range(N_BLOCKS):
@@ -3217,6 +3221,8 @@ def func_island_assemble_factor_solve_tiled(
                         diag_shift = diag_shift * SHIFT_GROWTH
                 else:
                     is_factored = True
+        if tid == 0:
+            constraint_state.island.is_factor_shifted[i_island, i_b] = diag_shift > 0.0
         qd.simt.block.sync()
 
         # Triangular solve L L^T x = grad -> Mgrad, reading L from nt_H. Mgrad is the working vector (no shared tile,
@@ -3844,6 +3850,7 @@ def func_hessian_and_cholesky_factor_direct_island(
                 diag_shift = SHIFT_BASE * gs.qd_float(n) * EPS
             else:
                 diag_shift = diag_shift * SHIFT_GROWTH
+    constraint_state.island.is_factor_shifted[i_island, i_b] = diag_shift > 0.0
 
 
 @qd.func
@@ -4394,7 +4401,8 @@ def func_factor_island_incremental_or_direct(
             sum_span_sq = sum_span_sq + row_span**2
         n_passes = (n_changed + rigid_config.hessian_rank_update_batch - 1) // rigid_config.hessian_rank_update_batch
         need_rebuild = (
-            gs.qd_float(n_changed + n_passes + qd.static(2 * rigid_config.rows_per_contact + 1) * cone_passes)
+            constraint_state.island.is_factor_shifted[i_island, i_b] != 0
+            or gs.qd_float(n_changed + n_passes + qd.static(2 * rigid_config.rows_per_contact + 1) * cone_passes)
             * sum_span
             > 2.0 * sum_span_sq
         )
@@ -4434,11 +4442,19 @@ def func_hessian_and_cholesky_factor_incremental_batch(
         func_hessian_and_cholesky_factor_direct_batch(i_b, constraint_state, rigid_info, rigid_config)
     elif qd.static(rigid_config.is_single_island):
         # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
-        # taking a dof count the compiler knows.
+        # taking a dof count the compiler knows. A shifted factor rebuilds from the unshifted Hessian once anything
+        # changes so stale diagonal damping cannot persist across iterations.
         func_build_changed_constraint_list(i_b, constraint_state)
-        is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_batch(
-            i_b, constraint_state, rigid_info, rigid_config
+        is_degenerated = (
+            constraint_state.island.is_factor_shifted[0, i_b] != 0 and constraint_state.incr_n_changed[i_b] > 0
         )
+        if qd.static(rigid_config.enable_elliptic_friction):
+            if constraint_state.island.is_factor_shifted[0, i_b] != 0:
+                is_degenerated = True
+        if not is_degenerated:
+            is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_batch(
+                i_b, constraint_state, rigid_info, rigid_config
+            )
         # The active-set update above maintains the per-row J^T D J of the flipped rows; the coupled middle-zone cone
         # block varies with the residual each iteration, so it rides the same factor via its block update here. Only
         # the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above).
@@ -4448,13 +4464,16 @@ def func_hessian_and_cholesky_factor_incremental_batch(
                     is_degenerated = True
     else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
-        # dof list, then of its middle-zone cone blocks, refactored directly where a downdate went indefinite, however
-        # many islands the env holds. An island standing still keeps its factor (see improved in IslandState).
+        # dof list, then of its middle-zone cone blocks, refactored directly where a downdate went indefinite or where
+        # the prior factor carried a diagonal shift, however many islands the env holds. An island standing still keeps
+        # its factor (see improved in IslandState).
         for i_island in range(constraint_state.island.n_islands[i_b]):
             if constraint_state.island.improved[i_island, i_b]:
-                is_island_degenerated = func_factor_island_incremental_batch(
-                    i_b, i_island, constraint_state, rigid_info, rigid_config
-                )
+                is_island_degenerated = constraint_state.island.is_factor_shifted[i_island, i_b] != 0
+                if not is_island_degenerated:
+                    is_island_degenerated = func_factor_island_incremental_batch(
+                        i_b, i_island, constraint_state, rigid_info, rigid_config
+                    )
                 if qd.static(rigid_config.enable_elliptic_friction):
                     if not is_island_degenerated:
                         is_island_degenerated = func_cone_rank_update_island(
