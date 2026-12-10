@@ -608,7 +608,7 @@ def func_update_geoms_link(
 
     Under force_update_all_geoms every geom of the link is placed instead, the fixed ones and those of the variants the
     env holds inactive included, for the link poses imposed from outside the step (build, setters). The verts follow
-    lazily (see verts_updated).
+    lazily (see is_verts_updated).
     """
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_g_start = dyn_info.links.geom_start[I_l]
@@ -631,7 +631,7 @@ def func_update_geoms_link(
                     dyn_state.links.pos[i_l, i_b],
                     dyn_state.links.quat[i_l, i_b],
                 )
-                dyn_state.geoms.verts_updated[i_g, i_b] = False
+                dyn_state.geoms.is_verts_updated[i_g, i_b] = False
                 func_update_geom_aabb(i_g, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms)
 
 
@@ -676,7 +676,7 @@ def func_update_geoms(
     qd.loop_config(
         name="update_cartesian_space_geoms", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     )
-    for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.verts_updated))):
+    for i_g, i_b in qd.ndrange(*dyn_state.geoms.pos.shape, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         i_l = dyn_info.geoms.link_idx[i_g]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         # A geom outside the range of its link, or of its entity once forced, is of a variant the env holds inactive, or
@@ -695,7 +695,7 @@ def func_update_geoms(
                 dyn_state.links.pos[i_l, i_b],
                 dyn_state.links.quat[i_l, i_b],
             )
-            dyn_state.geoms.verts_updated[i_g, i_b] = False
+            dyn_state.geoms.is_verts_updated[i_g, i_b] = False
             if qd.static(not is_backward):
                 func_update_geom_aabb(i_g, i_b, dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms)
 
@@ -936,19 +936,19 @@ def kernel_update_verts_for_geoms(
     geoms_idx: qd.types.ndarray(), dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()
 ):
     n_geoms = geoms_idx.shape[0]
-    _B = dyn_state.geoms.verts_updated.shape[1]
+    _B = dyn_state.geoms.is_verts_updated.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g_, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.verts_updated))):
+    for i_g_, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         i_g = geoms_idx[i_g_]
         func_update_verts_for_geom(i_g, i_b, dyn_state, dyn_info, rigid_config)
 
 
 @qd.func
 def func_update_verts_for_geom(i_g: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()):
-    _B = dyn_state.geoms.verts_updated.shape[1]
+    _B = dyn_state.geoms.is_verts_updated.shape[1]
 
-    if not dyn_state.geoms.verts_updated[i_g, i_b]:
+    if not dyn_state.geoms.is_verts_updated[i_g, i_b]:
         i_v_start = dyn_info.geoms.vert_start[i_g]
         if dyn_info.verts.is_fixed[i_v_start]:
             # The single copy of the vertices of a fixed geom comes from an env carrying its heterogeneous variant, the
@@ -964,14 +964,14 @@ def func_update_verts_for_geom(i_g: int, i_b: int, dyn_state: DynState, dyn_info
                         dyn_info.verts.init_pos[i_v], dyn_state.geoms.pos[i_g, i_b], dyn_state.geoms.quat[i_g, i_b]
                     )
                 for j_b in range(_B):
-                    dyn_state.geoms.verts_updated[i_g, j_b] = True
+                    dyn_state.geoms.is_verts_updated[i_g, j_b] = True
         else:
             for i_v in range(i_v_start, dyn_info.geoms.vert_end[i_g]):
                 i_v_state = dyn_info.verts.verts_state_idx[i_v]
                 dyn_state.free_verts.pos[i_v_state, i_b] = gu.qd_transform_by_trans_quat(
                     dyn_info.verts.init_pos[i_v], dyn_state.geoms.pos[i_g, i_b], dyn_state.geoms.quat[i_g, i_b]
                 )
-            dyn_state.geoms.verts_updated[i_g, i_b] = True
+            dyn_state.geoms.is_verts_updated[i_g, i_b] = True
 
 
 @qd.func
@@ -979,7 +979,7 @@ def func_update_all_verts(dyn_state: DynState, dyn_info: DynInfo, rigid_config: 
     n_geoms, _B = dyn_state.geoms.pos.shape
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.verts_updated))):
+    for i_g, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         func_update_verts_for_geom(i_g, i_b, dyn_state, dyn_info, rigid_config)
 
 

@@ -381,7 +381,7 @@ class GeomsState(Data, kind=DataKind.DERIVED, shape=(GEOMS, ENVS)):
     quat: qd.Tensor = field((float, 4), grad=True)
     aabb_min: qd.Tensor = field((float, 3))
     aabb_max: qd.Tensor = field((float, 3))
-    verts_updated: qd.Tensor = field(bool)
+    is_verts_updated: qd.Tensor = field(bool)
     is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
     friction_ratio: qd.Tensor = field(float, kind=DataKind.INFO)
 
