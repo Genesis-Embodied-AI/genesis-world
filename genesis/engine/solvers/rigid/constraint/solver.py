@@ -3025,7 +3025,7 @@ def func_island_assemble_factor_solve_tiled(
                 l_diag = gs.qd_float(1.0)
                 if tid < k_n:
                     l_diag = sh_L[k_tile_row + tid, tid]
-                is_lane_indefinite = tid < k_n and not (l_diag > 0.0 and l_diag * l_diag > pivot_tol)
+                is_lane_indefinite = tid < k_n and not (l_diag > 0.0 and l_diag**2 > pivot_tol)
                 is_indefinite = qd.simt.subgroup.any_true_tiled(is_lane_indefinite, LOG2_T) != 0
                 if is_indefinite:
                     break
@@ -3203,7 +3203,7 @@ def func_island_assemble_factor_solve_tiled(
                             )
                             constraint_state.nt_H[i_b, k_d_row, k_d_col] = L_kk.r[j]
                     l_diag = constraint_state.nt_H[i_b, k_d_row, k_d_row]
-                    if not (l_diag > 0.0 and l_diag * l_diag > pivot_tol):
+                    if not (l_diag > 0.0 and l_diag**2 > pivot_tol):
                         is_lane_indefinite = True
                 is_indefinite = qd.simt.subgroup.any_true_tiled(is_lane_indefinite, LOG2_T) != 0
                 if is_indefinite:
