@@ -960,6 +960,8 @@ class Particle(_OrdinalIndex):
         if self.links is None:
             return self._resolve_ordinals(len(particles_pos), "particle")
         links_shared, links_selected = self.links.resolve(), self.link.resolve()
+        if not links_shared:
+            gs.raise_exception("The links that share the particles select no link.")
         links_unshared = [link.name for link in links_selected if link not in links_shared]
         if links_unshared:
             gs.raise_exception(f"The links {links_unshared} are none of the links that share the particles.")
