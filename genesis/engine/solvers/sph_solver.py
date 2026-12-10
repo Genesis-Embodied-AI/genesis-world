@@ -70,10 +70,10 @@ class SPHParticlesInfo(ParticlesInfo):
     """
     Model parameters of the smoothed particle hydrodynamics (SPH) particles, one value per particle.
 
-    `rho` is the rest density, `mu` the viscosity and `surface_tension` the surface tension coefficient, in N/m.
+    `rho0` is the rest density, `mu` the viscosity and `surface_tension` the surface tension coefficient, in N/m.
     """
 
-    rho: qd.Tensor = field(float)
+    rho0: qd.Tensor = field(float)
     mu: qd.Tensor = field(float)
     surface_tension: qd.Tensor = field(float)
 
@@ -226,10 +226,10 @@ class SPHSolver(ParticleSolver):
         self._support_radius = options._support_radius
 
         # DFSPH parameters
-        self._max_divergence_err = options.max_divergence_error
-        self._max_density_err_percent = options.max_density_error_percent
-        self._max_divergence_iters = options.max_divergence_solver_iterations
-        self._max_density_iters = options.max_density_solver_iterations
+        self._max_divergence_error = options.max_divergence_error
+        self._max_density_error_percent = options.max_density_error_percent
+        self._max_divergence_solver_iterations = options.max_divergence_solver_iterations
+        self._max_density_solver_iterations = options.max_density_solver_iterations
 
         # The samplers place one particle per cube of the particle size, the spacing over which the kernel sums to one
         self._particle_volume = self._particle_size**3
@@ -269,8 +269,8 @@ class SPHSolver(ParticleSolver):
             # TODO: Support per-particle density
             # The rest density the incompressibility solves target, that of the first particle as the particles store it
             rho0 = float(gs.np_float(self._entities[0].material.rho))
-            density_err_tol = self._max_density_err_percent * 0.01 * rho0
-            divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_err * 0.01 * rho0
+            density_err_tol = self._max_density_error_percent * 0.01 * rho0
+            divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * rho0
             if is_deterministic:
                 # The lowest bin resolves 2^-20 of the lowest tolerance, the bins 2^32 apart (see ExactSums)
                 exp_min = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
@@ -397,7 +397,7 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     # ------------------------------------------------------------------------------------
 
     def _solve_incompressibility(self, solve_density: bool) -> None:
-        max_iters = self._max_density_iters if solve_density else self._max_divergence_iters
+        max_iters = self._max_density_solver_iterations if solve_density else self._max_divergence_solver_iterations
 
         kernel_solve_incompressibility(
             max_iters,
@@ -621,8 +621,10 @@ def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), e
         for i_edge in qd.static(range(3)):
             end_1 = corner_1 if i_edge == 0 else (corner_2 if i_edge == 1 else corner_3)
             end_2 = corner_2 if i_edge == 0 else (corner_3 if i_edge == 1 else corner_1)
-            t = qd.min(qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0)
-            dist = qd.min(dist, (pos - end_1 - t * (end_2 - end_1)).norm())
+            edge_param = qd.min(
+                qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0
+            )
+            dist = qd.min(dist, (pos - end_1 - edge_param * (end_2 - end_1)).norm())
     return dist
 
 
@@ -774,15 +776,15 @@ def func_for_all_neighbors(
         dist_cell = qd.select(
             n_cells < 3, 0.0, qd.select(offset == 0, dist_lower, qd.select(offset == 2, dist_upper, 0.0))
         )
-        n_particles_slot = 0
+        slot_size = 0
         j_p_start = 0
         if dist_cell.norm_sqr() < support_radius_sq:
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
             j_p_start = sph_state.hash_grid.slot_start[i_s, i_b]
-            n_particles_slot = sph_state.hash_grid.slot_size[i_s, i_b]
-        for i_chunk_ in range((n_particles_slot + n_lanes - 1) // n_lanes):
+            slot_size = sph_state.hash_grid.slot_size[i_s, i_b]
+        for i_chunk_ in range((slot_size + n_lanes - 1) // n_lanes):
             j_p_ = j_p_start + i_chunk_ * n_lanes + i_lane
-            if j_p_ < j_p_start + n_particles_slot:
+            if j_p_ < j_p_start + slot_size:
                 offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_b]
                 if i_p_ != j_p_ and offset_ij.norm() < sph_info.support_radius[None]:
                     task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
@@ -790,7 +792,7 @@ def func_for_all_neighbors(
 
 @qd.func
 def func_copy_particle(i_p_src: int, i_p_dst: int, i_b: int, particles_src: SPHParticles, particles_dst: SPHParticles):
-    """Copy the dynamic state of a particle between its original and sorted positions, its activity aside."""
+    """Copy the dynamic state of a particle onto a slot of the same environment, its activity aside."""
     particles_dst.pos[i_p_dst, i_b] = particles_src.pos[i_p_src, i_b]
     particles_dst.vel[i_p_dst, i_b] = particles_src.vel[i_p_src, i_b]
     particles_dst.acc[i_p_dst, i_b] = particles_src.acc[i_p_src, i_b]
@@ -882,10 +884,7 @@ def kernel_compute_non_pressure_forces(
     N_LANES = qd.static(2**sph_config.log2_neighbor_lanes)
     n_particles, n_envs = sph_state.particles_reordered.pos.shape
     # The environments run fastest, as the arrays keep them innermost
-    for i_flat in range(n_envs * n_particles * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES % n_envs
-        i_p_ = i_flat // (N_LANES * n_envs)
+    for i_p_, i_b, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
         # The parameters of the particle, read once for all its neighbors
         i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
@@ -971,10 +970,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
     N_LANES = qd.static(2**sph_config.log2_neighbor_lanes)
     n_particles, n_envs = sph_state.particles_reordered.pos.shape
     # The environments run fastest, as the arrays keep them innermost
-    for i_flat in range(n_envs * n_particles * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES % n_envs
-        i_p_ = i_flat // (N_LANES * n_envs)
+    for i_p_, i_b, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         is_active = sph_state.particles_reordered.is_active[i_p_, i_b]
         # The color gradient is the sum of the kernel gradients that the DFSPH factor takes
         ret = qd.Struct(
@@ -1001,7 +997,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             # The particle itself weighs into its density by the kernel at distance 0
             w_self = func_cubic_kernel(0.0, sph_info.support_radius[None], sph_info.kernel_norm[None])
-            rho0 = sph_info.particles.rho[i_p]
+            rho0 = sph_info.particles.rho0[i_p]
             rho = (sph_info.particle_volume[None] * w_self + wall_volume + ret.density) * rho0
             sph_state.particles_reordered.rho[i_p_, i_b] = rho
             sph_state.particles_normal_reordered[i_p_, i_b] = wall_volume_grad + ret.normal
@@ -1077,12 +1073,9 @@ def func_compute_density_rate(
     N_LANES = qd.static(2**sph_config.log2_neighbor_lanes)
     n_particles, n_envs = sph_state.particles_reordered.pos.shape
     # The environments run fastest, as the arrays keep them innermost
-    for i_flat in range(n_envs * n_particles * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES % n_envs
-        i_p_ = i_flat // (N_LANES * n_envs)
+    for i_p_, i_b, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         # The pass counter advances here, where no thread reads it (see func_update_convergence)
-        if i_flat == 0:
+        if i_p_ == 0 and i_b == 0 and i_lane == 0:
             sph_state.solve_loop.n_passes[None] = sph_state.solve_loop.n_passes[None] + 1
         is_in_solve = sph_state.envs_solve.is_solving[i_b] and sph_state.particles_reordered.is_active[i_p_, i_b]
         ret = qd.Struct(drho=gs.qd_float(0.0), n_neighbors=0)
@@ -1138,7 +1131,7 @@ def func_store_density_error(
     drho_rate = neighbors_drho + sph_state.particles_reordered.vel[i_p_, i_b].dot(wall_volume_grad)
     if qd.static(sph_config.has_boundary):
         drho_rate = drho_rate - sph_state.boundary.vel_flux[i_p, i_b]
-    rho0 = sph_info.particles.rho[i_p]
+    rho0 = sph_info.particles.rho0[i_p]
     err = gs.qd_float(0.0)
     if qd.static(solve_density):
         drho = sph_state.particles_reordered.rho[i_p_, i_b] / rho0 + sph_info.substep_dt[None] * drho_rate
@@ -1201,7 +1194,7 @@ def kernel_predict_velocity(sph_state: SPHState, sph_info: SPHInfo):
             ] * (1.0 / dt**2)
 
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
-            rho0 = sph_info.particles.rho[i_p]
+            rho0 = sph_info.particles.rho0[i_p]
             pressure = sph_info.warm_start_scale[None] * sph_state.particles_reordered.p[i_p_, i_b]
             sph_state.particles_reordered.p[i_p_, i_b] = pressure
             sph_state.particles_k_reordered[i_p_, i_b] = -pressure / rho0
@@ -1246,13 +1239,10 @@ def func_solver_iteration(
     N_LANES = qd.static(2**sph_config.log2_neighbor_lanes)
     n_particles, n_envs = sph_state.particles_reordered.pos.shape
     # The environments run fastest, as the arrays keep them innermost
-    for i_flat in range(n_envs * n_particles * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES % n_envs
-        i_p_ = i_flat // (N_LANES * n_envs)
+    for i_p_, i_b, i_lane in qd.ndrange(n_particles, n_envs, N_LANES):
         # Every thread reads the pass counter and one thread clears the loop flag, which spares the pass the launches of
         # serial statements (see func_update_convergence).
-        if i_flat == 0:
+        if i_p_ == 0 and i_b == 0 and i_lane == 0:
             sph_state.solve_loop.is_looping[()] = 0
         is_warm_start = False
         if qd.static(solve_density):
@@ -1322,7 +1312,7 @@ def func_solver_iteration(
                 # pressure field that enforces incompressibility. The warm start applies the pressure as it stands (see
                 # kernel_predict_velocity).
                 if not is_warm_start:
-                    rho0 = sph_info.particles.rho[i_p]
+                    rho0 = sph_info.particles.rho0[i_p]
                     sph_state.particles_reordered.p[i_p_, i_b] = (
                         sph_state.particles_reordered.p[i_p_, i_b] - kappa_i * rho0
                     )
@@ -1423,7 +1413,7 @@ def kernel_add_particles(
 
     for i_p_ in range(pos.shape[0]):
         i_p = i_p_ + i_p_start
-        sph_info.particles.rho[i_p] = rho
+        sph_info.particles.rho0[i_p] = rho
         sph_info.particles.mu[i_p] = mu
         sph_info.particles.surface_tension[i_p] = surface_tension
         sph_info.particles.mass[i_p] = sph_info.particle_volume[None] * rho
