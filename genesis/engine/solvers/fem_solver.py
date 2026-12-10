@@ -93,11 +93,11 @@ if TYPE_CHECKING:
 
 # The most clusters an entity splits into, which bounds the size of its coarse matrix, the fewest vertices a cluster
 # holds, and the most clusters of a scene beyond one per entity (see 'FEMSolver.build'). The coarse matrices of an
-# environment then hold at most 36 * MAX_CLUSTERS_ENTITY * MAX_CLUSTERS_SCENE single precision entries, 18 KiB, a small
+# environment then hold at most 36 * MAX_ENTITY_CLUSTERS * MAX_SCENE_CLUSTERS single precision entries, 18 KiB, a small
 # share of the memory of an environment whatever the number of entities.
-MAX_CLUSTERS_ENTITY = 8
-MIN_VERTICES_CLUSTER = 64
-MAX_CLUSTERS_SCENE = 16
+MAX_ENTITY_CLUSTERS = 8
+MIN_CLUSTER_VERTICES = 64
+MAX_SCENE_CLUSTERS = 16
 
 # Default threshold of the PCG solves of a forward simulation on their squared residual relative to its initial one, by
 # precision (see FEMOptions)
@@ -143,7 +143,7 @@ IMPLICIT = "implicit"
 # implicit solver.
 COROTATED = "corotated"
 MUSCLE = "muscle"
-# The gather of the element corners by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
+# The corners of the elements gathered by vertex, which the GPU kernels walk (see 'vertices_corners_idx')
 VERTEX_GATHER = "vertex_gather"
 
 
@@ -215,7 +215,7 @@ class FEMVerticesSolve(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
 
     `diag3x3` is the diagonal 3-by-3 block of the Hessian, `prec` its inverse, the block Jacobi preconditioner, `x`
     the solution, `r` the residual, `z` the preconditioned residual, `p` the search direction, `Ap` the product of the
-    Hessian with it, and `x_prev` the position the line search starts from.
+    Hessian with it, and `pos_prev` the position the line search starts from.
     """
 
     diag3x3: qd.Tensor = field((float, (3, 3)))
@@ -225,7 +225,7 @@ class FEMVerticesSolve(Data, kind=DataKind.SCRATCH, shape=(VERTICES, ENVS)):
     z: qd.Tensor = field((float, 3))
     p: qd.Tensor = field((float, 3))
     Ap: qd.Tensor = field((float, 3))
-    x_prev: qd.Tensor = field((float, 3))
+    pos_prev: qd.Tensor = field((float, 3))
 
 
 class FEMEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
@@ -283,9 +283,9 @@ class FEMSolveLoops(Data, kind=DataKind.SCRATCH, shape=()):
     n_newton_left: qd.Tensor = field(int)
     n_pcg_left: qd.Tensor = field(int)
     n_linesearch_left: qd.Tensor = field(int)
-    newton_counter: qd.Tensor = field(qd.i32, ndarray=True)
-    pcg_counter: qd.Tensor = field(qd.i32, ndarray=True)
-    linesearch_counter: qd.Tensor = field(qd.i32, ndarray=True)
+    is_newton_looping: qd.Tensor = field(qd.i32, ndarray=True)
+    is_pcg_looping: qd.Tensor = field(qd.i32, ndarray=True)
+    is_linesearch_looping: qd.Tensor = field(qd.i32, ndarray=True)
 
 
 class FEMState(Data, kind=DataKind.STATE):
@@ -452,7 +452,7 @@ class FEMConfig(Config):
     # vertex, on GPU, where a single thread runs each environment on CPU
     enable_cooperative_kernels: bool
     # The bound on the clusters of an entity that sizes the coarse matrices in the kernels, a power of two up to
-    # MAX_CLUSTERS_ENTITY (see 'FEMSolver.build')
+    # MAX_ENTITY_CLUSTERS (see 'FEMSolver.build')
     max_entity_clusters: int
     # Whether one block of threads runs the whole PCG solve of an environment (see 'FEMSolver.build')
     is_pcg_solved_per_env_block: bool
@@ -616,7 +616,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # The implicit solve adds up every term in a fixed order, so it is reproducible bitwise. On CPU, one thread runs
         # each environment, the environments filling the cores. On GPU, the lanes of a subgroup tile gather the terms
         # of a vertex and a block of threads sums those of an environment.
-        is_cooperative = gs.backend != gs.cpu
+        enable_cooperative_kernels = gs.backend != gs.cpu
 
         # The entities holding elements, whose models and muscles the kernels dispatch on, a cloth entity holding
         # surface triangles alone.
@@ -624,11 +624,11 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         materials = [entity.material for entity in volume_entities]
         models = {material.model_id for material in materials}
         # The clusters of each entity of elements (see 'FEMCoarseSolve'). Every entity holds one cluster, then the
-        # entities double their clusters in turn as long as theirs keep MIN_VERTICES_CLUSTER vertices, up to
-        # MAX_CLUSTERS_ENTITY, and the scene MAX_CLUSTERS_SCENE.
+        # entities double their clusters in turn as long as theirs keep MIN_CLUSTER_VERTICES vertices, up to
+        # MAX_ENTITY_CLUSTERS, and the scene MAX_SCENE_CLUSTERS.
         entities_n_clusters = np.ones(len(volume_entities), dtype=gs.np_int)
         entities_max_clusters = [
-            min(MAX_CLUSTERS_ENTITY, entity.n_vertices // MIN_VERTICES_CLUSTER) for entity in volume_entities
+            min(MAX_ENTITY_CLUSTERS, entity.n_vertices // MIN_CLUSTER_VERTICES) for entity in volume_entities
         ]
         is_doubled = True
         while is_doubled:
@@ -637,7 +637,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 n_clusters_entity = entities_n_clusters[i_e]
                 if (
                     2 * n_clusters_entity <= entities_max_clusters[i_e]
-                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_CLUSTERS_SCENE
+                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_SCENE_CLUSTERS
                 ):
                     entities_n_clusters[i_e] = 2 * n_clusters_entity
                     is_doubled = True
@@ -647,15 +647,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # environment over the whole device.
         is_pcg_solved_per_env_block = (
             self._use_implicit_solver
-            and is_cooperative
+            and enable_cooperative_kernels
             and 2 * self.n_envs_ * get_gpu_cores_per_unit() >= get_gpu_core_count()
         )
         self.fem_config = FEMConfig(
             use_implicit_solver=self._use_implicit_solver,
-            enable_cooperative_kernels=is_cooperative,
+            enable_cooperative_kernels=enable_cooperative_kernels,
             # The generic kernels outside performance mode serve every scene with the largest bound, sparing a
             # compilation per bound at a small cost for the scenes of small entities.
-            max_entity_clusters=MAX_CLUSTERS_ENTITY if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
+            max_entity_clusters=MAX_ENTITY_CLUSTERS if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
             is_pcg_solved_per_env_block=is_pcg_solved_per_env_block,
             has_linesearch=self._n_linesearch_iterations > 0,
             has_damping_alpha=self._damping_alpha > 0.0,
@@ -757,17 +757,17 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             pos = qd_to_numpy(self.fem_state.vertices.pos, row_mask=surface_vertices_idx, col_mask=0, keepdim=False)
             surface_vertices_mapping = np.full(n_vertices, -1, dtype=gs.np_int)
             surface_vertices_mapping[surface_vertices_idx] = np.arange(len(surface_vertices_idx))
-            surface_mesh_tris = surface_vertices_mapping[surface_triangles]
+            surface_tris_sv_idx = surface_vertices_mapping[surface_triangles]
             # The incident triangles of each surface vertex in increasing triangle index (stable sort of the corners)
-            corners_order = np.argsort(surface_mesh_tris, axis=None, kind="stable")
+            corners_order = np.argsort(surface_tris_sv_idx, axis=None, kind="stable")
             corners_tri_idx = corners_order // 3
             tri2el_idx = qd_to_numpy(self.fem_info.surfaces.tri2el_idx)
             topology_values = [
                 (self.fem_info.surface_vertices_idx, surface_vertices_idx),
-                (self.fem_info.surface_vert_mass, igl.massmatrix(pos, surface_mesh_tris).diagonal()),
+                (self.fem_info.surface_vert_mass, igl.massmatrix(pos, surface_tris_sv_idx).diagonal()),
                 (
                     self.fem_info.surface_vertices_tri_start,
-                    np.searchsorted(surface_mesh_tris.take(corners_order), np.arange(len(surface_vertices_idx) + 1)),
+                    np.searchsorted(surface_tris_sv_idx.take(corners_order), np.arange(len(surface_vertices_idx) + 1)),
                 ),
                 (self.fem_info.surface_vertices_tri_idx, corners_tri_idx),
                 (
@@ -867,7 +867,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         v_start: int,
         el_start: int,
         s_start: int,
-        vertices: np.ndarray,
+        verts: np.ndarray,
         elems: np.ndarray,
         tri2v_idx: np.ndarray,
         tri2el_idx: np.ndarray,
@@ -884,7 +884,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             rho=material.rho,
             friction_mu=material.friction_mu,
             muscle_stiffness=material.stiffness if is_muscle else 0.0,
-            vertices=vertices,
+            verts=verts,
             elems=elems,
             tri2v_idx=tri2v_idx,
             tri2el_idx=tri2el_idx,
@@ -894,7 +894,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
 
     def add_cloth(
-        self, v_start: int, s_start: int, vertices: np.ndarray, tri2v_idx: np.ndarray, tri2el_idx: np.ndarray
+        self, v_start: int, s_start: int, verts: np.ndarray, tri2v_idx: np.ndarray, tri2el_idx: np.ndarray
     ) -> None:
         """
         Add cloth vertices and surface triangles to the solver, for position tracking and coupling only.
@@ -902,7 +902,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         Cloth elements and mass are owned by the incremental potential contact (IPC) coupler, so the vertex info holds
         placeholder values and each surface triangle references itself as element.
         """
-        kernel_add_cloth(v_start, s_start, vertices, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)
+        kernel_add_cloth(v_start, s_start, verts, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)
 
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
@@ -923,9 +923,9 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 with custom_backward(self._implicit_solve_grad):
                     loops = self.fem_state.solve_loops
                     kernel_batch_solve(
-                        loops.newton_counter,
-                        loops.pcg_counter,
-                        loops.linesearch_counter,
+                        loops.is_newton_looping,
+                        loops.is_pcg_looping,
+                        loops.is_linesearch_looping,
                         self.fem_state,
                         self.fem_info,
                         self.vertex_constraints,
@@ -962,7 +962,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         positions instead. A constrained vertex has no force, so its target takes its adjoint plus the pull of lambda.
         """
         kernel_solve_adjoint(
-            self.fem_state.solve_loops.pcg_counter,
+            self.fem_state.solve_loops.is_pcg_looping,
             self.fem_state,
             self.fem_info,
             self.vertex_constraints,
@@ -1260,7 +1260,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
             [(vgeom.vmesh, entity, vgeom) for entity in solver.entities for vgeom in entity.vgeoms], solver.n_envs
         )
         # Every mesh views the simulated vertices of the whole solver, so that a renderer reads them once for all
-        vertices_pos = ArrayRef(solver.fem_state.vertices.pos)
+        verts_pos = ArrayRef(solver.fem_state.vertices.pos)
         shapes = []
         for entity in solver.entities:
             # The deprecated 'vis_mode' of an entity shows its tetrahedra as the scene looks, and nothing else
@@ -1300,7 +1300,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                     DynamicMesh(
                         faces,
                         surface,
-                        vertices_pos,
+                        verts_pos,
                         uvs,
                         seg_keys,
                         verts_idx=entity.v_start + verts_idx,
@@ -1345,19 +1345,17 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         # The constraints are drawn anew once the solver changed, for every environment at once
         if self._constraints_tracker.pull() is not None:
             constraint = solver.get_vertices_constraint()
-            vertices_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
-            points_marker = self.resize_marker(points_marker, len(vertices_idx))
-            lines_marker = self.resize_marker(lines_marker, len(vertices_idx))
+            verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
+            points_marker = self.resize_marker(points_marker, len(verts_idx))
+            lines_marker = self.resize_marker(lines_marker, len(verts_idx))
             self._constraints_markers = (points_marker, lines_marker)
-            if len(vertices_idx) > 0:
-                vertices_pos = qd_to_torch(solver.fem_state.vertices.pos, None, vertices_idx, transpose=True)
-                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, vertices_idx]
-                points_marker.pos[:] = vertices_pos
-                points_marker.is_active[:] = constraint.is_constrained[:, vertices_idx]
-                lines_marker.start[:] = vertices_pos
-                lines_marker.end[:] = torch.where(
-                    has_line[..., None], constraint.target_pos[:, vertices_idx], vertices_pos
-                )
+            if len(verts_idx) > 0:
+                verts_pos = qd_to_torch(solver.fem_state.vertices.pos, None, verts_idx, transpose=True)
+                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
+                points_marker.pos[:] = verts_pos
+                points_marker.is_active[:] = constraint.is_constrained[:, verts_idx]
+                lines_marker.start[:] = verts_pos
+                lines_marker.end[:] = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
         return self._constraints_markers
 
 
@@ -1574,11 +1572,11 @@ def func_element_precompute_grad(
 
 
 @qd.func
-def func_element_J_F(i_el: int, i_b: int, vertices_pos: qd.Tensor, fem_info: FEMInfo):
-    """Return the determinant J and the deformation gradient F of an element, its vertices at `vertices_pos`."""
+def func_element_J_F(i_el: int, i_b: int, verts_pos: qd.Tensor, fem_info: FEMInfo):
+    """Return the determinant J and the deformation gradient F of an element, its vertices at `verts_pos`."""
     el2v_idx = fem_info.elements.el2v_idx[i_el]
-    pos_v4 = vertices_pos[el2v_idx[3], i_b]
-    pos_rel = qd.Matrix.cols([vertices_pos[el2v_idx[i_v_], i_b] - pos_v4 for i_v_ in qd.static(range(3))])
+    pos_v4 = verts_pos[el2v_idx[3], i_b]
+    pos_rel = qd.Matrix.cols([verts_pos[el2v_idx[i_v_], i_b] - pos_v4 for i_v_ in qd.static(range(3))])
     F = pos_rel @ fem_info.elements.B[i_el]
     J = F.determinant()
     return J, F
@@ -1931,12 +1929,9 @@ def func_build_coarse(
     I = qd.Matrix.identity(gs.qd_float, 3)
     # The thread counts are expressions of the array shapes, which a local computed before the loop would turn into a
     # runtime bound stored by a serial task of its own (see 'func_accumulate_vertices').
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * fem_info.clusters_entity_idx.shape[0] * 6 * N_LANES):
-        n_clusters = fem_info.clusters_entity_idx.shape[0]
-        i_lane = i_flat % N_LANES
-        i_d_cluster = i_flat // N_LANES % 6
-        i_c = i_flat // (6 * N_LANES) % n_clusters
-        i_b = i_flat // (6 * N_LANES * n_clusters)
+    for i_b, i_c, i_d_cluster, i_lane in qd.ndrange(
+        fem_state.envs_solve.is_active.shape[0], fem_info.clusters_entity_idx.shape[0], 6, N_LANES
+    ):
         i_e = fem_info.clusters_entity_idx[i_c]
         i_c_start = fem_info.coarse_entities_cluster_start[i_e]
         n_dofs = 6 * (fem_info.coarse_entities_cluster_start[i_e + 1] - i_c_start)
@@ -2006,15 +2001,11 @@ def func_build_coarse(
     # The elimination of the matrix of each entity in the shared memory of a block on GPU, a local matrix on CPU (see
     # 'func_coarse_eliminate')
     qd.loop_config(block_dim=qd.static(N_LANES if N_LANES > 1 else None))
-    for i_flat in range(
-        fem_state.envs_solve.is_active.shape[0] * (fem_info.coarse_entities_cluster_start.shape[0] - 1) * N_LANES
+    for i_b, i_e, i_lane in qd.ndrange(
+        fem_state.envs_solve.is_active.shape[0], fem_info.coarse_entities_cluster_start.shape[0] - 1, N_LANES
     ):
-        n_entities = fem_info.coarse_entities_cluster_start.shape[0] - 1
         sh_matrix = qd.simt.block.SharedArray((MAX_DOFS, MAX_DOFS), qd.f32)
         local_matrix = qd.Matrix.zero(qd.f32, qd.static(MAX_DOFS if is_serial else 1), MAX_DOFS)
-        i_lane = i_flat % N_LANES
-        i_e = i_flat // N_LANES % n_entities
-        i_b = i_flat // (N_LANES * n_entities)
         i_entry_start = fem_info.coarse_entities_entry_start[i_e]
         i_d_start = 6 * fem_info.coarse_entities_cluster_start[i_e]
         n_dofs = 6 * fem_info.coarse_entities_cluster_start[i_e + 1] - i_d_start
@@ -2339,7 +2330,7 @@ def func_accumulate_vertex(
 @qd.func
 def func_accumulate_vertices(
     envs_is_active: qd.Tensor,
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2362,7 +2353,7 @@ def func_accumulate_vertices(
             # 'kernel_batch_solve')
             if qd.static(update_loop_flag):
                 if i_el == 0 and i_b == 0:
-                    pcg_counter[()] = 0
+                    is_pcg_looping[()] = 0
                     fem_state.solve_loops.n_pcg_left[()] = fem_state.solve_loops.n_pcg_left[()] - 1
             # The stress along the search direction (see 'FEMElementsEnergy')
             if envs_is_active[i_b]:
@@ -2374,21 +2365,14 @@ def func_accumulate_vertices(
                 fem_state.elements_energy.stress[i_el, i_b] = V * fem_info.damping_beta_factor[None] * HdF
     # The thread count is an expression of the array shapes, which fields make a compile-time constant. A local computed
     # before the loop would be stored by a serial task of its own and read back as a runtime bound.
-    for i_flat in range(
-        fem_state.vertices.pos.shape[1] * (1 if is_serial else fem_info.vertices.mass.shape[0] * N_LANES)
+    for i_b, i_v, i_lane in qd.ndrange(
+        fem_state.vertices.pos.shape[1], 1 if is_serial else fem_info.vertices.mass.shape[0], N_LANES
     ):
-        n_vertices = fem_info.vertices.mass.shape[0]
-        n_threads_env = 1
-        if qd.static(not is_serial):
-            n_threads_env = n_vertices * N_LANES
         # A PCG iteration starts here on CPU, its first loop on GPU being over the elements
         if qd.static(gather_Ap and update_loop_flag and is_serial):
-            if i_flat == 0:
-                pcg_counter[()] = 0
+            if i_b == 0:
+                is_pcg_looping[()] = 0
                 fem_state.solve_loops.n_pcg_left[()] = fem_state.solve_loops.n_pcg_left[()] - 1
-        i_b = i_flat // n_threads_env
-        i_lane = i_flat % N_LANES
-        i_v = i_flat // N_LANES % n_vertices
         func_accumulate_vertex(
             i_b,
             i_v,
@@ -2406,7 +2390,7 @@ def func_accumulate_vertices(
 
 @qd.func
 def func_init_pcg(
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2424,11 +2408,9 @@ def func_init_pcg(
 
     N_THREADS = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
 
-    pcg_counter[()] = 0
+    is_pcg_looping[()] = 0
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * N_THREADS):
-        i_b = i_flat // N_THREADS
-        tid = i_flat % N_THREADS
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], N_THREADS):
         n_vertices = fem_info.vertices.mass.shape[0]
         is_active = fem_state.envs_solve.is_active[i_b]
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
@@ -2462,7 +2444,7 @@ def func_init_pcg(
             is_pcg_active = is_active and rTr > rTr_threshold
             fem_state.envs_solve.is_pcg_active[i_b] = is_pcg_active
             if is_pcg_active:
-                pcg_counter[()] = 1
+                is_pcg_looping[()] = 1
     fem_state.solve_loops.n_pcg_left[()] = fem_info.n_pcg_iterations[None]
 
 
@@ -2470,7 +2452,7 @@ def func_init_pcg(
 def func_update_pcg_per_env(
     i_b: int,
     tid: int,
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2522,13 +2504,13 @@ def func_update_pcg_per_env(
             fem_state.envs_solve.rTz[i_b] = rTz_new
             if qd.static(update_loop_flag):
                 if fem_state.solve_loops.n_pcg_left[()] > 0:
-                    pcg_counter[()] = 1
+                    is_pcg_looping[()] = 1
         fem_state.envs_solve.is_pcg_active[i_b] = is_still_active
 
 
 @qd.func
 def func_pcg_iter(
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2541,7 +2523,7 @@ def func_pcg_iter(
 
     func_accumulate_vertices(
         fem_state.envs_solve.is_pcg_active,
-        pcg_counter,
+        is_pcg_looping,
         fem_state,
         fem_info,
         vertex_constraints,
@@ -2550,17 +2532,15 @@ def func_pcg_iter(
         update_loop_flag=True,
     )
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * N_THREADS):
-        i_b = i_flat // N_THREADS
-        tid = i_flat % N_THREADS
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], N_THREADS):
         func_update_pcg_per_env(
-            i_b, tid, pcg_counter, fem_state, fem_info, vertex_constraints, N_THREADS, update_loop_flag=True
+            i_b, tid, is_pcg_looping, fem_state, fem_info, vertex_constraints, N_THREADS, update_loop_flag=True
         )
 
 
 @qd.func
 def func_pcg_solve_per_env_block(
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2579,9 +2559,7 @@ def func_pcg_solve_per_env_block(
     N_LANES = qd.static(2**LOG2_CORNER_LANES)
     n_vertices = fem_info.vertices.mass.shape[0]
     qd.loop_config(block_dim=BLOCK_DIM)
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * BLOCK_DIM):
-        i_b = i_flat // BLOCK_DIM
-        tid = i_flat % BLOCK_DIM
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], BLOCK_DIM):
         for i_iter in range(fem_info.n_pcg_iterations[None]):
             # Every thread of the block reads the flag behind the barrier that follows its last write
             if not fem_state.envs_solve.is_pcg_active[i_b]:
@@ -2619,7 +2597,7 @@ def func_pcg_solve_per_env_block(
             func_update_pcg_per_env(
                 i_b,
                 tid,
-                pcg_counter,
+                is_pcg_looping,
                 fem_state,
                 fem_info,
                 vertex_constraints,
@@ -2632,17 +2610,17 @@ def func_pcg_solve_per_env_block(
 
 @qd.func
 def func_pcg_solve(
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
     fem_config: qd.template(),
 ):
     if qd.static(fem_config.is_pcg_solved_per_env_block):
-        func_pcg_solve_per_env_block(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
+        func_pcg_solve_per_env_block(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config)
     else:
-        while qd.graph.do_while(pcg_counter):
-            func_pcg_iter(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
+        while qd.graph.do_while(is_pcg_looping):
+            func_pcg_iter(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config)
 
 
 @qd.func
@@ -2683,44 +2661,42 @@ def func_energy_part_per_env(
 
 @qd.func
 def func_init_linesearch(
-    linesearch_counter: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
+    is_linesearch_looping: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
 ):
     # See BLOCK_DIM in 'func_init_pcg'
     BLOCK_DIM = qd.static(256)
 
     N_THREADS = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
-    linesearch_counter[()] = 0
+    is_linesearch_looping[()] = 0
     n_vertices = fem_info.vertices.mass.shape[0]
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * N_THREADS):
-        i_b = i_flat // N_THREADS
-        tid = i_flat % N_THREADS
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], N_THREADS):
         is_active = fem_state.envs_solve.is_active[i_b]
         prev_energy = gs.qd_float(0.0)
-        slope = gs.qd_float(0.0)
+        m = gs.qd_float(0.0)
         if is_active:
             for i_chunk_ in range((n_vertices + N_THREADS - 1) // N_THREADS):
                 i_v = i_chunk_ * N_THREADS + tid
                 if i_v < n_vertices:
-                    fem_state.vertices_solve.x_prev[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
-                    slope = slope - fem_state.vertices_solve.x[i_v, i_b].dot(fem_state.vertices_energy.force[i_v, i_b])
+                    fem_state.vertices_solve.pos_prev[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]
+                    m = m - fem_state.vertices_solve.x[i_v, i_b].dot(fem_state.vertices_energy.force[i_v, i_b])
             prev_energy = func_energy_part_per_env(
                 i_b, tid, fem_state, fem_info, fem_config, N_THREADS, add_damping_alpha=False
             )
-        prev_energy, slope = func_block_sum(tid, values=qd.Vector([prev_energy, slope]), n_threads=N_THREADS)
+        prev_energy, m = func_block_sum(tid, values=qd.Vector([prev_energy, m]), n_threads=N_THREADS)
         if tid == 0:
             fem_state.envs_solve.is_linesearch_active[i_b] = is_active
             if is_active:
-                linesearch_counter[()] = 1
+                is_linesearch_looping[()] = 1
                 fem_state.envs_solve.prev_energy[i_b] = prev_energy
                 fem_state.envs_solve.step_size[i_b] = 1.0
-                fem_state.envs_solve.m[i_b] = slope
+                fem_state.envs_solve.m[i_b] = m
     fem_state.solve_loops.n_linesearch_left[()] = fem_info.n_linesearch_iterations[None]
 
 
 @qd.func
 def func_linesearch_iter(
-    linesearch_counter: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
+    is_linesearch_looping: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
 ):
     # See BLOCK_DIM in 'func_init_pcg'
     BLOCK_DIM = qd.static(256)
@@ -2732,11 +2708,11 @@ def func_linesearch_iter(
     for i_v, i_b in qd.ndrange(*fem_state.vertices_solve.x.shape, axes=qd.static(eoa(fem_state.vertices_solve.x))):
         # A line search iteration starts here: its loop flag drops until an environment iterates on
         if i_b == 0 and i_v == 0:
-            linesearch_counter[()] = 0
+            is_linesearch_looping[()] = 0
             fem_state.solve_loops.n_linesearch_left[()] = fem_state.solve_loops.n_linesearch_left[()] - 1
         if fem_state.envs_solve.is_linesearch_active[i_b]:
             fem_state.vertices.pos_next[i_v, i_b] = (
-                fem_state.vertices_solve.x_prev[i_v, i_b]
+                fem_state.vertices_solve.pos_prev[i_v, i_b]
                 + fem_state.envs_solve.step_size[i_b] * fem_state.vertices_solve.x[i_v, i_b]
             )
 
@@ -2756,9 +2732,7 @@ def func_linesearch_iter(
             fem_state.elements_energy.energy[i_el, i_b] = energy
 
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_flat in range(_B * N_THREADS):
-        i_b = i_flat // N_THREADS
-        tid = i_flat % N_THREADS
+    for i_b, tid in qd.ndrange(_B, N_THREADS):
         is_active = fem_state.envs_solve.is_linesearch_active[i_b]
         energy = gs.qd_float(0.0)
         if is_active:
@@ -2779,13 +2753,13 @@ def func_linesearch_iter(
             for i_chunk_ in range((n_vertices + N_THREADS - 1) // N_THREADS):
                 i_v = i_chunk_ * N_THREADS + tid
                 if i_v < n_vertices:
-                    fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices_solve.x_prev[i_v, i_b]
+                    fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices_solve.pos_prev[i_v, i_b]
         if tid == 0 and is_active:
             fem_state.envs_solve.is_linesearch_active[i_b] = is_rejected and not is_exhausted
             if is_exhausted:
                 fem_state.envs_solve.step_size[i_b] = 0.0
             elif is_rejected:
-                linesearch_counter[()] = 1
+                is_linesearch_looping[()] = 1
                 fem_state.envs_solve.step_size[i_b] = step_size * fem_info.linesearch_tau[None]
 
 
@@ -2801,7 +2775,7 @@ def func_skip_linesearch(fem_state: FEMState, fem_info: FEMInfo):
 
 
 @qd.func
-def func_end_newton(newton_counter: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()):
+def func_end_newton(is_newton_looping: qd.Tensor, fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()):
     """
     End a Newton iteration of each environment, which stops iterating once its vertices moved by less than the threshold
     over the iteration, in root mean square.
@@ -2814,11 +2788,9 @@ def func_end_newton(newton_counter: qd.Tensor, fem_state: FEMState, fem_info: FE
     N_THREADS = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
     n_vertices = fem_info.vertices.mass.shape[0]
     fem_state.solve_loops.n_newton_left[()] = fem_state.solve_loops.n_newton_left[()] - 1
-    newton_counter[()] = 0
+    is_newton_looping[()] = 0
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_flat in range(fem_state.envs_solve.is_active.shape[0] * N_THREADS):
-        i_b = i_flat // N_THREADS
-        tid = i_flat % N_THREADS
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], N_THREADS):
         is_active = fem_state.envs_solve.is_active[i_b]
         dx_sq = gs.qd_float(0.0)
         if is_active:
@@ -2832,12 +2804,12 @@ def func_end_newton(newton_counter: qd.Tensor, fem_state: FEMState, fem_info: FE
             if dx_sq < n_vertices * fem_info.newton_dx_threshold[None] ** 2:
                 fem_state.envs_solve.is_active[i_b] = False
             elif fem_state.solve_loops.n_newton_left[()] > 0:
-                newton_counter[()] = 1
+                is_newton_looping[()] = 1
 
 
 @qd.func
 def func_newton_head(
-    pcg_counter: qd.Tensor,
+    is_pcg_looping: qd.Tensor,
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2853,7 +2825,7 @@ def func_newton_head(
             fem_state.elements_energy.stress[i_el, i_b] = -fem_info.elements.V[i_el] * gradient
     func_accumulate_vertices(
         fem_state.envs_solve.is_active,
-        pcg_counter,
+        is_pcg_looping,
         fem_state,
         fem_info,
         vertex_constraints,
@@ -2861,14 +2833,14 @@ def func_newton_head(
         gather_Ap=False,
         update_loop_flag=False,
     )
-    func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=False)
+    func_init_pcg(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=False)
 
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_batch_solve(
-    newton_counter: qd.types.ndarray(qd.i32, ndim=0),
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
-    linesearch_counter: qd.types.ndarray(qd.i32, ndim=0),
+    is_newton_looping: qd.types.ndarray(qd.i32, ndim=0),
+    is_pcg_looping: qd.types.ndarray(qd.i32, ndim=0),
+    is_linesearch_looping: qd.types.ndarray(qd.i32, ndim=0),
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2880,20 +2852,20 @@ def kernel_batch_solve(
     Each iteration solves its linear system by PCG, then searches its step along the solution.
     """
     func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-    newton_counter[()] = 1
+    is_newton_looping[()] = 1
     fem_state.solve_loops.n_newton_left[()] = fem_info.n_newton_iterations[None]
     # FIXME: quadrants#1083 - the statements before a graph do_while run again on every pass when the loop body
     # opens with bare statements, so each loop body opens with a for loop.
-    while qd.graph.do_while(newton_counter):
-        func_newton_head(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-        func_pcg_solve(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
+    while qd.graph.do_while(is_newton_looping):
+        func_newton_head(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config)
+        func_pcg_solve(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config)
         if qd.static(fem_config.has_linesearch):
-            func_init_linesearch(linesearch_counter, fem_state, fem_info, fem_config)
-            while qd.graph.do_while(linesearch_counter):
-                func_linesearch_iter(linesearch_counter, fem_state, fem_info, fem_config)
+            func_init_linesearch(is_linesearch_looping, fem_state, fem_info, fem_config)
+            while qd.graph.do_while(is_linesearch_looping):
+                func_linesearch_iter(is_linesearch_looping, fem_state, fem_info, fem_config)
         else:
             func_skip_linesearch(fem_state, fem_info)
-        func_end_newton(newton_counter, fem_state, fem_info, fem_config)
+        func_end_newton(is_newton_looping, fem_state, fem_info, fem_config)
 
 
 @qd.func
@@ -2906,7 +2878,7 @@ def func_seed_force_adjoint(fem_state: FEMState):
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_solve_adjoint(
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
+    is_pcg_looping: qd.types.ndarray(qd.i32, ndim=0),
     fem_state: FEMState,
     fem_info: FEMInfo,
     vertex_constraints: FEMVertexConstraints,
@@ -2915,8 +2887,8 @@ def kernel_solve_adjoint(
     """Run the adjoint solve of a substep, which seeds the adjoint of the forces (see '_implicit_solve_grad')."""
     func_activate_envs(fem_state)
     func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-    func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
-    func_pcg_solve(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
+    func_init_pcg(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
+    func_pcg_solve(is_pcg_looping, fem_state, fem_info, vertex_constraints, fem_config)
     func_seed_force_adjoint(fem_state)
 
 
@@ -3023,7 +2995,7 @@ def func_add_vertices_and_surfaces(
     i_s_start: int,
     mass: float,
     friction_mu: float,
-    vertices: qd.types.ndarray(),
+    verts: qd.types.ndarray(),
     tri2v_idx: qd.types.ndarray(),
     tri2el_idx: qd.types.ndarray(),
     fem_state: FEMState,
@@ -3036,13 +3008,13 @@ def func_add_vertices_and_surfaces(
     `tri2el_idx` offset by `i_el_start`.
     """
     for i_v_, i_b in qd.ndrange(
-        vertices.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
+        verts.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
     ):
         i_v = i_v_ + i_v_start
-        fem_state.vertices.pos[i_v, i_b] = qd.Vector([vertices[i_v_, 0], vertices[i_v_, 1], vertices[i_v_, 2]])
+        fem_state.vertices.pos[i_v, i_b] = qd.Vector([verts[i_v_, 0], verts[i_v_, 1], verts[i_v_, 2]])
         fem_state.vertices.vel[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
-    for i_v_ in range(vertices.shape[0]):
+    for i_v_ in range(verts.shape[0]):
         i_v = i_v_ + i_v_start
         fem_info.vertices.mass[i_v] = mass
         fem_info.vertices.mass_over_dt_sq[i_v] = 0.0
@@ -3067,7 +3039,7 @@ def kernel_add_elements(
     rho: float,
     friction_mu: float,
     muscle_stiffness: float,
-    vertices: qd.types.ndarray(),
+    verts: qd.types.ndarray(),
     elems: qd.types.ndarray(),
     tri2v_idx: qd.types.ndarray(),
     tri2el_idx: qd.types.ndarray(),
@@ -3077,7 +3049,7 @@ def kernel_add_elements(
 ):
     """Add the vertices, elements and surface triangles of an entity at rest, with the parameters of its material."""
     func_add_vertices_and_surfaces(
-        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, vertices, tri2v_idx, tri2el_idx, fem_state, fem_info
+        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, verts, tri2v_idx, tri2el_idx, fem_state, fem_info
     )
 
     for i_el_ in range(elems.shape[0]):
@@ -3115,7 +3087,7 @@ def kernel_add_elements(
                 fem_info.vertices.mass_over_dt_sq[j_v] + corner_mass * fem_info.dt_sq_inv[None]
             )
 
-    for i_v_ in range(vertices.shape[0]):
+    for i_v_ in range(verts.shape[0]):
         i_v = i_v_ + i_v_start
         fem_info.vertices.mass_inv[i_v] = 1.0 / fem_info.vertices.mass[i_v]
 
@@ -3129,7 +3101,7 @@ def kernel_add_elements(
 def kernel_add_cloth(
     i_v_start: int,
     i_s_start: int,
-    vertices: qd.types.ndarray(),
+    verts: qd.types.ndarray(),
     tri2v_idx: qd.types.ndarray(),
     tri2el_idx: qd.types.ndarray(),
     fem_state: FEMState,
@@ -3137,7 +3109,7 @@ def kernel_add_cloth(
 ):
     """Add the vertices and surface triangles of a cloth entity, each triangle being its own element."""
     func_add_vertices_and_surfaces(
-        i_v_start, i_s_start, i_s_start, 1.0, 0.0, vertices, tri2v_idx, tri2el_idx, fem_state, fem_info
+        i_v_start, i_s_start, i_s_start, 1.0, 0.0, verts, tri2v_idx, tri2el_idx, fem_state, fem_info
     )
 
 
