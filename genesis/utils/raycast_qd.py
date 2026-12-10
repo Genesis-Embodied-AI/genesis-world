@@ -375,10 +375,8 @@ def kernel_cast_rays(
     the slots still holding the range.
     """
     n_envs = output_hits.shape[-1]
-    for i_flat in range(ray_starts.shape[0] * n_envs):
-        # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
-        i_p = i_flat // n_envs
-        i_b = i_flat % n_envs
+    # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
+    for i_p, i_b in qd.ndrange(ray_starts.shape[0], n_envs):
         i_s = points_to_sensor_idx[i_p]
         link_pos = qd.Vector([links_pos[i_b, i_s, 0], links_pos[i_b, i_s, 1], links_pos[i_b, i_s, 2]])
         link_quat = qd.Vector(
