@@ -481,7 +481,7 @@ sensors/__snapshots__/test_camera/test_rasterizer_attached_batched.1.png 148c944
 sensors/__snapshots__/test_camera/test_rasterizer_attached_batched.png 148c944b67cb569fbf421b3bca7e3c8b01754214
 sensors/__snapshots__/test_camera/test_rasterizer_batched.1.png 148c944b67cb569fbf421b3bca7e3c8b01754214
 sensors/__snapshots__/test_camera/test_rasterizer_batched.png 148c944b67cb569fbf421b3bca7e3c8b01754214
-sensors/__snapshots__/test_camera/test_raytracer[0].1.png 148c944b67cb569fbf421b3bca7e3c8b01754214
-sensors/__snapshots__/test_camera/test_raytracer[0].png 148c944b67cb569fbf421b3bca7e3c8b01754214
-sensors/__snapshots__/test_camera/test_raytracer[1].1.png 148c944b67cb569fbf421b3bca7e3c8b01754214
-sensors/__snapshots__/test_camera/test_raytracer[1].png 148c944b67cb569fbf421b3bca7e3c8b01754214
+sensors/__snapshots__/test_camera/test_raytracer[0].1.png pending
+sensors/__snapshots__/test_camera/test_raytracer[0].png pending
+sensors/__snapshots__/test_camera/test_raytracer[1].1.png pending
+sensors/__snapshots__/test_camera/test_raytracer[1].png pending

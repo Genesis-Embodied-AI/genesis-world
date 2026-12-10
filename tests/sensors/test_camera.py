@@ -500,7 +500,6 @@ def test_batch_renderer_destroy():
 def test_raytracer(n_envs, png_snapshot):
     # Relax pixel matching because RayTracer is not deterministic between different hardware (eg RTX6000 vs H100), even
     # without denoiser.
-    png_snapshot.extension._std_err_threshold = 3.0
     png_snapshot.extension._blurred_kernel_size = 3
 
     scene = gs.Scene(

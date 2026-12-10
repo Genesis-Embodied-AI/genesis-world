@@ -188,8 +188,8 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
 
     # Raytracer instance
     renderer: "Raytracer | None" = None
-    # List of light objects
-    lights: list[Any] | None = None
+    # Deduplicated light configurations added to the scene
+    lights: set[tuple] | None = None
     # List of RaytracerCameraSensor instances
     sensors: list["RaytracerCameraSensor"] | None = None
     # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
@@ -201,6 +201,7 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
 
@@ -226,6 +227,7 @@ class BatchRendererCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSens
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
         self.visualizer_wrapper = None
@@ -751,7 +753,7 @@ class RaytracerCameraSensor(
 
         if self._shared_metadata.sensors is None:
             self._shared_metadata.sensors = []
-            self._shared_metadata.lights = []
+            self._shared_metadata.lights = set()
             self._shared_metadata.image_cache = {}
             self._shared_metadata.renderer = renderer
 
@@ -827,13 +829,18 @@ class RaytracerCameraSensor(
     def _add_light_as_mesh_light(self, scene, light_config):
         """Add a light as a mesh light to the scene."""
         # Default values for raytracer mesh lights
-        color = light_config.get("color", (1.0, 1.0, 1.0))
+        color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
         intensity = light_config.get("intensity", 1.0)
         radius = light_config.get("radius", 0.5)
-        pos = light_config.get("pos", (0.0, 0.0, 5.0))
+        pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
         revert_dir = light_config.get("revert_dir", False)
         double_sided = light_config.get("double_sided", False)
         cutoff = light_config.get("cutoff", 180.0)
+
+        light_key = (color, intensity, radius, pos, revert_dir, double_sided, cutoff)
+        if light_key in self._shared_metadata.lights:
+            return
+        self._shared_metadata.lights.add(light_key)
 
         morph = gs.morphs.Sphere(pos=pos, radius=radius)
         scene.add_mesh_light(
