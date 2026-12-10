@@ -3389,8 +3389,8 @@ def func_compute_fem_corner_force(
     i_vs = fem_info.elements.el2v[i_el]
     S = func_element_mapping_matrix(i_el, fem_info)
     x = qd.Matrix.cols([src[i_vs[i], i_b] for i in qd.static(range(4))])
-    _, dP = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
-    forces = fem_info.elements.V[i_el] * fem_info.dt2[None] * fem_info.damping_beta_factor[None] * dP @ S.transpose()
+    _, HdF = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
+    forces = fem_info.elements.V[i_el] * fem_info.dt2[None] * fem_info.damping_beta_factor[None] * HdF @ S.transpose()
     for k in qd.static(range(4)):
         i_corner = sap_info.fem_corners_rank[4 * i_el + k]
         sap_state.fem_corner_forces[i_corner, i_b] = forces[:, k]
@@ -4855,9 +4855,9 @@ def func_init_exact_linesearch(
                         S = func_element_mapping_matrix(i_el, fem_info)
                         i_vs = fem_info.elements.el2v[i_el]
                         x = qd.Matrix.cols([sap_state.fem_vertices.v_diff[i_vs[i], i_b] for i in qd.static(range(4))])
-                        dF, dP = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
+                        dF, HdF = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
                         V_dt2 = fem_info.elements.V[i_el] * fem_info.dt2[None]
-                        energy = energy + 0.5 * (dF * dP).sum() * fem_info.damping_beta_factor[None] * V_dt2
+                        energy = energy + 0.5 * (dF * HdF).sum() * fem_info.damping_beta_factor[None] * V_dt2
             if qd.static(N_LANES > 1):
                 energy = su.qd_block_sum(energy)
             if i_lane == 0 and sap_state.envs.is_linesearch_active[i_b]:
