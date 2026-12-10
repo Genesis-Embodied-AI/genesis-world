@@ -23,8 +23,8 @@ Examples of irresponsible and disrespectful behavior:
 ### Enforcement of guidelines
 
 We run an automated check on new issues and pull requests from external contributors against these guidelines.
-The bot closes the issues and pull requests that violate them, with a comment listing the violations. Minor violations, such as a pull request title that does not follow the template, are commented on without closing.
-Edit a closed issue or pull request so that it follows the guidelines, and the bot reopens it. An unfixable violation (e.g. a documentation-only pull request) keeps it closed. Draft pull requests are not checked.
+The bot closes the issues and pull requests that violate them, with a comment listing the violations that close them. Minor violations, such as a pull request title that does not follow the template, are commented on without closing.
+When you edit or comment on an issue or pull request that the bot closed, the bot checks it again, and reopens it once only minor violations remain. An unfixable violation (e.g. a documentation-only pull request) keeps it closed. Draft pull requests are not checked.
 Maintainers may override the automatic check by removing the `guidelines violation` label or reopening the item.
 
 ## Reporting a bug
