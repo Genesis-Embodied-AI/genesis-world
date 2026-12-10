@@ -11,12 +11,15 @@ is_available().
 
 import warnings
 from abc import ABC, abstractmethod
+from typing import ClassVar
 
 import psutil
 
 
 class GpuBackend(ABC):
     """Vendor-specific accessor for the GPUs visible to the current process."""
+
+    name: ClassVar[str]
 
     @classmethod
     @abstractmethod
@@ -42,6 +45,8 @@ class GpuBackend(ABC):
 
 class NvidiaBackend(GpuBackend):
     """NVIDIA backend backed by the NVIDIA Management Library (NVML) through nvidia-ml-py."""
+
+    name: ClassVar[str] = "cuda"
 
     @classmethod
     def is_available(cls) -> bool:
@@ -115,6 +120,8 @@ class NvidiaBackend(GpuBackend):
 
 class AmdBackend(GpuBackend):
     """AMD backend backed by AMD SMI (amdsmi), the management library shipped with ROCm."""
+
+    name: ClassVar[str] = "amdgpu"
 
     @classmethod
     def is_available(cls) -> bool:

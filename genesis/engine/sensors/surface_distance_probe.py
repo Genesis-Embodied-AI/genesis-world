@@ -12,6 +12,7 @@ import genesis.utils.geom as gu
 from genesis.engine.bvh import func_bvh_traverse
 from genesis.engine.render_context import Lines, Points, Shape
 from genesis.engine.solvers.rigid.data import DynState
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors import SurfaceDistanceProbe as SurfaceDistanceProbeOptions
 from genesis.utils.data import ENVS, Data, DataKind, Size, field
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
@@ -35,8 +36,6 @@ from .tactile_shared import (
 if TYPE_CHECKING:
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
     from genesis.utils.ring_buffer import TensorRingBuffer
-
-    from .sensor_manager import SensorManager
 
 
 # The triangles of the chunks of a surface distance probe class
@@ -168,8 +167,8 @@ def _kernel_surface_distance_probe_bvh(
     """
     for i_p, i_b in qd.ndrange(probe_positions_local.shape[0], output_gt.shape[-1]):
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos, link_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
         probe_world = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probe_positions_local), link_pos, link_quat)
 
         radius_gt = probe_radii[i_p]
@@ -181,9 +180,9 @@ def _kernel_surface_distance_probe_bvh(
         point = probe_world
         dist_sq = radius * radius
         for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
             # The tree of the chunk lives in the frame of its tracked link
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             i_root = bvh.trees.trees_root[i_c]
@@ -247,10 +246,8 @@ class SurfaceDistanceProbeSensor(
 ):
     """Surface distance probe: distance and nearest point from probe positions to tracked mesh surfaces."""
 
-    def __init__(
-        self, options: SurfaceDistanceProbeOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: SurfaceDistanceProbeOptions):
+        super().__init__(options)
         self._nearest_points_slice: slice | None = None
 
     def _get_return_format(self) -> tuple[int, ...]:
@@ -266,7 +263,11 @@ class SurfaceDistanceProbeSensor(
     def build(self):
         super().build()
 
-        track_link_idx = np.asarray(self._options.track_link_idx, dtype=gs.np_int)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
+        track_link_idx = np.asarray(tracked_links_idx, dtype=gs.np_int)
         n_tracked = len(track_link_idx)
         start = (
             int(self._shared_metadata.track_link_flat.shape[0])
@@ -343,16 +344,32 @@ class SurfaceDistanceProbeSensor(
         measured.copy_(measured_cols_b.T)
 
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
-        # The probes, their nearest surface points and the lines joining them
-        probes_markers = self._update_probes_markers(markers[:-2], envs_idx, is_contact=None)
+        # The probes, their nearest surface points and the lines joining them, which follow the configuration
+        invalidated_by = {self._shared_metadata.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)}
+        probes_markers = self._update_probes_markers(
+            markers[:-2], envs_idx, is_contact=None, invalidated_by=invalidated_by
+        )
         if markers:
             nearest_marker, lines_marker = markers[-2:]
         else:
             radius = self._options.debug_probe_center_radius
             color = (*self._options.debug_probe_color, 1.0)
             pos = torch.zeros_like(probes_markers[0].pos)
-            nearest_marker = Points(pos, radius, color)
-            lines_marker = Lines(probes_markers[0].pos, pos, radius=radius / 4.0, color=color)
+            nearest_marker = Points(
+                pos,
+                radius,
+                color,
+                is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                invalidated_by=invalidated_by,
+            )
+            lines_marker = Lines(
+                probes_markers[0].pos,
+                pos,
+                radius=radius / 4.0,
+                color=color,
+                is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                invalidated_by=invalidated_by,
+            )
         nearest_pos = nearest_marker.pos
         nearest_pos[envs_idx] = self._shared_metadata.nearest_positions_measured[
             self._sanitize_envs_idx(envs_idx), self._nearest_points_slice

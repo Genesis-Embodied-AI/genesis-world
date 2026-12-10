@@ -8,11 +8,11 @@ import genesis.utils.mesh as mu
 from genesis.options.surfaces import Surface
 from genesis.options.textures import ColorTexture
 
-from ..utils.assertions import assert_equal
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_surface_shortcut_resolution():
+def test_surface_shortcut_resolution(tmp_path):
     # Plastic family: color resolves to diffuse_texture; the Rough subclass roughness default (1.0) feeds
     # roughness_texture and default_roughness.
     rough = gs.surfaces.Rough(color=(0.4, 0.4, 0.4))
@@ -37,6 +37,30 @@ def test_surface_shortcut_resolution():
     # Emission: color resolves to emissive_texture.
     emit = gs.surfaces.Emission(color=(1.0, 1.0, 0.0))
     assert emit.emissive_texture.color == (1.0, 1.0, 0.0)
+    # An emission read from an HDR file keeps its path rather than pixels, which no part of the resolution reads
+    hdr_path = tmp_path / "sky.hdr"
+    hdr_path.touch()
+    hdr_emit = gs.surfaces.Emission(
+        emissive_texture=gs.textures.ImageTexture(
+            image_path=str(hdr_path),
+            encoding="linear",
+        ),
+    )
+    assert hdr_emit.emissive_texture.image_path == str(hdr_path)
+    # The renderers that read no HDR file draw the emission white
+    assert_allclose(hdr_emit.get_rgba().color, 1.0, tol=gs.EPS)
+    # An HDR base scaled to black defers to the emission
+    hdr_black = gs.surfaces.BSDF(
+        diffuse_texture=gs.textures.ImageTexture(
+            image_path=str(hdr_path),
+            image_color=0.0,
+            encoding="linear",
+        ),
+        emissive_texture=ColorTexture(
+            color=(1.0, 0.5, 0.0),
+        ),
+    )
+    assert_allclose(hdr_black.get_rgba().color, (1.0, 0.5, 0.0, 1.0), tol=gs.EPS)
 
     # Explicit default_roughness wins over the roughness shortcut.
     override = gs.surfaces.Rough(roughness=0.7, default_roughness=0.5)
@@ -60,7 +84,7 @@ def test_surface_shortcut_resolution():
 
 
 @pytest.mark.required
-def test_packed_rgba_resolves_batched_fallback_per_environment():
+def test_packed_rgba_per_env_batched_fallback():
     # Base-over-emissive selection and its black-base fallback are exercised end to end by the rasterizer emissive
     # test. Per-environment (batched) textures, however, are consumed only by the batch renderer, so their behaviour is
     # asserted here on the packed RGBA directly. A black base entry defers to its emissive while a nonblack entry in
@@ -83,7 +107,7 @@ def test_packed_rgba_resolves_batched_fallback_per_environment():
 
 
 @pytest.mark.required
-def test_flat_base_with_image_emissive_uv_handling():
+def test_flat_base_with_image_emissive_uv():
     # A flat base color plus an image emissive: with UVs the built visual must carry them so the emissive atlas is
     # composited, but without UVs it must fall back to a plain color visual, otherwise a material with an emissive
     # texture but no texcoords makes the shader reference an undeclared uv_0 and fail to compile.

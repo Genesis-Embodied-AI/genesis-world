@@ -12,6 +12,7 @@ import trimesh
 
 import genesis as gs
 from genesis.engine.render_context import ArrayRef, MeshGeometry, Shape, StaticMeshBatch
+from genesis.engine.state_change import StateChange
 from genesis.options.renderers import BatchRenderer as BatchRendererOptions
 from genesis.options.sensors import (
     BatchRendererCameraOptions,
@@ -19,10 +20,11 @@ from genesis.options.sensors import (
     RaytracerCameraOptions,
     SensorOptions,
 )
-from genesis.options.vis import ThinLens, VisOptions
+from genesis.options.vis import FisheyeLens, ThinLens, VisOptions
 from genesis.utils.geom import (
     T_to_quat,
     T_to_trans,
+    fisheye_pixels_to_rays,
     pos_lookat_up_to_T,
     trans_quat_to_T,
     transform_by_quat,
@@ -30,6 +32,7 @@ from genesis.utils.geom import (
     transform_quat_by_quat,
 )
 from genesis.utils.misc import tensor_to_array
+from genesis.utils.warnings import warn_once
 from genesis.vis.batch_renderer import BatchRenderer
 from genesis.vis.rasterizer import Rasterizer
 from genesis.vis.rasterizer_context import RasterizerContext
@@ -37,13 +40,12 @@ from genesis.vis.rasterizer_context import RasterizerContext
 from .base_sensor import KinematicSensorMetadataMixin, KinematicSensorMixin, OptionsT, Sensor, SharedSensorMetadata
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.utils.ring_buffer import TensorRingBuffer
     from genesis.vis.batch_renderer import BatchRenderer
     from genesis.vis.rasterizer import Rasterizer
     from genesis.vis.rasterizer_context import RasterizerContext
     from genesis.vis.raytracer import Raytracer
-
-    from .sensor_manager import SensorManager
 
 
 # ========================== Data Class ==========================
@@ -60,9 +62,8 @@ class CameraView(NamedTuple):
 
     depths: tuple[float, float]
     """The depths bounding the view, the near one zero for a view reaching the center of projection."""
-    is_fisheye: bool
-    """Whether the camera is an equidistant fisheye, a pinhole otherwise: a ray makes an angle with the line of sight
-    proportional to its distance to the center of the image, the shorter half side spanning half the field of view."""
+    lens: FisheyeLens | None
+    """The lens of a fisheye camera, None for a pinhole camera."""
     is_disk: bool
     """Whether the image holds its inscribed disk alone, the image as a whole otherwise."""
     is_radial: bool
@@ -108,6 +109,8 @@ class RasterizerCameraWrapper(BaseCameraWrapper):
     def __init__(self, sensor: "RasterizerCameraSensor"):
         super().__init__(sensor)
         self.aspect_ratio = self.res[0] / self.res[1]
+        self.model = sensor._options.model
+        self.lens = sensor._lens
 
 
 class BatchRendererCameraWrapper(BaseCameraWrapper):
@@ -185,8 +188,8 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
 
     # Raytracer instance
     renderer: "Raytracer | None" = None
-    # List of light objects
-    lights: list[Any] | None = None
+    # Deduplicated light configurations added to the scene
+    lights: set[tuple] | None = None
     # List of RaytracerCameraSensor instances
     sensors: list["RaytracerCameraSensor"] | None = None
     # {sensor_idx: np.ndarray with shape (B, H, W, 3)}
@@ -198,6 +201,7 @@ class RaytracerCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSensorMe
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
 
@@ -223,6 +227,7 @@ class BatchRendererCameraSharedMetadata(KinematicSensorMetadataMixin, SharedSens
         super().destroy()
 
         self.renderer = None
+        self.lights = None
         self.sensors = None
         self.image_cache = None
         self.visualizer_wrapper = None
@@ -244,17 +249,24 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
 
     uses_ring_pipeline: ClassVar[bool] = False
 
-    def __init__(
-        self,
-        options: "SensorOptions",
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        # `uses_ring_pipeline = False` triggers the generic delay / jitter / history rejection in `Sensor.__init__`.
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: "SensorOptions", *args):
+        # 'args' takes the arguments that the camera sensor of Nyx, written for the previous constructor, passes (see
+        # 'SensorManager.create_sensor'). `uses_ring_pipeline = False` triggers the generic delay / jitter / history
+        # rejection in `Sensor.__init__`.
+        super().__init__(options)
         self._stale: bool = True
+
+    @property
+    def _link(self) -> "KinematicLink | None":
+        warn_once(self._manager, "'BaseCameraSensor._link' is deprecated. Use 'BaseCameraSensor.link' instead.")
+        return self.link
+
+    @_link.setter
+    def _link(self, link: "KinematicLink | None") -> None:
+        # Setting None detaches the camera, as the previous interface did
+        warn_once(self._manager, "Setting 'BaseCameraSensor._link' is deprecated. Track a detached camera yourself.")
+        self._entity_idx = -1 if link is None else link.entity.idx
+        self._link_idx = -1 if link is None else link.idx
 
     # ========================== Cache Integration (shared) ==========================
 
@@ -299,34 +311,40 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
             view = self._get_view()
             if view is not None:
                 N_SIDE, N_RINGS = 16, 8
-                aspect_ratio = self._options.res[0] / self._options.res[1]
-                half_fov = np.deg2rad(self._options.fov / 2.0)
-                # The image boundary, in a frame of the image whose vertical half side spans one
-                rho_scale = min(aspect_ratio, 1.0)
+                width, height = self._options.res
+                # The image boundary in pixels from the top-left corner of the image, rows going down, around the
+                # principal point
+                if view.lens is None:
+                    center = np.array((0.5 * width, 0.5 * height))
+                else:
+                    (fx, _, cx), (_, fy, cy), _ = view.lens.intrinsics
+                    center = np.array((cx, cy))
                 if view.is_disk:
                     angles = np.linspace(0.0, 2.0 * np.pi, 4 * N_SIDE, endpoint=False)
-                    image_boundary = rho_scale * np.stack((np.cos(angles), np.sin(angles)), axis=-1)
+                    image_boundary = center + 0.5 * min(width, height) * np.stack(
+                        (np.cos(angles), -np.sin(angles)), axis=-1
+                    )
                 else:
-                    sides_pos = np.linspace(-1.0, 1.0, N_SIDE, endpoint=False)
+                    sides_pos = np.linspace(0.0, 1.0, N_SIDE, endpoint=False)
                     sides_end = np.ones_like(sides_pos)
                     image_boundary = np.concatenate(
                         (
-                            np.stack((aspect_ratio * sides_pos, -sides_end), axis=-1),
-                            np.stack((aspect_ratio * sides_end, sides_pos), axis=-1),
-                            np.stack((-aspect_ratio * sides_pos, sides_end), axis=-1),
-                            np.stack((-aspect_ratio * sides_end, -sides_pos), axis=-1),
+                            np.stack((width * sides_pos, height * sides_end), axis=-1),
+                            np.stack((width * sides_end, height * (1.0 - sides_pos)), axis=-1),
+                            np.stack((width * (1.0 - sides_pos), 0.0 * sides_end), axis=-1),
+                            np.stack((0.0 * sides_end, height * sides_pos), axis=-1),
                         )
                     )
                 n_boundary = len(image_boundary)
-                rings_pos = np.arange(1, N_RINGS + 1)[:, None, None] / N_RINGS * image_boundary
-                image_pos = np.concatenate((np.zeros((1, 2)), rings_pos.reshape((-1, 2))))
-                if view.is_fisheye:
-                    image_rho = np.linalg.norm(image_pos, axis=-1, keepdims=True)
-                    rays_angle = image_rho / rho_scale * half_fov
-                    rays_radial = np.divide(image_pos, image_rho, out=np.zeros_like(image_pos), where=image_rho > 0.0)
-                    rays_dir = np.concatenate((rays_radial * np.sin(rays_angle), -np.cos(rays_angle)), axis=-1)
+                rings_pos = center + np.arange(1, N_RINGS + 1)[:, None, None] / N_RINGS * (image_boundary - center)
+                image_pos = np.concatenate((center[None], rings_pos.reshape((-1, 2))))
+                # The rays in the frame of the camera of OpenCV, then in that of the camera, looking along -z with y up
+                if view.lens is None:
+                    f = 0.5 * height / np.tan(np.deg2rad(self._options.fov / 2.0))
+                    rays_dir = np.concatenate(((image_pos - center) / f, np.ones((len(image_pos), 1))), axis=-1)
                 else:
-                    rays_dir = np.concatenate((np.tan(half_fov) * image_pos, -np.ones((len(image_pos), 1))), axis=-1)
+                    rays_dir, _ = fisheye_pixels_to_rays(image_pos, (fx, fy, cx, cy), view.lens.distortion)
+                rays_dir[:, 1:] *= -1.0
                 rays_dir /= np.linalg.norm(rays_dir, axis=-1, keepdims=True) if view.is_radial else -rays_dir[:, 2:]
                 # A cap at each depth, a fan around the line of sight then a strip between consecutive rings, and the
                 # strip between the outer rings of the caps.
@@ -371,10 +389,16 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
                     ),
                     pos=torch.zeros((n_envs_, len(meshes), 3), dtype=gs.tc_float, device=gs.device),
                     quat=torch.zeros((n_envs_, len(meshes), 4), dtype=gs.tc_float, device=gs.device),
+                    is_active=torch.ones((n_envs_, len(meshes)), dtype=gs.tc_bool, device=gs.device),
+                    # The camera follows its link, if any
+                    invalidated_by={self: (StateChange.MODEL,)}
+                    if self.link is None
+                    else {self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
                 ),
             )
-        markers[0].pos[envs_idx] = self.get_pos(envs_idx)[..., None, :]
-        markers[0].quat[envs_idx] = self.get_quat(envs_idx)[..., None, :]
+        pos, quat = markers[0].pos, markers[0].quat
+        pos[envs_idx] = self.get_pos(envs_idx)[..., None, :]
+        quat[envs_idx] = self.get_quat(envs_idx)[..., None, :]
         return markers
 
     def _get_view(self) -> CameraView | None:
@@ -389,20 +413,20 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
         `envs_idx` selects the environments, all of them if None. A camera attached to a link follows it at the offset
         its options state, and a fixed one stands at `pos`.
         """
-        if self._link is None:
+        if self.link is None:
             return torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
         if self._options.offset_T is None:
             offset_pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
         else:
             offset_pos = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)[:3, 3]
-        link_pos = self._link.get_pos(envs_idx, relative=False)
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_pos = self.link.get_pos(envs_idx, relative=False)
+        link_quat = self.link.get_quat(envs_idx, relative=False)
         return transform_by_trans_quat(offset_pos.expand(link_pos.shape), link_pos, link_quat)
 
     @gs.assert_built
     def get_quat(self, envs_idx=None) -> torch.Tensor:
         """Return the orientation of the camera in the world, the camera looking down its -z axis (see 'get_pos')."""
-        if self._link is None or self._options.offset_T is None:
+        if self.link is None or self._options.offset_T is None:
             pos, lookat, up = (
                 torch.tensor(value, dtype=gs.tc_float, device=gs.device)
                 for value in (self._options.pos, self._options.lookat, self._options.up)
@@ -410,9 +434,9 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
             offset_quat = T_to_quat(pos_lookat_up_to_T(pos, lookat, up))
         else:
             offset_quat = T_to_quat(torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device))
-        if self._link is None:
+        if self.link is None:
             return offset_quat
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_quat = self.link.get_quat(envs_idx, relative=False)
         return transform_quat_by_quat(offset_quat.expand(link_quat.shape), link_quat)
 
     # ========================== Attachment handling ==========================
@@ -424,7 +448,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
 
         Uses a shared transform computation and delegates to _apply_camera_transform().
         """
-        if self._link is None:
+        if self.link is None:
             gs.raise_exception("Camera not attached to any rigid link.")
         self._apply_camera_transform(trans_quat_to_T(self.get_pos(), self.get_quat()))
 
@@ -462,7 +486,7 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
             return
 
         # Update camera pose only when attached; detached cameras keep their last world pose
-        if self._link is not None:
+        if self.link is not None:
             self.move_to_attach()
 
         # Call subclass-specific render
@@ -527,16 +551,13 @@ class RasterizerCameraSensor(
     visualizer.
     """
 
-    def __init__(
-        self,
-        options: RasterizerCameraOptions,
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: RasterizerCameraOptions):
+        super().__init__(options)
         self._options: RasterizerCameraOptions
+        # The lens of a fisheye camera, equidistant without calibration, None for a pinhole camera
+        self._lens = options.lens
+        if options.model == "fisheye" and options.lens is None:
+            self._lens = FisheyeLens.equidistant(options.res, options.fov)
         self._camera_node = None
         self._camera_target = None
         self._camera_wrapper = None
@@ -608,7 +629,8 @@ class RasterizerCameraSensor(
             gs.raise_exception("Rasterizer with n_envs > 1, does not work when using non rigid simulation")
         if scene.n_envs > 1:
             gs.logger.warning(
-                "Rasterizer with n_envs > 1 is slow as it doesn't do batched rendering consider using BatchRenderer instead."
+                "Rasterizer with n_envs > 1 is slow as it doesn't do batched rendering consider using BatchRenderer "
+                "instead."
             )
         vis_options = VisOptions(
             show_world_frame=False,
@@ -644,10 +666,10 @@ class RasterizerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, pos is relative to link frame
-        if self._link is not None:
+        if self.link is not None:
             # Convert pos from link-relative to world coordinates
-            link_pos = self._link.get_pos(relative=False)
-            link_quat = self._link.get_quat(relative=False)
+            link_pos = self.link.get_pos(relative=False)
+            link_quat = self.link.get_quat(relative=False)
 
             # Apply pos directly as offset from link
             pos_world = transform_by_quat(pos, link_quat) + link_pos
@@ -660,7 +682,10 @@ class RasterizerCameraSensor(
     def _get_view(self) -> CameraView:
         """Return the view of the camera between its clipping planes (see 'BaseCameraSensor._get_view')."""
         return CameraView(
-            depths=(self._options.near, self._options.far), is_fisheye=False, is_disk=False, is_radial=False
+            depths=(self._options.near, self._options.far),
+            lens=self._lens,
+            is_disk=False,
+            is_radial=self._lens is not None,
         )
 
     def _apply_camera_transform(self, camera_T: torch.Tensor):
@@ -695,21 +720,14 @@ class RaytracerCameraSensor(
     Raytracer camera sensor using LuisaRender path tracing.
     """
 
-    def __init__(
-        self,
-        options: RaytracerCameraOptions,
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: RaytracerCameraOptions):
+        super().__init__(options)
         self._options: RaytracerCameraOptions
         self._camera_obj = None
 
     def _get_view(self) -> CameraView:
         """Return the view of the camera up to its plane in focus (see 'BaseCameraSensor._get_view')."""
-        return CameraView(depths=(0.0, self._options.focus_dist), is_fisheye=False, is_disk=False, is_radial=False)
+        return CameraView(depths=(0.0, self._options.focus_dist), lens=None, is_disk=False, is_radial=False)
 
     @gs.assert_unbuilt
     def build(self) -> None:
@@ -735,7 +753,7 @@ class RaytracerCameraSensor(
 
         if self._shared_metadata.sensors is None:
             self._shared_metadata.sensors = []
-            self._shared_metadata.lights = []
+            self._shared_metadata.lights = set()
             self._shared_metadata.image_cache = {}
             self._shared_metadata.renderer = renderer
 
@@ -752,9 +770,9 @@ class RaytracerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, transform pos to world coordinates
-        if self._link is not None:
-            link_pos = self._link.get_pos(relative=False).squeeze(0)
-            link_quat = self._link.get_quat(relative=False).squeeze(0)
+        if self.link is not None:
+            link_pos = self.link.get_pos(relative=False).squeeze(0)
+            link_quat = self.link.get_quat(relative=False).squeeze(0)
 
             # Apply pos directly as offset from link
             pos = transform_by_trans_quat(pos, link_pos, link_quat)
@@ -788,7 +806,7 @@ class RaytracerCameraSensor(
         )
 
         # Attach the visualizer camera to the link if this sensor is attached
-        if self._link is not None:
+        if self.link is not None:
             if self._options.offset_T is not None:
                 offset_T = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)
             else:
@@ -796,7 +814,7 @@ class RaytracerCameraSensor(
                 lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
                 up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
                 offset_T = pos_lookat_up_to_T(pos, lookat, up)
-            self._camera_obj.attach(self._link, offset_T)
+            self._camera_obj.attach(self.link, offset_T)
 
         w, h = self._options.res
         self._shared_metadata.image_cache[self._idx] = torch.zeros(
@@ -811,13 +829,18 @@ class RaytracerCameraSensor(
     def _add_light_as_mesh_light(self, scene, light_config):
         """Add a light as a mesh light to the scene."""
         # Default values for raytracer mesh lights
-        color = light_config.get("color", (1.0, 1.0, 1.0))
+        color = tuple(light_config.get("color", (1.0, 1.0, 1.0)))
         intensity = light_config.get("intensity", 1.0)
         radius = light_config.get("radius", 0.5)
-        pos = light_config.get("pos", (0.0, 0.0, 5.0))
+        pos = tuple(light_config.get("pos", (0.0, 0.0, 5.0)))
         revert_dir = light_config.get("revert_dir", False)
         double_sided = light_config.get("double_sided", False)
         cutoff = light_config.get("cutoff", 180.0)
+
+        light_key = (color, intensity, radius, pos, revert_dir, double_sided, cutoff)
+        if light_key in self._shared_metadata.lights:
+            return
+        self._shared_metadata.lights.add(light_key)
 
         morph = gs.morphs.Sphere(pos=pos, radius=radius)
         scene.add_mesh_light(
@@ -831,7 +854,7 @@ class RaytracerCameraSensor(
 
     def _render_current_state(self):
         """Perform the actual render for the current state."""
-        if self._link is not None:
+        if self.link is not None:
             self._camera_obj.move_to_attach()
 
         rgb_arr, _, _, _ = self._camera_obj.render(
@@ -841,7 +864,6 @@ class RaytracerCameraSensor(
             colorize_seg=False,
             normal=False,
             antialiasing=False,
-            force_render=True,
         )
         # Ensure contiguous layout because the rendered array may have negative strides.
         rgb_tensor = torch.from_numpy(np.ascontiguousarray(rgb_arr)).to(dtype=torch.uint8, device=gs.device)
@@ -861,15 +883,8 @@ class BatchRendererCameraSensor(
     Note: All batch renderer cameras must have the same resolution.
     """
 
-    def __init__(
-        self,
-        options: BatchRendererCameraOptions,
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: BatchRendererCameraOptions):
+        super().__init__(options)
         self._options: BatchRendererCameraOptions
         self._camera_obj = None
 
@@ -932,13 +947,16 @@ class BatchRendererCameraSensor(
         sensors = self._shared_metadata.sensors or [self]
 
         for sensor in sensors:
-            if sensor._link is not None:
+            if sensor.link is not None:
                 sensor.move_to_attach()
 
-        self._shared_metadata.renderer.update_scene(force_render=True)
+        # The sensor renders a frame once it decided a new one is due, while the batch renderer it owns follows neither
+        # the setters nor a reset of the scene, so the images that renderer keeps are dropped first
+        self._shared_metadata.renderer.reset()
+        self._shared_metadata.renderer.update_scene()
 
         rgb_arr, *_ = self._shared_metadata.renderer.render(
-            rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False, force_render=True
+            rgb=True, depth=False, segmentation=False, normal=False, antialiasing=False
         )
 
         # rgb_arr might be a tuple of arrays (one per camera) or a single array
@@ -962,7 +980,7 @@ class BatchRendererCameraSensor(
         is_fisheye = self._options.model == "fisheye"
         return CameraView(
             depths=(self._options.near, self._options.far),
-            is_fisheye=is_fisheye,
+            lens=FisheyeLens.equidistant(self._options.res, self._options.fov) if is_fisheye else None,
             is_disk=is_fisheye and self._options.use_rasterizer,
             is_radial=not self._options.use_rasterizer,
         )

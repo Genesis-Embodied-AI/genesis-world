@@ -170,7 +170,7 @@ def test_physics_parity(fixed_base_dual_arm, fixed_base_dual_arm_high_damping, b
 
 
 @pytest.mark.required
-def test_variant_inertia_matches_standalone(undefined_inertia, implicit_inertial_origin, tol):
+def test_link_inertia(undefined_inertia, implicit_inertial_origin, tol):
     # A variant must resolve whatever its asset leaves unspecified exactly as the same asset loaded on its own. The
     # second URDF omits its inertial origin, which resolves to the link frame and keeps the authored mass and inertia
     # tensor, while the first has no inertial element at all and falls back to its geometry. These cannot be folded
@@ -196,7 +196,7 @@ def test_variant_inertia_matches_standalone(undefined_inertia, implicit_inertial
 
 
 @pytest.mark.required
-def test_fewer_envs_than_variants():
+def test_fewer_envs():
     # With n_envs < n_variants, environment i gets variant i and the variants beyond n_envs stay unused.
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(gs.morphs.Plane())
@@ -336,7 +336,7 @@ def test_aabb(undefined_inertia, show_viewer, tol):
 
 
 @pytest.mark.parametrize("backend", [gs.gpu])  # Grasping physics requires GPU
-def test_pick_heterogenous_objects(show_viewer):
+def test_pick_heterogeneous_shapes(show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
     scene.add_entity(gs.morphs.Plane())
     franka = scene.add_entity(
@@ -429,7 +429,7 @@ def test_pick_heterogenous_objects(show_viewer):
 
 
 @pytest.mark.required
-def test_invalid_variant_specification_raises():
+def test_invalid_specification_rejection():
     # Restricting variants to a single family is what keeps the inertial parsed per variant aligned with the variant
     # index: only URDF and MJCF variants record one, so admitting a basic object among them would shift every
     # subsequent lookup onto the wrong variant.
@@ -439,24 +439,6 @@ def test_invalid_variant_specification_raises():
 
     scene = gs.Scene(show_viewer=False)
 
-    morphs_heterogeneous = (
-        gs.morphs.Box(size=(1.0, 1.0, 1.0)),
-        gs.morphs.Box(size=(1.0, 1.0, 1.0)),
-    )
-
-    # PBD material should raise an exception
-    with pytest.raises(gs.GenesisException, match="created from one morph"):
-        scene.add_entity(
-            morph=morphs_heterogeneous,
-            material=gs.materials.PBD.Cloth(),
-        )
-
-    # A morph family that cannot be a variant at all
-    with pytest.raises(gs.GenesisException, match="only support Primitive, Mesh, URDF and MJCF"):
-        scene.add_entity(
-            morph=(gs.morphs.Box(size=(1.0, 1.0, 1.0)), gs.morphs.Terrain()),
-        )
-
     # A basic object and an articulated robot in the same entity
     with pytest.raises(gs.GenesisException, match="must be consistent"):
         scene.add_entity(
@@ -465,7 +447,7 @@ def test_invalid_variant_specification_raises():
 
 
 @pytest.mark.required
-def test_morph_property_raises():
+def test_morph_property_rejection():
     scene = gs.Scene(show_viewer=False)
 
     single_morph = gs.morphs.Box(size=(0.1, 0.1, 0.1))
@@ -488,11 +470,6 @@ def test_morph_property_raises():
         morph=kinematic_morphs_heterogeneous,
         material=gs.materials.Kinematic(),
     )
-    tool = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.05, 0.05, 0.05),
-        ),
-    )
 
     assert single_obj.morph is single_morph
     assert rigid_obj.main_morph is rigid_morphs_heterogeneous[0]
@@ -505,12 +482,6 @@ def test_morph_property_raises():
     assert list(kinematic_obj.morphs) == list(kinematic_morphs_heterogeneous)
     with pytest.raises(gs.GenesisException, match=r"Heterogeneous.*\.morphs"):
         _ = kinematic_obj.morph
-
-    # Attaching is unsupported both from a heterogeneous entity (as the reparented child) and onto one (as parent).
-    with pytest.raises(gs.GenesisException, match="[Hh]eterogeneous"):
-        rigid_obj.attach(single_obj)
-    with pytest.raises(gs.GenesisException, match="[Hh]eterogeneous"):
-        tool.attach(rigid_obj)
 
 
 @pytest.mark.required

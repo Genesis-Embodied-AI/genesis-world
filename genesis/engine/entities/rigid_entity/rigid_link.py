@@ -13,7 +13,9 @@ from .description import KinematicLinkDescription, RigidGeomDescription, RigidLi
 from .rigid_geom import RigidGeom, RigidVisGeom
 
 if TYPE_CHECKING:
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.rigid import RigidSolver
+    from genesis.options.sensors.options import SensorOptions
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -323,6 +325,26 @@ class KinematicLink(BuildableMixin, RBC):
         The local index of the link in the entity.
         """
         return self._idx - self._entity.link_start
+
+    @gs.assert_unbuilt
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this link.
+
+        The options describe the sensor relative to the link, so the same options attach the same sensor to the same
+        link of any identical entity.
+
+        Parameters
+        ----------
+        options : SensorOptions
+            The options for the sensor, whose offsets are taken in the frame of the link.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which the ``sensors`` of the entity of the link list from then on.
+        """
+        return self._entity.scene.add_sensor(self, options)
 
     @property
     def is_fixed(self):
@@ -685,26 +707,41 @@ class RigidLink(KinematicLink):
         """
         return self._solver.get_links_mass(self._idx, envs_idx)[..., 0]
 
+    @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction of all the link's geoms.
-        """
-        for geom in self._geoms:
-            geom.set_friction(friction)
+        Set the sliding friction coefficient of all the link's geoms.
 
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
+        """
+        self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction of all the link's geoms (see 'gs.materials.Rigid').
-        """
-        for geom in self._geoms:
-            geom.set_friction_torsional(friction_torsional)
+        Set the torsional friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
 
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
+        """
+        self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction of all the link's geoms (see 'gs.materials.Rigid').
+        Set the rolling friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        for geom in self._geoms:
-            geom.set_friction_rolling(friction_rolling)
+        self._solver.set_geoms_friction_rolling(friction_rolling, slice(self.geom_start, self.geom_end))
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

@@ -62,26 +62,26 @@ def func_edge_trees(
     chain successor.
     """
     n_links = rigid_info.links_tree_idx.shape[0]
-    link_a = -1
-    link_b = -1
+    i_la = -1
+    i_lb = -1
     if i_e < n_contacts:
         i_col = collider_state.contact_sort_idx[i_first_contact + i_e, i_b]
-        link_a = collider_state.contact_data.link_a[i_col, i_b]
-        link_b = collider_state.contact_data.link_b[i_col, i_b]
+        i_la = collider_state.contact_data.link_a[i_col, i_b]
+        i_lb = collider_state.contact_data.link_b[i_col, i_b]
     elif i_e < n_contacts + n_equalities:
-        link_a, link_b = func_equality_links(i_e - n_contacts, i_b, n_links, dyn_info, rigid_config)
+        i_la, i_lb = func_equality_links(i_e - n_contacts, i_b, n_links, dyn_info, rigid_config)
     else:
         if qd.static(rigid_config.use_hibernation):
-            link_a = i_e - n_contacts - n_equalities
-            link_b = constraint_state.island.hibernated_next_link[link_a, i_b]
-            if link_b >= n_links or link_b == link_a:
-                link_b = -1
+            i_la = i_e - n_contacts - n_equalities
+            i_lb = constraint_state.island.hibernated_next_link[i_la, i_b]
+            if i_lb >= n_links or i_lb == i_la:
+                i_lb = -1
     i_ta = -1
     i_tb = -1
-    if link_a >= 0 and link_b >= 0:
+    if i_la >= 0 and i_lb >= 0:
         # A static link belongs to no tree (links_tree_idx -1) and joins no island
-        i_ta = rigid_info.links_tree_idx[link_a]
-        i_tb = rigid_info.links_tree_idx[link_b]
+        i_ta = rigid_info.links_tree_idx[i_la]
+        i_tb = rigid_info.links_tree_idx[i_lb]
     return i_ta, i_tb
 
 
@@ -147,13 +147,15 @@ def func_group_constraints_by_island(i_b: int, constraint_state: ConstraintState
                     constraint_state.island.constraint_slices.curr[i_island, i_b] + 1
                 )
 
-    # Every awake island starts iterating, a constraint-free one included: a warm start leaves its acceleration at the
-    # previous step's, which its own iteration brings back to the unconstrained one.
+    # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
+    # the backward pass reads. It stands still from the seed on (see func_solve_init in solver.py).
     for i_island in range(n_islands):
         is_awake = n_con > 0
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.improved[i_island, i_b] = is_awake
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            constraint_state.island.is_factor_shifted[i_island, i_b] = False
 
 
 @qd.func
@@ -240,6 +242,8 @@ def func_group_constraints_by_island_coop(
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.improved[i_island, i_b] = is_awake
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            constraint_state.island.is_factor_shifted[i_island, i_b] = False
         i_island = i_island + _K
 
 
@@ -412,8 +416,8 @@ def func_build_single_island(
 
     The lists are the identity and the island's inertia the trace of the mass matrix. Reserved for scenes off the CPU
     skyline path, which alone reads the tree labels the full build resolves (see _sort_contacts_and_build_islands in
-    solver.py). Under hibernation the island is awake and its link list, written once at build (see
-    ConstraintSolver.__init__), stands. An env holding a sleeper takes the full build.
+    solver.py). The link labels, and under hibernation the link list of the awake island, are written once at build
+    (see ConstraintSolver.__init__). An env holding a sleeper takes the full build.
     """
     n_dofs = constraint_state.island.dof_id.shape[0]
     constraint_state.island.n_islands[i_b] = 1
@@ -945,18 +949,8 @@ def func_sort_contacts_coop(
 
 
 @qd.func
-def func_sort_contacts(
-    i_b: int,
-    i_first: int,
-    n: int,
-    contact_idx: qd.Tensor,
-    contacts_pos: qd.Tensor,
-    contacts_geom_a: qd.Tensor,
-    contacts_geom_b: qd.Tensor,
-    geoms_pos: qd.Tensor,
-    geoms_quat: qd.Tensor,
-):
-    """Insertion-sort the contact indices contact_idx[i_first : n] of one env by a deterministic total order.
+def func_sort_contacts(i_b: int, i_first: int, n: int, dyn_state: DynState, collider_state: ColliderState):
+    """Insertion-sort the contact indices contact_sort_idx[i_first : n] of one env by a deterministic total order.
 
     The order is (geom_a, geom_b, then the contact position along one direction in geom_b's own frame), a pure function
     of contact data, so it is independent of the racy atomic_add narrowphase layout. The position is taken in that frame
@@ -965,33 +959,28 @@ def func_sort_contacts(
     plane, whose frame stays put while the scene turns, sorts first. Leading with the geom pair keeps each pair's
     contacts contiguous, so the frame is fixed across every position comparison the sort reaches; the position reduces
     to one scalar there, see func_contact_order_key.
-
-    contact_idx is collider_state.contact_sort_idx; the contact-data tensors are passed as leaves rather than the whole
-    collider_state struct so that it can be sorted in place without the struct-expansion aliasing its own field.
     """
     for i_s in range(i_first + 1, n):
-        i_p = contact_idx[i_s, i_b]
-        geom_a_p = contacts_geom_a[i_p, i_b]
-        geom_b_p = contacts_geom_b[i_p, i_b]
-        pos_p = gu.qd_inv_transform_by_quat(
-            contacts_pos[i_p, i_b] - geoms_pos[geom_b_p, i_b], geoms_quat[geom_b_p, i_b]
-        )
+        i_p = collider_state.contact_sort_idx[i_s, i_b]
+        geom_a_p = collider_state.contact_data.geom_a[i_p, i_b]
+        geom_b_p = collider_state.contact_data.geom_b[i_p, i_b]
+        pos_rel_p = collider_state.contact_data.pos[i_p, i_b] - dyn_state.geoms.pos[geom_b_p, i_b]
+        pos_p = gu.qd_inv_transform_by_quat(pos_rel_p, dyn_state.geoms.quat[geom_b_p, i_b])
         j_s = i_s - 1
         while j_s >= i_first:
-            i_q = contact_idx[j_s, i_b]
-            geom_a_q = contacts_geom_a[i_q, i_b]
-            geom_b_q = contacts_geom_b[i_q, i_b]
+            i_q = collider_state.contact_sort_idx[j_s, i_b]
+            geom_a_q = collider_state.contact_data.geom_a[i_q, i_b]
+            geom_b_q = collider_state.contact_data.geom_b[i_q, i_b]
             precedes = geom_a_q < geom_a_p
             if not precedes and geom_a_q == geom_a_p:
                 if geom_b_q < geom_b_p:
                     precedes = True
                 elif geom_b_q == geom_b_p:
-                    pos_q = gu.qd_inv_transform_by_quat(
-                        contacts_pos[i_q, i_b] - geoms_pos[geom_b_q, i_b], geoms_quat[geom_b_q, i_b]
-                    )
+                    pos_rel_q = collider_state.contact_data.pos[i_q, i_b] - dyn_state.geoms.pos[geom_b_q, i_b]
+                    pos_q = gu.qd_inv_transform_by_quat(pos_rel_q, dyn_state.geoms.quat[geom_b_q, i_b])
                     precedes = func_contact_order_key(pos_q) <= func_contact_order_key(pos_p)
             if precedes:
                 break
-            contact_idx[j_s + 1, i_b] = i_q
+            collider_state.contact_sort_idx[j_s + 1, i_b] = i_q
             j_s = j_s - 1
-        contact_idx[j_s + 1, i_b] = i_p
+        collider_state.contact_sort_idx[j_s + 1, i_b] = i_p

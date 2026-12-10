@@ -16,6 +16,13 @@ _qd_outputs = io.StringIO()
 
 os.environ.setdefault("QD_ENABLE_PYBUF", "0" if sys.stdout is sys.__stdout__ else "1")
 
+# OpenGL on macOS runs a new shader with a quick build at first, compiles it again in the background, and switches to
+# that build once it is ready, possibly between two draws of the same frame. The two builds may round differently, so
+# identical draws would give images that differ at random. Compiling synchronously keeps a single build per shader, at
+# the cost of a longer first draw. The variable has no effect once an OpenGL context exists, so it is set at import.
+if sys.platform == "darwin":
+    os.environ.setdefault("GLLLVM_SYNC_JIT", "1")
+
 with redirect_stdout(_qd_outputs):
     import quadrants as qd
 
@@ -25,21 +32,11 @@ except ImportError as e:
     raise ImportError(
         "'torch' module not available. Please install pytorch manually: https://pytorch.org/get-started/locally/"
     ) from e
-# Genesis requires:
-# * torch 2.8.0: writes in place through integer index tensors into zero-copy views.
-# * torch 2.10.0 on Apple Metal: supports the zero-copy of 'qd.Field'.
-#   See https://github.com/pytorch/pytorch/pull/168193
-# * torch 2.12.0 on Apple Metal: fills uint64 tensors, as deterministic algorithms do on every allocation.
-#   See https://github.com/pytorch/pytorch/pull/179230
-_TORCH_VERSION = tuple(map(int, torch.__version__.split(".")[:2]))
-if _TORCH_VERSION < (2, 8):
-    raise ImportError(
-        "'torch<2.8.0' is not supported. Please upgrade pytorch manually: https://pytorch.org/get-started/locally/"
-    )
 import numpy as np
 
 from .constants import backend as _gs_backend
-from .logging import Logger
+from .logging import GenesisFormatter
+from .styles import THEME, style
 from .utils import ZeroCopyMode, get_device, redirect_libc_stderr, set_environ, set_random_seed
 from .version import __version__
 
@@ -58,7 +55,9 @@ _initialized: bool = False
 _torch_settings: _TorchSettings | None = None
 _scene_registry: list[weakref.ReferenceType["Scene"]] = []
 _module_registry: set[tuple[Callable[[], None], Callable[[], None]]] = set()
-logger: Logger | None = None
+logger: _logging.Logger | None = None
+# The handler printing the records of the logger, which 'destroy' removes
+_logger_handler: _logging.StreamHandler | None = None
 device: torch.device | None = None
 backend: _gs_backend | None = None
 use_ndarray: bool | None = None
@@ -101,7 +100,7 @@ def init(
     eps=1e-15,
     theme="dark",
     logger_verbose_time=False,
-    performance_mode=False,
+    performance_mode=None,
     use_deterministic_algorithms=None,
 ):
     global _initialized
@@ -115,11 +114,25 @@ def init(
     if precision not in ("32", "64"):
         raise_exception(f"Unsupported precision type: ~<{precision}>~")
 
-    # Initialize the logger
-    global logger
+    # Initialize the logger. The theme is set before the formatter is created, which reads the colors of its levels once
+    # and for all.
+    global logger, _logger_handler
     if logging_level is None:
         logging_level = _logging.DEBUG if debug else _logging.INFO
-    logger = Logger(logging_level, logger_verbose_time, theme)
+    elif isinstance(logging_level, str):
+        logging_level = logging_level.upper()
+    if theme not in THEME:
+        raise_exception(f"Unsupported theme: ~<{theme}>~")
+    style.theme = THEME(theme)
+    logger = _logging.getLogger("genesis")
+    logger.setLevel(logging_level)
+    # Records are already printed by the handler added below. Propagating them to the root logger would print them a
+    # second time, unformatted, whenever the application configures root logging (e.g. 'logging.basicConfig').
+    logger.propagate = False
+    _logger_handler = _logging.StreamHandler(sys.stdout)
+    _logger_handler.setLevel(logging_level)
+    _logger_handler.setFormatter(GenesisFormatter(logger_verbose_time))
+    logger.addHandler(_logger_handler)
 
     # Get device and backend
     global device
@@ -143,9 +156,25 @@ def init(
             if not backend_candidates:
                 raise_exception_from(f"Backend ~<{_backend}>~ not available on this machine.", e)
     globals()["backend"] = backend
-    if backend == _gs_backend.metal and _TORCH_VERSION < (2, 12):
+
+    # Genesis requires:
+    # * torch 2.8.0: writes in place through integer index tensors into zero-copy views.
+    # * torch 2.10.0 on Apple Metal: supports the zero-copy of 'qd.Field'.
+    #   See https://github.com/pytorch/pytorch/pull/168193
+    # * torch 2.11.0 on AMD GPU: exposes the shared memory per compute unit, which sizes the shared tiles.
+    #   See https://github.com/pytorch/pytorch/pull/170572
+    # * torch 2.12.0 on Apple Metal: fills uint64 tensors, as deterministic algorithms do on every allocation.
+    #   See https://github.com/pytorch/pytorch/pull/179230
+    torch_requirements = {
+        _gs_backend.cpu: ("CPU", (2, 8)),
+        _gs_backend.cuda: ("NVIDIA GPU", (2, 8)),
+        _gs_backend.amdgpu: ("AMD GPU", (2, 11)),
+        _gs_backend.metal: ("Apple Metal", (2, 12)),
+    }
+    backend_name, (major, minor) = torch_requirements[backend]
+    if tuple(map(int, torch.__version__.split(".")[:2])) < (major, minor):
         raise_exception(
-            "'torch<2.12.0' is not supported on Apple Metal. Please upgrade pytorch manually: "
+            f"'torch<{major}.{minor}.0' is not supported on {backend_name}. Please upgrade pytorch manually: "
             "https://pytorch.org/get-started/locally/"
         )
 
@@ -153,13 +182,11 @@ def init(
     if backend != _gs_backend.cpu and os.environ.get("GS_TORCH_FORCE_CPU_DEVICE") == "1":
         device, device_name, total_mem, _backend = get_device(_gs_backend.cpu)
 
-    # Configure Quadrants fast cache and array type
+    # Configure Quadrants array type and zero-copy mode
     global use_ndarray, use_zerocopy
-    is_ndarray_disabled = os.environ.get("GS_ENABLE_NDARRAY", "1") == "0"
-    _use_ndarray = not (is_ndarray_disabled or performance_mode)
-    use_ndarray = _use_ndarray
-
-    # Unlike dynamic vs static array mode, and fastcache, zero-copy can be toggle on/off between init without issue
+    if performance_mode is None:
+        performance_mode = os.environ.get("GS_ENABLE_NDARRAY", "1") == "0"
+    use_ndarray = not performance_mode
     _use_zerocopy = bool(int(os.environ["GS_ENABLE_ZEROCOPY"])) if "GS_ENABLE_ZEROCOPY" in os.environ else None
     if _use_zerocopy:
         if (backend == _gs_backend.metal and device.type != "mps") or (
@@ -188,7 +215,7 @@ def init(
     # environments drift apart. If None, it is resolved from the array mode: disabled in performance mode (static
     # arrays), enabled otherwise.
     if use_deterministic_algorithms is None:
-        use_deterministic_algorithms = _use_ndarray
+        use_deterministic_algorithms = use_ndarray
     globals()["use_deterministic_algorithms"] = use_deterministic_algorithms
     globals()["debug"] = debug
 
@@ -292,6 +319,20 @@ def init(
             offline_cache_max_size_of_files=2**31 - 1,
         )
 
+    # A loop sized at run time launches every block of the grid whatever its size, so the grid holds two waves of
+    # blocks, a wave being as many blocks as the compute units of the GPU run at once. Small batches and small scenes,
+    # whose loops hold far fewer items than a wave, then spend far less of each launch scheduling empty blocks, while
+    # large batches, whose loops fill the GPU anyway, run as fast as with a larger grid. A single wave would slow them
+    # down, leaving no block to start while the slowest blocks of the wave finish.
+    # FIXME: quadrants#929 - such a grid ignores the bound of its loop, and the default of Quadrants spans four waves.
+    if backend in (_gs_backend.cuda, _gs_backend.amdgpu) and "QD_SATURATING_GRID_DIM" not in os.environ:
+        device_props = torch.cuda.get_device_properties()
+        threads_per_wave = device_props.multi_processor_count * device_props.max_threads_per_multi_processor
+        block_dim = int(os.environ.get("QD_DEFAULT_GPU_BLOCK_DIM", qd.lang.impl.default_cfg().default_gpu_block_dim))
+        qd_init_kwargs.update(
+            saturating_grid_dim=2 * threads_per_wave // block_dim,
+        )
+
     # Environment variables read by Quadrants while initializing, set for the duration of its initialization only.
     # FIXME: quadrants#983 - Buffers from the HIP memory pool fault on their first write on RDNA4 GPUs (gfx12), so
     # Quadrants allocates through plain hipMalloc there, at the cost of reserving its device memory budget at init.
@@ -362,8 +403,8 @@ def init(
     _qd_outputs.truncate(0)
     _qd_outputs.seek(0)
 
-    # Disable debug checks for quadrants
-    qd.lang._template_mapper.__builtins__["__debug__"] = qd_debug
+    # Quadrants' argument matcher reads this flag at runtime to gate its ndarray annotation checks
+    qd.lang._kernel_specialization_mapper_hotpath.__builtins__["__debug__"] = qd_debug
 
     # Redirect Quadrants logging messages to unify logging management (see 'qd_log_levels')
     for qd_name, level in qd_log_levels.items():
@@ -375,7 +416,36 @@ def init(
     if backend == _gs_backend.amdgpu:
         logger.debug("[Quadrants] Beware AMD GPU backend is still experimental and may be unstable.")
 
-    logger.banner(device_name, backend, total_mem, seed, debug, precision, performance_mode)
+    # The greeting banner, followed by the device and the options. The raw theme leaves out the box and the emojis.
+    is_decorated = style.theme is not THEME.raw
+    if is_decorated:
+        try:
+            columns, _lines = os.get_terminal_size()
+        except OSError:
+            columns = 80
+        wave_width = (columns - _logger_handler.formatter.INFO_length - 11) // 2
+        if wave_width % 2 == 0:
+            wave_width -= 1
+        wave_width = max(0, min(38, wave_width))
+        bar_width = wave_width * 2 + 9
+        wave = ("┈┉" * wave_width)[:wave_width]
+        logger.info(f"~<╭{'─' * (bar_width)}╮>~")
+        logger.info(f"~<│{wave}>~ ~~~~<Genesis>~~~~ ~<{wave}│>~")
+        logger.info(f"~<╰{'─' * (bar_width)}╯>~")
+    logger.info(f"Running on ~<[{device_name}]>~ with backend ~<{backend}>~. Device memory: ~<{total_mem:.2f}>~ GB.")
+    msg_options = ", ".join(
+        f"{f'{emoji} ' if is_decorated else ''}{name}: ~<{val}>~"
+        for emoji, name, val in (
+            ("🔖", "version", __version__),
+            ("🎨", "theme", style.theme.name),
+            ("🌱", "seed", seed),
+            ("🐛", "debug", bool(debug)),
+            ("📏", "precision", precision),
+            ("🔥", "performance", bool(performance_mode)),
+            ("💬", "verbose", _logging.getLevelName(logger.level)),
+        )
+    )
+    logger.info(f"{'🚀 ' if is_decorated else ''}Genesis initialized. {msg_options}")
 
     if _use_zerocopy is None:
         logger.warning(
@@ -428,9 +498,9 @@ def destroy():
     atexit.unregister(destroy)
 
     # Display any buffered error message if logger is configured
-    global logger
+    global logger, _logger_handler
     if logger:
-        logger.shutdown()
+        logger.info(f"{'💤 ' if style.theme is not THEME.raw else ''}Exiting Genesis and caching compiled kernels...")
 
     # Destroy all scenes. A weakref that no longer resolves means the scene was already garbage-collected (and its
     # resources released), so there is nothing left to destroy - skip it rather than asserting.
@@ -463,13 +533,15 @@ def destroy():
         setattr(qd._logging, qd_name, qd._logging._get_logging(qd_level))
 
     # Delete logger
-    logger.removeHandler(logger.handler)
+    logger.removeHandler(_logger_handler)
+    _logger_handler = None
     logger = None
 
     # Clear global state
-    global device, backend, EPS
+    global device, backend, use_ndarray, EPS
     device = None
     backend = None
+    use_ndarray = None
     EPS = None
 
 
@@ -554,6 +626,7 @@ from .constants import (
     contact_resolution,
     broadphase_traversal,
     link_ref_frame,
+    TEXTURE_MAP_TYPE,
 )
 
 from .utils.uid import UID

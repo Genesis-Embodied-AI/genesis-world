@@ -73,6 +73,7 @@ def main():
         surface=gs.surfaces.Default(
             color=(0.95, 0.75, 0.2, 1.0),
         ),
+        name="duck",
     )
     box = scene.add_entity(
         material=gs.materials.Rigid(),
@@ -83,6 +84,7 @@ def main():
         surface=gs.surfaces.Default(
             color=(0.3, 0.7, 0.4, 1.0),
         ),
+        name="box",
     )
 
     sensors = []
@@ -94,13 +96,11 @@ def main():
         "little_finger_distal",
         "thumb_distal",
     ):
-        sensor = scene.add_sensor(
+        sensor = robot.links[robot.get_link(link_name).idx_local].add_sensor(
             gs.sensors.SurfaceDistanceProbe(
-                entity_idx=robot.idx,
-                link_idx_local=robot.get_link(link_name).idx_local,
                 probe_local_pos=((0.0, 0.0, 0.0),),
                 probe_radius=MAX_RANGE,
-                track_link_idx=(duck.base_link_idx, box.base_link_idx),
+                track_link_idx=gs.indices.Entity.named("duck", "box"),
                 draw_debug=args.vis,
             )
         )

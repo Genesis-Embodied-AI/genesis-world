@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import torch
 
@@ -7,8 +7,9 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.render_context import Arrows, Shape
+from genesis.engine.render_context import Arrows, CircularArrows, Shape
 from genesis.engine.solvers.rigid.data import DynState, RigidInfo
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors import IMU as IMUOptions, CrossCouplingAxisType
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
 
@@ -20,9 +21,6 @@ from .base_sensor import (
     func_sensor_link_motion,
     func_sensor_link_pose,
 )
-
-if TYPE_CHECKING:
-    from .sensor_manager import SensorManager
 
 
 @qd.kernel(fastcache=True)
@@ -123,39 +121,35 @@ class IMUReturnType(NamedTuple):
 
 
 class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, None, IMUSharedMetadata, IMUReturnType]):
-    def __init__(
-        self,
-        options: IMUOptions,
-        idx: int,
-        shared_context,
-        shared_metadata: IMUSharedMetadata,
-        manager: "SensorManager",
-    ):
+    def __init__(self, options: IMUOptions):
         # FIXME: Resolution should be made private in mixin, so that it cannot be set by the user directly.
         options.resolution = options.acc_resolution + options.gyro_resolution + options.mag_resolution
         options.bias = options.acc_bias + options.gyro_bias + options.mag_bias
         options.random_walk = options.acc_random_walk + options.gyro_random_walk + options.mag_random_walk
         options.noise = options.acc_noise + options.gyro_noise + options.mag_noise
 
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options)
 
     @gs.assert_built
     def set_acc_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3, :, :] = rot_matrix
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     @gs.assert_built
     def set_gyro_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + 1, :, :] = rot_matrix
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     @gs.assert_built
     def set_mag_cross_axis_coupling(self, cross_axis_coupling: CrossCouplingAxisType, envs_idx=None):
         envs_idx = self._sanitize_envs_idx(envs_idx)
         rot_matrix = _get_cross_axis_coupling_to_alignment_matrix(cross_axis_coupling)
         self._shared_metadata.alignment_rot_matrix[envs_idx, self._idx * 3 + 2, :, :] = rot_matrix
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     # ================================ internal methods ================================
 
@@ -215,18 +209,48 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         data_xyz = data.view(data.shape[0], -1, 3)
         data_xyz.copy_(torch.matmul(shared_metadata.alignment_rot_matrix, data_xyz.unsqueeze(-1)).squeeze(-1))
 
-    def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Arrows]:
+    def _update_markers(
+        self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None
+    ) -> tuple[Arrows | CircularArrows, ...]:
         options = self._options
         if not markers:
-            # The arrows of the measured acceleration, angular velocity and magnetic field
-            pos = torch.zeros((self._manager.n_envs_, 3, 3), dtype=gs.tc_float, device=gs.device)
-            radius = torch.tensor((0.006, 0.0055, 0.005), dtype=gs.tc_float, device=gs.device)
-            colors = torch.tensor(
-                (options.debug_acc_color, options.debug_gyro_color, options.debug_mag_color), dtype=gs.tc_float
+            # One arrow per reading (circular for angular velocity), each following what the reading depends on: the
+            # acceleration the configuration, the velocities and the model, the angular velocity the configuration and
+            # the velocities, and the magnetic field the configuration alone.
+            solver = self._shared_metadata.solver
+            pos_init = torch.zeros((self._manager.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
+            is_active_init = torch.ones((self._manager.n_envs_, 1), dtype=gs.tc_bool, device=gs.device)
+            markers = (
+                Arrows(
+                    pos_init,
+                    pos_init.clone(),
+                    0.006,
+                    options.debug_acc_color,
+                    is_active_init,
+                    invalidated_by={
+                        solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
+                        self: (StateChange.MODEL,),
+                    },
+                ),
+                CircularArrows(
+                    pos_init.clone(),
+                    pos_init.clone(),
+                    0.006,
+                    options.debug_gyro_color,
+                    is_active_init.clone(),
+                    invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS), self: (StateChange.MODEL,)},
+                ),
+                Arrows(
+                    pos_init.clone(),
+                    pos_init.clone(),
+                    0.005,
+                    options.debug_mag_color,
+                    is_active_init.clone(),
+                    invalidated_by={solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                ),
             )
-            markers = (Arrows(pos, torch.zeros_like(pos), radius, colors),)
-        link_pos = self._link.get_pos(envs_idx, relative=False)
-        link_quat = self._link.get_quat(envs_idx, relative=False)
+        link_pos = self.link.get_pos(envs_idx, relative=False)
+        link_quat = self.link.get_quat(envs_idx, relative=False)
         # The offsets hold a row in a scene without parallel environments too
         sensor_envs_idx = self._sanitize_envs_idx(envs_idx)
         offset_pos = self._shared_metadata.offsets_pos[sensor_envs_idx, self._idx]
@@ -244,7 +268,9 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         )
         # The readings are stated in the frame of the sensor
         sensor_quat = gu.transform_quat_by_quat(offset_quat, link_quat)
-        arrows_pos, arrows_vec = markers[0].pos, markers[0].vec
-        arrows_pos[envs_idx] = pos[..., None, :]
-        arrows_vec[envs_idx] = gu.transform_by_quat(vecs, sensor_quat[..., None, :])
+        vecs = gu.transform_by_quat(vecs, sensor_quat[..., None, :])
+        for i_m, marker in enumerate(markers):
+            arrows_pos, arrows_vec = marker.pos, marker.vec
+            arrows_pos[envs_idx] = pos[..., None, :]
+            arrows_vec[envs_idx] = vecs[..., i_m : i_m + 1, :]
         return markers

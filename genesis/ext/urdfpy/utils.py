@@ -202,8 +202,8 @@ def get_filename(base_path, file_path):
     Returns
     -------
     resolved : str
-        The resolved filepath -- just the normal ``file_path`` if it was an
-        absolute path, otherwise that path joined to ``base_path``.
+        The resolved filepath, normalized -- just the normal ``file_path`` if it
+        was an absolute path, otherwise that path joined to ``base_path``.
     """
     if file_path.startswith("package://"):
         file_path = file_path.replace("package://", "")
@@ -219,6 +219,9 @@ def get_filename(base_path, file_path):
             fn = os.path.join(base_path, file_path)
         else:
             fn = file_path
+    # URDF paths use forward slashes and are often relative to a parent folder ('../meshes'), so the path is normalized
+    # to name the file the same way whatever the platform and the folder layout.
+    fn = os.path.normpath(fn)
 
     if not os.path.isfile(fn):
         gs.raise_exception(f"Asset file not found: {fn}")

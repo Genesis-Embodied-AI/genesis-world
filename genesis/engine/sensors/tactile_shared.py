@@ -12,7 +12,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.bvh import BVHPackedTrees, build_packed_bvh
-from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin
+from genesis.options.sensors.options import ProbesWithNormalSensorOptionsMixin, SensorOptions
 from genesis.utils.data import opt_in
 from genesis.utils.misc import BuildableMixin, concat_with_tensor, gaussian_crosstalk_kernel, make_tensor_field
 from genesis.utils.sdf import SDFInfo
@@ -416,8 +416,8 @@ class ContactDepthQuerySensorMixin(BuildableMixin):
     ``_options.contact_depth_query``, and a ``_shared_context`` ``RaycastContext``.
     """
 
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+    def __init__(self, options: SensorOptions):
+        super().__init__(options)
         # Queried through signed distance fields unless raycast
         if self._options.contact_depth_query != "raycast":
             opt_in(SDFInfo)

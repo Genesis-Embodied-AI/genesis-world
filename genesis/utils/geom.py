@@ -893,6 +893,7 @@ class GeomConstants(NamedTuple):
     several microseconds of host time, so instead of a chain of elementwise operations, one per term, the outer product
     of the inputs is contracted against a coefficient tensor by a broadcast multiply and a sum. A matmul would do it in
     one kernel, but its TensorFloat-32 (TF32) mode, which users may enable globally, rounds the operands to 10 bits.
+    Rotating a vector is the exception, see '_tc_transform_by_quat'.
     """
 
     quat_conjugate_signs: torch.Tensor
@@ -995,9 +996,10 @@ def inv_T(T):
         gs.raise_exception(f"the input must be torch.Tensor or np.ndarray. got: {type(T)=}")
 
     trans, R = T[..., :3, 3], T[..., :3, :3]
+    R_inv = R.swapaxes(-1, -2)
     T_inv[..., 3, 3] = 1.0
-    T_inv[..., :3, 3] = -R.T @ trans
-    T_inv[..., :3, :3] = R.T
+    T_inv[..., :3, 3] = -(R_inv @ trans[..., None])[..., 0]
+    T_inv[..., :3, :3] = R_inv
 
     return T_inv
 
@@ -1446,7 +1448,7 @@ def transform_quat_by_quat(v, u):
     elif all(isinstance(e, np.ndarray) for e in (u, v)):
         quat = _np_quat_mul(u, v, out=None)
     else:
-        gs.raise_exception(f"The inputs must all be torch.Tensor or np.ndarray. got: {type(v)=} and {type(quat)=}")
+        gs.raise_exception(f"The inputs must all be torch.Tensor or np.ndarray. got: {type(v)=} and {type(u)=}")
 
     return quat
 
@@ -1476,16 +1478,44 @@ def _np_transform_by_quat(v, quat, out=None):
 
 
 def _tc_transform_by_quat(v: torch.Tensor, quat: torch.Tensor) -> torch.Tensor:
-    coefficients = _tc_geom_constants(quat.device, quat.dtype).quat_to_R
-    R_and_norm_sqr = (quat[..., None, :, None] * quat[..., None, None, :] * coefficients).sum((-2, -1))
-    return (R_and_norm_sqr[..., :9].unflatten(-1, (3, 3)) * v[..., None, :]).sum(-1) / R_and_norm_sqr[..., 9:]
+    """Rotate vectors by quaternions with two cross products.
+
+    The rotated vector is 'v + 2 * (q_w * t + q_vec x t) / |q|^2' with 't = q_vec x v'. Its forward launches as many
+    kernels as contracting the outer product of the quaternion against 'GeomConstants.quat_to_R', while its temporaries
+    hold 3 elements per vector instead of 160.
+    """
+    if v.ndim != quat.ndim:
+        # 'torch.linalg.cross' broadcasts the shapes of its operands but requires them to have the same rank
+        ndim = max(v.ndim, quat.ndim)
+        v, quat = v[(None,) * (ndim - v.ndim)], quat[(None,) * (ndim - quat.ndim)]
+    if v.dtype != quat.dtype:
+        # 'torch.linalg.cross' requires operands of the same dtype
+        dtype = torch.promote_types(v.dtype, quat.dtype)
+        v, quat = v.to(dtype), quat.to(dtype)
+    # The backward of 'split' concatenates the gradients in one kernel, where that of each slice fills a zero tensor
+    q_w, q_vec = quat.split((1, 3), dim=-1)
+    t = torch.linalg.cross(q_vec, v)
+    norm_sqr = quat.square().sum(-1, keepdim=True)
+    # Dividing by '|q|^2' last avoids its reciprocal, which overflows when '|q|^2' is subnormal
+    return torch.addcdiv(v, torch.addcmul(torch.linalg.cross(q_vec, t), q_w, t), norm_sqr, value=2.0)
 
 
 def transform_by_quat(v, quat):
-    """
-    This method transforms quat_v by quat_u.
+    """Rotate 3D vectors by quaternions, supporting both NumPy arrays and PyTorch tensors.
 
-    This is equivalent to quatmul(quat_u, quat_v) or R_u @ R_v
+    A quaternion of any nonzero norm applies the rotation of its normalized form.
+
+    Parameters
+    ----------
+    v : np.ndarray | torch.Tensor
+        The 3D vectors to rotate, their coordinates along the last dimension.
+    quat : np.ndarray | torch.Tensor
+        The quaternions, their components (w, x, y, z) along the last dimension. Must be of the same type as `v`.
+
+    Returns
+    -------
+    np.ndarray | torch.Tensor
+        The rotated vectors.
     """
     assert v.ndim >= 1 and quat.ndim >= 1
 
@@ -2340,20 +2370,6 @@ def z_to_quat(v_a: np.ndarray) -> np.ndarray:
     return out
 
 
-def compute_camera_angle(camera_pos, camera_lookat):
-    camera_dir = np.asarray(camera_lookat) - np.asarray(camera_pos)
-
-    # rotation around vertical (y) axis
-    angle_x = np.arctan2(-camera_dir[0], -camera_dir[2])
-
-    # rotation w.r.t horizontal plane
-    angle_y = np.arctan2(camera_dir[1], np.linalg.norm([camera_dir[0], camera_dir[2]]))
-
-    angle_z = 0.0
-
-    return np.array([angle_x, angle_y, angle_z])
-
-
 def transform_inertia_by_T(inertia_tensor, T, mass):
     """
     Transform the inertia tensor to the new reference frame.
@@ -2569,18 +2585,6 @@ def default_solver_params():
     return np.array([0.0, 1.0, 9.0e-01, 9.5e-01, 1.0e-03, 5.0e-01, 2.0])
 
 
-def default_friction():
-    return 1.0
-
-
-def default_friction_torsional():
-    return 0.005
-
-
-def default_friction_rolling():
-    return 0.0001
-
-
 def default_dofs_kp(n=6):
     return np.full((n,), fill_value=100.0, dtype=gs.np_float)
 
@@ -2589,13 +2593,14 @@ def default_dofs_kv(n=6):
     return np.full((n,), fill_value=10.0, dtype=gs.np_float)
 
 
-class SpatialHashGrid(Data, kind=DataKind.DERIVED, shape=(HASH_SLOTS, ENVS)):
+class SpatialHashGrid(Data, kind=DataKind.SCRATCH, shape=(HASH_SLOTS, ENVS)):
     """
     The particles of every environment sorted by the cell of a uniform grid they lie in, for neighbour queries.
 
     A cell of integer coordinates hashes to one of the slots, whose particles take the sorted indices from `slot_start`
     to `slot_start + slot_size` (see func_hash_sort_particles). `particles_idx` is the particle each sorted index holds,
-    and `n_particles` the number of active particles of each environment, which take the first sorted indices.
+    and `n_particles` the number of active particles of each environment, which take the first sorted indices. A
+    substep sorts the particles anew from the positions it starts from, which it moves afterward.
     """
 
     slot_size: qd.Tensor = field(int)
@@ -2604,16 +2609,16 @@ class SpatialHashGrid(Data, kind=DataKind.DERIVED, shape=(HASH_SLOTS, ENVS)):
     n_particles: qd.Tensor = field(int, shape=(ENVS,))
     # The particle count and the first sorted index of each chunk of consecutive slots, and of each group of consecutive
     # chunks (see hash_grid_sizes)
-    chunks_size: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS), kind=DataKind.SCRATCH)
-    chunks_start: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS), kind=DataKind.SCRATCH)
-    groups_size: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS), kind=DataKind.SCRATCH)
-    groups_start: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS), kind=DataKind.SCRATCH)
+    chunks_size: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS))
+    chunks_start: qd.Tensor = field(int, shape=(HASH_CHUNKS, ENVS))
+    groups_size: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
+    groups_start: qd.Tensor = field(int, shape=(HASH_GROUPS, ENVS))
     # The particle each sorted index holds before the particles of each slot are put in ascending order of index
-    slots_particles_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
+    slots_particles_idx: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
     cell_size: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT)
     grid_res: qd.Tensor = field((int, 3), shape=(), kind=DataKind.CONSTANT)
     # The slot of each particle, -1 for an inactive one (see func_sort_particles_by_slot)
-    particles_slot: qd.Tensor = field(int, shape=(PARTICLES, ENVS), kind=DataKind.SCRATCH)
+    particles_slot: qd.Tensor = field(int, shape=(PARTICLES, ENVS))
 
 
 def hash_grid_sizes(n_slots: int) -> dict[str, int]:
@@ -2805,49 +2810,53 @@ def cubic_spline_1d(x, y, xv):
     n, m = y_2d.shape
     h = np.diff(x)
 
-    # Band storage: only store the non-zero diagonals
-    # band[0] = 2nd lower diagonal (only element at (2, 0))
-    # band[1] = 1st lower diagonal
-    # band[2] = main diagonal
-    # band[3] = 1st upper diagonal
-    # band[4] = 2nd upper diagonal (only element at (n - 3, n - 1))
-    band = np.zeros((5, n), dtype=gs.np_float)
-    rhs = np.zeros((n, m), dtype=gs.np_float)
+    # Not-a-knot reduces to a line through two knots and to the unique parabola through three.
+    # The banded solve below needs at least four.
+    c = np.zeros((n, m), dtype=gs.np_float)
+    if n == 3:
+        c[:] = ((y_2d[2] - y_2d[1]) / h[1] - (y_2d[1] - y_2d[0]) / h[0]) / (h[0] + h[1])
+    elif n > 3:
+        # Band storage: only store the non-zero diagonals
+        # band[0] = 2nd lower diagonal (only element at (2, 0))
+        # band[1] = 1st lower diagonal
+        # band[2] = main diagonal
+        # band[3] = 1st upper diagonal
+        # band[4] = 2nd upper diagonal (only element at (n - 3, n - 1))
+        band = np.zeros((5, n), dtype=gs.np_float)
+        rhs = np.zeros((n, m), dtype=gs.np_float)
 
-    # Not-a-knot boundary conditions
-    band[2, 0], band[3, 0], band[4, 0] = h[1], -(h[0] + h[1]), h[0]
-    band[0, n - 1], band[1, n - 1], band[2, n - 1] = h[-1], -(h[-2] + h[-1]), h[-2]
+        # Not-a-knot boundary conditions
+        band[2, 0], band[3, 0], band[4, 0] = h[1], -(h[0] + h[1]), h[0]
+        band[0, n - 1], band[1, n - 1], band[2, n - 1] = h[-1], -(h[-2] + h[-1]), h[-2]
 
-    # Interior points
-    for i in range(1, n - 1):
-        band[1, i], band[2, i], band[3, i] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
-        rhs[i] = 3 * ((y_2d[i + 1] - y_2d[i]) / h[i] - (y_2d[i] - y_2d[i - 1]) / h[i - 1])
+        # Interior points
+        for i in range(1, n - 1):
+            band[1, i], band[2, i], band[3, i] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
+            rhs[i] = 3 * ((y_2d[i + 1] - y_2d[i]) / h[i] - (y_2d[i] - y_2d[i - 1]) / h[i - 1])
 
-    # Specialized Gaussian elimination with band storage
-    for k in range(n - 1):
-        pivot = band[2, k]
-        if k + 1 < n:
-            factor = band[1, k + 1] / pivot
-            band[2, k + 1] -= factor * band[3, k]
-            if k + 2 < n:
-                band[3, k + 1] -= factor * band[4, k]
-            rhs[k + 1] -= factor * rhs[k]
-        if k == n - 3:
-            factor = band[0, n - 1] / pivot
-            band[1, n - 1] -= factor * band[3, k]
-            band[2, n - 1] -= factor * band[4, k]
-            rhs[n - 1] -= factor * rhs[k]
+        # Specialized Gaussian elimination with band storage
+        for k in range(n - 1):
+            pivot = band[2, k]
+            if k + 1 < n:
+                factor = band[1, k + 1] / pivot
+                band[2, k + 1] -= factor * band[3, k]
+                if k + 2 < n:
+                    band[3, k + 1] -= factor * band[4, k]
+                rhs[k + 1] -= factor * rhs[k]
+            if k == n - 3:
+                factor = band[0, n - 1] / pivot
+                band[1, n - 1] -= factor * band[3, k]
+                band[2, n - 1] -= factor * band[4, k]
+                rhs[n - 1] -= factor * rhs[k]
 
-    # Back substitution
-    c = np.zeros_like(rhs)
-    c[n - 1] = rhs[n - 1] / band[2, n - 1]
-    if n > 1:
+        # Back substitution
+        c[n - 1] = rhs[n - 1] / band[2, n - 1]
         c[n - 2] = (rhs[n - 2] - band[3, n - 2] * c[n - 1]) / band[2, n - 2]
-    for i in range(n - 3, -1, -1):
-        c[i] = rhs[i] - band[3, i] * c[i + 1]
-        if i + 2 < n and band[4, i] != 0:
-            c[i] -= band[4, i] * c[i + 2]
-        c[i] /= band[2, i]
+        for i in range(n - 3, -1, -1):
+            c[i] = rhs[i] - band[3, i] * c[i + 1]
+            if i + 2 < n and band[4, i] != 0:
+                c[i] -= band[4, i] * c[i + 2]
+            c[i] /= band[2, i]
 
     # Solve for b and d
     b = (y_2d[1:] - y_2d[:-1]) / h[:, None] - h[:, None] * (2 * c[:-1] + c[1:]) / 3
@@ -2892,3 +2901,106 @@ def qd_hash01(k0, k1, k2, k3):
     h = h * qd.u32(0x2C1B3C6D)
     h = h ^ (h >> qd.u32(12))
     return qd.cast(h >> qd.u32(8), gs.qd_float) * (1.0 / 16777216.0)
+
+
+def fisheye_angle_range(distortion):
+    """Return the widest angle to the line of sight that a fisheye lens of the Kannala-Brandt model images.
+
+    The image of a ray lies at the distance theta * (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8) from the
+    principal point, in units of the focal lengths. The lens images the angles up to pi, or up to the first angle where
+    that distance stops growing, beyond which the polynomial maps two angles onto one distance.
+
+    Parameters
+    ----------
+    distortion : (4,) float
+        The distortion coefficients (k1, k2, k3, k4).
+
+    Returns
+    -------
+    max_angle : float
+        The widest angle imaged, in radians.
+    max_distance : float
+        The distance from the principal point at which it is imaged, in units of the focal lengths.
+    """
+    k1, k2, k3, k4 = distortion
+    # The slope of the distance, as a polynomial of theta^2, the highest degree first
+    slope_roots = np.roots((9.0 * k4, 7.0 * k3, 5.0 * k2, 3.0 * k1, 1.0))
+    slope_roots = slope_roots[(np.abs(slope_roots.imag) < 1e-12) & (slope_roots.real > 0.0)].real
+    max_angle = np.sqrt(slope_roots).min(initial=np.pi)
+    theta2 = max_angle * max_angle
+    max_distance = max_angle * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4))))
+    return max_angle, max_distance
+
+
+def fisheye_pixels_to_rays(pixels, intrinsics, distortion):
+    """Return the rays that pixels of a fisheye camera see, following the Kannala-Brandt model of OpenCV.
+
+    A ray making an angle theta with the line of sight reaches the image at the distance
+    theta * (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8) from the principal point, in units of the focal
+    lengths. The angle is the root of that polynomial, which a few Newton iterations reach for the small coefficients of
+    a calibrated lens.
+
+    Parameters
+    ----------
+    pixels : (..., 2) float
+        The positions (u, v) in the image, in pixels from its top-left corner, the rows going down.
+    intrinsics : (4,) float
+        The focal lengths and the principal point (fx, fy, cx, cy), in pixels.
+    distortion : (4,) float
+        The distortion coefficients (k1, k2, k3, k4).
+
+    Returns
+    -------
+    rays : (..., 3) float
+        The unit direction of the ray of each pixel, in the frame of the camera of OpenCV: z along the line of sight, x
+        to the right and y down the image.
+    angles : (...,) float
+        The angle of each ray to the line of sight, infinite for a position that no ray reaches (see
+        'fisheye_angle_range').
+    """
+    fx, fy, cx, cy = intrinsics
+    k1, k2, k3, k4 = distortion
+    xy = (pixels - np.array((cx, cy))) / np.array((fx, fy))
+    theta_d = np.linalg.norm(xy, axis=-1)
+    # The distance grows with the angle up to the widest one imaged, within which the Newton iterations stay
+    max_angle, max_distance = fisheye_angle_range(distortion)
+    theta = np.minimum(theta_d, max_angle)
+    for _ in range(10):
+        theta2 = theta * theta
+        residual = theta * (1.0 + theta2 * (k1 + theta2 * (k2 + theta2 * (k3 + theta2 * k4)))) - theta_d
+        slope = 1.0 + theta2 * (3.0 * k1 + theta2 * (5.0 * k2 + theta2 * (7.0 * k3 + theta2 * 9.0 * k4)))
+        theta = np.clip(theta - residual / np.maximum(slope, 1e-6), 0.0, max_angle)
+    radial = np.divide(xy, theta_d[..., None], out=np.zeros_like(xy), where=theta_d[..., None] > 0.0)
+    rays = np.concatenate((radial * np.sin(theta)[..., None], np.cos(theta)[..., None]), axis=-1)
+    # A position beyond the image of the widest angle sees no ray
+    angles = np.where(theta_d > max_distance, np.inf, theta)
+    return rays, angles
+
+
+def pixels_ray_cosine(res, intrinsics, distortion=None):
+    """Return the cosine of the angle between the ray of each pixel of a camera and its line of sight.
+
+    The cosine converts a distance along the ray of a pixel into a depth along the line of sight. It is negative for a
+    fisheye ray pointing backwards.
+
+    Parameters
+    ----------
+    res : tuple of int, shape (2,)
+        The resolution of the camera, as (width, height).
+    intrinsics : (4,) float
+        The focal lengths and the principal point (fx, fy, cx, cy), in pixels.
+    distortion : (4,) float, optional
+        The distortion coefficients of a fisheye camera (see 'fisheye_pixels_to_rays'), None for a pinhole camera.
+
+    Returns
+    -------
+    cosine : (height, width) float
+        The cosine of each pixel, rows from the top of the image.
+    """
+    width, height = res
+    fx, fy, cx, cy = intrinsics
+    v, u = np.meshgrid(np.arange(height) + 0.5, np.arange(width) + 0.5, indexing="ij")
+    if distortion is not None:
+        rays, _ = fisheye_pixels_to_rays(np.stack((u, v), axis=-1), intrinsics, distortion)
+        return rays[..., 2]
+    return 1.0 / np.sqrt(((u - cx) / fx) ** 2 + ((v - cy) / fy) ** 2 + 1.0)

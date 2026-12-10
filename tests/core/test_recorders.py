@@ -1,4 +1,8 @@
 import csv
+import os
+import pathlib
+import subprocess
+import sys
 import time
 
 import numpy as np
@@ -10,6 +14,12 @@ import genesis as gs
 from genesis.utils.image_exporter import as_grayscale_image
 
 from ..utils.assertions import assert_allclose, assert_equal, rgb_array_to_png_bytes
+
+RET_SUCCESS = 42
+
+FILE_PATH = pathlib.Path(__file__)
+MODULE_ROOT_DIR = FILE_PATH.parents[2]
+MODULE = ".".join((FILE_PATH.parents[1].name, FILE_PATH.parent.name, FILE_PATH.stem))
 
 
 @pytest.fixture
@@ -214,17 +224,13 @@ def test_file_writers(tmp_path):
         ),
     )
 
-    contact_sensor = scene.add_sensor(gs.sensors.Contact(entity_idx=box.idx))
+    contact_sensor = box.add_sensor(gs.sensors.Contact())
 
     csv_file = tmp_path / "contact_data.csv"
     csv_writer = gs.recorders.CSVFile(filename=csv_file, header=("in_contact",))
     contact_sensor.start_recording(csv_writer)
 
-    imu = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        ),
-    )
+    imu = box.add_sensor(gs.sensors.IMU())
     imu_file = tmp_path / "imu_data.csv"
     imu.start_recording(gs.recorders.CSVFile(filename=imu_file))
 
@@ -297,6 +303,53 @@ def test_file_writers(tmp_path):
     is_paused = False
     scene.step()
     assert scene.timings["period"] > timings["step"] > 0.0
+
+
+def _exit_with_recordings_child(args: list[str]):
+    """Child process: exit with a threaded recorder and a plotter drawing through 'pyplot', stopped or still running."""
+    gs.init(backend=gs.constants.backend.cpu)
+
+    scene = gs.Scene(show_viewer=False)
+    scene.add_recorder(data_func=lambda: 1.0, rec_options=gs.recorders.NPZFile(filename=args[0]))
+    scene.add_recorder(
+        data_func=lambda: 1.0,
+        rec_options=gs.recorders.MPLLinePlot(labels=("value",), save_to_filename=args[1], show_window=False),
+    )
+    scene.build()
+    scene.step()
+    if args[2] == "True":
+        scene.stop_recording()
+
+    sys.exit(RET_SUCCESS)
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend", [None])
+@pytest.mark.parametrize("stop_recording", [True, False])
+def test_exit_recordings(stop_recording, tmp_path):
+    npz_file = tmp_path / "data.npz"
+    video_file = tmp_path / "plot.mp4"
+    cmd_line = [
+        sys.executable,
+        "-m",
+        MODULE,
+        _exit_with_recordings_child.__name__,
+        str(npz_file),
+        str(video_file),
+        str(stop_recording),
+    ]
+
+    # The plotter draws on the backend matplotlib selects, and the runners of the macOS lane have no display
+    env = {**os.environ, "MPLBACKEND": "Agg"}
+    proc = subprocess.run(cmd_line, capture_output=True, text=True, encoding="utf-8", cwd=MODULE_ROOT_DIR, env=env)
+    if proc.returncode != RET_SUCCESS or "Exception ignored" in proc.stderr:
+        print(proc.stdout)
+        print("-" * 100)
+        print(proc.stderr)
+    assert proc.returncode == RET_SUCCESS
+    assert "Exception ignored" not in proc.stderr
+    assert npz_file.exists()
+    assert video_file.exists()
 
 
 @pytest.mark.required
@@ -450,3 +503,7 @@ def test_video_writer(tmp_path):
         assert video_path.exists(), "Recorded video file should exist"
         with av.open(video_path) as container:
             assert sum(1 for _ in container.decode(video=0)) == STEPS + 1
+
+
+if __name__ == "__main__":
+    globals()[sys.argv[1]](sys.argv[2:])

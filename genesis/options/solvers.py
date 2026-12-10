@@ -1,7 +1,7 @@
 from typing import Any, Literal
 
 import numpy as np
-from pydantic import Field, PrivateAttr, StrictBool, field_validator, model_validator
+from pydantic import Field, PrivateAttr, StrictBool, StrictInt, field_validator, model_validator
 
 import genesis as gs
 from genesis.typing import NonNegativeFloat, NonNegativeInt, PositiveFloat, PositiveInt, Vec3FType
@@ -426,7 +426,8 @@ class KinematicVisOptions(Options):
 
 class RigidVisOptions(KinematicVisOptions):
     """
-    Options configuring the markers of the rigid solver, which the interactive viewer and the debug cameras draw.
+    Options configuring the markers of the rigid solver and the colors of its links, which the interactive viewer and
+    the debug cameras draw.
 
     Parameters
     ----------
@@ -442,10 +443,32 @@ class RigidVisOptions(KinematicVisOptions):
         The length of the arrow of a contact force per newton, in meters, e.g. the arrow of a 10 N force is 0.1 m long
         at 0.01 (see ``gs.options.Geom.visualize_contact``). A larger scale shows small forces at the cost of long
         arrows crossing the scene under heavy loads. Defaults to 0.01.
+    islands : bool, optional
+        Whether to color each link by its island: the links that contacts, joints and equality constraints couple
+        together, which the solver solves as one group. The links of one island share one hue, which changes only when
+        the island merges into another. Each geom keeps its own brightness, so the pieces of a convex decomposition
+        stay distinct. The links no constraint moves, such as fixed ones, keep their colors. The hues hide the colors
+        of the entities, and are computed at each frame drawn. Defaults to False.
+    hibernation : bool, optional
+        Whether to fade the links that sleep toward grey (see ``RigidOptions.use_hibernation``, which it requires).
+        With ``islands``, a sleeping link keeps a faded version of the hue of its island. Defaults to False.
+    external_forces : bool, optional
+        Whether to draw the external wrenches applied to each link over the last step (see
+        ``RigidLink.apply_external_wrench``) as yellow arrows for linear forces and yellow circular arrows for torques,
+        scaled as the contact forces, placed along each force's line of action or at the link's position for a pure
+        torque. Defaults to True.
+    collision_wireframe : bool, optional
+        Whether the debug views draw the edges of the triangles of the collision geoms over them, which shows how finely
+        each one is tessellated, at the cost of cluttering the view of finely tessellated geoms. The rasterizer alone
+        draws them. Defaults to False.
     """
 
     constraints: StrictBool = False
     contact_force_scale: PositiveFloat = 0.01
+    islands: StrictBool = False
+    hibernation: StrictBool = False
+    external_forces: StrictBool = True
+    collision_wireframe: StrictBool = False
 
 
 class ParticleVisOptions(Options):
@@ -460,18 +483,19 @@ class ParticleVisOptions(Options):
         renderer to the next. Defaults to False.
     recon_backend : str, optional
         How the surface of the entities whose material draws one is reconstructed from their particles. 'splashsurf'
-        extracts a smooth surface from the density of the particles, but requires all of them to share the same radius.
-        'levelset' wraps the union of the spheres of the particles, which supports a radius per particle at the cost of
-        a bumpier surface. 'openvdb' is a deprecated alias of 'levelset'. Defaults to 'splashsurf'.
+        extracts a smooth and finely tessellated surface from the density of the particles. 'levelset' wraps the union
+        of the spheres of the particles, which is faster at the cost of a coarser and bumpier surface. 'openvdb' is a
+        deprecated alias of 'levelset'. Defaults to 'splashsurf'.
     n_support_neighbors : int, optional
         The number of particles whose positions place each vertex of a visual mesh skinned on the particles of an MPM
         or PBD entity. More neighbors deform the mesh more smoothly, at the cost of the memory and of the time of
-        skinning it at each frame drawn. Defaults to 12.
+        skinning it at each frame drawn. At least 4, since fewer particles span a plane at most, off which no vertex
+        can be placed. Defaults to 12.
     """
 
     boundary: StrictBool = False
     recon_backend: Literal["splashsurf", "levelset"] = "splashsurf"
-    n_support_neighbors: PositiveInt = 12
+    n_support_neighbors: StrictInt = Field(default=12, ge=4)
 
     @field_validator("recon_backend", mode="before")
     @classmethod
@@ -480,6 +504,27 @@ class ParticleVisOptions(Options):
             gs.logger.warning("Surface reconstruction backend 'openvdb' is deprecated. Use 'levelset' instead.")
             return "levelset"
         return value
+
+
+class MPMVisOptions(ParticleVisOptions):
+    """
+    Options configuring how the entities of the MPM solver are drawn.
+
+    Parameters
+    ----------
+    boundary : bool, optional
+        See ``ParticleVisOptions``.
+    recon_backend : str, optional
+        See ``ParticleVisOptions``.
+    n_support_neighbors : int, optional
+        See ``ParticleVisOptions``.
+    muscle_groups : bool, optional
+        Whether a muscle holding several muscle groups draws the particles of each group in a color of its own in its
+        debug representation, in place of the color of its surface. The groups are read back from the device at each frame
+        drawn while the scene holds a muscle. Defaults to True.
+    """
+
+    muscle_groups: StrictBool = True
 
 
 class PBDVisOptions(ParticleVisOptions):
@@ -610,9 +655,10 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
         Tolerance for the noslip solver. Defaults to 1e-6.
     friction_cone : gs.friction_cone, optional
         Contact friction cone model, trading numerical robustness for physical accuracy. 'gs.friction_cone.pyramidal'
-        (default) is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve
-        but paired with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone'
-        for the description of each model. Unsupported with the noslip solver or differentiable simulation.
+        is robust and easy to solve; 'gs.friction_cone.elliptic' is the exact isotropic cone, harder to solve but paired
+        with a high 'impratio' it holds resting stacks without slow tangential creep. See 'gs.friction_cone' for the
+        description of each model. Unsupported with the noslip solver or differentiable simulation. Defaults to None,
+        resolving to 'elliptic' when 'contact_resolution' is 'signorini', which requires it, and 'pyramidal' otherwise.
     contact_resolution : gs.contact_resolution, optional
         How a contact's normal force and friction force are resolved against each other.
         'gs.contact_resolution.signorini' bounds friction against the normal force the contact has developed, so sliding
@@ -717,7 +763,7 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
     ls_tolerance: PositiveFloat = 1e-2
     noslip_iterations: NonNegativeInt = 0
     noslip_tolerance: PositiveFloat = 1e-6
-    friction_cone: gs.friction_cone = gs.friction_cone.pyramidal
+    friction_cone: gs.friction_cone | None = None
     contact_resolution: gs.contact_resolution | None = None
     enable_torsional_friction: StrictBool = False
     enable_rolling_friction: StrictBool = False
@@ -768,10 +814,18 @@ class RigidOptions(GravityMixin, TimeBasedMixin):
                 )
             # User did not explicitly request pruning, silently disable to guarantee mujoco compatibility
             self.contact_pruning_tolerance = None
+        if self.friction_cone is None:
+            self.friction_cone = (
+                gs.friction_cone.elliptic
+                if self.contact_resolution == gs.contact_resolution.signorini
+                else gs.friction_cone.pyramidal
+            )
         if self.friction_cone == gs.friction_cone.elliptic and self.noslip_iterations > 0:
             gs.raise_exception("The elliptic friction cone is not supported with the noslip solver.")
         if self.enable_rolling_friction and not self.enable_torsional_friction:
             gs.raise_exception("'enable_rolling_friction' requires 'enable_torsional_friction'.")
+        if self.vis.hibernation and not self.use_hibernation:
+            gs.raise_exception("'RigidVisOptions.hibernation' requires 'RigidOptions.use_hibernation'.")
 
 
 class MPMOptions(GravityMixin, TimeBasedMixin):
@@ -798,8 +852,8 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
         This option is deprecated.
     leaf_block_size : int, optional
         This option is deprecated.
-    vis : gs.options.ParticleVisOptions, optional
-        How the entities of the solver are drawn and the markers it draws (see ``gs.options.ParticleVisOptions``).
+    vis : gs.options.MPMVisOptions, optional
+        How the entities of the solver are drawn and the markers it draws (see ``gs.options.MPMVisOptions``).
     """
 
     particle_size: PositiveFloat | None = None  # in meters. Will be computed automatically if it's None.
@@ -809,7 +863,7 @@ class MPMOptions(GravityMixin, TimeBasedMixin):
     # These will later be converted to discrete grid bound. The actual grid boundary could be slightly tighter.
     lower_bound: Vec3FType = (-1.0, -1.0, 0.0)
     upper_bound: Vec3FType = (1.0, 1.0, 1.0)
-    vis: ParticleVisOptions = Field(default_factory=ParticleVisOptions)
+    vis: MPMVisOptions = Field(default_factory=MPMVisOptions)
 
     def __init__(self, *, use_sparse_grid: bool = False, leaf_block_size: int = 8, **data):
         super().__init__(**data)

@@ -174,12 +174,6 @@ class Recorder[T](BuildableMixin):
             self._data_queue = queue.Queue(maxsize=self._options.buffer_size)
             self._processor_thread = threading.Thread(target=self._process_data_loop)
             self._processor_thread.start()
-            try:
-                # Note that it is necessary to rely on private threading atexit because functions registered using
-                # 'atexit.register' are called AFTER 'threading._shutdown', causing deadlock for non-daemon threads.
-                threading._register_atexit(self.stop)
-            except AttributeError:
-                pass
         else:
             gs.logger.warning(f"[{type(self).__name__}] start_thread(): Processor thread already exists.")
 

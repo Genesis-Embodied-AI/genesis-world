@@ -13,7 +13,7 @@ from genesis.options.morphs import Terrain
 
 from . import serialization
 from .cache import get_gnd_path
-from .mesh import load_trimesh
+from .mesh import Y_UP_TRANSFORM, load_trimesh
 from .misc import tensor_to_array
 
 
@@ -463,9 +463,7 @@ def mesh_to_heightfield(
 
     # -------------------------------- axis handling ---------------------------
     if up_axis.lower() == "y":
-        # rotate so Z becomes up (‑90° around X)
-        T = trimesh.transformations.rotation_matrix(np.deg2rad(-90), [1, 0, 0])
-        mesh.apply_transform(T)
+        mesh.apply_transform(Y_UP_TRANSFORM.T)
 
     (minx, miny, _), (maxx, maxy, maxz) = mesh.bounds
 

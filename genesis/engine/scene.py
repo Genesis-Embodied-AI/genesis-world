@@ -28,10 +28,12 @@ from genesis.engine.materials.base import Material
 from genesis.engine.render_context import (
     ArrayRef,
     Arrows,
+    CircularArrows,
     Lines,
     MeshGeometry,
     Points,
     RenderContext,
+    RuntimeAppearance,
     ScopedRenderContext,
     Shape,
     StaticMeshBatch,
@@ -40,6 +42,7 @@ from genesis.engine.states.solvers import SimState, SimulatorCheckpoint
 from genesis.options import (
     BaseCouplerOptions,
     FEMOptions,
+    FisheyeLens,
     KinematicOptions,
     MPMOptions,
     PBDOptions,
@@ -52,10 +55,11 @@ from genesis.options import (
     ViewerOptions,
     VisOptions,
 )
-from genesis.options.entities import EntityT, get_entity_spec
+from genesis.options.entities import EntityT, get_default_surface, get_entity_spec
 from genesis.options.morphs import Morph
 from genesis.options.recorders import RecorderOptions, TrajectoryFile
 from genesis.options.renderers import RendererOptions
+from genesis.options.sensors.options import KinematicSensorOptionsMixin
 from genesis.options.surfaces import Surface
 from genesis.recorders import RecorderManager
 from genesis.recorders.trajectory import Trajectory, save_checkpoint
@@ -73,6 +77,7 @@ if TYPE_CHECKING:
     from genesis.engine.entities.base_entity import Entity
     from genesis.engine.entities.emitter import Emitter
     from genesis.engine.entities.rigid_entity import RigidEntity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.simulator import Simulator
     from genesis.options.sensors.options import SensorOptions
@@ -154,8 +159,9 @@ def description_digest(desc: SceneDescription) -> str:
 @gs.assert_initialized
 class Scene(BuildableMixin, RBC):
     """
-    A ``genesis.Scene`` object wraps all components in a simulation environment, including a simulator (containing multiple physics solvers), entities, and a visualizer (controlling both the viewer and all the cameras).
-    Basically, everything happens inside a scene.
+    A ``genesis.Scene`` object wraps all components in a simulation environment, including a simulator (containing
+    multiple physics solvers), entities, and a visualizer (controlling both the viewer and all the cameras). Basically,
+    everything happens inside a scene.
 
     Parameters
     ----------
@@ -174,11 +180,13 @@ class Scene(BuildableMixin, RBC):
     coupler_options : gs.options.CouplerOptions
         The options configuring the `coupler` between different solvers.
     vis_options : gs.options.VisOptions
-        The options configuring the visualization system (``scene.visualizer``). Visualizer controls both the interactive viewer and the cameras.
+        The options configuring the visualization system (``scene.visualizer``). Visualizer controls both the
+        interactive viewer and the cameras.
     viewer_options : gs.options.ViewerOptions
         The options configuring the viewer (``scene.visualizer.viewer``).
     renderer : gs.renderers.RendererOptions
-        The renderer options used by `camera` for rendering images. This doesn't affect the behavior of the interactive viewer.
+        The renderer options used by `camera` for rendering images. This doesn't affect the behavior of the interactive
+        viewer.
     show_viewer : bool
         Whether to show the interactive viewer. Set it to False if you only need headless rendering.
     show_FPS : bool
@@ -394,7 +402,9 @@ class Scene(BuildableMixin, RBC):
         material : gs.materials.Material | None, optional
             The material of the entity. If None, use ``gs.materials.Rigid()``.
         surface : gs.surfaces.Surface | None, optional
-            The surface of the entity. If None, use ``gs.surfaces.Default()``.
+            The surface of the entity. If None, resolved based on the morph and the material:
+            ``gs.surfaces.Default(metallic=0.3, roughness=0.5)`` for a plane, ``gs.surfaces.Water()`` for a liquid,
+            and ``gs.surfaces.Default()`` otherwise. Defaults to None.
         visualize_contact : bool | None, optional
             Whether the contacts of the entity are drawn as markers, arrows that the interactive viewer and the debug
             cameras draw. Each contact is read back and drawn at every frame, so reserve it for the entities being
@@ -422,7 +432,10 @@ class Scene(BuildableMixin, RBC):
         material = spec.material
         # The surface resolves on a copy, since other entities may share it. The morph resolves in place, as shared
         # morphs rely on (see 'Entity.spec').
-        surface = gs.surfaces.Default() if spec.surface is None else spec.surface.model_copy()
+        if spec.surface is None:
+            surface = get_default_surface(spec.morphs[0], material)
+        else:
+            surface = spec.surface.model_copy()
 
         # some morph should not smooth surface normal
         if isinstance(spec.morphs[0], (gs.morphs.Box, gs.morphs.Cylinder, gs.morphs.Terrain)):
@@ -458,7 +471,7 @@ class Scene(BuildableMixin, RBC):
                 surface.vis_mode = None
         if not isinstance(spec, gs.entities.Hybrid) and vis.debug_vis_mode is None and spec._debug_vis_modes:
             vis.debug_vis_mode = spec._debug_vis_modes[0]
-        spec = spec._frozen_copy(update={"vis": vis})
+        spec = spec._held_copy(update={"vis": vis})
 
         return self._sim.add_entity(surface, spec)
 
@@ -636,8 +649,16 @@ class Scene(BuildableMixin, RBC):
 
         self.visualizer.add_light(pos, dir, color, intensity, directional, castshadow, cutoff, attenuation)
 
+    @overload
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT: ...
+
+    @overload
+    def add_sensor[SensorT: "Sensor"](
+        self, anchor: "Entity | KinematicLink | None", /, options: "SensorOptions[SensorT]"
+    ) -> SensorT: ...
+
     @gs.assert_unbuilt
-    def add_sensor[SensorT: "Sensor"](self, sensor_options: "SensorOptions[SensorT]") -> SensorT:
+    def add_sensor(self, anchor=None, /, options=None):
         """
         Add a sensor to the scene.
 
@@ -645,16 +666,44 @@ class Scene(BuildableMixin, RBC):
 
         Parameters
         ----------
-        sensor_options : SensorOptions
-            The options for the sensor.
+        anchor : Entity | KinematicLink, optional
+            The entity the sensor is attached to, or the link of an entity. Omitted or None for a static sensor.
+        options : SensorOptions
+            The options for the sensor, describing it relative to its anchor, so the same options attach the same sensor
+            to any identical entity.
         """
+        # A single argument is the options of the sensor
+        if options is None:
+            anchor, options = None, anchor
+        if anchor is not None:
+            if (anchor if isinstance(anchor, Entity) else anchor.entity).scene is not self:
+                gs.raise_exception("The anchor of the sensor belongs to another scene.")
+            if options.model_fields_set.intersection(("entity_idx", "link_idx_local")):
+                gs.raise_exception(
+                    "The anchor designates what the sensor is attached to, which the deprecated 'entity_idx' and "
+                    "'link_idx_local' would designate a second time. Leave them unset."
+                )
+        elif isinstance(options, KinematicSensorOptionsMixin) and options.entity_idx >= 0:
+            # FIXME: Legacy path designating the link of the sensor by the deprecated 'entity_idx' and 'link_idx_local',
+            # to remove along with them.
+            if options.entity_idx >= len(self.entities) or not isinstance(
+                self.entities[options.entity_idx], KinematicEntity
+            ):
+                gs.raise_exception(f"No entity at index {options.entity_idx} takes sensors.")
+            entity = self.entities[options.entity_idx]
+            if options.link_idx_local >= entity.n_links:
+                gs.raise_exception(f"Invalid link index {options.link_idx_local} for entity '{entity.name}'.")
+            anchor = entity.links[options.link_idx_local]
         with namespace(self._namespace):
-            return self._sim.sensor_manager.create_sensor(sensor_options)
+            sensor = self._sim.add_sensor(options, anchor)
+        if sensor.entity is not None:
+            sensor.entity._sensors.append(sensor)
+        return sensor
 
     @gs.assert_built
-    def read_sensors(self, envs_idx=None) -> "dict[type[Sensor], torch.Tensor]":
+    def read_sensors(self, envs_idx=None, entity_idx: int | None = None) -> "dict[int, torch.Tensor]":
         """
-        Read every sensor in the scene as a tensor per sensor class.
+        Read every sensor in the scene, or every sensor attached to an entity, as a tensor per sensor class.
 
         Always returns a fresh tensor independent of the internal sensor storage; the caller is free to mutate the
         result.
@@ -663,13 +712,16 @@ class Scene(BuildableMixin, RBC):
         ----------
         envs_idx : array-like | int | slice | None
             Environment selection. Defaults to all environments.
+        entity_idx : int | None
+            The index of the entity whose sensors are read, -1 for the static sensors. Defaults to None, for every
+            sensor of the scene.
 
         Returns
         -------
         dict[type[Sensor], torch.Tensor]
-            For each sensor class present in the scene, a tensor of shape (B, [history,] class_cache_size).
+            For each sensor class present in the selection, a tensor of shape (B, [history,] cache_size).
         """
-        return self._sim.sensor_manager.read_sensors(entity_idx=None, envs_idx=envs_idx)
+        return self._sim.read_sensors(envs_idx, entity_idx)
 
     @gs.assert_unbuilt
     def add_recorder(self, data_func: Callable, rec_options: "RecorderOptions") -> "Recorder":
@@ -722,12 +774,12 @@ class Scene(BuildableMixin, RBC):
     @gs.assert_unbuilt
     def add_camera(
         self,
-        model="pinhole",
+        model=None,
         res=(320, 320),
         pos=(0.5, 2.5, 3.5),
         lookat=(0.5, 0.5, 0.5),
         up=(0.0, 0.0, 1.0),
-        fov=30,
+        fov=None,
         aperture=None,
         focus_dist=None,
         GUI=False,
@@ -746,14 +798,19 @@ class Scene(BuildableMixin, RBC):
         - The 'pinhole' model is a simple camera model that captures light rays from a single point in space. Given a
           `lens`, it becomes a thin-lens camera simulating a lens of finite aperture, which blurs what lies away from
           its focus distance (depth of field). A lens is only supported by the Raytracer.
-        - The 'fisheye' model is a camera model that simulates a fisheye lens, allowing for wide-angle views. It is
-          only supported by the BatchRenderer.
+        - The 'fisheye' model simulates a fisheye lens, whose wide view may span more than the half space in front of
+          the camera. Given a `lens` (gs.options.FisheyeLens), it follows the calibration of a real camera, its
+          intrinsics and its distortion in the Kannala-Brandt model of OpenCV. Without lens, it is an equidistant
+          projection, the circle inscribed in the image spanning `fov`. Its depth image holds the distance of each
+          pixel to the camera along its ray. The Rasterizer renders the faces of a cube map around the camera that the
+          image reaches, up to six passes of the scene per image, and resamples them. The BatchRenderer renders an
+          equidistant fisheye alone, and the RayTracer renders none.
 
         Parameters
         ----------
-        model : str
-            The projection of the camera: 'pinhole' or 'fisheye'. Deprecated: 'thinlens' stands for a pinhole camera with
-            a `lens`.
+        model : str | None
+            The projection of the camera: 'pinhole' or 'fisheye', None for that of its `lens`, pinhole without lens.
+            Deprecated: 'thinlens' stands for a pinhole camera with a `lens`.
         res : tuple of int, shape (2,)
             The resolution of the camera, specified as a tuple (width, height).
         pos : tuple of float, shape (3,)
@@ -762,8 +819,9 @@ class Scene(BuildableMixin, RBC):
             The point in the scene that the camera is looking at, specified as (x, y, z).
         up : tuple of float, shape (3,)
             The up vector of the camera, defining its orientation, specified as (x, y, z).
-        fov : float
-            The vertical field of view of the camera in degrees.
+        fov : float | None
+            The vertical field of view of the camera in degrees, or for a fisheye camera the angle that the circle
+            inscribed in its image spans. A calibrated fisheye lens gives it. None for 30 degrees otherwise.
         aperture : float | None
             Deprecated: use `lens`. The f-number of the lens of a 'thinlens' camera, 2.0 if None.
         focus_dist : float | None
@@ -794,8 +852,9 @@ class Scene(BuildableMixin, RBC):
             ``VisOptions.debug``). The Rasterizer renders it whatever the renderer of the scene, so that it records the
             simulation at any resolution and from any pose without interfering with what robots perceive from their
             environment. Defaults to False.
-        lens : gs.options.ThinLens | None
-            The lens of a pinhole camera, which makes it a thin-lens camera, None for a sharp image. Defaults to None.
+        lens : gs.options.ThinLens | gs.options.FisheyeLens | None
+            The lens of a pinhole camera, which makes it a thin-lens camera, or the calibrated lens of a fisheye camera,
+            None for a sharp pinhole image or an equidistant fisheye. Defaults to None.
 
         Returns
         -------
@@ -812,6 +871,12 @@ class Scene(BuildableMixin, RBC):
                     gs.raise_exception("'lens' and the deprecated 'model=\"thinlens\"' cannot be given together.")
                 lens = ThinLens(aperture=2.0 if aperture is None else aperture, focus_dist=focus_dist)
                 model = "pinhole"
+        if model is None:
+            model = "fisheye" if isinstance(lens, FisheyeLens) else "pinhole"
+        if isinstance(lens, FisheyeLens) and fov is not None:
+            gs.raise_exception("The field of view of a camera with a calibrated fisheye lens comes from its lens.")
+        if fov is None and not isinstance(lens, FisheyeLens):
+            fov = 30
         if denoise is None:
             denoise = sys.platform != "darwin"
         return self._visualizer.add_camera(
@@ -852,7 +917,8 @@ class Scene(BuildableMixin, RBC):
             The maximum number of particles the emitter holds at once, recycled once all are emitted. Each one costs
             memory and simulation time from the start, emitted or not. Default is 20000.
         surface : gs.surfaces.Surface | None, optional
-            The surface of the emitted particles. Defaults to ``gs.surfaces.Default(color=(0.6, 0.8, 1.0, 1.0))``.
+            The surface of the emitted particles. If None, resolved as ``Scene.add_entity`` does:
+            ``gs.surfaces.Water()`` for a liquid and ``gs.surfaces.Default()`` otherwise. Defaults to None.
         spec : gs.entities.MPM | gs.entities.SPH | gs.entities.PBD | None, optional
             The entity spec of the emitted particles, which replaces the material and the surface.
 
@@ -885,12 +951,8 @@ class Scene(BuildableMixin, RBC):
         if emitter_spec.morph is not None:
             gs.raise_exception("The emitter sets the morph of its entity spec. Leave it None.")
 
-        surface = emitter_spec.surface
-        if surface is None:
-            surface = gs.surfaces.Default(color=(0.6, 0.8, 1.0, 1.0))
-
         morph = gs.morphs.Nowhere(n_particles=max_particles)
-        entity = self.add_entity(spec=emitter_spec.model_copy(update={"morph": morph, "surface": surface}))
+        entity = self.add_entity(spec=emitter_spec.model_copy(update={"morph": morph}))
         emitter = Emitter(entity, max_particles)
         self._emitters.append(emitter)
         return emitter
@@ -953,40 +1015,43 @@ class Scene(BuildableMixin, RBC):
         # A failed build destroys the scene, so that it never stays half built
         is_done = False
         try:
-            with gs.logger.timer(f"Building scene ~~~<{self._uid}>~~~..."):
-                self.env_spacing = env_spacing
-                self.n_envs_per_row = n_envs_per_row
-                self._center_envs_at_origin = center_envs_at_origin
+            gs.logger.info(f"Building scene ~~~<{self._uid}>~~~...")
+            self.env_spacing = env_spacing
+            self.n_envs_per_row = n_envs_per_row
+            self._center_envs_at_origin = center_envs_at_origin
 
-                # A scene without parallel environments lays out one
-                n_envs_ = max(1, n_envs)
-                if self.n_envs_per_row is None:
-                    self.n_envs_per_row = math.ceil(math.sqrt(n_envs_))
+            # A scene without parallel environments lays out one
+            n_envs_ = max(1, n_envs)
+            if self.n_envs_per_row is None:
+                self.n_envs_per_row = math.ceil(math.sqrt(n_envs_))
 
-                # compute offset values for visualizing each env
-                if not isinstance(env_spacing, (list, tuple)) or len(env_spacing) != 2:
-                    gs.raise_exception("`env_spacing` should be a tuple of length 2.")
-                self._layout = EnvironmentLayout(n_envs, tuple(env_spacing), self.n_envs_per_row, center_envs_at_origin)
-                offset_x = (np.arange(n_envs_) // self.n_envs_per_row) * self.env_spacing[0]
-                offset_y = (np.arange(n_envs_) % self.n_envs_per_row) * self.env_spacing[1]
-                offset_z = np.zeros((n_envs_,))
-                self.envs_offset = np.stack((offset_x, offset_y, offset_z), axis=-1, dtype=gs.np_float)
+            # compute offset values for visualizing each env
+            if not isinstance(env_spacing, (list, tuple)) or len(env_spacing) != 2:
+                gs.raise_exception("`env_spacing` should be a tuple of length 2.")
+            self._layout = EnvironmentLayout(n_envs, tuple(env_spacing), self.n_envs_per_row, center_envs_at_origin)
+            offset_x = (np.arange(n_envs_) // self.n_envs_per_row) * self.env_spacing[0]
+            offset_y = (np.arange(n_envs_) % self.n_envs_per_row) * self.env_spacing[1]
+            offset_z = np.zeros((n_envs_,))
+            self.envs_offset = np.stack((offset_x, offset_y, offset_z), axis=-1, dtype=gs.np_float)
 
-                # move to center
-                if center_envs_at_origin:
-                    center = (np.max(self.envs_offset, axis=0) + np.min(self.envs_offset, axis=0)) / 2.0
-                    self.envs_offset -= center
+            # move to center
+            if center_envs_at_origin:
+                center = (np.max(self.envs_offset, axis=0) + np.min(self.envs_offset, axis=0)) / 2.0
+                self.envs_offset -= center
 
-                with namespace(self._namespace):
-                    self._sim.build(n_envs)
-                self._render_context = self._sim.render_context.register(
-                    self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
-                )
+            # The selectors resolved as the scene builds select among its entities
+            with namespace(self._namespace), gs.indices.scope(self):
+                self._sim.build(n_envs)
+            self._render_context = self._sim.render_context.register(
+                self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
+            )
 
+            # Building the scene, its warmup step, visualizer, and recorders stay outside the rollout graph
+            with torch.no_grad():
                 # reset state
                 self._reset()
 
-            with gs.logger.timer("Compiling simulation kernels..."):
+                gs.logger.info("Compiling simulation kernels...")
                 self._sim.step()
                 try:
                     self._sim.check_errno()
@@ -999,13 +1064,13 @@ class Scene(BuildableMixin, RBC):
                 self._sim.reset(self._init_state)
                 self._restart()
 
-            # visualizer
-            with gs.logger.timer("Building visualizer..."):
+                # visualizer
+                gs.logger.info("Building visualizer...")
                 self._visualizer.build()
 
-            # recorders, which lay out the phases a step times once (see 'StepTimer.add_phases')
-            self._sim.step_timer.add_phases("recorders", "rendering", "video")
-            self._recorder_manager.build()
+                # recorders, which lay out the phases a step times once (see 'StepTimer.add_phases')
+                self._sim.step_timer.add_phases("recorders", "rendering", "video")
+                self._recorder_manager.build()
 
             self._is_built = True
             is_done = True
@@ -1035,19 +1100,20 @@ class Scene(BuildableMixin, RBC):
         self._reset(state, envs_idx=envs_idx)
 
     def _reset(self, state: SimState | None = None, *, envs_idx: IndexType | None = None, keep_init: bool = False):
-        if self._is_built:
-            if state is None:
-                state = self._init_state
+        with torch.no_grad():
+            if self._is_built:
+                if state is None:
+                    state = self._init_state
+                else:
+                    assert isinstance(state, SimState), "state must be a SimState object"
+                    # keep_init=True restores the state while leaving the registered init untouched, so a later bare
+                    # reset() still rewinds to the true initial state.
+                    if not keep_init:
+                        self._init_state = state
+                self._sim.reset(state, envs_idx)
             else:
-                assert isinstance(state, SimState), "state must be a SimState object"
-                # keep_init=True restores the state while leaving the registered init untouched, so a later bare
-                # reset() still rewinds to the true initial state.
-                if not keep_init:
-                    self._init_state = state
-            self._sim.reset(state, envs_idx)
-        else:
-            self._init_state = self._sim.get_state()
-        self._restart()
+                self._init_state = self._sim.get_state()
+            self._restart()
 
     def _restart(self, refresh_viewer=True):
         """Restart what surrounds the state: the cache of the visualizer and the emitters.
@@ -1057,7 +1123,8 @@ class Scene(BuildableMixin, RBC):
         # Clear the entire cache of the visualizer.
         # TODO: Could be optimized to only clear cache associated the the environments being reset.
         if self._visualizer.is_built:
-            self._visualizer.reset(refresh_viewer)
+            with torch.no_grad():
+                self._visualizer.reset(refresh_viewer)
 
         # TODO: sets _next_particle = 0; not sure this is env isolation safe
         for emitter in self._emitters:
@@ -1148,7 +1215,7 @@ class Scene(BuildableMixin, RBC):
         # A vetoed step never happened for the timings: the next 'start' discards the one it opened
         if not advance:
             return
-        with step_timer.phase("video"):
+        with step_timer.phase("video"), torch.no_grad():
             for camera in self._visualizer.cameras:
                 camera.update_recording()
         step_timer.step()
@@ -1174,10 +1241,10 @@ class Scene(BuildableMixin, RBC):
     @gs.assert_built
     def get_error_envs_mask(self) -> torch.Tensor:
         """
-        Return whether each environment flagged an error since its last reset, such as an overflow of contacts or a 'nan'.
+        Return whether each environment flagged an error since its last reset, such as a contact overflow or a 'nan'.
 
-        A flagged error raises at the beginning of the next step, before anything else, until it is cleared: by resetting
-        the state of the environment, or with 'clear_errno'.
+        A flagged error raises at the beginning of the next step, before anything else, until it is cleared: by
+        resetting the state of the environment, or with 'clear_errno'.
         """
         return self._sim.get_error_envs_mask()
 
@@ -1252,6 +1319,39 @@ class Scene(BuildableMixin, RBC):
         with self._visualizer.viewer_lock:
             return self._render_context.add(
                 Arrows(pos[:, None], vec[:, None], radius, tuple(color), is_shared=is_shared)
+            )
+
+    @gs.assert_built
+    def draw_debug_circular_arrow(self, pos, vec=(0, 0, 0.1), radius=0.01, color=(1.0, 0.0, 0.0, 0.5)):
+        """
+        Draws a circular arrow revolving around an axis in the scene for visualization.
+
+        The circular arrow lies in the plane perpendicular to `vec`, sweeping counterclockwise around it (right-hand
+        rule) at a ring radius equal to the norm of `vec`, with a translucent cylinder marking the axis. It is a marker
+        drawn by the interactive viewer and the debug cameras.
+
+        Parameters
+        ----------
+        pos : array_like, shape (3,)
+            The center position of the circular arrow.
+        vec : array_like, shape (3,), optional
+            The axis vector of the circular arrow, whose norm is its ring radius. Defaults to (0, 0, 0.1).
+        radius : float, optional
+            The radius of the circular arrow tube cross-section. Defaults to 0.01.
+        color : array_like, shape (4,), optional
+            The color of the circular arrow in RGBA format. Defaults to (1.0, 0.0, 0.0, 0.5).
+
+        Returns
+        -------
+        marker : genesis.engine.render_context.CircularArrows | None
+            The created debug object, None for a vector of zero length.
+        """
+        (pos, vec), is_shared = self._render_context.broadcast_to_envs((pos, vec), value_ndim=1, is_tiled=False)
+        if (torch.linalg.norm(vec, dim=-1) <= gs.EPS).all():
+            return None
+        with self._visualizer.viewer_lock:
+            return self._render_context.add(
+                CircularArrows(pos[:, None], vec[:, None], radius, tuple(color), is_shared=is_shared)
             )
 
     @gs.assert_built
@@ -1364,7 +1464,7 @@ class Scene(BuildableMixin, RBC):
         (pos,), _ = self._render_context.broadcast_to_envs((pos,), value_ndim=1, is_tiled=True)
         with self._visualizer.viewer_lock:
             return self._render_context.add_meshes(
-                mu.create_sphere(radius=radius, color=color),
+                mu.create_ellipsoid(radii=radius, color=color),
                 gu.trans_to_T(pos)[:, None],
                 is_shared=False,
                 is_smooth=True,
@@ -1564,7 +1664,6 @@ class Scene(BuildableMixin, RBC):
         colorize_seg=False,
         normal=False,
         antialiasing=False,
-        force_render=False,
     ):
         """
         Render the scene for all cameras using the batch renderer.
@@ -1581,8 +1680,6 @@ class Scene(BuildableMixin, RBC):
             Whether to render the normal image.
         antialiasing : bool, optional
             Whether to apply anti-aliasing.
-        force_render : bool, optional
-            Whether to force render the scene.
 
         Returns:
             A tuple of tensors of shape (n_envs, H, W, 3) if rgb is not None,
@@ -1593,7 +1690,7 @@ class Scene(BuildableMixin, RBC):
             gs.raise_exception("Method only supported by 'BatchRenderer'")
 
         rgb_out, depth_out, seg_out, normal_out = self._visualizer.batch_renderer.render(
-            rgb, depth, segmentation, normal, antialiasing, force_render
+            rgb, depth, segmentation, normal, antialiasing
         )
         if segmentation and colorize_seg:
             seg_out = tuple(self._visualizer.batch_renderer.colorize_seg_idxc_arr(seg) for seg in seg_out)
@@ -1608,8 +1705,8 @@ class Scene(BuildableMixin, RBC):
         ----------
         objs : tuple of genesis.engine.render_context.Shape
             The debug objects to update, as returned by ``draw_debug_*`` methods. Only individual sphere, frame, mesh,
-            and arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``, ``draw_debug_mesh``, and
-            ``draw_debug_arrow`` respectively) are supported.
+            arrow, and circular arrow objects (returned by ``draw_debug_sphere``, ``draw_debug_frame``,
+            ``draw_debug_mesh``, ``draw_debug_arrow``, and ``draw_debug_circular_arrow`` respectively) are supported.
         poses : tuple of array_like, each of shape (4, 4)
             The new transformation matrices for each debug object, scale and shear included, one for every environment
             or one per rendered environment, an object drawn once for every environment taking a single one. An arrow
@@ -1625,7 +1722,7 @@ class Scene(BuildableMixin, RBC):
                     gs.raise_exception("A marker shared by every environment takes a single transform.")
                 if isinstance(marker, StaticMeshBatch) and len(marker) == 1:
                     marker.pos[:, 0], marker.quat[:, 0], marker.scale[:, 0] = gu.T_to_trans_quat_scale(poses_T)
-                elif isinstance(marker, Arrows) and marker.pos.shape[1] == 1:
+                elif isinstance(marker, (Arrows, CircularArrows)) and marker.pos.shape[1] == 1:
                     # The arrow keeps its length along the z axis of its new transform
                     marker.vec[:, 0] = poses_T[:, :3, 2] * torch.linalg.norm(marker.vec[:, 0], dim=-1, keepdim=True)
                     marker.pos[:, 0] = poses_T[:, :3, 3]
@@ -1675,14 +1772,13 @@ class Scene(BuildableMixin, RBC):
     # ------------------------------------------------------------------------------------
 
     def _reject_unexportable(self) -> None:
-        """Raise when the scene holds an entity, an emitter or a force field no description covers, and warn about what
+        """Raise when the scene holds an emitter or a force field, which no description covers, and warn about what
         'export' leaves out.
         """
         # A scene holding what alters the simulation is rejected, since a file leaving it out would restore other
         # physics. Everything else is left out with a warning: what observes or draws the simulation, and every
         # callback. Every solver holds the same force fields, so one solver names them all.
-        rejected_kinds = Counter(type(entity).__name__ for entity in self.entities if entity.desc is None)
-        rejected_kinds.update(type(emitter).__name__ for emitter in self._emitters)
+        rejected_kinds = Counter(type(emitter).__name__ for emitter in self._emitters)
         rejected_kinds.update(type(force_field).__name__ for force_field in self._sim.solvers[0].force_fields.fields)
         omitted_kinds = Counter(type(sensor).__name__ for sensor in self.sensors)
         if self._visualizer is not None:
@@ -1699,11 +1795,15 @@ class Scene(BuildableMixin, RBC):
         if isinstance(self.options.renderer, gs.renderers.RayTracer) and self.options.renderer.env_surface is not None:
             surfaces.append(self.options.renderer.env_surface)
         omitted_kinds.update(name for surface in surfaces for name in pixel_less_textures(surface))
-        # Visual vertices written at runtime live in the solver, and a file carries what a scene was authored from.
+        # Visual vertices and dynamic textures set at runtime live in the render context, and a file carries what a
+        # scene was authored from.
         omitted_kinds.update(
-            f"'{entity.name}' visual vertices"
-            for entity in self.entities
-            if isinstance(entity, KinematicEntity) and entity._is_vverts_overridden
+            f"'{entity.name}' {kind.value}"
+            for solver in self.sim.solvers
+            if solver.render_context is not None
+            for entity, kinds in solver.render_context.entities_written.items()
+            for kind in RuntimeAppearance
+            if kind in kinds
         )
         for kinds, report, ending in (
             (omitted_kinds, gs.logger.warning, "is exported without it, so a scene loaded from the file holds none."),
@@ -1728,11 +1828,20 @@ class Scene(BuildableMixin, RBC):
         simulation had run to, so the simulated state has to be reproduced by stepping it again. Adding an entity
         resolves its description, so a scene is exported before it is built as readily as after.
 
-        Only a rigid or a kinematic entity carries a description. A scene
-        holding anything that alters the simulation raises, naming it: an emitter and a force field. Everything else
-        a description leaves out is written without, with a warning naming it: a camera, a sensor, a callback Genesis
-        calls at every step, a texture read from an HDR or EXR file, and the visual vertices an entity was given at
-        runtime. A recorder neither simulates nor draws, so it is left out without a word.
+        Not supported, raising on export:
+
+        - an emitter
+        - a force field
+
+        Left out of the file, with a warning:
+
+        - a camera
+        - a sensor
+        - a callback Genesis calls at every step
+        - a texture read from an HDR or EXR file
+        - the visual vertices an entity was given at runtime
+
+        A recorder neither simulates nor draws, so it is left out without a warning.
 
         Parameters
         ----------
@@ -1840,8 +1949,8 @@ class Scene(BuildableMixin, RBC):
         """Write the whole state of this scene to a file, for 'load_checkpoint' to open a copy standing where it stands.
 
         The file holds the scene as 'export' writes it and every array of the simulation, scratch included, so the
-        exact state of a failing run is kept for inspection. It is a trajectory file of one frame (see 'TrajectoryFile'),
-        and 'load_trajectory' opens it as such.
+        exact state of a failing run is kept for inspection. It is a trajectory file of one frame (see
+        'TrajectoryFile'), and 'load_trajectory' opens it as such.
 
         Parameters
         ----------
@@ -2053,7 +2162,7 @@ class Scene(BuildableMixin, RBC):
     @property
     def sensors(self) -> list["Sensor"]:
         """All the sensors in the scene."""
-        return self._sim.sensor_manager.sensors
+        return self._sim.sensors
 
     @property
     def entity_names(self) -> tuple[str, ...]:
@@ -2210,10 +2319,6 @@ class SceneScopedRenderContext(ScopedRenderContext[Scene]):
                 rows[:] = value
             values_rows.append(rows)
         return values_rows, is_shared
-
-    @property
-    def sources(self) -> tuple[()]:
-        return ()
 
     def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:
         return tuple(self._markers)

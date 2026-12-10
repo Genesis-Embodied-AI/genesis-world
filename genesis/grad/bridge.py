@@ -20,7 +20,9 @@ the gradients it receives, which is then the thread issuing the torch operations
 """
 
 import contextlib
+import contextvars
 import dataclasses
+import functools
 import inspect
 import warnings
 import weakref
@@ -34,14 +36,16 @@ from torch.autograd.graph import increment_version
 from quadrants.lang import impl
 
 import genesis as gs
-from genesis.grad.kernel_writes import get_written_paths
+from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recorded_cleanings, untracked_launches
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import iter_state_arrays
+from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.base_solver import Solver
     from genesis.engine.state_change import StateChange
+    from genesis.typing import IndexType
 
 
 class Operation:
@@ -163,9 +167,7 @@ class RolloutGraph:
         """
         if self._is_calling:
             return method(owner, *args, **kwargs)
-        if not differentiable and any(
-            isinstance(value, torch.Tensor) and value.requires_grad for value in (*args, *kwargs.values())
-        ):
+        if not differentiable and has_tracked_tensor((*args, *kwargs.values())):
             gs.raise_exception("Gradients with respect to this input are not supported.")
         if self._recorder is None:
             self._recorder = LaunchRecorder()
@@ -197,7 +199,7 @@ class RolloutGraph:
         if self._requires_grad and not self._is_running_operation:
             increment_version(self._state_handle)
 
-    def invalidate(self, change: "StateChange | None" = None, envs_idx=None):
+    def invalidate(self, change: "StateChange | None" = None, **indices: "IndexType | None") -> None:
         """
         Invalidate every operation of the rollout, for a change of the model, which alters the replay of every step.
 
@@ -296,10 +298,12 @@ class LaunchRecorder:
     whose launches form one entry. An entry is reversed at the values it left, as the autodiff of Quadrants expects,
     then the arrays it overwrote are restored, so that every entry before it is reversed at the values it left too.
     Before each launch, the recorder saves the arrays of the state the launch writes that an earlier entry uses: the
-    writes come from the source of the kernel (see 'get_written_paths'), narrowed to the struct members its compiled
+    writes come from the source of the kernel (see 'get_accessed_paths'), narrowed to the struct members its compiled
     form uses, and the uses of the earlier entries from their compiled form. A backward pass follows the convention of
     autodiff, consuming the adjoint of the values a launch wrote and clearing it.
     """
+
+    validation = False
 
     def __init__(self):
         self.entries: list[RecordedEntry] = []
@@ -335,6 +339,9 @@ class LaunchRecorder:
 
     def insert(self, kernel: Callable, args: tuple) -> None:
         """Record the launch of a kernel, before it runs (the hook of the autodiff tape of Quadrants)."""
+        # The tape this recorder stands in for, such as the tracker of the change logs, sees every launch too
+        if self._previous_tape is not None:
+            self._previous_tape.insert(kernel, args)
         if self._is_saving:
             return
         for arg in args:
@@ -365,7 +372,7 @@ class LaunchRecorder:
         launch_arrays = _LAUNCH_ARRAYS_CACHE.find(launch_key)
         if launch_arrays is None:
             flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
-            paths_written = get_written_paths(kernel.func, args[0] if kernel.is_classkernel else None)
+            paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
             arrays_used, arrays_written = set(), []
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
@@ -379,12 +386,21 @@ class LaunchRecorder:
             for struct in structs:
                 _LAUNCH_ARRAYS_CACHE.own(struct, launch_key, launch_arrays)
         arrays_used, arrays_written = launch_arrays
-        self._is_saving = True
-        for array in arrays_written:
-            if id(array) in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
-                entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
-        self._is_saving = False
+        # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
+        with self.paused(), no_read_guard():
+            for array in arrays_written:
+                if id(array) in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
+                    entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
         self._arrays_used_by_entry |= arrays_used
+
+    @contextlib.contextmanager
+    def paused(self) -> Iterator[None]:
+        """Leave the kernels launched in the block out of the recording, such as the copies of arrays it makes."""
+        self._is_saving = True
+        try:
+            yield
+        finally:
+            self._is_saving = False
 
     @contextlib.contextmanager
     def entry(self, backward: Callable[..., None] | None, *args) -> Iterator[None]:
@@ -405,6 +421,10 @@ class LaunchRecorder:
         finally:
             self._is_grouping = False
 
+    # The reversal puts the arrays back as the recorded launches found them. A launch the change log tracked would take
+    # a restore for a write, then refresh the derived arrays the next launch reads, overwriting the values the reversal
+    # put back with values computed from a state restored halfway.
+    @untracked_launches()
     def reverse(self, start: int = 0, stop: int | None = None) -> dict[int, torch.Tensor]:
         """
         Run the backward pass of the entries in reverse order, which leaves the arrays as they were before them.
@@ -481,6 +501,133 @@ def is_recording_launches() -> bool:
     through a zero-copy view.
     """
     return isinstance(impl.get_runtime().target_tape, LaunchRecorder)
+
+
+# The record of the step being recorded or replayed, None outside of them (see 'ReplayRecord')
+_REPLAY_RECORD: contextvars.ContextVar["ReplayRecord | None"] = contextvars.ContextVar("replay_record", default=None)
+
+
+class ReplayRecord:
+    """
+    The outputs of the calls of the functions declared 'replayed_by' during a step, substep by substep, in call order.
+
+    The step saves them as it runs (see 'saving'), and its backward pass writes them back as it replays the step, each
+    call of such a function running its shortcut instead (see 'replaying').
+    """
+
+    def __init__(self, n_substeps: int):
+        self._substeps_outputs: list[list[list[torch.Tensor]]] = [[] for _ in range(n_substeps)]
+        # The cleaners each substep ran and their environments, which its replay runs again (see 'recorded_cleanings')
+        self._substeps_cleanings: list[dict] = [{} for _ in range(n_substeps)]
+        # The outputs of the calls of the substep being run, and the index of the next call while it is replayed
+        self._outputs: list[list[torch.Tensor]] = []
+        self._i_call: int | None = None
+
+    @contextlib.contextmanager
+    def saving(self, i_substep: int) -> Iterator[None]:
+        """Save the outputs of every call of a function declared 'replayed_by' in the block, the given substep."""
+        self._outputs = self._substeps_outputs[i_substep]
+        self._outputs.clear()
+        self._i_call = None
+        envs_by_cleaner = self._substeps_cleanings[i_substep]
+        envs_by_cleaner.clear()
+        token = _REPLAY_RECORD.set(self)
+        try:
+            with recorded_cleanings(envs_by_cleaner):
+                yield
+        finally:
+            _REPLAY_RECORD.reset(token)
+
+    @contextlib.contextmanager
+    def replaying(self, i_substep: int) -> Iterator[None]:
+        """Replay the given substep in the block, from the outputs 'saving' saved for it."""
+        self._outputs = self._substeps_outputs[i_substep]
+        self._i_call = 0
+        token = _REPLAY_RECORD.set(self)
+        try:
+            # A replay consumes the cleanings it runs, and the backward pass replays a substep twice
+            with recorded_cleanings(dict(self._substeps_cleanings[i_substep]), run_replayed=_run_unrecorded):
+                yield
+        finally:
+            _REPLAY_RECORD.reset(token)
+
+    @property
+    def is_replaying(self) -> bool:
+        """Whether the substep being run is replayed."""
+        return self._i_call is not None
+
+    def save_outputs(self, arrays: list) -> None:
+        """Copy the outputs of a call, as it left them, on the device."""
+        self._outputs.append([qd_to_torch(array, copy=True) for array in arrays])
+
+    def load_outputs(self, arrays: list) -> None:
+        """Write back the outputs the next call of the substep left, as its replay starts."""
+        values = self._outputs[self._i_call]
+        self._i_call += 1
+        # A write is a kernel launch without zero-copy views, which the replay of the step reverses nothing of
+        recorder = impl.get_runtime().target_tape
+        with recorder.paused() if isinstance(recorder, LaunchRecorder) else contextlib.nullcontext():
+            for array, value in zip(arrays, values):
+                qd_from_torch(array, value)
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
+
+
+def _run_unrecorded(clean: Callable[..., None], args: tuple) -> None:
+    """Run a cleaner the replay of a step runs again, as the forward pass of the step left the state.
+
+    It writes what the replay restores, which its reversal leaves alone: the adjoints of the arrays it writes are those
+    the backward pass of the step before cleared, as its forward pass ended (see 'Simulator._reverse'). Its launches go
+    untracked, so that no refresh they would trigger escapes the recording.
+    """
+    recorder = impl.get_runtime().target_tape
+    with recorder.paused() if isinstance(recorder, LaunchRecorder) else contextlib.nullcontext(), untracked_launches():
+        clean(*args)
+
+
+class ReplayedFunction:
+    """
+    A function declared 'replayed_by', which it stands for: every attribute other than the call is the function's own,
+    such as the registration of the arms of a dispatcher.
+    """
+
+    def __init__(self, func: Callable, shortcut: Callable, outputs: tuple[str, ...]):
+        # The attributes of the function are read through it rather than copied, which would leave the copies of those
+        # it reassigns stale
+        functools.update_wrapper(self, func, updated=())
+        # The shortcut takes the arguments of the function, whose own signature a dispatcher hides behind its call
+        self._signature = inspect.signature(shortcut)
+        self._shortcut = shortcut
+        self._paths = [path.split(".") for path in outputs]
+
+    def __call__(self, *args, **kwargs):
+        record = _REPLAY_RECORD.get()
+        if record is None:
+            return self.__wrapped__(*args, **kwargs)
+        arguments = self._signature.bind(*args, **kwargs).arguments
+        arrays = [functools.reduce(getattr, path[1:], arguments[path[0]]) for path in self._paths]
+        if record.is_replaying:
+            record.load_outputs(arrays)
+            return self._shortcut(*args, **kwargs)
+        result = self.__wrapped__(*args, **kwargs)
+        record.save_outputs(arrays)
+        return result
+
+    def __getattr__(self, name: str):
+        return getattr(self.__wrapped__, name)
+
+
+def replayed_by(shortcut: Callable, *, outputs: tuple[str, ...]) -> Callable[[Callable], ReplayedFunction]:
+    """
+    Declare the shortcut replaying a function in the backward pass of a step, from the outputs the function left.
+
+    While a step is recorded, the arrays `outputs` names are saved as each call of the function leaves them. As the
+    backward pass replays the step, each call writes them back and runs the shortcut instead, which takes the same
+    arguments and recomputes from them whatever else of the function the step reads (see 'ReplayRecord'). Each output
+    is named by its path from an argument, such as 'constraint_state.qacc'. The tag goes above the other tags of the
+    function.
+    """
+    return functools.partial(ReplayedFunction, shortcut=shortcut, outputs=outputs)
 
 
 class SegmentOperation(Operation):

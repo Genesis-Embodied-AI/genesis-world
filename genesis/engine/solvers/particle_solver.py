@@ -1,4 +1,3 @@
-import dataclasses
 import itertools
 from typing import TYPE_CHECKING, ClassVar
 
@@ -13,6 +12,7 @@ from genesis.constants import STRUCTURE
 from genesis.engine.render_context import (
     ArrayRef,
     DynamicMesh,
+    DynamicTextures,
     Lines,
     ParticlesPhysics,
     Points,
@@ -24,9 +24,10 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.state_change import StateChange, mutates
 from genesis.options.solvers import MPMOptions, PBDOptions, SPHOptions
-from genesis.typing import UnitIntervalVec4Type
+from genesis.typing import IndexType, UnitIntervalVec4Type
 from genesis.utils.data import ENVS, Data, DataKind, Size, eoa, field
 from genesis.utils.geom import (
+    PARTICLES,
     SpatialHashGrid,
     func_hash_cell_to_slot,
     func_hash_n_cells,
@@ -47,6 +48,13 @@ if TYPE_CHECKING:
 # the overhead of numpy per chunk.
 VVERTS_DIST2_MAX_SIZE = 2**20
 
+# The distance, relative to the particle spacing, by which each support of the simplex of a visual vertex lies off the
+# flat spanned by the previous ones. Supports lying closer to a flat, such as the particles of a single layer of the
+# regular sampler, place a vertex off it only through weights inverting rounding noise, which amplify the motion of the
+# particles without bound, or snap the vertex onto the flat otherwise. A quarter of the spacing sits well below the
+# distance between two layers of particles, and well above rounding noise.
+SUPPORTS_SPREAD_MIN = 0.25
+
 # The visual vertices skinned on the particles, the particles supporting each of them, the entities whose visual mesh
 # may tear, and the edges of their meshes.
 VVERTS = Size("vverts")
@@ -57,6 +65,19 @@ SKINNED_EDGES = Size("skinned_edges")
 # The stretch of an edge of a skinned visual mesh, relative to its rest length, past which the particles no longer
 # follow the topology of the mesh, such as an elastic body torn apart.
 SKINNED_EDGE_STRETCH_MAX = 3.0
+
+
+class ParticlesState(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
+    """Position and velocity of the particles of the SPH and PBD solvers, one value per particle and environment."""
+
+    pos: qd.Tensor = field((float, 3), change=StateChange.GEOMETRY)
+    vel: qd.Tensor = field((float, 3), change=StateChange.DYNAMICS)
+
+
+class ParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
+    """Mass of the particles of the SPH and PBD solvers, one value per particle."""
+
+    mass: qd.Tensor = field(float)
 
 
 class SkinnedMeshes(Data):
@@ -73,7 +94,7 @@ class SkinnedMeshes(Data):
     edges_entity_idx: qd.Tensor = field(int, shape=(SKINNED_EDGES,), kind=DataKind.CONSTANT)
     # Whether the mesh of each tearable entity holds in each environment, cleared by the refresh it tears at, until a
     # reset of the scene.
-    entities_is_intact: qd.Tensor = field(bool, shape=(SKINNED_ENTITIES, ENVS), kind=DataKind.DERIVED)
+    entities_is_intact: qd.Tensor = field(bool, shape=(SKINNED_ENTITIES, ENVS), kind=DataKind.STATE)
 
 
 class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
@@ -125,7 +146,7 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         super().build(n_envs)
 
     @gs.assert_built
-    @mutates(StateChange.GEOMETRY)
+    @mutates
     def set_particles_pos(self, poss, particles_idx=None, envs_idx=None) -> None:
         """
         Set the position of some particles, at rest.
@@ -147,13 +168,13 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         # Overwriting the positions of the particles clears the errors their former state flagged
         self.clear_errno(envs_idx)
 
-    def get_particles_pos(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
+    def get_particles_pos(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the position of some particles, the same in every environment (see 'set_particles_pos')."""
-        tensor = self._read_data(self._particles_pos, envs_idx, particles_idx, copy=True)
+        tensor = self._read_data(self._particles_pos, envs_idx, particles_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
     @gs.assert_built
-    @mutates(StateChange.DYNAMICS)
+    @mutates
     def set_particles_vel(self, vels, particles_idx=None, envs_idx=None) -> None:
         """Set the velocity of some particles (see 'set_particles_pos')."""
         self._write_data(
@@ -162,13 +183,13 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def get_particles_vel(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
+    def get_particles_vel(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the velocity of some particles, the same in every environment (see 'set_particles_pos')."""
-        tensor = self._read_data(self._particles_vel, envs_idx, particles_idx, copy=True)
+        tensor = self._read_data(self._particles_vel, envs_idx, particles_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
     @gs.assert_built
-    @mutates(StateChange.GEOMETRY, differentiable=False)
+    @mutates(differentiable=False)
     def set_particles_active(self, actives, particles_idx=None, envs_idx=None) -> None:
         """Set whether some particles take part in the simulation (see 'set_particles_pos')."""
         actives, particles_idx, envs_idx = self._sanitize_io_variables(
@@ -177,9 +198,9 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
         kernel_set_values(particles_idx, envs_idx, actives, self._particles_is_active)
         self._reset_particles(particles_idx, envs_idx, reset_deformation=False)
 
-    def get_particles_active(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
+    def get_particles_active(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get whether some particles take part in the simulation (see 'set_particles_pos')."""
-        tensor = self._read_data(self._particles_is_active, envs_idx, particles_idx, copy=True)
+        tensor = self._read_data(self._particles_is_active, envs_idx, particles_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_particles_mass(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
@@ -259,6 +280,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         self._entities_vvert_start = dict(
             zip(self._skinned_entities, (np.cumsum(entities_n_vverts) - entities_n_vverts).tolist())
         )
+        self.dynamic_textures = DynamicTextures(
+            [(entity.vmesh, entity, entity) for entity in self._skinned_entities], solver.n_envs
+        )
         self._tearable_entities = [
             entity for entity in self._skinned_entities if entity.material.structure == STRUCTURE.TEARABLE
         ]
@@ -297,27 +321,64 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # The edges of the box confining the particles
         self._boundary: tuple[Lines, ...] = ()
         self._entities_recon_surface: list[Surface | None] = []
-        # The weights of a visual vertex are its barycentric coordinates in the simplex of its support particles, its
-        # nearest particles at rest. The distances of the vertices to the particles are computed by chunks of bounded
-        # memory, a chunk holding one vertex at least.
+        # The weights of a visual vertex are its barycentric coordinates in the simplex of its support particles, chosen
+        # among its nearest particles at rest. The distances of the vertices to the particles are computed by chunks of
+        # bounded memory, a chunk holding one vertex at least. Four supports span the space around the vertex, each one
+        # being the nearest particle off the flat of the previous ones (see SUPPORTS_SPREAD_MIN), and the nearest other
+        # particles complete them. A vertex whose entity holds no particle off that flat is placed at its projection
+        # onto the flat.
         n_supports = solver.options.vis.n_support_neighbors
+        spread_min = SUPPORTS_SPREAD_MIN * solver.particle_size
         for entity in self._skinned_entities:
             vverts, particles = entity.vmesh.verts.astype(gs.np_float, copy=False), entity.init_particles
             chunk_size = max(VVERTS_DIST2_MAX_SIZE // len(particles), 1)
             supports_idx = np.empty((len(vverts), n_supports), dtype=gs.np_int)
+            supports_offset_pinv = np.empty((len(vverts), n_supports - 1, 3), dtype=gs.np_float)
             for i_vv_start in range(0, len(vverts), chunk_size):
-                vverts_chunk = vverts[i_vv_start : i_vv_start + chunk_size]
-                dist2 = np.sum(np.square(vverts_chunk[:, None, :] - particles), axis=-1)
-                chunk_supports_idx = np.argpartition(dist2, n_supports - 1, axis=1)[:, :n_supports]
-                chunk_supports_dist2 = np.take_along_axis(dist2, chunk_supports_idx, axis=1)
-                sorted_order = np.lexsort((chunk_supports_idx, chunk_supports_dist2))
-                supports_idx[i_vv_start : i_vv_start + chunk_size] = np.take_along_axis(
-                    chunk_supports_idx, sorted_order, axis=1
-                )
-            supports_idx = np.clip(supports_idx, 0, len(particles) - 1)
-            supports_pos = particles[supports_idx]
-            supports_offset = supports_pos[:, :-1].swapaxes(-2, -1) - supports_pos[:, -1, :, None]
-            supports_offset_pinv = np.linalg.pinv(supports_offset)
+                chunk = slice(i_vv_start, i_vv_start + chunk_size)
+                dist2 = np.sum(np.square(vverts[chunk, None, :] - particles), axis=-1)
+                vverts_idx = np.arange(len(dist2))
+                simplex_idx = np.empty((len(dist2), 4), dtype=gs.np_int)
+                simplex_dir = np.zeros((len(dist2), 3, 3), dtype=gs.np_float)
+                is_simplex_dir_found = np.empty((len(dist2), 3), dtype=bool)
+                simplex_idx[:, 0] = np.argmin(dist2, axis=1)
+                # The offsets of the particles off the flat of the supports of the simplex chosen so far, and the
+                # distances of the particles left to choose. When no particle lies off the flat, the next supports of
+                # the simplex are the nearest particles left, and the flat keeps its directions.
+                particles_offset = particles - particles[simplex_idx[:, 0], None]
+                particles_dist2 = dist2.copy()
+                particles_dist2[vverts_idx, simplex_idx[:, 0]] = np.inf
+                for i_d in range(3):
+                    particles_dist2_flat = np.sum(np.square(particles_offset), axis=-1)
+                    is_off_flat = particles_dist2_flat >= spread_min**2
+                    is_simplex_dir_found[:, i_d] = is_off_flat.any(axis=1)
+                    is_candidate = is_off_flat | ~is_simplex_dir_found[:, i_d, None]
+                    simplex_idx[:, i_d + 1] = np.argmin(np.where(is_candidate, particles_dist2, np.inf), axis=1)
+                    particles_dist2[vverts_idx, simplex_idx[:, i_d + 1]] = np.inf
+                    simplex_offset = particles_offset[vverts_idx, simplex_idx[:, i_d + 1]]
+                    simplex_dist = np.sqrt(particles_dist2_flat[vverts_idx, simplex_idx[:, i_d + 1]])
+                    simplex_dir[:, i_d] = np.divide(
+                        simplex_offset,
+                        simplex_dist[:, None],
+                        out=np.zeros_like(simplex_offset),
+                        where=is_simplex_dir_found[:, i_d, None],
+                    )
+                    particles_offset -= particles_offset @ simplex_dir[:, i_d, :, None] * simplex_dir[:, i_d, None]
+                n_fill = n_supports - 4
+                fill_idx = np.argpartition(particles_dist2, n_fill, axis=1)[:, :n_fill]
+                fill_dist2 = np.take_along_axis(particles_dist2, fill_idx, axis=1)
+                fill_idx = np.take_along_axis(fill_idx, np.lexsort((fill_idx, fill_dist2)), axis=1)
+                supports_idx[chunk] = np.concatenate((fill_idx, simplex_idx), axis=1)
+                supports_pos = particles[supports_idx[chunk]]
+                supports_offset = supports_pos[:, :-1].swapaxes(-2, -1) - supports_pos[:, -1, :, None]
+                # The weights reproduce the projection of the vertex onto the flat of its simplex, the offsets of the
+                # supports being restricted to the directions of that flat, as many as the simplex spans.
+                simplex_n_dirs = is_simplex_dir_found.sum(axis=1)
+                for n_dirs in range(4):
+                    is_n_dirs = simplex_n_dirs == n_dirs
+                    flat_dir = simplex_dir[is_n_dirs, :n_dirs]
+                    flat_offset = flat_dir @ supports_offset[is_n_dirs]
+                    supports_offset_pinv[chunk][is_n_dirs] = np.linalg.pinv(flat_offset) @ flat_dir
             kernel_add_vverts(
                 self._entities_vvert_start[entity],
                 entity.particle_start,
@@ -348,6 +409,8 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                 physics=ParticlesPhysics(entity.material.rho, gravity, lower_bound, upper_bound),
                 roles=ShapeRoles.of(entity.idx, is_looks=is_pinned, is_debug=True),
                 _views=frozenset(("particle",)),
+                # The particles are drawn with their velocities
+                invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS)},
             )
             self._entities_points.append(points)
             shapes.append(points)
@@ -371,7 +434,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                         seg_keys,
                         particles=points,
                         is_active=ArrayRef(self._skinned.entities_is_intact, i_t) if is_tearable else None,
+                        textures=self.dynamic_textures.get(entity.vmesh),
                         roles=ShapeRoles.of(entity.idx, is_looks=not is_pinned, is_debug=False),
+                        invalidated_by={solver: (StateChange.GEOMETRY,)},
                     )
                 )
                 i_t += is_tearable
@@ -437,8 +502,8 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                     arrays = [array.view(is_per_env=True)[envs_shown_idx] for array in arrays]
                 pos, vel, is_active = arrays
                 surfaces_points.append(
-                    dataclasses.replace(
-                        points,
+                    points.fork(
+                        uid=gs.UID(),
                         pos=pos,
                         surface=recon_surface,
                         vel=vel,
@@ -485,8 +550,8 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                     torch.from_numpy(mesh.vertices[None]),
                     seg_keys=points.seg_keys,
                     roles=points.roles,
-                    particles=dataclasses.replace(
-                        points,
+                    particles=points.fork(
+                        uid=gs.UID(),
                         pos=points.pos[i_r : i_r + 1],
                         vel=points.vel[i_r : i_r + 1],
                         is_active=points.is_active[i_r : i_r + 1],
@@ -497,9 +562,11 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             )
         return tuple(meshes)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: IndexType | None = None) -> None:
+        super().reset(envs_idx)
         if self._tearable_entities:
-            kernel_reset_skinned_tear(envs_idx, self._skinned)
+            envs_idx_sanitized = self._context._sanitize_envs_idx(envs_idx)
+            kernel_reset_skinned_tear(envs_idx_sanitized, self._skinned)
 
 
 @qd.kernel(fastcache=True)
@@ -577,14 +644,11 @@ def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
             skinned.entities_is_intact[i_e, i_b] = False
 
 
-# FIXME: quadrants#1036 - a func parameter accepts no subclass of its dataclass annotation, so the funcs shared by the
-# solvers take the arrays of their particles one by one.
 @qd.func
 def func_get_particles_mean_vel(
     i_b: int,
     pos: qd.types.vector(3),
-    particles_pos: qd.Tensor,
-    particles_vel: qd.Tensor,
+    particles: ParticlesState,
     hash_grid: SpatialHashGrid,
     half_size: float,
     n_cells: int,
@@ -603,8 +667,8 @@ def func_get_particles_mean_vel(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slot_start[i_s, i_b]
         for i_p in range(i_p_start, i_p_start + hash_grid.slot_size[i_s, i_b]):
-            if qd.abs(pos - particles_pos[i_p, i_b]).max() < half_size:
-                vel_sum += particles_vel[i_p, i_b]
+            if qd.abs(pos - particles.pos[i_p, i_b]).max() < half_size:
+                vel_sum += particles.vel[i_p, i_b]
                 n_particles += 1
     return vel_sum / qd.max(n_particles, 1), n_particles
 
@@ -614,19 +678,17 @@ def func_add_particles_momentum(
     i_b: int,
     pos: qd.types.vector(3),
     momentum: qd.types.vector(3),
-    particles_pos: qd.Tensor,
-    particles_vel: qd.Tensor,
     particles_is_moved: qd.Tensor,
-    particles_mass: qd.Tensor,
+    particles: ParticlesState,
     hash_grid: SpatialHashGrid,
+    particles_info: ParticlesInfo,
     half_size: float,
     n_cells: int,
 ):
     """
     Add a momentum to the sorted particles of a solver in a cube around a position (see func_get_particles_mean_vel).
 
-    Each particle that `particles_is_moved` selects gains the velocity `momentum` over its mass, which `particles_mass`
-    holds by particle index.
+    Each particle that `particles_is_moved` selects gains the velocity `momentum` over its mass.
     """
     base = func_hash_wrap_cell(func_hash_pos_to_grid(pos - half_size, hash_grid), hash_grid)
     n_cells_distinct = func_hash_n_cells(n_cells, hash_grid)
@@ -634,9 +696,9 @@ def func_add_particles_momentum(
         i_s = func_hash_cell_to_slot(base + offset, hash_grid)
         i_p_start = hash_grid.slot_start[i_s, i_b]
         for i_p in range(i_p_start, i_p_start + hash_grid.slot_size[i_s, i_b]):
-            if qd.abs(pos - particles_pos[i_p, i_b]).max() < half_size and particles_is_moved[i_p, i_b]:
+            if qd.abs(pos - particles.pos[i_p, i_b]).max() < half_size and particles_is_moved[i_p, i_b]:
                 i_o = hash_grid.particles_idx[i_p, i_b]
-                particles_vel[i_p, i_b] = particles_vel[i_p, i_b] + momentum / particles_mass[i_o]
+                particles.vel[i_p, i_b] = particles.vel[i_p, i_b] + momentum / particles_info.mass[i_o]
 
 
 @qd.kernel(fastcache=True)

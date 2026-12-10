@@ -1,11 +1,12 @@
 import math
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, NamedTuple
+from typing import NamedTuple
 
 import torch
 
 import genesis as gs
 from genesis.engine.render_context import Points, Shape
+from genesis.engine.state_change import StateChange
 from genesis.options.sensors import RaycastPattern, Raycaster as RaycasterOptions
 from genesis.utils.geom import normalize, transform_by_quat, transform_by_trans_quat
 from genesis.utils.misc import concat_with_tensor, make_tensor_field
@@ -18,11 +19,6 @@ from .base_sensor import (
     SimpleSensor,
     SimpleSensorMetadata,
 )
-
-if TYPE_CHECKING:
-    from genesis.engine.solvers.base_solver import Solver
-
-    from .sensor_manager import SensorManager
 
 
 class RaycastContext(SharedSensorContext):
@@ -57,11 +53,11 @@ class RaycastContext(SharedSensorContext):
         if self._active:
             return
         self._active = True
-        context, rigid_solver = self._sim.render_context, self._sim.rigid_solver
+        rigid_solver = self._sim.rigid_solver
         # The collision geometry is the rigid solver's alone, while visual meshes exist on both solvers
         visual_contexts = (rigid_solver.render_context, self._sim.kinematic_solver.render_context)
-        self._targets.extend(get_raycast_targets(context, (rigid_solver.render_context,), is_visual=False))
-        self._targets.extend(get_raycast_targets(context, visual_contexts, is_visual=True))
+        self._targets.extend(get_raycast_targets((rigid_solver.render_context,), is_visual=False))
+        self._targets.extend(get_raycast_targets(visual_contexts, is_visual=True))
         self.update()
 
     def update(self):
@@ -118,8 +114,8 @@ class RaycasterReturnType(NamedTuple):
 class RaycasterSensor(
     KinematicSensorMixin, SimpleSensor[RaycasterOptions, RaycastContext, RaycasterSharedMetadata, RaycasterReturnType]
 ):
-    def __init__(self, options: RaycasterOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: RaycasterOptions):
+        super().__init__(options)
         self.ray_starts: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
         self.ray_dirs: torch.Tensor = torch.empty((0, 3), device=gs.device, dtype=gs.tc_float)
 
@@ -212,8 +208,8 @@ class RaycasterSensor(
         targets = shared_context.targets
 
         # Allocate the link-pose scratch buffers on first cast (B and n_sensors are known here). Identity quat is baked
-        # into the initial allocation so static sensors (entity_idx<0) leave their rows at identity, letting the cast
-        # kernel apply pos_offset / euler_offset in world frame.
+        # into the initial allocation so static sensors leave their rows at identity, letting the cast kernel apply
+        # pos_offset / euler_offset in world frame.
         if shared_metadata.links_pos is None:
             B = raw_data_T.shape[-1]
             shared_metadata.links_pos = torch.zeros(
@@ -259,24 +255,37 @@ class RaycasterSensor(
                 is_last=i_target == len(targets) - 1,
             )
 
-    @property
-    def _sources(self) -> "tuple[Solver, ...]":
-        # The rays hit the meshes of the solvers of the targets
-        targets_solvers = (target.scoped_context.owner for target in self._shared_context.targets)
-        return tuple(dict.fromkeys((*super()._sources, *targets_solvers)))
-
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Points, Points]:
         if not markers:
             # The spheres at the start and at the hit point of every ray
             pos = torch.zeros((self._manager.n_envs_, len(self.ray_starts), 3), dtype=gs.tc_float, device=gs.device)
             radius = self._options.debug_sphere_radius
+            # The hit points follow the configurations of the solvers of the targets and of the link of the sensor, the
+            # starts of the rays being drawn where the link stands.
+            solvers = (
+                *(target.scoped_context.owner for target in self._shared_context.targets),
+                self.link.entity.solver,
+            )
+            invalidated_by = {**dict.fromkeys(solvers, (StateChange.GEOMETRY,)), self: (StateChange.MODEL,)}
             markers = (
-                Points(pos, radius, self._options.debug_ray_start_color),
-                Points(torch.zeros_like(pos), radius, self._options.debug_ray_hit_color),
+                Points(
+                    pos,
+                    radius,
+                    self._options.debug_ray_start_color,
+                    is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                    invalidated_by={self.link.entity.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
+                ),
+                Points(
+                    torch.zeros_like(pos),
+                    radius,
+                    self._options.debug_ray_hit_color,
+                    is_active=torch.ones(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device),
+                    invalidated_by=invalidated_by,
+                ),
             )
         data = self.read(envs_idx)
-        link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-        link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+        link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+        link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
         if self._options.return_points:
             points = data.points.reshape((*link_pos.shape[:-2], -1, 3))
             if not self._options.return_world_frame:

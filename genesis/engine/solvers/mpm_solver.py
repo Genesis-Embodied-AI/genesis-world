@@ -9,11 +9,20 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 import genesis.utils.sdf as sdf
 from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import MPMEntity
+from genesis.engine.entities.mpm_entity import MPMEntityDescription
 from genesis.engine.materials import MPM
-from genesis.engine.render_context import ScopedRenderContext
+from genesis.engine.render_context import (
+    LABELS_HUE_STEP,
+    Points,
+    ScopedRenderContext,
+    Shape,
+    ShapeRoles,
+    select_view_shapes,
+)
 from genesis.engine.solvers.rigid.abd.forward_dynamics import func_vel_at_point
 from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
@@ -36,7 +45,7 @@ from genesis.utils.data import (
     opt_in,
 )
 from genesis.utils.geom import PARTICLES, SpatialHashGrid, func_sort_particles_by_slot, hash_grid_sizes
-from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, qd_zero_grad
+from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, qd_zero_grad, tensor_to_array
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
@@ -44,7 +53,6 @@ from .base_solver import ErrorCode, kernel_set_actu
 from .particle_solver import ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.simulator import Simulator
 
 
@@ -74,8 +82,8 @@ GRAD = "grad"
 class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     """Runtime state of the material point method (MPM) particles, one value per particle and environment."""
 
-    pos: qd.Tensor = field((float, 3), grad=True)
-    vel: qd.Tensor = field((float, 3), grad=True)
+    pos: qd.Tensor = field((float, 3), grad=True, change=StateChange.GEOMETRY)
+    vel: qd.Tensor = field((float, 3), grad=True, change=StateChange.DYNAMICS)
     # The affine velocity field
     C: qd.Tensor = field((float, (3, 3)), grad=True)
     # The deformation gradient
@@ -96,7 +104,7 @@ class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     actu: qd.Tensor = field(float, grad=True)
     # The plastic volume ratio
     Jp: qd.Tensor = field(float, grad=True)
-    is_active: qd.Tensor = field(bool)
+    is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
     # The momentum per unit offset a particle gives the cells of its stencil, its stress and affine velocity together
     affine: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, labels=DETERMINISTIC)
     # The velocity a particle gathers from the grid, before the boundary applies (see kernel_transfer_grid_to_particles)
@@ -172,7 +180,7 @@ class MPMState(Data, kind=DataKind.STATE):
     grid: MPMGrid
     particles_cpic: MPMParticlesCPIC = field(labels=CPIC)
     # The particles sorted by the lowest cell of their stencil, a slot of the hash grid hashing each cell
-    hash_grid: SpatialHashGrid = field(kind=DataKind.SCRATCH)
+    hash_grid: SpatialHashGrid
     tiles: MPMTiles = field(labels=DETERMINISTIC)
 
 
@@ -403,8 +411,9 @@ class MPMSolver(ParticleSolver):
 Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upper_bound'."""
             )
 
-        # The distinct materials of the entities, each one dispatched to by its index (see 'add_material')
-        self._materials: list[MPM.Base] = []
+        # The index of each distinct material of the entities, which the kernels dispatch the particles by. Equal
+        # materials share an index, and so the branches of the kernels they compile.
+        self._materials_idx: dict[MPM.Base, int] = {}
 
         # The particles stay a few cells away from the walls, where the stencil of a particle reaches outside the grid
         self.boundary_padding = 3 * self._dx
@@ -415,6 +424,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.particle_constraints: MPMParticleConstraints | None = None
         self.data_manager: MPMData | None = None
         self._mpm_materials: MPMMaterials | None = None
+        # Whether a particle was ever attached, which gates the launch of the constraint kernel
         self._is_constrained = False
 
     @gs.assert_unbuilt
@@ -430,17 +440,21 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         # deformation gradient, which spares the singular value decomposition. The backward pass reverses it alone.
         # TODO: validate the J = det(F_tmp) shortcut composes with quadrants autograd before enabling it there.
         self.mpm_config = MPMConfig(
-            is_svd_needed=self._requires_grad or any([material.needs_svd for material in self._materials]),
+            is_svd_needed=self._requires_grad or any([material.needs_svd for material in self._materials_idx]),
             requires_grad=self._requires_grad,
             is_cpic=self._enable_CPIC and self._sim.rigid_solver.is_active,
             is_deterministic=requires_deterministic_accumulation(),
         )
-        self._mpm_materials = MPMMaterials(tuple(self._materials))
+        self._mpm_materials = MPMMaterials(tuple(self._materials_idx))
 
         self.data_manager = MPMData(self)
         self.mpm_state = self.data_manager.mpm_state
         self.mpm_info = self.data_manager.mpm_info
-        self.particle_constraints = MPMParticleConstraints(unused=True)
+        self.particle_constraints = MPMParticleConstraints(
+            sizes=dict(particles=self._n_particles, envs=self.n_envs_), env_first=False, unused=not self.is_active
+        )
+        if self.is_active:
+            kernel_clear_particle_constraints(self.particle_constraints)
         # The errors of each env, raised at the beginning of the next step (see 'Solver.register_errors')
         self.register_errors(
             self.data_manager.errno,
@@ -472,6 +486,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         self._build_gravity(self.mpm_info.gravity)
 
         self._is_built = True
+        self.changelog.register_arrays(self.data)
 
     def reset_grad(self) -> None:
         if self._requires_grad:
@@ -485,42 +500,33 @@ Please decrease the simulation timestep or adjust the material parameters."""
     def add_entity(
         self,
         idx: int,
-        surface: Surface,
-        spec: "gs.entities.MPM",
-        desc: "EntityDescription | None" = None,
-    ) -> "MPMEntity":
-        self.add_material(spec.material)
-
+        surface: Surface | None,
+        spec: "gs.entities.MPM | None",
+        desc: MPMEntityDescription | None = None,
+    ) -> MPMEntity:
+        """Create an entity from its description, resolved from the entity spec and its surface when none is given."""
+        if desc is None:
+            desc = MPMEntityDescription.resolve(
+                spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
+            )
         entity = MPMEntity(
             scene=self._sim.scene,
             solver=self,
-            surface=surface,
+            desc=desc,
             particle_size=self._particle_size,
             idx=idx,
             particle_start=self.n_particles,
-            spec=spec,
         )
+        self._materials_idx.setdefault(desc.spec.material, len(self._materials_idx))
         self._entities.append(entity)
         self._n_particles += entity.n_particles
         return entity
-
-    def add_material(self, material: MPM.Base) -> None:
-        """Give a material its index among the distinct materials of the solver, registering it unless one equals it.
-
-        A material equal to one already registered shares its index, and so the branches of the kernels it compiles.
-        """
-        for material_registered in self._materials:
-            if material == material_registered:
-                material.idx = material_registered.idx
-                return
-        material.idx = len(self._materials)
-        self._materials.append(material)
 
     def add_particles(self, is_active: bool, particle_start: int, material: MPM.Base, pos: np.ndarray) -> None:
         """Add the particles of an entity at rest, with the parameters of its material, between two steps."""
         kernel_add_particles(
             particle_start,
-            material.idx,
+            self._materials_idx[material],
             is_active,
             material._default_Jp,
             material.rho,
@@ -626,7 +632,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             kernel_reset_particles_deformation(particles_idx, envs_idx, self.mpm_state, self.mpm_info)
 
     @gs.assert_built
-    @mutates()
+    @mutates
     def set_particles_actu(self, actus, particles_idx=None, envs_idx=None, *, n_groups: int = 1) -> None:
         """
         Set the actuation of some particles, each particle taking the actuation of its muscle group.
@@ -649,12 +655,12 @@ Please decrease the simulation timestep or adjust the material parameters."""
             particles_idx, envs_idx, actus, self.mpm_info.particles.muscle_group, self.mpm_state.particles.actu
         )
 
-    def get_particles_actu(self, particles_idx=None, envs_idx=None) -> torch.Tensor:
+    def get_particles_actu(self, particles_idx=None, envs_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the actuation of some particles (see 'set_particles_actu')."""
-        tensor = self._read_data(self.mpm_state.particles.actu, envs_idx, particles_idx, copy=True)
+        tensor = self._read_data(self.mpm_state.particles.actu, envs_idx, particles_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_particles_muscle_group(self, muscle_group, particles_idx=None) -> None:
         """Set the muscle group of some particles, shared by every environment."""
         self._write_data(
@@ -669,11 +675,11 @@ Please decrease the simulation timestep or adjust the material parameters."""
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def get_particles_muscle_group(self, particles_idx=None) -> torch.Tensor:
+    def get_particles_muscle_group(self, particles_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get the muscle group of some particles (see 'set_particles_muscle_group')."""
-        return self._read_data(self.mpm_info.particles.muscle_group, None, particles_idx, copy=True, is_batched=False)
+        return self._read_data(self.mpm_info.particles.muscle_group, None, particles_idx, copy=copy, is_batched=False)
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_particles_muscle_direction(self, muscle_direction, particles_idx=None) -> None:
         """Set the unit direction of the muscle fibers of some particles, shared by every environment."""
         self._write_data(
@@ -688,7 +694,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_particles_free(self, free, particles_idx=None) -> None:
         """Set whether some particles move freely or stay fixed, shared by every environment."""
         self._write_data(
@@ -703,16 +709,16 @@ Please decrease the simulation timestep or adjust the material parameters."""
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def get_particles_free(self, particles_idx=None) -> torch.Tensor:
+    def get_particles_free(self, particles_idx=None, *, copy: bool | None = True) -> torch.Tensor:
         """Get whether some particles move freely (see 'set_particles_free')."""
-        return self._read_data(self.mpm_info.particles.is_free, None, particles_idx, copy=True, is_batched=False)
+        return self._read_data(self.mpm_info.particles.is_free, None, particles_idx, copy=copy, is_batched=False)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- particle constraints ------------------------------
     # ------------------------------------------------------------------------------------
 
     @gs.assert_built
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_particle_constraints(
         self, particles_mask, link_idx: int, stiffness: float, *, particles_start: int = 0
     ) -> None:
@@ -736,8 +742,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
         """
         if not isinstance(link_idx, int):
             gs.raise_exception("link_idx must be an integer.")
-        if not self._is_constrained:
-            self._init_particle_constraints()
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
         rigid_solver = self._sim.rigid_solver
         # The attachment is a configuration of the constraint, which carries no gradient
@@ -756,6 +760,22 @@ Please decrease the simulation timestep or adjust the material parameters."""
             self.mpm_state,
             self.particle_constraints,
         )
+        self._is_constrained = True
+
+    def load_checkpoint(
+        self,
+        checkpoint: SolverCheckpoint,
+        *,
+        boundary_only: bool = False,
+        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
+    ) -> list[DataItem]:
+        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
+        # A full record made after some particle was attached brings its constraints back (see '_is_constrained'). A
+        # boundary record holds the state alone, which leaves the constraints as they are.
+        if not boundary_only and not self._is_constrained:
+            if qd_to_torch(self.particle_constraints.is_constrained, transpose=True).any():
+                self._is_constrained = True
+        return items
 
     def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:
         # A missing mask selects every particle from `particles_start` on
@@ -770,32 +790,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
             gs.raise_exception("The particle mask overruns the particles of the solver.")
         return particles_mask
 
-    def _init_particle_constraints(self) -> None:
-        # Allocated once some particles are constrained, which most scenes never do
-        self.particle_constraints = MPMParticleConstraints(
-            sizes=dict(particles=self._n_particles, envs=self.n_envs_), env_first=False
-        )
-        kernel_clear_particle_constraints(self.particle_constraints)
-        self._is_constrained = True
-
-    def load_checkpoint(
-        self,
-        checkpoint: SolverCheckpoint,
-        *,
-        boundary_only: bool = False,
-        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
-    ) -> None:
-        # The constraints are allocated on first use, so a record holds them only if they existed when it was made: a
-        # record holding them allocates them before they are written back, and one without them leaves none.
-        is_constrained_record = checkpoint.arrays.get("particle_constraints.is_constrained")
-        if is_constrained_record is not None and is_constrained_record.ndim > 0 and not self._is_constrained:
-            self._init_particle_constraints()
-        super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
-        if is_constrained_record is not None and is_constrained_record.ndim == 0 and self._is_constrained:
-            kernel_clear_particle_constraints(self.particle_constraints)
-
     @gs.assert_built
-    @mutates(StateChange.MODEL)
+    @mutates
     def remove_particle_constraints(self, particles_mask=None, *, particles_start: int = 0) -> None:
         """
         Detach some particles from the rigid link they are attached to (see 'set_particle_constraints').
@@ -1637,7 +1633,7 @@ def kernel_clear_particle_constraints(particle_constraints: MPMParticleConstrain
 @qd.kernel(fastcache=True)
 def kernel_set_particle_constraints(
     particles_start: int,
-    link_idx: int,
+    i_l: int,
     stiffness: float,
     particles_mask: qd.types.ndarray(),
     link_pos: qd.types.ndarray(),
@@ -1659,7 +1655,7 @@ def kernel_set_particle_constraints(
             particle_constraints.is_constrained[i_p, i_b] = True
             particle_constraints.target_pos[i_p, i_b] = pos
             particle_constraints.stiffness[i_p, i_b] = stiffness
-            particle_constraints.link_idx[i_p, i_b] = link_idx
+            particle_constraints.link_idx[i_p, i_b] = i_l
             particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
 
 
@@ -1751,6 +1747,75 @@ def func_backward_svd(
 
 
 class MPMScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[MPMSolver]):
-    """The particles of the MPM solver as drawn (see 'ParticleScopedRenderContext')."""
+    """The particles of the MPM solver as drawn (see 'ParticleScopedRenderContext'). In its debug representation, a
+    muscle holding several muscle groups draws the particles of each group in a color of its own, as the visual options
+    of the solver ask (see 'MPMVisOptions.muscle_groups')."""
 
     boundary_color = (1.0, 1.0, 0.0, 1.0)
+
+    def build(self) -> None:
+        super().build()
+        solver = self.owner
+        # The muscles by their rank among the entities of the solver, and the particles of each of their muscle groups
+        # met so far, which stand for the particles of the muscle in its debug representation while it holds several
+        self._muscles: list[tuple[int, MPMEntity]] = []
+        if solver.options.vis.muscle_groups:
+            self._muscles = [
+                (i_e, entity) for i_e, entity in enumerate(solver.entities) if isinstance(entity.material, MPM.Muscle)
+            ]
+        self._muscle_groups_points: dict[tuple[int, int], Points] = {}
+        self._muscle_groups_shown: tuple[Points, ...] = ()
+        # The particles of a muscle follow the writes of its muscle groups too, a change of the model, so that the
+        # shapes are refreshed as the groups change
+        invalidated_by = {solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)}
+        shapes = list(self._shapes)
+        for i_e, _entity in self._muscles:
+            i_s = shapes.index(self._entities_points[i_e])
+            shapes[i_s] = shapes[i_s].fork(invalidated_by=invalidated_by)
+        self._shapes = tuple(shapes)
+
+    def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
+        if envs_idx is not None and self._muscles:
+            solver = self.owner
+            # The muscle groups are shared by every environment and change at runtime (see 'set_particles_muscle_group')
+            particles_group = solver.get_particles_muscle_group()
+            particles_is_active = qd_to_torch(solver._particles_is_active, envs_idx, transpose=True)
+            shapes = list(self._shapes)
+            groups_points = []
+            for i_e, entity in self._muscles:
+                particles_slice = slice(entity.particle_start, entity.particle_start + entity.n_particles)
+                entity_particles_group = particles_group[particles_slice]
+                groups = tensor_to_array(torch.unique(entity_particles_group)).tolist()
+                is_grouped = len(groups) > 1
+                # The particles of the entity leave its debug representation to those of its groups, as a fork keeping
+                # their identity
+                i_s = shapes.index(self._entities_points[i_e])
+                points = shapes[i_s]
+                if points.roles.is_debug[0] == is_grouped:
+                    roles = ShapeRoles.of(entity.idx, is_looks=points.roles.is_looks, is_debug=not is_grouped)
+                    shapes[i_s] = points.fork(roles=roles)
+                if not is_grouped:
+                    continue
+                for group in groups:
+                    group_points = self._muscle_groups_points.get((entity.idx, group))
+                    if group_points is None:
+                        group_rgb = mu.hsv_to_rgb(
+                            np.array([(group * LABELS_HUE_STEP) % 1.0]), saturation=0.8, value=0.95
+                        )
+                        group_points = points.fork(
+                            uid=gs.UID(),
+                            surface=gs.surfaces.Default(color=tuple(group_rgb[0].tolist())),
+                            is_active=torch.zeros(
+                                (solver.n_envs_, entity.n_particles), dtype=torch.bool, device=gs.device
+                            ),
+                            roles=ShapeRoles.of(entity.idx, is_looks=False, is_debug=True),
+                            invalidated_by=points.invalidated_by,
+                        )
+                        self._muscle_groups_points[(entity.idx, group)] = group_points
+                    group_points.is_active[envs_idx] = torch.logical_and(
+                        particles_is_active[:, particles_slice], entity_particles_group == group
+                    )
+                    groups_points.append(group_points)
+            self._shapes = tuple(shapes)
+            self._muscle_groups_shown = tuple(groups_points)
+        return (*super().update_shapes(envs_idx, view), *select_view_shapes(self._muscle_groups_shown, view))

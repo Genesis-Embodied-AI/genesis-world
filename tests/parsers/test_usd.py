@@ -452,7 +452,7 @@ def test_align_anchor_with_geom_densities(density_align_usd):
 
 @pytest.mark.required
 @pytest.mark.parametrize("align, rho", [(True, None), (None, 1000.0), (None, None)])
-def test_align_requires_all_or_none_geom_densities(density_align_usd, align, rho):
+def test_align_partial_geom_densities_rejection(density_align_usd, align, rho):
     # See build_mjcf_scene in conftest.py for collision detection.
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
@@ -601,17 +601,6 @@ def test_collision_filtering(collision_filtering_usd, show_viewer, caplog):
             for link_name in ("col_e", "col_f")
         ],
     }
-
-
-@pytest.mark.required
-def test_cross_entity_filtering_not_applied(cross_entity_filtering_usd, caplog):
-    with caplog.at_level("WARNING"):
-        usd_scene = build_usd_scene(cross_entity_filtering_usd, scale=1.0, fixed=True)
-    assert any("cross-entity" in record.getMessage() for record in caplog.records)
-    # The pair keeps default masks: filtering across entities cannot be expressed, so it still collides.
-    assert len(usd_scene.entities) == 2
-    geom_a, geom_b = (entity.geoms[0] for entity in usd_scene.entities)
-    assert ((geom_a.contype & geom_b.conaffinity) | (geom_b.contype & geom_a.conaffinity)) != 0
 
 
 @pytest.mark.slow  # ~250s

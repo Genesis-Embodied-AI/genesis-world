@@ -10,93 +10,6 @@ from . import solver
 from .data import ConstraintState
 
 
-@qd.func
-def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo):
-    """
-    Compute Ap = (M + J^T * diag(D) * J) * p on the current active set, which is used for solving the adjoint u.
-
-    Specifically, M = mass matrix, J = Jacobian, diag(D) = diagonal matrix of efc_D, and p = search direction.
-    """
-    n_dofs = constraint_state.bw_p.shape[0]
-    for i_d in range(n_dofs):
-        constraint_state.bw_Ap[i_d, i_b] = 0.0
-
-    # Mp: Block multiplication
-    n_entities = dyn_info.entities.link_start.shape[0]
-    for i_e in range(n_entities):
-        for i_d1 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-            acc = gs.qd_float(0.0)
-            for i_d2 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-                acc += rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b]
-            constraint_state.bw_Ap[i_d1, i_b] += acc
-
-    # tmp = J v
-    for i_c in range(constraint_state.n_constraints[i_b]):
-        jv = gs.qd_float(0.0)
-        for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-            jv += constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
-        # only active constraints contribute
-        jv *= constraint_state.efc_D[i_c, i_b] * constraint_state.active[i_c, i_b]
-        # out += J^T (D * J v)
-        for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-            constraint_state.bw_Ap[i_d, i_b] += constraint_state.jac[i_c, i_d, i_b] * jv
-
-
-@qd.func
-def func_solve_adjoint_u_cg_batch(
-    i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo
-):
-    """Conjugate-gradient (CG) solve of A u = g for a single environment [i_b].
-
-    A = M + J^T diag(D) J is applied implicitly by func_matvec_Ap, which reads rigid_info.mass_mat directly and loops
-    only over the active constraints, so this also solves the unconstrained case A = M (empty J term).
-    """
-    n_dofs = constraint_state.bw_u.shape[0]
-
-    # r = g - A*0 = g ; p = r ; u = 0
-    num = gs.qd_float(0.0)
-    for i_d in range(n_dofs):
-        constraint_state.bw_u[i_d, i_b] = 0.0
-        constraint_state.bw_r[i_d, i_b] = constraint_state.dL_dqacc[i_d, i_b]
-        constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b]
-        num += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
-
-    # The stopping target is relative to the seed |g|^2: an absolute threshold either exits at a huge relative
-    # residual when g is small (each backward substep shrinks the upstream gradient by roughly the loss scale) or,
-    # past convergence, lets the clamped alpha / beta denominators inject garbage steps that corrupt u. The
-    # denominator break exits once p collapses to the round-off floor, where p^T A p underflows for a positive
-    # semi-definite (PSD) A; alpha and beta then never need clamping.
-    num_target = num * rigid_info.EPS[None] * rigid_info.EPS[None]
-    for _ in range(rigid_info.iterations[None]):
-        if num <= num_target:
-            break
-        func_matvec_Ap(i_b, constraint_state, dyn_info, rigid_info)
-
-        # alpha = (r,r)/(p,Ap)
-        den = gs.qd_float(0.0)
-        for i_d in range(n_dofs):
-            den += constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
-        if den <= 0.0:
-            break
-        alpha = num / den
-
-        # u += alpha p ; r -= alpha Ap
-        for i_d in range(n_dofs):
-            constraint_state.bw_u[i_d, i_b] += alpha * constraint_state.bw_p[i_d, i_b]
-            constraint_state.bw_r[i_d, i_b] -= alpha * constraint_state.bw_Ap[i_d, i_b]
-
-        # beta = (r_new,r_new)/(r_old,r_old) ; p = r + beta p
-        num_new = gs.qd_float(0.0)
-        for i_d in range(n_dofs):
-            num_new += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
-        beta = num_new / num
-        num = num_new
-        for i_d in range(n_dofs):
-            constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
-
-
 @qd.kernel(fastcache=True)
 def kernel_solve_adjoint_u(
     constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
@@ -114,6 +27,8 @@ def kernel_solve_adjoint_u(
     -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force).
     """
     _B = constraint_state.bw_u.shape[1]
+    n_dofs = constraint_state.bw_u.shape[0]
+    n_entities = dyn_info.entities.link_start.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_c, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.dL_dqacc))):
@@ -121,38 +36,115 @@ def kernel_solve_adjoint_u(
             dL_dJaref = -constraint_state.efc_D[i_c, i_b] * constraint_state.efc_force.grad[i_c, i_b]
             for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
-                constraint_state.dL_dqacc[i_d, i_b] += constraint_state.jac[i_c, i_d, i_b] * dL_dJaref
+                qd.atomic_add(constraint_state.dL_dqacc[i_d, i_b], constraint_state.jac[i_c, i_d, i_b] * dL_dJaref)
 
     # Initialize u
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_d, i_b in qd.ndrange(*constraint_state.bw_u.shape, axes=qd.static(eoa(constraint_state.bw_u))):
         constraint_state.bw_u[i_d, i_b] = 0.0
 
-    if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
-        qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-        for i_b in range(_B):
-            if constraint_state.n_constraints[i_b] == 0:
-                # No active constraint: A = M. The forward's constrained-Hessian Cholesky nt_H is unreliable for
-                # these envs (the GPU tiled factorization skips them), so solve M u = g via CG, which reads mass_mat
-                # directly and never touches nt_H.
-                func_solve_adjoint_u_cg_batch(i_b, constraint_state, dyn_info, rigid_info)
-            else:
-                # Reuse the forward's Cholesky factor A = L L^T through the forward's own solve, which reads L per
-                # island where the per-island factor wrote it (see func_cholesky_solve_batch).
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(_B):
+        # An unconstrained Newton env (n_constraints == 0) has no reliable nt_H factor (the GPU tiled pass skips it),
+        # so it solves M u = g via CG alongside CG-solver envs.
+        is_cholesky = False
+        has_shifted_factor = False
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            if constraint_state.n_constraints[i_b] > 0:
+                is_cholesky = True
                 for i_island in range(constraint_state.island.n_islands[i_b]):
-                    solver.func_cholesky_solve_batch(
-                        i_b,
-                        i_island,
-                        rhs=constraint_state.dL_dqacc,
-                        out=constraint_state.bw_u,
-                        constraint_state=constraint_state,
-                        rigid_config=rigid_config,
+                    if constraint_state.island.is_factor_shifted[i_island, i_b]:
+                        has_shifted_factor = True
+
+        # r = g - A * 0 = g ; p = r ; u = 0
+        num = gs.qd_float(0.0)
+        for i_d in range(n_dofs):
+            g_i = constraint_state.dL_dqacc[i_d, i_b]
+            constraint_state.bw_r[i_d, i_b] = g_i
+            constraint_state.bw_p[i_d, i_b] = g_i
+            num = num + g_i * g_i
+
+        # Relative stopping target |g|^2 * EPS^2 prevents early exit on tiny upstream gradients and avoids clamped
+        # denominators once CG or proximal-point refinement reaches roundoff.
+        num_target = num * rigid_info.EPS[None] * rigid_info.EPS[None]
+        n_iters = rigid_info.iterations[None]
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            if is_cholesky:
+                n_iters = qd.max(n_iters, 2) if has_shifted_factor else 1
+
+        for i_iter in range(n_iters):
+            if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+                if is_cholesky:
+                    # Reuse the forward's per-island Cholesky factor L L^T. Unshifted solves finish in one pass;
+                    # shifted factors run proximal-point refinement u <- u + (L L^T)^-1 (g - A u) against the exact
+                    # unregularized active-set Hessian A = M + J^T D J below to remove shift bias on resolved modes.
+                    for i_island in range(constraint_state.island.n_islands[i_b]):
+                        solver.func_cholesky_solve_batch(
+                            i_b, i_island, constraint_state.bw_r, constraint_state.bw_p, constraint_state, rigid_config
+                        )
+                    for i_d in range(n_dofs):
+                        constraint_state.bw_u[i_d, i_b] = (
+                            constraint_state.bw_u[i_d, i_b] + constraint_state.bw_p[i_d, i_b]
+                        )
+                    if not has_shifted_factor or i_iter + 1 >= n_iters:
+                        break
+                    for i_d in range(n_dofs):
+                        constraint_state.bw_p[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
+            if not is_cholesky and num <= num_target:
+                break
+
+            # Ap = (M + J^T diag(D * active) J) * p on the current active set (shared by CG and shifted refinement).
+            for i_d in range(n_dofs):
+                constraint_state.bw_Ap[i_d, i_b] = 0.0
+            for i_e in range(n_entities):
+                for i_d1 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
+                    acc = gs.qd_float(0.0)
+                    for i_d2 in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
+                        acc = acc + rigid_info.mass_mat[i_d1, i_d2, i_b] * constraint_state.bw_p[i_d2, i_b]
+                    constraint_state.bw_Ap[i_d1, i_b] = constraint_state.bw_Ap[i_d1, i_b] + acc
+            for i_c in range(constraint_state.n_constraints[i_b]):
+                if constraint_state.active[i_c, i_b] != 0:
+                    jv = gs.qd_float(0.0)
+                    for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
+                        jv = jv + constraint_state.jac[i_c, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
+                    jv = jv * constraint_state.efc_D[i_c, i_b]
+                    for k in range(constraint_state.jac_n_dofs[i_c, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_c, k, i_b]
+                        constraint_state.bw_Ap[i_d, i_b] = (
+                            constraint_state.bw_Ap[i_d, i_b] + constraint_state.jac[i_c, i_d, i_b] * jv
+                        )
+
+            if is_cholesky:
+                r_norm_sq = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    r_i = constraint_state.dL_dqacc[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
+                    constraint_state.bw_r[i_d, i_b] = r_i
+                    r_norm_sq = r_norm_sq + r_i * r_i
+                if r_norm_sq <= num_target:
+                    break
+            else:
+                # alpha = (r, r) / (p, Ap); exit once p collapses to roundoff where p^T A p underflows for PSD A.
+                den = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    den = den + constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
+                if den <= 0.0:
+                    break
+                alpha = num / den
+                num_new = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    constraint_state.bw_u[i_d, i_b] = (
+                        constraint_state.bw_u[i_d, i_b] + alpha * constraint_state.bw_p[i_d, i_b]
                     )
-    else:
-        # CG solver for A * u = g (parallelized over the batch dimension).
-        qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-        for i_b in range(_B):
-            func_solve_adjoint_u_cg_batch(i_b, constraint_state, dyn_info, rigid_info)
+                    r_i = constraint_state.bw_r[i_d, i_b] - alpha * constraint_state.bw_Ap[i_d, i_b]
+                    constraint_state.bw_r[i_d, i_b] = r_i
+                    num_new = num_new + r_i * r_i
+                beta = num_new / num
+                num = num_new
+                for i_d in range(n_dofs):
+                    constraint_state.bw_p[i_d, i_b] = (
+                        constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
+                    )
 
 
 @qd.kernel(fastcache=True)
@@ -433,7 +425,7 @@ def kernel_manual_add_collision_constraints_bw(
         d1, d2 = qd_orthogonals(normal);  d = s_i * (d1 if i<2 else d2),  s_i = 2*(i%2)-1
         n      = d * friction - normal
         jac[n_con, i_d] = sum_chain (sign * vel_motion(i_d)) . n
-            vel_motion = cdof_vel - t_pos x cdof_ang,  t_pos = contact_pos - root_COM[link]
+            vel_motion = cdof_vel - t_pos x cdof_ang,  t_pos = contact_pos - root_COM[i_l]
         jac_qvel = sum_chain jac[n_con, i_d] * dofs_vel[i_d]
         imp, aref = imp_aref(sol_params, -penetration, jac_qvel, -penetration)
         diag = (invweight + mu2 invweight) * 2 mu2 (1-imp)/imp, mu2 = friction^2/impratio ; efc_D = 1/diag
@@ -456,19 +448,19 @@ def kernel_manual_add_collision_constraints_bw(
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_col_
             # maps to physical contact contact_sort_idx[n_hib + i_col_] (see add_inequality_constraints).
             i_col = collider_state.contact_sort_idx[n_hib + i_col_, i_b]
-            link_a = collider_state.contact_data.link_a[i_col, i_b]
-            link_b = collider_state.contact_data.link_b[i_col, i_b]
+            i_la = collider_state.contact_data.link_a[i_col, i_b]
+            i_lb = collider_state.contact_data.link_b[i_col, i_b]
             contact_pos = collider_state.contact_data.pos[i_col, i_b]
             normal = collider_state.contact_data.normal[i_col, i_b]
             friction = collider_state.contact_data.friction[i_col, i_b]
             sol_params = collider_state.contact_data.sol_params[i_col, i_b]
             penetration = collider_state.contact_data.penetration[i_col, i_b]
 
-            link_a_maybe_batch = [link_a, i_b] if qd.static(rigid_config.batch_links_info) else link_a
-            invweight = dyn_info.links.invweight[link_a_maybe_batch][0]
-            if link_b > -1:
-                link_b_maybe_batch = [link_b, i_b] if qd.static(rigid_config.batch_links_info) else link_b
-                invweight = invweight + dyn_info.links.invweight[link_b_maybe_batch][0]
+            I_la = [i_la, i_b] if qd.static(rigid_config.batch_links_info) else i_la
+            invweight = dyn_info.links.invweight[I_la][0]
+            if i_lb > -1:
+                I_lb = [i_lb, i_b] if qd.static(rigid_config.batch_links_info) else i_lb
+                invweight = invweight + dyn_info.links.invweight[I_lb][0]
 
             # --- forward intermediates of qd_orthogonals(normal) ---
             #   b_raw branches on |normal[1]| < 0.5; b = normalize(b_raw)
@@ -539,24 +531,26 @@ def kernel_manual_add_collision_constraints_bw(
                 # twice (see _append_relevant_dof in solver.py).
                 for k in range(constraint_state.jac_n_dofs[n_con, i_b]):
                     i_d = constraint_state.jac_dofs_idx[n_con, k, i_b]
-                    dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    qd.atomic_add(
+                        dyn_state.dofs.vel.grad[i_d, i_b], dL_d_jac_qvel * constraint_state.jac[n_con, i_d, i_b]
+                    )
 
                 # Reverse jac[n_con, i_d] over the kinematic chain.
                 dL_dn = gs.qd_vec3(0.0, 0.0, 0.0)
                 for i_ab in range(2):
                     sign = gs.qd_float(-1.0)
-                    link = link_a
+                    i_l = i_la
                     if i_ab == 1:
                         sign = gs.qd_float(1.0)
-                        link = link_b
-                    while link > -1:
-                        link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
-                        for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
-                            i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
+                        i_l = i_lb
+                    while i_l > -1:
+                        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+                            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
 
                             cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
                             cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
-                            t_pos = contact_pos - dyn_state.links.root_COM[link, i_b]
+                            t_pos = contact_pos - dyn_state.links.root_COM[i_l, i_b]
                             vel_motion = cdof_vel - t_pos.cross(cdof_ang)
 
                             g_jac = (
@@ -569,14 +563,14 @@ def kernel_manual_add_collision_constraints_bw(
                             g_vm = g_jac * sign * n
 
                             # vel_motion = cdof_vel - t_pos x cdof_ang
-                            dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
-                            dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_vel.grad[i_d, i_b], g_vm)
+                            qd.atomic_add(dyn_state.dofs.cdof_ang.grad[i_d, i_b], t_pos.cross(g_vm))
                             # dL/d(t_pos)
                             g_t_pos = -cdof_ang.cross(g_vm)
                             g_pos += g_t_pos
-                            dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                            qd.atomic_sub(dyn_state.links.root_COM.grad[i_l, i_b], g_t_pos)
 
-                        link = dyn_info.links.parent_idx[link_maybe_batch]
+                        i_l = dyn_info.links.parent_idx[I_l]
 
                 # n = d*friction - normal
                 g_normal += -dL_dn
@@ -676,7 +670,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
 @qd.func
 def func_cddb_ang_bw(
     i_b: int,
-    link: int,
+    i_l: int,
     g_cddb_ang: qd.types.vector(3),
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -684,7 +678,6 @@ def func_cddb_ang_bw(
 ):
     """Reverse of the chain contraction cddb_ang = sum_d cdofd_ang[d] * vel[d] (see func_equality_jdotv in
     solver.py), accumulating into cdofd_ang.grad and vel.grad over the link's ancestor dofs."""
-    i_l = link
     while i_l > -1:
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
@@ -696,7 +689,7 @@ def func_cddb_ang_bw(
 @qd.func
 def func_equality_jdotv_bw(
     i_b: int,
-    link: int,
+    i_l: int,
     anchor_pos: qd.types.vector(3),
     g_jdotv: qd.types.vector(3),
     dyn_state: DynState,
@@ -708,34 +701,33 @@ def func_equality_jdotv_bw(
 
     Accumulates into the chain dofs' cdofd_ang / cdofd_vel / vel grads and the link's cd_ang / cd_vel / root_COM
     grads, and returns the gradient w.r.t. the world anchor position (the caller owns the anchor -> link pos / quat
-    chain). Returns zero for the world (link == -1)."""
+    chain). Returns zero for the world (i_l == -1)."""
     g_anchor = gs.qd_vec3(0.0, 0.0, 0.0)
-    if link > -1:
+    if i_l > -1:
         # Replay the chain contraction; only cddb_ang is consumed by the adjoint below
-        _jdotv, cddb_ang = solver.func_equality_jdotv(i_b, link, anchor_pos, dyn_state, dyn_info, rigid_config)
-        offset = anchor_pos - dyn_state.links.root_COM[link, i_b]
-        pvel = dyn_state.links.cd_vel[link, i_b] + dyn_state.links.cd_ang[link, i_b].cross(offset)
+        _jdotv, cddb_ang = solver.func_equality_jdotv(i_b, i_l, anchor_pos, dyn_state, dyn_info, rigid_config)
+        offset = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
+        pvel = dyn_state.links.cd_vel[i_l, i_b] + dyn_state.links.cd_ang[i_l, i_b].cross(offset)
 
         # jdotv = cddb_vel + cddb_ang x offset + cd_ang x pvel, using g_u = w x g and g_w = g x u for c = u x w
         g_cddb_vel = g_jdotv
         g_cddb_ang = offset.cross(g_jdotv)
         g_offset = g_jdotv.cross(cddb_ang)
         g_cd_ang = pvel.cross(g_jdotv)
-        g_pvel = g_jdotv.cross(dyn_state.links.cd_ang[link, i_b])
+        g_pvel = g_jdotv.cross(dyn_state.links.cd_ang[i_l, i_b])
 
         # pvel = cd_vel + cd_ang x offset
         g_cd_vel = g_pvel
         g_cd_ang = g_cd_ang + offset.cross(g_pvel)
-        g_offset = g_offset + g_pvel.cross(dyn_state.links.cd_ang[link, i_b])
+        g_offset = g_offset + g_pvel.cross(dyn_state.links.cd_ang[i_l, i_b])
 
-        # offset = anchor_pos - root_COM[link]
+        # offset = anchor_pos - root_COM[i_l]
         g_anchor = g_offset
-        dyn_state.links.root_COM.grad[link, i_b] += -g_offset
-        dyn_state.links.cd_ang.grad[link, i_b] += g_cd_ang
-        dyn_state.links.cd_vel.grad[link, i_b] += g_cd_vel
+        dyn_state.links.root_COM.grad[i_l, i_b] += -g_offset
+        dyn_state.links.cd_ang.grad[i_l, i_b] += g_cd_ang
+        dyn_state.links.cd_vel.grad[i_l, i_b] += g_cd_vel
 
         # cddb_{ang,vel} = sum_d cdofd_{ang,vel}[d] * vel[d] over the ancestor chain
-        i_l = link
         while i_l > -1:
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
@@ -904,7 +896,7 @@ def kernel_manual_add_equality_constraints_bw(
                 #   ga1 = trans(dyn_state.links.pos[link1], dyn_state.links.quat[link1]) * eq_data[0:3]
                 #   ga2 = trans(dyn_state.links.pos[link2], dyn_state.links.quat[link2]) * eq_data[3:6]
                 #   For each link in (link1, link2) chain, for each dof on that link:
-                #       t_pos = ga_link - root_COM[link]
+                #       t_pos = ga_link - root_COM[i_l]
                 #       vel_motion = cdof_vel - t_pos x cdof_ang
                 #       jac_i3 = sign * vel_motion[i_3]   (sign = +1 for link1, -1 for link2)
                 #       jac[n_con, i_d] += jac_i3
@@ -916,10 +908,10 @@ def kernel_manual_add_equality_constraints_bw(
                 #   stored aref[n_con] = aref - jdotv[i_3], jdotv = jdotv1 - jdotv2 (func_equality_jdotv)
                 #   diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
                 # ----------------------------------------------------------
-                link1_idx = dyn_info.equalities.eq_obj1id[i_e, i_b]
-                link2_idx = dyn_info.equalities.eq_obj2id[i_e, i_b]
-                link1_maybe_batch = [link1_idx, i_b] if qd.static(rigid_config.batch_links_info) else link1_idx
-                link2_maybe_batch = [link2_idx, i_b] if qd.static(rigid_config.batch_links_info) else link2_idx
+                i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
+                i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
+                I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
 
                 anchor1_local = gs.qd_vec3(
                     dyn_info.equalities.eq_data[i_e, i_b][0],
@@ -932,18 +924,16 @@ def kernel_manual_add_equality_constraints_bw(
                     dyn_info.equalities.eq_data[i_e, i_b][5],
                 )
 
-                quat1 = dyn_state.links.quat[link1_idx, i_b]
-                quat2 = dyn_state.links.quat[link2_idx, i_b]
-                trans1 = dyn_state.links.pos[link1_idx, i_b]
-                trans2 = dyn_state.links.pos[link2_idx, i_b]
+                quat1 = dyn_state.links.quat[i_l1, i_b]
+                quat2 = dyn_state.links.quat[i_l2, i_b]
+                trans1 = dyn_state.links.pos[i_l1, i_b]
+                trans2 = dyn_state.links.pos[i_l2, i_b]
                 ga1 = gu.qd_transform_by_trans_quat(pos=anchor1_local, trans=trans1, quat=quat1)
                 ga2 = gu.qd_transform_by_trans_quat(pos=anchor2_local, trans=trans2, quat=quat2)
                 pos_diff = ga1 - ga2
                 penetration = pos_diff.norm()
 
-                invweight = (
-                    dyn_info.links.invweight[link1_maybe_batch][0] + dyn_info.links.invweight[link2_maybe_batch][0]
-                )
+                invweight = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
 
                 sol_params = dyn_info.equalities.sol_params[i_e, i_b]
                 imp, b_coef, k_coef, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -penetration)
@@ -1002,20 +992,20 @@ def kernel_manual_add_equality_constraints_bw(
                     g_anchor2_row = gs.qd_vec3(0.0, 0.0, 0.0)
                     for i_ab in range(2):
                         sign = gs.qd_float(1.0)
-                        link = link1_idx
+                        i_l = i_l1
                         anchor_pos = ga1
                         if i_ab == 1:
                             sign = gs.qd_float(-1.0)
-                            link = link2_idx
+                            i_l = i_l2
                             anchor_pos = ga2
 
-                        while link > -1:
-                            link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
-                            for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
-                                i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
+                        while i_l > -1:
+                            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+                                i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
 
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-                                t_pos = anchor_pos - dyn_state.links.root_COM[link, i_b]
+                                t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
                                 # jac_i3 = sign * vel_motion[i_3]
                                 # upstream: dL_djac[n_con, i_d] + dL_d_jac_qvel * vel[i_d]
@@ -1032,31 +1022,31 @@ def kernel_manual_add_equality_constraints_bw(
                                 dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
                                 dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
                                 g_t_pos = -cdof_ang.cross(g_vm)
-                                # t_pos = anchor_pos - root_COM[link]
+                                # t_pos = anchor_pos - root_COM[i_l]
                                 if i_ab == 0:
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                                dyn_state.links.root_COM.grad[i_l, i_b] += -g_t_pos
 
-                            link = dyn_info.links.parent_idx[link_maybe_batch]
+                            i_l = dyn_info.links.parent_idx[I_l]
 
                     # pos_diff = ga1 - ga2 => g_ga1 += g_pos_diff, g_ga2 += -g_pos_diff.
                     g_ga1 = g_ga1 + g_pos_diff + g_anchor1_row
                     g_ga2 = g_ga2 - g_pos_diff + g_anchor2_row
 
                 # Reverse the velocity-product bias jdotv = jdotv1 - jdotv2 through both chains
-                g_ga1 = g_ga1 + func_equality_jdotv_bw(i_b, link1_idx, ga1, g_jdotv, dyn_state, dyn_info, rigid_config)
-                g_ga2 = g_ga2 + func_equality_jdotv_bw(i_b, link2_idx, ga2, -g_jdotv, dyn_state, dyn_info, rigid_config)
+                g_ga1 = g_ga1 + func_equality_jdotv_bw(i_b, i_l1, ga1, g_jdotv, dyn_state, dyn_info, rigid_config)
+                g_ga2 = g_ga2 + func_equality_jdotv_bw(i_b, i_l2, ga2, -g_jdotv, dyn_state, dyn_info, rigid_config)
 
                 # Propagate accumulated g_ga grads back to dyn_state.links.{pos, quat}.
                 # ga = trans + R(quat) * anchor_local; anchor_local is model param.
                 g_quat1 = gu.qd_transform_by_quat_grad_quat(anchor1_local, quat1, g_ga1)
                 g_quat2 = gu.qd_transform_by_quat_grad_quat(anchor2_local, quat2, g_ga2)
-                dyn_state.links.pos.grad[link1_idx, i_b] += g_ga1
-                dyn_state.links.pos.grad[link2_idx, i_b] += g_ga2
-                dyn_state.links.quat.grad[link1_idx, i_b] += g_quat1
-                dyn_state.links.quat.grad[link2_idx, i_b] += g_quat2
+                dyn_state.links.pos.grad[i_l1, i_b] += g_ga1
+                dyn_state.links.pos.grad[i_l2, i_b] += g_ga2
+                dyn_state.links.quat.grad[i_l1, i_b] += g_quat1
+                dyn_state.links.quat.grad[i_l2, i_b] += g_quat2
             else:
                 # ----------------------------------------------------------
                 # WELD: 6 rows - 3 position + 3 orientation, all sharing
@@ -1080,10 +1070,10 @@ def kernel_manual_add_equality_constraints_bw(
                 #   quat3_d = qd_quat_mul(quat2_d, q)
                 #   jac[n_con+3+i_3, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
                 # ----------------------------------------------------------
-                link1_idx = dyn_info.equalities.eq_obj1id[i_e, i_b]
-                link2_idx = dyn_info.equalities.eq_obj2id[i_e, i_b]
-                link1_maybe_batch = [link1_idx, i_b] if qd.static(rigid_config.batch_links_info) else link1_idx
-                link2_maybe_batch = [link2_idx, i_b] if qd.static(rigid_config.batch_links_info) else link2_idx
+                i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
+                i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
+                I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
 
                 # WELD eq_data layout (per forward comment):
                 # [0:3] anchor2 (local), [3:6] anchor1 (local), [6:10] relpose, [10] torquescale
@@ -1108,10 +1098,10 @@ def kernel_manual_add_equality_constraints_bw(
                 )
                 torquescale = dyn_info.equalities.eq_data[i_e, i_b][10]
 
-                quat_body1 = dyn_state.links.quat[link1_idx, i_b]
-                quat_body2 = dyn_state.links.quat[link2_idx, i_b]
-                trans1 = dyn_state.links.pos[link1_idx, i_b]
-                trans2 = dyn_state.links.pos[link2_idx, i_b]
+                quat_body1 = dyn_state.links.quat[i_l1, i_b]
+                quat_body2 = dyn_state.links.quat[i_l2, i_b]
+                trans1 = dyn_state.links.pos[i_l1, i_b]
+                trans2 = dyn_state.links.pos[i_l2, i_b]
                 ga1 = gu.qd_transform_by_trans_quat(pos=anchor1_local, trans=trans1, quat=quat_body1)
                 ga2 = gu.qd_transform_by_trans_quat(pos=anchor2_local, trans=trans2, quat=quat_body2)
                 pos_error = ga1 - ga2
@@ -1131,12 +1121,8 @@ def kernel_manual_add_equality_constraints_bw(
                     + rot_error[2] * rot_error[2]
                 )
 
-                invweight_pos = (
-                    dyn_info.links.invweight[link1_maybe_batch][0] + dyn_info.links.invweight[link2_maybe_batch][0]
-                )
-                invweight_rot = (
-                    dyn_info.links.invweight[link1_maybe_batch][1] + dyn_info.links.invweight[link2_maybe_batch][1]
-                )
+                invweight_pos = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
+                invweight_rot = dyn_info.links.invweight[I_l1][1] + dyn_info.links.invweight[I_l2][1]
 
                 sol_params = dyn_info.equalities.sol_params[i_e, i_b]
                 imp, b_coef, k_coef, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -pos_imp)
@@ -1200,20 +1186,20 @@ def kernel_manual_add_equality_constraints_bw(
                     g_anchor2_row = gs.qd_vec3(0.0, 0.0, 0.0)
                     for i_ab in range(2):
                         sign = gs.qd_float(1.0)
-                        link = link1_idx
+                        i_l = i_l1
                         anchor_pos = ga1
                         if i_ab == 1:
                             sign = gs.qd_float(-1.0)
-                            link = link2_idx
+                            i_l = i_l2
                             anchor_pos = ga2
 
-                        while link > -1:
-                            link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
-                            for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
-                                i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
+                        while i_l > -1:
+                            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                            for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+                                i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
 
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
-                                t_pos = anchor_pos - dyn_state.links.root_COM[link, i_b]
+                                t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
                                 g_jac_i3 = (
                                     constraint_state.dL_djac[n_con, i_d, i_b]
@@ -1230,9 +1216,9 @@ def kernel_manual_add_equality_constraints_bw(
                                     g_anchor1_row = g_anchor1_row + g_t_pos
                                 else:
                                     g_anchor2_row = g_anchor2_row + g_t_pos
-                                dyn_state.links.root_COM.grad[link, i_b] += -g_t_pos
+                                dyn_state.links.root_COM.grad[i_l, i_b] += -g_t_pos
 
-                            link = dyn_info.links.parent_idx[link_maybe_batch]
+                            i_l = dyn_info.links.parent_idx[I_l]
 
                     # pos_error = ga1 - ga2 => direct g splits to g_ga1, g_ga2 oppositely.
                     g_ga1[i_3] = g_ga1[i_3] + g_pos_error_direct
@@ -1241,8 +1227,8 @@ def kernel_manual_add_equality_constraints_bw(
                     g_ga2 = g_ga2 + g_anchor2_row
 
                 # Reverse the velocity-product bias jdotv = jdotv1 - jdotv2 through both chains
-                g_ga1 = g_ga1 + func_equality_jdotv_bw(i_b, link1_idx, ga1, g_jdotv, dyn_state, dyn_info, rigid_config)
-                g_ga2 = g_ga2 + func_equality_jdotv_bw(i_b, link2_idx, ga2, -g_jdotv, dyn_state, dyn_info, rigid_config)
+                g_ga1 = g_ga1 + func_equality_jdotv_bw(i_b, i_l1, ga1, g_jdotv, dyn_state, dyn_info, rigid_config)
+                g_ga2 = g_ga2 + func_equality_jdotv_bw(i_b, i_l2, ga2, -g_jdotv, dyn_state, dyn_info, rigid_config)
 
                 # ---- Orientation rows (3) ----
                 # Direct contributions: rot_error[i_3] via ref, dL_d_imp via imp.
@@ -1277,15 +1263,15 @@ def kernel_manual_add_equality_constraints_bw(
                 g_q = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
                 for i_ab in range(2):
                     sign_chain = gs.qd_float(1.0)
-                    link = link1_idx
+                    i_l = i_l1
                     if i_ab == 1:
                         sign_chain = gs.qd_float(-1.0)
-                        link = link2_idx
+                        i_l = i_l2
 
-                    while link > -1:
-                        link_maybe_batch = [link, i_b] if qd.static(rigid_config.batch_links_info) else link
-                        for i_d_ in range(dyn_info.links.n_dofs[link_maybe_batch]):
-                            i_d = dyn_info.links.dof_end[link_maybe_batch] - 1 - i_d_
+                    while i_l > -1:
+                        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+                            i_d = dyn_info.links.dof_end[I_l] - 1 - i_d_
 
                             # Build g_quat3_d (only xyz components feed jac).
                             g_quat3_d = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
@@ -1322,7 +1308,7 @@ def kernel_manual_add_equality_constraints_bw(
                             # jac_diff_r_d = sign_chain  *  cdof_ang[i_d]
                             dyn_state.dofs.cdof_ang.grad[i_d, i_b] += sign_chain * g_jac_diff_r_d
 
-                        link = dyn_info.links.parent_idx[link_maybe_batch]
+                        i_l = dyn_info.links.parent_idx[I_l]
 
                 # Via-penetration contribution (shared across all 6 rows).
                 if pos_imp > EPS:
@@ -1353,8 +1339,8 @@ def kernel_manual_add_equality_constraints_bw(
 
                 # ---- Rotational bias t1 + t2 + t3 (see func_equality_links in solver.py) ----
                 # Replay the bias intermediates from the same state the forward read.
-                omega1 = dyn_state.links.cd_ang[link1_idx, i_b]
-                omega2 = dyn_state.links.cd_ang[link2_idx, i_b]
+                omega1 = dyn_state.links.cd_ang[i_l1, i_b]
+                omega2 = dyn_state.links.cd_ang[i_l2, i_b]
                 domega = omega1 - omega2
                 p_omega1 = qd.Vector([0.0, omega1[0], omega1[1], omega1[2]], dt=gs.qd_float)
                 p_omega2 = qd.Vector([0.0, omega2[0], omega2[1], omega2[2]], dt=gs.qd_float)
@@ -1372,8 +1358,8 @@ def kernel_manual_add_equality_constraints_bw(
 
                 # t2 = quat_mul(quat_mul_axis(inv_q2, djrdv), q_var), with quat_mul_axis(u, a) = quat_mul(u, [0, a])
                 # and djrdv = cddb1_ang - cddb2_ang the difference of the chains' angular Jdot @ qvel.
-                _jdotv1, cddb1_ang = solver.func_equality_jdotv(i_b, link1_idx, ga1, dyn_state, dyn_info, rigid_config)
-                _jdotv2, cddb2_ang = solver.func_equality_jdotv(i_b, link2_idx, ga2, dyn_state, dyn_info, rigid_config)
+                _jdotv1, cddb1_ang = solver.func_equality_jdotv(i_b, i_l1, ga1, dyn_state, dyn_info, rigid_config)
+                _jdotv2, cddb2_ang = solver.func_equality_jdotv(i_b, i_l2, ga2, dyn_state, dyn_info, rigid_config)
                 djrdv = cddb1_ang - cddb2_ang
                 p_djrdv = qd.Vector([0.0, djrdv[0], djrdv[1], djrdv[2]], dt=gs.qd_float)
                 m2 = gu.qd_quat_mul_axis(inv_q2, djrdv)
@@ -1382,8 +1368,8 @@ def kernel_manual_add_equality_constraints_bw(
                 g_inv_q2 = g_inv_q2 + gu.qd_quat_mul_grad_lhs(inv_q2, p_djrdv, g_m2)
                 g_p_djrdv = gu.qd_quat_mul_grad_rhs(inv_q2, p_djrdv, g_m2)
                 g_djrdv = gs.qd_vec3(g_p_djrdv[1], g_p_djrdv[2], g_p_djrdv[3])
-                func_cddb_ang_bw(i_b, link1_idx, g_djrdv, dyn_state, dyn_info, rigid_config)
-                func_cddb_ang_bw(i_b, link2_idx, -g_djrdv, dyn_state, dyn_info, rigid_config)
+                func_cddb_ang_bw(i_b, i_l1, g_djrdv, dyn_state, dyn_info, rigid_config)
+                func_cddb_ang_bw(i_b, i_l2, -g_djrdv, dyn_state, dyn_info, rigid_config)
 
                 # t3 = quat_mul(quat_mul_axis(inv_q2, domega), qdot0r)
                 g_m3 = gu.qd_quat_mul_grad_lhs(m3, qdot0r, g_t_quat)
@@ -1420,8 +1406,8 @@ def kernel_manual_add_equality_constraints_bw(
                 # domega = omega1 - omega2; omega_c = links.cd_ang[link_c]
                 g_omega1 = g_omega1 + g_domega
                 g_omega2 = g_omega2 - g_domega
-                dyn_state.links.cd_ang.grad[link1_idx, i_b] += g_omega1
-                dyn_state.links.cd_ang.grad[link2_idx, i_b] += g_omega2
+                dyn_state.links.cd_ang.grad[i_l1, i_b] += g_omega1
+                dyn_state.links.cd_ang.grad[i_l2, i_b] += g_omega2
 
                 # inv_q2 = inv_quat(quat_body2): (w, x, y, z) -> (w, -x, -y, -z)
                 # => g_quat_body2 (from inv_q2 chain) = (g_inv_q2[0], -g_inv_q2[1], -g_inv_q2[2], -g_inv_q2[3])
@@ -1437,7 +1423,7 @@ def kernel_manual_add_equality_constraints_bw(
                 g_quat1_anchor = gu.qd_transform_by_quat_grad_quat(anchor1_local, quat_body1, g_ga1)
                 g_quat2_anchor = gu.qd_transform_by_quat_grad_quat(anchor2_local, quat_body2, g_ga2)
 
-                dyn_state.links.pos.grad[link1_idx, i_b] += g_ga1
-                dyn_state.links.pos.grad[link2_idx, i_b] += g_ga2
-                dyn_state.links.quat.grad[link1_idx, i_b] += g_quat1_anchor + g_quat1_from_q + g_quat1_bias
-                dyn_state.links.quat.grad[link2_idx, i_b] += g_quat2_anchor + g_quat2_from_inv + g_quat2_bias
+                dyn_state.links.pos.grad[i_l1, i_b] += g_ga1
+                dyn_state.links.pos.grad[i_l2, i_b] += g_ga2
+                dyn_state.links.quat.grad[i_l1, i_b] += g_quat1_anchor + g_quat1_from_q + g_quat1_bias
+                dyn_state.links.quat.grad[i_l2, i_b] += g_quat2_anchor + g_quat2_from_inv + g_quat2_bias

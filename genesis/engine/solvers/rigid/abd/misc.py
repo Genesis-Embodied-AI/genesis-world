@@ -1,9 +1,11 @@
+from enum import IntEnum
+
 import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidConfig, RigidInfo
 from genesis.grad.bridge import no_grad
 from genesis.utils.data import eoa
 from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
@@ -108,20 +110,87 @@ def func_wakeup_link(
         constraint_state.island.hibernated_next_link[i_l, i_b] = -1
         dyn_state.links.awake_steps[i_l, i_b] = 0
 
-        link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        n_dofs = dyn_info.links.n_dofs[link_I]
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        n_dofs = dyn_info.links.n_dofs[I_l]
         if n_dofs > 0:
-            base_dof_idx = dyn_info.links.dof_start[link_I]
+            base_dof_idx = dyn_info.links.dof_start[I_l]
             # Several threads may wake links of one env at once, hence the atomic on the env's count
             qd.atomic_add(rigid_info.n_awake_dofs[i_b], n_dofs)
             for i in range(n_dofs):
                 dyn_state.dofs.is_hibernated[base_dof_idx + i, i_b] = False
 
-        for i_g in range(dyn_info.links.geom_start[link_I], dyn_info.links.geom_end[link_I]):
+        for i_g in range(dyn_info.links.geom_start[I_l], dyn_info.links.geom_end[I_l]):
             dyn_state.geoms.is_hibernated[i_g, i_b] = False
 
         # The entity owning this link now has an awake link
-        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[link_I], i_b] = False
+        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[I_l], i_b] = False
+
+
+class MASS_MAT_ASSEMBLY(IntEnum):
+    """Select what a substep computes of the mass matrix and of its factor (see func_forward_dynamics).
+
+    A sleeping tree keeps the mass matrix and the factor of its last awake substep, unless a pass wrote them meanwhile
+    (see func_is_mass_mat_assembled), in which case it is computed along the awake ones.
+    """
+
+    ASSEMBLE = 0
+    """Assemble and factor the mass matrix."""
+
+    FACTOR = 1
+    """Factor the mass matrix, which is updated."""
+
+    NONE = 2
+    """Neither, the mass matrix and its factor being updated."""
+
+
+# The status bits are combined on the host at every substep, where the plain integer arithmetic of an IntEnum is
+# cheaper than that of an IntFlag.
+class FORWARD_STATUS(IntEnum):
+    """The bits of the status of the derived arrays a substep starts from, which its kernels take as one static integer.
+
+    A substep refreshes the cartesian space from it, and selects what it computes of the mass matrix (see
+    'get_mass_mat_assembly').
+    """
+
+    POS_UPDATED = 1
+    """The poses of the moving links are updated."""
+
+    VEL_UPDATED = 2
+    """The velocities of the links are updated."""
+
+    FIXED_POSES_UPDATED = 4
+    """The poses of the fixed links are updated."""
+
+    MASS_MAT_UPDATED = 8
+    """The mass matrix of the awake trees is updated."""
+
+    MASS_MAT_L_UPDATED = 16
+    """The factor of the mass matrix of the awake trees is updated."""
+
+
+def get_mass_mat_assembly(rigid_config: RigidConfig, substep_status: int) -> MASS_MAT_ASSEMBLY:
+    """Select what a substep computes of the mass matrix and of its factor, as its kernels compile.
+
+    Parameters
+    ----------
+    rigid_config : RigidConfig
+        The static configuration of the rigid solver.
+    substep_status : int
+        The status of the derived arrays the substep starts from, a combination of the bits of FORWARD_STATUS.
+    """
+    # A mass matrix updated outside the substep holds no implicit damping term, the derived quantities stand as at the
+    # start of the substep, and no gradient flows through it.
+    if (
+        rigid_config.integrator == gs.integrator.approximate_implicitfast
+        or rigid_config.enable_mujoco_compatibility
+        or rigid_config.requires_grad
+        or not (substep_status & FORWARD_STATUS.MASS_MAT_UPDATED)
+    ):
+        return MASS_MAT_ASSEMBLY.ASSEMBLE
+    # The fused solve of the smooth acceleration runs in the factor pass, which it needs then
+    if rigid_config.enable_fused_smooth_acc_solve or not (substep_status & FORWARD_STATUS.MASS_MAT_L_UPDATED):
+        return MASS_MAT_ASSEMBLY.FACTOR
+    return MASS_MAT_ASSEMBLY.NONE
 
 
 @qd.func
@@ -142,13 +211,28 @@ def func_is_awake_tree(i_t: int, i_b: int, dyn_state: DynState, rigid_info: Rigi
 
     The links of a tree sleep as a unit (see func_hibernate_island_if_settled), so the flag of the root link stands for
     the tree. A sleeping tree keeps the poses, velocities, mass matrix and factor of its last awake step, which stay
-    valid until it wakes.
+    valid until it wakes, the mass matrix and its factor unless a pass wrote them meanwhile (see
+    func_is_mass_mat_assembled).
     """
     is_awake = True
     if qd.static(rigid_config.use_hibernation):
         i_l_root = rigid_info.trees_root_idx[i_t]
         is_awake = not dyn_state.links.is_hibernated[i_l_root, i_b]
     return is_awake
+
+
+@qd.func
+def func_is_mass_mat_assembled(i_b: int, is_awake: bool, rigid_info: RigidInfo, rigid_config: qd.template()):
+    """Whether a pass assembles and factors the mass matrix of a link, a dof or a kinematic tree.
+
+    An awake one is always assembled, and a sleeping one of env i_b unless its mass matrix is updated (see
+    is_hibernated_mass_mat_updated in rigid/data.py).
+    """
+    is_assembled = is_awake
+    if qd.static(rigid_config.use_hibernation):
+        if not is_awake:
+            is_assembled = not rigid_info.is_hibernated_mass_mat_updated[i_b]
+    return is_assembled
 
 
 @qd.func
@@ -164,20 +248,20 @@ def func_hibernate_link(
     every velocity getter reports for as long as the link sleeps, and a restored state recomputes it from the zeroed
     velocities of its dofs.
     """
-    link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     # The islands of one env sleep on its own thread, so the count needs no atomic here
-    rigid_info.n_awake_dofs[i_b] = rigid_info.n_awake_dofs[i_b] - dyn_info.links.n_dofs[link_I]
+    rigid_info.n_awake_dofs[i_b] = rigid_info.n_awake_dofs[i_b] - dyn_info.links.n_dofs[I_l]
     dyn_state.links.is_hibernated[i_l, i_b] = True
     dyn_state.links.cd_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     dyn_state.links.cd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
-    for i_d in range(dyn_info.links.dof_start[link_I], dyn_info.links.dof_end[link_I]):
+    for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         dyn_state.dofs.is_hibernated[i_d, i_b] = True
         dyn_state.dofs.vel[i_d, i_b] = 0.0
         dyn_state.dofs.vel_next[i_d, i_b] = 0.0
         dyn_state.dofs.acc[i_d, i_b] = 0.0
 
-    for i_g in range(dyn_info.links.geom_start[link_I], dyn_info.links.geom_end[link_I]):
+    for i_g in range(dyn_info.links.geom_start[I_l], dyn_info.links.geom_end[I_l]):
         dyn_state.geoms.is_hibernated[i_g, i_b] = True
 
 
@@ -211,16 +295,16 @@ def func_hibernate_island_if_settled(
                 is_settled = False
                 break
         if is_settled:
-            prev_link_idx = constraint_state.island.link_id[link_ref_start + link_ref_n - 1, i_b]
+            i_l_prev = constraint_state.island.link_id[link_ref_start + link_ref_n - 1, i_b]
             for i_link_ref_offset_ in range(link_ref_n):
                 i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
-                constraint_state.island.hibernated_next_link[prev_link_idx, i_b] = i_l
-                prev_link_idx = i_l
+                constraint_state.island.hibernated_next_link[i_l_prev, i_b] = i_l
+                i_l_prev = i_l
             for i_link_ref_offset_ in range(link_ref_n):
                 i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
-                link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                i_e = dyn_info.links.entity_idx[link_I]
+                I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+                i_e = dyn_info.links.entity_idx[I_l]
                 are_all_links_hibernated = True
                 for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
                     J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
@@ -255,10 +339,15 @@ def kernel_init_dof_fields(
 ):
     n_dofs = dyn_state.dofs.ctrl_mode.shape[0]
     _B = dyn_state.dofs.ctrl_mode.shape[1]
+    # FIXME: quadrants#1181 - a static conditional expression compiles both branches, and shape[1] fails on unbatched
+    # info, so the batched size goes through a static if statement over three lines.
+    _B_info = 1
+    if qd.static(rigid_config.batch_dofs_info):
+        _B_info = dyn_info.dofs.invweight.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_d in qd.grouped(dyn_info.dofs.invweight):
-        i_d = I_d[0]  # batching (if any) will be the second dim
+    for i_d, i_b in qd.ndrange(n_dofs, _B_info, axes=qd.static(eoa(dyn_info.dofs.invweight))):
+        I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
 
         for j in qd.static(range(3)):
             dyn_info.dofs.motion_ang[I_d][j] = dofs_motion_ang[i_d, j]
@@ -292,6 +381,53 @@ def kernel_init_dof_fields(
 
 
 @qd.kernel(fastcache=True)
+def kernel_clear_hibernated_mass_mat_updated(envs_idx: qd.types.ndarray(), rigid_info: RigidInfo):
+    """Mark the mass matrix of the sleeping trees of some environments as outdated (see rigid/data.py)."""
+    for i_b_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_b_]
+        rigid_info.is_hibernated_mass_mat_updated[i_b] = False
+
+
+@qd.func
+def func_reset_hibernation_env(
+    i_b: int,
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Wake every link of an environment, with its dofs, geoms, entity and island.
+
+    A scene whose state is set (reset or set_state) must resume fully awake: the restored positions and velocities are a
+    discontinuity, and a link left hibernated would stay frozen and never be simulated again. The dofs are counted per
+    link, so that a scene without dofs reports none awake even though its dof buffers hold one slot at least.
+    """
+    n_links = dyn_state.links.is_hibernated.shape[0]
+    n_geoms = dyn_state.geoms.is_hibernated.shape[0]
+    n_entities = dyn_state.entities.is_hibernated.shape[0]
+    max_islands = constraint_state.island.is_hibernated.shape[0]
+
+    n_awake_dofs = 0
+    for i_l in range(n_links):
+        dyn_state.links.is_hibernated[i_l, i_b] = False
+        dyn_state.links.awake_steps[i_l, i_b] = 0
+        constraint_state.island.hibernated_next_link[i_l, i_b] = -1
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
+        i_d_start = dyn_info.links.dof_start[I_l]
+        for i_d_ in range(dyn_info.links.n_dofs[I_l]):
+            dyn_state.dofs.is_hibernated[i_d_start + i_d_, i_b] = False
+            n_awake_dofs = n_awake_dofs + 1
+    rigid_info.n_awake_dofs[i_b] = n_awake_dofs
+    for i_g in range(n_geoms):
+        dyn_state.geoms.is_hibernated[i_g, i_b] = False
+    for i_e in range(n_entities):
+        dyn_state.entities.is_hibernated[i_e, i_b] = False
+    for i_island in range(max_islands):
+        constraint_state.island.is_hibernated[i_island, i_b] = 0
+
+
+@qd.kernel(fastcache=True)
 def kernel_reset_hibernation(
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
@@ -300,34 +436,27 @@ def kernel_reset_hibernation(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    # Wake every body in the given envs. A scene whose state is set (reset or set_state) must resume fully awake: the
-    # restored positions and velocities are a discontinuity, and any body left hibernated would stay frozen and never
-    # be re-simulated. DOFs are counted per link (so a DOF-less scene reports zero awake DOFs even though its DOF
-    # buffers are padded to at least one slot).
-    n_links = dyn_state.links.is_hibernated.shape[0]
-    n_geoms = dyn_state.geoms.is_hibernated.shape[0]
-    n_entities = dyn_state.entities.is_hibernated.shape[0]
-    max_islands = constraint_state.island.is_hibernated.shape[0]
-
+    """Wake every link of the given envs (see func_reset_hibernation_env)."""
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        n_awake_dofs = 0
-        for i_l in range(n_links):
-            dyn_state.links.is_hibernated[i_l, i_b] = False
-            dyn_state.links.awake_steps[i_l, i_b] = 0
-            constraint_state.island.hibernated_next_link[i_l, i_b] = -1
-            link_I = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            for i_d_ in range(dyn_info.links.n_dofs[link_I]):
-                dyn_state.dofs.is_hibernated[dyn_info.links.dof_start[link_I] + i_d_, i_b] = False
-                n_awake_dofs = n_awake_dofs + 1
-        rigid_info.n_awake_dofs[i_b] = n_awake_dofs
-        for i_g in range(n_geoms):
-            dyn_state.geoms.is_hibernated[i_g, i_b] = False
-        for i_e in range(n_entities):
-            dyn_state.entities.is_hibernated[i_e, i_b] = False
-        for i_island in range(max_islands):
-            constraint_state.island.is_hibernated[i_island, i_b] = 0
+        func_reset_hibernation_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+
+
+@qd.kernel(fastcache=True)
+def kernel_masked_reset_hibernation(
+    envs_mask: qd.types.ndarray(),
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Wake every link of the envs the mask selects (see func_reset_hibernation_env)."""
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(envs_mask.shape[0]):
+        if envs_mask[i_b]:
+            func_reset_hibernation_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -353,10 +482,14 @@ def kernel_init_link_fields(
 ):
     n_links = links_parent_idx.shape[0]
     _B = dyn_state.links.pos.shape[1]
+    # FIXME: quadrants#1181 - see kernel_init_dof_fields.
+    _B_info = 1
+    if qd.static(rigid_config.batch_links_info):
+        _B_info = dyn_info.links.parent_idx.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_l in qd.grouped(dyn_info.links.parent_idx):
-        i_l = I_l[0]
+    for i_l, i_b in qd.ndrange(n_links, _B_info, axes=qd.static(eoa(dyn_info.links.parent_idx))):
+        I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
         dyn_info.links.parent_idx[I_l] = links_parent_idx[i_l]
         dyn_info.links.root_idx[I_l] = links_root_idx[i_l]
@@ -465,9 +598,15 @@ def kernel_init_joint_fields(
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
+    n_joints = joints_type.shape[0]
+    # FIXME: quadrants#1181 - see kernel_init_dof_fields.
+    _B_info = 1
+    if qd.static(rigid_config.batch_joints_info):
+        _B_info = dyn_info.joints.type.shape[1]
+
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for I_j in qd.grouped(dyn_info.joints.type):
-        i_j = I_j[0]
+    for i_j, i_b in qd.ndrange(n_joints, _B_info, axes=qd.static(eoa(dyn_info.joints.type))):
+        I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
 
         dyn_info.joints.type[I_j] = joints_type[i_j]
         dyn_info.joints.q_start[I_j] = joints_q_start[i_j]
@@ -860,7 +999,7 @@ def kernel_wakeup_coupled_links(
 
 @qd.func
 def func_apply_link_external_wrench(
-    link_idx: int,
+    i_l: int,
     env_idx: int,
     pos: qd.types.vector(3),
     force: qd.types.vector(3),
@@ -875,38 +1014,40 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(ref == gs.link_ref_frame.link_COM):
         if qd.static(local):
-            i_quat = dyn_state.links.i_quat[link_idx, env_idx]
+            i_quat = dyn_state.links.i_quat[i_l, env_idx]
             force = gu.qd_transform_by_quat(force, i_quat)
             torque = gu.qd_transform_by_quat(torque, i_quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, i_quat)
-        arm = dyn_state.links.i_pos[link_idx, env_idx]
+        arm = dyn_state.links.i_pos[i_l, env_idx]
     if qd.static(ref == gs.link_ref_frame.link_origin):
         if qd.static(local):
-            quat = dyn_state.links.quat[link_idx, env_idx]
+            quat = dyn_state.links.quat[i_l, env_idx]
             force = gu.qd_transform_by_quat(force, quat)
             torque = gu.qd_transform_by_quat(torque, quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, quat)
-        arm = dyn_state.links.pos[link_idx, env_idx] - dyn_state.links.root_COM[link_idx, env_idx]
+        arm = dyn_state.links.pos[i_l, env_idx] - dyn_state.links.root_COM[i_l, env_idx]
     if qd.static(has_pos):
         # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
         # world point already locates the application point and makes the reference frame irrelevant.
         if qd.static(local):
             arm = arm + pos
         else:
-            arm = pos - dyn_state.links.root_COM[link_idx, env_idx]
+            arm = pos - dyn_state.links.root_COM[i_l, env_idx]
 
     # The same link may come several times in one call, the wrenches then adding up
-    qd.atomic_sub(dyn_state.links.cfrc_input_vel[link_idx, env_idx], force)
-    qd.atomic_sub(dyn_state.links.cfrc_input_ang[link_idx, env_idx], torque + arm.cross(force))
+    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, env_idx], force)
+    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, env_idx], torque + arm.cross(force))
 
 
 @qd.func
 def func_clear_external_force(dyn_state: DynState, rigid_config: qd.template()):
     # Every link, a sleeping one included: a wrench wakes the link it is applied to, so a sleeper carries none
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l, i_b in qd.ndrange(*dyn_state.links.pos.shape, axes=qd.static(eoa(dyn_state.links.cfrc_input_ang))):
+    for i_l, i_b in qd.ndrange(
+        *dyn_state.links.cfrc_input_ang.shape, axes=qd.static(eoa(dyn_state.links.cfrc_input_ang))
+    ):
         dyn_state.links.cfrc_input_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
         dyn_state.links.cfrc_input_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
 

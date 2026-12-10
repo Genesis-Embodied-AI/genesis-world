@@ -11,7 +11,13 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.boundaries import CubeBoundary, func_impose_cube_boundary
 from genesis.engine.entities import PBD2DEntity, PBD3DEntity, PBDFreeParticleEntity, PBDParticleEntity
-from genesis.engine.entities.pbd_entity import PBDTetEntity
+from genesis.engine.entities.pbd_entity import (
+    PBDClothDescription,
+    PBDElasticDescription,
+    PBDEntityDescription,
+    PBDTetEntity,
+)
+from genesis.engine.materials import PBD
 from genesis.engine.render_context import CONSTRAINT_COLOR, ArrayRef, Points, ScopedRenderContext, Shape
 from genesis.engine.state_change import StateChange, mutates
 from genesis.options.solvers import PBDOptions
@@ -30,10 +36,9 @@ from genesis.utils.geom import (
 from genesis.utils.misc import qd_to_torch
 
 from .base_solver import SimulatorState
-from .particle_solver import ParticleScopedRenderContext, ParticleSolver
+from .particle_solver import ParticlesInfo, ParticlesState, ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.simulator import Simulator
 
 
@@ -45,7 +50,7 @@ INNER_EDGES = Size("inner_edges")
 ELEMS = Size("elems")
 
 
-class PBDParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
+class PBDParticles(ParticlesState):
     """
     Runtime state of the position-based dynamics (PBD) particles, one value per particle and environment.
 
@@ -54,16 +59,15 @@ class PBDParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     correction, and follows what the user or a rigid link imposes.
     """
 
-    pos: qd.Tensor = field((float, 3))
-    vel: qd.Tensor = field((float, 3))
-    ipos: qd.Tensor = field((float, 3))
+    # The positions the substep starts from, which it moves afterward
+    ipos: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
     dpos: qd.Tensor = field((float, 3))
     lam: qd.Tensor = field(float)
-    is_free: qd.Tensor = field(bool)
-    is_active: qd.Tensor = field(bool)
+    is_free: qd.Tensor = field(bool, change=StateChange.DYNAMICS)
+    is_active: qd.Tensor = field(bool, change=StateChange.GEOMETRY)
 
 
-class PBDParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
+class PBDParticlesInfo(ParticlesInfo):
     """
     Model parameters of the position-based dynamics (PBD) particles, one value per particle.
 
@@ -71,7 +75,6 @@ class PBDParticlesInfo(Data, kind=DataKind.CONSTANT, shape=(PARTICLES,)):
     kinetic friction coefficients, and the relaxations scale the corrections of the density and viscosity constraints.
     """
 
-    mass: qd.Tensor = field(float)
     pos_rest: qd.Tensor = field((float, 3))
     rho_rest: qd.Tensor = field(float)
     material_type: qd.Tensor = field(int)
@@ -262,6 +265,7 @@ class PBDSolver(ParticleSolver):
         self._build_gravity(self.pbd_info.gravity)
 
         self._is_built = True
+        self.changelog.register_arrays(self.data)
 
     def add_particles(
         self,
@@ -349,56 +353,56 @@ class PBDSolver(ParticleSolver):
     def add_entity(
         self,
         idx: int,
-        surface: Surface,
-        spec: "gs.entities.PBD",
-        desc: "EntityDescription | None" = None,
-    ) -> "PBD2DEntity | PBD3DEntity | PBDParticleEntity | PBDFreeParticleEntity":
-        if isinstance(spec.material, gs.materials.PBD.Cloth):
+        surface: Surface | None,
+        spec: "gs.entities.PBD | None",
+        desc: PBDEntityDescription | None = None,
+    ) -> PBD2DEntity | PBD3DEntity | PBDParticleEntity | PBDFreeParticleEntity:
+        """Create an entity from its description, resolved from the entity spec and its surface when none is given.
+
+        The material decides the kind of entity: a cloth or an elastic entity is described by its remeshed mesh, a
+        liquid or a particle entity by its sampled particles.
+        """
+        material = spec.material if desc is None else desc.spec.material
+        if isinstance(material, PBD.Cloth):
+            if desc is None:
+                desc = PBDClothDescription.resolve(spec, surface, self._particle_size)
             entity = PBD2DEntity(
                 scene=self._sim.scene,
                 solver=self,
-                surface=surface,
+                desc=desc,
                 particle_size=self._particle_size,
                 idx=idx,
                 particle_start=self.n_particles,
                 edge_start=self.n_edges,
                 inner_edge_start=self.n_inner_edges,
-                spec=spec,
             )
-        elif isinstance(spec.material, gs.materials.PBD.Elastic):
+        elif isinstance(material, PBD.Elastic):
+            if desc is None:
+                desc = PBDElasticDescription.resolve(spec, surface, self._particle_size)
             entity = PBD3DEntity(
                 scene=self._sim.scene,
                 solver=self,
-                surface=surface,
+                desc=desc,
                 particle_size=self._particle_size,
                 idx=idx,
                 particle_start=self.n_particles,
                 edge_start=self.n_edges,
                 elem_start=self.n_elems,
-                spec=spec,
-            )
-        elif isinstance(spec.material, gs.materials.PBD.Liquid):
-            entity = PBDParticleEntity(
-                scene=self._sim.scene,
-                solver=self,
-                surface=surface,
-                particle_size=self._particle_size,
-                idx=idx,
-                particle_start=self.n_particles,
-                spec=spec,
-            )
-        elif isinstance(spec.material, gs.materials.PBD.Particle):
-            entity = PBDFreeParticleEntity(
-                scene=self._sim.scene,
-                solver=self,
-                surface=surface,
-                particle_size=self._particle_size,
-                idx=idx,
-                particle_start=self.n_particles,
-                spec=spec,
             )
         else:
-            raise NotImplementedError()
+            if desc is None:
+                desc = PBDEntityDescription.resolve(
+                    spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
+                )
+            entity_cls = PBDParticleEntity if isinstance(material, PBD.Liquid) else PBDFreeParticleEntity
+            entity = entity_cls(
+                scene=self._sim.scene,
+                solver=self,
+                desc=desc,
+                particle_size=self._particle_size,
+                idx=idx,
+                particle_start=self.n_particles,
+            )
 
         self._entities.append(entity)
         self._n_particles += entity.n_particles
@@ -449,7 +453,7 @@ class PBDSolver(ParticleSolver):
     # ------------------------------------------------------------------------------------
 
     @gs.assert_built
-    @mutates(StateChange.DYNAMICS, differentiable=False)
+    @mutates(differentiable=False)
     def fix_particles(self, particles_idx=None, envs_idx=None):
         """
         Fix some particles where they are, until they are released (see 'release_particles').
@@ -467,7 +471,7 @@ class PBDSolver(ParticleSolver):
         kernel_set_particles_free(particles_idx, envs_idx, is_free=False, pbd_state=self.pbd_state)
 
     @gs.assert_built
-    @mutates(StateChange.DYNAMICS, differentiable=False)
+    @mutates(differentiable=False)
     def fix_particles_to_link(self, link_idx, particles_idx=None, envs_idx=None):
         """
         Attach some particles to a rigid link, which carries them along until they are released (see
@@ -485,7 +489,7 @@ class PBDSolver(ParticleSolver):
         self._sim.coupler.attach_pbd_particles_to_link(particles_idx, envs_idx, link_idx)
 
     @gs.assert_built
-    @mutates(StateChange.DYNAMICS, differentiable=False)
+    @mutates(differentiable=False)
     def release_particles(self, particles_idx=None, envs_idx=None):
         """Release some particles fixed in place or to a rigid link, which move freely again (see 'fix_particles')."""
         _, particles_idx, envs_idx = self._sanitize_io_variables(
@@ -1092,13 +1096,11 @@ class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PB
     """The particles of the PBD solver as drawn (see 'ParticleScopedRenderContext'), and the marker of its fixed
     particles, as its visual options ask."""
 
-    # Fixing and releasing particles changes the dynamics of the solver
-    stale_on = frozenset((StateChange.GEOMETRY, StateChange.DYNAMICS))
-
     def build(self) -> None:
         super().build()
         solver = self.owner
-        # The marker of the fixed particles, drawn at every particle and shown at those fixed
+        # The marker of the fixed particles, drawn at every particle and shown at those fixed, which fixing or releasing
+        # a particle changes (see 'fix_particles').
         self._fixed_particles: Points | None = None
         if solver.options.vis.constraints:
             self._fixed_particles = Points(
@@ -1106,6 +1108,7 @@ class PBDScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[PB
                 radius=solver.particle_radius * FIXED_PARTICLE_SIZE_SCALE,
                 color=CONSTRAINT_COLOR,
                 is_active=torch.zeros((solver.n_envs_, solver.n_particles), dtype=gs.tc_bool, device=gs.device),
+                invalidated_by={solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)},
             )
 
     def update_markers(self, envs_idx: torch.Tensor) -> tuple[Shape, ...]:

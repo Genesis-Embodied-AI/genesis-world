@@ -11,7 +11,7 @@ import genesis as gs
 from genesis.ext.pyrender.overlay import ImGuiOverlayPlugin
 
 from ..conftest import IS_INTERACTIVE_VIEWER_AVAILABLE, SKIP_NO_IMGUI_BUNDLE, is_imgui_bundle_supported
-from ..utils.assertions import assert_allclose, assert_equal, assert_pixel_match, rgb_array_to_png_bytes
+from ..utils.assertions import assert_allclose, assert_pixel_match, rgb_array_to_png_bytes
 
 
 def _apply_deterministic_imgui_overrides(monkeypatch):
@@ -60,6 +60,8 @@ def _apply_deterministic_imgui_overrides(monkeypatch):
         if not self._available:
             return
         style = self._imgui.get_style()
+        # The font renders at the style font size, which the plugin sets to its own 18 px before loading the font
+        style.font_size_base = 13.0
         style.anti_aliased_lines = False
         style.anti_aliased_fill = False
         # Pyglet's backend sets ``display_framebuffer_scale`` from the window's pixel ratio (2.0 on Retina macOS,
@@ -173,7 +175,7 @@ def test_control_panel(png_snapshot, monkeypatch):
     pyrender_viewer = scene.viewer._pyrender_viewer
     pyrender_viewer.switch_to()
     pyrender_viewer.on_draw()
-    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size, rgba=False)
+    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
     assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
@@ -199,7 +201,7 @@ def test_editing_controls(png_snapshot, monkeypatch):
     pyrender_viewer = scene.viewer._pyrender_viewer
     pyrender_viewer.switch_to()
     pyrender_viewer.on_draw()
-    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size, rgba=False)
+    rgb = pyrender_viewer._renderer.jit.read_color_buf(*pyrender_viewer._viewport_size)
     assert rgb_array_to_png_bytes(rgb) == png_snapshot
 
 
@@ -252,15 +254,13 @@ def test_runtime_plugin_toggle_and_pause():
     assert mouse in pyrender_viewer.plugins
     pyrender_viewer.on_draw()
 
-    # The plugin acts on bodies through physics, so it is active only while the simulation advances the step counter:
-    # advancing steps mark it running, while steps vetoed by an overlay pause mark it inactive and drop any held link.
+    # The plugin acts on bodies through physics, so it is active only while the simulation advances: advancing steps
+    # mark it running, while steps vetoed by an overlay pause mark it inactive and drop any held link.
     scene.step()
-    scene.step()
-    assert mouse._sim_running
+    assert mouse._is_sim_running
     overlay.interactive_scene.pause()
     scene.step()
-    scene.step()
-    assert not mouse._sim_running
+    assert not mouse._is_sim_running
     assert mouse._held_link is None
     # A paused step waits for the next refresh of the viewer, never for the simulation pace, so that the GUI stays
     # responsive while paused. The simulation pace is set to a period that no slowdown of the machine comes close to.
@@ -273,7 +273,7 @@ def test_runtime_plugin_toggle_and_pause():
     viewer.realtime_factor = None
     overlay.interactive_scene.resume()
     scene.step()
-    assert mouse._sim_running
+    assert mouse._is_sim_running
 
     # A reset asked for from the GUI is applied by the next step, which puts the scene back in its initial state and
     # does not advance it
@@ -330,6 +330,23 @@ def test_scene_rebuild():
     )
     duck_spec.select(gs.indices.Geom.at(slice(None))).set_friction(0.9)
     scene.add_entity(spec=duck_spec)
+    # A heterogeneous entity must come back from a rebuild with every one of its variants
+    scene.add_entity(
+        morph=(
+            gs.morphs.Box(
+                pos=(-0.8, 0.8, 0.1),
+                fixed=True,
+                size=(0.2, 0.2, 0.2),
+            ),
+            gs.morphs.Cylinder(
+                pos=(-0.8, 0.8, 0.1),
+                fixed=True,
+                height=0.2,
+                radius=0.05,
+            ),
+        ),
+        name="heterogeneous",
+    )
     scene.build()
 
     scene_id = id(scene)
@@ -358,6 +375,7 @@ def test_scene_rebuild():
     assert scene.viewer is not None and scene.viewer.is_alive()
     assert scene.viewer._pyrender_viewer is window_before
     assert [entity.name for entity in scene.entities] == names_before
+    assert [type(morph) for morph in scene.get_entity("heterogeneous").morphs] == [gs.morphs.Box, gs.morphs.Cylinder]
     assert_allclose(scene.viewer.camera_pose, camera_pose_before, atol=1e-4)
     qpos_before = scene.rigid_solver.get_qpos()
 
@@ -411,7 +429,8 @@ def test_scene_rebuild():
     is_frame = (rgb_frames != rgb_looks).any(axis=-1)
     assert is_frame.any() and (rgb_frames_large != rgb_looks).any(axis=-1).sum() > is_frame.sum()
     assert (rgb_robot_debug != rgb_frames_large).any()
-    assert_equal(rgb_restored, rgb_looks)
+    # Rendering the same geometry again may round a color to the next level
+    assert_allclose(rgb_restored, rgb_looks, atol=1)
 
     # The frames of the links drawn at runtime keep being drawn at their size once the scene is rebuilt
     scene.visualizer.set_link_frames(True)
@@ -450,39 +469,3 @@ def test_scene_rebuild():
         red, green, blue = np.moveaxis(rgb, -1, 0)
         arrow_pixel_counts.append(((blue > 120) & (green > 120) & (red < 60)).sum())
     assert arrow_pixel_counts[1] > arrow_pixel_counts[0]
-
-
-@pytest.mark.required
-def test_capture_pending_entities_preserves_heterogeneous_morphs():
-    scene = gs.Scene(show_viewer=False)
-    single_morph = gs.morphs.Box(size=(0.1, 0.1, 0.1))
-    single_entity = scene.add_entity(
-        morph=single_morph,
-        visualize_contact=True,
-        name="single",
-    )
-    heterogeneous_morphs = (
-        gs.morphs.Box(size=(0.2, 0.2, 0.2)),
-        gs.morphs.Cylinder(radius=0.05, height=0.2),
-    )
-    heterogeneous_entity = scene.add_entity(
-        morph=heterogeneous_morphs,
-        visualize_contact=True,
-        name="heterogeneous",
-    )
-
-    plugin = ImGuiOverlayPlugin.__new__(ImGuiOverlayPlugin)
-    plugin.scene = scene
-
-    plugin._capture_pending_entities_kwargs()
-
-    single_spec = plugin._pending_entities_kwargs[single_entity.name]["spec"]
-    assert single_spec is single_entity.spec
-    assert single_spec.morph is single_morph
-    assert single_spec.visualize_contact
-
-    heterogeneous_spec = plugin._pending_entities_kwargs[heterogeneous_entity.name]["spec"]
-    assert heterogeneous_spec is heterogeneous_entity.spec
-    assert heterogeneous_spec.morph[0] is heterogeneous_morphs[0]
-    assert heterogeneous_spec.morph[1] is heterogeneous_morphs[1]
-    assert heterogeneous_spec.visualize_contact

@@ -17,6 +17,7 @@ import genesis.utils.geom as gu
 import genesis.utils.gltf as gltf_utils
 import genesis.utils.mesh as mu
 from genesis.engine.render_context import DynamicMesh
+from genesis.utils.mesh import MjcfAsset, PrimitiveAsset
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
@@ -221,7 +222,7 @@ def test_mesh_yup(show_viewer):
             tmesh.apply_transform(gu.trans_quat_to_T(w_pos, w_quat))
             tmeshes.append(tmesh)
         combined = trimesh.util.concatenate(tmeshes)
-        assert_allclose(combined.center_mass, (-0.012, -0.142, 0.397), tol=0.002)
+        assert_allclose(combined.centroid, (-0.0138, -0.1968, 0.3812), tol=2e-3)
         bounding_boxes.append(combined.bounding_box.bounds)
     # FIXME: The STL files are actually different from the glTF...
     # assert_allclose(np.diff(bounding_boxes, axis=0), 0.0, tol=0.001)
@@ -252,7 +253,7 @@ def test_urdf_yup(file_meshes_are_zup, mesh_urdf, show_viewer):
         tmesh.apply_transform(gu.trans_quat_to_T(vgeom.link.desc.pos, vgeom.link.desc.quat))
         tmeshes.append(tmesh)
     combined = trimesh.util.concatenate(tmeshes)
-    assert_allclose(combined.center_mass, (-0.012, -0.142, 0.397), tol=0.002)
+    assert_allclose(combined.centroid, (-0.0138, -0.1968, 0.3812), tol=2e-3)
 
 
 # ==================== Geometry Parsing Tests ====================
@@ -496,7 +497,7 @@ def test_glb_parse_material(glb_file):
 
 
 @pytest.mark.required
-def test_glb_shared_texture_not_duplicated(tmp_path):
+def test_glb_shared_texture_deduplication(tmp_path):
     from genesis.vis.batch_renderer import GenesisGeomRetriever
 
     n_submeshes = 16
@@ -560,19 +561,19 @@ def test_glb_shared_texture_not_duplicated(tmp_path):
 
 
 @pytest.mark.required
-def test_glb_uv_set_and_unlit_albedo_resolution(material_variants_glb):
+def test_glb_uv_set_and_unlit_albedo(material_variants_glb):
     # A single UV set is baked per mesh, following whichever texture actually samples it, and unlit imagery must not be
     # hidden by the white base that a missing color installs. parse_glb_material returns the chosen texCoord and surface.
     glb = pygltflib.GLTF2().load(material_variants_glb)
 
     # A base-color atlas owns the UV set; an emissive on a different texCoord does not replace it.
-    _, base_atlas_uvs, _ = gltf_utils.parse_glb_material(glb, 0, gs.surfaces.Default())
+    _, base_atlas_uvs, _, _ = gltf_utils.parse_glb_material(glb, 0, gs.surfaces.Default())
     assert base_atlas_uvs == 0
     # A flat base color needs no UVs, so the emissive atlas' texCoord is baked instead of the unused base one.
-    _, factor_base_uvs, _ = gltf_utils.parse_glb_material(glb, 1, gs.surfaces.Default())
+    _, factor_base_uvs, _, _ = gltf_utils.parse_glb_material(glb, 1, gs.surfaces.Default())
     assert factor_base_uvs == 1
     # An unlit material renders its imagery (mapped to emissive) as the albedo, not the default white base.
-    unlit_surface, _, _ = gltf_utils.parse_glb_material(glb, 2, gs.surfaces.Default())
+    unlit_surface, _, _, _ = gltf_utils.parse_glb_material(glb, 2, gs.surfaces.Default())
     assert_equal(
         unlit_surface.get_rgba().image_array[..., :3], np.broadcast_to(np.array([220, 30, 30], np.uint8), (8, 8, 3))
     )
@@ -754,7 +755,7 @@ def test_2_channels_luminance_alpha_textures(show_viewer):
 
 
 @pytest.mark.required
-def test_plane_texture_path_preservation(show_viewer):
+def test_plane_texture_path_metadata(show_viewer):
     scene = gs.Scene(
         show_viewer=show_viewer,
         show_FPS=False,
@@ -911,7 +912,7 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
     assert all([array is rgba_arrays[0] for array in rgba_arrays])
     nodes_by_seg_keys = scene.visualizer.context.nodes_by_seg_keys
     base_color_textures = [
-        nodes_by_seg_keys[vgeom.seg_keys][0].mesh.primitives[0].material.baseColorTexture for vgeom in vgeoms.values()
+        nodes_by_seg_keys[vgeom.seg_keys][0].mesh.primitives[0].material.base_color_texture for vgeom in vgeoms.values()
     ]
     assert base_color_textures[0] is not None
     assert all([texture is base_color_textures[0] for texture in base_color_textures])
@@ -1073,11 +1074,53 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
     assert n_coacd_runs == 2
 
 
+@pytest.mark.required
+@pytest.mark.parametrize("mesh_file", ["urdf/../meshes/axis.obj"])
+def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
+    scene = gs.Scene()
+    tori = [
+        scene.add_entity(
+            morph=gs.morphs.MJCF(
+                file=mjcf,
+            ),
+        )
+        for mjcf in two_tori_mjcfs
+    ]
+    axis = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=mesh_urdf,
+        ),
+    )
+    scene.build()
+
+    axis_path = os.path.join(gs.utils.get_assets_dir(), "meshes", "axis.obj")
+    assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
+
+    cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
+    for entity, suffix in zip(tori, ("a", "b")):
+        torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
+        torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
+        # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
+        # which comes from both, while the cap differs in friction and stays apart. The second entity reuses what the
+        # post-processing of the first gives, and its geoms still come from its own file.
+        geoms_assets = [
+            tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
+            for geom in entity.geoms
+        ]
+        assert len(geoms_assets) > 2
+        assert set(geoms_assets) == {(torus_a, torus_b), (cap,)}
+        vgeoms_asset = [
+            (vgeom.asset.file, vgeom.asset.mesh) if isinstance(vgeom.asset, MjcfAsset) else vgeom.asset
+            for vgeom in entity.vgeoms
+        ]
+        assert vgeoms_asset == [torus_a, torus_b, cap]
+
+
 # ==================== Decimation Tests ====================
 
 
 @pytest.mark.required
-def test_decimate_mesh_with_duplicate_faces():
+def test_duplicate_face_mesh_decimation():
     verts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]])
     faces = np.array([[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]])
     tmesh = trimesh.Trimesh(verts, np.vstack((faces, faces)), process=False)

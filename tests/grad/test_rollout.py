@@ -14,7 +14,7 @@ from .utils import make_diff_scene_pair
 @pytest.mark.parametrize(
     "model_name", ["grad_free", "grad_revolute", pytest.param("grad_free_with_revolute", marks=pytest.mark.required)]
 )
-def test_horizon_truncation_matches_independent_scenes(model_name, request, tol, show_viewer):
+def test_truncated_backprop(model_name, request, tol, show_viewer):
     mjcf = request.getfixturevalue(model_name)
     horizon = 5
     B = 2
@@ -77,7 +77,7 @@ def test_horizon_truncation_matches_independent_scenes(model_name, request, tol,
 
 
 @pytest.mark.required
-def test_state_query_grad_parity(show_viewer):
+def test_state_query_grad_parity(show_viewer, tol):
     DT = 0.01
 
     scene = gs.Scene(
@@ -101,6 +101,51 @@ def test_state_query_grad_parity(show_viewer):
         ),
     )
     scene.build()
+
+    # Model setters work right after build and after reset without poisoning the next rollout
+    force = torch.tensor((20.0, 0.0, 0.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    for mass, is_reset in ((2.0, False), (4.0, True)):
+        if is_reset:
+            scene.reset()
+        robot.set_mass(mass)
+        robot.control_dofs_force(force)
+        scene.step()
+        velocity = robot.get_dofs_velocity()[0]
+        assert_allclose(velocity, DT * force[0] / mass, tol=tol)
+        (force_grad,) = torch.autograd.grad(velocity, force)
+        assert_allclose(force_grad, (DT / mass, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
+
+    # A model edit after a recorded step invalidates that rollout
+    scene.reset()
+    robot.control_dofs_force(force)
+    scene.step()
+    velocity = robot.get_dofs_velocity()[0]
+    robot.set_mass(3.0)
+    with pytest.raises(gs.GenesisException, match="changed since this operation"):
+        torch.autograd.grad(velocity, force)
+
+    # Unsupported differentiable model setters fail loudly rather than dropping gradients silently, leaving the model
+    # untouched, while accepting tracked tensors as forward-only updates under torch.no_grad().
+    scene.reset()
+    sol_params_before = robot.geoms[0].get_sol_params()
+    tracked_sol_params = (sol_params_before * 1.1).detach().requires_grad_(True)
+    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
+        robot.geoms[0].set_sol_params(tracked_sol_params)
+    assert_allclose(robot.geoms[0].get_sol_params(), sol_params_before, tol=tol)
+    force_range_before = robot.get_dofs_force_range()
+    tracked_limit = torch.tensor(10.0, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
+        robot.set_dofs_force_range(-tracked_limit, tracked_limit)
+    assert_allclose(robot.get_dofs_force_range(), force_range_before, tol=tol)
+    tracked_mass = torch.tensor(2.5, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    with torch.no_grad():
+        robot.set_mass(tracked_mass)
+    robot.control_dofs_force(force)
+    scene.step()
+    velocity = robot.get_dofs_velocity()[0]
+    assert_allclose(velocity, DT * force[0] / 2.5, tol=tol)
+    (force_grad,) = torch.autograd.grad(velocity, force)
+    assert_allclose(force_grad, (DT / 2.5, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
 
     ctrl = torch.tensor(np.random.randn(robot.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)
 
@@ -142,7 +187,7 @@ def test_state_query_grad_parity(show_viewer):
 
 
 @pytest.mark.required
-def test_closed_loop_rollout_follows_torch_semantics(grad_revolute, precision, show_viewer):
+def test_closed_loop_policy_autograd(grad_revolute, precision, show_viewer):
     # The control forces of a torch policy read the state queried before each step, are given to both arms and are
     # penalized in the loss, so their graph is shared by the loss and the rollout.
     HORIZON, DT = 50, 0.01
@@ -290,7 +335,7 @@ def test_closed_loop_rollout_follows_torch_semantics(grad_revolute, precision, s
 
 
 @pytest.mark.required
-def test_state_getters_grad_matches_fd(grad_free_with_hinge_ball_slide, precision, show_viewer):
+def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_viewer):
     # A proportional-derivative (PD) controller written with the getters feeds the configuration and velocity it reads
     # back into the control forces, and the loss reads link poses and dof positions: the gradient of its gains follows
     # both. The dof positions are derived from the configuration as forward kinematics does, for every joint type.
@@ -362,7 +407,7 @@ def test_state_getters_grad_matches_fd(grad_free_with_hinge_ball_slide, precisio
 
 
 @pytest.mark.required
-def test_reject_non_differentiable_solvers():
+def test_non_differentiable_solver_rejection():
     box = gs.morphs.Box(pos=(0.0, 0.0, 0.5), size=(0.1, 0.1, 0.1))
     for materials, options, component_name in (
         ((gs.materials.PBD.Liquid(),), {}, "PBDSolver"),

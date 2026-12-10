@@ -6,13 +6,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this bug report, please make sure to [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues) before filing a new one!
+        Thanks for taking the time to report your bug! Before starting a new issue, make sure to read
+        [contributing guidelines](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md) and
+        [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues).
   - type: textarea
     id: bug-description
     attributes:
       label: Bug Description
       placeholder: |
-        A clear and concise description of what the bug is. 
+        A concise description of the bug, and how it blocks you in your own practical application of Genesis World.
         Try to isolate the issue to help the community to reproduce it easily and increase chances for a fast fix.
     validations:
       required: true
@@ -21,18 +23,23 @@ body:
     attributes:
       label: Steps to Reproduce
       value: |
-        If possible, provide a script triggering the bug, e.g.
+        If possible, attach a zip containing a `.gstraj` scene recording file, and/or a minimal script triggering the
+        bug with any necessary assets attached, e.g.
         ```python
-        # code snippet triggering the bug
         import genesis as gs
+
         gs.init()
         scene = gs.Scene(show_viewer=False)
         broken = scene.add_entity(
             gs.morphs.MJCF(file='attachment.xml'),
         )
+        # record the scene trajectory to attach, starting before the build
+        scene.start_recording(gs.recorders.TrajectoryFile(filename="bug.gstraj"))
         scene.build()
+        ...
         ```
-        Make sure to attach any needed assets (here `attachment.xml`)!
+        If a standalone script cannot be provided, paste the relevant snippet of your application code instead.
+        Beware that without a reproducer, the issue is much less likely to be resolved.
     validations:
       required: true
   - type: textarea
@@ -46,7 +53,9 @@ body:
     id: screenshots-videos
     attributes:
       label: Screenshots/Videos
-      placeholder: "If applicable, add screenshots and/or a video to help explain your problem."
+      placeholder: >-
+        Required whenever applicable, e.g. for physics or rendering defects: screenshots and/or a video
+        showing the problem.
   - type: textarea
     id: logs
     attributes:
@@ -73,7 +82,8 @@ body:
       placeholder: |
         Please provide:
          - a) **version number** of the release causing the issue, OR
-         - b) **SHA/hash** of the latest commit if working from git. You can get this by running the `git rev-parse HEAD` command on your current branch.
+         - b) **SHA/hash** of the latest commit if working from git. You can get this by running the
+           `git rev-parse HEAD` command on your current branch.
     validations:
       required: true
   - type: textarea

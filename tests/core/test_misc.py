@@ -3,7 +3,6 @@
 import gc
 import itertools
 import os
-import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -20,7 +19,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.required
-def test_scene_destroy_cleans_up_simulator():
+def test_scene_destroy_simulator_cleanup():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Plane(),
@@ -53,7 +52,7 @@ def test_scene_destroy_idempotent():
 
 
 @pytest.mark.required
-def test_rebuild_keeps_cached_data():
+def test_rebuild_cache_persistence():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Mesh(
@@ -84,7 +83,7 @@ def test_rebuild_keeps_cached_data():
 
 @pytest.mark.required
 @pytest.mark.parametrize("raise_before_build", [True, False])
-def test_destroy_after_aborted_camera_build(monkeypatch, raise_before_build):
+def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
     from genesis.engine.sensors.camera import RasterizerCameraSensor
 
     scene = gs.Scene(show_viewer=False)
@@ -177,7 +176,7 @@ def test_auto_and_user_names():
 
 
 @pytest.mark.required
-def test_get_entity_by_name():
+def test_entity_lookup_name():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -194,7 +193,7 @@ def test_get_entity_by_name():
 
 
 @pytest.mark.required
-def test_get_entity_by_uid():
+def test_entity_lookup_uid():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -334,13 +333,13 @@ def test_sanitize_index(index, expected):
         torch.tensor((True,), dtype=torch.bool),
     ),
 )
-def test_sanitize_index_rejects_invalid_collections(index):
+def test_sanitize_index_invalid_collections_rejection(index):
     with pytest.raises(gs.GenesisException):
         sanitize_index(index, -1, 4, 0, "index")
 
 
 @pytest.mark.required
-def test_tensor_read_write_by_mixed_selection():
+def test_tensor_read_write_mixed_selection():
     tensor_ref = np.arange(20).reshape((4, 5))
     # Every form a selection of one axis takes, with the entries it selects. A trailing None leaves a single axis.
     selections = [
@@ -413,9 +412,15 @@ def test_tensor_read_write_by_mixed_selection():
 
 
 @pytest.mark.required
-def test_init_preserves_torch_defaults():
-    assert torch.get_default_device() == torch.device("cpu")
-    assert torch.get_default_dtype() == torch.float32
+@pytest.mark.parametrize("backend", [None])
+def test_init_no_torch_set_defaults(monkeypatch):
+    def torch_set_default(*args, **kwargs):
+        raise AssertionError("Genesis must leave the global defaults of torch alone.")
+
+    for name in ("set_default_device", "set_default_dtype", "set_default_tensor_type"):
+        monkeypatch.setattr(torch, name, torch_set_default)
+    gs.init(backend=gs.cpu)
+    gs.destroy()
 
 
 @pytest.mark.required
@@ -437,12 +442,15 @@ def test_fps_algorithm_core():
         pc.furthest_point_sample(np.zeros((5, 3)), 10, seed=None)
 
 
+@pytest.mark.cache(False)
 @pytest.mark.required
-def test_fps_mesh_sampling_end_to_end():
+def test_fps_mesh_sampling_end_to_end(monkeypatch, tmp_path):
     # Shape/dtype/determinism, on-surface points, minimum separation, and box-aligned normals all in one scene.
     mesh = trimesh.creation.box((1.0, 1.0, 1.0))
-    points_a = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7, use_cache=False)
-    points_b = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7, use_cache=False)
+    points_a = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7)
+    # An empty cache directory makes the second call sample from scratch
+    monkeypatch.setenv("GS_CACHE_FILE_PATH", str(tmp_path / "empty_cache"))
+    points_b = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7)
     assert points_a.shape == (16, 3)
     assert points_a.dtype == gs.np_float
     assert_equal(points_a, points_b)
@@ -457,7 +465,7 @@ def test_fps_mesh_sampling_end_to_end():
     # Box face normals are axis-aligned unit vectors. Unit-length + `max(|n|) == 1` is sufficient: by Pythagoras the
     # other two components must be ~0.
     _, normals = pc.sample_mesh_point_cloud(
-        mesh.vertices, mesh.faces, 32, n_candidates=800, seed=0, use_cache=False, return_normals=True
+        mesh.vertices, mesh.faces, 32, n_candidates=800, seed=0, return_normals=True
     )
     assert_allclose(np.linalg.norm(normals, axis=1), 1.0, tol=1e-5)
     assert_allclose(np.abs(normals).max(axis=1), 1.0, tol=1e-4)
@@ -479,16 +487,17 @@ def test_fps_cache_round_trip():
             return_normals=return_normals,
             seed=7,
         )
-        first = pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs, use_cache=True)
-        assert_equal(first, pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs, use_cache=True))
-        assert_equal(first, pc.sample_mesh_point_cloud(verts=reexported_verts, **kwargs, use_cache=True))
+        first = pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs)
+        assert_equal(first, pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs))
+        assert_equal(first, pc.sample_mesh_point_cloud(verts=reexported_verts, **kwargs))
 
 
+@pytest.mark.cache(False)
 @pytest.mark.required
 def test_gs_mesh_sample_point_cloud_wrapper():
     mesh = trimesh.creation.box((0.2, 0.4, 0.6))
     gmesh = gs.Mesh.from_trimesh(mesh)
-    points, normals = gmesh.sample_point_cloud(10, n_candidates=300, seed=67, use_cache=False, return_normals=True)
+    points, normals = gmesh.sample_point_cloud(10, n_candidates=300, seed=67, return_normals=True)
     assert points.shape == (10, 3)
     assert normals.shape == (10, 3)
     _, dist, _ = mesh.nearest.on_surface(points)
@@ -496,214 +505,140 @@ def test_gs_mesh_sample_point_cloud_wrapper():
     assert_allclose(np.linalg.norm(normals, axis=1), 1.0, tol=1e-5)
 
 
-@pytest.fixture
-def two_link_fixed_urdf():
-    robot = ET.Element("robot", name="two_link_fixed")
-    ET.SubElement(robot, "link", name="base")
-    child = ET.SubElement(robot, "link", name="child")
-    collision = ET.SubElement(child, "collision")
-    geometry = ET.SubElement(collision, "geometry")
-    ET.SubElement(geometry, "box", size="0.1 0.1 0.1")
-    joint = ET.SubElement(robot, "joint", name="weld", type="fixed")
-    ET.SubElement(joint, "parent", link="base")
-    ET.SubElement(joint, "child", link="child")
-    ET.SubElement(joint, "origin", xyz="0 0 0.1")
-    return ET.tostring(robot, encoding="unicode")
-
-
 @pytest.mark.required
-def test_solver_state_change_subscribers(show_viewer, two_link_fixed_urdf):
+def test_solver_state_change_trackers(show_viewer):
     # Imported lazily: the solver package pulls in quadrants kernels that need gs.qd_float, set only by gs.init.
     from genesis.engine.state_change import StateChange, Subscriber
 
-    scene = gs.Scene(show_viewer=show_viewer)
-    plane = scene.add_entity(gs.morphs.Plane())
-    # A fixed entity whose collision geometry lives on a fixed child link, the common URDF/MJCF layout: teleporting
-    # it through its base link must reach subscribers watching the child.
-    tower = scene.add_entity(
-        gs.morphs.URDF(
-            file=two_link_fixed_urdf,
-            pos=(2.0, 0.0, 0.0),
-            fixed=True,
-            merge_fixed_links=False,
-        )
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
     )
+    scene.add_entity(gs.morphs.Plane())
     cube = scene.add_entity(
         gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.5),
         ),
     )
-    floating_tower = scene.add_entity(
-        gs.morphs.URDF(
-            file=two_link_fixed_urdf,
-            pos=(4.0, 0.0, 1.0),
-            merge_fixed_links=False,
-        )
-    )
     scene.build(n_envs=2)
 
     solver = scene.rigid_solver
 
-    # Eager mode: a callback fires immediately on each matching change and nothing is retained.
+    # An eager subscriber is called back inside the setter, with the environments it was given
     eager_events = []
-    eager = Subscriber(
-        to=frozenset({StateChange.GEOMETRY}),
-        callback=lambda change, envs_idx: eager_events.append((change, envs_idx)),
+    solver.changelog.subscribe(
+        Subscriber(
+            to=frozenset({StateChange.GEOMETRY}),
+            callback=lambda change, **indices: eager_events.append((change, indices["envs_idx"])),
+        )
     )
-    solver.subscribe(eager)
-    # Lazy mode: matching changes accumulate on the Subscriber handle until cleared.
-    lazy = Subscriber(to=frozenset({StateChange.GEOMETRY}))
-    solver.subscribe(lazy)
-    # A DYNAMICS-only subscriber must stay silent on GEOMETRY changes (filter).
-    dynamics = Subscriber(to=frozenset({StateChange.DYNAMICS}))
-    solver.subscribe(dynamics)
+    # A tracker reports every environment modified until its first pull, then the changes of its categories since its
+    # last pull and the environments they reached
+    geometry_tracker = solver.changelog.track(StateChange.GEOMETRY)
+    dynamics_tracker = solver.changelog.track(StateChange.DYNAMICS)
+    assert geometry_tracker.is_modified()
+    assert geometry_tracker.pull().envs is None
+    dynamics_tracker.pull()
+    assert not geometry_tracker.is_modified()
+    assert geometry_tracker.pull() is None
 
-    # zero_velocity=False isolates the pure GEOMETRY change (a default set_pos also zeroes velocity; see below).
     cube.set_pos([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], zero_velocity=False)
-    # Eager fired once with the right category; envs_idx forwarded verbatim (None == every env).
-    assert len(eager_events) == 1
-    assert eager_events[0][0] is StateChange.GEOMETRY
-    assert eager_events[0][1] is None
-    # Lazy accumulated the category; the DYNAMICS subscriber saw nothing; eager retains nothing.
-    assert lazy.pending == frozenset({StateChange.GEOMETRY})
-    assert dynamics.pending == frozenset()
-    assert eager.pending == frozenset()
+    assert eager_events == [(StateChange.GEOMETRY, None)]
+    assert not dynamics_tracker.is_modified()
+    record = geometry_tracker.pull()
+    assert record.changes == frozenset({StateChange.GEOMETRY})
+    assert record.envs is None
+    assert dynamics_tracker.pull() is None
+    assert geometry_tracker.pull() is None
 
-    # A targeted setter forwards the exact env subset to the eager callback.
+    # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
-    assert len(eager_events) == 2
-    forwarded = eager_events[1][1]
-    assert forwarded is not None
-    assert int(np.atleast_1d(tensor_to_array(forwarded))[0]) == 1
+    assert eager_events[1] == (StateChange.GEOMETRY, [1])
+    assert_equal(tensor_to_array(geometry_tracker.pull().envs), [False, True])
 
-    # Lazy state is idempotent across repeated changes and resets on clear().
-    assert lazy.pending == frozenset({StateChange.GEOMETRY})
-    lazy.clear()
-    assert lazy.pending == frozenset()
+    # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
+    cube.set_dofs_velocity(0.0)
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
 
-    # A velocity setter is a DYNAMICS change only: it wakes the DYNAMICS subscriber, not the GEOMETRY ones (setting a
-    # velocity does not move the surface).
-    cube.set_dofs_velocity([0.0] * cube.n_dofs)
-    assert dynamics.pending == frozenset({StateChange.DYNAMICS})
-    assert lazy.pending == frozenset()
-    assert len(eager_events) == 2
-
-    # Reads never notify.
+    # Reads record nothing
     solver.get_links_pos()
-    solver.get_links_quat()
-    assert len(eager_events) == 2
-    assert lazy.pending == frozenset()
+    assert geometry_tracker.pull() is None
 
-    # Physics integration mutates state through kernels, not a tagged method, so it never notifies.
-    scene.step()
-    assert len(eager_events) == 2
-    assert lazy.pending == frozenset()
-
-    # A default set_pos both moves the link and zeroes its velocity, so a subscriber listening for either category
-    # receives both - the accumulated union of every change the call produced.
-    both = Subscriber(to=frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS}))
-    solver.subscribe(both)
+    geometry_dynamics_tracker = solver.changelog.track(StateChange.GEOMETRY, StateChange.DYNAMICS)
+    geometry_dynamics_tracker.pull()
     cube.set_pos([[0.0, 0.0, 4.0], [0.0, 0.0, 5.0]])
-    assert both.pending == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
+    assert geometry_dynamics_tracker.is_modified(StateChange.DYNAMICS)
+    assert geometry_dynamics_tracker.pull().changes == frozenset({StateChange.GEOMETRY, StateChange.DYNAMICS})
 
-    # A link-filtered subscriber only wakes on changes that can affect its links. The plane's base link is fixed, so
-    # the cube's base-pose setter (an explicit, disjoint link selection) and its configuration-space setters (which
-    # can never displace a link without degrees of freedom) both stay silent.
-    plane_watcher = Subscriber(to=frozenset({StateChange.GEOMETRY}), links_filter=[plane.base_link_idx])
-    solver.subscribe(plane_watcher)
-    cube.set_pos([[0.0, 0.0, 6.0], [0.0, 0.0, 7.0]], zero_velocity=False)
-    cube.set_qpos([[0.0, 0.0, 8.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 9.0, 1.0, 0.0, 0.0, 0.0]])
-    assert plane_watcher.pending == frozenset()
-    # A base-pose setter naming a watched link wakes it.
-    plane.set_pos((0.0, 0.0, -0.1))
-    assert plane_watcher.pending == frozenset({StateChange.GEOMETRY})
-    plane_watcher.clear()
-    # A base-pose setter with the implicit selection (every base link, the watched fixed one included) wakes it
-    # too. The pose is env-agnostic: an env-specific pose on a fixed link would require batch_fixed_verts.
-    solver.set_base_links_pos(solver.get_links_pos(links_idx=solver._base_links_idx)[0])
-    assert plane_watcher.pending == frozenset({StateChange.GEOMETRY})
-    plane_watcher.clear()
-    # A base-pose setter reaches the named links' whole kinematic subtree (forward kinematics carries the new pose
-    # to every descendant): teleporting the fixed tower through its base link wakes a watcher of its fixed child
-    # link, where the collision geometry lives.
-    child_link = next(link for link in tower.links if link.name == "child")
-    child_watcher = Subscriber(to=frozenset({StateChange.GEOMETRY}), links_filter=[child_link.idx])
-    solver.subscribe(child_watcher)
-    cube.set_pos([[0.0, 0.0, 10.0], [0.0, 0.0, 11.0]], zero_velocity=False)
-    assert child_watcher.pending == frozenset()
-    tower.set_pos((2.0, 1.0, 0.0))
-    assert child_watcher.pending == frozenset({StateChange.GEOMETRY})
+    # A setter modifies the solver until the next step commits it, which reports every environment modified
+    assert solver.changelog.is_modified(StateChange.GEOMETRY)
+    scene.step()
+    assert not solver.changelog.is_modified()
+    assert geometry_tracker.pull().envs is None
+    dynamics_tracker.pull()
 
-    # A configuration setter reaches the links holding the configuration entries it writes and their kinematic
-    # subtrees: writing the configuration of the floating tower wakes a watcher of its fixed child link, while writing
-    # that of the cube leaves it silent.
-    floating_child = next(link for link in floating_tower.links if link.name == "child")
-    floating_watcher = Subscriber(to=frozenset({StateChange.GEOMETRY}), links_filter=[floating_child.idx])
-    solver.subscribe(floating_watcher)
-    cube.set_qpos([[0.0, 0.0, 12.0, 1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 13.0, 1.0, 0.0, 0.0, 0.0]])
-    assert floating_watcher.pending == frozenset()
-    floating_tower.set_qpos([[4.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0], [4.0, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0]])
-    assert floating_watcher.pending == frozenset({StateChange.GEOMETRY})
+    # The external wrench changes INPUT alone, and leaves the quantities derived from the state as they were
+    links_acc = cube.get_links_acc()
+    input_tracker = solver.changelog.track(StateChange.INPUT)
+    input_tracker.pull()
+    cube.base_link.apply_external_wrench(force=[0.0, 0.0, 1.0], torque=[0.0, 0.0, 1.0])
+    assert input_tracker.pull().changes == frozenset({StateChange.INPUT})
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull() is None
+    assert_equal(cube.get_links_acc(), links_acc)
+    assert not solver.changelog.is_modified()
 
-    # A whole-state restore may move any link, so the unbounded reach always passes the filter.
+    # A whole-state restore reaches every environment
     scene.reset()
-    assert plane_watcher.pending == frozenset({StateChange.GEOMETRY})
+    assert geometry_tracker.pull().envs is None
 
 
-@pytest.mark.parametrize("backend", [None])
 def test_per_solver_gravity():
-    # Field-backed storage is what a solver whose kernels reach gravity through the solver itself holds, and the array
-    # mode is forced to fields here so both kinds of solver are on that storage at once.
-    os.environ["GS_ENABLE_NDARRAY"] = "0"
-    try:
-        gs.init(backend=gs.cpu, seed=0)
-
-        scene = gs.Scene(
-            sim_options=gs.options.SimOptions(
-                gravity=(0.0, 0.0, -9.81),
-            ),
-            show_viewer=False,
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, -9.81),
+        ),
+    )
+    scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(0.0, 0.0, 0.5),
         )
-        scene.add_entity(gs.morphs.Plane())
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(0.4, 0.4, 0.4),
-                pos=(0.0, 0.0, 0.5),
-            )
-        )
-        scene.add_entity(
-            gs.morphs.Sphere(
-                pos=(0.0, 0.0, 0.5),
-                radius=0.1,
-            ),
-            material=gs.materials.MPM.Liquid(),
-        )
-        scene.build(n_envs=2)
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            pos=(0.0, 0.0, 0.5),
+            radius=0.1,
+        ),
+        material=gs.materials.MPM.Liquid(),
+    )
+    scene.build(n_envs=2)
 
-        new_gravity = [0.0, 0.0, -5.0]
+    new_gravity = [0.0, 0.0, -5.0]
 
-        rigid = scene.rigid_solver
-        rigid.set_gravity(new_gravity)
-        assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
+    rigid = scene.rigid_solver
+    rigid.set_gravity(new_gravity)
+    assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
 
-        mpm = scene.mpm_solver
-        mpm.set_gravity(new_gravity)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    mpm = scene.mpm_solver
+    mpm.set_gravity(new_gravity)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # Gravity is per solver, so setting one leaves the other where it was.
-        rigid.set_gravity(0.0)
-        assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    # Gravity is per solver, so setting one leaves the other where it was.
+    rigid.set_gravity(0.0)
+    assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # It is per environment too, so naming one leaves the others where they were.
-        rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
-        assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
-        assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
-
-    finally:
-        gs.destroy()
-        os.environ.pop("GS_ENABLE_NDARRAY", None)
+    # It is per environment too, so naming one leaves the others where they were.
+    rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
+    assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
+    assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
 
 
 @pytest.mark.required

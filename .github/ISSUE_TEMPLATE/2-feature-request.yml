@@ -10,7 +10,9 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please providee a well-structured and concise breakdown of context, expected outcomes, and potential of the feature you are proposing. 
+        Before submitting a new request, make sure to read
+        [contributing guidelines](https://github.com/Genesis-Embodied-AI/genesis-world/blob/main/CONTRIBUTING.md) and
+        [search for existing issues](https://github.com/Genesis-Embodied-AI/genesis-world/issues).
   - type: textarea
     id: suggestion
     attributes:
@@ -21,9 +23,9 @@ body:
     id: motivation
     attributes:
       label: Motivation
-      description: What is your motivation for adding / enhancing this feature, optimally described in the form of a concrete user story or use case.
+      description: >-
+        What is your motivation for adding this feature? Describe a concrete use case in the form of a user story.
       value: |
-        <!--  Motivation for adding / enhancing this feature, optimally describing a concrete use case in the form of a user story -->
         As a [e.g. civil engineering researcher working on flood simulation]
         I want to [e.g. be able to simulate city-scale fluid / terrain simulations]
         Because [e.g. this enables the efficient design and validation of flood protection structures].
@@ -33,7 +35,7 @@ body:
     id: benefits
     attributes:
       label: Potential Benefit
-      placeholder: Describe the potential benefit of implementing this feature / enhancement
+      placeholder: Describe the potential benefit of implementing this feature.
     validations:
       required: true      
   - type: textarea

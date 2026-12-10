@@ -21,7 +21,7 @@ from genesis.utils.misc import tensor_to_array
 from genesis.vis.keybindings import Key, KeyAction, Keybind
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity import RigidEntity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.sensors.base_sensor import Sensor
 
 KEY_DPOS = 0.001
@@ -41,19 +41,15 @@ OBJ_PER_ENV_LABELS = ("torus", "sphere", "duck", "dragon")
 
 
 def _add_tactile_sensor(
-    scene: gs.Scene,
-    entity: "RigidEntity",
-    link_idx_local: int,
+    link: "KinematicLink",
     sensor_type: str,
     probe_local_pos: np.ndarray,
     probe_normal: tuple[float, float, float] | np.ndarray,
-    track_link_idx: tuple[int, ...],
+    track_link_idx: "gs.indices.Entity",
     contact_depth_query: str | None,
     noise: bool,
 ) -> "Sensor":
     common = dict(
-        entity_idx=entity.idx,
-        link_idx_local=link_idx_local,
         draw_debug=True,
         probe_radius=PROBE_RADIUS,
         contact_depth_query=contact_depth_query,
@@ -66,7 +62,7 @@ def _add_tactile_sensor(
             probe_gain=1.5,
         )
     if sensor_type == "elastomer":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ElastomerTaxel(
                 probe_local_pos=probe_local_pos,
                 probe_local_normal=probe_normal,
@@ -97,14 +93,14 @@ def _add_tactile_sensor(
         else dict(probe_local_pos=probe_local_pos)
     )
     if sensor_type == "depth":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ContactDepthProbe(
                 probe_local_pos=probe_local_pos,
                 **common,
             )
         )
     if sensor_type == "contact":
-        return scene.add_sensor(
+        return link.add_sensor(
             # Schmitt-trigger thresholds (contact depth in meters): a taxel latches on above contact_threshold and
             # only releases once the depth drops back below the lower release_threshold.
             gs.sensors.ContactProbe(
@@ -115,7 +111,7 @@ def _add_tactile_sensor(
             )
         )
     if sensor_type == "kinematic":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.KinematicTaxel(
                 normal_stiffness=500.0,
                 normal_damping=1.0,
@@ -129,7 +125,7 @@ def _add_tactile_sensor(
 
     common["probe_radius"] = PROBE_RADIUS * 5
     if sensor_type == "proximity":
-        return scene.add_sensor(
+        return link.add_sensor(
             gs.sensors.ProximityTaxel(
                 track_link_idx=track_link_idx,
                 n_sample_points=4000,
@@ -358,16 +354,15 @@ def main() -> None:
         material=gs.materials.Rigid(
             friction=0.5,
         ),
+        name="obj",
     )
 
     sensor = _add_tactile_sensor(
-        scene,
-        sensor_obj,
-        0,
+        sensor_obj.base_link,
         args.sensor,
         probe_local_pos,
         probe_normal,
-        track_link_idx=(obj.base_link_idx,),
+        track_link_idx=gs.indices.Entity.named("obj"),
         contact_depth_query=args.contact_depth_query,
         noise=args.noise,
     )

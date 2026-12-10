@@ -11,7 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.mesh import Mesh
-from genesis.engine.render_context import GeomKey, LinkKey, SegmentationKeys
+from genesis.engine.render_context import DynamicTextureMixin, GeomKey, LinkKey, SegmentationKeys
 from genesis.repr_base import RBC
 from genesis.typing import FArrayType
 from genesis.utils.misc import BuildableMixin, DeprecationError, qd_to_torch, tensor_to_array
@@ -78,10 +78,6 @@ class RigidGeom(BuildableMixin, RBC):
         self._uvs = mesh.uvs
         self._surface = mesh.surface
         self._metadata = mesh.metadata
-
-        self._init_center_pos = np.repeat(
-            self._init_verts.mean(0, keepdims=True), repeats=self._init_verts.shape[0], axis=0
-        )
 
         # The solver reads a row of fixed width, so copy the described shape data into one
         self._data = np.zeros([7])
@@ -177,11 +173,14 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction coefficient of this geometry.
+        Set the sliding friction coefficient of this geometry.
+
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
         """
-        if friction < 0:
-            gs.raise_exception("`friction` must be non-negative.")
-        self._solver.set_geom_friction(friction, self._idx)
+        self._solver.set_geoms_friction(friction, self._idx)
 
     @gs.assert_built
     def get_friction(self):
@@ -225,19 +224,25 @@ class RigidGeom(BuildableMixin, RBC):
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
         """
-        if friction_torsional < 0:
-            gs.raise_exception("`friction_torsional` must be non-negative.")
-        self._solver.set_geom_friction_torsional(friction_torsional, self._idx)
+        self._solver.set_geoms_friction_torsional(friction_torsional, self._idx)
 
     @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        if friction_rolling < 0:
-            gs.raise_exception("`friction_rolling` must be non-negative.")
-        self._solver.set_geom_friction_rolling(friction_rolling, self._idx)
+        self._solver.set_geoms_friction_rolling(friction_rolling, self._idx)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- real-time state -----------------------------------
@@ -339,6 +344,15 @@ class RigidGeom(BuildableMixin, RBC):
         Get the metadata of the geom.
         """
         return self._metadata
+
+    @property
+    def assets(self) -> tuple[mu.GeomAsset, ...]:
+        """What the geom is loaded from, empty for a geom computed in memory alone.
+
+        Post-processing may merge several geoms of the asset into this one, which then holds what each of them is loaded
+        from, or split one of them into several geoms, each of which then holds it.
+        """
+        return self.desc.assets
 
     @property
     def link(self) -> "RigidLink":
@@ -470,13 +484,6 @@ class RigidGeom(BuildableMixin, RBC):
         return self._init_normals
 
     @property
-    def init_center_pos(self):
-        """
-        Get the initial center position of the geom.
-        """
-        return self._init_center_pos
-
-    @property
     def uvs(self):
         """
         Get the UV coordinates of the geom.
@@ -586,7 +593,7 @@ class RigidGeom(BuildableMixin, RBC):
         return f"{self.__repr_name__()}: {self._uid}, idx: {self._idx} (from entity {self._entity.uid}, link {self._link.uid})"
 
 
-class RigidVisGeom(BuildableMixin, RBC):
+class RigidVisGeom(DynamicTextureMixin, RBC):
     """
     A `RigidVisGeom` is a counterpart of `RigidGeom`, but for visualization purposes. This can be accessed via `link.vis_geoms`.
     """
@@ -725,8 +732,6 @@ class RigidVisGeom(BuildableMixin, RBC):
         if vverts is not None and variant is not None:
             gs.raise_exception("'set_vverts' takes either the vertices of the batched variant or a variant, not both.")
         self._solver.render_context.set_vverts(self, vverts, envs_idx, variant)
-        # The scene records the entities whose visual vertices were written, which a file exporting it leaves out
-        self._entity._is_vverts_overridden = True
 
     @gs.assert_built
     def get_vverts(self, envs_idx: "IndexType | None" = None) -> torch.Tensor:
@@ -793,6 +798,11 @@ class RigidVisGeom(BuildableMixin, RBC):
         Get the metadata of the vgeom.
         """
         return self.desc.vmesh.metadata
+
+    @property
+    def asset(self) -> mu.GeomAsset | None:
+        """What the visual geom is loaded from, None for a geom computed in memory."""
+        return self.desc.asset
 
     @property
     def init_pos(self):

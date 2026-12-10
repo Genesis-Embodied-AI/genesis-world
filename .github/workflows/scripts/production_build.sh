@@ -14,3 +14,7 @@ uv pip install torch --index-url https://download.pytorch.org/whl/cu129
 uv pip install --upgrade pip setuptools wheel
 uv pip install omniverse-kit --index-url https://pypi.nvidia.com/
 uv pip install ".[dev,render,usd]" "pyuipc==0.0.7"
+# Expose the isolated LuisaRender build from the container image to the venv
+SITE_PACKAGES=$(python -c "import sysconfig; print(sysconfig.get_path('purelib'))")
+echo "/opt/luisa_render/bin" > "${SITE_PACKAGES}/luisa_render.pth"
+python -c "import LuisaRenderPy"

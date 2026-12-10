@@ -12,6 +12,7 @@ import scipy.sparse.csgraph
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint.solver import func_solve_body
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from .assertions import assert_allclose
@@ -207,8 +208,8 @@ def init_paired_simulators(gs_sim, mj_sim, qpos=None, qvel=None):
 
     _, (_, _, mj_qs_idx, mj_dofs_idx, _, _) = _get_model_mappings(gs_sim, mj_sim)
     mujoco.mj_resetData(mj_sim.model, mj_sim.data)
-    mj_sim.data.qpos[mj_qs_idx] = gs_sim.rigid_solver.qpos.to_numpy()[:, 0]
-    mj_sim.data.qvel[mj_dofs_idx] = gs_sim.rigid_solver.dyn_state.dofs.vel.to_numpy()[:, 0]
+    mj_sim.data.qpos[mj_qs_idx] = qd_to_numpy(gs_sim.rigid_solver.qpos)[:, 0]
+    mj_sim.data.qvel[mj_dofs_idx] = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.vel)[:, 0]
     mujoco.mj_forward(mj_sim.model, mj_sim.data)
 
 
@@ -323,6 +324,7 @@ def align_mujoco_invweight0(model):
     model.dof_invweight0[:] = dofs_invweight
 
 
+@no_read_guard()
 def check_mujoco_model_consistency(
     gs_sim,
     mj_sim,
@@ -390,14 +392,14 @@ def check_mujoco_model_consistency(
 
     gs_roots_name = sorted(
         gs_sim.rigid_solver.links[i].name
-        for i in set(gs_sim.rigid_solver.dyn_info.links.root_idx.to_numpy()[gs_bodies_idx])
+        for i in set(qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.root_idx)[gs_bodies_idx])
     )
     mj_roots_name = sorted(mj_sim.model.body(i).name for i in set(mj_sim.model.body_rootid[mj_bodies_idx]))
     assert gs_roots_name == mj_roots_name
 
     # body
     for gs_i, mj_i in zip(gs_bodies_idx, mj_bodies_idx):
-        gs_invweight_i = gs_sim.rigid_solver.dyn_info.links.invweight.to_numpy()[gs_i]
+        gs_invweight_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.invweight)[gs_i]
         mj_invweight_i = mj_sim.model.body(mj_i).invweight0
         try:
             assert_allclose(gs_invweight_i, mj_invweight_i, tol=tol)
@@ -408,45 +410,45 @@ def check_mujoco_model_consistency(
                     "See https://github.com/google-deepmind/mujoco/commit/1cda1e7a"
                 )
             raise
-        gs_inertia_i = gs_sim.rigid_solver.dyn_info.links.inertial_i.to_numpy()[gs_i, [0, 1, 2], [0, 1, 2]]
+        gs_inertia_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.inertial_i)[gs_i, [0, 1, 2], [0, 1, 2]]
         mj_inertia_i = mj_sim.model.body(mj_i).inertia
         assert_allclose(gs_inertia_i, mj_inertia_i, tol=tol)
-        gs_ipos_i = gs_sim.rigid_solver.dyn_info.links.inertial_pos.to_numpy()[gs_i]
+        gs_ipos_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.inertial_pos)[gs_i]
         mj_ipos_i = mj_sim.model.body(mj_i).ipos
         assert_allclose(gs_ipos_i, mj_ipos_i, tol=tol)
-        gs_iquat_i = gs_sim.rigid_solver.dyn_info.links.inertial_quat.to_numpy()[gs_i]
+        gs_iquat_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.inertial_quat)[gs_i]
         mj_iquat_i = mj_sim.model.body(mj_i).iquat
         assert_allclose(gs_iquat_i, mj_iquat_i, tol=tol)
-        gs_pos_i = gs_sim.rigid_solver.dyn_info.links.pos.to_numpy()[gs_i]
+        gs_pos_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.pos)[gs_i]
         mj_pos_i = mj_sim.model.body(mj_i).pos
         assert_allclose(gs_pos_i, mj_pos_i, tol=tol)
-        gs_quat_i = gs_sim.rigid_solver.dyn_info.links.quat.to_numpy()[gs_i]
+        gs_quat_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.quat)[gs_i]
         mj_quat_i = mj_sim.model.body(mj_i).quat
         assert_allclose(gs_quat_i, mj_quat_i, tol=tol)
-        gs_mass_i = gs_sim.rigid_solver.dyn_info.links.inertial_mass.to_numpy()[gs_i]
+        gs_mass_i = qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.inertial_mass)[gs_i]
         mj_mass_i = mj_sim.model.body(mj_i).mass
         assert_allclose(gs_mass_i, mj_mass_i, tol=tol)
 
     # dof / joints
-    gs_dof_damping = gs_sim.rigid_solver.dyn_info.dofs.damping.to_numpy()
+    gs_dof_damping = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.damping)
     mj_dof_damping = mj_sim.model.dof_damping
     assert_allclose(gs_dof_damping[gs_dofs_idx], mj_dof_damping[mj_dofs_idx], tol=tol)
 
-    gs_dof_armature = gs_sim.rigid_solver.dyn_info.dofs.armature.to_numpy()
+    gs_dof_armature = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.armature)
     mj_dof_armature = mj_sim.model.dof_armature
     assert_allclose(gs_dof_armature[gs_dofs_idx], mj_dof_armature[mj_dofs_idx], tol=tol)
 
     # TODO: 1 stiffness per joint in Mujoco, 1 stiffness per DoF in Genesis
-    gs_dof_stiffness = gs_sim.rigid_solver.dyn_info.dofs.stiffness.to_numpy()
+    gs_dof_stiffness = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.stiffness)
     mj_dof_stiffness = mj_sim.model.jnt_stiffness
     if all(joint.n_dofs == 1 for joint in gs_sim.rigid_solver.joints):
         assert_allclose(gs_dof_stiffness[gs_dofs_idx], mj_dof_stiffness[mj_joints_idx], tol=tol)
 
-    gs_dof_invweight0 = gs_sim.rigid_solver.dyn_info.dofs.invweight.to_numpy()
+    gs_dof_invweight0 = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.invweight)
     mj_dof_invweight0 = mj_sim.model.dof_invweight0
     assert_allclose(gs_dof_invweight0[gs_dofs_idx], mj_dof_invweight0[mj_dofs_idx], tol=tol)
 
-    gs_dof_dof_frictionloss = gs_sim.rigid_solver.dyn_info.dofs.frictionloss.to_numpy()
+    gs_dof_dof_frictionloss = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.frictionloss)
     mj_dof_dof_frictionloss = mj_sim.model.dof_frictionloss
     assert_allclose(gs_dof_dof_frictionloss[gs_dofs_idx], mj_dof_dof_frictionloss[mj_dofs_idx], tol=tol)
 
@@ -482,13 +484,8 @@ def check_mujoco_model_consistency(
     assert_allclose(gs_eq_solparams, mj_eq_solparams, tol=tol)
 
     assert_allclose(mj_sim.model.jnt_margin, 0, tol=tol)
-    gs_joint_range = np.stack(
-        [
-            gs_sim.rigid_solver.dyn_info.dofs.limit[gs_sim.rigid_solver.dyn_info.joints.dof_start[i]].to_numpy()
-            for i in gs_joints_idx
-        ],
-        axis=0,
-    )
+    gs_dofs_start = qd_to_numpy(gs_sim.rigid_solver.dyn_info.joints.dof_start)[gs_joints_idx]
+    gs_joint_range = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.limit)[gs_dofs_start]
     mj_joint_range = mj_sim.model.jnt_range
     mj_joint_range[mj_sim.model.jnt_limited == 0, 0] = float("-inf")
     mj_joint_range[mj_sim.model.jnt_limited == 0, 1] = float("+inf")
@@ -501,8 +498,8 @@ def check_mujoco_model_consistency(
         assert v in (mujoco.mjtBias.mjBIAS_AFFINE, mujoco.mjtBias.mjBIAS_NONE)
 
     # NOTE: not considering gear for biasprm (only relevant for AFFINE actuators where gear=1 in practice).
-    gs_act_gain = gs_sim.rigid_solver.dyn_info.dofs.act_gain.to_numpy()
-    gs_act_bias = gs_sim.rigid_solver.dyn_info.dofs.act_bias.to_numpy()
+    gs_act_gain = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_gain)
+    gs_act_bias = qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.act_bias)
     mj_gear = mj_sim.model.actuator_gear[:, 0]
     mj_gainprm = mj_sim.model.actuator_gainprm[:, 0] * mj_gear
     mj_biasprm = mj_sim.model.actuator_biasprm[:, :3] * mj_gear[:, None]
@@ -538,15 +535,15 @@ def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev
     a friction pyramid whichever tangent the engines label first, and the limit rows. The reference acceleration and
     the row velocity separate rows sharing a jacobian, such as the two sides of a bilateral constraint.
     """
-    gs_n_constraints = gs_sim.rigid_solver.constraint_solver.n_constraints.to_numpy()[0]
+    gs_n_constraints = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_constraints)[0]
     mj_n_constraints = mj_sim.data.nefc
     assert gs_n_constraints == mj_n_constraints
-    gs_jac = gs_sim.rigid_solver.constraint_solver.jac.to_numpy()[:gs_n_constraints, :, 0]
+    gs_jac = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.jac)[:gs_n_constraints, :, 0]
     mj_jac = mj_sim.data.efc_J.reshape([mj_n_constraints, -1])
     gs_jac_dofs, mj_jac_dofs = gs_jac[:, gs_dofs_idx], mj_jac[:, mj_dofs_idx]
-    gs_efc_D = gs_sim.rigid_solver.constraint_solver.efc_D.to_numpy()[:gs_n_constraints, 0]
+    gs_efc_D = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_D)[:gs_n_constraints, 0]
     mj_efc_D = mj_sim.data.efc_D
-    gs_efc_aref = gs_sim.rigid_solver.constraint_solver.aref.to_numpy()[:gs_n_constraints, 0]
+    gs_efc_aref = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.aref)[:gs_n_constraints, 0]
     mj_efc_aref = mj_sim.data.efc_aref
 
     cost = np.abs(gs_jac_dofs[:, None] - mj_jac_dofs[None]).max(axis=-1) / tol
@@ -565,6 +562,7 @@ def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev
     return gs_sidx, mj_sidx
 
 
+@no_read_guard()
 def check_mujoco_data_consistency(
     gs_sim,
     mj_sim,
@@ -581,51 +579,51 @@ def check_mujoco_data_consistency(
     mj_bodies_idx, _, mj_qs_idx, mj_dofs_idx, _, _ = mj_maps
 
     # crb
-    gs_crb_inertial = gs_sim.rigid_solver.dyn_state.links.crb_inertial.to_numpy()[:, 0].reshape([-1, 9])[
+    gs_crb_inertial = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.crb_inertial)[:, 0].reshape([-1, 9])[
         :, [0, 4, 8, 1, 2, 5]
     ]
     mj_crb_inertial = mj_sim.data.crb[:, :6]  # upper-triangular part
     assert_allclose(gs_crb_inertial[gs_bodies_idx], mj_crb_inertial[mj_bodies_idx], tol=tol)
-    gs_crb_pos = gs_sim.rigid_solver.dyn_state.links.crb_pos.to_numpy()[:, 0]
+    gs_crb_pos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.crb_pos)[:, 0]
     mj_crb_pos = mj_sim.data.crb[:, 6:9]
     assert_allclose(gs_crb_pos[gs_bodies_idx], mj_crb_pos[mj_bodies_idx], tol=tol)
-    gs_crb_mass = gs_sim.rigid_solver.dyn_state.links.crb_mass.to_numpy()[:, 0]
+    gs_crb_mass = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.crb_mass)[:, 0]
     mj_crb_mass = mj_sim.data.crb[:, 9]
     assert_allclose(gs_crb_mass[gs_bodies_idx], mj_crb_mass[mj_bodies_idx], tol=tol)
 
-    gs_mass_mat = gs_sim.rigid_solver.mass_mat.to_numpy()[:, :, 0]
+    gs_mass_mat = qd_to_numpy(gs_sim.rigid_solver.mass_mat)[:, :, 0]
     mj_mass_mat = np.zeros((mj_sim.model.nv, mj_sim.model.nv))
     mujoco.mj_fullM(mj_sim.model, mj_sim.data, mj_mass_mat)
     assert_allclose(gs_mass_mat[gs_dofs_idx][:, gs_dofs_idx], mj_mass_mat[mj_dofs_idx][:, mj_dofs_idx], tol=tol)
 
-    gs_meaninertia = gs_sim.rigid_solver.meaninertia.to_numpy()[0]
+    gs_meaninertia = qd_to_numpy(gs_sim.rigid_solver.meaninertia)[0]
     mj_meaninertia = mj_sim.model.stat.meaninertia
     assert_allclose(gs_meaninertia, mj_meaninertia, tol=tol)
 
     # Pre-constraint so-called bias forces in configuration space. The bias force of a fast articulated chain reaches
     # hundreds of newtons and its rounding floor scales with that magnitude, surfacing after cancellation as absolute
     # noise on the small entries; the relative tolerance still guards the large ones.
-    gs_qfrc_bias = gs_sim.rigid_solver.dyn_state.dofs.qf_bias.to_numpy()[:, 0]
+    gs_qfrc_bias = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.qf_bias)[:, 0]
     mj_qfrc_bias = mj_sim.data.qfrc_bias
     assert_allclose(gs_qfrc_bias, mj_qfrc_bias[mj_dofs_idx], rtol=tol, atol=tol * max(1.0, np.abs(mj_qfrc_bias).max()))
-    gs_qfrc_passive = gs_sim.rigid_solver.dyn_state.dofs.qf_passive.to_numpy()[:, 0]
+    gs_qfrc_passive = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.qf_passive)[:, 0]
     mj_qfrc_passive = mj_sim.data.qfrc_passive
     assert_allclose(gs_qfrc_passive, mj_qfrc_passive[mj_dofs_idx], tol=tol)
-    gs_qfrc_actuator = gs_sim.rigid_solver.dyn_state.dofs.qf_applied.to_numpy()[:, 0]
+    gs_qfrc_actuator = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.qf_applied)[:, 0]
     mj_qfrc_actuator = mj_sim.data.qfrc_actuator
     assert_allclose(gs_qfrc_actuator, mj_qfrc_actuator[mj_dofs_idx], tol=tol)
 
-    gs_n_contacts = gs_sim.rigid_solver.collider.collider_state.n_contacts.to_numpy()[0]
+    gs_n_contacts = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.n_contacts)[0]
     mj_n_contacts = mj_sim.data.ncon
     assert gs_n_contacts == mj_n_contacts, f"contact count differs: gs={gs_n_contacts} mj={mj_n_contacts}"
-    gs_n_constraints = gs_sim.rigid_solver.constraint_solver.n_constraints.to_numpy()[0]
+    gs_n_constraints = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_constraints)[0]
     mj_n_constraints = mj_sim.data.nefc
     assert gs_n_constraints == mj_n_constraints
 
     efc_atol, qvel_atol = _compute_efc_tolerances(mj_sim, tol)
 
     if gs_n_constraints and not ignore_constraints:
-        gs_contact_pos = gs_sim.rigid_solver.collider.collider_state.contact_data.pos.to_numpy()[:gs_n_contacts, 0]
+        gs_contact_pos = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.pos)[:gs_n_contacts, 0]
         mj_contact_pos = mj_sim.data.contact.pos
         # Sort based on the axis with the largest variation
         max_var_axis = 0
@@ -640,12 +638,12 @@ def check_mujoco_data_consistency(
         gs_sidx = np.argsort(gs_contact_pos[:, max_var_axis])
         mj_sidx = np.argsort(mj_contact_pos[:, max_var_axis])
         assert_allclose(gs_contact_pos[gs_sidx], mj_contact_pos[mj_sidx], tol=tol)
-        gs_contact_normal = gs_sim.rigid_solver.collider.collider_state.contact_data.normal.to_numpy()[
+        gs_contact_normal = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.normal)[
             :gs_n_contacts, 0
         ]
         mj_contact_normal = -mj_sim.data.contact.frame[:, :3]
         assert_allclose(gs_contact_normal[gs_sidx], mj_contact_normal[mj_sidx], tol=tol)
-        gs_penetration = gs_sim.rigid_solver.collider.collider_state.contact_data.penetration.to_numpy()[
+        gs_penetration = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.penetration)[
             :gs_n_contacts, 0
         ]
         mj_penetration = -mj_sim.data.contact.dist
@@ -655,7 +653,7 @@ def check_mujoco_data_consistency(
             gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, qvel_prev=qvel_prev, tol=tol, efc_atol=efc_atol
         )
 
-        gs_efc_force = gs_sim.rigid_solver.constraint_solver.efc_force.to_numpy()[:gs_n_constraints, 0]
+        gs_efc_force = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_force)[:gs_n_constraints, 0]
         mj_efc_force = mj_sim.data.efc_force
         assert_allclose(gs_efc_force[gs_sidx], mj_efc_force[mj_sidx], atol=efc_atol, rtol=tol)
 
@@ -693,12 +691,12 @@ def check_mujoco_data_consistency(
             # cone rows are excluded from the per-row quadratic (handled as a coupled block) yet count as active in
             # Mujoco's stat, which engages a cone as a whole; counting every row of a cone that carries any force
             # translates Genesis's convention into Mujoco's.
-            gs_counted = gs_constraint_solver.active.to_numpy()[:gs_n_constraints, 0].copy()
-            gs_n_cone = gs_constraint_solver.n_constraints_cone.to_numpy()[0]
+            gs_counted = qd_to_numpy(gs_constraint_solver.active)[:gs_n_constraints, 0].copy()
+            gs_n_cone = qd_to_numpy(gs_constraint_solver.n_constraints_cone)[0]
             if gs_n_cone:
                 gs_nef = (
-                    gs_constraint_solver.n_constraints_equality.to_numpy()[0]
-                    + gs_constraint_solver.n_constraints_frictionloss.to_numpy()[0]
+                    qd_to_numpy(gs_constraint_solver.n_constraints_equality)[0]
+                    + qd_to_numpy(gs_constraint_solver.n_constraints_frictionloss)[0]
                 )
                 rows_per_contact = gs_sim.rigid_solver.rigid_config.rows_per_contact
                 gs_cone_rows = slice(gs_nef, gs_nef + gs_n_cone)
@@ -707,7 +705,7 @@ def check_mujoco_data_consistency(
                 gs_counted[gs_cone_rows] = np.repeat(gs_cones_counted, rows_per_contact)
             gs_nactive = gs_counted[gs_constraints_island == gs_island].sum()
             mj_native = mj_sim.data.solver.nactive[mj_stat]
-            if not (gs_sim.rigid_solver.dyn_info.dofs.frictionloss.to_numpy() > gs.EPS).any():
+            if not (qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.frictionloss) > gs.EPS).any():
                 assert mj_native == gs_nactive
 
             # FIXME: For some reason, mujoco is sometimes (seemingful) wrongly reporting 0...
@@ -717,17 +715,17 @@ def check_mujoco_data_consistency(
                 # Must relax tolerance because of compounding of errors.
                 assert_allclose(gs_improvement, mj_improvement, tol=tol * 1e2)
 
-    gs_qfrc_constraint = gs_sim.rigid_solver.constraint_solver.qfrc_constraint.to_numpy()[:, 0]
+    gs_qfrc_constraint = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.qfrc_constraint)[:, 0]
     mj_qfrc_constraint = mj_sim.data.qfrc_constraint
     assert_allclose(gs_qfrc_constraint[gs_dofs_idx], mj_qfrc_constraint[mj_dofs_idx], atol=efc_atol, rtol=tol)
 
-    gs_qfrc_all = gs_sim.rigid_solver.dyn_state.dofs.force.to_numpy()[:, 0]
+    gs_qfrc_all = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.force)[:, 0]
     mj_qfrc_all = mj_sim.data.qfrc_smooth + mj_sim.data.qfrc_constraint
     assert_allclose(gs_qfrc_all[gs_dofs_idx], mj_qfrc_all[mj_dofs_idx], atol=efc_atol, rtol=tol)
 
     # The smooth force sums the bias force with the passive and actuation forces, so it carries the bias force's
     # magnitude-scaled rounding floor (see the qfrc_bias comparison above).
-    gs_qfrc_smooth = gs_sim.rigid_solver.dyn_state.dofs.qf_smooth.to_numpy()[:, 0]
+    gs_qfrc_smooth = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.qf_smooth)[:, 0]
     mj_qfrc_smooth = mj_sim.data.qfrc_smooth
     assert_allclose(
         gs_qfrc_smooth[gs_dofs_idx],
@@ -736,7 +734,7 @@ def check_mujoco_data_consistency(
         atol=tol * max(1.0, np.abs(mj_qfrc_bias).max()),
     )
 
-    gs_qacc_smooth = gs_sim.rigid_solver.dyn_state.dofs.acc_smooth.to_numpy()[:, 0]
+    gs_qacc_smooth = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.acc_smooth)[:, 0]
     mj_qacc_smooth = mj_sim.data.qacc_smooth
     # The smooth acceleration divides the rounding accumulated along the kinematic chain by the lightest DOF
     # inertia, so its single-precision comparison carries that amplification (mj_mass_mat is computed above).
@@ -746,16 +744,16 @@ def check_mujoco_data_consistency(
         qacc_smooth_atol = tol / mj_mass_mat.diagonal()[mj_dofs_idx].min()
     assert_allclose(gs_qacc_smooth[gs_dofs_idx], mj_qacc_smooth[mj_dofs_idx], atol=qacc_smooth_atol, rtol=tol)
 
-    # Acceleration pre- VS post-implicit damping gs_qacc_post = gs_sim.rigid_solver.dyn_state.dofs.acc.to_numpy()[:, 0]
+    # Acceleration pre- VS post-implicit damping
     if gs_n_constraints:
-        gs_qacc_pre = gs_sim.rigid_solver.constraint_solver.qacc.to_numpy()[:, 0]
+        gs_qacc_pre = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.qacc)[:, 0]
     else:
         gs_qacc_pre = gs_qacc_smooth
     mj_qacc_pre = mj_sim.data.qacc
     # Midpoint-integrated DOFs hold the realized acceleration (qvel_new - qvel_old) / h in both engines, which
     # Genesis mirrors in dofs.acc; the smooth+constraint acceleration is only observable on the remaining DOFs.
     midpoint_mask = get_mujoco_midpoint_dofs_mask(mj_sim)[mj_dofs_idx]
-    gs_qacc_post = gs_sim.rigid_solver.dyn_state.dofs.acc.to_numpy()[:, 0]
+    gs_qacc_post = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.acc)[:, 0]
     # The constraint solve rounds every acceleration at the scale of the largest one it is solved jointly with: the
     # degrees of freedom (DOFs) of a kinematic tree, and the DOFs a constraint row couples. A small component of such a
     # group spanning several decades carries that rounding as a relative error far above the tolerance.
@@ -774,66 +772,66 @@ def check_mujoco_data_consistency(
         assert_allclose(gs_qacc_pre[is_pre], mj_qacc_pre[is_pre], atol=qacc_atol, rtol=tol)
         assert_allclose(gs_qacc_post[is_post], mj_qacc_pre[is_post], atol=qacc_atol, rtol=tol)
 
-    gs_qvel = gs_sim.rigid_solver.dyn_state.dofs.vel.to_numpy()[:, 0]
+    gs_qvel = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.vel)[:, 0]
     mj_qvel = mj_sim.data.qvel
     assert_allclose(gs_qvel[gs_dofs_idx], mj_qvel[mj_dofs_idx], atol=qvel_atol, rtol=tol)
-    gs_qpos = gs_sim.rigid_solver.qpos.to_numpy()[:, 0]
+    gs_qpos = qd_to_numpy(gs_sim.rigid_solver.qpos)[:, 0]
     mj_qpos = mj_sim.data.qpos
     assert_allclose(gs_qpos[gs_q_idx], mj_qpos[mj_qs_idx], tol=tol)
 
     # ------------------------------------------------------------------------
 
-    gs_com = gs_sim.rigid_solver.dyn_state.links.root_COM.to_numpy()[:, 0]
-    gs_root_idx = np.unique(gs_sim.rigid_solver.dyn_info.links.root_idx.to_numpy()[gs_bodies_idx])
+    gs_com = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.root_COM)[:, 0]
+    gs_root_idx = np.unique(qd_to_numpy(gs_sim.rigid_solver.dyn_info.links.root_idx)[gs_bodies_idx])
     mj_com = mj_sim.data.subtree_com
     mj_root_idx = np.unique(mj_sim.model.body_rootid[mj_bodies_idx])
     assert_allclose(gs_com[gs_root_idx], mj_com[mj_root_idx], tol=tol)
 
-    gs_xipos = gs_sim.rigid_solver.dyn_state.links.i_pos.to_numpy()[:, 0]
+    gs_xipos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.i_pos)[:, 0]
     mj_xipos = mj_sim.data.xipos - mj_sim.data.subtree_com[mj_sim.model.body_rootid]
     assert_allclose(gs_xipos[gs_bodies_idx], mj_xipos[mj_bodies_idx], tol=tol)
 
-    gs_xpos = gs_sim.rigid_solver.dyn_state.links.pos.to_numpy()[:, 0]
+    gs_xpos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.pos)[:, 0]
     mj_xpos = mj_sim.data.xpos
     assert_allclose(gs_xpos[gs_bodies_idx], mj_xpos[mj_bodies_idx], tol=tol)
 
-    gs_xquat = gs_sim.rigid_solver.dyn_state.links.quat.to_numpy()[:, 0]
+    gs_xquat = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.quat)[:, 0]
     gs_xmat = gu.quat_to_R(gs_xquat).reshape([-1, 9])
     mj_xmat = mj_sim.data.xmat
     assert_allclose(gs_xmat[gs_bodies_idx], mj_xmat[mj_bodies_idx], tol=tol)
 
-    gs_cd_vel = gs_sim.rigid_solver.dyn_state.links.cd_vel.to_numpy()[:, 0]
+    gs_cd_vel = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel)[:, 0]
     mj_cd_vel = mj_sim.data.cvel[:, 3:]
     assert_allclose(gs_cd_vel[gs_bodies_idx], mj_cd_vel[mj_bodies_idx], tol=tol)
-    gs_cd_ang = gs_sim.rigid_solver.dyn_state.links.cd_ang.to_numpy()[:, 0]
+    gs_cd_ang = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_ang)[:, 0]
     mj_cd_ang = mj_sim.data.cvel[:, :3]
     assert_allclose(gs_cd_ang[gs_bodies_idx], mj_cd_ang[mj_bodies_idx], tol=tol)
 
-    gs_cdof_vel = gs_sim.rigid_solver.dyn_state.dofs.cdof_vel.to_numpy()[:, 0]
+    gs_cdof_vel = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.cdof_vel)[:, 0]
     mj_cdof_vel = mj_sim.data.cdof[:, 3:]
     assert_allclose(gs_cdof_vel[gs_dofs_idx], mj_cdof_vel[mj_dofs_idx], tol=tol)
-    gs_cdof_ang = gs_sim.rigid_solver.dyn_state.dofs.cdof_ang.to_numpy()[:, 0]
+    gs_cdof_ang = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.cdof_ang)[:, 0]
     mj_cdof_ang = mj_sim.data.cdof[:, :3]
     assert_allclose(gs_cdof_ang[gs_dofs_idx], mj_cdof_ang[mj_dofs_idx], tol=tol)
 
     mj_cdof_dot_ang = mj_sim.data.cdof_dot[:, :3]
-    gs_cdof_dot_ang = gs_sim.rigid_solver.dyn_state.dofs.cdofd_ang.to_numpy()[:, 0]
+    gs_cdof_dot_ang = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.cdofd_ang)[:, 0]
     assert_allclose(gs_cdof_dot_ang[gs_dofs_idx], mj_cdof_dot_ang[mj_dofs_idx], tol=tol)
 
     mj_cdof_dot_vel = mj_sim.data.cdof_dot[:, 3:]
-    gs_cdof_dot_vel = gs_sim.rigid_solver.dyn_state.dofs.cdofd_vel.to_numpy()[:, 0]
+    gs_cdof_dot_vel = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.cdofd_vel)[:, 0]
     assert_allclose(gs_cdof_dot_vel[gs_dofs_idx], mj_cdof_dot_vel[mj_dofs_idx], tol=tol)
 
     # cinr
-    gs_cinr_inertial = gs_sim.rigid_solver.dyn_state.links.cinr_inertial.to_numpy()[:, 0].reshape([-1, 9])[
+    gs_cinr_inertial = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cinr_inertial)[:, 0].reshape([-1, 9])[
         :, [0, 4, 8, 1, 2, 5]
     ]
     mj_cinr_inertial = mj_sim.data.cinert[:, :6]  # upper-triangular part
     assert_allclose(gs_cinr_inertial[gs_bodies_idx], mj_cinr_inertial[mj_bodies_idx], tol=tol)
-    gs_cinr_pos = gs_sim.rigid_solver.dyn_state.links.cinr_pos.to_numpy()[:, 0]
+    gs_cinr_pos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cinr_pos)[:, 0]
     mj_cinr_pos = mj_sim.data.cinert[:, 6:9]
     assert_allclose(gs_cinr_pos[gs_bodies_idx], mj_cinr_pos[mj_bodies_idx], tol=tol)
-    gs_cinr_mass = gs_sim.rigid_solver.dyn_state.links.cinr_mass.to_numpy()[:, 0]
+    gs_cinr_mass = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cinr_mass)[:, 0]
     mj_cinr_mass = mj_sim.data.cinert[:, 9]
     assert_allclose(gs_cinr_mass[gs_bodies_idx], mj_cinr_mass[mj_bodies_idx], tol=tol)
 
@@ -874,12 +872,12 @@ def simulate_and_check_mujoco_consistency(
     constraint_solver = gs_sim.rigid_solver.constraint_solver
 
     def solve_on_mujoco_aref(*args):
-        if constraint_solver.n_constraints.to_numpy()[0]:
+        if qd_to_numpy(constraint_solver.n_constraints)[0]:
             efc_atol, _ = _compute_efc_tolerances(mj_sim, tol)
             gs_sidx, mj_sidx = _pair_constraint_rows(
                 gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, qvel_prev=qvel_prev, tol=tol, efc_atol=efc_atol
             )
-            aref_rows = constraint_solver.constraint_state.aref.to_numpy()
+            aref_rows = qd_to_numpy(constraint_solver.constraint_state.aref)
             aref_rows[gs_sidx, 0] = mj_sim.data.efc_aref[mj_sidx]
             constraint_solver.constraint_state.aref.from_numpy(aref_rows)
         func_solve_body(*args)
@@ -895,13 +893,13 @@ def simulate_and_check_mujoco_consistency(
             )
 
             # Keep Mujoco and Genesis simulation in sync to avoid drift over time
-            mj_sim.data.qpos[mj_qs_idx] = gs_sim.rigid_solver.qpos.to_numpy()[:, 0]
-            mj_sim.data.qvel[mj_dofs_idx] = gs_sim.rigid_solver.dyn_state.dofs.vel.to_numpy()[:, 0]
-            mj_sim.data.qacc_warmstart[mj_dofs_idx] = gs_sim.rigid_solver.constraint_solver.qacc_ws.to_numpy()[:, 0]
-            mj_sim.data.qacc_smooth[mj_dofs_idx] = gs_sim.rigid_solver.dyn_state.dofs.acc_smooth.to_numpy()[:, 0]
+            mj_sim.data.qpos[mj_qs_idx] = qd_to_numpy(gs_sim.rigid_solver.qpos)[:, 0]
+            mj_sim.data.qvel[mj_dofs_idx] = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.vel)[:, 0]
+            mj_sim.data.qacc_warmstart[mj_dofs_idx] = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.qacc_ws)[:, 0]
+            mj_sim.data.qacc_smooth[mj_dofs_idx] = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.acc_smooth)[:, 0]
 
             # Backup current velocity
-            qvel_prev = gs_sim.rigid_solver.dyn_state.dofs.vel.to_numpy()[:, 0]
+            qvel_prev = qd_to_numpy(gs_sim.rigid_solver.dyn_state.dofs.vel, copy=True)[:, 0]
 
             # Do a single simulation step (eventually with substeps for Genesis)
             mujoco.mj_step(mj_sim.model, mj_sim.data)

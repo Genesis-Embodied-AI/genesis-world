@@ -1,4 +1,7 @@
+import collections
+import contextlib
 import dataclasses
+import functools
 import operator
 import weakref
 import xml.etree.ElementTree as ET
@@ -14,7 +17,9 @@ with lazy_imports():
     import quadrants as qd
 
     import genesis as gs
-    from genesis.grad.bridge import LaunchRecorder
+    from genesis.engine.state_change import _LaunchTracker, no_read_guard
+    from genesis.grad import bridge
+    from genesis.grad.bridge import LaunchRecorder, ReplayRecord
     from genesis.utils.misc import qd_to_torch
 
 
@@ -30,13 +35,27 @@ def step_overwrites(backend, monkeypatch):
         yield
         return
 
-    insert, entry, reverse, exit_ = operator.attrgetter("insert", "entry", "reverse", "__exit__")(LaunchRecorder)
+    insert, entry, reverse, exit_, paused = operator.attrgetter("insert", "entry", "reverse", "__exit__", "paused")(
+        LaunchRecorder
+    )
     # Per recorder, released with it since a later one may take its identity: the arrays its closed entries used, the
-    # values before its open entry, and the launches of that entry
-    arrays_used, values_before, launches_open = (weakref.WeakKeyDictionary() for _ in range(3))
+    # values before its open entry, the launches of that entry, and the entry itself.
+    arrays_used, values_before, launches_open, entry_open = (weakref.WeakKeyDictionary() for _ in range(4))
     overwrites = set()
-    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record
+    # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record, nor
+    # the launches a recorder leaves out of its entries (see 'LaunchRecorder.paused')
     is_copying = False
+    recorders_paused = weakref.WeakSet()
+    # The reversal of a recorder puts the arrays back as its launches found them, which the change log takes as they
+    # are, so a launch it tracks during the reversal is reported (see 'LaunchRecorder.reverse')
+    tracker_insert = _LaunchTracker.insert
+    n_reversals = 0
+    launches_tracked = set()
+    # The replay of a substep runs each cleaner as many times as the substep did, once at most (see
+    # 'recorded_cleanings'), so a cleaner it runs again is reported
+    replaying, run_unrecorded = ReplayRecord.replaying, bridge._run_unrecorded
+    replayed_cleanings = None
+    cleanings_repeated = set()
 
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
@@ -59,13 +78,15 @@ def step_overwrites(backend, monkeypatch):
         nonlocal is_copying
         values = values_before.pop(recorder, {})
         launches = launches_open.pop(recorder, [])
+        open_entry = entry_open.pop(recorder, None)
         if not launches:
             return
-        arrays_saved = {id(array) for array, _ in recorder.entries[-1].arrays_saved}
+        arrays_saved = {id(array) for array, _ in open_entry.arrays_saved}
         is_copying = True
         for key, (path, array, value) in values.items():
             if key not in arrays_saved:
-                value_after = qd_to_torch(array, copy=True)
+                with no_read_guard():
+                    value_after = qd_to_torch(array, copy=True)
                 # Entries the solver leaves at NaN compare equal to themselves
                 if value.is_floating_point():
                     is_unchanged = torch.allclose(value_after, value, rtol=0.0, atol=0.0, equal_nan=True)
@@ -82,25 +103,69 @@ def step_overwrites(backend, monkeypatch):
         nonlocal is_copying
         if is_copying:
             return
-        if not recorder._is_grouping:
+        if recorder in recorders_paused:
+            insert(recorder, kernel, args)
+            return
+        # A launch may trigger launches of its own as it is inserted, such as the refresh of a derived array it reads,
+        # which run before it as entries of their own (see 'genesis.engine.state_change'), so the values before it are
+        # taken once they are done, and its entry is the one its insertion leaves last.
+        insert(recorder, kernel, args)
+        if entry_open.get(recorder) is not recorder.entries[-1]:
             close_entry(recorder)
+        entry_open[recorder] = recorder.entries[-1]
         recorder_arrays_used = arrays_used.get(recorder, set())
         values = values_before.setdefault(recorder, {})
         is_copying = True
-        for path, array in iter_arrays_used(kernel, args):
-            if id(array) in recorder_arrays_used and id(array) not in values:
-                values[id(array)] = (".".join(path), array, qd_to_torch(array, copy=True))
+        with no_read_guard():
+            for path, array in iter_arrays_used(kernel, args):
+                if id(array) in recorder_arrays_used and id(array) not in values:
+                    values[id(array)] = (".".join(path), array, qd_to_torch(array, copy=True))
         is_copying = False
         launches_open.setdefault(recorder, []).append((kernel, args))
-        insert(recorder, kernel, args)
+
+    @contextlib.contextmanager
+    def checked_paused(recorder):
+        recorders_paused.add(recorder)
+        try:
+            with paused(recorder):
+                yield
+        finally:
+            recorders_paused.discard(recorder)
 
     def checked_entry(recorder, *args, **kwargs):
         close_entry(recorder)
         return entry(recorder, *args, **kwargs)
 
     def checked_reverse(recorder, *args, **kwargs):
+        nonlocal n_reversals
         close_entry(recorder)
-        return reverse(recorder, *args, **kwargs)
+        n_reversals += 1
+        try:
+            return reverse(recorder, *args, **kwargs)
+        finally:
+            n_reversals -= 1
+
+    @contextlib.contextmanager
+    def checked_replaying(record, i_substep):
+        nonlocal replayed_cleanings
+        replayed_cleanings, replayed_cleanings_outer = collections.Counter(), replayed_cleanings
+        try:
+            with replaying(record, i_substep):
+                yield
+        finally:
+            replayed_cleanings = replayed_cleanings_outer
+
+    def checked_run_unrecorded(clean, args):
+        if replayed_cleanings is not None:
+            replayed_cleanings[clean] += 1
+            if replayed_cleanings[clean] > 1:
+                cleanings_repeated.add(clean.func.__qualname__ if isinstance(clean, functools.partial) else str(clean))
+        return run_unrecorded(clean, args)
+
+    def checked_tracker_insert(tracker, kernel, args):
+        if n_reversals and (not tracker.is_suspended or tracker.is_refreshing):
+            launches_tracked.add(kernel.func.__name__)
+        return tracker_insert(tracker, kernel, args)
 
     # A recorder of the calls between two steps is exited after each call, before the step runs unrecorded
     def checked_exit(recorder, *args):
@@ -111,8 +176,14 @@ def step_overwrites(backend, monkeypatch):
     monkeypatch.setattr(LaunchRecorder, "entry", checked_entry)
     monkeypatch.setattr(LaunchRecorder, "reverse", checked_reverse)
     monkeypatch.setattr(LaunchRecorder, "__exit__", checked_exit)
+    monkeypatch.setattr(LaunchRecorder, "paused", checked_paused)
+    monkeypatch.setattr(_LaunchTracker, "insert", checked_tracker_insert)
+    monkeypatch.setattr(ReplayRecord, "replaying", checked_replaying)
+    monkeypatch.setattr(bridge, "_run_unrecorded", checked_run_unrecorded)
     yield
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
+    assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
+    assert not cleanings_repeated, f"Cleaners a replayed substep runs again: {sorted(cleanings_repeated)}"
 
 
 def _add_hinge_arm(parent, body_name, pos, axis="0 1 0", joint_pos=None, **joint_kwargs):
@@ -191,25 +262,6 @@ def grad_spherical():
     ET.SubElement(body, "joint", type="ball")
     ET.SubElement(body, "inertial", mass="0.5", pos="0.1 0 0", diaginertia="0.01 0.01 0.01")
     ET.SubElement(body, "geom", type="capsule", fromto="0 0 0 0.2 0 0", size="0.02", contype="0", conaffinity="0")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
-def grad_capsule():
-    mjcf = ET.Element("mujoco", model="capsule")
-    ET.SubElement(mjcf, "compiler", angle="degree")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name="capsule", pos="0 0 0")
-    ET.SubElement(body, "geom", type="capsule", size="0.1 0.2")
-    ET.SubElement(body, "joint", name="capsule_joint", type="free")
-    return ET.tostring(mjcf, encoding="unicode")
-
-
-@pytest.fixture(scope="session")
-def grad_capsule_ground():
-    mjcf = ET.Element("mujoco", model="capsule_ground")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    ET.SubElement(worldbody, "geom", type="capsule", fromto="1.3 0 -0.1 1.7 0 -0.1", size="0.1")
     return ET.tostring(mjcf, encoding="unicode")
 
 

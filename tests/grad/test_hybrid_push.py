@@ -109,7 +109,7 @@ def test_mpm_rigid_push_grad(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-def test_deformable_inputs_grad_matches_fd(use_implicit_solver, precision, show_viewer):
+def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
     # The backward pass replays each step from the state it started from, the actuation holding over the steps that give
     # none. An MPM muscle and an FEM muscle, far apart and uncoupled, each get their own inputs. The implicit solver
     # supports the corotated model, whose rotation of each element follows the state at the start of every substep.
@@ -249,7 +249,7 @@ def test_deformable_inputs_grad_matches_fd(use_implicit_solver, precision, show_
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-def test_coupling_wrench_grad_matches_fd(use_implicit_solver, precision, show_viewer):
+def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=4e-3,

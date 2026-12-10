@@ -4,8 +4,10 @@ import webbrowser
 from pathlib import Path
 from typing import NamedTuple
 
-import igl
 import numpy as np
+
+import igl
+import numba as nb
 
 from genesis.utils.misc import tensor_to_array
 
@@ -364,6 +366,347 @@ def get_genuine_interpenetration(links, cross_tol=1e-3, n_dir=40, n_bisect=9, is
 
     crossings.sort(key=lambda crossing: crossing.depth, reverse=True)
     return max_depth, crossings
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_height_field_heights(points_xy, height_field, cell_size):
+    """Height of a height field under points of its plane, on the triangles its cells are cut into.
+
+    The cells are cut along their diagonal from corner (r + 1, c) to corner (r, c + 1), as the terrain collision does,
+    and a point past the samples takes the height of the plane of the nearest triangle.
+    """
+    n_rows, n_cols = height_field.shape
+    heights = np.empty(len(points_xy))
+    for i in range(len(points_xy)):
+        x, y = points_xy[i, 0] / cell_size, points_xy[i, 1] / cell_size
+        r = min(max(int(np.floor(x)), 0), n_rows - 2)
+        c = min(max(int(np.floor(y)), 0), n_cols - 2)
+        fr, fc = x - r, y - c
+        if fr + fc > 1.0:
+            h = height_field[r + 1, c + 1]
+            heights[i] = h + (1.0 - fr) * (height_field[r, c + 1] - h) + (1.0 - fc) * (height_field[r + 1, c] - h)
+        else:
+            h = height_field[r, c]
+            heights[i] = h + fr * (height_field[r + 1, c] - h) + fc * (height_field[r, c + 1] - h)
+    return heights
+
+
+@nb.jit(nopython=True, cache=True)
+def _get_convex_hull_2d(points):
+    """Indices of the vertices of the convex hull of points of a plane, counterclockwise (Andrew's monotone chain)."""
+    order = np.argsort(points[:, 1], kind="mergesort")
+    order = order[np.argsort(points[order, 0], kind="mergesort")]
+    hull = np.empty(2 * len(points), dtype=np.int64)
+    n_hull = 0
+    for i_pass in range(2):
+        n_start = n_hull
+        for k in range(len(points)):
+            i = order[k] if i_pass == 0 else order[len(points) - 1 - k]
+            while n_hull - n_start >= 2:
+                a, b = points[hull[n_hull - 2]], points[hull[n_hull - 1]]
+                if (b[0] - a[0]) * (points[i, 1] - a[1]) - (b[1] - a[1]) * (points[i, 0] - a[0]) > 0.0:
+                    break
+                n_hull -= 1
+            hull[n_hull] = i
+            n_hull += 1
+        # The last point of each chain starts the other one
+        n_hull -= 1
+    return hull[:n_hull]
+
+
+@nb.jit(nopython=True, cache=True)
+def _is_inside_convex_polygon(polygon, points, tolerance):
+    """Whether points of a plane lie inside a counterclockwise convex polygon or within a distance of its edges."""
+    is_inside = np.ones(len(points), dtype=np.bool_)
+    for i in range(len(polygon)):
+        a, b = polygon[i], polygon[(i + 1) % len(polygon)]
+        length = np.sqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
+        for k in range(len(points)):
+            cross = (b[0] - a[0]) * (points[k, 1] - a[1]) - (b[1] - a[1]) * (points[k, 0] - a[0])
+            if cross < -tolerance * length:
+                is_inside[k] = False
+    return is_inside
+
+
+def _get_terrain_surface(terrain, terrain_pos, points):
+    """Gap of points over a terrain, and normal and offset of the face of the terrain under them on either side.
+
+    The faces come from heights a fraction of a millimeter apart around each point, so that a point over a crease takes
+    the faces on both sides of it. The normals have shape (n_points, 2, 3), and the offsets, the dot product of a normal
+    with the surface under the point, shape (n_points, 2).
+    """
+    delta = 1e-4
+    offsets = np.array(((0.0, 0.0), (delta, 0.0), (0.0, delta), (-delta, 0.0), (0.0, -delta)))
+    queries = (points[:, None, :2] + offsets - terrain_pos[:2]).reshape((-1, 2))
+    heights = _get_height_field_heights(queries, terrain.terrain_hf, terrain.terrain_scale[0]) + terrain_pos[2]
+    heights = heights.reshape((len(points), len(offsets)))
+    slopes = np.stack(((heights[:, 1:3] - heights[:, :1]) / delta, (heights[:, :1] - heights[:, 3:5]) / delta), axis=1)
+    normals = np.concatenate((-slopes, np.ones((len(points), 2, 1))), axis=-1)
+    normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
+    surface = np.concatenate((points[:, :2], heights[:, :1]), axis=-1)
+    return points[:, 2] - heights[:, 0], normals, np.einsum("nsj,nj->ns", normals, surface)
+
+
+def get_terrain_contacts_quality(
+    entity,
+    terrain,
+    verts,
+    n_points=4,
+    cos_tol=0.995,
+    plane_tol=1e-3,
+    diameter_min=1e-3,
+    line_ratio=0.1,
+    edge_resolution=1e-3,
+    face_resolution=4e-3,
+):
+    """Measure how much of the pressed region of an entity its terrain contacts span, and how well they hold its load.
+
+    The contacts are grouped into patches by their normal and their plane. The region of a patch is the part of the
+    collision surface of the entity under the terrain whose surface there lies in the plane of the patch, either side of
+    a crease counting. Its corners are the collision vertices under the terrain in that plane and the points where a
+    collision edge passes over another face of the terrain, the fringe where the surface rises out of the terrain
+    carrying nearly no load, found along the collision edges sampled 'edge_resolution' apart. Its center of pressure is
+    the centroid of samples of the collision surface 'face_resolution' apart within its corners, weighted by the area
+    they stand for and their depth.
+
+    The coverage of a patch is the area its contacts span over the largest area that 'n_points' vertices of its region
+    could span. The support of a patch is the distance from its center of pressure to the nearest edge of the polygon of
+    its contacts, negative outside it, over the largest one that 'n_points' vertices of its region could keep: the
+    contacts carry the load of the region as long as its center of pressure lies inside their polygon, the more so the
+    farther from its edges. The load of an entity resting on several patches is shared between them, so that the support
+    is measured for an entity resting on a single patch alone.
+
+    A region narrower than 'line_ratio' times its length is a line, a strip of a round surface pressed into the terrain
+    along it, along which lengths stand for areas and the distance is taken to the ends of the contacts. A region
+    shorter than 'diameter_min' is a point, which any contact of its patch covers and holds.
+
+    Parameters
+    ----------
+    entity : RigidEntity
+        The entity resting on the terrain, in a scene with parallel environments.
+    terrain : RigidEntity
+        The terrain.
+    verts : array_like
+        The collision vertices of the entity at the pose the contacts were detected at, as 'get_verts' returns them
+        right before the step whose contacts 'get_contacts' returns, of shape (n_envs, n_verts, 3).
+    n_points : int, optional
+        The number of contacts a patch keeps at most, which sets the largest distance its region could keep. Defaults
+        to 4.
+    cos_tol : float, optional
+        The cosine of the angle within which two normals are the same. Defaults to 0.995.
+    plane_tol : float, optional
+        The distance in meters within which two parallel planes are the same. Defaults to 1e-3.
+    diameter_min : float, optional
+        The length in meters below which a region counts as a point. Defaults to 1e-3.
+    line_ratio : float, optional
+        The width of a region relative to its length below which it counts as a line. Defaults to 0.1.
+    edge_resolution : float, optional
+        The distance in meters between the samples along the collision edges. Defaults to 1e-3.
+    face_resolution : float, optional
+        The distance in meters between the samples of the collision faces. Defaults to 4e-3.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        The lowest coverage over the patches of each environment, and its support, one where it has none or rests on
+        several patches, each of shape (n_envs,).
+    """
+    verts = tensor_to_array(verts)
+    contacts = entity.get_contacts(with_entity=terrain)
+    contacts_pos, contacts_normal = tensor_to_array(contacts["position"]), tensor_to_array(contacts["normal"])
+    contacts_is_valid = tensor_to_array(contacts["valid_mask"])
+    terrains_pos = tensor_to_array(terrain.get_pos())
+    vert_start = entity.geoms[0].vert_start
+    faces = np.concatenate([np.asarray(geom.init_faces) + geom.vert_start - vert_start for geom in entity.geoms])
+    faces_edges = np.unique(np.sort(np.concatenate((faces[:, :2], faces[:, 1:], faces[:, ::2])), axis=1), axis=0)
+    coverages = np.ones(len(verts))
+    supports = np.ones(len(verts))
+    for i_b, env_verts in enumerate(verts):
+        # The triangles of the collision surface with a corner under the terrain, sampled on a lattice of their own,
+        # corners and edges included, each sample standing for an equal share of the area of its triangle
+        verts_gap, verts_normals, verts_offsets = _get_terrain_surface(terrain, terrains_pos[i_b], env_verts)
+        triangles = env_verts[faces[(verts_gap[faces] < 0.0).any(axis=1)]]
+        if len(triangles) == 0:
+            continue
+        triangles_edge = np.linalg.norm(np.roll(triangles, -1, axis=1) - triangles, axis=-1).max(axis=-1)
+        triangles_area = 0.5 * np.linalg.norm(
+            np.cross(triangles[:, 1] - triangles[:, 0], triangles[:, 2] - triangles[:, 0]), axis=-1
+        )
+        triangles_n_divisions = np.maximum(np.ceil(triangles_edge / face_resolution).astype(np.int64), 1)
+        samples, samples_area = [], []
+        for n_divisions in np.unique(triangles_n_divisions):
+            is_divided = triangles_n_divisions == n_divisions
+            lattice = np.array([(i, j) for i in range(n_divisions + 1) for j in range(n_divisions + 1 - i)])
+            corners = triangles[is_divided]
+            samples.append(
+                (corners[:, None, 0] + lattice @ (corners[:, 1:] - corners[:, :1]) / n_divisions).reshape((-1, 3))
+            )
+            samples_area.append(np.repeat(triangles_area[is_divided] / len(lattice), len(lattice)))
+        samples, samples_area = np.concatenate(samples), np.concatenate(samples_area)
+        samples_gap, samples_normals, samples_offsets = _get_terrain_surface(terrain, terrains_pos[i_b], samples)
+        # The edges of the collision surface with an end under the terrain, sampled along their length, where they may
+        # leave the face of the terrain a patch lies on while still under the terrain
+        edges = faces_edges[(verts_gap[faces_edges] < 0.0).any(axis=1)]
+        edges_vector = env_verts[edges[:, 1]] - env_verts[edges[:, 0]]
+        edges_n_divisions = np.maximum(
+            np.ceil(np.linalg.norm(edges_vector, axis=-1) / edge_resolution).astype(np.int64), 1
+        )
+        # The samples of the edges run edge after edge, those of an edge from its first end to its last
+        edges_order = np.argsort(edges_n_divisions, kind="stable")
+        edges, edges_vector, edges_n_divisions = (
+            edges[edges_order],
+            edges_vector[edges_order],
+            edges_n_divisions[edges_order],
+        )
+        edges_samples = []
+        for n_divisions in np.unique(edges_n_divisions):
+            is_divided = edges_n_divisions == n_divisions
+            ratios = np.linspace(0.0, 1.0, n_divisions + 1)
+            edges_samples.append(
+                (
+                    env_verts[edges[is_divided, 0]][:, None] + ratios[:, None] * edges_vector[is_divided][:, None]
+                ).reshape((-1, 3))
+            )
+        edges_n_samples = edges_n_divisions + 1
+        edges_samples = np.concatenate(edges_samples)
+        is_edge_last = np.zeros(len(edges_samples), dtype=np.bool_)
+        is_edge_last[np.cumsum(edges_n_samples) - 1] = True
+        is_edge_first = np.roll(is_edge_last, 1)
+        edges_samples_gap, edges_samples_normals, edges_samples_offsets = _get_terrain_surface(
+            terrain, terrains_pos[i_b], edges_samples
+        )
+        env_contacts_pos = contacts_pos[i_b][contacts_is_valid[i_b]]
+        env_contacts_normal = contacts_normal[i_b][contacts_is_valid[i_b]]
+        is_grouped = np.zeros(len(env_contacts_pos), dtype=np.bool_)
+        n_patches = 0
+        patches_support = []
+        for i_c, normal in enumerate(env_contacts_normal):
+            if is_grouped[i_c]:
+                continue
+            # The contacts of a patch share its normal and its plane, a corner pressed deeper than a face being a patch
+            # of its own in a parallel plane
+            contacts_offset = env_contacts_pos @ normal
+            is_patch = (
+                ~is_grouped
+                & (np.abs(env_contacts_normal @ normal) > cos_tol)
+                & (np.abs(contacts_offset - contacts_offset[i_c]) < plane_tol)
+            )
+            is_grouped |= is_patch
+            n_patches += 1
+            # The vertices under the surface whose face there, on either side, lies in the plane of the patch, whose
+            # contacts lie half their depth off it
+            offset = np.median(contacts_offset[is_patch])
+            normals_cos = samples_normals @ normal
+            is_in_plane = (np.abs(normals_cos) > cos_tol) & (
+                np.abs(np.sign(normals_cos) * samples_offsets - offset) < plane_tol
+            )
+            is_region = (samples_gap < 0.0) & is_in_plane.any(axis=-1)
+            if not is_region.any():
+                continue
+            # The corners of the region are the vertices under the terrain in the plane of the patch, and the points
+            # where an edge passes over another face of the terrain. The edges rising out of the face bound a fringe
+            # pressed nearly not at all, which no contact on a vertex reaches.
+            edges_normals_cos = edges_samples_normals @ normal
+            is_edge_in_plane = (np.abs(edges_normals_cos) > cos_tol) & (
+                np.abs(np.sign(edges_normals_cos) * edges_samples_offsets - offset) < plane_tol
+            )
+            is_edge_region = (edges_samples_gap < 0.0) & is_edge_in_plane.any(axis=-1)
+            is_off_face = ~is_edge_in_plane.any(axis=-1)
+            # A sample of the region is a corner when it ends its edge, or when the next one along the edge lies over
+            # another face of the terrain, rather than over the same face rising out of it
+            is_corner = np.zeros(len(edges_samples), dtype=np.bool_)
+            for step, is_end in ((1, is_edge_last), (-1, is_edge_first)):
+                is_next_off = np.roll(is_off_face, -step) & ~np.roll(is_edge_region, -step)
+                is_corner |= is_edge_region & (is_end | is_next_off)
+            corners = edges_samples[is_corner]
+            if len(corners) == 0:
+                continue
+            axis_0 = np.cross(normal, (1.0, 0.0, 0.0) if abs(normal[0]) < 0.9 else (0.0, 1.0, 0.0))
+            axis_0 /= np.linalg.norm(axis_0)
+            axis_1 = np.cross(normal, axis_0)
+            region = corners @ np.stack((axis_0, axis_1), axis=-1)
+            patch = env_contacts_pos[is_patch] @ np.stack((axis_0, axis_1), axis=-1)
+            # The load spreads over the samples of the surface within the corners of the region, as they press it
+            pressed = samples[is_region] @ np.stack((axis_0, axis_1), axis=-1)
+            loads = -samples_gap[is_region] * samples_area[is_region]
+            pressure_center = region.mean(axis=0)
+            region_centered = region - pressure_center
+            # The pressed samples on the border of the region lie on its edges, within the resolution of the samples
+            region_tolerance = 0.1 * edge_resolution
+            if np.linalg.matrix_rank(region_centered, tol=region_tolerance) == 2:
+                is_inside = _is_inside_convex_polygon(region[_get_convex_hull_2d(region)], pressed, region_tolerance)
+                if is_inside.any():
+                    pressure_center = loads[is_inside] @ pressed[is_inside] / loads[is_inside].sum()
+            # The principal axes of the region give its length and its width
+            _, _, principal_axes = np.linalg.svd(region_centered, full_matrices=False)
+            region_extents = np.ptp(region_centered @ principal_axes.T, axis=0)
+            if region_extents[0] < diameter_min:
+                continue
+            if region_extents[-1] < line_ratio * region_extents[0]:
+                # Along a line, the distance from the center of pressure to the nearer end of the contacts, over half
+                # the length of the line
+                along_patch = (patch - pressure_center) @ principal_axes[0]
+                along_region = (region - pressure_center) @ principal_axes[0]
+                distance = min(along_patch.max(), -along_patch.min())
+                distance_max = min(along_region.max(), -along_region.min())
+                coverage = np.ptp(along_patch) / np.ptp(along_region)
+            else:
+                # The distance from the center of pressure to the nearest edge of a counterclockwise polygon, negative
+                # outside it
+                hull = region[_get_convex_hull_2d(region)]
+                n_hull = len(hull)
+                # Every selection of 'n_points' vertices joins a chord between two of them to one vertex on each side,
+                # the triangle on either side keeping the center of pressure inside its two edges as far as the vertex
+                # allows, and the selection keeping it as far as the nearer of the two sides
+                i_chord, j_chord, k_side = np.meshgrid(*(np.arange(n_hull),) * 3, indexing="ij")
+                is_left = (i_chord < k_side) & (k_side < j_chord)
+                corner_0 = np.where(is_left[..., None], hull[i_chord], hull[j_chord])
+                corner_2 = np.where(is_left[..., None], hull[j_chord], hull[i_chord])
+                margins = np.full((n_hull, n_hull, n_hull), -np.inf)
+                for start, end in ((corner_0, hull[k_side]), (hull[k_side], corner_2)):
+                    edge, offset = end - start, pressure_center - start
+                    edge_margin = (edge[..., 0] * offset[..., 1] - edge[..., 1] * offset[..., 0]) / np.maximum(
+                        np.linalg.norm(edge, axis=-1), np.finfo(edge.dtype).tiny
+                    )
+                    margins = np.where(np.isinf(margins), edge_margin, np.minimum(margins, edge_margin))
+                is_valid = (i_chord < j_chord) & (k_side != i_chord) & (k_side != j_chord)
+                margins_left = np.where(is_valid & is_left, margins, -np.inf).max(axis=-1)
+                margins_right = np.where(is_valid & ~is_left, margins, -np.inf).max(axis=-1)
+                if min(n_points, n_hull) == 3:
+                    chords, offsets = hull[None, :] - hull[:, None], pressure_center - hull[:, None]
+                    margins_chord = (chords[..., 0] * offsets[..., 1] - chords[..., 1] * offsets[..., 0]) / np.maximum(
+                        np.linalg.norm(chords, axis=-1), np.finfo(chords.dtype).tiny
+                    )
+                    # The vertices running from i to j lie right of the chord from i to j on a counterclockwise polygon
+                    distance_max = max(
+                        np.minimum(margins_left, -margins_chord).max(), np.minimum(margins_right, margins_chord).max()
+                    )
+                else:
+                    distance_max = np.minimum(margins_left, margins_right).max()
+                hull_edges = hull[None, :] - hull[:, None]
+                hull_crosses = (
+                    hull_edges[:, :, None, 0] * hull_edges[:, None, :, 1]
+                    - hull_edges[:, :, None, 1] * hull_edges[:, None, :, 0]
+                )
+                area_max = 0.5 * np.abs(hull_crosses).max()
+                if min(n_points, n_hull) > 3:
+                    area_max = 0.5 * (hull_crosses.max(axis=-1) + (-hull_crosses).max(axis=-1)).max()
+                distance = -np.inf
+                coverage = 0.0
+                if len(patch) >= 3 and np.ptp((patch - patch.mean(axis=0)) @ principal_axes[-1]) > 0.0:
+                    patch_hull = patch[_get_convex_hull_2d(patch)]
+                    patch_edges, offsets = np.roll(patch_hull, -1, axis=0) - patch_hull, pressure_center - patch_hull
+                    patch_crosses = patch_hull[:, 0] * patch_edges[:, 1] - patch_hull[:, 1] * patch_edges[:, 0]
+                    coverage = 0.5 * patch_crosses.sum() / area_max
+                    distance = (
+                        (patch_edges[:, 0] * offsets[:, 1] - patch_edges[:, 1] * offsets[:, 0])
+                        / np.linalg.norm(patch_edges, axis=-1)
+                    ).min()
+            coverages[i_b] = min(coverages[i_b], coverage)
+            patches_support.append(distance / distance_max)
+        if n_patches == 1 and patches_support:
+            supports[i_b] = patches_support[0]
+    return coverages, supports
 
 
 def display_collision_pairs(pairs):

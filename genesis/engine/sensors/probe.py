@@ -9,15 +9,13 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.render_context import Points, Shape
+from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors.tactile import TactileProbeSensorOptionsMixin
 from genesis.utils.misc import BuildableMixin, concat_with_tensor, make_tensor_field, tensor_to_array
 
 if TYPE_CHECKING:
-    from genesis.engine.solvers.base_solver import Solver
     from genesis.options.sensors.options import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
-
-    from .sensor_manager import SensorManager
 
 
 @qd.func
@@ -88,20 +86,13 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
     # Number of channel groups per probe in the cache layout. Used by the per-cache-col probe-index builder.
     _taxel_channel_groups: int = 1
 
-    def __init__(
-        self,
-        options: "SensorOptions",
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
+    def __init__(self, options: "SensorOptions"):
         # `_get_return_format` runs inside `super().__init__`, so the probe layout fields must be set first.
         raw_pos = torch.tensor(options.probe_local_pos, dtype=gs.tc_float, device=gs.device)
         self._probe_layout_shape = raw_pos.shape[:-1]
         self._n_probes = int(np.prod(self._probe_layout_shape))
         self._probe_local_pos = raw_pos.reshape(self._n_probes, 3).contiguous()
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+        super().__init__(options)
         self._probe_start_idx = -1
         # The bounds between the radii the outer spheres of the probes are drawn with, and whether each radius is drawn
         self._debug_radii_bounds: torch.Tensor | None = None
@@ -277,6 +268,7 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
         self._shared_metadata.probe_gains[envs_idx, probe_slice] = row
         # Conservatively mark gain in use (a user-set gain may be non-unit); never reset to False.
         self._shared_metadata.has_any_probe_gain = True
+        self.changelog.add(StateChange.MODEL, envs_idx=envs_idx)
 
     @classmethod
     def _apply_hardware_imperfections(cls, shared_metadata, measured_slot_0):
@@ -333,19 +325,26 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
     def n_probes(self) -> int:
         return self._n_probes
 
-    @property
-    def _sources(self) -> "tuple[Solver, ...]":
-        # The probes sense the links and the contacts of the rigid solver
-        return tuple(dict.fromkeys((*super()._sources, self._shared_metadata.solver)))
-
     def _update_probes_markers(
-        self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None, is_contact: torch.Tensor | None
+        self,
+        markers: tuple[Shape, ...],
+        envs_idx: torch.Tensor | None,
+        is_contact: torch.Tensor | None,
+        invalidated_by: dict[TrackableMixin, tuple[StateChange, ...]],
     ) -> tuple[Points, ...]:
-        """Return the markers of the probes, written in the environments `envs_idx` (see 'Sensor._update_markers').
+        """Return the markers of the probes, written in the given environments (see 'Sensor._update_markers').
 
-        `markers` are those of the probes the latest call returned. `is_contact` tells whether each probe of a tactile
-        sensor is in contact, laid out as the readings of the sensor, whose last entry of history is drawn. It is None
-        for any other sensor.
+        Parameters
+        ----------
+        markers : tuple[Shape, ...]
+            The markers of the probes the latest call returned.
+        envs_idx : torch.Tensor | None
+            The environments to write the markers in.
+        is_contact : torch.Tensor | None
+            Whether each probe of a tactile sensor is in contact, laid out as the readings of the sensor, whose last
+            entry of history is drawn. None for any other sensor.
+        invalidated_by : dict[TrackableMixin, tuple[StateChange, ...]]
+            The changes the markers follow (see 'Shape.invalidated_by').
         """
         options = self._options
         probes_radii = self._shared_metadata.probe_radii[self._probe_start_idx : self._probe_start_idx + self._n_probes]
@@ -373,20 +372,21 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
                 ]
             # Every marker draws a sphere at each probe, showing those of its group alone
             pos = torch.zeros((self._manager.n_envs_, self._n_probes, 3), dtype=gs.tc_float, device=gs.device)
+            styles_is_active = torch.zeros((len(styles), *pos.shape[:-1]), dtype=gs.tc_bool, device=gs.device)
             markers = tuple(
-                Points(pos, radius, color, is_active=torch.zeros(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device))
-                for radius, color in styles
+                Points(pos, radius, color, is_active=is_active, invalidated_by=invalidated_by)
+                for (radius, color), is_active in zip(styles, styles_is_active)
             )
 
-        if self._link is None:
+        if self.link is None:
             # A sensor attached to no entity sits in the world frame, its probes at their local position, with the
             # environments a link pose would hold.
             n_envs = self._manager.n_envs
             envs_shape = (len(envs_idx),) if envs_idx is not None else ((n_envs,) if n_envs > 0 else ())
             probes_pos = self._probe_local_pos.expand((*envs_shape, *self._probe_local_pos.shape))
         else:
-            link_pos = self._link.get_pos(envs_idx, relative=False)[..., None, :]
-            link_quat = self._link.get_quat(envs_idx, relative=False)[..., None, :]
+            link_pos = self.link.get_pos(envs_idx, relative=False)[..., None, :]
+            link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
             probes_pos = gu.transform_by_trans_quat(self._probe_local_pos, link_pos, link_quat)
         if is_contact is None:
             groups_active = torch.ones((1, *probes_pos.shape[:-1]), dtype=gs.tc_bool, device=gs.device)
@@ -430,15 +430,8 @@ class ProbesWithNormalSensorMixin[ProbesWithNormalSensorSharedMetadataT: ProbesW
 ):
     """Probe sensor whose probes carry a per-probe outward normal in link-local frame."""
 
-    def __init__(
-        self,
-        options: "SensorOptions",
-        idx: int,
-        shared_context,
-        shared_metadata,
-        manager: "SensorManager",
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: "SensorOptions"):
+        super().__init__(options)
         raw_normal = torch.tensor(self._options.probe_local_normal, dtype=gs.tc_float, device=gs.device)
         if raw_normal.ndim == 1:
             self._probe_local_normal = raw_normal.expand(self._n_probes, 3).contiguous()

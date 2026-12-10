@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint import solver as constraint_solver
 from genesis.engine.solvers.rigid.data import RigidConfig
-from genesis.utils.misc import qd_to_numpy, tensor_to_array
+from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -220,9 +220,11 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
 @pytest.mark.parametrize("model_name", ["double_ball_pendulum"])
 def test_apply_external_wrench(xml_path, show_viewer, tol):
     GRAVITY = 2.0
+    DT = 0.01
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
+            dt=DT,
             substeps=2,
             gravity=(0, 0, -GRAVITY),
         ),
@@ -252,8 +254,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
             collision=False,
         ),
     )
-    scene.build()
+    scene.build(n_envs=2)
     rigid_solver = scene.rigid_solver
+    links_state = rigid_solver.dyn_state.links
 
     end_effector_link = robot.links[-1]
     duck_link_idx = duck.links[0].idx
@@ -264,7 +267,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # so that the moment arm of 'pos' is exercised: the spurious torque it generates is undone by an opposite torque
     # about the very same frame, hence any error in the arm leaves the duck accelerating.
     duck_lever_arm = (0.2, -0.15, 0.1)
-    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[2])
+    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[..., 2, :])
     for step in range(801):
         ee_pos = end_effector_link.get_pos()
         duck_pos = duck.base_link.get_pos(relative=False)
@@ -301,9 +304,31 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
         end_effector_link.apply_external_wrench(force=force, torque=torque)
         scene.step()
 
+    # A step consumes the wrench applied before it, so the duck falls through the next step. A checkpoint holds what
+    # the next step reads, and the reset of an environment leaves the others as the last step left them.
+    for i, envs_steps_falling in enumerate(((1, 1), (2, 2), (3, 1))):
+        duck.base_link.apply_external_force((0.0, 0.0, duck_mass * GRAVITY), ref=gs.link_ref_frame.link_COM)
+        scene.step()
+        # The wrench stays as the step left it, until the next write of it or the next step
+        assert_allclose(
+            qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx],
+            (0.0, 0.0, -duck_mass * GRAVITY),
+            tol=gs.EPS,
+        )
+        if i == 1:
+            scene.__setstate__(scene.__getstate__())
+        elif i == 2:
+            scene.reset(envs_idx=[1])
+        scene.step()
+        assert_allclose(duck.get_vel()[..., 2], -GRAVITY * DT * np.array(envs_steps_falling), tol=tol)
+
     duck.base_link.apply_external_torque((0, 1, 0), ref=gs.link_ref_frame.link_COM, local=True)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[duck_link_idx, 0], 0, tol=gs.EPS)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_ang[duck_link_idx, 0], -duck_init_link_R[:, 1], tol=gs.EPS)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx], 0, tol=gs.EPS)
+    assert_allclose(
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, duck_link_idx],
+        -duck_init_link_R[..., :, 1],
+        tol=gs.EPS,
+    )
 
     # A local force and a local application point are both expressed in the frame that 'ref' designates, which only
     # shows on a link whose inertial frame is rotated with respect to its own frame. The kernel rotates by quaternion
@@ -325,9 +350,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_origin, local=True)
     force_world = base_link_R @ force_local
     point_world = base_link_pos + base_link_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -335,9 +360,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # A world application point locates the point on its own, so it reproduces the local one it is derived from.
     rigid_solver.clear_external_force()
     base_link.apply_external_force(force_world, pos=point_world)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -346,9 +371,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_COM, local=True)
     force_world = base_inertial_R @ force_local
     point_world = base_link_COM + base_inertial_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -366,12 +391,12 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     ARMATURE, TORQUE = 0.002, (0.02, -0.01, 0.015)
     duck_inertia = duck.base_link.desc.inertia + ARMATURE * np.eye(3)
     duck_inertial_R = gu.quat_to_R(duck.base_link.desc.inertial_quat)
-    duck_ang = duck.get_dofs_velocity()[3:]
+    duck_ang = duck.get_dofs_velocity()[..., 3:]
     duck.set_dofs_armature(ARMATURE, dofs_idx_local=[3, 4, 5])
     duck.base_link.apply_external_torque(TORQUE, ref=gs.link_ref_frame.link_COM, local=True)
     scene.step()
     duck_spin = duck_inertial_R @ np.linalg.solve(duck_inertia, np.array(TORQUE) * scene.dt)
-    assert_allclose(duck.get_dofs_velocity()[3:] - duck_ang, duck_spin, tol=1e-4)
+    assert_allclose(duck.get_dofs_velocity()[..., 3:] - duck_ang, duck_spin, tol=1e-4)
 
 
 @pytest.mark.required
@@ -572,8 +597,9 @@ def test_energy_analytical_and_conservation(
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["damped_flap"])
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.implicitfast])
-def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
+def test_contact_energy_dissipation(xml_path, integrator, show_viewer):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             integrator=integrator,
@@ -592,7 +618,7 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_flap,
+            file=xml_path,
         ),
     )
     scene.build()
@@ -609,8 +635,9 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["resting_light_stick"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer):
+def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
     G = 9.81
     DT = 0.002
 
@@ -643,7 +670,7 @@ def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=resting_light_stick,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
@@ -754,9 +781,14 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["damped_pendulum_and_tilted_light_capsule"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer):
+def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
     N_STEPS = 100
+    # A slight tilt and a shallow depth make the narrowphase add contacts of zero depth past the edge of the patch, and
+    # a tiny spin gives them a slip velocity whose cube underflows in float32.
+    BOX_TILT_DEG = 0.1
+    BOX_TILT = math.radians(BOX_TILT_DEG)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -770,8 +802,8 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
             contact_resolution=contact_resolution,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.12, -0.16, 0.07),
-            camera_lookat=(0.0, 0.0, 0.0),
+            camera_pos=(0.15, -0.16, 0.1),
+            camera_lookat=(0.0, 0.03, 0.0),
         ),
         show_viewer=show_viewer,
     )
@@ -784,11 +816,24 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_pendulum_and_tilted_light_capsule,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
             smooth=False,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.06, 0.06, 0.01),
+            pos=(0.0, 0.06, 0.005),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.06, 0.01 + 0.01 * (math.cos(BOX_TILT) + math.sin(BOX_TILT)) - 1e-5),
+            euler=(BOX_TILT_DEG, 0.0, 0.0),
         ),
     )
     scene.build()
@@ -796,15 +841,73 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     capsule_dofs_idx = capsule.joints[0].dofs_idx_local
 
     entity.set_dofs_velocity(2.0, entity.get_joint("shoulder").dofs_idx_local)
+    box.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 1e-15])
     for _ in range(80):
         scene.step()
 
-    # The capsule has rocked onto its length and lies still, and a light link at rest must stay at rest
+    # The capsule has rocked onto its length and the box has settled on its base, and a link at rest must stay at rest
     for _ in range(N_STEPS):
         scene.step()
         vel = entity.get_dofs_velocity(capsule_dofs_idx)
         assert_allclose(vel[:3], 0.0, atol=2e-5)
         assert_allclose(vel[3:], 0.0, atol=1e-3)
+        assert_allclose(box.get_dofs_velocity(), 0.0, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["stiff_contact_chain"])
+@pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer, tol):
+    DT = 0.001
+    N_STEPS = 10
+    TIP_HALF_Z = 0.032
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            integrator=gs.integrator.Euler,
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=contact_resolution,
+            enable_torsional_friction=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.3, -4.4, 1.55),
+            camera_lookat=(2.3, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    chain = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Slight 3D bend couples every DOF into the 6D contact twist of the heavy tip box, producing a nearly rank-deficient
+    # Hessian whose float32 Cholesky pivots cancel without diagonal regularization.
+    qpos = [0.05 * ((-1) ** i) for i in range(chain.n_dofs)]
+    chain.set_dofs_position(qpos)
+    for _ in range(4):
+        tip_z = float(chain.links[-1].get_pos()[0, 2])
+        qpos[0] += (tip_z - (TIP_HALF_Z - 1e-3)) / (chain.n_dofs * 0.3)
+        chain.set_dofs_position(qpos)
+
+    for _ in range(N_STEPS):
+        vel_prev = chain.get_dofs_velocity()
+        mass_mat = chain.get_mass_mat()
+        scene.step()
+        acc = chain.get_dofs_acc()
+        force = chain.get_dofs_force()
+        force_scale = force.abs().amax(dim=-1, keepdim=True).clamp(min=1.0)
+        assert_allclose(chain.get_dofs_velocity(), vel_prev + DT * acc, tol=tol)
+        # Pinned to ~3.4x the worst measured fp32 Newton residual (2.95e-3 on GPU convex, <5e-4 elsewhere) at default
+        # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
+        assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
+        assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
 
 
 @pytest.mark.slow  # ~250s
@@ -909,6 +1012,68 @@ def test_mass_block_partition(xml_path, show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("use_hibernation", [False, True])
+@pytest.mark.parametrize("integrator", [gs.integrator.approximate_implicitfast, gs.integrator.Euler])
+def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
+    BOX_SIZE = 0.1
+    ARMATURE = 0.2
+    DAMPING = 5.0
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            integrator=integrator,
+            use_hibernation=use_hibernation,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.8, 0.8, 0.5),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+    )
+    box_rest = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.5 * BOX_SIZE),
+        ),
+    )
+    box_drop = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.03, 0.0, 0.3),
+        ),
+    )
+    scene.build(n_envs=2)
+    for box in (box_rest, box_drop):
+        box.set_dofs_armature(ARMATURE)
+        box.set_dofs_damping(DAMPING)
+    # Both boxes fall freely in the second environment, whose accelerations the factor of the mass matrix alone solves,
+    # no constraint solve correcting them.
+    box_rest.set_pos([[0.0, 0.0, 1.5]], envs_idx=[1])
+    state = scene.get_state()
+
+    # The mass matrix holds the armature, and none of the implicit damping terms a step folds into it
+    mass_mat_rest = (tensor_to_array(box_rest.get_mass()) + ARMATURE) * np.eye(3)
+    assert_allclose(box_rest.get_mass_mat()[..., :3, :3], mass_mat_rest, tol=tol)
+
+    # The mass matrix of the first environment stays so while the resting box sleeps. Reading it or its factor before a
+    # step leaves the trajectory as it is without reading them, the dropped box falling freely, and the resting box
+    # falling asleep under hibernation until the dropped one lands.
+    qpos_read = []
+    for i_step in range(30):
+        assert_allclose(box_rest.get_mass_mat(envs_idx=[0])[..., :3, :3], mass_mat_rest, tol=tol)
+        if i_step % 2 == 1:
+            box_rest.get_mass_mat(envs_idx=[0], decompose=True)
+        scene.step()
+        qpos_read.append(scene.rigid_solver.get_qpos())
+    scene.reset(state)
+    for i_step in range(30):
+        scene.step()
+        assert_equal(scene.rigid_solver.get_qpos(), qpos_read[i_step])
+
+
+@pytest.mark.required
 @pytest.mark.parametrize(
     "box_position, n_envs",
     [
@@ -919,7 +1084,7 @@ def test_mass_block_partition(xml_path, show_viewer, tol):
         ("inside_target", 2),
     ],
 )
-def test_merge_matches_single_equivalent_entity(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
+def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
     # A tree merged across several entities by attach() - a hand on the arm tip, a second chained onto that hand's
     # palm, a third on another branch - has the same mass matrix, LTDL factor, and one-step dynamics as the single
     # equivalent entity, and a free body stays block-diagonal from it. Layouts interleaving the free body's DOFs

@@ -3,6 +3,7 @@
 import quadrants as qd
 
 from genesis.engine.solvers.rigid.data import GEOMS, LINKS, VERTS
+from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, WORKERS, Config, Data, DataKind, Size, field
 
 
@@ -32,9 +33,18 @@ SPLIT_NARROWPHASE = "split_narrowphase"
 PERTURBED_SLOTS = "perturbed_slots"
 # The scratch of the link-pair contact pruning, read by the threads of the block running an environment
 PRUNING = "pruning"
+# The contact torque, solved when torsional or rolling friction is enabled
+CONTACT_TORQUE = "contact_torque"
 
 
-class ContactData(Data, kind=DataKind.DERIVED, shape=(CANDIDATE_CONTACTS, ENVS)):
+class ContactData(
+    Data,
+    kind=DataKind.DERIVED,
+    shape=(CANDIDATE_CONTACTS, ENVS),
+    # The contact points follow the model as well, since the dynamic constraints are model data and drop the pairs of
+    # the links they hold (see 'func_is_link_pair_bound').
+    invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL),
+):
     """The contacts found in each environment: geoms, links, frame, friction, solver parameters and force."""
 
     geom_a: qd.Tensor = field(int)
@@ -46,7 +56,13 @@ class ContactData(Data, kind=DataKind.DERIVED, shape=(CANDIDATE_CONTACTS, ENVS))
     friction_torsional: qd.Tensor = field(float)
     friction_rolling: qd.Tensor = field(float)
     sol_params: qd.Tensor = field((float, 7))
-    force: qd.Tensor = field((float, 3))
+    # The force and contact torque (from torsional and rolling friction) are solved from the velocities as well
+    force: qd.Tensor = field((float, 3), invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL))
+    torque: qd.Tensor = field(
+        (float, 3),
+        invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
+        labels=CONTACT_TORQUE,
+    )
     link_a: qd.Tensor = field(int)
     link_b: qd.Tensor = field(int)
     pair_idx: qd.Tensor = field(int)
@@ -90,8 +106,11 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
     is_max: qd.Tensor = field(bool)
 
 
-class ContactCache(Data, kind=DataKind.STATE, shape=(POSSIBLE_PAIRS, ENVS)):
-    """The contact normal and penetration of each geom pair at the previous step, in each environment."""
+class ContactCache(Data, kind=DataKind.STATE, shape=(POSSIBLE_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
+    """The contact normal and penetration of each geom pair at the previous step, in each environment.
+
+    It warm-starts the next detection, until a write of the configuration leaves it stale (see 'Collider.reset').
+    """
 
     normal: qd.Tensor = field((float, 3))
     # Penetration of each pair at the previous step, 0 out of contact, which gates the fallback from MPR to GJK
@@ -144,16 +163,21 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
     box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
     box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
-    # The prism under the triangle every thread of the terrain pass tests, which reads its thread count from its shape
+    # The obliquely truncated prism under the triangle every thread of the terrain pass tests, a core sample of the
+    # terrain from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top
+    # corners above them. The pass reads its thread count from its shape.
     prism: qd.Tensor = field((float, 3), shape=(6, TERRAIN_THREADS))
-    n_contacts: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
+    # See 'ContactData'
+    n_contacts: qd.Tensor = field(
+        int, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL)
+    )
     # Kept contacts of the sleepers, at the front of the contact buffer with the identity permutation: a hibernated
     # link's contacts against fixed links and other sleepers are carried from step to step with the force of the last
     # solve they took part in, for the contact getters and the per-link contact force alone. Every per-step pass
     # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE)
+    first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     contact_cache: ContactCache = field(labels=CONTACT_CACHE)
     broad_collision_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData
@@ -161,7 +185,13 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     diff_contact_input: DiffContactInput = field(shape=(CANDIDATE_CONTACTS, ENVS), labels=DIFF_CONTACTS)
     work_queue: NarrowphaseWorkQueue
     contact_sort_key: qd.Tensor = field(float, shape=(CANDIDATE_CONTACTS, ENVS))
-    contact_sort_idx: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), kind=DataKind.DERIVED)
+    # The order of the contacts follows their points (see 'ContactData')
+    contact_sort_idx: qd.Tensor = field(
+        int,
+        shape=(CANDIDATE_CONTACTS, ENVS),
+        kind=DataKind.DERIVED,
+        invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL),
+    )
     contact_proj_v: qd.Tensor = field(float, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
     contact_keep: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
     contact_hull_stack: qd.Tensor = field(int, shape=(CANDIDATE_CONTACTS, ENVS), labels=PRUNING)
@@ -188,16 +218,13 @@ class ColliderConfig(Config):
     """The compile-time configuration of the kernels of the collision detection of the rigid solver."""
 
     has_terrain: bool
-    # Whether a convex-convex pair reaches the general narrowphase past the box-box and plane-box specializations: the
-    # split narrowphase on GPU, func_narrow_phase_convex_vs_convex on CPU. It also gates the deterministic contact sort
-    # (see func_sort_contacts). See its resolution in collider.py.
-    has_non_box_plane_convex_convex: bool
     has_convex_specialization: bool
     has_nonconvex_nonterrain: bool
     # Whether the link-pair contact pruning pass is compiled in, see its resolution in collider.py
     has_prunable_contacts: bool
-    # Contacts a convex pair and a nonconvex (vertex-versus-SDF) pair hold at most, the second one at least the first
+    # Contacts a convex pair, a terrain pair and a nonconvex (vertex-versus-SDF) pair hold at most
     n_contacts_per_convex_pair: int
+    n_contacts_per_terrain_pair: int
     n_contacts_per_nonconvex_pair: int
     ccd_algorithm: int
     # GPU core count, sizing the split narrow phase launches and scratch states

@@ -48,13 +48,10 @@ def kernel_set_links_pos(
         i_l = links_idx[i_l_]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-        # The link takes the pose of a fixed root at once, as forward kinematics would, for a setter leaving forward
-        # kinematics to the next step, whose update of the cartesian space skips the fixed links.
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
             for j in qd.static(range(3)):
                 dyn_state.fixed_roots.pos[i_fr, i_b][j] = pos[i_b_, i_l_, j]
-                dyn_state.links.pos[i_l, i_b][j] = pos[i_b_, i_l_, j]
         else:
             q_start = dyn_info.links.q_start[I_l]
             for j in qd.static(range(3)):
@@ -219,12 +216,10 @@ def kernel_set_links_quat(
         i_l = links_idx[i_l_]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-        # See kernel_set_links_pos
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
             for j in qd.static(range(4)):
                 dyn_state.fixed_roots.quat[i_fr, i_b][j] = quat[i_b_, i_l_, j]
-                dyn_state.links.quat[i_l, i_b][j] = quat[i_b_, i_l_, j]
         else:
             q_start = dyn_info.links.q_start[I_l]
             for j in qd.static(range(4)):
@@ -283,8 +278,6 @@ def kernel_set_links_mass(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     is_inertia_scaled: qd.template(),
-    refresh_position: qd.template(),
-    refresh_velocity: qd.template(),
 ):
     # Waking here rather than from a kernel of its own: a setter that reaches a sleeping body is one launch, and the
     # weighing below reads the tree at its neutral configuration, which the sleeping bodies are not carried to.
@@ -315,9 +308,7 @@ def kernel_set_links_mass(
         dyn_info,
         rigid_info,
         rigid_config,
-        force_update=True,
-        refresh_position=refresh_position,
-        refresh_velocity=refresh_velocity,
+        refresh_velocity=True,
     )
 
 
@@ -331,8 +322,6 @@ def kernel_set_links_COM(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    refresh_position: qd.template(),
-    refresh_velocity: qd.template(),
 ):
     func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
@@ -359,9 +348,7 @@ def kernel_set_links_COM(
         dyn_info,
         rigid_info,
         rigid_config,
-        force_update=True,
-        refresh_position=refresh_position,
-        refresh_velocity=refresh_velocity,
+        refresh_velocity=True,
     )
 
 
@@ -375,7 +362,6 @@ def kernel_set_links_inertia(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    refresh_position: qd.template(),
 ):
     func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
@@ -402,8 +388,6 @@ def kernel_set_links_inertia(
         dyn_info,
         rigid_info,
         rigid_config,
-        force_update=True,
-        refresh_position=refresh_position,
         # An inertia moves no center of mass, so every velocity stands where it stood.
         refresh_velocity=False,
     )
@@ -931,55 +915,55 @@ def kernel_get_links_acc(
 @qd.kernel(fastcache=True)
 def kernel_get_terrain_height(
     envs_idx: qd.types.ndarray(),
-    link_idx: qd.i32,
-    horizontal_scale: float,
+    i_l: qd.i32,
+    xy_scale: float,
     positions: qd.types.ndarray(),
     height_field: qd.types.ndarray(),
     heights: qd.types.ndarray(),
     dyn_state: DynState,
     rigid_config: qd.template(),
-    tilt_tolerance: float,
+    tilt_tol: float,
     is_per_env: qd.template(),
 ):
     # For a normalized quaternion, qx^2 + qy^2 equals sin(tilt / 2)^2, independent of yaw
-    tilt_sin_half = qd.sin(0.5 * tilt_tolerance)
+    tilt_sin_half = qd.sin(0.5 * tilt_tol)
     tilt_sin_half_sq = tilt_sin_half * tilt_sin_half
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_b_, i_p in qd.ndrange(*heights.shape):
         i_b = envs_idx[i_b_]
         i_b_pos = i_b_ if qd.static(is_per_env) else 0
-        link_pos = dyn_state.links.pos[link_idx, i_b]
-        link_quat = dyn_state.links.quat[link_idx, i_b]
+        link_pos = dyn_state.links.pos[i_l, i_b]
+        link_quat = dyn_state.links.quat[i_l, i_b]
         query_pos = qd.Vector([positions[i_b_pos, i_p, 0], positions[i_b_pos, i_p, 1], link_pos[2]], dt=gs.qd_float)
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
-        row = local_pos[0] / horizontal_scale
-        col = local_pos[1] / horizontal_scale
-        row_max = height_field.shape[0] - 1
-        col_max = height_field.shape[1] - 1
+        hf_x = local_pos[0] / xy_scale
+        hf_y = local_pos[1] / xy_scale
+        i_hf_x_end = height_field.shape[0] - 1
+        i_hf_y_end = height_field.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
-            and row >= -1.0
-            and row <= row_max + 1
-            and col >= -1.0
-            and col <= col_max + 1
+            and hf_x >= -1.0
+            and hf_x <= i_hf_x_end + 1
+            and hf_y >= -1.0
+            and hf_y <= i_hf_y_end + 1
         )
         if is_valid:
-            row = qd.math.clamp(row, 0.0, qd.cast(row_max, gs.qd_float))
-            col = qd.math.clamp(col, 0.0, qd.cast(col_max, gs.qd_float))
-            i_row = qd.min(qd.cast(qd.floor(row), gs.qd_int), row_max - 1)
-            i_col = qd.min(qd.cast(qd.floor(col), gs.qd_int), col_max - 1)
-            frac_row = row - i_row
-            frac_col = col - i_col
+            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_end, gs.qd_float))
+            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_end, gs.qd_float))
+            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_end - 1)
+            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_end - 1)
+            frac_x = hf_x - i_hf_x
+            frac_y = hf_y - i_hf_y
 
-            h00 = height_field[i_row, i_col]
-            h10 = height_field[i_row + 1, i_col]
-            h01 = height_field[i_row, i_col + 1]
-            h11 = height_field[i_row + 1, i_col + 1]
-            if frac_row + frac_col <= 1.0:
-                heights[i_b_, i_p] = h00 + frac_row * (h10 - h00) + frac_col * (h01 - h00) + link_pos[2]
+            h00 = height_field[i_hf_x, i_hf_y]
+            h10 = height_field[i_hf_x + 1, i_hf_y]
+            h01 = height_field[i_hf_x, i_hf_y + 1]
+            h11 = height_field[i_hf_x + 1, i_hf_y + 1]
+            if frac_x + frac_y <= 1.0:
+                heights[i_b_, i_p] = h00 + frac_x * (h10 - h00) + frac_y * (h01 - h00) + link_pos[2]
             else:
-                heights[i_b_, i_p] = h11 + (1.0 - frac_col) * (h10 - h11) + (1.0 - frac_row) * (h01 - h11) + link_pos[2]
+                heights[i_b_, i_p] = h11 + (1.0 - frac_y) * (h10 - h11) + (1.0 - frac_x) * (h01 - h11) + link_pos[2]
         else:
             heights[i_b_, i_p] = qd.math.nan
 
@@ -1026,48 +1010,3 @@ def kernel_set_drone_rpm(
                 local=True,
                 has_pos=False,
             )
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geom_friction(geoms_idx: qd.i32, friction: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction[geoms_idx] = friction
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geom_friction_torsional(geoms_idx: qd.i32, friction_torsional: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction_torsional[geoms_idx] = friction_torsional
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geom_friction_rolling(geoms_idx: qd.i32, friction_rolling: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction_rolling[geoms_idx] = friction_rolling
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geoms_friction(
-    geoms_idx: qd.types.ndarray(), friction: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()
-):
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g_ in range(geoms_idx.shape[0]):
-        dyn_info.geoms.friction[geoms_idx[i_g_]] = friction[i_g_]
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geoms_friction_torsional(
-    geoms_idx: qd.types.ndarray(),
-    friction_torsional: qd.types.ndarray(),
-    dyn_info: DynInfo,
-    rigid_config: qd.template(),
-):
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g_ in range(geoms_idx.shape[0]):
-        dyn_info.geoms.friction_torsional[geoms_idx[i_g_]] = friction_torsional[i_g_]
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_geoms_friction_rolling(
-    geoms_idx: qd.types.ndarray(), friction_rolling: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()
-):
-    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g_ in range(geoms_idx.shape[0]):
-        dyn_info.geoms.friction_rolling[geoms_idx[i_g_]] = friction_rolling[i_g_]

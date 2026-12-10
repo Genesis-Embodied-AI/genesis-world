@@ -14,6 +14,7 @@ import genesis.utils.sdf as sdf
 from genesis.engine.bvh import func_aabb_intersects_aabb, func_bvh_traverse
 from genesis.engine.render_context import Points, Shape
 from genesis.engine.solvers.rigid.data import DynInfo, DynState
+from genesis.engine.state_change import StateChange, TrackableMixin
 from genesis.options.sensors import (
     ElastomerTaxel as ElastomerTaxelSensorOptions,
     ProximityTaxel as ProximityTaxelOptions,
@@ -66,8 +67,6 @@ _ELASTOMER_RAYCAST_QUERY_DIST = 0.1
 if TYPE_CHECKING:
     from genesis.options.sensors import SensorOptions
     from genesis.utils.ring_buffer import TensorRingBuffer
-
-    from .sensor_manager import SensorManager
 
 
 def _n_sample_points_per_link(n_sample_points: int | list | tuple, n_links: int) -> list[int]:
@@ -208,9 +207,7 @@ def _sample_track_links_point_cloud_tensors(
                 # Fixed seed: the cache key already discriminates between meshes (vertices+faces hashed), so the same
                 # mesh always resolves to the same sample, which keeps tactile readings reproducible across
                 # build/reset cycles.
-                pts_np, nrm_np = sample_mesh_point_cloud(
-                    verts, faces, n_geom_pts, seed=0, use_cache=True, return_normals=True
-                )
+                pts_np, nrm_np = sample_mesh_point_cloud(verts, faces, n_geom_pts, seed=0, return_normals=True)
 
                 li = torch.full((pts_np.shape[0],), link_idx, dtype=gs.tc_int, device=gs.device)
                 link_idx_chunks.append(li)
@@ -403,8 +400,8 @@ def _kernel_point_cloud_proximity_taxel_bvh(
 
     for i_p, i_b in qd.ndrange(total_n_probes, n_batches):
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        s_pos, s_quat = func_sensor_link_pose(sensor_link_idx, i_b, dyn_state.links)
+        i_l_sensor = links_idx[i_s]
+        s_pos, s_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
 
         k_stiff = stiffness[i_s]
         k_shear = shear_coupling[i_s]
@@ -414,7 +411,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         cache_start = sensor_cache_start[i_s]
         _i_p = i_p - sensor_probe_start[i_s]
 
-        s_vel, s_ang, _, _, s_com = func_sensor_link_motion(sensor_link_idx, i_b, dyn_state.links)
+        s_vel, s_ang, _, _, s_com = func_sensor_link_motion(i_l_sensor, i_b, dyn_state.links)
 
         probe_local = func_vec3_at(i_p, probe_positions_local)
         probe_world = s_pos + gu.qd_transform_by_quat(probe_local, s_quat)
@@ -437,10 +434,10 @@ def _kernel_point_cloud_proximity_taxel_bvh(
         fv = qd.Matrix.zero(gs.qd_float, 2, 3)
         v_tax = s_vel + s_ang.cross(probe_world - s_com)
         for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
-            cda_o = dyn_state.links.cd_ang[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
+            cda_o = dyn_state.links.cd_ang[i_l_track, i_b]
             # The tree of the chunk lives in the frame of its tracked link
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             proximity_query.sums.pressure[i_p, i_b] = qd.Vector.zero(gs.qd_float, 2)
@@ -462,8 +459,8 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             # v_rel = v_0 + cda_o x (R d), so the sums of the pressure P and of P d give the sum of P v_rel. The spin
             # rate of the tracked link about the normal is common to the points of the chunk.
             v_0 = (
-                dyn_state.links.cd_vel[track_link_idx, i_b]
-                + cda_o.cross(probe_world - dyn_state.links.root_COM[track_link_idx, i_b])
+                dyn_state.links.cd_vel[i_l_track, i_b]
+                + cda_o.cross(probe_world - dyn_state.links.root_COM[i_l_track, i_b])
                 - v_tax
             )
             omega_c = (cda_o - s_ang).dot(a_w)
@@ -564,8 +561,8 @@ class PointCloudTactileSharedMetadata(ProbeSensorMetadataMixin, RigidSensorMetad
 class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointCloudTactileSharedMetadata](
     ProbeSensorMixin[PointCloudTactileSensorMetadataMixinT]
 ):
-    def __init__(self, options: "SensorOptions", idx: int, shared_context, shared_metadata, manager: "SensorManager"):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: "SensorOptions"):
+        super().__init__(options)
         # The tracked links the points of the sensor are on, the rank of the link of each point among them, the points
         # in the frame of their link, and whether each environment holds each point.
         self._debug_pc_links_idx: torch.Tensor | None = None
@@ -578,9 +575,13 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
         super().build()
 
         pc_start_row = self._shared_metadata.pc_pos_link.shape[0]
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
         idx_cat, pos_cat, nrm_cat, active_cat = _sample_track_links_point_cloud_tensors(
             self._shared_metadata.solver,
-            np.asarray(self._options.track_link_idx, dtype=gs.np_int),
+            np.asarray(tracked_links_idx, dtype=gs.np_int),
             self._options.n_sample_points,
             self._options.use_visual_mesh,
         )
@@ -614,7 +615,11 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
             self._shared_metadata.points = points
 
     def _update_probes_markers(
-        self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None, is_contact: torch.Tensor | None
+        self,
+        markers: tuple[Shape, ...],
+        envs_idx: torch.Tensor | None,
+        is_contact: torch.Tensor | None,
+        invalidated_by: dict[TrackableMixin, tuple[StateChange, ...]],
     ) -> tuple[Points, ...]:
         # The points of the point cloud of the tracked links follow the markers of the probes
         if markers:
@@ -632,6 +637,7 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
                 self._options.debug_point_cloud_radius,
                 self._options.debug_point_cloud_color,
                 is_active=torch.zeros_like(self._debug_pc_is_active),
+                invalidated_by={self._shared_metadata.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)},
             )
         solver = self._shared_metadata.solver
         links_pos = solver.get_links_pos(self._debug_pc_links_idx, envs_idx)
@@ -643,7 +649,7 @@ class PointCloudTactileSensorMixin[PointCloudTactileSensorMetadataMixinT: PointC
             links_quat[..., self._debug_pc_links_rank, :],
         )
         pc_is_active[envs_idx] = self._debug_pc_is_active[envs_idx]
-        return (*super()._update_probes_markers(markers[:-1], envs_idx, is_contact), pc_marker)
+        return (*super()._update_probes_markers(markers[:-1], envs_idx, is_contact, invalidated_by), pc_marker)
 
 
 class ProximityTaxelReturnType(NamedTuple):
@@ -682,10 +688,8 @@ class ProximityTaxelSensor(
     # Two channel groups: force xyz followed by torque xyz (probe-major within each group).
     _taxel_channel_groups: int = 2
 
-    def __init__(
-        self, options: ProximityTaxelOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: ProximityTaxelOptions):
+        super().__init__(options)
         # Resolve the grid frame for spatial crosstalk (flat pos/normals are already populated by the base mixins).
         self._setup_crosstalk_grid(options)
 
@@ -779,7 +783,14 @@ class ProximityTaxelSensor(
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         probes_slice = slice(self._probe_start_idx, self._probe_start_idx + self._n_probes)
         taxel_signal = self._shared_metadata.taxel_signal_buf[probes_slice, self._sanitize_envs_idx(envs_idx)]
-        return self._update_probes_markers(markers, envs_idx, is_contact=taxel_signal.T >= gs.EPS)
+        # The forces follow the configuration and the relative velocities
+        invalidated_by = {
+            self._shared_metadata.solver: (StateChange.GEOMETRY, StateChange.DYNAMICS),
+            self: (StateChange.MODEL,),
+        }
+        return self._update_probes_markers(
+            markers, envs_idx, is_contact=taxel_signal.T >= gs.EPS, invalidated_by=invalidated_by
+        )
 
 
 @qd.func
@@ -1059,9 +1070,9 @@ def _kernel_elastomer_probe_depth_bvh(
             probe_depth_buf[i_b, i_p] = gs.qd_float(0.0)
             continue
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos = dyn_state.links.pos[sensor_link_idx, i_b]
-        link_quat = dyn_state.links.quat[sensor_link_idx, i_b]
+        i_l_sensor = links_idx[i_s]
+        link_pos = dyn_state.links.pos[i_l_sensor, i_b]
+        link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_world = link_pos + gu.qd_transform_by_quat(func_vec3_at(i_p, probe_positions_local), link_quat)
         signed_dist, _geom, _normal = closest_query.closest(i_b, i_p, probe_world, max_query_dist)
         probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -signed_dist)
@@ -1096,9 +1107,9 @@ def _kernel_elastomer_probe_depth(
             probe_depth_buf[i_b, i_p] = gs.qd_float(0.0)
             continue
         i_s = probe_sensor_idx[i_p]
-        sensor_link_idx = links_idx[i_s]
-        link_pos = dyn_state.links.pos[sensor_link_idx, i_b]
-        link_quat = dyn_state.links.quat[sensor_link_idx, i_b]
+        i_l_sensor = links_idx[i_s]
+        link_pos = dyn_state.links.pos[i_l_sensor, i_b]
+        link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_local = func_vec3_at(i_p, probe_positions_local)
         probe_world = link_pos + gu.qd_transform_by_quat(probe_local, link_quat)
 
@@ -1321,9 +1332,9 @@ def _kernel_elastomer_surface_state(
                 is_any_active = True
         if is_any_active:
             query_margin = surface_query.elastomer_geoms.sensors_sd_exit[i_s] + aabb_margin
-            track_link_idx = bvh.chunk_link_idx[i_c]
-            track_pos = dyn_state.links.pos[track_link_idx, i_b]
-            track_quat = dyn_state.links.quat[track_link_idx, i_b]
+            i_l_track = bvh.chunk_link_idx[i_c]
+            track_pos = dyn_state.links.pos[i_l_track, i_b]
+            track_quat = dyn_state.links.quat[i_l_track, i_b]
             track_quat_inv = gu.qd_inv_quat(track_quat)
             query_min, query_max = gu.qd_transform_aabb(
                 world_min - query_margin,
@@ -1331,7 +1342,7 @@ def _kernel_elastomer_surface_state(
                 trans=-gu.qd_transform_by_quat(track_pos, track_quat_inv),
                 quat=track_quat_inv,
             )
-            sensor_link_idx = links_idx[i_s]
+            i_l_sensor = links_idx[i_s]
             i_root = bvh.trees.trees_root[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
@@ -1345,8 +1356,8 @@ def _kernel_elastomer_surface_state(
                     aabb_max=query_max,
                     track_pos=track_pos,
                     track_quat=track_quat,
-                    sensor_pos=dyn_state.links.pos[sensor_link_idx, i_b],
-                    sensor_quat=dyn_state.links.quat[sensor_link_idx, i_b],
+                    sensor_pos=dyn_state.links.pos[i_l_sensor, i_b],
+                    sensor_quat=dyn_state.links.quat[i_l_sensor, i_b],
                     radius=max_query_dist,
                 ),
                 bound=0.0,
@@ -1632,10 +1643,8 @@ class ElastomerTaxelSensor(
     RigidSensorMixin[ElastomerTaxelSensorMetadata],
     SimpleSensor[ElastomerTaxelSensorOptions, RaycastContext, ElastomerTaxelSensorMetadata],
 ):
-    def __init__(
-        self, options: ElastomerTaxelSensorOptions, idx: int, shared_context, shared_metadata, manager: "SensorManager"
-    ):
-        super().__init__(options, idx, shared_context, shared_metadata, manager)
+    def __init__(self, options: ElastomerTaxelSensorOptions):
+        super().__init__(options)
         # FFT-grid eligibility check (flat pos/normals are already populated by the base mixins). 2D layouts with
         # non-degenerate spacing use the FFT dilation path; strictly irregular grids still take that path with
         # averaged metadata and only emit a warning.
@@ -1664,13 +1673,13 @@ class ElastomerTaxelSensor(
 
         solver = self._shared_metadata.solver
         B = self._manager.n_envs_
-        if self._link is None:
+        if self.link is None:
             gs.raise_exception("ElastomerTaxel must be attached to a rigid link with collision geometry.")
         # The class-wide contact_depth_query backend is resolved by ContactDepthQuerySensorMixin.build.
 
         elastomer_geom_start_row = self._shared_metadata.elastomer_geom_idx.shape[0]
         elastomer_geom_idx, elastomer_geom_active_envs_mask = _collect_collision_geom_idx(
-            solver, np.asarray((self._link.idx,), dtype=gs.np_int)
+            solver, np.asarray((self.link_idx,), dtype=gs.np_int)
         )
         self._shared_metadata.elastomer_geom_idx = concat_with_tensor(
             self._shared_metadata.elastomer_geom_idx, elastomer_geom_idx, expand=(elastomer_geom_idx.shape[0],)
@@ -1687,7 +1696,11 @@ class ElastomerTaxelSensor(
             expand=(1,),
         )
 
-        track_link_idx = np.asarray(self._options.track_link_idx, dtype=gs.np_int)
+        with gs.indices.scope(self._shared_metadata.solver), gs.indices.scope(self.entity):
+            tracked_links_idx = tuple(
+                dict.fromkeys(link.idx for selector in self._options.track_link_idx for link in selector.resolve())
+            )
+        track_link_idx = np.asarray(tracked_links_idx, dtype=gs.np_int)
         geom_start_row = self._shared_metadata.track_geom_idx.shape[0]
         geom_idx, geom_active_envs_mask = _collect_collision_geom_idx(solver, track_link_idx)
         self._shared_metadata.track_geom_idx = concat_with_tensor(
@@ -2052,4 +2065,8 @@ class ElastomerTaxelSensor(
 
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[Shape, ...]:
         disp = self.read_ground_truth(envs_idx)
-        return self._update_probes_markers(markers, envs_idx, is_contact=torch.linalg.norm(disp, dim=-1) >= gs.EPS)
+        # The depths follow the configuration
+        invalidated_by = {self._shared_metadata.solver: (StateChange.GEOMETRY,), self: (StateChange.MODEL,)}
+        return self._update_probes_markers(
+            markers, envs_idx, is_contact=torch.linalg.norm(disp, dim=-1) >= gs.EPS, invalidated_by=invalidated_by
+        )

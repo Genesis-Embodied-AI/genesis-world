@@ -82,10 +82,11 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
             default_armature=0.0,
         ),
     )
-    sensor = scene.add_sensor(
+    sensor = pendulums.add_sensor(gs.sensors.JointTorque())
+    damped_sensor = pendulums.add_sensor(
         gs.sensors.JointTorque(
-            entity_idx=pendulums.idx,
-        ),
+            dofs_idx_local=gs.indices.Joint.named("j3", "j4"),
+        )
     )
     scene.build(n_envs=n_envs)
 
@@ -113,6 +114,7 @@ def test_joint_torque(joint_torque_pendulums, show_viewer, tol, n_envs):
 
         tau_s = sensor.read()
         tau_ctrl = pendulums.get_dofs_control_force()
+        assert_allclose(damped_sensor.read(), tau_s[..., 3:], tol=gs.EPS)
 
         # Newton ground truth: the sensor reads the physical effort reaching each link.
         tau_phys = effective_inertia * qacc_num + MASS * GRAVITY * LENGTH * torch.sin(theta_before)
@@ -162,11 +164,7 @@ def test_joint_torque_with_contact(joint_torque_contact_pendulum, show_viewer, t
             fixed=True,
         ),
     )
-    sensor = scene.add_sensor(
-        gs.sensors.JointTorque(
-            entity_idx=pendulum.idx,
-        ),
-    )
+    sensor = pendulum.add_sensor(gs.sensors.JointTorque())
     scene.build(n_envs=n_envs)
 
     # Start at 45 deg already touching the wall; positive torque keeps pressing into it.

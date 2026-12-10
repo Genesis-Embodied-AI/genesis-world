@@ -233,6 +233,71 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     # put) but does not match the clean 2-floor + 2-wall configuration the sphere case enforces.
 
 
+def test_smooth_primitive_rest_depth(show_viewer):
+    FLOOR_Z = 0.5
+    N_STEPS = 50
+
+    # A bump far from the geoms makes the floor non-convex. Each smooth primitive rests on it turned so that no vertex
+    # of its tessellation lies at its lowest point, the cylinder rolled about its axis, and a copy rests on the plane
+    # under the floor, close enough to the origin that single precision resolves their heights alike.
+    floor = trimesh.creation.box(extents=(4.0, 4.0, 0.2))
+    floor.apply_translation((0.0, 0.0, FLOOR_Z - 0.1))
+    bump = trimesh.creation.box(extents=(0.1, 0.1, 0.1))
+    bump.apply_translation((1.5, 1.5, FLOOR_Z + 0.05))
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -2.0, 1.2),
+            camera_lookat=(0.0, 0.0, 0.3),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    scene.add_entity(
+        gs.morphs.MeshSet(
+            files=(trimesh.util.concatenate([floor, bump]),),
+            decimate=False,
+            convexify=False,
+            fixed=True,
+        ),
+    )
+    entities = []
+    for z in (FLOOR_Z, 0.0):
+        sphere = scene.add_entity(
+            gs.morphs.Sphere(
+                pos=(0.0, 0.0, z + 0.1),
+                euler=(17.0, 23.0, 31.0),
+                radius=0.1,
+            ),
+        )
+        capsule = scene.add_entity(
+            gs.morphs.Capsule(
+                pos=(-0.8, 0.0, z + 0.03),
+                euler=(90.0, 77.0, 107.0),
+                height=0.2,
+                radius=0.03,
+            ),
+        )
+        cylinder = scene.add_entity(
+            gs.morphs.Cylinder(
+                pos=(0.8, 0.0, z + 0.05),
+                euler=(90.0, 11.0, 17.0),
+                height=0.2,
+                radius=0.05,
+            ),
+        )
+        entities.append((sphere, capsule, cylinder))
+    scene.build(n_envs=2)
+
+    for _ in range(N_STEPS):
+        scene.step()
+
+    # Each geom sinks into the floor as deep as into the plane, where its contact is exact
+    for entity_mesh, entity_plane in zip(*entities):
+        assert_allclose(entity_mesh.get_pos()[..., 2] - FLOOR_Z, entity_plane.get_pos()[..., 2], atol=2e-7)
+
+
 def test_tunneling(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -932,7 +997,7 @@ def test_many_objects_collision(convexify, show_viewer, tol):
     vmax_trace, wmax_trace, energy_trace = [], [], []
     for i in range(1600):
         # Slowing down the fall to ensure the first contact between thin pieces is shallow enough to avoid interlock
-        ratio = math.exp(-0.012 * i)
+        ratio = math.exp(-0.014 * i)
         scene.rigid_solver.set_dofs_damping(
             (*((0.5 * ratio,) * 3), *((0.02 * ratio,) * 3)) * len(objs),
             dofs_idx=slice(objs[0].dof_start, objs[-1].dof_end),

@@ -341,14 +341,19 @@ class RRT(PathPlanner):
             self._rrt_goal_reached_node_idx = qd.field(dtype=gs.qd_int, shape=(self._solver.n_envs_,))
             self._is_rrt_init = True
 
+    @qd.kernel
     def _reset_rrt_fields(self):
-        self._rrt_start_configuration.fill(0.0)
-        self._rrt_goal_configuration.fill(0.0)
-        self._rrt_node_info.parent_idx.fill(-1)
-        self._rrt_node_info.configuration.fill(0.0)
-        self._rrt_tree_size.fill(0)
-        self._rrt_is_active.fill(False)
-        self._rrt_goal_reached_node_idx.fill(-1)
+        for i_n, i_b in qd.ndrange(self._rrt_max_nodes, self._solver.n_envs_):
+            self._rrt_node_info[i_n, i_b].parent_idx = -1
+            for i_q in range(self._entity.n_qs):
+                self._rrt_node_info[i_n, i_b].configuration[i_q] = 0.0
+        for i_b in range(self._solver.n_envs_):
+            for i_q in range(self._entity.n_qs):
+                self._rrt_start_configuration[i_q, i_b] = 0.0
+                self._rrt_goal_configuration[i_q, i_b] = 0.0
+            self._rrt_tree_size[i_b] = 0
+            self._rrt_is_active[i_b] = False
+            self._rrt_goal_reached_node_idx[i_b] = -1
 
     @qd.kernel
     def _kernel_rrt_init(
@@ -685,15 +690,20 @@ class RRTConnect(PathPlanner):
             self._rrt_goal_reached_node_idx = qd.field(dtype=gs.qd_int, shape=(self._solver.n_envs_,))
             self._is_rrt_connect_init = True
 
+    @qd.kernel
     def _reset_rrt_connect_fields(self):
-        self._rrt_start_configuration.fill(0.0)
-        self._rrt_goal_configuration.fill(0.0)
-        self._rrt_node_info.parent_idx.fill(-1)
-        self._rrt_node_info.child_idx.fill(-1)
-        self._rrt_node_info.configuration.fill(0.0)
-        self._rrt_tree_size.fill(0)
-        self._rrt_is_active.fill(False)
-        self._rrt_goal_reached_node_idx.fill(-1)
+        for i_n, i_b in qd.ndrange(self._rrt_max_nodes, self._solver.n_envs_):
+            self._rrt_node_info[i_n, i_b].parent_idx = -1
+            self._rrt_node_info[i_n, i_b].child_idx = -1
+            for i_q in range(self._entity.n_qs):
+                self._rrt_node_info[i_n, i_b].configuration[i_q] = 0.0
+        for i_b in range(self._solver.n_envs_):
+            for i_q in range(self._entity.n_qs):
+                self._rrt_start_configuration[i_q, i_b] = 0.0
+                self._rrt_goal_configuration[i_q, i_b] = 0.0
+            self._rrt_tree_size[i_b] = 0
+            self._rrt_is_active[i_b] = False
+            self._rrt_goal_reached_node_idx[i_b] = -1
 
     @qd.kernel
     def _kernel_rrt_connect_init(

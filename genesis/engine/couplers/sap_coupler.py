@@ -1962,14 +1962,6 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             self.sap_data.errno,
         )
 
-    # ------------------------------------------------------------------------------------
-    # ----------------------------------- Properties -------------------------------------
-    # ------------------------------------------------------------------------------------
-    @property
-    def active_solvers(self):
-        """All the active solvers managed by the scene's simulator."""
-        return self.sim.active_solvers
-
 
 # ------------------------------------------------------------------------------------
 # ---------------------------------- Pressure fields ---------------------------------
@@ -2893,12 +2885,12 @@ def kernel_init_sap_solve(
             fem_state.elements_energy.energy[i_e, i_b] = energy
             fem_state.elements_energy.stress[i_e, i_b] = -fem_info.elements.V[i_e] * gradient
         func_accumulate_vertices(
-            envs_is_active=fem_state.envs_solve.is_active,
-            pcg_counter=pcg_counter,
-            fem_state=fem_state,
-            fem_info=fem_info,
-            vertex_constraints=vertex_constraints,
-            fem_config=fem_config,
+            fem_state.envs_solve.is_active,
+            pcg_counter,
+            fem_state,
+            fem_info,
+            vertex_constraints,
+            fem_config,
             gather_Ap=False,
             update_loop_flag=False,
         )
@@ -3120,8 +3112,11 @@ def func_compute_link_wrench(
         for k in qd.static(range(6)):
             wrench[k] = su.qd_block_sum(wrench[k])
         if qd.static(op == VertexDofOp.GRADIENT):
-            for k, l in qd.static(qd.ndrange(6, 6)):
-                hessian[k, l] = su.qd_block_sum(hessian[k, l])
+            for k in qd.static(range(6)):
+                for l in qd.static(range(k, 6)):
+                    hessian[k, l] = su.qd_block_sum(hessian[k, l])
+                    if qd.static(l > k):
+                        hessian[l, k] = hessian[k, l]
     if qd.static(op == VertexDofOp.GRADIENT):
         if i_lane == 0 and envs_is_active[i_b]:
             sap_state.constraint_order.links_wrench_hessian[i_l * N_SHARES + i_w, i_b] = hessian
@@ -3286,8 +3281,11 @@ def func_update_envs_active(
                                             if i_e_c == i_e:
                                                 A = A + H
                     if qd.static(N_LANES > 1):
-                        for k, l in qd.static(qd.ndrange(6, 6)):
-                            A[k, l] = su.qd_block_sum(A[k, l])
+                        for k in qd.static(range(6)):
+                            for l in qd.static(range(k, 6)):
+                                A[k, l] = su.qd_block_sum(A[k, l])
+                                if qd.static(l > k):
+                                    A[l, k] = A[k, l]
                     if i_lane == 0:
                         # The inertia of the rigid motions, from the moments of the vertices about x_ref
                         mass = sap_state.fem_coarse.mass[i_e, i_b]

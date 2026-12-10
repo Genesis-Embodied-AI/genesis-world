@@ -1,5 +1,5 @@
 from collections.abc import Iterator
-from enum import IntEnum, auto
+from enum import auto
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
 import numpy as np
@@ -11,7 +11,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.simt as su
-from genesis.engine.entities.fem_entity import FEMEntity
+from genesis.engine.entities.fem_entity import FEMEntity, FEMEntityDescription
 from genesis.engine.materials import FEM
 from genesis.engine.materials.FEM.elastic import (
     FEMModel,
@@ -34,11 +34,12 @@ from genesis.engine.materials.FEM.muscle import (
     func_muscle_stress,
 )
 from genesis.engine.render_context import (
+    ArrayRef,
     CONSTRAINT_COLOR,
     CONSTRAINT_LINE_RADIUS,
     CONSTRAINT_POINT_RADIUS,
-    ArrayRef,
     DynamicMesh,
+    DynamicTextures,
     Lines,
     MeshKey,
     Points,
@@ -88,7 +89,6 @@ from .base_solver import (
 )
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.base_entity import EntityDescription
     from genesis.engine.simulator import Simulator
 
 # The most clusters an entity splits into, which bounds the size of its coarse matrix, the fewest vertices a cluster
@@ -119,20 +119,6 @@ class FEMErrorCode(ErrorCode):
     """The error flags the finite element method (FEM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VERTEX_NAN = auto()
-
-
-class FEMSolveStage(IntEnum):
-    """The stages of the implicit solve that the host launches one by one (see 'FEMSolver._solve_on_host')."""
-
-    INIT_NEWTON = auto()
-    NEWTON_HEAD = auto()
-    PCG_ITER = auto()
-    INIT_LINESEARCH = auto()
-    LINESEARCH_ITER = auto()
-    SKIP_LINESEARCH = auto()
-    END_NEWTON = auto()
-    INIT_ADJOINT = auto()
-    SEED_ADJOINT = auto()
 
 
 VERTICES = Size("vertices")
@@ -169,8 +155,8 @@ class FEMVertices(Data, kind=DataKind.STATE, shape=(VERTICES, ENVS)):
     state once over (see 'kernel_copy_next_to_curr').
     """
 
-    pos: qd.Tensor = field((float, 3), grad=True)
-    vel: qd.Tensor = field((float, 3), grad=True)
+    pos: qd.Tensor = field((float, 3), grad=True, change=StateChange.GEOMETRY)
+    vel: qd.Tensor = field((float, 3), grad=True, change=StateChange.DYNAMICS)
     pos_next: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, grad=True)
     vel_next: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, grad=True)
 
@@ -199,7 +185,7 @@ class FEMElementsEnergy(Data, kind=DataKind.SCRATCH, shape=(ELEMENTS, ENVS)):
     stress: qd.Tensor = field((float, (3, 3)))
 
 
-class FEMElementsMaterial(Data, kind=DataKind.DERIVED, shape=(ELEMENTS, ENVS)):
+class FEMElementsMaterial(Data, kind=DataKind.SCRATCH, shape=(ELEMENTS, ENVS)):
     """
     The data the materials compute for each element from the deformation at the start of a substep.
 
@@ -404,7 +390,7 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     # constrained vertices or a cluster too small to rotate leave without inertia.
     coarse_pivot_rtol: qd.Tensor = field(float, shape=(), labels=IMPLICIT)
     # Whether some element was added with its vertices in the wrong order
-    has_inverted_elements: qd.Tensor = field(bool, shape=(), kind=DataKind.SCRATCH)
+    has_inverted_elements: qd.Tensor = field(bool, shape=(), kind=DataKind.INFO)
     # The vertices of the surface triangles, and the lumped mass of the surface at each one
     surface_vertices: qd.Tensor = field(int, shape=(SURFACE_VERTICES,))
     surface_vert_mass: qd.Tensor = field(float, shape=(SURFACE_VERTICES,))
@@ -524,6 +510,7 @@ class FEMData(Data):
                 vol_scale=solver._vol_scale,
                 rotation_atol=1e-10,
                 fiber_length_eps=1e-12,
+                has_inverted_elements=False,
             )
             if is_implicit:
                 info_values.update(
@@ -832,6 +819,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         self._build_gravity(self.fem_info.gravity)
 
         self._is_built = True
+        self.changelog.register_arrays(self.data)
 
         # The vertices that the entity spec fixes are held at their initial positions, as vertex constraints
         for entity in self._entities:
@@ -852,19 +840,21 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def add_entity(
         self,
         idx: int,
-        surface: Surface,
-        spec: "gs.entities.FEM",
-        desc: "EntityDescription | None" = None,
-    ) -> "FEMEntity":
+        surface: Surface | None,
+        spec: "gs.entities.FEM | None",
+        desc: FEMEntityDescription | None = None,
+    ) -> FEMEntity:
+        """Create an entity from its description, resolved from the entity spec and its surface when none is given."""
+        if desc is None:
+            desc = FEMEntityDescription.resolve(spec, surface)
         entity = FEMEntity(
             scene=self._sim.scene,
             solver=self,
-            surface=surface,
+            desc=desc,
             idx=idx,
             v_start=self.n_vertices,
             el_start=self.n_elements,
             s_start=self.n_surfaces,
-            spec=spec,
         )
         self._entities.append(entity)
         self._n_vertices += entity.n_vertices
@@ -930,19 +920,16 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             if not self._is_free_solve_skipped:
                 # The solve is reversed through the adjoint of its root, which spares reversing its iterations
                 with custom_backward(self._implicit_solve_grad):
-                    if self._requires_grad and gs.use_ndarray:
-                        self._solve_on_host(is_adjoint=False)
-                    else:
-                        loops = self.fem_state.solve_loops
-                        kernel_batch_solve(
-                            loops.newton_counter,
-                            loops.pcg_counter,
-                            loops.linesearch_counter,
-                            self.fem_state,
-                            self.fem_info,
-                            self.vertex_constraints,
-                            self.fem_config,
-                        )
+                    loops = self.fem_state.solve_loops
+                    kernel_batch_solve(
+                        loops.newton_counter,
+                        loops.pcg_counter,
+                        loops.linesearch_counter,
+                        self.fem_state,
+                        self.fem_info,
+                        self.vertex_constraints,
+                        self.fem_config,
+                    )
             kernel_setup_pos_vel(self.fem_state, self.fem_info)
         else:
             kernel_init_vel(self.fem_state)
@@ -973,53 +960,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         substep, which autodiff takes as constant and the closed-form reverse of the materials carries to the start
         positions instead. A constrained vertex has no force, so its target takes its adjoint plus the pull of lambda.
         """
-        if gs.use_ndarray:
-            self._solve_on_host(is_adjoint=True)
-        else:
-            args = (self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-            kernel_solve_adjoint(self.fem_state.solve_loops.pcg_counter, *args)
-        kernel_compute_implicit_force.grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-        kernel_material_data_grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
-
-    def _solve_on_host(self, is_adjoint: bool) -> None:
-        # FIXME: quadrants#946 - a graph refuses ndarrays owning a gradient, so the loops of 'kernel_batch_solve' run
-        # on the host for such scenes, reading the flag of each loop after every iteration.
-        loops = self.fem_state.solve_loops
-        args = (
-            loops.newton_counter,
-            loops.pcg_counter,
-            loops.linesearch_counter,
+        kernel_solve_adjoint(
+            self.fem_state.solve_loops.pcg_counter,
             self.fem_state,
             self.fem_info,
             self.vertex_constraints,
             self.fem_config,
         )
-        # The stages go as native ints, since a template argument other than a native scalar is weakly referenced
-        if not is_adjoint:
-            kernel_solve_stage(*args, stage=int(FEMSolveStage.INIT_NEWTON))
-        # Each loop runs its body once before testing its flag, as a graph do-while does
-        n_newton_iterations = 1 if is_adjoint else max(self._n_newton_iterations, 1)
-        for i_newton in range(n_newton_iterations):
-            stage = FEMSolveStage.INIT_ADJOINT if is_adjoint else FEMSolveStage.NEWTON_HEAD
-            kernel_solve_stage(*args, stage=int(stage))
-            is_looping = True
-            while is_looping:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.PCG_ITER))
-                is_looping = not self.fem_config.is_pcg_solved_per_env_block and qd_to_numpy(loops.pcg_counter)
-            if is_adjoint:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.SEED_ADJOINT))
-            elif self.fem_config.has_linesearch:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.INIT_LINESEARCH))
-                is_looping = True
-                while is_looping:
-                    kernel_solve_stage(*args, stage=int(FEMSolveStage.LINESEARCH_ITER))
-                    is_looping = qd_to_numpy(loops.linesearch_counter)
-            else:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.SKIP_LINESEARCH))
-            if not is_adjoint:
-                kernel_solve_stage(*args, stage=int(FEMSolveStage.END_NEWTON))
-                if i_newton + 1 < n_newton_iterations and not qd_to_numpy(loops.newton_counter):
-                    break
+        kernel_compute_implicit_force.grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
+        kernel_material_data_grad(self.fem_state, self.fem_info, self.vertex_constraints, self.fem_config)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- gradient ---------------------------------------
@@ -1038,7 +987,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     # ------------------------------------------------------------------------------------
 
     @gs.assert_built
-    @mutates(StateChange.GEOMETRY)
+    @mutates
     def set_verts_pos(self, poss, verts_idx=None, envs_idx=None):
         """
         Set the position of some vertices.
@@ -1059,18 +1008,18 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def get_verts_pos(self, verts_idx=None, envs_idx=None):
+    def get_verts_pos(self, verts_idx=None, envs_idx=None, *, copy: bool | None = True):
         """Get the position of some vertices, the same in every environment (see 'set_verts_pos')."""
-        tensor = self._read_data(self.fem_state.vertices.pos, envs_idx, verts_idx, copy=True)
+        tensor = self._read_data(self.fem_state.vertices.pos, envs_idx, verts_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
-    def get_verts_vel(self, verts_idx=None, envs_idx=None):
+    def get_verts_vel(self, verts_idx=None, envs_idx=None, *, copy: bool | None = True):
         """Get the velocity of some vertices, the same in every environment (see 'set_verts_pos')."""
-        tensor = self._read_data(self.fem_state.vertices.vel, envs_idx, verts_idx, copy=True)
+        tensor = self._read_data(self.fem_state.vertices.vel, envs_idx, verts_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
     @gs.assert_built
-    @mutates(StateChange.DYNAMICS)
+    @mutates
     def set_verts_vel(self, vels, verts_idx=None, envs_idx=None):
         """Set the velocity of some vertices (see 'set_verts_pos')."""
         self._write_data(
@@ -1080,7 +1029,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             torch.mps.synchronize()
 
     @gs.assert_built
-    @mutates()
+    @mutates
     def set_elements_actu(self, actus, elements_idx=None, envs_idx=None, *, n_groups=1):
         """
         Set the actuation of some elements, each element taking the actuation of its muscle group.
@@ -1103,7 +1052,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             elements_idx, envs_idx, actus, self.fem_info.elements.muscle_group, self.fem_state.elements.actu
         )
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_elements_muscle_group(self, muscle_group, elements_idx=None):
         """Set the muscle group of some elements, shared by every environment."""
         self._write_data(
@@ -1118,7 +1067,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_elements_muscle_direction(self, muscle_direction, elements_idx=None):
         """Set the unit direction of the muscle fibers of some elements, shared by every environment."""
         self._write_data(
@@ -1133,12 +1082,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if gs.use_zerocopy and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def get_elements_el2v(self, elements_idx=None):
+    def get_elements_el2v(self, elements_idx=None, *, copy: bool | None = True):
         """Get the global index of the four vertices of some elements."""
-        return self._read_data(self.fem_info.elements.el2v, None, elements_idx, copy=True, is_batched=False)
+        return self._read_data(self.fem_info.elements.el2v, None, elements_idx, copy=copy, is_batched=False)
 
     @gs.assert_built
-    @mutates(StateChange.MODEL)
+    @mutates
     def set_vertex_constraints(
         self,
         verts_idx: IndexType | None = None,
@@ -1224,7 +1173,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             is_soft_constraint,
         )
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def update_constraint_targets(self, target_poss, verts_idx=None, envs_idx=None):
         """Update the target position of some constrained vertices (see 'set_vertex_constraints')."""
         if target_poss is None:
@@ -1234,7 +1183,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
         kernel_update_constraint_targets(verts_idx, envs_idx, target_poss, self.vertex_constraints)
 
-    @mutates(StateChange.MODEL)
+    @mutates
     def remove_vertex_constraints(self, verts_idx=None, envs_idx=None):
         """Remove the constraints of some vertices (see 'set_vertex_constraints'), of all of them if None."""
         _, verts_idx, envs_idx = self._sanitize_io_variables(
@@ -1303,11 +1252,12 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
     """
 
     debug_vis_modes = gs.entities.FEM._debug_vis_modes
-    # The vertex constraints are part of the model
-    stale_on = frozenset((StateChange.GEOMETRY, StateChange.MODEL))
 
     def build(self) -> None:
         solver = self.owner
+        self.dynamic_textures = DynamicTextures(
+            [(vgeom.vmesh, entity, vgeom) for entity in solver.entities for vgeom in entity.vgeoms], solver.n_envs
+        )
         # Every mesh views the simulated vertices of the whole solver, so that a renderer reads them once for all
         verts_pos = ArrayRef(solver.fem_state.vertices.pos)
         shapes = []
@@ -1316,7 +1266,16 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
             is_pinned = entity.surface.vis_mode is not None
             vgeoms_roles = ShapeRoles.of(entity.idx, is_looks=not is_pinned, is_debug=False)
             meshes = [
-                (vgeom.vmesh.faces, vgeom.surface, vgeom.uvs, vgeom.seg_keys, vgeom.sim_verts_idx, vgeoms_roles, ())
+                (
+                    vgeom.vmesh.faces,
+                    vgeom.surface,
+                    vgeom.uvs,
+                    vgeom.seg_keys,
+                    vgeom.sim_verts_idx,
+                    vgeoms_roles,
+                    (),
+                    self.dynamic_textures.get(vgeom.vmesh),
+                )
                 for vgeom in entity.vgeoms
             ]
             # The surface of the tetrahedra follows the visual geoms in the segmentation keys of the entity
@@ -1324,9 +1283,18 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
             tets_roles = ShapeRoles.of(entity.idx, is_looks=is_pinned, is_debug=True)
             tets_verts_idx = np.arange(entity.n_vertices)
             meshes.append(
-                (entity.surface_triangles, entity.surface, None, tets_seg_keys, tets_verts_idx, tets_roles, ("tet",))
+                (
+                    entity.surface_triangles,
+                    entity.surface,
+                    None,
+                    tets_seg_keys,
+                    tets_verts_idx,
+                    tets_roles,
+                    ("tet",),
+                    (),
+                )
             )
-            for faces, surface, uvs, seg_keys, verts_idx, roles, views in meshes:
+            for faces, surface, uvs, seg_keys, verts_idx, roles, views, textures in meshes:
                 shapes.append(
                     DynamicMesh(
                         faces,
@@ -1335,11 +1303,17 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                         uvs,
                         seg_keys,
                         verts_idx=entity.v_start + verts_idx,
+                        textures=textures,
                         roles=roles,
                         _views=frozenset(views),
+                        invalidated_by={solver: (StateChange.GEOMETRY,)},
                     )
                 )
         self._shapes = tuple(shapes)
+        # The points at the constrained vertices and the lines to their targets, made as they are first drawn
+        self._constraints_markers: tuple[Points, Lines] | None = None
+        # The changes of the solver since the markers were last drawn
+        self._constraints_tracker = solver.changelog.track()
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
         return select_view_shapes(self._shapes, view)
@@ -1349,23 +1323,39 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         solver = self.owner
         if not solver.options.vis.constraints:
             return ()
-        constraint = solver.get_vertices_constraint(envs_idx)
-        verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
-        if len(verts_idx) == 0:
-            return ()
-        verts_pos = qd_to_torch(solver.fem_state.vertices.pos, envs_idx, verts_idx, transpose=True)
-        has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
-        verts_target_pos = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
-        return (
-            Points(
-                verts_pos,
-                CONSTRAINT_POINT_RADIUS,
-                CONSTRAINT_COLOR,
-                is_active=constraint.is_constrained[:, verts_idx],
-                envs_idx=envs_idx,
-            ),
-            Lines(verts_pos, verts_target_pos, CONSTRAINT_LINE_RADIUS, CONSTRAINT_COLOR, envs_idx=envs_idx),
-        )
+        if self._constraints_markers is None:
+            pos = torch.zeros((solver.n_envs_, 0, 3), dtype=gs.tc_float, device=gs.device)
+            is_active = torch.zeros(pos.shape[:-1], dtype=gs.tc_bool, device=gs.device)
+            invalidated_by = {solver: (StateChange.GEOMETRY, StateChange.MODEL)}
+            self._constraints_markers = (
+                Points(
+                    pos, CONSTRAINT_POINT_RADIUS, CONSTRAINT_COLOR, is_active=is_active, invalidated_by=invalidated_by
+                ),
+                Lines(
+                    pos.clone(),
+                    pos.clone(),
+                    CONSTRAINT_LINE_RADIUS,
+                    CONSTRAINT_COLOR,
+                    is_active=is_active.clone(),
+                    invalidated_by=invalidated_by,
+                ),
+            )
+        points_marker, lines_marker = self._constraints_markers
+        # The constraints are drawn anew once the solver changed, for every environment at once
+        if self._constraints_tracker.pull() is not None:
+            constraint = solver.get_vertices_constraint()
+            verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
+            points_marker = self.resize_marker(points_marker, len(verts_idx))
+            lines_marker = self.resize_marker(lines_marker, len(verts_idx))
+            self._constraints_markers = (points_marker, lines_marker)
+            if len(verts_idx) > 0:
+                verts_pos = qd_to_torch(solver.fem_state.vertices.pos, None, verts_idx, transpose=True)
+                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
+                points_marker.pos[:] = verts_pos
+                points_marker.is_active[:] = constraint.is_constrained[:, verts_idx]
+                lines_marker.start[:] = verts_pos
+                lines_marker.end[:] = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
+        return self._constraints_markers
 
 
 # ------------------------------------------------------------------------------------
@@ -2005,28 +1995,23 @@ def func_build_coarse(
                     if not is_free[i_k]:
                         force_k = qd.Vector.zero(gs.qd_float, 3)
                     torque_k = d[:, i_k].cross(force_k)
-                    for j_c in qd.static(range(fem_config.max_entity_clusters)):
-                        if i_c_k - i_c_start == j_c:
-                            for i_x in qd.static(range(3)):
-                                column[6 * j_c + i_x] = column[6 * j_c + i_x] + force_k[i_x]
-                                column[6 * j_c + 3 + i_x] = column[6 * j_c + 3 + i_x] + torque_k[i_x]
+                    j_c = i_c_k - i_c_start
+                    for i_x in qd.static(range(3)):
+                        column[6 * j_c + i_x] = column[6 * j_c + i_x] + force_k[i_x]
+                        column[6 * j_c + 3 + i_x] = column[6 * j_c + 3 + i_x] + torque_k[i_x]
         if qd.static(not is_serial):
-            for i_r in qd.static(range(n_rows_max)):
+            for i_r in range(n_rows):
                 column[i_r] = su.qd_block_sum(column[i_r])
         if i_lane == 0:
             i_d = 6 * (i_c - i_c_start) + i_a
-            diag = gs.qd_float(0.0)
-            for i_r in qd.static(range(n_rows_max)):
-                if i_r == i_d:
-                    diag = column[i_r]
+            diag = column[i_d]
             scale = gs.qd_float(0.0)
             if diag > 0.0:
                 scale = 1.0 / qd.sqrt(diag)
             fem_state.coarse_solve.scale[6 * i_c + i_a, i_b] = scale
             i_entry = fem_info.coarse_entities_entry_start[i_ent] + i_d * n_rows
-            for i_r in qd.static(range(n_rows_max)):
-                if i_r < n_rows:
-                    fem_state.coarse_solve.matrix[i_entry + i_r, i_b] = qd.cast(scale * column[i_r], qd.f32)
+            for i_r in range(n_rows):
+                fem_state.coarse_solve.matrix[i_entry + i_r, i_b] = qd.cast(scale * column[i_r], qd.f32)
 
     # The elimination of the matrix of each entity in the shared memory of a block on GPU, a local matrix on CPU (see
     # 'func_coarse_eliminate')
@@ -2560,12 +2545,12 @@ def func_pcg_iter(
     n_threads = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
 
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_pcg_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_pcg_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=True,
         update_loop_flag=True,
     )
@@ -2620,7 +2605,7 @@ def func_pcg_solve_per_env_block(
             for i_item_ in range((n_vertices * n_lanes + BLOCK_DIM - 1) // BLOCK_DIM):
                 i_item = i_item_ * BLOCK_DIM + i_t
                 func_accumulate_vertex(
-                    i_b=i_b,
+                    i_b,
                     i_v=i_item // n_lanes,
                     i_lane=i_item % n_lanes,
                     envs_is_active=fem_state.envs_solve.is_pcg_active,
@@ -2868,12 +2853,12 @@ def func_newton_head(
             fem_state.elements_energy.energy[i_e, i_b] = energy
             fem_state.elements_energy.stress[i_e, i_b] = -fem_info.elements.V[i_e] * gradient
     func_accumulate_vertices(
-        envs_is_active=fem_state.envs_solve.is_active,
-        pcg_counter=pcg_counter,
-        fem_state=fem_state,
-        fem_info=fem_info,
-        vertex_constraints=vertex_constraints,
-        fem_config=fem_config,
+        fem_state.envs_solve.is_active,
+        pcg_counter,
+        fem_state,
+        fem_info,
+        vertex_constraints,
+        fem_config,
         gather_Ap=False,
         update_loop_flag=False,
     )
@@ -2934,48 +2919,6 @@ def kernel_solve_adjoint(
     func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
     func_pcg_solve(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
     func_seed_force_adjoint(fem_state)
-
-
-@qd.kernel(fastcache=True)
-def kernel_solve_stage(
-    newton_counter: qd.types.ndarray(qd.i32, ndim=0),
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
-    linesearch_counter: qd.types.ndarray(qd.i32, ndim=0),
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    vertex_constraints: FEMVertexConstraints,
-    fem_config: qd.template(),
-    stage: qd.template(),
-):
-    """
-    Run a stage of the implicit solve of a substep, or of its adjoint solve (see 'FEMSolver._solve_on_host').
-
-    The adjoint solve seeds the adjoint of the forces with its solution (see '_implicit_solve_grad').
-    """
-    if qd.static(stage == FEMSolveStage.INIT_NEWTON):
-        func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-        fem_state.solve_loops.n_newton_left[()] = fem_info.n_newton_iterations[None]
-    if qd.static(stage == FEMSolveStage.END_NEWTON):
-        func_end_newton(newton_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.NEWTON_HEAD):
-        func_newton_head(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-    if qd.static(stage == FEMSolveStage.INIT_ADJOINT):
-        func_activate_envs(fem_state)
-        func_build_coarse(fem_state, fem_info, vertex_constraints, fem_config)
-        func_init_pcg(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config, is_adjoint=True)
-    if qd.static(stage == FEMSolveStage.PCG_ITER):
-        if qd.static(fem_config.is_pcg_solved_per_env_block):
-            func_pcg_solve_per_env_block(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-        else:
-            func_pcg_iter(pcg_counter, fem_state, fem_info, vertex_constraints, fem_config)
-    if qd.static(stage == FEMSolveStage.SEED_ADJOINT):
-        func_seed_force_adjoint(fem_state)
-    if qd.static(stage == FEMSolveStage.INIT_LINESEARCH):
-        func_init_linesearch(linesearch_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.LINESEARCH_ITER):
-        func_linesearch_iter(linesearch_counter, fem_state, fem_info, fem_config)
-    if qd.static(stage == FEMSolveStage.SKIP_LINESEARCH):
-        func_skip_linesearch(fem_state, fem_info)
 
 
 @qd.kernel(fastcache=True)
@@ -3218,7 +3161,7 @@ def kernel_clear_vertex_constraints(vertex_constraints: FEMVertexConstraints):
 def kernel_set_vertex_constraints(
     verts_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    link_idx: int,
+    i_l: int,
     stiffness: float,
     target_poss: qd.types.ndarray(),
     link_init_pos: qd.types.ndarray(),
@@ -3248,7 +3191,7 @@ def kernel_set_vertex_constraints(
                     vertex_constraints.vertex_idx[i_s, i_b] = i_v
                 vertex_constraints.is_soft_constraint[i_s, i_b] = is_soft_constraint
                 vertex_constraints.stiffness[i_s, i_b] = stiffness
-                vertex_constraints.link_idx[i_s, i_b] = link_idx
+                vertex_constraints.link_idx[i_s, i_b] = i_l
                 vertex_constraints.target_pos[i_s, i_b] = qd.Vector(
                     [target_poss[i_b_, i_v_, 0], target_poss[i_b_, i_v_, 1], target_poss[i_b_, i_v_, 2]]
                 )

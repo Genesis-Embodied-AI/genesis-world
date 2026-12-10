@@ -19,11 +19,13 @@ import genesis.utils.particle as pu
 import genesis.utils.point_cloud as pc
 from genesis.constants import GLTF_FORMATS, MESH_FORMATS
 from genesis.options.surfaces import Surface
+from genesis.options.textures import Texture
 from genesis.repr_base import RBC
 from genesis.typing import Matrix3x3Type, Vec3FType
 from genesis.utils import serialization
 from genesis.utils.cache import OwnedCache, get_gsd_path, get_hashkey
 from genesis.utils.misc import redirect_libc_stderr
+from genesis.utils.warnings import warn_once
 
 if TYPE_CHECKING:
     from genesis.engine.entities.rigid_entity.description import SignedDistanceFieldDescription
@@ -135,6 +137,9 @@ class Mesh(RBC, serialization.SerializationMixin):
         the original geometry if necessary. 8 does what needs to be done at all costs. Default to 0.
     metadata : dict
         The metadata of the mesh.
+    asset_textures : AssetTextures | None
+        The textures the asset gives the maps of the mesh, which the variants left to None of the dynamic textures of
+        its surface show, at construction and whenever a surface is set. None for a mesh made without an asset.
     """
 
     def __init__(
@@ -149,10 +154,12 @@ class Mesh(RBC, serialization.SerializationMixin):
         decimate_aggressiveness=0,
         metadata=None,
         is_mesh_zup: bool = True,
+        asset_textures: mu.AssetTextures | None = None,
     ):
         self._uid = gs.UID()
         self._mesh = mesh  # .copy() FIXME: For some reason forcing copy is causing some tests to fails...
         self._surface: Surface | None = None
+        self._asset_textures = asset_textures
         if uvs is not None:
             uvs = uvs.astype(gs.np_float, copy=False)
         self._uvs = uvs
@@ -268,7 +275,10 @@ class Mesh(RBC, serialization.SerializationMixin):
 
         verts, faces = remeshed
         self._mesh = trimesh.Trimesh(vertices=verts, faces=faces)
+        # The remeshed vertices carry no uvs, and their visual follows the default surface, as for a mesh loaded back
+        self._uvs = None
         self.clear_visuals()
+        self._mesh.visual = mu.surface_uvs_to_trimesh_visual(self._surface, None, len(verts))
 
     def tetrahedralize(self, tet_cfg):
         """
@@ -294,7 +304,6 @@ class Mesh(RBC, serialization.SerializationMixin):
         *,
         n_candidates: int | None = None,
         seed: int | None = None,
-        use_cache: bool = True,
         return_normals: bool = False,
     ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """
@@ -308,7 +317,6 @@ class Mesh(RBC, serialization.SerializationMixin):
             n_points,
             n_candidates=n_candidates,
             seed=seed,
-            use_cache=use_cache,
             return_normals=return_normals,
         )
 
@@ -430,6 +438,7 @@ class Mesh(RBC, serialization.SerializationMixin):
             surface=self._surface.model_copy(),
             uvs=self._uvs.copy() if self._uvs is not None else None,
             metadata=self._metadata.copy(),
+            asset_textures=self._asset_textures,
         )
 
     @classmethod
@@ -445,6 +454,7 @@ class Mesh(RBC, serialization.SerializationMixin):
         surface=None,
         is_mesh_zup=True,
         share_arrays=False,
+        asset_textures: mu.AssetTextures | None = None,
     ):
         """
         Create a genesis.Mesh from a trimesh.Trimesh object.
@@ -453,6 +463,9 @@ class Mesh(RBC, serialization.SerializationMixin):
         its own, so that the meshes built from one trimesh share its geometry. Sharing requires that nothing writes into
         those arrays in place, which holds for a trimesh that Genesis alone holds, transforms replacing the arrays they
         change.
+
+        'asset_textures' are the textures the asset gives the maps of the mesh (see 'Mesh'), or else those the visual
+        of the trimesh gives.
         """
         if surface is None:
             surface = gs.surfaces.Default()
@@ -513,7 +526,13 @@ class Mesh(RBC, serialization.SerializationMixin):
                         color_factor = tuple(np.array(material.diffuse, dtype=np.float32) / 255.0)
 
                     if material.glossiness is not None:
-                        roughness_factor = (mu.glossiness_to_roughness(material.glossiness),)
+                        # The shininess of a material lies in [0, 1000], which some exporters ignore
+                        glossiness = material.glossiness
+                        if glossiness < 0.0:
+                            mesh_descr = f" of '{metadata['mesh_path']}'" if "mesh_path" in metadata else ""
+                            warn_once(cls, f"The material{mesh_descr} holds a negative shininess, read as 0.")
+                            glossiness = 0.0
+                        roughness_factor = (mu.glossiness_to_roughness(glossiness),)
 
                     opacity = float(material.kwargs.get("d", [1.0])[0])
                     if opacity < 1.0:
@@ -528,10 +547,11 @@ class Mesh(RBC, serialization.SerializationMixin):
                 color_factor = tuple(np.array(visual.main_color, dtype=np.float32) / 255.0)
         elif isinstance(surface.texture, gs.textures.ColorTexture):
             color_factor = surface.texture.color
-        elif (isinstance(visual, trimesh.visual.color.ColorVisuals) and visual.defined) or (
-            isinstance(visual, trimesh.visual.color.VertexColor) and visual.vertex_colors.size > 0
+        elif surface.texture is None and (
+            (isinstance(visual, trimesh.visual.color.ColorVisuals) and visual.defined)
+            or (isinstance(visual, trimesh.visual.color.VertexColor) and visual.vertex_colors.size > 0)
         ):
-            # Color is already vertex-based. It is not only necessary to create a new visual.
+            # Color is already vertex-based, and the surface gives no texture of its own to draw instead
             must_update_surface = False
         else:
             # use white color as default
@@ -553,6 +573,8 @@ class Mesh(RBC, serialization.SerializationMixin):
                         texture.image_array.flags.writeable = False
             color_texture, opacity_texture = color_textures
             roughness_texture = mu.create_texture(None, roughness_factor, "linear")
+            if asset_textures is None:
+                asset_textures = mu.AssetTextures(color=color_texture, emission=None, opacity=opacity_texture)
 
             surface.update_texture(
                 color_texture=color_texture,
@@ -574,6 +596,7 @@ class Mesh(RBC, serialization.SerializationMixin):
             decimate_aggressiveness=decimate_aggressiveness,
             metadata=metadata,
             is_mesh_zup=is_mesh_zup,
+            asset_textures=asset_textures,
         )
         if color_textures_key is not None:
             _COLOR_TEXTURES_CACHE.own(gs_mesh, color_textures_key, color_textures)
@@ -581,7 +604,16 @@ class Mesh(RBC, serialization.SerializationMixin):
 
     @classmethod
     def from_attrs(
-        cls, verts, faces, normals=None, surface=None, uvs=None, scale=None, metadata=None, is_mesh_zup=True
+        cls,
+        verts,
+        faces,
+        normals=None,
+        surface=None,
+        uvs=None,
+        scale=None,
+        metadata=None,
+        is_mesh_zup=True,
+        asset_textures: mu.AssetTextures | None = None,
     ):
         """
         Create a genesis.Mesh from mesh attributes including vertices, faces, and normals.
@@ -608,10 +640,11 @@ class Mesh(RBC, serialization.SerializationMixin):
             scale=scale,
             metadata=metadata,
             is_mesh_zup=is_mesh_zup,
+            asset_textures=asset_textures,
         )
 
     @classmethod
-    def from_morph_surface(cls, morph, surface=None) -> "list[gs.Mesh]":
+    def from_morph_surface(cls, morph: "gs.morphs.Morph", surface: Surface | None = None) -> "list[gs.Mesh]":
         """
         Create genesis.Mesh objects from morph and surface options.
 
@@ -636,14 +669,19 @@ class Mesh(RBC, serialization.SerializationMixin):
 
             return meshes
 
-        if isinstance(morph, gs.options.morphs.Box):
-            tmesh = mu.create_box(extents=morph.size)
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_sphere(radius=morph.radius)
-        else:
-            gs.raise_exception(f"Morph {morph} not supported by this method.")
+        match morph:
+            case gs.options.morphs.Box():
+                tmesh = mu.create_box(extents=morph.size)
+            case gs.options.morphs.Cylinder():
+                tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+            case gs.options.morphs.Sphere():
+                tmesh = mu.create_ellipsoid(radii=morph.radius)
+            case gs.options.morphs.Capsule():
+                tmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
+            case gs.options.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+            case _:
+                gs.raise_exception(f"Morph {morph} not supported by this method.")
 
         return [cls.from_trimesh(tmesh, surface=surface)]
 
@@ -661,7 +699,8 @@ class Mesh(RBC, serialization.SerializationMixin):
         """Replace the surface of the mesh, the textures the given surface leaves unset keeping their current images.
 
         Every other field takes the value of the given surface, its defaults included, so a surface of another type
-        renders as that type does. A mesh being made takes the surface as given, and keeps the visual of its asset.
+        renders as that type does. The variants of a dynamic texture of the given surface left to None show the
+        textures the asset gives the mesh. A mesh being made takes the surface as given, and keeps its asset visual.
         """
         if self._surface is None:
             # The meshes of an asset share its surface, so that the images of its textures are held once
@@ -684,6 +723,11 @@ class Mesh(RBC, serialization.SerializationMixin):
                     fields[name] = value
             self._surface = type(surface)(**fields).model_copy(update=shortcuts)
             self.update_trimesh_visual()
+        if self._uvs is None and any(
+            isinstance(texture, gs.textures.DynamicTexture)
+            for texture in (self._surface.texture, self._surface.emission)
+        ):
+            gs.raise_exception("A dynamic texture requires a mesh with texture coordinates, which this mesh lacks.")
         if self._surface.requires_uv and self._uvs is None:
             if "mesh_path" in self._metadata:
                 gs.logger.warning(
@@ -805,6 +849,14 @@ class Mesh(RBC, serialization.SerializationMixin):
         return self._surface
 
     @property
+    def asset_textures(self) -> "mu.AssetTextures | None":
+        """The textures the asset gives the maps of the mesh, which the variants of a dynamic texture left to None show.
+
+        None for a mesh of no asset.
+        """
+        return self._asset_textures
+
+    @property
     def uvs(self) -> "np.typing.NDArray | None":
         """The uvs of the mesh, None when its surface samples no texture."""
         # The asset uvs stay held, since a surface sampling a texture may replace the current one (see 'set_surface')
@@ -830,11 +882,15 @@ class Mesh(RBC, serialization.SerializationMixin):
         A mesh is written this way rather than through its fields because construction convexifies, decimates and
         rescales it: what a file carries is the geometry as it now stands, so reading one back processes nothing.
         """
+        asset_textures = None
+        if self._asset_textures is not None:
+            asset_textures = [exporting.value(texture, Texture | None) for texture in self._asset_textures]
         return {
             "geometry": exporting.value(self.trimesh, trimesh.Trimesh),
             "uvs": None if self.uvs is None else exporting.array(self.uvs),
             "surface": exporting.value(self.surface, Surface),
             "metadata": exporting.value(self.metadata, Any),
+            "asset_textures": asset_textures,
         }
 
     @classmethod
@@ -851,6 +907,9 @@ class Mesh(RBC, serialization.SerializationMixin):
             uvs=None if raw["uvs"] is None else loading.array(raw["uvs"]),
             # The metadata says what was already done to the geometry, so it is handed back rather than acted on again
             metadata=loading.value(raw["metadata"], Any),
+            asset_textures=None
+            if raw["asset_textures"] is None
+            else mu.AssetTextures(*(loading.value(texture, Texture | None) for texture in raw["asset_textures"])),
         )
         # Construction derives the visual from the surface and the uvs unless the mesh states vertex colours, which are
         # the only visual a file carries (see '_exported_geometry'), so a textured mesh gets its visual back this way.
@@ -890,58 +949,58 @@ def _get_sdf_grid(
                 "very long time (>10min) and require large RAM allocation (>20Gb). Please either enable convexify "
                 "or decimation. (see FileMorph options)"
             )
-        with gs.logger.timer(f"Preprocessing SDF of mesh ~<{gsd_path}>~."):
-            lower = verts.min(axis=0)
-            upper = verts.max(axis=0)
-            center = (upper + lower) / 2.0
+        gs.logger.info(f"Preprocessing SDF of mesh ~<{gsd_path}>~.")
+        lower = verts.min(axis=0)
+        upper = verts.max(axis=0)
+        center = (upper + lower) / 2.0
 
-            # The grid spans 'res - 1' cells from the center of its lower node to the center of its upper one
-            grid_size = (n_nodes - 1) * cell_size
-            voxel_lower = center - grid_size / 2.0
-            voxel_upper = center + grid_size / 2.0
-            X, Y, Z = np.meshgrid(
-                *(np.linspace(voxel_lower[i], voxel_upper[i], n_nodes[i]) for i in range(3)), indexing="ij"
+        # The grid spans 'res - 1' cells from the center of its lower node to the center of its upper one
+        grid_size = (n_nodes - 1) * cell_size
+        voxel_lower = center - grid_size / 2.0
+        voxel_upper = center + grid_size / 2.0
+        X, Y, Z = np.meshgrid(
+            *(np.linspace(voxel_lower[i], voxel_upper[i], n_nodes[i]) for i in range(3)), indexing="ij"
+        )
+        query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
+
+        # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
+        signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
+            query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+        )
+        sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
+
+        # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
+        # it is measured against that mesh
+        closest_faces = sdf_closest_faces
+        if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
+            # Unsigned, since the closest faces alone are read
+            _, closest_faces, *_ = igl.signed_distance(
+                query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
             )
-            query_points = np.stack([X, Y, Z], axis=-1).reshape((-1, 3))
+        verts_idx = faces[closest_faces]
+        verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
+        sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
 
-            # See compute_sdf_data in genesis/utils/mesh.py for the sign computation
-            signed_distance, sdf_closest_faces, closest_points, _ = igl.signed_distance(
-                query_points, sdf_verts, sdf_faces, sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER
+        T_mesh_to_centered = np.eye(4)
+        T_mesh_to_centered[:3, 3] = -center
+        T_centered_to_sdf = np.eye(4)
+        T_centered_to_sdf[:3, :3] *= (n_nodes - 1) / grid_size
+        T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
+        T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
+
+        # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
+        # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
+        # the field has a kink, it is the gradient on the side of the closest face found.
+        sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
+        if sdf.has_grad:
+            offset = query_points - closest_points
+            dist = np.linalg.norm(offset, axis=-1, keepdims=True)
+            grad = np.where(
+                dist > gs.EPS,
+                np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
+                sdf_tmesh.face_normals[sdf_closest_faces],
             )
-            sdf_value = signed_distance.astype(gs.np_float, copy=False).reshape(n_nodes)
-
-            # The closest vertex belongs to the mesh itself, whose closest faces are those of the signed distance when
-            # it is measured against that mesh
-            closest_faces = sdf_closest_faces
-            if not (np.array_equal(sdf_verts, verts) and np.array_equal(sdf_faces, faces)):
-                # Unsigned, since the closest faces alone are read
-                _, closest_faces, *_ = igl.signed_distance(
-                    query_points, verts, faces, sign_type=igl.SIGNED_DISTANCE_TYPE_UNSIGNED
-                )
-            verts_idx = faces[closest_faces]
-            verts_dist = np.linalg.norm(verts[verts_idx] - query_points[:, None, :], axis=-1)
-            sdf_closest_verts_idx = verts_idx[np.arange(len(query_points)), np.argmin(verts_dist, axis=-1)]
-
-            T_mesh_to_centered = np.eye(4)
-            T_mesh_to_centered[:3, 3] = -center
-            T_centered_to_sdf = np.eye(4)
-            T_centered_to_sdf[:3, :3] *= (n_nodes - 1) / grid_size
-            T_centered_to_sdf[:3, 3] = (n_nodes - 1) / 2
-            T_mesh_to_sdf = T_centered_to_sdf @ T_mesh_to_centered
-
-            # The gradient of a signed distance is the unit vector from the closest point of the surface, oriented by
-            # the side of the node, and the normal of the closest face on the surface itself. On the medial axis, where
-            # the field has a kink, it is the gradient on the side of the closest face found.
-            sdf_grad = np.zeros((*n_nodes, 3), dtype=gs.np_float)
-            if sdf.has_grad:
-                offset = query_points - closest_points
-                dist = np.linalg.norm(offset, axis=-1, keepdims=True)
-                grad = np.where(
-                    dist > gs.EPS,
-                    np.sign(signed_distance)[:, None] * offset / np.maximum(dist, gs.EPS),
-                    sdf_tmesh.face_normals[sdf_closest_faces],
-                )
-                sdf_grad[:] = grad.reshape((*n_nodes, 3))
+            sdf_grad[:] = grad.reshape((*n_nodes, 3))
 
         sdf_grid = SDFGrid(
             sdf_value, sdf_grad, sdf_closest_verts_idx.reshape(n_nodes), np.max(sdf_value), T_mesh_to_sdf

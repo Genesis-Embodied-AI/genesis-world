@@ -7,6 +7,7 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -152,13 +153,21 @@ def test_data_accessor(n_envs, batched, tol):
     # accessors take an environment selection at all.
     n_envs_info = n_envs if batched else -1
 
+    # The results of a step are checked first, the getters returning None for them after any setter until the next step
+    scene.step()
     for arg1_max, arg2_max, getter_or_spec, setter, qd_data in (
+        (gs_s.n_links, n_envs, gs_s.get_links_acc, None, None),
+        (gs_s.n_dofs, n_envs, gs_s.get_dofs_control_force, None, gs_s.dyn_state.dofs.qf_applied),
+        (gs_s.n_dofs, n_envs, gs_s.get_dofs_force, None, gs_s.dyn_state.dofs.force),
+        (gs_robot.n_links, n_envs, gs_robot.get_links_acc, None, None),
+        (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_control_force, None, None),
+        (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_force, None, None),
+        (-1, n_envs, gs_robot.get_links_net_contact_force, None, None),
         # SOLVER
         (gs_s.n_links, n_envs, gs_s.get_links_pos, None, gs_s.dyn_state.links.pos),
         (gs_s.n_links, n_envs, gs_s.get_links_quat, None, gs_s.dyn_state.links.quat),
         (gs_s.n_links, n_envs, gs_s.get_links_vel, None, None),
         (gs_s.n_links, n_envs, gs_s.get_links_ang, None, gs_s.dyn_state.links.cd_ang),
-        (gs_s.n_links, n_envs, gs_s.get_links_acc, None, None),
         (gs_s.n_links, n_envs, gs_s.get_links_root_COM, None, gs_s.dyn_state.links.root_COM),
         (
             gs_s.n_links,
@@ -170,8 +179,6 @@ def test_data_accessor(n_envs, batched, tol):
         (gs_s.n_links, n_envs_info, gs_s.get_links_COM, gs_s.set_links_COM, gs_s.dyn_info.links.inertial_pos),
         (gs_s.n_links, n_envs_info, gs_s.get_links_inertia, gs_s.set_links_inertia, gs_s.dyn_info.links.inertial_i),
         (gs_s.n_links, n_envs_info, gs_s.get_links_invweight, None, gs_s.dyn_info.links.invweight),
-        (gs_s.n_dofs, n_envs, gs_s.get_dofs_control_force, None, gs_s.dyn_state.dofs.qf_applied),
-        (gs_s.n_dofs, n_envs, gs_s.get_dofs_force, None, gs_s.dyn_state.dofs.force),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_velocity, gs_s.set_dofs_velocity, gs_s.dyn_state.dofs.vel),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_position, gs_s.set_dofs_position, gs_s.dyn_state.dofs.pos),
         (
@@ -207,20 +214,31 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.dyn_state.geoms.friction_ratio,
         ),
         (gs_s.n_geoms, -1, gs_s.get_geoms_friction, gs_s.set_geoms_friction, gs_s.dyn_info.geoms.friction),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_torsional,
+            gs_s.set_geoms_friction_torsional,
+            gs_s.dyn_info.geoms.friction_torsional,
+        ),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_rolling,
+            gs_s.set_geoms_friction_rolling,
+            gs_s.dyn_info.geoms.friction_rolling,
+        ),
         (gs_s.n_qs, n_envs, gs_s.get_qpos, gs_s.set_qpos, gs_s.qpos),
         # ROBOT
         (gs_robot.n_links, n_envs, gs_robot.get_links_pos, None, None),
         (gs_robot.n_links, n_envs, gs_robot.get_links_quat, None, None),
         (gs_robot.n_links, n_envs, gs_robot.get_links_vel, None, None),
         (gs_robot.n_links, n_envs, gs_robot.get_links_ang, None, None),
-        (gs_robot.n_links, n_envs, gs_robot.get_links_acc, None, None),
         (gs_robot.n_links, n_envs, (), gs_robot.set_friction_ratio, None),
         (gs_robot.n_links, n_envs_info, gs_robot.get_links_mass, gs_robot.set_links_mass, None),
         (gs_robot.n_links, n_envs_info, (3,), gs_robot.set_links_COM, None),
         (gs_robot.n_links, n_envs_info, gs_robot.get_links_inertia, gs_robot.set_links_inertia, None),
         (gs_robot.n_links, n_envs_info, gs_robot.get_links_invweight, None, None),
-        (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_control_force, None, None),
-        (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_force, None, None),
         (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_velocity, gs_robot.set_dofs_velocity, None),
         (gs_robot.n_dofs, n_envs, gs_robot.get_dofs_position, gs_robot.set_dofs_position, None),
         (gs_robot.n_dofs, n_envs_info, gs_robot.get_dofs_force_range, gs_robot.set_dofs_force_range, None),
@@ -236,10 +254,12 @@ def test_data_accessor(n_envs, batched, tol):
         (gs_robot.n_dofs, n_envs_info, gs_robot.get_dofs_act_gain, gs_robot.set_dofs_act_gain, None),
         (gs_robot.n_qs, n_envs, gs_robot.get_qpos, gs_robot.set_qpos, None),
         (-1, n_envs, gs_robot.get_mass_mat, None, None),
-        (-1, n_envs, gs_robot.get_links_net_contact_force, None, None),
         (-1, n_envs, gs_robot.get_pos, gs_robot.set_pos, None),
         (-1, n_envs, gs_robot.get_quat, gs_robot.set_quat, None),
         (-1, -1, gs_robot.get_mass, gs_robot.set_mass, None),
+        (-1, -1, (), gs_robot.set_friction, None),
+        (-1, -1, (), gs_robot.set_friction_torsional, None),
+        (-1, -1, (), gs_robot.set_friction_rolling, None),
         (-1, -1, gs_robot.get_verts, None, None),
         (-1, -1, gs_robot.get_AABB, None, None),
         (-1, -1, gs_robot.get_vAABB, None, None),
@@ -247,6 +267,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_link.get_pos, None, None),
         (-1, -1, gs_link.get_quat, None, None),
         (-1, -1, gs_link.get_mass, gs_link.set_mass, None),
+        (-1, -1, (), gs_link.set_friction, None),
+        (-1, -1, (), gs_link.set_friction_torsional, None),
+        (-1, -1, (), gs_link.set_friction_rolling, None),
         (-1, -1, gs_link.get_verts, None, None),
         (-1, -1, gs_link.get_AABB, None, None),
         (-1, -1, gs_link.get_vAABB, None, None),
@@ -255,6 +278,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_geom.get_quat, None, None),
         (-1, -1, gs_geom.get_verts, None, None),
         (-1, -1, gs_geom.get_AABB, None, None),
+        (-1, -1, gs_geom.get_friction, gs_geom.set_friction, None),
+        (-1, -1, gs_geom.get_friction_torsional, gs_geom.set_friction_torsional, None),
+        (-1, -1, gs_geom.get_friction_rolling, gs_geom.set_friction_rolling, None),
         # VGEOM
         (-1, -1, gs_vgeom.get_pos, None, None),
         (-1, -1, gs_vgeom.get_quat, None, None),
@@ -263,8 +289,9 @@ def test_data_accessor(n_envs, batched, tol):
         getter, spec = (getter_or_spec, None) if callable(getter_or_spec) else (None, getter_or_spec)
 
         # Restore PD consistency before each iteration (act_gain/act_bias setters may have broken it)
-        gs_s.set_dofs_kp(0.0)
-        gs_s.set_dofs_kv(0.0)
+        if setter is not None:
+            gs_s.set_dofs_kp(0.0)
+            gs_s.set_dofs_kv(0.0)
 
         # Check getter and setter without row or column masking
         if getter is not None:
@@ -306,6 +333,10 @@ def test_data_accessor(n_envs, batched, tol):
                     if val.ndim > 1 and val.shape[-2] == 3 and val.shape[-1] == 3:
                         factor = torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)
                         val[()] = factor @ factor.transpose(-1, -2) + torch.eye(3, dtype=gs.tc_float, device=gs.device)
+                    elif setter in (gs_s.set_geoms_friction, gs_geom.set_friction):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(1e-2, 5.0)
+                    elif setter in (gs_geom.set_friction_torsional, gs_geom.set_friction_rolling):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(0.0, 5.0)
                     else:
                         val[()] = torch.abs(torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)) + gs.EPS
                         val /= torch.linalg.norm(val, dim=-1, keepdims=True)
@@ -1013,12 +1044,19 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
         assert_allclose(pair.get_dofs_position(slide_dof), authored.get_dofs_position(slide_dof), tol=tol)
         assert_allclose(pair.get_dofs_velocity(slide_dof), authored.get_dofs_velocity(slide_dof), tol=tol)
 
-    # Refreshing the weights, defined only at the neutral configuration, must leave the live one untouched.
+    # Refreshing the weights, defined only at the neutral configuration, must leave the live one untouched, in every
+    # environment whichever a setter just wrote, through a mass as through an armature.
     qpos_live = authored.get_qpos()
     vel_live = authored.get_dofs_velocity()
-    authored.links[1].set_mass(2.25)
-    assert_allclose(authored.get_qpos(), qpos_live, tol=gs.EPS)
-    assert_allclose(authored.get_dofs_velocity(), vel_live, tol=gs.EPS)
+    links_pos_live, links_vel_live = authored.get_links_pos(), authored.get_links_vel()
+    armature_live = authored.get_dofs_armature()
+    for set_model, value in ((authored.links[1].set_mass, 2.25), (authored.set_dofs_armature, armature_live)):
+        authored.set_qpos(qpos_live[[1]], envs_idx=[1], zero_velocity=False)
+        set_model(value)
+        assert_allclose(authored.get_qpos(), qpos_live, tol=gs.EPS)
+        assert_allclose(authored.get_dofs_velocity(), vel_live, tol=gs.EPS)
+        assert_allclose(authored.get_links_pos(), links_pos_live, tol=gs.EPS)
+        assert_allclose(authored.get_links_vel(), links_vel_live, tol=gs.EPS)
 
     # Where the mass of a link sits is what the dynamics turns it about, so both the place a link carries its own mass
     # and the composite place its tree turns about have to follow a mass or a center of mass being written. Asserted on
@@ -1071,8 +1109,6 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     # which is what the body above does; a primitive shape cannot.
     with pytest.raises(gs.GenesisException, match="align=False"):
         solver.set_links_COM([OFFSET, 0.0, 0.0], links_idx=free_bodies.links[0].idx)
-    with pytest.raises(gs.GenesisException, match="not supported yet"):
-        solver.set_links_inertia(SKEWED_INERTIA, links_idx=het_link.idx)
     # The anchor covers fixed children too, so the setters hold their center of mass and inertia like the root's. A mass
     # written on one link alone moves the anchor, so the setter rejects it. A mass set on the whole entity keeps the
     # anchor and the mass ratios.
@@ -1104,7 +1140,7 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     dofs_idx = slice(free_bodies.dof_start, free_bodies.dof_start + free_bodies.n_dofs)
     untouched = slice(free_bodies.dof_start + 6, free_bodies.dof_start + free_bodies.n_dofs)
     for buffer in (constraint_state.grad, constraint_state.Mgrad):
-        sentinels = qd_to_numpy(buffer)
+        sentinels = qd_to_numpy(buffer, copy=True)
         sentinels[dofs_idx] = SENTINEL
         buffer.from_numpy(sentinels)
     free_bodies.links[0].set_mass(2.0)
@@ -1289,8 +1325,8 @@ def test_reset(
     scene.build(n_envs=4)
 
     # Every position- and velocity-level accessor must read the same in a restored state as it did at capture, starting
-    # before the first step that follows the reset. Acceleration only matches from the first step onwards: a restored
-    # state derives it from the restored velocity, while the capture reflects the refresh the setter left pending.
+    # before the first step that follows the reset. Acceleration and force only match from the first step onwards: a
+    # restored state derives them from itself, while the capture reflects the refresh the setter left pending.
     GETTERS = (
         scene.rigid_solver.get_qpos,
         scene.rigid_solver.get_dofs_velocity,
@@ -1309,6 +1345,7 @@ def test_reset(
     ACC_GETTERS = (
         box.get_links_acc,
         box.get_links_acc_ang,
+        box.get_dofs_force,
     )
 
     init_state = scene.get_state()
@@ -1329,34 +1366,60 @@ def test_reset(
     # while none sleeps.
     if not use_hibernation:
         scene.step()
-        scene.get_state()
         continued_getters = tuple(getter() for getter in GETTERS)
         scene.reset(state=fallen_state)
         scene.step()
-        scene.get_state()
         resumed_getters = tuple(getter() for getter in GETTERS)
         # FIXME: quadrants#1086 - the replay drifts in the last bits, which contacts amplify to the tolerance in fp32.
         tol = 1e-9 if precision == "64" else 2e-4
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand
+        scene.reset(state=fallen_state)
+        box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
+        scene.step()
+        envs_idx_untouched = [0, 2, 3]
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
+    # A restored state reads as captured. Under MuJoCo compatibility, the quantities derived from the state were
+    # captured as the last step left them, that is derived from the state it started from, while a restored state
+    # derives them from itself.
+    STATE_GETTERS = (scene.rigid_solver.get_qpos, scene.rigid_solver.get_dofs_velocity, box.get_dofs_velocity)
+    scene.reset(state=fallen_state)
+    fallen_restored_getters = tuple(getter() for getter in GETTERS)
+    for getter, actual, fallen_ref in zip(GETTERS, fallen_restored_getters, fallen_getters):
+        if not enable_mujoco_compatibility or getter in STATE_GETTERS:
+            assert_equal(actual, fallen_ref)
+
     for envs_idx in (BOOL_MASK, torch.where(BOOL_MASK)[0]):
         scene.reset(state=fallen_state)
         scene.reset(state=init_state, envs_idx=envs_idx)
         restored_getters = tuple(getter() for getter in GETTERS)
-        for actual, init_ref, fallen_ref in zip(restored_getters, init_getters, fallen_getters):
+        for actual, init_ref, fallen_ref in zip(restored_getters, init_getters, fallen_restored_getters):
             assert_equal(actual[BOOL_MASK], init_ref[BOOL_MASK])
             assert_equal(actual[~BOOL_MASK], fallen_ref[~BOOL_MASK])
 
     # After reset, simulation from init_state should reproduce the original fallen_state trajectory
     for _ in range(N_STEPS):
         scene.step()
-    # Reading the state refreshes the poses the step left one integration behind, as the capture of 'fallen_state' did
-    scene.get_state()
     replayed_getters = tuple(getter() for getter in GETTERS)
     replayed_acc_getters = tuple(getter() for getter in ACC_GETTERS)
     for actual, fallen_ref in (*zip(replayed_getters, fallen_getters), *zip(replayed_acc_getters, fallen_acc_getters)):
         assert_equal(actual[BOOL_MASK], fallen_ref[BOOL_MASK])
+
+    # A reset of some environments leaves the results of the last step readable in the others, and in every environment
+    # once the read guard is lifted
+    scene.reset(state=init_state, envs_idx=BOOL_MASK)
+    for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+        assert getter(envs_idx=BOOL_MASK) is None
+        assert_equal(getter(envs_idx=~BOOL_MASK), replayed[~BOOL_MASK])
+    with no_read_guard():
+        for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+            assert_equal(getter()[~BOOL_MASK], replayed[~BOOL_MASK])
+        # The reset environments read the forces as the last step left them
+        assert_equal(box.get_dofs_force(), replayed_acc_getters[-1])
 
 
 @pytest.mark.required

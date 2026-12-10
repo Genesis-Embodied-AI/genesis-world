@@ -2,6 +2,7 @@ import os
 import xml.etree.ElementTree as ET
 from bisect import bisect_right
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -16,6 +17,7 @@ from genesis.constants import XACRO_FORMAT
 from genesis.ext import urdfpy
 
 from . import geom as gu
+from . import mesh as mu
 from . import urdf as uu
 from .misc import get_assets_dir, redirect_libc_stderr, unique_rows
 
@@ -576,7 +578,9 @@ def parse_links(mj, scale):
     return l_infos, j_infos
 
 
-def parse_geom(mj, i_g, scale, surface, xml_path):
+def parse_geom(
+    mj: mujoco.MjModel, i_g: int, scale: float, surface: "gs.surfaces.Surface", xml_path: str
+) -> list[dict[str, Any]]:
     mj_geom = mj.geom(i_g)
 
     geom_size = mj_geom.size
@@ -617,127 +621,137 @@ def parse_geom(mj, i_g, scale, surface, xml_path):
         mj_mat = None
         tmesh_mat = trimesh.visual.material.SimpleMaterial(diffuse=mj_rgba)
 
-    if mj_geom.type == mujoco.mjtGeom.mjGEOM_PLANE:
-        length, width, _ = geom_size
-        length = length or 1e3
-        width = width or 1e3
+    match mj_geom.type:
+        case mujoco.mjtGeom.mjGEOM_PLANE:
+            length, width, _ = geom_size
+            length = length or 1e3
+            width = width or 1e3
 
-        uv = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float32)
-        mesh_params = dict(
-            vertices=np.array(
-                [[-length, width, 0.0], [length, width, 0.0], [-length, -width, 0.0], [length, -width, 0.0]],
-                dtype=np.float32,
-            ),
-            faces=np.array([[0, 2, 3], [0, 3, 1]], dtype=np.int64),
-            face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
-        )
-        geom_data = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-        gs_type = gs.GEOM_TYPE.PLANE
+            uv = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float32)
+            mesh_params = dict(
+                vertices=np.array(
+                    [[-length, width, 0.0], [length, width, 0.0], [-length, -width, 0.0], [length, -width, 0.0]],
+                    dtype=np.float32,
+                ),
+                faces=np.array([[0, 2, 3], [0, 3, 1]], dtype=np.int64),
+                face_normals=np.array([[0.0, 0.0, 1.0], [0.0, 0.0, 1.0]], dtype=np.float32),
+            )
+            geom_data = np.array([0.0, 0.0, 1.0], dtype=np.float32)
+            gs_type = gs.GEOM_TYPE.PLANE
 
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_SPHERE:
-        radius = geom_size[0]
-        if is_col:
-            tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
-        else:
-            tmesh = trimesh.creation.icosphere(radius=radius)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.SPHERE
-        geom_data = np.array([radius * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_ELLIPSOID:
-        if is_col:
-            tmesh = trimesh.creation.icosphere(radius=1.0, subdivisions=2)
-        else:
-            tmesh = trimesh.creation.icosphere(radius=1.0)
-        tmesh.apply_transform(np.diag([*geom_size, 1]))
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.ELLIPSOID
-        geom_data = geom_size * scale
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CAPSULE:
-        radius = geom_size[0]
-        height = geom_size[1] * 2
-        if is_col:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height, count=(8, 12))
-        else:
-            tmesh = trimesh.creation.capsule(radius=radius, height=height)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.CAPSULE
-        geom_data = np.array([radius * scale, height * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_CYLINDER:
-        radius = geom_size[0]
-        height = geom_size[1] * 2
-        tmesh = trimesh.creation.cylinder(radius=radius, height=height)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = None
-        gs_type = gs.GEOM_TYPE.CYLINDER
-        geom_data = np.array([radius * scale, height * scale])
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_BOX:
-        tmesh = trimesh.creation.box(extents=geom_size * 2)
-        mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
-        uv = tmesh.vertices[:, :2].copy()
-        uv -= uv.min(axis=0)
-        uv /= uv.max(axis=0)
-        gs_type = gs.GEOM_TYPE.BOX
-        geom_data = 2 * geom_size * scale
-
-    elif mj_geom.type == mujoco.mjtGeom.mjGEOM_MESH:
-        mj_mesh = mj.mesh(mj_geom.dataid[0])
-
-        vert_start = mj_mesh.vertadr[0]
-        vert_end = vert_start + mj_mesh.vertnum[0]
-
-        norm_start = int(mj.mesh_normaladr[mj_mesh.id])
-        norm_end = norm_start + int(mj.mesh_normalnum[mj_mesh.id])
-
-        face_start = mj_mesh.faceadr[0]
-        face_end = face_start + mj_mesh.facenum[0]
-
-        vertices = mj.mesh_vert[vert_start:vert_end]
-        normals = mj.mesh_normal[norm_start:norm_end]
-        faces = mj.mesh_face[face_start:face_end]
-        norm_faces = mj.mesh_facenormal[face_start:face_end]
-
-        tex_vert_start = int(mj.mesh_texcoordadr[mj_mesh.id])
-        tex_vert_end = tex_vert_start + int(mj.mesh_texcoordnum[mj_mesh.id])
-
-        # MuJoCo stores vertices, normals and texcoords in independently-addressed blocks, with each face
-        # carrying separate vertex/normal/texcoord index triplets. Split shared vertices so that every unique
-        # (vertex, normal[, texcoord]) combination becomes a single trimesh vertex.
-        index_faces = [faces.ravel(), norm_faces.ravel()]
-        if tex_vert_start != -1:  # -1 means no texcoord
-            tex_faces = mj.mesh_facetexcoord[face_start:face_end]
-            # This slice is a view of MuJoCo-owned data; transformations create new arrays
-            uv = mj.mesh_texcoord[tex_vert_start:tex_vert_end]
-            has_explicit_texcoords = True
-            index_faces.append(tex_faces.ravel())
-        else:
+        case mujoco.mjtGeom.mjGEOM_SPHERE:
+            radius = geom_size[0]
+            if is_col:
+                tmesh = trimesh.creation.icosphere(radius=radius, subdivisions=2)
+            else:
+                tmesh = trimesh.creation.icosphere(radius=radius)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
             uv = None
+            gs_type = gs.GEOM_TYPE.SPHERE
+            geom_data = np.array([radius * scale])
 
-        pairs = np.stack(index_faces, axis=1)  # (face_num * 3, 2 or 3)
-        uniq, _, inv, _ = unique_rows(pairs)
+        case mujoco.mjtGeom.mjGEOM_ELLIPSOID:
+            tmesh = mu.create_ellipsoid(radii=geom_size, subdivisions=2 if is_col else 3, color=None)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.ELLIPSOID
+            geom_data = geom_size * scale
 
-        vertices = vertices[uniq[:, 0]]
-        normals = normals[uniq[:, 1]]
-        if uv is not None:
-            uv = uv[uniq[:, 2]]
-            uv[:, 1] = 1.0 - uv[:, 1]
-        faces = inv.reshape(-1, 3).astype(np.int64)
+        case mujoco.mjtGeom.mjGEOM_CAPSULE:
+            radius = geom_size[0]
+            height = geom_size[1] * 2
+            count = mu.COLLISION_CAPSULE_COUNT if is_col else None
+            tmesh = mu.create_capsule(radius=radius, height=height, count=count, color=None)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.CAPSULE
+            geom_data = np.array([radius * scale, height * scale])
 
-        mesh_params = dict(vertices=vertices, faces=faces, vertex_normals=normals)
-        gs_type = gs.GEOM_TYPE.MESH
-        geom_data = None
+        case mujoco.mjtGeom.mjGEOM_CYLINDER:
+            radius = geom_size[0]
+            height = geom_size[1] * 2
+            tmesh = trimesh.creation.cylinder(radius=radius, height=height)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = None
+            gs_type = gs.GEOM_TYPE.CYLINDER
+            geom_data = np.array([radius * scale, height * scale])
 
-        mesh_path_start = mj.mesh_pathadr[mj_mesh.id]
-        metadata["mesh_path"], *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
-    else:
-        gs.logger.warning(f"Unsupported MJCF geom type '{mj_geom.type}'.")
-        return []
+        case mujoco.mjtGeom.mjGEOM_BOX:
+            tmesh = trimesh.creation.box(extents=geom_size * 2)
+            mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
+            uv = tmesh.vertices[:, :2].copy()
+            uv -= uv.min(axis=0)
+            uv /= uv.max(axis=0)
+            gs_type = gs.GEOM_TYPE.BOX
+            geom_data = 2 * geom_size * scale
+
+        case mujoco.mjtGeom.mjGEOM_MESH:
+            mj_mesh = mj.mesh(mj_geom.dataid[0])
+
+            vert_start = mj_mesh.vertadr[0]
+            vert_end = vert_start + mj_mesh.vertnum[0]
+
+            norm_start = int(mj.mesh_normaladr[mj_mesh.id])
+            norm_end = norm_start + int(mj.mesh_normalnum[mj_mesh.id])
+
+            face_start = mj_mesh.faceadr[0]
+            face_end = face_start + mj_mesh.facenum[0]
+
+            vertices = mj.mesh_vert[vert_start:vert_end]
+            normals = mj.mesh_normal[norm_start:norm_end]
+            faces = mj.mesh_face[face_start:face_end]
+            norm_faces = mj.mesh_facenormal[face_start:face_end]
+
+            tex_vert_start = int(mj.mesh_texcoordadr[mj_mesh.id])
+            tex_vert_end = tex_vert_start + int(mj.mesh_texcoordnum[mj_mesh.id])
+
+            # MuJoCo stores vertices, normals and texcoords in independently-addressed blocks, with each face
+            # carrying separate vertex/normal/texcoord index triplets. Split shared vertices so that every unique
+            # (vertex, normal[, texcoord]) combination becomes a single trimesh vertex.
+            index_faces = [faces.ravel(), norm_faces.ravel()]
+            if tex_vert_start != -1:  # -1 means no texcoord
+                tex_faces = mj.mesh_facetexcoord[face_start:face_end]
+                # This slice is a view of MuJoCo-owned data; transformations create new arrays
+                uv = mj.mesh_texcoord[tex_vert_start:tex_vert_end]
+                has_explicit_texcoords = True
+                index_faces.append(tex_faces.ravel())
+            else:
+                uv = None
+
+            pairs = np.stack(index_faces, axis=1)  # (face_num * 3, 2 or 3)
+            uniq, _, inv, _ = unique_rows(pairs)
+
+            vertices = vertices[uniq[:, 0]]
+            normals = normals[uniq[:, 1]]
+            if uv is not None:
+                uv = uv[uniq[:, 2]]
+                uv[:, 1] = 1.0 - uv[:, 1]
+            faces = inv.reshape(-1, 3).astype(np.int64)
+
+            mesh_params = dict(vertices=vertices, faces=faces, vertex_normals=normals)
+            gs_type = gs.GEOM_TYPE.MESH
+            geom_data = None
+
+            mesh_path_start = mj.mesh_pathadr[mj_mesh.id]
+            if mesh_path_start >= 0:
+                # MuJoCo mixes separators in the paths it stores on Windows, so the path is normalized to name the file as
+                # every other asset does.
+                mesh_path, *_ = mj.paths[mesh_path_start:].decode("utf-8").split("\x00")
+                metadata["mesh_path"] = os.path.normpath(mesh_path)
+            # MuJoCo moves the vertices of a mesh into a frame of its own as it compiles them, which the scale of the morph
+            # then scales. A mesh stated in an MJCF given as text has no file.
+            asset_file = metadata.get("mesh_path", xml_path)
+            if os.path.isfile(asset_file):
+                metadata["asset"] = mu.MjcfAsset(
+                    asset_file,
+                    mj_mesh.name,
+                    scale=tuple((mj.mesh_scale[mj_mesh.id] * scale).tolist()),
+                    pos=tuple((mj.mesh_pos[mj_mesh.id] * scale).tolist()),
+                    quat=tuple(mj.mesh_quat[mj_mesh.id].tolist()),
+                )
+        case _:
+            gs.logger.warning(f"Unsupported MJCF geom type '{mj_geom.type}'.")
+            return []
 
     if mj_mat is not None:
         if is_2d_texture and not has_explicit_texcoords:

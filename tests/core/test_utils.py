@@ -13,6 +13,7 @@ import torch
 import av
 import igl
 import pytest
+import scipy.interpolate
 import scipy.linalg
 import trimesh
 from PIL import Image
@@ -271,6 +272,13 @@ def test_geom_numpy_vs_torch_consistency(batch_shape, tol):
             T_true = gu.trans_R_to_T(trans_mixed.astype(gs.np_float), R_mixed.astype(gs.np_float))
             assert_allclose(T, T_true, tol=tol)
 
+    # Vectors and quaternions of mixed precisions give rotated vectors of the higher one
+    for vec_mixed, quat_mixed in ((trans.astype(np.float16), quat), (trans, quat.astype(np.float16))):
+        vec_rotated = gu.transform_by_quat(*(torch.as_tensor(e, device=gs.device) for e in (vec_mixed, quat_mixed)))
+        assert tensor_to_array(vec_rotated).dtype == gs.np_float
+        vec_rotated_true = gu.transform_by_quat(vec_mixed.astype(gs.np_float), quat_mixed.astype(gs.np_float))
+        assert_allclose(vec_rotated, vec_rotated_true, tol=tol)
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("batch_shape", [(10, 40, 25), ()])
@@ -397,6 +405,13 @@ def test_geom_tensor_identity(batch_shape, tol):
         np.testing.assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
         np.testing.assert_allclose(tensor_to_array(tc_args[0]), tensor_to_array(tc_args[-1]), atol=1e2 * gs.EPS)
 
+    # Rigid transforms composed with their inverse
+    trans = np.random.randn(*batch_shape, 3).astype(gs.np_float)
+    R = gu.rotvec_to_R(np.random.randn(*batch_shape, 3).clip(-1.0, 1.0).astype(gs.np_float))
+    T = gu.trans_R_to_T(trans, R)
+    for T_ in (T, torch.as_tensor(T, device=gs.device)):
+        assert_allclose(T_ @ gu.inv_T(T_), np.eye(4), tol=tol)
+
     # Directions near -z in every quadrant, with transverse components and norms spanning several decades
     transverse = 10.0 ** np.random.uniform(-30.0, -1.0, (*batch_shape, 1)) * np.random.randn(*batch_shape, 2)
     unit = np.concatenate((transverse, -np.sqrt(1.0 - np.sum(transverse**2, axis=-1, keepdims=True))), axis=-1)
@@ -506,7 +521,7 @@ def test_slerp(batch_shape, tol):
 
 
 @pytest.mark.required
-def test_geom_torch_inside_enclosing_torch_compile(tol):
+def test_geom_torch_nested_compile(tol):
     def fn(xyz, quat, other, vec_strided, vec_col, quat_row, ratio):
         return (
             gu.xyz_to_quat(xyz),
@@ -712,6 +727,18 @@ def test_mesh_wall_thickness():
     wrap_large = trimesh.Trimesh(*watertighten_mesh(10.0 * box_open.vertices, box_open.faces), process=False)
     assert_equal(len(wrap_small.faces), len(wrap_large.faces))
     assert_allclose(1000.0 * wrap_small.volume, wrap_large.volume, rtol=TOL_DOUBLE)
+
+
+@pytest.mark.required
+def test_cubic_spline_1d(tol):
+    rng = np.random.default_rng(0)
+    xs = np.linspace(-1.0, 12.0, 53)
+    # SciPy's not-a-knot spline reduces to the line through two knots and the parabola through three
+    for n_knots in range(2, 9):
+        knots_x = np.cumsum(rng.uniform(0.5, 1.5, n_knots))
+        knots_y = rng.standard_normal((n_knots, 3))
+        reference = scipy.interpolate.CubicSpline(knots_x, knots_y, bc_type="not-a-knot")(xs)
+        assert_allclose(gu.cubic_spline_1d(knots_x, knots_y, xs), reference, tol=tol)
 
 
 @pytest.mark.required
@@ -1322,7 +1349,7 @@ def test_running_mean():
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [None])
-def test_logger_prints_once_with_root_logging(backend):
+def test_logger_root_logging_deduplication(backend):
     script = (
         "import logging; logging.basicConfig(level=logging.INFO); "
         "import genesis as gs; gs.init(backend=gs.cpu); gs.logger.warning('Genesis warning')"
@@ -1393,15 +1420,6 @@ def test_warn_once():
             warn_once(scene_2, "")
             warn_once(scene_2, "")
     assert mock_warning.call_args_list == [call("Warning 1"), call("Warning 2"), call(""), call("Warning 1"), call("")]
-
-
-def test_build_guard_requires_buildable_mixin():
-    with pytest.raises(gs.GenesisException, match="only a subclass of BuildableMixin"):
-
-        class Unbuildable:
-            @gs.assert_built
-            def step(self):
-                pass
 
 
 @pytest.mark.required

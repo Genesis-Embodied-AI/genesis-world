@@ -115,7 +115,8 @@ class Patch(_FrozenOptions):
     def selection_repr(self) -> str:
         """The selection of the patch on one line, for error messages."""
         return " then ".join(
-            f"{get_public_name(type(selector))}{selector.model_dump(exclude_none=True)}" for selector in self.selectors
+            f"{get_public_name(type(selector))}{selector.model_dump(exclude_defaults=True)}"
+            for selector in self.selectors
         )
 
 
@@ -128,7 +129,8 @@ def resolve_patch_parts(
     """Return whether the selection of a patch holds each part of an entity.
 
     Each selector resolves among the parts the selectors before it hold, an ordinal below a link selection counting the
-    parts of each link apart.
+    parts of all the links together, or those of each link apart for a selector selected with 'per_item'. A selector
+    converting a link selector takes the single part of each of its links.
 
     Parameters
     ----------
@@ -145,7 +147,7 @@ def resolve_patch_parts(
     parts_scope = np.zeros(len(parts_name), dtype=gs.np_int)
     for selector in patch.selectors:
         if isinstance(selector, indices.Link):
-            is_selected &= np.isin(parts_link_idx, selector._resolve(links_path))
+            is_selected &= np.isin(parts_link_idx, selector.match(links_path))
             parts_scope = parts_link_idx
         else:
             held_parts_idx = np.flatnonzero(is_selected)
@@ -153,7 +155,11 @@ def resolve_patch_parts(
             # A selection already empty stays empty
             if held_parts_idx.size > 0:
                 held_parts_name = [parts_name[i_p] for i_p in held_parts_idx]
-                held_parts_ordinal = selector._resolve(held_parts_name, parts_scope[held_parts_idx])
+                held_parts_scope = (
+                    parts_scope[held_parts_idx] if selector.is_per_item else np.zeros_like(held_parts_idx)
+                )
+                held_parts_link_idx = None if parts_link_idx is None else parts_link_idx[held_parts_idx]
+                held_parts_ordinal = selector.match(held_parts_name, held_parts_scope, held_parts_link_idx, links_path)
                 is_selected[held_parts_idx[held_parts_ordinal]] = True
     return is_selected
 
