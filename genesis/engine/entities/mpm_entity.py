@@ -5,8 +5,6 @@ from typing import TYPE_CHECKING, Self
 import numpy as np
 import torch
 
-import igl
-
 import quadrants as qd
 
 import genesis as gs
@@ -20,7 +18,6 @@ from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_a
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
     from genesis.engine.solvers.mpm_solver import MPMSolver
-    from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
 
 def assert_muscle(method):
@@ -54,41 +51,15 @@ class MPMEntityDescription(ParticleEntityDescription):
         particle_size: float,
         boundary_lower: np.ndarray,
         boundary_upper: np.ndarray,
-        rigid_solver: "RigidSolver",
     ) -> Self:
         """Sample the particles of an entity spec, and attach to rigid links those its particle selections attach.
 
-        The other arguments are those of ``ParticleEntityDescription.resolve``, and 'rigid_solver' holds the links the
-        selections name, which must be added already.
+        The arguments are those of ``ParticleEntityDescription.resolve``. The rigid entities of the links the selections
+        name must be added already.
         """
         desc = super().resolve(spec, surface, particle_size, boundary_lower, boundary_upper)
         patches = [patch for patch in spec.patches if isinstance(patch.options, gs.options.Particle)]
         n_particles = len(desc.init_particles)
-
-        # The distance of each particle to each link that a selector shares particles among, computed once
-        links = []
-        selectors = [selector for patch in patches for selector in patch.selectors]
-        while selectors:
-            selector = selectors.pop()
-            if selector.members is not None:
-                selectors.extend(selector.members)
-            elif selector.links is not None:
-                links.extend(link for link in selector.links.resolve() if link not in links)
-        particles_links_dist = np.zeros((n_particles, 0), dtype=gs.np_float)
-        if links:
-            links_geoms_mesh = rigid_solver.get_links_neutral_geometry(links)
-            particles_links_dist = np.stack(
-                [
-                    np.min(
-                        [igl.signed_distance(desc.init_particles, verts, faces)[0] for verts, faces in geoms_mesh],
-                        axis=0,
-                    )
-                    if geoms_mesh
-                    else np.full(n_particles, np.inf)
-                    for geoms_mesh in links_geoms_mesh
-                ],
-                axis=-1,
-            )
 
         # The later of two selections setting a field of one particle applies
         particles_link_idx = np.full(n_particles, -1, dtype=gs.np_int)
@@ -96,7 +67,7 @@ class MPMEntityDescription(ParticleEntityDescription):
         stiffness_default = gs.options.Particle().stiffness
         particles_stiffness = np.full(n_particles, stiffness_default, dtype=gs.np_float)
         for patch in patches:
-            particles_idx = resolve_patch_positions(patch, particles_links_dist, links)
+            particles_idx = resolve_patch_positions(patch, desc.init_particles)
             if particles_idx.size == 0:
                 gs.raise_exception(f"The selection {patch.selection_repr} holds no particle of the MPM entity.")
             fields_set = patch.options.model_fields_set
@@ -109,7 +80,7 @@ class MPMEntityDescription(ParticleEntityDescription):
                             f"'attached_link' of {patch.selection_repr} selects {len(links_attached)} links, where it "
                             "takes a single one."
                         )
-                    if links_attached[0].entity.solver is not rigid_solver:
+                    if not isinstance(links_attached[0].entity, gs.engine.entities.RigidEntity):
                         gs.raise_exception(
                             f"'attached_link' of {patch.selection_repr} selects link '{links_attached[0].name}' of "
                             f"entity '{links_attached[0].entity.name}', where it takes a link of a rigid entity."

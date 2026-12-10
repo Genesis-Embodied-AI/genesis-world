@@ -58,6 +58,8 @@ def test_link_attachment(show_viewer):
         link_shell(arm_links, thickness=0.0)
     with pytest.raises(gs.GenesisException, match="non-empty"):
         link_shell([], thickness=THICKNESS)
+    with pytest.raises(gs.GenesisException, match="too large"):
+        link_shell(arm_links, thickness=1e-3)
     with pytest.raises(gs.GenesisException, match="no collision geom"):
         link_shell(robot.links, thickness=THICKNESS)
     skin_spec = gs.entities.MPM(

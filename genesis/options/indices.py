@@ -939,7 +939,7 @@ class Particle(_OrdinalIndex):
         """
         return cls(links=links, link=link)
 
-    def match(self, particles_links_dist: np.ndarray, links: "Sequence[RigidLink]") -> np.ndarray:
+    def match(self, particles_pos: np.ndarray) -> np.ndarray:
         """Return the particles this selector selects among those of a particle entity, as it is added.
 
         Entity specs resolve their selections this way. The links resolve among those of the scene in scope (see
@@ -947,26 +947,24 @@ class Particle(_OrdinalIndex):
 
         Parameters
         ----------
-        particles_links_dist : np.ndarray
-            The distance of each particle to each link of 'links' (see ``gs.indices.Particle``), one row per particle.
-        links : Sequence[RigidLink]
-            The links the distances are given to, holding every link that a selector sharing particles names.
+        particles_pos : np.ndarray
+            The positions of the particles in world coordinates (see ``gs.indices.Particle``).
 
         Returns
         -------
         particles_idx : np.ndarray
-            The positions of the selected particles in 'particles_links_dist'.
+            The positions of the selected particles in 'particles_pos'.
         """
         if self.members is not None:
-            return self._resolve_members([member.match(particles_links_dist, links) for member in self.members])
+            return self._resolve_members([member.match(particles_pos) for member in self.members])
         if self.links is None:
-            return self._resolve_ordinals(len(particles_links_dist), "particle")
+            return self._resolve_ordinals(len(particles_pos), "particle")
         links_shared, links_selected = self.links.resolve(), self.link.resolve()
         links_unshared = [link.name for link in links_selected if link not in links_shared]
         if links_unshared:
             gs.raise_exception(f"The links {links_unshared} are none of the links that share the particles.")
-        links_dist = particles_links_dist[:, [links.index(link) for link in links_shared]]
+        links_dist = links_shared[0].entity.solver.get_links_neutral_signed_distance(links_shared, particles_pos)
         if np.isinf(links_dist).all():
             gs.raise_exception("The links that share the particles hold no collision geom.")
-        is_selected = np.isin(links_dist.argmin(axis=-1), [links_shared.index(link) for link in links_selected])
+        is_selected = np.isin(links_dist.argmin(axis=0), [links_shared.index(link) for link in links_selected])
         return np.flatnonzero(is_selected)

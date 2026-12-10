@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-import igl
 import trimesh
 from skimage.measure import marching_cubes
 
@@ -40,32 +39,34 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         gs.raise_exception(f"The thickness of a link shell must be positive and finite, got {thickness}.")
     if not links or not all(isinstance(link, gs.engine.entities.rigid_entity.RigidLink) for link in links):
         gs.raise_exception("Expecting a non-empty sequence of links of rigid entities.")
-    links_geoms_mesh = links[0].entity.solver.get_links_neutral_geometry(links)
+    solver = links[0].entity.solver
+    links_geoms_mesh = solver.get_links_neutral_geometry(links)
     for link, geoms_mesh in zip(links, links_geoms_mesh):
         if not geoms_mesh:
             gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")
 
     # A member is the level set of the distance to the geoms of its link offset by the thickness, cut where the geoms
     # of another link lie nearer, so that the members split the shell where links meet, and cut half a node off the
-    # geoms of every link, since the grid rounds their edges inward by up to that much. It is extracted on a grid fine
-    # enough to resolve the thickness, capped for links much larger than it, extending two nodes past the surface.
+    # geoms of every link, since the grid rounds their edges inward by up to that much. The grid resolves the thickness
+    # with three nodes and extends two nodes past the surface, its size being bounded.
     N_NODES_MAX = 128
+    spacing = thickness / 3.0
     meshes = []
-    for i_l, geoms_mesh in enumerate(links_geoms_mesh):
+    for i_l, (link, geoms_mesh) in enumerate(zip(links, links_geoms_mesh)):
         geoms_verts = np.concatenate([verts for verts, _ in geoms_mesh])
         geoms_lower, geoms_upper = geoms_verts.min(axis=0), geoms_verts.max(axis=0)
-        spacing = max(thickness / 3.0, ((geoms_upper - geoms_lower).max() + 2.0 * thickness) / (N_NODES_MAX - 5))
         lower, upper = geoms_lower - thickness - 2.0 * spacing, geoms_upper + thickness + 2.0 * spacing
         nodes_axis = [
             np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)
         ]
+        if max(map(len, nodes_axis)) > N_NODES_MAX:
+            extent = (geoms_upper - geoms_lower).max()
+            gs.raise_exception(
+                f"Link '{link.name}' spans {extent:.3g} m, too large to wrap in a shell thinner than "
+                f"{3.0 * extent / (N_NODES_MAX - 11):.3g} m, got {thickness} m."
+            )
         nodes = np.stack(np.meshgrid(*nodes_axis, indexing="ij"), axis=-1).reshape((-1, 3))
-        links_nodes_dist = np.stack(
-            [
-                np.min([igl.signed_distance(nodes, verts, faces)[0] for verts, faces in link_geoms_mesh], axis=0)
-                for link_geoms_mesh in links_geoms_mesh
-            ]
-        )
+        links_nodes_dist = solver.get_links_neutral_signed_distance(links, nodes)
         nodes_level = np.maximum(links_nodes_dist[i_l] - thickness, 0.5 * spacing - links_nodes_dist.min(axis=0))
         for j_l, nodes_dist in enumerate(links_nodes_dist):
             if j_l != i_l:
