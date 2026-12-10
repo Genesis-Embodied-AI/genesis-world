@@ -115,7 +115,7 @@ Section 2 of `CODING_GUIDELINES.md` holds the naming rules in full. The bullets 
 - A container is named parent-type first with specific content (`links_dof_start`, `joints_xanchor`). A field holding an index ends in `_idx`, whether it lists, maps or records items (`parent_idx`, `env_idx`, `geom_a_idx`), and a field never takes an index name.
 - A kernel index reads `i_<qualifier><type>_<role>` (`i_d`, `i_rl`, `i_l_sleeper`): `i_X` in global memory, `i_X_` one redirection away, `j_X` the same role nested, `I_X` a grouped index, `i_b` the environment, and a bare `i`, `j` or `k` a component. Host code may name its indices the same way, `X_idx` naming public API arguments and index fields.
 - Bounds: `i_X_start`/`i_X_end` bound a walked range and `i_X_lo`/`i_X_hi` an interval that a search narrows or a clip produces, `_start` and `_lo` inclusive, `_end` and `_hi` exclusive.
-- The members of a pair take `a`/`b` for the sides of a contact and `1`/`2` otherwise, on every index and value derived from them (`i_ga`, `i_la`, `quat_a`), and the items of a sequence take their position from 0 (`i_v0`, `coef_0`).
+- The members of a pair take `a`/`b` for the sides of a contact and `1`/`2` otherwise, on every index and value derived from them (`i_ga`, `i_la`, `quat_a`), and the items of a sequence take their position from 0 (`i_v0`, `normal_0`).
 - A kernel of a solver or a coupler is `kernel_*` and a func `func_*`, a host function takes neither prefix, and a func doing the whole work of one environment or island ends in `_per_env` or `_per_island`.
 - Methods that merely expose a value are properties (`has_any_rigid_coupling`), a block's shared-memory array takes the `sh_` prefix, and the files of one directory share one naming scheme (`ipc_*.py`).
 
