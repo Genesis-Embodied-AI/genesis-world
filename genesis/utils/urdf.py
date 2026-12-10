@@ -240,7 +240,9 @@ def parse_urdf(
                         geom_data = np.array(geometry.size)
                     case urdfpy.Capsule():
                         count = mu.COLLISION_CAPSULE_COUNT if geom_is_col else None
-                        tmesh = trimesh.creation.capsule(radius=geometry.radius, height=geometry.length, count=count)
+                        tmesh = mu.create_capsule(
+                            radius=geometry.radius, height=geometry.length, count=count, color=None
+                        )
                         geom_type = gs.GEOM_TYPE.CAPSULE
                         geom_data = np.array([geometry.radius, geometry.length])
                     case urdfpy.Cylinder():

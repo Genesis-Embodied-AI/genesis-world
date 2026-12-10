@@ -1599,6 +1599,37 @@ def create_cylinder(radius, height, sections=None, color=(1.0, 1.0, 1.0, 1.0)):
 
 
 @lru_cache(maxsize=32)
+def _create_unit_capsule_impl(count: tuple[int, int] | None):
+    mesh = trimesh.creation.capsule(radius=1.0, height=1.0, count=count)
+    vertices, faces = mesh.vertices.copy(), mesh.faces.copy()
+    attrs = {"vertex_normals": mesh.vertex_normals.copy(), "face_normals": mesh.face_normals.copy()}
+    for data in (vertices, faces, *attrs.values()):
+        data.flags.writeable = False
+    return vertices, faces, attrs
+
+
+def create_capsule(
+    radius: float,
+    height: float,
+    count: tuple[int, int] | None = None,
+    color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0),
+) -> trimesh.Trimesh:
+    vertices, faces, attrs = _create_unit_capsule_impl(count=None if count is None else tuple(count))
+    # Build from the unit capsule (radius=1, height=1) so trimesh's absolute area filter never drops barrel or polar
+    # faces on small capsules. Each vertex lies on the upper (z >= 0.5) or lower (z <= -0.5) hemisphere. Scaling by
+    # 'radius' and shifting each hemisphere center to +/-height/2 preserves every face and vertex normal.
+    vertices = vertices * radius
+    vertices[:, 2] += np.where(vertices[:, 2] >= 0.0, 0.5, -0.5) * (height - radius)
+    visual = trimesh.visual.ColorVisuals()
+    if color is not None:
+        visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
+    mesh._cache.id_set()
+    mesh._cache.cache.update(attrs)
+    return mesh
+
+
+@lru_cache(maxsize=32)
 def _create_unit_cone_impl(sections):
     mesh = trimesh.creation.cone(radius=1.0, height=1.0, sections=sections)
     vertices, faces = mesh.vertices.copy(), mesh.faces.copy()
