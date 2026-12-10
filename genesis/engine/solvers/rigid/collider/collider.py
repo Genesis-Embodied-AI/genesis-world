@@ -1088,8 +1088,7 @@ class Collider:
         # 'is_padded' is honored here too so the result matches the zero-copy path on every backend (this path
         # already syncs to size its buffers, so padding only fixes the shape). Padding needs the dense rectangular
         # layout, so force it even for a ragged (as_tensor=False) request; per-env slices are taken from it below.
-        padded = is_padded
-        is_dense = as_tensor or padded
+        is_dense = as_tensor or is_padded
         n_contacts_arr = n_contacts
         if is_dense:
             out_size = n_contacts_max * max(n_envs, 1)
@@ -1116,7 +1115,7 @@ class Collider:
             n_envs_ = max(n_envs, 1)
             iout = iout.reshape((n_envs_, n_contacts_max, 4))
             fout = fout.reshape((n_envs_, n_contacts_max, n_floats))
-            if padded:
+            if is_padded:
                 # Widen from the live count to the fixed capacity the zero-copy path returns (contact buffers are
                 # sized max(max_raw_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
                 max_raw_contacts_ = max(self.collider_info.max_raw_contacts[None], 1)
@@ -1195,7 +1194,7 @@ class Collider:
             names = (*names, "torque")
         contact_data.update((key, value) for key, value in zip(names, values) if key in keys)
 
-        if padded:
+        if is_padded:
             contact_data["n_contacts"] = (
                 torch.as_tensor(n_contacts_arr, device=gs.device) if to_torch else n_contacts_arr
             )

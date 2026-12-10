@@ -10,18 +10,18 @@ from . import utils
 def func_capsule_capsule_contact(
     i_ga: int,
     i_gb: int,
-    ga_pos: qd.types.vector(3),
-    ga_quat: qd.types.vector(4),
-    gb_pos: qd.types.vector(3),
-    gb_quat: qd.types.vector(4),
+    pos_a: qd.types.vector(3),
+    quat_a: qd.types.vector(4),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
 ):
     """
     Analytical capsule-capsule collision detection.
 
-    The contact derives from the two capsule poses (ga_pos/ga_quat, gb_pos/gb_quat) and radii. The poses are passed
-    in rather than read from the geom state so the multi-contact loop can perturb them.
+    The contact derives from the two capsule poses (pos_a/quat_a, pos_b/quat_b) and radii. The poses are passed in
+    rather than read from the geom state so the multi-contact loop can perturb them.
 
     A capsule is defined as a line segment plus a radius (swept sphere).
     Collision between two capsules reduces to:
@@ -32,14 +32,10 @@ def func_capsule_capsule_contact(
     EPS = rigid_info.EPS[None]
 
     # Get capsule A parameters
-    pos_a = ga_pos
-    quat_a = ga_quat
     radius_a = dyn_info.geoms.data[i_ga][0]
     halflength_a = 0.5 * dyn_info.geoms.data[i_ga][1]
 
     # Get capsule B parameters
-    pos_b = gb_pos
-    quat_b = gb_quat
     radius_b = dyn_info.geoms.data[i_gb][0]
     halflength_b = 0.5 * dyn_info.geoms.data[i_gb][1]
 
@@ -181,20 +177,17 @@ def func_sphere_capsule_contact(
     EPS = rigid_info.EPS[None]
 
     # Caller guarantees sphere is i_ga and capsule is i_gb (geoms are sorted by ascending type).
-    sphere_center = pos_a
-    capsule_center = pos_b
-    capsule_quat = quat_b
     sphere_radius = dyn_info.geoms.data[i_ga][0]
     capsule_radius = dyn_info.geoms.data[i_gb][0]
     capsule_halflength = 0.5 * dyn_info.geoms.data[i_gb][1]
 
     # Capsule is aligned along local Z-axis
     local_z_unit = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
-    capsule_axis = gu.qd_transform_by_quat_fast(local_z_unit, capsule_quat)
+    capsule_axis = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute capsule segment endpoints
-    v1 = capsule_center - capsule_halflength * capsule_axis
-    v2 = capsule_center + capsule_halflength * capsule_axis
+    v1 = pos_b - capsule_halflength * capsule_axis
+    v2 = pos_b + capsule_halflength * capsule_axis
 
     # Find closest point on capsule segment to sphere center
     # Using parametric form: v1 + t * (v2 - v1), t in [0, 1]
@@ -205,13 +198,13 @@ def func_sphere_capsule_contact(
     # Default for degenerate case
     t = gs.qd_float(0.5)
     if segment_length_sq > EPS:
-        t = (sphere_center - v1).dot(segment_vec) / segment_length_sq
+        t = (pos_a - v1).dot(segment_vec) / segment_length_sq
         t = qd.math.clamp(t, 0.0, 1.0)
 
     closest_point = v1 + t * segment_vec
 
     # Compute distance from sphere center to closest point
-    diff = sphere_center - closest_point
+    diff = pos_a - closest_point
     dist_sq = diff.dot(diff)
     combined_radius = sphere_radius + capsule_radius
     combined_radius_sq = combined_radius * combined_radius
@@ -240,6 +233,6 @@ def func_sphere_capsule_contact(
 
         penetration = combined_radius - dist
         # Contact position at midpoint between surfaces
-        contact_pos = sphere_center - (sphere_radius - 0.5 * penetration) * normal_unit
+        contact_pos = pos_a - (sphere_radius - 0.5 * penetration) * normal_unit
 
     return is_col, normal_unit, contact_pos, penetration

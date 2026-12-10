@@ -175,11 +175,11 @@ def func_epa(
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            i_af3 = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
-            i_af2 = i_f_horizon
-            i_af1 = i_f_next
+            i_f_prev = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
 
-            dist2 = func_attach_face_to_polytope(i_b, i_v_new, i_v2, i_v1, i_af1, i_af2, i_af3, gjk_state, gjk_info)
+            dist2 = func_attach_face_to_polytope(
+                i_b, i_v_new, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
+            )
             if dist2 <= 0:
                 # Unrecoverable numerical issue
                 i_f_nearest = -1
@@ -1092,12 +1092,10 @@ def func_safe_epa(
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            i_af3 = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
-            i_af2 = i_f_horizon
-            i_af1 = i_f_next
+            i_f_prev = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
 
             attach_flag = func_safe_attach_face_to_polytope(
-                i_b, i_v_new, i_v2, i_v1, i_af1, i_af2, i_af3, gjk_state, gjk_info
+                i_b, i_v_new, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
             )
             if attach_flag != RETURN_CODE.SUCCESS:
                 # Unrecoverable numerical issue

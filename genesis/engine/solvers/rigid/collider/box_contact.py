@@ -42,9 +42,6 @@ def func_sphere_box_contact(
     EPS = rigid_info.EPS[None]
 
     # Caller guarantees sphere is i_ga and box is i_gb (geoms are sorted by ascending type).
-    sphere_center = pos_a
-    box_center = pos_b
-    box_quat = quat_b
     sphere_radius = dyn_info.geoms.data[i_ga][0]
     box_half_size = qd.Vector(
         [0.5 * dyn_info.geoms.data[i_gb][0], 0.5 * dyn_info.geoms.data[i_gb][1], 0.5 * dyn_info.geoms.data[i_gb][2]],
@@ -52,7 +49,7 @@ def func_sphere_box_contact(
     )
 
     # Express the sphere center in the box's local frame
-    center_local = gu.qd_inv_transform_by_trans_quat(sphere_center, box_center, box_quat)
+    center_local = gu.qd_inv_transform_by_trans_quat(pos_a, pos_b, quat_b)
 
     # Closest point on the box to the sphere center, in the box's local frame
     point_local = qd.Vector(
@@ -97,8 +94,8 @@ def func_sphere_box_contact(
                 normal_local = qd.Vector([0.0, 0.0, sign_z], dt=gs.qd_float)
             penetration = sphere_radius + min_gap
 
-        normal_unit = gu.qd_transform_by_quat(normal_local, box_quat)
-        contact_pos = sphere_center - (sphere_radius - 0.5 * penetration) * normal_unit
+        normal_unit = gu.qd_transform_by_quat(normal_local, quat_b)
+        contact_pos = pos_a - (sphere_radius - 0.5 * penetration) * normal_unit
 
     return is_col, normal_unit, contact_pos, penetration
 
@@ -235,13 +232,12 @@ def func_box_box_contact(
         / 2
     )
 
-    center_a, center_b = pos_a, pos_b
     R_a, R_b = gu.qd_quat_to_R(quat_a, EPS), gu.qd_quat_to_R(quat_b, EPS)
 
-    tmp1 = center_b - center_a
+    tmp1 = pos_b - pos_a
     pos_ab = R_a.transpose() @ tmp1
 
-    tmp1 = center_a - center_b
+    tmp1 = pos_a - pos_b
     pos_ba = R_b.transpose() @ tmp1
 
     R_ab = R_a.transpose() @ R_b
@@ -504,7 +500,7 @@ def func_box_box_contact(
                     collider_state.box_points[n, i_b][2] = collider_state.box_points[n, i_b][2] * 0.5
                     n = n + 1
             R = (R_b if i_side else R_a) @ rotmore.transpose()
-            pos = center_b if i_side else center_a
+            pos = pos_b if i_side else pos_a
             tmp2 = qd.Vector(
                 [(-1 if i_side else 1) * R[0, 2], (-1 if i_side else 1) * R[1, 2], (-1 if i_side else 1) * R[2, 2]],
                 dt=gs.qd_float,
@@ -798,7 +794,7 @@ def func_box_box_contact(
                     if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
                         dist = collider_state.box_depth[i_p, i_b]
                         collider_state.box_points[i_p, i_b][2] = collider_state.box_points[i_p, i_b][2] + half_z
-                        contact_pos = center_a + (R @ collider_state.box_points[i_p, i_b])
+                        contact_pos = pos_a + (R @ collider_state.box_points[i_p, i_b])
 
                         # Filter out redundant contact points
                         is_valid = True
