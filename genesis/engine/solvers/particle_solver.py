@@ -90,7 +90,7 @@ class SkinnedMeshes(Data):
     STRETCH_MAX: qd.Tensor = field(float, shape=(), kind=DataKind.INFO)
     # The two vertices of each edge of the meshes of the tearable entities, its rest length, and its entity among them
     edges_vverts_idx: qd.Tensor = field((int, 2), shape=(SKINNED_EDGES,), kind=DataKind.CONSTANT)
-    edges_rest_length: qd.Tensor = field(float, shape=(SKINNED_EDGES,), kind=DataKind.CONSTANT)
+    edges_length0: qd.Tensor = field(float, shape=(SKINNED_EDGES,), kind=DataKind.CONSTANT)
     edges_entity_idx: qd.Tensor = field(int, shape=(SKINNED_EDGES,), kind=DataKind.CONSTANT)
     # Whether the mesh of each tearable entity holds in each environment, cleared by the refresh it tears at, until a
     # reset of the scene.
@@ -287,19 +287,19 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             entity for entity in self._skinned_entities if entity.material.structure == STRUCTURE.TEARABLE
         ]
         # The edges of the skinned meshes of the tearable entities, whose stretch is measured at each refresh
-        edges_vverts_idx, edges_rest_length = [], []
+        edges_vverts_idx, edges_length0 = [], []
         for entity in self._tearable_entities:
             edges = entity.vmesh.trimesh.edges_unique
             edges_length = entity.vmesh.trimesh.edges_unique_length
             edges_is_kept = edges_length > gs.EPS
             edges_vverts_idx.append(edges[edges_is_kept] + self._entities_vvert_start[entity])
-            edges_rest_length.append(edges_length[edges_is_kept])
+            edges_length0.append(edges_length[edges_is_kept])
         self._skinned = SkinnedMeshes(
             sizes=dict(
                 vverts=int(entities_n_vverts.sum()),
                 vvert_supports=solver.options.vis.n_support_neighbors,
                 skinned_entities=len(self._tearable_entities),
-                skinned_edges=sum(map(len, edges_rest_length)),
+                skinned_edges=sum(map(len, edges_length0)),
                 envs=solver.n_envs_,
             ),
             values=dict(STRETCH_MAX=SKINNED_EDGE_STRETCH_MAX),
@@ -307,11 +307,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         if self._tearable_entities:
             self._skinned.entities_is_intact.fill(True)
             self._skinned.edges_vverts_idx.from_numpy(np.concatenate(edges_vverts_idx, dtype=gs.np_int))
-            self._skinned.edges_rest_length.from_numpy(np.concatenate(edges_rest_length, dtype=gs.np_float))
+            self._skinned.edges_length0.from_numpy(np.concatenate(edges_length0, dtype=gs.np_float))
             self._skinned.edges_entity_idx.from_numpy(
-                np.concatenate(
-                    [np.full(len(edges), i_e, dtype=gs.np_int) for i_e, edges in enumerate(edges_rest_length)]
-                )
+                np.concatenate([np.full(len(edges), i_e, dtype=gs.np_int) for i_e, edges in enumerate(edges_length0)])
             )
         # The particles of each entity, and the surface its reconstructed surface is drawn with for an entity drawn as
         # such, None otherwise, made as the scoped context builds.
@@ -632,12 +630,12 @@ def kernel_update_skinned_vverts(envs_idx: qd.Tensor, particles_pos: qd.Tensor, 
 def kernel_update_skinned_tear(envs_idx: qd.Tensor, skinned: SkinnedMeshes):
     """Mark torn the tearable entities an edge of whose skinned visual mesh stretched past its limit, in the
     environments `envs_idx`."""
-    for i_edge, i_b_ in qd.ndrange(skinned.edges_rest_length.shape[0], envs_idx.shape[0]):
+    for i_edge, i_b_ in qd.ndrange(skinned.edges_length0.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         i_vv1 = skinned.edges_vverts_idx[i_edge][0]
         i_vv2 = skinned.edges_vverts_idx[i_edge][1]
         edge_length = (skinned.pos[i_vv1, i_b] - skinned.pos[i_vv2, i_b]).norm()
-        if edge_length > skinned.STRETCH_MAX[None] * skinned.edges_rest_length[i_edge]:
+        if edge_length > skinned.STRETCH_MAX[None] * skinned.edges_length0[i_edge]:
             i_e = skinned.edges_entity_idx[i_edge]
             skinned.entities_is_intact[i_e, i_b] = False
 

@@ -122,8 +122,8 @@ def func_collision_clear(
             if dyn_info.links.geom_start[I_l] < dyn_info.links.geom_end[I_l]:
                 # The bounding box of a rotated box spans its moved center plus or minus its half sizes rotated by |R|
                 quat = dyn_state.links.quat[i_l, i_b]
-                aabb_center = 0.5 * (collider_info.links_init_aabb_max[i_l] + collider_info.links_init_aabb_min[i_l])
-                aabb_half_size = 0.5 * (collider_info.links_init_aabb_max[i_l] - collider_info.links_init_aabb_min[i_l])
+                aabb_center = 0.5 * (collider_info.links_aabb0_max[i_l] + collider_info.links_aabb0_min[i_l])
+                aabb_half_size = 0.5 * (collider_info.links_aabb0_max[i_l] - collider_info.links_aabb0_min[i_l])
                 center = gu.qd_transform_by_trans_quat(aabb_center, dyn_state.links.pos[i_l, i_b], quat)
                 half_size = qd.abs(gu.qd_quat_to_R(quat, rigid_info.EPS[None])) @ aabb_half_size
                 aabb_min = center - half_size

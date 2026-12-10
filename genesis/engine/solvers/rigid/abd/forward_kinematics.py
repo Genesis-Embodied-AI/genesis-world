@@ -587,7 +587,7 @@ def func_update_geom_aabb(
         geom_quat = dyn_state.geoms.quat[i_g, i_b]
         # The first and last corners are the lower and upper ones (see kernel_init_geom_fields)
         aabb_min, aabb_max = gu.qd_transform_aabb(
-            rigid_info.geoms_init_AABB[i_g, 0], rigid_info.geoms_init_AABB[i_g, 7], geom_pos, geom_quat
+            rigid_info.geoms_AABB0[i_g, 0], rigid_info.geoms_AABB0[i_g, 7], geom_pos, geom_quat
         )
 
     dyn_state.geoms.aabb_min[i_g, i_b] = aabb_min

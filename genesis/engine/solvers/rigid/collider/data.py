@@ -440,8 +440,8 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     # Index of the pair of links (i_la, i_lb) in valid_link_pairs_idx, -1 for a pair without a valid geom pair
     link_pair_idx: qd.Tensor = field(int, shape=(LINKS, LINKS))
     # Lower and upper corners of the box of every link in its own frame, bounding the boxes of its geoms
-    links_init_aabb_min: qd.Tensor = field((float, 3), shape=(LINKS,))
-    links_init_aabb_max: qd.Tensor = field((float, 3), shape=(LINKS,))
+    links_aabb0_min: qd.Tensor = field((float, 3), shape=(LINKS,))
+    links_aabb0_max: qd.Tensor = field((float, 3), shape=(LINKS,))
     max_raw_contacts: qd.Tensor = field(int, shape=())
     max_broad_pairs: qd.Tensor = field(int, shape=())
     # Contacts per environment after pruning, which sizes the contact constraints of the constraint solve. Below

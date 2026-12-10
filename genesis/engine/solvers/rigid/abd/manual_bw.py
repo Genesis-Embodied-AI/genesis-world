@@ -396,12 +396,12 @@ def func_forward_velocity_link_bw(
     # --- Step 1 (initial cvel setup) reverse:
     # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_pl, i_b] (if i_pl != -1) else 0
     # Reverse: parent.cd_*.grad[i_pl] += cd_*_bw[i_l, 0].grad, then slot 0 is consumed
-    cd_vel_slot0_grad = dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b]
-    cd_ang_slot0_grad = dyn_state.links.cd_ang_bw.grad[i_l, 0, i_b]
+    cd_vel_pl_grad = dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b]
+    cd_ang_pl_grad = dyn_state.links.cd_ang_bw.grad[i_l, 0, i_b]
     if i_pl != -1:
         for i in qd.static(range(3)):
-            dyn_state.links.cd_vel.grad[i_pl, i_b][i] = dyn_state.links.cd_vel.grad[i_pl, i_b][i] + cd_vel_slot0_grad[i]
-            dyn_state.links.cd_ang.grad[i_pl, i_b][i] = dyn_state.links.cd_ang.grad[i_pl, i_b][i] + cd_ang_slot0_grad[i]
+            dyn_state.links.cd_vel.grad[i_pl, i_b][i] = dyn_state.links.cd_vel.grad[i_pl, i_b][i] + cd_vel_pl_grad[i]
+            dyn_state.links.cd_ang.grad[i_pl, i_b][i] = dyn_state.links.cd_ang.grad[i_pl, i_b][i] + cd_ang_pl_grad[i]
     # consume slot 0
     for i in qd.static(range(3)):
         dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b][i] = 0.0

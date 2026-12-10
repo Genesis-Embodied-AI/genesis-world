@@ -691,7 +691,7 @@ def func_compute_geom_rbound(i_g: int, dyn_info: DynInfo, rigid_info: RigidInfo)
         rbound = qd.sqrt(size_x * size_x + size_y * size_y + size_z * size_z)
     else:
         # For mesh and other types, approximate as half AABB diagonal
-        rbound = 0.5 * (rigid_info.geoms_init_AABB[i_g, 7] - rigid_info.geoms_init_AABB[i_g, 0]).norm()
+        rbound = 0.5 * (rigid_info.geoms_AABB0[i_g, 7] - rigid_info.geoms_AABB0[i_g, 0]).norm()
     return rbound
 
 
@@ -701,10 +701,10 @@ def func_compute_geom_pair_scale(i_ga: int, i_gb: int, dyn_info: DynInfo, rigid_
     # original (rest-pose) AABB is used so the scale is a constant independent of the current orientation, which
     # makes sense since the size of the geometries is an intrinsic property. Multiply by a relative tolerance to
     # turn it into an absolute one.
-    aabb_size_b = (rigid_info.geoms_init_AABB[i_gb, 7] - rigid_info.geoms_init_AABB[i_gb, 0]).norm()
+    aabb_size_b = (rigid_info.geoms_AABB0[i_gb, 7] - rigid_info.geoms_AABB0[i_gb, 0]).norm()
     aabb_size = aabb_size_b
     if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-        aabb_size_a = (rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0]).norm()
+        aabb_size_a = (rigid_info.geoms_AABB0[i_ga, 7] - rigid_info.geoms_AABB0[i_ga, 0]).norm()
         aabb_size = qd.min(aabb_size_a, aabb_size_b)
 
     return 0.5 * aabb_size
@@ -777,9 +777,9 @@ def func_contact_orthogonals(
         if dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.TERRAIN:
             i_g = i_ga
         elif dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-            size_a = rigid_info.geoms_init_AABB[i_ga, 7]
+            size_a = rigid_info.geoms_AABB0[i_ga, 7]
             volume_a = size_a[0] * size_a[1] * size_a[2]
-            size_b = rigid_info.geoms_init_AABB[i_gb, 7]
+            size_b = rigid_info.geoms_AABB0[i_gb, 7]
             volume_b = size_b[0] * size_b[1] * size_b[2]
             i_g = i_ga if volume_a < volume_b else i_gb
 

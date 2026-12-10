@@ -130,7 +130,7 @@ def func_add_polytope_vertex_contacts_sdf(
     center_a_local = dyn_info.geoms.center[i_ga]
     rbound_a_sq = gs.qd_float(0.0)
     for i_corner in qd.static(range(8)):
-        delta = rigid_info.geoms_init_AABB[i_ga, i_corner] - center_a_local
+        delta = rigid_info.geoms_AABB0[i_ga, i_corner] - center_a_local
         dist_sq = delta.dot(delta)
         if dist_sq > rbound_a_sq:
             rbound_a_sq = dist_sq
@@ -156,7 +156,7 @@ def func_add_polytope_vertex_contacts_sdf(
         # picking up rim verts whose grad is tilted relative to the surface and would inject torque; a 1:1:16 rod
         # recovers a radius near rbound_a/MAX_CONTACTS so the buffer spreads along the long axis instead of collapsing
         # onto the deepest tip and letting the geom pivot about a single contact patch.
-        extent = rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0]
+        extent = rigid_info.geoms_AABB0[i_ga, 7] - rigid_info.geoms_AABB0[i_ga, 0]
         extent_max = qd.max(qd.max(extent[0], extent[1]), extent[2])
         extent_sum_other = extent[0] + extent[1] + extent[2] - extent_max
         needle_extent = extent_max - gs.qd_float(2.0) * extent_sum_other
@@ -164,7 +164,7 @@ def func_add_polytope_vertex_contacts_sdf(
         rbound_b_sq = gs.qd_float(0.0)
         center_b_local = dyn_info.geoms.center[i_gb]
         for i_corner in qd.static(range(8)):
-            delta_b = rigid_info.geoms_init_AABB[i_gb, i_corner] - center_b_local
+            delta_b = rigid_info.geoms_AABB0[i_gb, i_corner] - center_b_local
             dist_sq_b = delta_b.dot(delta_b)
             if dist_sq_b > rbound_b_sq:
                 rbound_b_sq = dist_sq_b
@@ -906,7 +906,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
         center_ja_local = dyn_info.geoms.center[j_ga]
         rbound_a_sq = gs.qd_float(0.0)
         for i_corner in qd.static(range(8)):
-            delta = rigid_info.geoms_init_AABB[j_ga, i_corner] - center_ja_local
+            delta = rigid_info.geoms_AABB0[j_ga, i_corner] - center_ja_local
             dist_sq = delta.dot(delta)
             if dist_sq > rbound_a_sq:
                 rbound_a_sq = dist_sq
@@ -924,7 +924,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             rbound_b_sq = gs.qd_float(0.0)
             center_jb_local = dyn_info.geoms.center[j_gb]
             for i_corner in qd.static(range(8)):
-                delta_b = rigid_info.geoms_init_AABB[j_gb, i_corner] - center_jb_local
+                delta_b = rigid_info.geoms_AABB0[j_gb, i_corner] - center_jb_local
                 dist_sq_b = delta_b.dot(delta_b)
                 if dist_sq_b > rbound_b_sq:
                     rbound_b_sq = dist_sq_b
@@ -1280,7 +1280,7 @@ def func_contact_nonconvex_convex_sdf(
     center_a_local = dyn_info.geoms.center[i_ga]
     rbound_a_sq = gs.qd_float(0.0)
     for i_corner in qd.static(range(8)):
-        delta = rigid_info.geoms_init_AABB[i_ga, i_corner] - center_a_local
+        delta = rigid_info.geoms_AABB0[i_ga, i_corner] - center_a_local
         dist_sq = delta.dot(delta)
         if dist_sq > rbound_a_sq:
             rbound_a_sq = dist_sq
@@ -6117,12 +6117,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
                         i_ga, i_gb = i_gb, i_ga
                     elif dyn_info.geoms.type[i_gb] != gs.GEOM_TYPE.PLANE:
-                        diag_a_sq = (
-                            rigid_info.geoms_init_AABB[i_ga, 7] - rigid_info.geoms_init_AABB[i_ga, 0]
-                        ).norm_sqr()
-                        diag_b_sq = (
-                            rigid_info.geoms_init_AABB[i_gb, 7] - rigid_info.geoms_init_AABB[i_gb, 0]
-                        ).norm_sqr()
+                        diag_a_sq = (rigid_info.geoms_AABB0[i_ga, 7] - rigid_info.geoms_AABB0[i_ga, 0]).norm_sqr()
+                        diag_b_sq = (rigid_info.geoms_AABB0[i_gb, 7] - rigid_info.geoms_AABB0[i_gb, 0]).norm_sqr()
                         if diag_a_sq > diag_b_sq:
                             i_ga, i_gb = i_gb, i_ga
 
@@ -6146,8 +6142,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     rbound_a_sq = gs.qd_float(0.0)
                     rbound_b_sq = gs.qd_float(0.0)
                     for i_corner in qd.static(range(8)):
-                        delta_a = rigid_info.geoms_init_AABB[i_ga, i_corner] - dyn_info.geoms.center[i_ga]
-                        delta_b = rigid_info.geoms_init_AABB[i_gb, i_corner] - dyn_info.geoms.center[i_gb]
+                        delta_a = rigid_info.geoms_AABB0[i_ga, i_corner] - dyn_info.geoms.center[i_ga]
+                        delta_b = rigid_info.geoms_AABB0[i_gb, i_corner] - dyn_info.geoms.center[i_gb]
                         if delta_a.dot(delta_a) > rbound_a_sq:
                             rbound_a_sq = delta_a.dot(delta_a)
                         if delta_b.dot(delta_b) > rbound_b_sq:
@@ -6166,8 +6162,8 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                     is_nested = True
                     for i in qd.static(range(3)):
                         if (
-                            center_a_in_b[i] < rigid_info.geoms_init_AABB[i_gb, 0][i]
-                            or center_a_in_b[i] > rigid_info.geoms_init_AABB[i_gb, 7][i]
+                            center_a_in_b[i] < rigid_info.geoms_AABB0[i_gb, 0][i]
+                            or center_a_in_b[i] > rigid_info.geoms_AABB0[i_gb, 7][i]
                         ):
                             is_nested = False
                     if (

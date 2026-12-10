@@ -429,7 +429,7 @@ class FEMVertexConstraints(Data, kind=DataKind.INFO, shape=(CONSTRAINT_SLOTS, EN
 
     A constrained vertex is set to `target_pos`, or pulled toward it by a critically damped spring of stiffness
     `stiffness` for a soft constraint, the target following the rigid link `link_idx` when there is one, at the offset
-    `link_offset_pos` from where the link stood at `link_init_quat`.
+    `link_offset_pos` from where the link stood at `link_quat0`.
     """
 
     # Slot of the constraint of each vertex, -1 for a free vertex, and slots in use by environment
@@ -441,7 +441,7 @@ class FEMVertexConstraints(Data, kind=DataKind.INFO, shape=(CONSTRAINT_SLOTS, EN
     stiffness: qd.Tensor = field(float)
     link_idx: qd.Tensor = field(int)
     link_offset_pos: qd.Tensor = field((float, 3))
-    link_init_quat: qd.Tensor = field((float, 4))
+    link_quat0: qd.Tensor = field((float, 4))
 
 
 class FEMConfig(Config):
@@ -1133,17 +1133,17 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             kernel_get_values(verts_idx, envs_idx, target_poss, self.fem_state.vertices.pos)
 
         if link_idx < 0:
-            link_init_pos = torch.zeros((len(envs_idx), 3), dtype=gs.tc_float, device=gs.device)
-            link_init_quat = torch.zeros((len(envs_idx), 4), dtype=gs.tc_float, device=gs.device)
+            link_pos0 = torch.zeros((len(envs_idx), 3), dtype=gs.tc_float, device=gs.device)
+            link_quat0 = torch.zeros((len(envs_idx), 4), dtype=gs.tc_float, device=gs.device)
         else:
             rigid_solver = self._sim.rigid_solver
             links_envs_idx = envs_idx if self.n_envs > 0 else None
             # The attachment is a configuration of the constraint, which carries no gradient
             with torch.no_grad():
-                link_init_pos = rigid_solver.get_links_pos(links_idx=link_idx, envs_idx=links_envs_idx)[..., 0, :]
-                link_init_quat = rigid_solver.get_links_quat(links_idx=link_idx, envs_idx=links_envs_idx)[..., 0, :]
-            link_init_pos = broadcast_tensor(link_init_pos, gs.tc_float, (len(envs_idx), 3)).contiguous()
-            link_init_quat = broadcast_tensor(link_init_quat, gs.tc_float, (len(envs_idx), 4)).contiguous()
+                link_pos0 = rigid_solver.get_links_pos(links_idx=link_idx, envs_idx=links_envs_idx)[..., 0, :]
+                link_quat0 = rigid_solver.get_links_quat(links_idx=link_idx, envs_idx=links_envs_idx)[..., 0, :]
+            link_pos0 = broadcast_tensor(link_pos0, gs.tc_float, (len(envs_idx), 3)).contiguous()
+            link_quat0 = broadcast_tensor(link_quat0, gs.tc_float, (len(envs_idx), 4)).contiguous()
 
         # Checked before any environment is written, so that the vertices are constrained in every selected environment
         # or in none. A vertex given several times takes a single slot, the earlier occurrences being -1 when targets are
@@ -1167,8 +1167,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             link_idx,
             stiffness,
             target_poss,
-            link_init_pos,
-            link_init_quat,
+            link_pos0,
+            link_quat0,
             self.fem_state,
             self.vertex_constraints,
             is_soft_constraint,
@@ -1711,7 +1711,7 @@ def func_constraint_target(i_con: int, i_b: int, links_state: LinksState, vertex
     i_l = vertex_constraints.link_idx[i_con, i_b]
     if i_l >= 0:
         offset_quat = qd_transform_quat_by_quat(
-            qd_inv_quat(vertex_constraints.link_init_quat[i_con, i_b]), links_state.quat[i_l, i_b]
+            qd_inv_quat(vertex_constraints.link_quat0[i_con, i_b]), links_state.quat[i_l, i_b]
         )
         offset_pos = qd_transform_by_quat(vertex_constraints.link_offset_pos[i_con, i_b], offset_quat)
         target_pos = links_state.pos[i_l, i_b] + offset_pos
@@ -3163,8 +3163,8 @@ def kernel_set_vertex_constraints(
     i_l: int,
     stiffness: float,
     target_poss: qd.types.ndarray(),
-    link_init_pos: qd.types.ndarray(),
-    link_init_quat: qd.types.ndarray(),
+    link_pos0: qd.types.ndarray(),
+    link_quat0: qd.types.ndarray(),
     fem_state: FEMState,
     vertex_constraints: FEMVertexConstraints,
     is_soft_constraint: bool,
@@ -3195,10 +3195,10 @@ def kernel_set_vertex_constraints(
                     [target_poss[i_b_, i_v_, 0], target_poss[i_b_, i_v_, 1], target_poss[i_b_, i_v_, 2]]
                 )
                 vertex_constraints.link_offset_pos[i_con, i_b] = fem_state.vertices.pos[i_v, i_b] - qd.Vector(
-                    [link_init_pos[i_b_, 0], link_init_pos[i_b_, 1], link_init_pos[i_b_, 2]]
+                    [link_pos0[i_b_, 0], link_pos0[i_b_, 1], link_pos0[i_b_, 2]]
                 )
-                vertex_constraints.link_init_quat[i_con, i_b] = qd.Vector(
-                    [link_init_quat[i_b_, 0], link_init_quat[i_b_, 1], link_init_quat[i_b_, 2], link_init_quat[i_b_, 3]]
+                vertex_constraints.link_quat0[i_con, i_b] = qd.Vector(
+                    [link_quat0[i_b_, 0], link_quat0[i_b_, 1], link_quat0[i_b_, 2], link_quat0[i_b_, 3]]
                 )
 
 
@@ -3244,7 +3244,7 @@ def kernel_remove_vertex_constraints(
                 vertex_constraints.stiffness[i_con, i_b] = vertex_constraints.stiffness[i_con_last, i_b]
                 vertex_constraints.link_idx[i_con, i_b] = vertex_constraints.link_idx[i_con_last, i_b]
                 vertex_constraints.link_offset_pos[i_con, i_b] = vertex_constraints.link_offset_pos[i_con_last, i_b]
-                vertex_constraints.link_init_quat[i_con, i_b] = vertex_constraints.link_init_quat[i_con_last, i_b]
+                vertex_constraints.link_quat0[i_con, i_b] = vertex_constraints.link_quat0[i_con_last, i_b]
                 vertex_constraints.vertices_slot[i_v_moved, i_b] = i_con
                 vertex_constraints.vertices_slot[i_v, i_b] = -1
                 vertex_constraints.n_constraints[i_b] = i_con_last

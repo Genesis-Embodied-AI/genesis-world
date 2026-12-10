@@ -162,7 +162,7 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     # Whether liquid lies around each segment over the substep
     segments_is_wet: qd.Tensor = field(bool, shape=(PARTICLES, ENVS))
     # The rest density of the densest liquid of the scene (see 'links_added_mass')
-    rho_rest: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT, labels=RIGID_SPH)
+    rho0: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT, labels=RIGID_SPH)
     # The mass of the liquid one particle size thick over the wet segments of each rigid link over the substep. The
     # liquid pushes a link a substep late, which diverges for a link lighter than the liquid it drags, so this mass
     # moves to the inertia side of the link while gravity keeps acting on the true mass, and a link at rest takes the
@@ -838,7 +838,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 hash_grid=dict(cell_size=self.sph_solver.hash_grid_cell_size, grid_res=self.sph_solver.hash_grid_res),
                 fixed_cell_size=fixed_cell_size,
                 fixed_tris_det_rtol=1e-12,
-                rho_rest=max([entity.material.rho for entity in self.sph_solver.entities]),
+                rho0=max([entity.material.rho for entity in self.sph_solver.entities]),
             ),
             # The lanes of a subgroup read the segments of one environment side by side
             layout={
@@ -3009,9 +3009,7 @@ def kernel_sph_boundaries_impulse(
                 if i_sg >= n_fem_segments and sph_boundaries.segments_is_wet[i_sg, i_b]:
                     i_g = sph_boundaries.rigid_segments_geom_idx[i_sg - n_fem_segments]
                     i_l = geoms_info.link_idx[i_g]
-                    segment_mass = (
-                        sph_boundaries.rho_rest[None] * sph_boundaries.segments.area[i_sg_, i_b] * particle_size
-                    )
+                    segment_mass = sph_boundaries.rho0[None] * sph_boundaries.segments.area[i_sg_, i_b] * particle_size
             is_tail = i_l >= 0
             if qd.static(N_SEGMENT_LANES > 1):
                 i_l_prev, i_l_next = qd_slot_neighbors(i_lane, i_l)
@@ -3041,7 +3039,7 @@ def kernel_sph_boundaries_impulse(
                         i_l = i_l_segment
                         mass = links_info.inertial_mass[I_l]
                         segment_mass = (
-                            sph_boundaries.rho_rest[None] * sph_boundaries.segments.area[i_sg_, i_b] * particle_size
+                            sph_boundaries.rho0[None] * sph_boundaries.segments.area[i_sg_, i_b] * particle_size
                         )
                         force = (
                             sph_boundaries.segments_impulse[i_sg, i_b] / sph_info.substep_dt[None]

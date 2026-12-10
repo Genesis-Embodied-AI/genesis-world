@@ -547,12 +547,12 @@ class SAPInfo(Data, kind=DataKind.CONSTANT):
     """The model of the SAP coupler: hydroelastic pressure fields, rigid volume meshes, solve layout and constants."""
 
     fem_pressure: qd.Tensor = field(float, shape=(VERTICES,), labels=FEM_PRESSURE)
-    rigid_volume_verts_rest: qd.Tensor = field((float, 3), shape=(RIGID_VOLUME_VERTS,), labels=RIGID_VOLUME)
+    rigid_volume_verts0: qd.Tensor = field((float, 3), shape=(RIGID_VOLUME_VERTS,), labels=RIGID_VOLUME)
     rigid_volume_verts_geom_idx: qd.Tensor = field(int, shape=(RIGID_VOLUME_VERTS,), labels=RIGID_VOLUME)
     rigid_pressure_field: qd.Tensor = field(float, shape=(RIGID_VOLUME_VERTS,), labels=RIGID_VOLUME)
     rigid_volume_elems_idx: qd.Tensor = field((int, 4), shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
     rigid_volume_elems_geom_idx: qd.Tensor = field(int, shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
-    rigid_pressure_gradient_rest: qd.Tensor = field((float, 3), shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
+    rigid_pressure_gradient0: qd.Tensor = field((float, 3), shape=(RIGID_VOLUME_ELEMS,), labels=RIGID_VOLUME)
     # The edges of a tet cut by a plane, by the code of the vertices above it, and the vertices of the edges of a tet
     marching_tets_edges_idx: qd.Tensor = field((int, 4), shape=(len(MARCHING_TETS_EDGE_TABLE),), labels=TET_CONTACT)
     tet_edges_idx: qd.Tensor = field((int, 2), shape=(len(TET_EDGES),), labels=TET_CONTACT)
@@ -649,7 +649,7 @@ class SAPContactInfo(Data, kind=DataKind.SCRATCH):
     mu_factor: qd.Tensor = field(float)
     # Friction coefficient times the lagged normal impulse, and the stiction velocity of the lagged friction (see
     # func_compute_contact_cost_gamma_G)
-    mu_n0: qd.Tensor = field(float)
+    mu_n_prev: qd.Tensor = field(float)
     vs: qd.Tensor = field(float)
     # Impulse, its Hessian, the product of the Hessian with the Jacobian of the search direction, and the change of the
     # contact velocity along the Newton step.
@@ -777,8 +777,8 @@ class FEMSurfaceTets(Data, kind=DataKind.CONSTANT):
 
     entity_idx: qd.Tensor = field(int, shape=(SURFACE_ELEMENTS,))
     # Bounds of the box of each surface tet over the rest positions of its vertices (see FEMSurfaceTetsQuery)
-    rest_aabb_min: qd.Tensor = field((float, 3), shape=(SURFACE_ELEMENTS,))
-    rest_aabb_max: qd.Tensor = field((float, 3), shape=(SURFACE_ELEMENTS,))
+    aabb0_min: qd.Tensor = field((float, 3), shape=(SURFACE_ELEMENTS,))
+    aabb0_max: qd.Tensor = field((float, 3), shape=(SURFACE_ELEMENTS,))
     # Whether the pairs of tets of one entity are kept, all of them with 'has_neutral_collision' and otherwise those
     # whose boxes are apart in the rest configuration (see FEMSurfaceTetsQuery)
     has_self_collision: qd.Tensor = field(bool, shape=())
@@ -792,8 +792,8 @@ class FEMSurfaceTetNodes(Data, kind=DataKind.SCRATCH, shape=(BVH_NODES, ENVS)):
     entity_idx: qd.Tensor = field(int)
     # The largest lower bound and the smallest upper bound of the rest boxes of its surface tets, so that every one of
     # them meets a box exactly when the box meets these two bounds as a box (see func_aabb_intersects_aabb)
-    rest_aabb_min_max: qd.Tensor = field((float, 3))
-    rest_aabb_max_min: qd.Tensor = field((float, 3))
+    aabb0_min_max: qd.Tensor = field((float, 3))
+    aabb0_max_min: qd.Tensor = field((float, 3))
     # The smallest index of its surface tets
     surface_tet_idx_min: qd.Tensor = field(int)
 
@@ -1009,8 +1009,8 @@ class FEMSurfaceTetsQuery(BoxQuery):
     @qd.func
     def func_fit_leaf(self, i_b: int, i_node: int, i_leaf: int):
         self.nodes.entity_idx[i_node, i_b] = self.surface_tets.entity_idx[i_leaf]
-        self.nodes.rest_aabb_min_max[i_node, i_b] = self.surface_tets.rest_aabb_min[i_leaf]
-        self.nodes.rest_aabb_max_min[i_node, i_b] = self.surface_tets.rest_aabb_max[i_leaf]
+        self.nodes.aabb0_min_max[i_node, i_b] = self.surface_tets.aabb0_min[i_leaf]
+        self.nodes.aabb0_max_min[i_node, i_b] = self.surface_tets.aabb0_max[i_leaf]
         self.nodes.surface_tet_idx_min[i_node, i_b] = i_leaf
 
     @qd.func
@@ -1019,11 +1019,11 @@ class FEMSurfaceTetsQuery(BoxQuery):
         if i_e != self.nodes.entity_idx[i_node_right, i_b]:
             i_e = -1
         self.nodes.entity_idx[i_node, i_b] = i_e
-        self.nodes.rest_aabb_min_max[i_node, i_b] = qd.max(
-            self.nodes.rest_aabb_min_max[i_node_left, i_b], self.nodes.rest_aabb_min_max[i_node_right, i_b]
+        self.nodes.aabb0_min_max[i_node, i_b] = qd.max(
+            self.nodes.aabb0_min_max[i_node_left, i_b], self.nodes.aabb0_min_max[i_node_right, i_b]
         )
-        self.nodes.rest_aabb_max_min[i_node, i_b] = qd.min(
-            self.nodes.rest_aabb_max_min[i_node_left, i_b], self.nodes.rest_aabb_max_min[i_node_right, i_b]
+        self.nodes.aabb0_max_min[i_node, i_b] = qd.min(
+            self.nodes.aabb0_max_min[i_node_left, i_b], self.nodes.aabb0_max_min[i_node_right, i_b]
         )
         self.nodes.surface_tet_idx_min[i_node, i_b] = qd.min(
             self.nodes.surface_tet_idx_min[i_node_left, i_b], self.nodes.surface_tet_idx_min[i_node_right, i_b]
@@ -1050,10 +1050,10 @@ class FEMSurfaceTetsQuery(BoxQuery):
                 is_dropped = False
             elif self.surface_tets.has_self_collision[None]:
                 is_dropped = func_aabb_intersects_aabb(
-                    self.nodes.rest_aabb_min_max[i_node, i_b],
-                    self.nodes.rest_aabb_max_min[i_node, i_b],
-                    self.surface_tets.rest_aabb_min[i_query],
-                    self.surface_tets.rest_aabb_max[i_query],
+                    self.nodes.aabb0_min_max[i_node, i_b],
+                    self.nodes.aabb0_max_min[i_node, i_b],
+                    self.surface_tets.aabb0_min[i_query],
+                    self.surface_tets.aabb0_max[i_query],
                 )
             if is_dropped:
                 is_hit = False
@@ -1697,12 +1697,12 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         if self._has_fem_pressure:
             sap_info.fem_pressure.from_numpy(np.concatenate(fem_pressure, dtype=gs.np_float))
         if self._has_rigid_rigid_contact:
-            sap_info.rigid_volume_verts_rest.from_numpy(np.concatenate(rigid_volume["verts"], dtype=gs.np_float))
+            sap_info.rigid_volume_verts0.from_numpy(np.concatenate(rigid_volume["verts"], dtype=gs.np_float))
             sap_info.rigid_volume_verts_geom_idx.from_numpy(np.concatenate(rigid_volume["verts_geom_idx"]))
             sap_info.rigid_pressure_field.from_numpy(np.concatenate(rigid_volume["pressure_field"], dtype=gs.np_float))
             sap_info.rigid_volume_elems_idx.from_numpy(np.concatenate(rigid_volume["elems"], dtype=gs.np_int))
             sap_info.rigid_volume_elems_geom_idx.from_numpy(rigid_volume_elems_geom_idx)
-            kernel_compute_rigid_pressure_gradient_rest(sap_info)
+            kernel_compute_rigid_pressure_gradient0(sap_info)
         if has_tet_contact:
             sap_info.marching_tets_edges_idx.from_numpy(np.array(MARCHING_TETS_EDGE_TABLE, dtype=gs.np_int))
             sap_info.tet_edges_idx.from_numpy(np.array(TET_EDGES, dtype=gs.np_int))
@@ -1975,19 +1975,19 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
 
 @qd.kernel(fastcache=True)
-def kernel_compute_rigid_pressure_gradient_rest(sap_info: SAPInfo):
+def kernel_compute_rigid_pressure_gradient0(sap_info: SAPInfo):
     """Compute the gradient of the pressure field of every rigid volume element in the frame of its geom."""
     for i_el in range(sap_info.rigid_volume_elems_idx.shape[0]):
-        sap_info.rigid_pressure_gradient_rest[i_el] = qd.Vector.zero(gs.qd_float, 3)
+        sap_info.rigid_pressure_gradient0[i_el] = qd.Vector.zero(gs.qd_float, 3)
         for i_v_ in qd.static(range(4)):
             i_v1 = sap_info.rigid_volume_elems_idx[i_el][i_v_]
             i_v2 = sap_info.rigid_volume_elems_idx[i_el][(i_v_ + 1) % 4]
             i_v3 = sap_info.rigid_volume_elems_idx[i_el][(i_v_ + 2) % 4]
             i_v4 = sap_info.rigid_volume_elems_idx[i_el][(i_v_ + 3) % 4]
-            pos_v1 = sap_info.rigid_volume_verts_rest[i_v1]
-            pos_v2 = sap_info.rigid_volume_verts_rest[i_v2]
-            pos_v3 = sap_info.rigid_volume_verts_rest[i_v3]
-            pos_v4 = sap_info.rigid_volume_verts_rest[i_v4]
+            pos_v1 = sap_info.rigid_volume_verts0[i_v1]
+            pos_v2 = sap_info.rigid_volume_verts0[i_v2]
+            pos_v3 = sap_info.rigid_volume_verts0[i_v3]
+            pos_v4 = sap_info.rigid_volume_verts0[i_v4]
 
             edge21 = pos_v1 - pos_v2
             edge23 = pos_v3 - pos_v2
@@ -1997,8 +1997,8 @@ def kernel_compute_rigid_pressure_gradient_rest(sap_info: SAPInfo):
             signed_volume = area_vector.dot(edge21)
             if qd.abs(signed_volume) > sap_info.precision[None] * edge21.norm() * edge23.norm() * edge24.norm():
                 grad_v1 = area_vector / signed_volume
-                sap_info.rigid_pressure_gradient_rest[i_el] = (
-                    sap_info.rigid_pressure_gradient_rest[i_el] + grad_v1 * sap_info.rigid_pressure_field[i_v1]
+                sap_info.rigid_pressure_gradient0[i_el] = (
+                    sap_info.rigid_pressure_gradient0[i_el] + grad_v1 * sap_info.rigid_pressure_field[i_v1]
                 )
 
 
@@ -2006,7 +2006,7 @@ def kernel_compute_rigid_pressure_gradient_rest(sap_info: SAPInfo):
 def kernel_update_rigid_volume_verts_pressure_gradient(geoms_state: GeomsState, sap_state: SAPState, sap_info: SAPInfo):
     """Pose the vertices and the pressure gradients of the rigid volume meshes with their geoms."""
     for i_v, i_b in qd.ndrange(
-        sap_info.rigid_volume_verts_rest.shape[0],
+        sap_info.rigid_volume_verts0.shape[0],
         sap_state.rigid_volume_verts.shape[1],
         axes=qd.static(eoa(sap_state.rigid_volume_verts)),
     ):
@@ -2014,7 +2014,7 @@ def kernel_update_rigid_volume_verts_pressure_gradient(geoms_state: GeomsState, 
         pos = geoms_state.pos[i_g, i_b]
         quat = geoms_state.quat[i_g, i_b]
         rot = gu.qd_quat_to_R(quat, sap_info.precision[None])
-        sap_state.rigid_volume_verts[i_v, i_b] = rot @ sap_info.rigid_volume_verts_rest[i_v] + pos
+        sap_state.rigid_volume_verts[i_v, i_b] = rot @ sap_info.rigid_volume_verts0[i_v] + pos
 
     for i_el, i_b in qd.ndrange(
         sap_info.rigid_volume_elems_idx.shape[0],
@@ -2024,7 +2024,7 @@ def kernel_update_rigid_volume_verts_pressure_gradient(geoms_state: GeomsState, 
         i_g = sap_info.rigid_volume_elems_geom_idx[i_el]
         quat = geoms_state.quat[i_g, i_b]
         rot = gu.qd_quat_to_R(quat, sap_info.precision[None])
-        sap_state.rigid_pressure_gradient[i_el, i_b] = rot @ sap_info.rigid_pressure_gradient_rest[i_el]
+        sap_state.rigid_pressure_gradient[i_el, i_b] = rot @ sap_info.rigid_pressure_gradient0[i_el]
 
 
 @qd.kernel(fastcache=True)
@@ -5937,9 +5937,12 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         regularization, bounded below by `stiction_tolerance`.
         """
         if is_found:
-            self.contact_pairs.contact_info.mu_n0[i_con] = self.contact_pairs.contact_info.mu[i_con] * normal_impulse
+            self.contact_pairs.contact_info.mu_n_prev[i_con] = (
+                self.contact_pairs.contact_info.mu[i_con] * normal_impulse
+            )
         self.contact_pairs.contact_info.vs[i_con] = qd.max(
-            stiction_tolerance, self.contact_pairs.contact_info.Rt[i_con] * self.contact_pairs.contact_info.mu_n0[i_con]
+            stiction_tolerance,
+            self.contact_pairs.contact_info.Rt[i_con] * self.contact_pairs.contact_info.mu_n_prev[i_con],
         )
 
     @qd.func
@@ -6069,7 +6072,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 links_info,
                 sap_config,
             )
-            self.contact_pairs.contact_info.mu_n0[i_con] = (
+            self.contact_pairs.contact_info.mu_n_prev[i_con] = (
                 self.contact_pairs.contact_info.mu[i_con]
                 * qd.max(self.contact_pairs.contact_info.vn_hat[i_con] - vc[2], 0.0)
                 / Rn
@@ -6084,8 +6087,8 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
 
         The pair is i_con and the velocity `vc`, which holds the tangential velocities then the normal one, positive
         when the sides move apart. The normal impulse is the projection of the regularized normal velocity error on the
-        positive half-line. With lagged friction, the friction impulse is mu * n0 times the tangential velocity over its
-        soft norm sqrt(|vt|^2 + vs^2), n0 being the normal impulse of the previous substep (see
+        positive half-line. With lagged friction, the friction impulse is mu * n_prev times the tangential velocity over
+        its soft norm sqrt(|vt|^2 + vs^2), n_prev being the normal impulse of the previous substep (see
         kernel_compute_regularization). Otherwise, the impulse is the projection of the regularized velocity error on
         the friction cone, as in SAP.
         """
@@ -6105,10 +6108,10 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
             vs = self.contact_pairs.contact_info.vs[i_con]
             vt_soft = qd.sqrt(vt.norm_sqr() + vs**2)
             t_hat = vt / vt_soft
-            mu_n0 = self.contact_pairs.contact_info.mu_n0[i_con]
-            cost = mu_n0 * (vt_soft - vs) + 0.5 * self.contact_pairs.contact_info.Rn[i_con] * gn**2
-            gamma = gn * normal - mu_n0 * t_hat
-            G = G + mu_n0 / vt_soft * (qd.Matrix.identity(gs.qd_float, 3) - t_hat.outer_product(t_hat) - Pn)
+            mu_n_prev = self.contact_pairs.contact_info.mu_n_prev[i_con]
+            cost = mu_n_prev * (vt_soft - vs) + 0.5 * self.contact_pairs.contact_info.Rn[i_con] * gn**2
+            gamma = gn * normal - mu_n_prev * t_hat
+            G = G + mu_n_prev / vt_soft * (qd.Matrix.identity(gs.qd_float, 3) - t_hat.outer_product(t_hat) - Pn)
         else:
             R = qd.Vector(
                 [
@@ -6410,8 +6413,8 @@ class FEMSelfContactHandler(BaseContactHandler):
             np.arange(len(entities), dtype=gs.np_int), [entity.n_elements for entity in entities]
         )
         el2v_idx = qd_to_numpy(fem_solver.fem_info.elements.el2v_idx, transpose=True)
-        rest_pos = np.concatenate([tensor_to_array(entity.init_positions) for entity in entities])
-        surface_tets_rest_pos = rest_pos[el2v_idx[surface_elements_idx]]
+        pos0 = np.concatenate([tensor_to_array(entity.init_positions) for entity in entities])
+        surface_tets_pos0 = pos0[el2v_idx[surface_elements_idx]]
         self.surface_tets = FEMSurfaceTets(
             sizes=dict(surface_elements=len(surface_elements_idx)),
             values=dict(
@@ -6420,8 +6423,8 @@ class FEMSelfContactHandler(BaseContactHandler):
             ),
         )
         self.surface_tets.entity_idx.from_numpy(elements_entity_idx[surface_elements_idx])
-        self.surface_tets.rest_aabb_min.from_numpy(surface_tets_rest_pos.min(axis=1))
-        self.surface_tets.rest_aabb_max.from_numpy(surface_tets_rest_pos.max(axis=1))
+        self.surface_tets.aabb0_min.from_numpy(surface_tets_pos0.min(axis=1))
+        self.surface_tets.aabb0_max.from_numpy(surface_tets_pos0.max(axis=1))
 
         # The pairs of surface tets that the tets of each environment find in their own tree
         self.broad_pairs = BVHQueryResults(

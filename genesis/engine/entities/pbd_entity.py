@@ -35,7 +35,7 @@ class PBDMeshDescription(PBDEntityDescription):
     mesh: "gs.Mesh"
     mass: float
     edges: np.ndarray
-    edges_len_rest: np.ndarray
+    edges_len0: np.ndarray
 
 
 @dataclass(kw_only=True)
@@ -47,7 +47,7 @@ class PBDClothDescription(PBDMeshDescription):
     """
 
     inner_edges: np.ndarray
-    inner_edges_len_rest: np.ndarray
+    inner_edges_len0: np.ndarray
 
     @classmethod
     def resolve(cls, spec: "gs.entities.PBD", surface: Surface, particle_size: float) -> Self:
@@ -77,9 +77,9 @@ class PBDClothDescription(PBDMeshDescription):
             mesh=mesh,
             mass=vmesh.area * spec.material.rho,
             edges=edges,
-            edges_len_rest=np.linalg.norm(particles[edges[:, 0]] - particles[edges[:, 1]], axis=1),
+            edges_len0=np.linalg.norm(particles[edges[:, 0]] - particles[edges[:, 1]], axis=1),
             inner_edges=inner_edges,
-            inner_edges_len_rest=np.linalg.norm(particles[inner_edges[:, 2]] - particles[inner_edges[:, 3]], axis=1),
+            inner_edges_len0=np.linalg.norm(particles[inner_edges[:, 2]] - particles[inner_edges[:, 3]], axis=1),
         )
 
 
@@ -88,7 +88,7 @@ class PBDElasticDescription(PBDMeshDescription):
     """Describe one PBD elastic entity: its particles are the vertices of the tetrahedralized remeshed mesh."""
 
     elems: np.ndarray
-    elems_vol_rest: np.ndarray
+    elems_vol0: np.ndarray
 
     @classmethod
     def resolve(cls, spec: "gs.entities.PBD", surface: Surface, particle_size: float) -> Self:
@@ -119,9 +119,9 @@ class PBDElasticDescription(PBDMeshDescription):
             mesh=mesh,
             mass=vmesh.volume * spec.material.rho,
             edges=edges,
-            edges_len_rest=np.linalg.norm(particles[edges[:, 0]] - particles[edges[:, 1]], axis=1),
+            edges_len0=np.linalg.norm(particles[edges[:, 0]] - particles[edges[:, 1]], axis=1),
             elems=elems,
-            elems_vol_rest=np.linalg.det(particles[elems[:, 1:]] - particles[elems[:, :1]]) / 6.0,
+            elems_vol0=np.linalg.det(particles[elems[:, 1:]] - particles[elems[:, :1]]) / 6.0,
         )
 
 
@@ -252,7 +252,7 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
         self._mass = desc.mass
         self._particle_mass = desc.mass / len(self._particles)
         self._edges = desc.edges
-        self._edges_len_rest = desc.edges_len_rest
+        self._edges_len0 = desc.edges_len0
 
     def _add_particles_to_solver(self):
         self._solver.add_particles(
@@ -260,7 +260,7 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
             is_active=True,
             material_type=self._material_type,
             mass=float(self._particle_mass),
-            rho_rest=0.0,
+            rho0=0.0,
             mu_s=self.material.static_friction,
             mu_k=self.material.kinetic_friction,
             air_resistance=self.material.air_resistance if isinstance(self.material, gs.materials.PBD.Cloth) else 0.0,
@@ -274,7 +274,7 @@ class PBDTetEntity(DynamicTextureMixin, PBDBaseEntity):
             self.material.stretch_compliance,
             self.material.stretch_relaxation,
             self._edges,
-            self._edges_len_rest,
+            self._edges_len0,
         )
 
     # ------------------------------------------------------------------------------------
@@ -338,7 +338,7 @@ class PBD2DEntity(PBDTetEntity):
         super().__init__(scene, solver, desc, particle_size, idx, particle_start, edge_start)
         self._inner_edge_start = inner_edge_start
         self._inner_edges = desc.inner_edges
-        self._inner_edges_len_rest = desc.inner_edges_len_rest
+        self._inner_edges_len0 = desc.inner_edges_len0
         self._material_type = int(self.solver.MATERIAL.CLOTH)
 
     def _add_particles_to_solver(self):
@@ -349,7 +349,7 @@ class PBD2DEntity(PBDTetEntity):
             self.material.bending_compliance,
             self.material.bending_relaxation,
             self._inner_edges,
-            self._inner_edges_len_rest,
+            self._inner_edges_len0,
         )
 
     @property
@@ -399,7 +399,7 @@ class PBD3DEntity(PBDTetEntity):
         super().__init__(scene, solver, desc, particle_size, idx, particle_start, edge_start)
         self._elem_start = elem_start
         self._elems = desc.elems
-        self._elems_vol_rest = desc.elems_vol_rest
+        self._elems_vol0 = desc.elems_vol0
         self._material_type = int(self.solver.MATERIAL.ELASTIC)
 
     def _add_particles_to_solver(self):
@@ -410,7 +410,7 @@ class PBD3DEntity(PBDTetEntity):
             self.material.volume_compliance,
             self.material.volume_relaxation,
             self._elems,
-            self._elems_vol_rest,
+            self._elems_vol0,
         )
 
     @property
@@ -469,7 +469,7 @@ class PBDParticleEntity(PBDBaseEntity):
             is_active=self.active,
             material_type=int(self._solver.MATERIAL.LIQUID),
             mass=self.material.rho,
-            rho_rest=self.material.rho,
+            rho0=self.material.rho,
             mu_s=0.0,
             mu_k=0.0,
             air_resistance=0.0,
@@ -524,7 +524,7 @@ class PBDFreeParticleEntity(PBDBaseEntity):
             is_active=self.active,
             material_type=int(self._solver.MATERIAL.PARTICLE),
             mass=self.material.rho,
-            rho_rest=self.material.rho,
+            rho0=self.material.rho,
             mu_s=0.0,
             mu_k=0.0,
             air_resistance=0.0,

@@ -3549,7 +3549,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 [geom.desc.visualize_contact for geom in solver.geoms] + [False], dtype=torch.bool, device=gs.device
             )
         # The size of each link, which scales the arrows of its contacts, computed once they are first drawn
-        self._links_init_aabb_size: torch.Tensor | None = None
+        self._links_aabb0_size: torch.Tensor | None = None
         # The arrows of the external forces and torques, made once an external wrench is applied
         self._external_forces_marker: Arrows | None = None
         self._external_torques_marker: CircularArrows | None = None
@@ -3890,15 +3890,15 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         if self._geoms_is_contact_shown is None:
             return tuple(markers)
 
-        if self._links_init_aabb_size is None:
+        if self._links_aabb0_size is None:
             # The arrows scale with the size of the link rather than of the contacting geom, so that they stay legible
             # on links made of many small convex pieces. The size of a link is the diagonal of its box once its longest
             # side is cut down to the middle one: the length of a slender link would oversize its arrows, while a
             # compact link and a plate keep their diagonal. A plane keeps its width, which leaves the scale to the link
             # it touches. The box of each geom is in its own frame, so its corners are placed on the link first. The
             # last entry stands for no link.
-            geoms_aabb = qd_to_numpy(solver.rigid_info.geoms_init_AABB)
-            links_init_aabb_size = np.zeros(solver.n_links + 1, dtype=gs.np_float)
+            geoms_aabb = qd_to_numpy(solver.rigid_info.geoms_AABB0)
+            links_aabb0_size = np.zeros(solver.n_links + 1, dtype=gs.np_float)
             for link in solver.links:
                 if link.n_geoms > 0:
                     corners = np.concatenate(
@@ -3908,8 +3908,8 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                         ]
                     )
                     extent_min, extent_mid, _ = np.sort(corners.max(axis=0) - corners.min(axis=0))
-                    links_init_aabb_size[link.idx] = np.sqrt(extent_min**2 + 2.0 * extent_mid**2)
-            self._links_init_aabb_size = torch.as_tensor(links_init_aabb_size, dtype=gs.tc_float, device=gs.device)
+                    links_aabb0_size[link.idx] = np.sqrt(extent_min**2 + 2.0 * extent_mid**2)
+            self._links_aabb0_size = torch.as_tensor(links_aabb0_size, dtype=gs.tc_float, device=gs.device)
         is_created = self._contacts_markers is None
         if is_created:
             pos = torch.zeros((solver.n_envs_, 0, 3), dtype=gs.tc_float, device=gs.device)
@@ -3966,7 +3966,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             self._contacts_markers = (normals_marker, forces_marker, torques_marker)
             if n_contacts > 0:
                 arrows_scale = torch.minimum(
-                    self._links_init_aabb_size[contacts["link_a"]], self._links_init_aabb_size[contacts["link_b"]]
+                    self._links_aabb0_size[contacts["link_a"]], self._links_aabb0_size[contacts["link_b"]]
                 )
                 radius = torch.clamp(arrows_scale * 0.04, max=0.005)
                 # Each arrow of a contact points along the vector at its geom A, and the opposite way at its geom B,

@@ -700,9 +700,9 @@ def func_contact_orthogonals(
     # by the volume of their respective bounding box.
     i_g = i_gb
     if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-        size_a = rigid_info.geoms_init_AABB[i_ga, 7]
+        size_a = rigid_info.geoms_AABB0[i_ga, 7]
         volume_a = size_a[0] * size_a[1] * size_a[2]
-        size_b = rigid_info.geoms_init_AABB[i_gb, 7]
+        size_b = rigid_info.geoms_AABB0[i_gb, 7]
         volume_b = size_b[0] * size_b[1] * size_b[2]
         i_g = i_ga if volume_a < volume_b else i_gb
 
