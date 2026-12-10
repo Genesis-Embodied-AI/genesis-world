@@ -1726,7 +1726,7 @@ def kernel_pbd_rigid_solve_animate_particles_by_link(
                 links_state.pos[i_l, i_b],
                 links_state.quat[i_l, i_b],
             )
-            link_com_in_world = links_state.root_COM[i_l, i_b] + links_state.i_pos[i_l, i_b]
+            link_com_in_world = links_state.root_COM[i_l, i_b] + links_state.inertial_pos[i_l, i_b]
             world_arm = target_world_pos - link_com_in_world
             target_world_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(world_arm)
 

@@ -152,14 +152,14 @@ def func_color_rows_per_env(
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk_ * _K + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dof_id[i_d_start + i_d_, i_b]
+            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.noslip_blocks_n_colors[i_d, i_b] = 0
     qd.simt.block.sync()
 
     if tid == 0:
         n_colors = 0
         for i_row_ in range(n_rows):
-            i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
+            i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
             color = 0
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -203,7 +203,7 @@ def func_refresh_qacc_per_env(
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk_ * _K + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dof_id[i_d_start + i_d_, i_b]
+            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.qfrc_constraint[i_d, i_b] = gs.qd_float(0.0)
             constraint_state.qacc[i_d, i_b] = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_cooperative_noslip):
@@ -213,7 +213,7 @@ def func_refresh_qacc_per_env(
         for i_chunk_ in range((n_rows + _K - 1) // _K):
             i_row_ = i_chunk_ * _K + tid
             if i_row_ < n_rows:
-                i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
                 is_own_row = True
                 if qd.static(rigid_config.enable_cooperative_noslip):
                     is_own_row = constraint_state.noslip_rows_color[i_row, i_b] == i_color
@@ -230,7 +230,7 @@ def func_refresh_qacc_per_env(
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk_ * _K + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dof_id[i_d_start + i_d_, i_b]
+            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
             # Solve each mass block once, when visiting its first dof (order-robust, unlike previous-block tracking,
             # since the island dof list may be permuted by the fill-reducing reorder).
             if i_d == rigid_info.dofs_mass_block_start[i_d]:
@@ -244,7 +244,7 @@ def func_refresh_qacc_per_env(
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk_ * _K + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dof_id[i_d_start + i_d_, i_b]
+            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.qacc[i_d, i_b] = constraint_state.qacc[i_d, i_b] + dyn_state.dofs.acc_smooth[i_d, i_b]
     if qd.static(rigid_config.enable_cooperative_noslip):
         qd.simt.block.sync()
@@ -486,7 +486,7 @@ def func_noslip_per_env(
             for i_chunk_ in range((n_rows + _K - 1) // _K):
                 i_row_ = i_chunk_ * _K + tid
                 if i_row_ < n_rows:
-                    i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
+                    i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
                     is_own_row = True
                     if qd.static(rigid_config.enable_cooperative_noslip):
                         is_own_row = constraint_state.noslip_rows_color[i_row, i_b] == i_color
@@ -536,7 +536,7 @@ def func_dual_finish_per_env(
     for i_chunk_ in range((n_dofs + _K - 1) // _K):
         i_d_ = i_chunk_ * _K + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dof_id[i_d_start + i_d_, i_b]
+            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
             dyn_state.dofs.acc[i_d, i_b] = constraint_state.qacc[i_d, i_b]
             dyn_state.dofs.force[i_d, i_b] = (
                 dyn_state.dofs.qf_smooth[i_d, i_b] + constraint_state.qfrc_constraint[i_d, i_b]

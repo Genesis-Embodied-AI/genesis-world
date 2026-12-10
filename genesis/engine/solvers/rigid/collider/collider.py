@@ -180,7 +180,7 @@ class Collider:
 
     def _init_config(self) -> None:
         # The contact patch (polygon clipping over the touching faces) skips perturbation whenever it ran (see
-        # multi_contact_flag). It defaults on under MuJoCo compatibility with GJK because the reference engine builds
+        # is_multi_contact). It defaults on under MuJoCo compatibility with GJK because the reference engine builds
         # its manifolds that way inside its GJK/EPA and runs its perturbation scheme only in its legacy fallback
         # pipeline, which the MPR compatibility pipeline mirrors. It defaults off otherwise, as the perturbation-based
         # detection is more reliable on marginal manifolds.
@@ -863,8 +863,8 @@ class Collider:
         # of scanning every environment of the cache through masked_fill_.
         if gs.use_zerocopy and not is_bool_mask:
             envs_mask = indices_to_mask(envs_idx)
-            first_time = qd_to_torch(self.collider_state.first_time, copy=False)
-            assign_indexed_tensor(first_time, envs_mask, True)
+            is_first_time = qd_to_torch(self.collider_state.is_first_time, copy=False)
+            assign_indexed_tensor(is_first_time, envs_mask, True)
 
             pairs_mask = (slice(None), *envs_mask)
             normal = qd_to_torch(self.collider_state.contact_cache.normal, copy=False)
@@ -881,7 +881,7 @@ class Collider:
                 torch.mps.synchronize()
             collider_kernel_masked_reset(
                 envs_idx,
-                self.collider_state.first_time,
+                self.collider_state.is_first_time,
                 self.collider_state.contact_cache.normal,
                 self.collider_state.contact_cache.penetration,
                 self._solver.rigid_config,

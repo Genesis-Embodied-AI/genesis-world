@@ -102,7 +102,7 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
     """The sorted bounds of the link bounding boxes along the broadphase sweep axis, per environment."""
 
     value: qd.Tensor = field(float)
-    i_l: qd.Tensor = field(int)
+    link_idx: qd.Tensor = field(int)
     is_max: qd.Tensor = field(bool)
 
 
@@ -122,10 +122,10 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
 
     # The pair of every entry (see collision_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
     # terrain pass, which runs after it
-    i_b: qd.Tensor = field(int, labels=WORK_QUEUE)
-    i_ga: qd.Tensor = field(int, labels=WORK_QUEUE)
-    i_gb: qd.Tensor = field(int, labels=WORK_QUEUE)
-    i_pair: qd.Tensor = field(int, labels=WORK_QUEUE)
+    batch_idx: qd.Tensor = field(int, labels=WORK_QUEUE)
+    geom_a: qd.Tensor = field(int, labels=WORK_QUEUE)
+    geom_b: qd.Tensor = field(int, labels=WORK_QUEUE)
+    pair_idx: qd.Tensor = field(int, labels=WORK_QUEUE)
     # Candidate contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
     # accepts them in slot order according to their status (see MULTICONTACT_SLOT in collider/constants.py). Under the
@@ -177,7 +177,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+    is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     contact_cache: ContactCache = field(labels=CONTACT_CACHE)
     broad_pairs: qd.Tensor = field((int, 2), shape=(BROAD_PAIRS, ENVS))
     contact_data: ContactData
@@ -359,7 +359,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     contact_normals: ContactNormal = field(labels=EPA)
     contact_halfspaces: ContactHalfspace = field(labels=EPA)
     contact_clipped_polygons: qd.Tensor = field((float, 3), shape=(2, POLYGON_VERTS, WORKERS), labels=EPA)
-    multi_contact_flag: qd.Tensor = field(bool, shape=(WORKERS,))
+    is_multi_contact: qd.Tensor = field(bool, shape=(WORKERS,))
     # Results
     witness: Witness
     n_witness: qd.Tensor = field(int, shape=(WORKERS,))

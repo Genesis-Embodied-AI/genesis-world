@@ -1299,14 +1299,14 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
     solve_inputs = (
         constraint_state.qacc_ws,
         constraint_state.is_warmstart,
-        constraint_state.active,
-        constraint_state.prev_active,
+        constraint_state.is_active,
+        constraint_state.was_active,
         constraint_state.incr_changed_idx,
         constraint_state.incr_n_changed,
         constraint_state.nt_H,
         constraint_state.nt_jacobi,
         constraint_state.solver_iter_counter,
-        constraint_state.improved,
+        constraint_state.is_improved,
         dofs.force,
     )
 

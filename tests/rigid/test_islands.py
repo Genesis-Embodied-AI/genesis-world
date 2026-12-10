@@ -145,7 +145,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     n_islands = qd_to_numpy(island_state.n_islands)
     island_dof_n = qd_to_numpy(island_state.dof_slices.n)
     island_dof_start = qd_to_numpy(island_state.dof_slices.start)
-    dof_id = qd_to_numpy(island_state.dof_id)
+    dofs_idx = qd_to_numpy(island_state.dofs_idx)
     island_row_n = qd_to_numpy(island_state.row_slices.n)
     n_rows = qd_to_numpy(solver.constraint_solver.constraint_state.n_rows)
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
@@ -155,7 +155,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
         assert island_row_n[:n, i_env].sum() == n_rows[i_env]
         assert island_row_n[island_of["weld_a"][i_env], i_env] >= 1
         k = island_of["alone"][i_env]
-        seg = dof_id[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
+        seg = dofs_idx[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
         assert sorted(seg.tolist()) == alone_dofs
 
     # The per-component solve keeps the free bodies stable: they settle on the plane (half-extent 0.05) rather than

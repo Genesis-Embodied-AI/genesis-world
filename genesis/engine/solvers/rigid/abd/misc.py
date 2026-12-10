@@ -84,7 +84,7 @@ def func_wakeup_island(
     if i_island >= 0:
         i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
         for i_l_ in range(constraint_state.island.link_slices.n[i_island, i_b]):
-            i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
+            i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
             func_wakeup_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
@@ -290,19 +290,19 @@ def func_hibernate_island_if_settled(
         # The walk stops at the first unsettled link: a moving island costs one read per step
         is_settled = n_links > 0
         for i_l_ in range(n_links):
-            i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
+            i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
             if dyn_state.links.awake_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
                 is_settled = False
                 break
         if is_settled:
-            i_l_prev = constraint_state.island.link_id[i_l_start + n_links - 1, i_b]
+            i_l_prev = constraint_state.island.links_idx[i_l_start + n_links - 1, i_b]
             for i_l_ in range(n_links):
-                i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
+                i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
                 constraint_state.island.hibernated_next_link[i_l_prev, i_b] = i_l
                 i_l_prev = i_l
             for i_l_ in range(n_links):
-                i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
+                i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 i_e = dyn_info.links.entity_idx[I_l]
                 are_all_links_hibernated = True
@@ -1014,12 +1014,12 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(ref == gs.link_ref_frame.link_COM):
         if qd.static(local):
-            i_quat = dyn_state.links.i_quat[i_l, i_b]
-            force = gu.qd_transform_by_quat(force, i_quat)
-            torque = gu.qd_transform_by_quat(torque, i_quat)
+            inertial_quat = dyn_state.links.inertial_quat[i_l, i_b]
+            force = gu.qd_transform_by_quat(force, inertial_quat)
+            torque = gu.qd_transform_by_quat(torque, inertial_quat)
             if qd.static(has_pos):
-                pos = gu.qd_transform_by_quat(pos, i_quat)
-        arm = dyn_state.links.i_pos[i_l, i_b]
+                pos = gu.qd_transform_by_quat(pos, inertial_quat)
+        arm = dyn_state.links.inertial_pos[i_l, i_b]
     if qd.static(ref == gs.link_ref_frame.link_origin):
         if qd.static(local):
             quat = dyn_state.links.quat[i_l, i_b]

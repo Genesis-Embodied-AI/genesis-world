@@ -1720,8 +1720,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_state = self.dyn_state.links
             root_com = qd_to_torch(links_state.root_COM, envs_idx, links_idx, transpose=True)
             if ref_frame == gs.link_ref_frame.link_COM:
-                frame_quat = qd_to_torch(links_state.i_quat, envs_idx, links_idx, transpose=True)
-                arm = qd_to_torch(links_state.i_pos, envs_idx, links_idx, transpose=True)
+                frame_quat = qd_to_torch(links_state.inertial_quat, envs_idx, links_idx, transpose=True)
+                arm = qd_to_torch(links_state.inertial_pos, envs_idx, links_idx, transpose=True)
             else:
                 frame_quat = qd_to_torch(links_state.quat, envs_idx, links_idx, transpose=True)
                 arm = qd_to_torch(links_state.pos, envs_idx, links_idx, transpose=True) - root_com
@@ -2643,8 +2643,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if ref_frame == link_ref_frame.root_COM:
             tensor = self._read_data(links_state.root_COM, envs_idx, links_idx, copy=copy)
         elif ref_frame == link_ref_frame.link_COM:
-            i_pos, root_COM = self._read_data((links_state.i_pos, links_state.root_COM), envs_idx, links_idx)
-            tensor = i_pos + root_COM
+            inertial_pos, root_COM = self._read_data(
+                (links_state.inertial_pos, links_state.root_COM), envs_idx, links_idx
+            )
+            tensor = inertial_pos + root_COM
         else:
             tensor = self._read_data(links_state.pos, envs_idx, links_idx, copy=copy)
 
@@ -2671,7 +2673,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_state = self.dyn_state.links
             if ref_frame == link_ref_frame.link_COM:
                 cd_vel, cd_ang, delta = self._read_data(
-                    (links_state.cd_vel, links_state.cd_ang, links_state.i_pos), envs_idx, links_idx
+                    (links_state.cd_vel, links_state.cd_ang, links_state.inertial_pos), envs_idx, links_idx
                 )
             else:
                 cd_vel, cd_ang, pos, root_COM = self._read_data(

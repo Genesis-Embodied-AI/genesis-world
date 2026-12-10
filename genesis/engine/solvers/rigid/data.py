@@ -282,9 +282,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     quat: qd.Tensor = field((float, 4), grad=True)
     pos_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
     quat_bw: qd.Tensor = field((float, 4), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
-    i_pos: qd.Tensor = field((float, 3), grad=True)
-    i_pos_bw: qd.Tensor = field((float, 3), grad=True)
-    i_quat: qd.Tensor = field((float, 4), grad=True)
+    inertial_pos: qd.Tensor = field((float, 3), grad=True)
+    inertial_pos_bw: qd.Tensor = field((float, 3), grad=True)
+    inertial_quat: qd.Tensor = field((float, 4), grad=True)
     cd_ang: qd.Tensor = field((float, 3), grad=True)
     cd_vel: qd.Tensor = field((float, 3), grad=True)
     # Whether a contact or a connect or weld equality row involves the link this step, written by the constraint

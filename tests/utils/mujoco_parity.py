@@ -685,13 +685,13 @@ def check_mujoco_data_consistency(
             gs_improvement = gs_scale * gs_islands_ls_improvement[gs_island]
             mj_improvement = mj_sim.data.solver.improvement[mj_stat]
 
-            # Note that 'constraint_solver.active' refers to whether the quadratic part of a constraint is active,
+            # Note that 'constraint_solver.is_active' refers to whether the quadratic part of a constraint is active,
             # unlike Mujoco that defines 'nactive' as the number of active constraints regardless of its type.
             # In practice, this only makes a difference if frictionloss is enabled. Middle-zone (slipping) elliptic
             # cone rows are excluded from the per-row quadratic (handled as a coupled block) yet count as active in
             # Mujoco's stat, which engages a cone as a whole; counting every row of a cone that carries any force
             # translates Genesis's convention into Mujoco's.
-            gs_counted = qd_to_numpy(gs_constraint_solver.active)[:gs_n_rows, 0].copy()
+            gs_counted = qd_to_numpy(gs_constraint_solver.is_active)[:gs_n_rows, 0].copy()
             gs_n_rows_cone = qd_to_numpy(gs_constraint_solver.n_rows_cone)[0]
             if gs_n_rows_cone:
                 gs_nef = (
@@ -787,7 +787,7 @@ def check_mujoco_data_consistency(
     mj_root_idx = np.unique(mj_sim.model.body_rootid[mj_bodies_idx])
     assert_allclose(gs_com[gs_root_idx], mj_com[mj_root_idx], tol=tol)
 
-    gs_xipos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.i_pos)[:, 0]
+    gs_xipos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.inertial_pos)[:, 0]
     mj_xipos = mj_sim.data.xipos - mj_sim.data.subtree_com[mj_sim.model.body_rootid]
     assert_allclose(gs_xipos[gs_bodies_idx], mj_xipos[mj_bodies_idx], tol=tol)
 

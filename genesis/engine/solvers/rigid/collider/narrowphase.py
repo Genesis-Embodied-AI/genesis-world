@@ -4274,7 +4274,7 @@ def func_convex_convex_contact(
                                 else:
                                     contact_pos = gjk_state.contact_pos[0, i_b]
                                     normal = gjk_state.normal[0, i_b]
-                                    if gjk_state.multi_contact_flag[i_b] and i_detection == 0:
+                                    if gjk_state.is_multi_contact[i_b] and i_detection == 0:
                                         # The manifold of the contact patch replaces the perturbations, as on the split
                                         # path, which accepts it on the initial detection alone
                                         for i_c in range(n_contacts):
@@ -4661,10 +4661,10 @@ def _func_multicontact_detect(
     """
     EPS = rigid_info.EPS[None]
 
-    i_b = collider_state.work_queue.i_b[i_work]
-    i_ga = collider_state.work_queue.i_ga[i_work]
-    i_gb = collider_state.work_queue.i_gb[i_work]
-    i_pair = collider_state.work_queue.i_pair[i_work]
+    i_b = collider_state.work_queue.batch_idx[i_work]
+    i_ga = collider_state.work_queue.geom_a[i_work]
+    i_gb = collider_state.work_queue.geom_b[i_work]
+    i_pair = collider_state.work_queue.pair_idx[i_work]
     contact0_status = collider_state.work_queue.contact0_status[i_work]
     is_gjk_preferred_0 = contact0_status == MULTICONTACT_ENTRY.GJK
     # Whether GJK detected contact 0, in an earlier stage (see MULTICONTACT_ENTRY) or in this one below
@@ -4837,7 +4837,7 @@ def _func_multicontact_detect(
                     # its contact directly.
                     n_contacts_manifold = 0
                     if qd.static(gjk_config.enable_contact_patch):
-                        if is_gjk_used and gjk_state.multi_contact_flag[i_scratch] == 1:
+                        if is_gjk_used and gjk_state.is_multi_contact[i_scratch] == 1:
                             n_contacts_manifold = qd.min(
                                 gjk_state.n_contacts[i_scratch], collider_config.n_contacts_per_convex_pair
                             )
@@ -5134,10 +5134,10 @@ def _func_multicontact_gather(
     The slots of multicontact queue entry i_work (see NarrowphaseWorkQueue in collider/data.py) go through
     _func_multicontact_accept in order, and the contacts kept are written by _func_multicontact_write.
     """
-    i_b = collider_state.work_queue.i_b[i_work]
-    i_ga = collider_state.work_queue.i_ga[i_work]
-    i_gb = collider_state.work_queue.i_gb[i_work]
-    i_pair = collider_state.work_queue.i_pair[i_work]
+    i_b = collider_state.work_queue.batch_idx[i_work]
+    i_ga = collider_state.work_queue.geom_a[i_work]
+    i_gb = collider_state.work_queue.geom_b[i_work]
+    i_pair = collider_state.work_queue.pair_idx[i_work]
 
     tol = func_compute_mc_tolerance(i_ga, i_gb, dyn_info, rigid_info, collider_info, rigid_config)
     if overlap_merge_tol > 0.0:
@@ -5277,9 +5277,9 @@ def func_narrowphase_multicontact(
                         if i_unit == 0 and is_contact0_known:
                             # Contact 0 is read from slot 0, where the contact0 kernel stores the Minkowski portal
                             # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
-                            i_b = collider_state.work_queue.i_b[i_work]
-                            i_ga = collider_state.work_queue.i_ga[i_work]
-                            i_gb = collider_state.work_queue.i_gb[i_work]
+                            i_b = collider_state.work_queue.batch_idx[i_work]
+                            i_ga = collider_state.work_queue.geom_a[i_work]
+                            i_gb = collider_state.work_queue.geom_b[i_work]
                             normal = collider_state.work_queue.contact_normal[i_work, 0]
                             contact_pos = collider_state.work_queue.contact_pos[i_work, 0]
                             geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
@@ -5416,10 +5416,10 @@ def _func_enqueue_for_multicontact(
     prefer_gjk: bool,
 ):
     i_work = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
-    collider_state.work_queue.i_b[i_work] = i_b
-    collider_state.work_queue.i_ga[i_work] = i_ga
-    collider_state.work_queue.i_gb[i_work] = i_gb
-    collider_state.work_queue.i_pair[i_work] = i_pair
+    collider_state.work_queue.batch_idx[i_work] = i_b
+    collider_state.work_queue.geom_a[i_work] = i_ga
+    collider_state.work_queue.geom_b[i_work] = i_gb
+    collider_state.work_queue.pair_idx[i_work] = i_pair
     collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
     collider_state.work_queue.contact_normal[i_work, 0] = normal_0
     collider_state.work_queue.contact_penetration[i_work, 0] = penetration_0
@@ -6065,9 +6065,9 @@ def func_narrow_phase_any_vs_terrain(
                     # of a non-convex geom
                     if dyn_info.geoms.is_convex[i_ga]:
                         i_work = qd.atomic_add(collider_state.work_queue.n_pairs[0], 1)
-                        collider_state.work_queue.i_b[i_work] = i_b
-                        collider_state.work_queue.i_ga[i_work] = i_ga
-                        collider_state.work_queue.i_gb[i_work] = i_gb
+                        collider_state.work_queue.batch_idx[i_work] = i_b
+                        collider_state.work_queue.geom_a[i_work] = i_ga
+                        collider_state.work_queue.geom_b[i_work] = i_gb
                     else:
                         errno[i_b] = errno[i_b] | RigidErrorCode.UNSUPPORTED_COLLISION_PAIR
 
@@ -6094,10 +6094,10 @@ def func_narrow_phase_any_vs_terrain(
                 if i_work >= n_queue:
                     break
                 func_contact_mpr_terrain(
-                    collider_state.work_queue.i_ga[i_work],
-                    collider_state.work_queue.i_gb[i_work],
+                    collider_state.work_queue.geom_a[i_work],
+                    collider_state.work_queue.geom_b[i_work],
                     i_scratch,
-                    collider_state.work_queue.i_b[i_work],
+                    collider_state.work_queue.batch_idx[i_work],
                     tid,
                     dyn_state,
                     collider_state,

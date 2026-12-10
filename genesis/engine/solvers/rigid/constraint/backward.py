@@ -37,7 +37,7 @@ def func_matvec_Ap(i_b: int, constraint_state: ConstraintState, dyn_info: DynInf
             i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
             jv += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
         # only active rows contribute
-        jv *= constraint_state.efc_D[i_row, i_b] * constraint_state.active[i_row, i_b]
+        jv *= constraint_state.efc_D[i_row, i_b] * constraint_state.is_active[i_row, i_b]
         # out += J^T (D * J v)
         for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
             i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -117,7 +117,7 @@ def kernel_solve_adjoint_u(
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.dL_dqacc))):
-        if i_row < constraint_state.n_rows[i_b] and constraint_state.active[i_row, i_b] != 0:
+        if i_row < constraint_state.n_rows[i_b] and constraint_state.is_active[i_row, i_b] != 0:
             dL_dJaref = -constraint_state.efc_D[i_row, i_b] * constraint_state.efc_force.grad[i_row, i_b]
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
@@ -194,7 +194,7 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             y = constraint_state.efc_D[i_row, i_b] * w
             constraint_state.bw_Ju[i_row, i_b] = Ju
 
-            is_active = constraint_state.active[i_row, i_b] != 0
+            is_active = constraint_state.is_active[i_row, i_b] != 0
             # aref: Ju \odot D, D: -Ju \odot w, the gradient of efc_force adding to Ju
             Ju_force = Ju + constraint_state.efc_force.grad[i_row, i_b]
             DJu = constraint_state.efc_D[i_row, i_b] * Ju_force

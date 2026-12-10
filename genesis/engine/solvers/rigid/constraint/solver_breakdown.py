@@ -39,8 +39,8 @@ def _func_update_constraint_forces_body(
         if qd.static(
             rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
         ):
-            constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
-        constraint_state.active[i_row, i_b] = True
+            constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
+        constraint_state.is_active[i_row, i_b] = True
         floss_force = gs.qd_float(0.0)
 
         if ne <= i_row and i_row < nef:
@@ -49,15 +49,15 @@ def _func_update_constraint_forces_body(
             rf = r * f
             linear_neg = constraint_state.Jaref[i_row, i_b] <= -rf
             linear_pos = constraint_state.Jaref[i_row, i_b] >= rf
-            constraint_state.active[i_row, i_b] = not (linear_neg or linear_pos)
+            constraint_state.is_active[i_row, i_b] = not (linear_neg or linear_pos)
             floss_force = linear_neg * f + linear_pos * -f
         elif nef <= i_row:
-            constraint_state.active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
+            constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
         constraint_state.efc_force[i_row, i_b] = floss_force + (
             -constraint_state.Jaref[i_row, i_b]
             * constraint_state.efc_D[i_row, i_b]
-            * constraint_state.active[i_row, i_b]
+            * constraint_state.is_active[i_row, i_b]
         )
 
 
@@ -71,7 +71,7 @@ def _func_update_constraint_forces_row(
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
     ):
-        constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
+        constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
 
 
 @qd.func
@@ -80,23 +80,23 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
 
     The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_per_env.
     """
-    max_rows = constraint_state.active.shape[0]
+    max_rows = constraint_state.is_active.shape[0]
     _B = constraint_state.grad.shape[1]
 
-    # Snapshot prev_active in its own parallel pass so every row is captured before any active recompute: the cone head
+    # Snapshot was_active in its own parallel pass so every row is captured before any active recompute: the cone head
     # thread rewrites its two tangent rows' active, which would otherwise race the tangent threads capturing
-    # prev_active. Pyramidal threads only write their own row, so they snapshot inline in the body (no extra pass).
+    # was_active. Pyramidal threads only write their own row, so they snapshot inline in the body (no extra pass).
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
         qd.loop_config(name="snapshot_prev_active", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.prev_active))):
-            if i_row < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
-                constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
+        for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.was_active))):
+            if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
+                constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
 
     # A row of an island standing still keeps its values and shows no flip to the incremental factor, see
     # func_update_constraint_per_env.
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.active))):
-        if i_row < constraint_state.n_rows[i_b] and constraint_state.improved[i_b]:
+    for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.is_active))):
+        if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
             _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
 
 
@@ -117,7 +117,7 @@ def _func_update_constraint_forces_per_env(
         for i_chunk_ in range((n_rows + _K - 1) // _K):
             i_row = i_chunk_ * _K + tid
             if i_row < n_rows:
-                constraint_state.prev_active[i_row, i_b] = constraint_state.active[i_row, i_b]
+                constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
         qd.simt.block.sync()
     for i_chunk_ in range((n_rows + _K - 1) // _K):
         i_row = i_chunk_ * _K + tid
@@ -134,7 +134,7 @@ def _func_update_qfrc_constraint_per_dof(
     Under update_gradient the thread also forms the gradient of its dof from it, see func_update_gradient_no_solve.
 
     A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so the sum runs over
-    that island's rows (row_id) rather than all n_rows - identical result, but O(nnz) instead of O(n_dofs * n_rows).
+    that island's rows (rows_idx) rather than all n_rows - identical result, but O(nnz) instead of O(n_dofs * n_rows).
     The per-step row order is fixed, so the sum stays deterministic.
 
     Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so adjacent lanes vary i_d: the
@@ -147,7 +147,7 @@ def _func_update_qfrc_constraint_per_dof(
         *constraint_state.qfrc_constraint.shape,
         axes=qd.static((1, 0) if rigid_config.enable_cooperative_constraint_kernels else None),
     ):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
+        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             # A dof of an island standing still keeps its value, see func_update_constraint_per_env. A single-island
             # scene sums the env's rows by index, its one island holding every row in order.
             is_island_moving = True
@@ -155,7 +155,7 @@ def _func_update_qfrc_constraint_per_dof(
             n_rows = constraint_state.n_rows[i_b]
             if qd.static(not rigid_config.is_single_island):
                 i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
-                is_island_moving = constraint_state.island.improved[i_island, i_b]
+                is_island_moving = constraint_state.island.is_improved[i_island, i_b]
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
                 n_rows = constraint_state.island.row_slices.n[i_island, i_b]
             if is_island_moving:
@@ -163,7 +163,7 @@ def _func_update_qfrc_constraint_per_dof(
                 for i_row_ in range(n_rows):
                     i_row = i_row_start + i_row_
                     if qd.static(not rigid_config.is_single_island):
-                        i_row = constraint_state.island.row_id[i_row_start + i_row_, i_b]
+                        i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
                     qfrc += constraint_state.jac[i_row, i_d, i_b] * constraint_state.efc_force[i_row, i_b]
                 constraint_state.qfrc_constraint[i_d, i_b] = qfrc
                 if qd.static(update_gradient):
@@ -184,7 +184,7 @@ def _func_update_gradient(
     _B = constraint_state.grad.shape[1]
     qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(_B):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
+        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.has_per_env_solve_seed):
                 solver.func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
             solver.func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
@@ -219,14 +219,14 @@ def _func_islands_linesearch_and_apply(
             constraint_state.solver_iter_counter[()] = constraint_state.solver_iter_counter[()] + 1
             constraint_state.graph_counter_next[()] = graph_counter[()] - 1
             graph_counter[()] = 0
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
+        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop(i_b, tid, constraint_state, rigid_info)
                 is_moved = linesearch.func_search_single_island_per_env(
                     i_b, tid, _K, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
                 )
                 if tid == 0:
-                    constraint_state.improved[i_b] = is_moved
+                    constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
                     _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
@@ -255,12 +255,12 @@ def _func_islands_linesearch_and_apply(
                     rigid_config,
                 )
                 if tid == 0:
-                    constraint_state.improved[i_b] = is_moved
+                    constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
                     _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
             else:
                 if tid == 0:
-                    constraint_state.improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
+                    constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
                         i_b, dyn_state, constraint_state, rigid_info, rigid_config
                     )
 
@@ -281,13 +281,13 @@ def _func_islands_update_search_direction(
     _B = constraint_state.grad.shape[1]
     qd.loop_config(name="islands_update_search_direction", block_dim=_K)
     for i_b, tid in qd.ndrange(_B, _K):
-        if constraint_state.n_rows[i_b] > 0 and constraint_state.improved[i_b]:
+        if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 improved = linesearch.func_exit_single_island_per_env(
                     i_b, tid, _K, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
                 )
                 if tid == 0:
-                    constraint_state.improved[i_b] = improved
+                    constraint_state.is_improved[i_b] = improved
                     if improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
@@ -298,7 +298,7 @@ def _func_islands_update_search_direction(
                     i_b, tid, sh_acc, sh_pending, sh_alpha, constraint_state, rigid_info, rigid_config, certify=False
                 )
                 if tid == 0:
-                    constraint_state.improved[i_b] = improved
+                    constraint_state.is_improved[i_b] = improved
                     if improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
             else:
@@ -306,7 +306,7 @@ def _func_islands_update_search_direction(
                     improved = linesearch.func_exit_islands_serial_per_env(
                         i_b, constraint_state, rigid_info, rigid_config, certify=False
                     )
-                    constraint_state.improved[i_b] = improved
+                    constraint_state.is_improved[i_b] = improved
                     if improved:
                         graph_counter[()] = constraint_state.graph_counter_next[()]
 
@@ -359,7 +359,7 @@ def func_solve_decomposed(dyn_state, constraint_state, dyn_info, rigid_info, rig
     falls back to a host-side do-while loop that still benefits from CUDA graph kernel launch batching. On other GPUs,
     falls back to a host-side C++-side loop, that still reduces python launch overhead.
 
-    Early exits when all batch elements have converged (no improved[i_b] is True).
+    Early exits when all batch elements have converged (no is_improved[i_b] is True).
 
     The per-iteration factor/solve runs per island over the (env, island) work-list, an unpartitioned env being a
     single island spanning every dof, except where the solve is seeded one env per thread (see has_per_env_solve_seed

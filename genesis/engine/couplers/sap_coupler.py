@@ -827,11 +827,11 @@ class SAPJointEqualityConstraints(Data, kind=DataKind.CONSTANT, shape=(JOINT_EQU
     # Environment of each constraint, its equality, and the dofs and the joint positions it binds, the second ones being
     # -1 for an equality without second joint.
     batch_idx: qd.Tensor = field(int)
-    i_eq: qd.Tensor = field(int)
-    i_dof1: qd.Tensor = field(int)
-    i_dof2: qd.Tensor = field(int)
-    i_qpos1: qd.Tensor = field(int)
-    i_qpos2: qd.Tensor = field(int)
+    equality_idx: qd.Tensor = field(int)
+    dof1_idx: qd.Tensor = field(int)
+    dof2_idx: qd.Tensor = field(int)
+    qpos1_idx: qd.Tensor = field(int)
+    qpos2_idx: qd.Tensor = field(int)
     # Jacobian entry of the second dof, the first one being 1, at the current joint positions
     jac_dof2: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     constraint_info: SAPConstraintInfo
@@ -2582,17 +2582,17 @@ def kernel_build_equality_constraints(
         i_j2 = equalities_info.eq_obj2id[i_eq, i_b]
         I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
         joint_equalities.constraints.batch_idx[i_con] = i_b
-        joint_equalities.constraints.i_eq[i_con] = i_eq
-        joint_equalities.constraints.i_dof1[i_con] = joints_info.dof_start[I_j1]
-        joint_equalities.constraints.i_qpos1[i_con] = joints_info.q_start[I_j1]
+        joint_equalities.constraints.equality_idx[i_con] = i_eq
+        joint_equalities.constraints.dof1_idx[i_con] = joints_info.dof_start[I_j1]
+        joint_equalities.constraints.qpos1_idx[i_con] = joints_info.q_start[I_j1]
         i_dof2 = -1
         i_qpos2 = -1
         if i_j2 >= 0:
             I_j2 = [i_j2, i_b] if qd.static(rigid_config.batch_joints_info) else i_j2
             i_dof2 = joints_info.dof_start[I_j2]
             i_qpos2 = joints_info.q_start[I_j2]
-        joint_equalities.constraints.i_dof2[i_con] = i_dof2
-        joint_equalities.constraints.i_qpos2[i_con] = i_qpos2
+        joint_equalities.constraints.dof2_idx[i_con] = i_dof2
+        joint_equalities.constraints.qpos2_idx[i_con] = i_qpos2
 
 
 # ------------------------------------------------------------------------------------
@@ -5345,9 +5345,9 @@ class JointEqualityHandler(RBC):
         dt_inv = 1.0 / sap_info.substep_dt[None]
         for i_con in range(self.func_n_constraints_batch()):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
-            i_eq = self.joint_equalities.constraints.i_eq[i_con]
-            i_qpos1 = self.joint_equalities.constraints.i_qpos1[i_con]
-            i_qpos2 = self.joint_equalities.constraints.i_qpos2[i_con]
+            i_eq = self.joint_equalities.constraints.equality_idx[i_con]
+            i_qpos1 = self.joint_equalities.constraints.qpos1_idx[i_con]
+            i_qpos2 = self.joint_equalities.constraints.qpos2_idx[i_con]
             pos = rigid_info.qpos[i_qpos1, i_b] - rigid_info.qpos0[i_qpos1, i_b]
             diff = gs.qd_float(0.0)
             if i_qpos2 >= 0:
@@ -5359,8 +5359,8 @@ class JointEqualityHandler(RBC):
         # The mass matrix solved against the transposed Jacobian of every constraint, through its factor L D L^T
         for i_con, i_e in qd.ndrange(self.func_n_constraints_batch(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
-            i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
-            i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
+            i_dof1 = self.joint_equalities.constraints.dof1_idx[i_con]
+            i_dof2 = self.joint_equalities.constraints.dof2_idx[i_con]
             i_d_end = entities_info.dof_end[i_e]
             for i_d_ in range(entities_info.n_dofs[i_e]):
                 i_d = i_d_end - i_d_ - 1
@@ -5395,8 +5395,8 @@ class JointEqualityHandler(RBC):
         beta_factor = self.joint_equalities.beta[None] ** 2 / (4.0 * qd.math.pi**2)
         for i_con in range(self.func_n_constraints_batch()):
             # Delassus operator J @ M^-1 @ J^T
-            i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
-            i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
+            i_dof1 = self.joint_equalities.constraints.dof1_idx[i_con]
+            i_dof2 = self.joint_equalities.constraints.dof2_idx[i_con]
             W = self.joint_equalities.M_inv_Jt[i_con, i_dof1]
             if i_dof2 >= 0:
                 W = (
@@ -5422,17 +5422,17 @@ class JointEqualityHandler(RBC):
             x = self.joint_equalities.constraints.constraint_info.gamma[i_con]
             if qd.static(op != VertexDofOp.GRADIENT):
                 x = self.joint_equalities.constraints.constraint_info.GJp[i_con]
-            if self.joint_equalities.constraints.i_dof1[i_con] == i_d:
+            if self.joint_equalities.constraints.dof1_idx[i_con] == i_d:
                 Jt_x = Jt_x + x
-            if self.joint_equalities.constraints.i_dof2[i_con] == i_d:
+            if self.joint_equalities.constraints.dof2_idx[i_con] == i_d:
                 Jt_x = Jt_x + self.joint_equalities.constraints.jac_dof2[i_con] * x
         return Jt_x
 
     @qd.func
     def func_compute_Jx(self, i_con: int, x: qd.Tensor):
         i_b = self.joint_equalities.constraints.batch_idx[i_con]
-        i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
-        i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
+        i_dof1 = self.joint_equalities.constraints.dof1_idx[i_con]
+        i_dof2 = self.joint_equalities.constraints.dof2_idx[i_con]
         Jx = x[i_dof1, i_b]
         if i_dof2 >= 0:
             Jx = Jx + self.joint_equalities.constraints.jac_dof2[i_con] * x[i_dof2, i_b]

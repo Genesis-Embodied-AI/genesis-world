@@ -869,7 +869,7 @@ def kernel_get_links_vel(
 
         # Translate to get the velocity expressed at a different position if necessary link-position
         if qd.static(ref == gs.link_ref_frame.link_COM):
-            vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(dyn_state.links.i_pos[i_l, i_b])
+            vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(dyn_state.links.inertial_pos[i_l, i_b])
         if qd.static(ref == gs.link_ref_frame.link_origin):
             cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
             if qd.static(is_relative):

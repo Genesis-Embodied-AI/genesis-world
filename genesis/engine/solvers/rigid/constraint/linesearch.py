@@ -4,7 +4,7 @@ The island partition (see island.py) makes the mass matrix, the Jacobian and hen
 island owns a line search, a convergence test and a search direction of its own, measured against the trace of its own
 mass block (IslandState.inertia in constraint/data.py), and a converged island stands still while the others iterate.
 The monolith arm (one thread per env) takes the islands one after the other, each search sweeping its own dofs and rows
-through the island-ordered dof_id / row_id lists with its state in registers. The decomposed arm runs all the
+through the island-ordered dofs_idx / rows_idx lists with its state in registers. The decomposed arm runs all the
 islands of a group of _K in lockstep with the lanes of the env's block, sweeping the group's range of those lists in
 chunks of _K items and reducing each chunk by island with a segmented subgroup sum whose segment tail is the single
 writer of its island's slot, so the accumulation order is that of the chunks whatever the lanes do. A range of either
@@ -54,7 +54,7 @@ def func_group_dof_range_start(
         is_in_order = constraint_state.island.dof_range_start[i_island_start + tid, i_b] >= 0
     i_d_range_start = -1
     if su.qd_block_all(is_in_order):
-        i_d_range_start = func_list_range_start(constraint_state.island.dof_id, i_d_start, i_d_end, i_b)
+        i_d_range_start = func_list_range_start(constraint_state.island.dofs_idx, i_d_start, i_d_end, i_b)
     return i_d_range_start
 
 
@@ -642,7 +642,7 @@ def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: 
     """mv = M @ search and jv = J @ search of the islands of one env still iterating, so the cost follows the islands'
     sizes."""
     for i_island in range(constraint_state.island.n_islands[i_b]):
-        if constraint_state.island.improved[i_island, i_b]:
+        if constraint_state.island.is_improved[i_island, i_b]:
             n_island_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
             i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
             i_d_end = i_d_start + n_island_dofs
@@ -655,7 +655,7 @@ def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: 
                 is_dense_read = i_d_range_start >= 0
             for i_d1_ in range(i_d_end - i_d_start):
                 i_d1 = func_list_item(
-                    constraint_state.island.dof_id, i_d_start + i_d1_, i_d_start, i_d_range_start, i_b
+                    constraint_state.island.dofs_idx, i_d_start + i_d1_, i_d_start, i_d_range_start, i_b
                 )
                 mv = gs.qd_float(0.0)
                 for i_d2 in range(rigid_info.dofs_mass_block_start[i_d1], rigid_info.dofs_mass_block_end[i_d1]):
@@ -663,10 +663,10 @@ def func_mv_jv_islands(i_b: int, constraint_state: ConstraintState, rigid_info: 
                 constraint_state.mv[i_d1, i_b] = mv
             i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
             i_row_end = i_row_start + constraint_state.island.row_slices.n[i_island, i_b]
-            i_row_range_start = func_list_range_start(constraint_state.island.row_id, i_row_start, i_row_end, i_b)
+            i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
             for i_row_ in range(i_row_end - i_row_start):
                 i_row = func_list_item(
-                    constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                    constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                 )
                 jv = gs.qd_float(0.0)
                 if is_dense_read:
@@ -813,13 +813,13 @@ def func_search_single_island_per_env(
     n_rows = constraint_state.n_rows[i_b]
 
     is_moved = False
-    if constraint_state.island.improved[0, i_b]:
+    if constraint_state.island.is_improved[0, i_b]:
         sums_dofs = qd.Vector.zero(gs.qd_float, 5)
         i_d_ = tid
         while i_d_ < n_dofs:
             i_d = i_d_
             if qd.static(rigid_config.sparse_solve):
-                i_d = constraint_state.island.dof_id[i_d_, i_b]
+                i_d = constraint_state.island.dofs_idx[i_d_, i_b]
             sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
         sums_rows, kink_0 = func_row_p0_sums_by_class(
@@ -892,14 +892,14 @@ def func_search_single_island_per_env(
         # A null step converges the island; otherwise its dofs and rows take the step
         if qd.abs(res_alpha) < rigid_info.EPS[None]:
             if tid == 0:
-                constraint_state.island.improved[0, i_b] = False
+                constraint_state.island.is_improved[0, i_b] = False
         else:
             is_moved = True
             i_d_ = tid
             while i_d_ < n_dofs:
                 i_d = i_d_
                 if qd.static(rigid_config.sparse_solve):
-                    i_d = constraint_state.island.dof_id[i_d_, i_b]
+                    i_d = constraint_state.island.dofs_idx[i_d_, i_b]
                 constraint_state.qacc[i_d, i_b] = (
                     constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * res_alpha
                 )
@@ -942,13 +942,13 @@ def func_exit_single_island_per_env(
     """
     n_dofs = constraint_state.search.shape[0]
     improved = False
-    if constraint_state.island.improved[0, i_b]:
+    if constraint_state.island.is_improved[0, i_b]:
         terms = qd.Vector.zero(gs.qd_float, 7)
         i_d_ = tid
         while i_d_ < n_dofs:
             i_d = i_d_
             if qd.static(rigid_config.sparse_solve):
-                i_d = constraint_state.island.dof_id[i_d_, i_b]
+                i_d = constraint_state.island.dofs_idx[i_d_, i_b]
             terms = terms + func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
         if qd.static(is_coop):
@@ -964,14 +964,14 @@ def func_exit_single_island_per_env(
                 terms, constraint_state.island.ls_improvement[0, i_b], inertia, rigid_info, rigid_config
             )
         if tid == 0:
-            constraint_state.island.improved[0, i_b] = improved
+            constraint_state.island.is_improved[0, i_b] = improved
         if improved:
             if qd.static(not certify):
                 i_d_ = tid
                 while i_d_ < n_dofs:
                     i_d = i_d_
                     if qd.static(rigid_config.sparse_solve):
-                        i_d = constraint_state.island.dof_id[i_d_, i_b]
+                        i_d = constraint_state.island.dofs_idx[i_d_, i_b]
                     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                         constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
                     else:
@@ -989,7 +989,7 @@ def func_linesearch_islands_serial_per_env(
     """Line search of every island of one env by a single thread, then the step applied.
 
     mv and jv are formed over the islands still moving, then each of them is searched in turn, its state in registers,
-    its sums and evaluations sweeping its own dofs and rows through the island-ordered dof_id / row_id lists. A
+    its sums and evaluations sweeping its own dofs and rows through the island-ordered dofs_idx / rows_idx lists. A
     single-island scene forms them over the env, and func_search_single_island_per_env searches its one island by index.
 
     Returns whether any island moved.
@@ -1010,24 +1010,24 @@ def func_linesearch_islands_serial_per_env(
     else:
         func_mv_jv_islands(i_b, constraint_state, rigid_info, rigid_config)
         for i_island in range(n_islands):
-            if constraint_state.island.improved[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b]:
                 i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
                 i_d_end = i_d_start + constraint_state.island.dof_slices.n[i_island, i_b]
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
                 i_row_end = i_row_start + constraint_state.island.row_slices.n[i_island, i_b]
                 i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
-                i_row_range_start = func_list_range_start(constraint_state.island.row_id, i_row_start, i_row_end, i_b)
+                i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
                 sums_dofs = qd.Vector.zero(gs.qd_float, 5)
                 for i_d_ in range(i_d_end - i_d_start):
                     i_d = func_list_item(
-                        constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                        constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                     )
                     sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
                 sums_rows = qd.Vector.zero(gs.qd_float, 5)
                 kink_0 = gs.qd_float(qd.math.inf)
                 for i_row_ in range(i_row_end - i_row_start):
                     i_row = func_list_item(
-                        constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                        constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                     )
                     terms, kink = func_row_p0_terms(
                         i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
@@ -1057,7 +1057,7 @@ def func_linesearch_islands_serial_per_env(
                     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
                     for i_row_ in range(i_row_end - i_row_start):
                         i_row = func_list_item(
-                            constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                            constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                         )
                         terms, kinks_row = func_row_alpha_terms(
                             i_row, i_b, n_alphas, ne, nef, ncone, alphas, constraint_state, rigid_config, row_kind=0
@@ -1098,12 +1098,12 @@ def func_linesearch_islands_serial_per_env(
                 # A null step converges the island; otherwise its dofs and rows take the step
                 if qd.abs(res_alpha) < rigid_info.EPS[None]:
                     res_alpha = 0.0
-                    constraint_state.island.improved[i_island, i_b] = False
+                    constraint_state.island.is_improved[i_island, i_b] = False
                 else:
                     is_moved = True
                     for i_d_ in range(i_d_end - i_d_start):
                         i_d = func_list_item(
-                            constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                            constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                         )
                         constraint_state.qacc[i_d, i_b] = (
                             constraint_state.qacc[i_d, i_b] + constraint_state.search[i_d, i_b] * res_alpha
@@ -1116,7 +1116,7 @@ def func_linesearch_islands_serial_per_env(
                             constraint_state.cg_prev_Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
                     for i_row_ in range(i_row_end - i_row_start):
                         i_row = func_list_item(
-                            constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                            constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                         )
                         constraint_state.Jaref[i_row, i_b] = (
                             constraint_state.Jaref[i_row, i_b] + constraint_state.jv[i_row, i_b] * res_alpha
@@ -1148,14 +1148,14 @@ def func_exit_islands_serial_per_env(
         )
     else:
         for i_island in range(n_islands):
-            if constraint_state.island.improved[i_island, i_b]:
+            if constraint_state.island.is_improved[i_island, i_b]:
                 i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
                 i_d_end = i_d_start + constraint_state.island.dof_slices.n[i_island, i_b]
                 i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
                 terms = qd.Vector.zero(gs.qd_float, 7)
                 for i_d_ in range(i_d_end - i_d_start):
                     i_d = func_list_item(
-                        constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                        constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                     )
                     terms = terms + func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config)
                 inertia = constraint_state.island.inertia[i_island, i_b]
@@ -1167,13 +1167,13 @@ def func_exit_islands_serial_per_env(
                     improved, cg_beta = func_exit_decision(
                         terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
                     )
-                constraint_state.island.improved[i_island, i_b] = improved
+                constraint_state.island.is_improved[i_island, i_b] = improved
                 if improved:
                     improved_any = True
                     if qd.static(not certify):
                         for i_d_ in range(i_d_end - i_d_start):
                             i_d = func_list_item(
-                                constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                                constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                             )
                             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                                 constraint_state.search[i_d, i_b] = -constraint_state.Mgrad[i_d, i_b]
@@ -1231,13 +1231,13 @@ def func_linesearch_islands_coop_per_env(
     """Lockstep line search of every island of one env by the _K lanes of its block, then the step applied.
 
     Islands are taken in groups of _K, lane tid owning island i_island_start + tid and holding its search state in
-    registers between rounds, and a group's dofs and rows are contiguous ranges of the island-ordered dof_id / row_id
-    lists. A group of few islands sums each island in turn, every lane striding over the island's own items and one
-    plain subgroup reduction closing each sum. A group of many islands sweeps the group's range in chunks of _K items,
-    every chunk reduced by island with a segmented subgroup sum whose segment tail is the single writer of the island's
-    slot in the shared accumulator (qd_segment_add in utils/simt.py), so the accumulation order is the chunk order. The
-    rows read each island's pending flag and candidates from shared memory, the owner lane reads its sums back from it.
-    Under 'signorini' the nearest regime change beyond each candidate is min-reduced the same way into sh_kinks.
+    registers between rounds, and a group's dofs and rows are contiguous ranges of the island-ordered lists dofs_idx and
+    rows_idx. A group of few islands sums each island in turn, every lane striding over the island's items and one plain
+    subgroup reduction closing each sum. A group of many islands sweeps the group's range in chunks of _K items, every
+    chunk reduced by island with a segmented subgroup sum whose segment tail is the single writer of the island's slot
+    in the shared accumulator (qd_segment_add in utils/simt.py), so the accumulation order is the chunk order. The rows
+    read each island's pending flag and candidates from shared memory, the owner lane reads its sums back from it. Under
+    'signorini' the nearest regime change beyond each candidate is min-reduced the same way into sh_kinks.
 
     Returns whether any island moved.
     """
@@ -1273,7 +1273,7 @@ def func_linesearch_islands_coop_per_env(
         # utils/simt.py). A group of several islands sweeps its rows in list order, one segment per island per chunk.
         i_row_range_start = -1
         if n_group == 1:
-            i_row_range_start = func_list_range_start(constraint_state.island.row_id, i_row_start, i_row_end, i_b)
+            i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
         # A group of few islands sums each island by every lane over the island's own items and one plain subgroup
         # reduction per sum, whose count follows the islands; a group of many small islands takes the segmented sums
         # per chunk of the group's lists (qd_segment_add in utils/simt.py), whose count follows the rows swept.
@@ -1282,7 +1282,7 @@ def func_linesearch_islands_coop_per_env(
         is_owner = tid < n_group
         is_active = False
         if is_owner:
-            is_active = constraint_state.island.improved[i_island, i_b]
+            is_active = constraint_state.island.is_improved[i_island, i_b]
         for k in qd.static(range(10)):
             sh_acc[k * _K + tid] = 0.0
         if qd.static(rigid_config.enable_signorini_contact):
@@ -1296,7 +1296,7 @@ def func_linesearch_islands_coop_per_env(
         if is_per_island:
             for j_island_ in range(n_group):
                 j_island = i_island_start + j_island_
-                if constraint_state.island.improved[j_island, i_b]:
+                if constraint_state.island.is_improved[j_island, i_b]:
                     sums_dofs_i = qd.Vector.zero(gs.qd_float, 5)
                     j_d_start = constraint_state.island.dof_slices.start[j_island, i_b]
                     j_d_end = j_d_start + constraint_state.island.dof_slices.n[j_island, i_b]
@@ -1304,7 +1304,7 @@ def func_linesearch_islands_coop_per_env(
                     i_d_ = tid
                     while i_d_ < j_d_end - j_d_start:
                         i_d = func_list_item(
-                            constraint_state.island.dof_id, j_d_start + i_d_, j_d_start, j_d_range_start, i_b
+                            constraint_state.island.dofs_idx, j_d_start + i_d_, j_d_start, j_d_range_start, i_b
                         )
                         sums_dofs_i = sums_dofs_i + func_dof_p0_terms(
                             i_d, i_b, dyn_state, constraint_state, rigid_config
@@ -1315,12 +1315,12 @@ def func_linesearch_islands_coop_per_env(
                     j_row_start = constraint_state.island.row_slices.start[j_island, i_b]
                     j_row_end = j_row_start + constraint_state.island.row_slices.n[j_island, i_b]
                     j_row_range_start = func_list_range_start(
-                        constraint_state.island.row_id, j_row_start, j_row_end, i_b
+                        constraint_state.island.rows_idx, j_row_start, j_row_end, i_b
                     )
                     i_row_ = tid
                     while i_row_ < j_row_end - j_row_start:
                         i_row = func_list_item(
-                            constraint_state.island.row_id, j_row_start + i_row_, j_row_start, j_row_range_start, i_b
+                            constraint_state.island.rows_idx, j_row_start + i_row_, j_row_start, j_row_range_start, i_b
                         )
                         terms, kink = func_row_p0_terms(
                             i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
@@ -1346,12 +1346,12 @@ def func_linesearch_islands_coop_per_env(
                 terms_dofs = qd.Vector.zero(gs.qd_float, 5)
                 if i_d_ < i_d_end - i_d_start:
                     i_d = func_list_item(
-                        constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                        constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                     )
                     j_island_ = 0
                     if n_group > 1:
                         j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
-                    if constraint_state.island.improved[i_island_start + j_island_, i_b]:
+                    if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
                         terms_dofs = func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
                 for k in qd.static(range(5)):
@@ -1364,12 +1364,12 @@ def func_linesearch_islands_coop_per_env(
                 kink_0_row = gs.qd_float(qd.math.inf)
                 if i_row_ < i_row_end - i_row_start:
                     i_row = func_list_item(
-                        constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                        constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                     )
                     j_island_ = 0
                     if n_group > 1:
                         j_island_ = constraint_state.island.rows_island_idx[i_row, i_b] - i_island_start
-                    if constraint_state.island.improved[i_island_start + j_island_, i_b]:
+                    if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
                         terms_rows, kink_0_row = func_row_p0_terms(
                             i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
@@ -1441,12 +1441,12 @@ def func_linesearch_islands_coop_per_env(
                         j_row_start = constraint_state.island.row_slices.start[j_island, i_b]
                         j_row_end = j_row_start + constraint_state.island.row_slices.n[j_island, i_b]
                         j_row_range_start = func_list_range_start(
-                            constraint_state.island.row_id, j_row_start, j_row_end, i_b
+                            constraint_state.island.rows_idx, j_row_start, j_row_end, i_b
                         )
                         i_row_ = tid
                         while i_row_ < j_row_end - j_row_start:
                             i_row = func_list_item(
-                                constraint_state.island.row_id,
+                                constraint_state.island.rows_idx,
                                 j_row_start + i_row_,
                                 j_row_start,
                                 j_row_range_start,
@@ -1485,7 +1485,7 @@ def func_linesearch_islands_coop_per_env(
                     kinks_row = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
                     if i_row_ < i_row_end - i_row_start:
                         i_row = func_list_item(
-                            constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                            constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                         )
                         j_island_ = 0
                         if n_group > 1:
@@ -1571,7 +1571,7 @@ def func_linesearch_islands_coop_per_env(
         if phase == 3:
             if qd.abs(res_alpha) < rigid_info.EPS[None]:
                 res_alpha = 0.0
-                constraint_state.island.improved[i_island, i_b] = False
+                constraint_state.island.is_improved[i_island, i_b] = False
             constraint_state.island.ls_improvement[i_island, i_b] = improvement
         sh_alpha[tid] = res_alpha
         qd.simt.block.sync()
@@ -1579,7 +1579,9 @@ def func_linesearch_islands_coop_per_env(
             is_moved = True
             i_d_ = tid
             while i_d_ < i_d_end - i_d_start:
-                i_d = func_list_item(constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b)
+                i_d = func_list_item(
+                    constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                )
                 j_island_ = 0
                 if n_group > 1:
                     j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
@@ -1595,7 +1597,7 @@ def func_linesearch_islands_coop_per_env(
             i_row_ = tid
             while i_row_ < i_row_end - i_row_start:
                 i_row = func_list_item(
-                    constraint_state.island.row_id, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
+                    constraint_state.island.rows_idx, i_row_start + i_row_, i_row_start, i_row_range_start, i_b
                 )
                 j_island_ = 0
                 if n_group > 1:
@@ -1647,7 +1649,7 @@ def func_exit_islands_coop_per_env(
         i_island = i_island_start + tid
         is_active = False
         if tid < n_group:
-            is_active = constraint_state.island.improved[i_island, i_b]
+            is_active = constraint_state.island.is_improved[i_island, i_b]
         for k in qd.static(range(7)):
             sh_acc[k * _K + tid] = 0.0
         qd.simt.block.sync()
@@ -1656,11 +1658,13 @@ def func_exit_islands_coop_per_env(
             j_island_ = -1
             terms = qd.Vector.zero(gs.qd_float, 7)
             if i_d_ < i_d_end - i_d_start:
-                i_d = func_list_item(constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b)
+                i_d = func_list_item(
+                    constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                )
                 j_island_ = 0
                 if n_group > 1:
                     j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
-                if constraint_state.island.improved[i_island_start + j_island_, i_b]:
+                if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
                     terms = func_dof_exit_terms(i_d, i_b, constraint_state, rigid_config)
             j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
             for k in qd.static(range(7)):
@@ -1679,7 +1683,7 @@ def func_exit_islands_coop_per_env(
                 improved, cg_beta = func_exit_decision(
                     terms, constraint_state.island.ls_improvement[i_island, i_b], inertia, rigid_info, rigid_config
                 )
-            constraint_state.island.improved[i_island, i_b] = improved
+            constraint_state.island.is_improved[i_island, i_b] = improved
         qd.simt.block.sync()
         sh_pending[tid] = improved
         sh_alpha[tid] = cg_beta
@@ -1690,7 +1694,7 @@ def func_exit_islands_coop_per_env(
                 i_d_ = tid
                 while i_d_ < i_d_end - i_d_start:
                     i_d = func_list_item(
-                        constraint_state.island.dof_id, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
+                        constraint_state.island.dofs_idx, i_d_start + i_d_, i_d_start, i_d_range_start, i_b
                     )
                     j_island_ = 0
                     if n_group > 1:

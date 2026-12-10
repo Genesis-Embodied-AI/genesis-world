@@ -357,7 +357,7 @@ def func_gjk_contact(
 
     gjk_state.n_contacts[i_b] = n_contacts
     gjk_state.is_col[i_b] = n_contacts > 0
-    gjk_state.multi_contact_flag[i_b] = True
+    gjk_state.is_multi_contact[i_b] = True
 
 
 @qd.func
@@ -713,7 +713,7 @@ def func_contact_orthogonals(
 
     # Compute orthogonal basis mixing principal inertia axes of geometry with contact normal
     i_l = dyn_info.geoms.link_idx[i_g]
-    rot = gu.qd_quat_to_R(dyn_state.links.i_quat[i_l, i_b], EPS)
+    rot = gu.qd_quat_to_R(dyn_state.links.inertial_quat[i_l, i_b], EPS)
     i_axis = gs.qd_int(0)
     axis_angle_max = gs.qd_float(0.0)
     for i in qd.static(range(3)):

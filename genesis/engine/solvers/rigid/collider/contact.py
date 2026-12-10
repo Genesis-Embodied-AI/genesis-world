@@ -164,7 +164,7 @@ def func_collider_reset_per_env(i_b: int, collider_state: ColliderState):
 
     The cache of contact normals and penetrations warm-starts the next detection, which also runs as the first one.
     """
-    collider_state.first_time[i_b] = True
+    collider_state.is_first_time[i_b] = True
 
     for i_pair in range(collider_state.contact_cache.normal.shape[0]):
         collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -188,18 +188,18 @@ def collider_kernel_reset(
 @qd.kernel(fastcache=True)
 def collider_kernel_masked_reset(
     envs_mask: qd.types.ndarray(),
-    first_time: qd.Tensor,
+    is_first_time: qd.Tensor,
     contact_cache_normal: qd.Tensor,
     contact_cache_penetration: qd.Tensor,
     rigid_config: qd.template(),
 ):
     # The contact cache is env-first (see Collider._init_collision_fields), so running i_b outer keeps the mask
-    # test warp-uniform, writes each masked environment's pairs contiguously, and folds first_time into one launch.
+    # test warp-uniform, writes each masked environment's pairs contiguously, and folds is_first_time into one launch.
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b, i_pair in qd.ndrange(envs_mask.shape[0], contact_cache_normal.shape[0]):
         if envs_mask[i_b]:
             if i_pair == 0:
-                first_time[i_b] = True
+                is_first_time[i_b] = True
             contact_cache_normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
             contact_cache_penetration[i_pair, i_b] = 0.0
 

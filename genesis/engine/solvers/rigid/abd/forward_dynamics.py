@@ -1386,7 +1386,7 @@ def func_init_link_invweight(
 
     for i_c in qd.static(range(2)):
         if force_update or dyn_info.links.invweight[I_l][i_c] < EPS:
-            offset = dyn_state.links.i_pos[i_l, i_b]
+            offset = dyn_state.links.inertial_pos[i_l, i_b]
             weight = 0.0
             for i_r in qd.static(range(3)):
                 for i_d in range(i_d_start, i_d_end):

@@ -181,16 +181,16 @@ def _func_broad_phase_links_sap(
     for i_b in range(_B):
         # See func_collision_clear
         collider_state.n_broad_pairs[i_b] = 0
-        if collider_state.first_time[i_b]:
+        if collider_state.is_first_time[i_b]:
             for i_l in range(n_links):
-                collider_state.sort_buffer.i_l[2 * i_l, i_b] = i_l
+                collider_state.sort_buffer.link_idx[2 * i_l, i_b] = i_l
                 collider_state.sort_buffer.is_max[2 * i_l, i_b] = False
-                collider_state.sort_buffer.i_l[2 * i_l + 1, i_b] = i_l
+                collider_state.sort_buffer.link_idx[2 * i_l + 1, i_b] = i_l
                 collider_state.sort_buffer.is_max[2 * i_l + 1, i_b] = True
-            collider_state.first_time[i_b] = False
+            collider_state.is_first_time[i_b] = False
 
         for i_l_ in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            i_l = collider_state.sort_buffer.link_idx[i_l_, i_b]
             if collider_state.sort_buffer.is_max[i_l_, i_b]:
                 collider_state.sort_buffer.value[i_l_, i_b] = collider_state.links_aabb_max[i_l, i_b][0]
             else:
@@ -200,23 +200,23 @@ def _func_broad_phase_links_sap(
         for i_l_ in range(1, 2 * n_links):
             key_value = collider_state.sort_buffer.value[i_l_, i_b]
             key_is_max = collider_state.sort_buffer.is_max[i_l_, i_b]
-            key_i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            key_i_l = collider_state.sort_buffer.link_idx[i_l_, i_b]
             j_l_ = i_l_
             for _ in range(i_l_):
                 if key_value >= collider_state.sort_buffer.value[j_l_ - 1, i_b]:
                     break
                 collider_state.sort_buffer.value[j_l_, i_b] = collider_state.sort_buffer.value[j_l_ - 1, i_b]
                 collider_state.sort_buffer.is_max[j_l_, i_b] = collider_state.sort_buffer.is_max[j_l_ - 1, i_b]
-                collider_state.sort_buffer.i_l[j_l_, i_b] = collider_state.sort_buffer.i_l[j_l_ - 1, i_b]
+                collider_state.sort_buffer.link_idx[j_l_, i_b] = collider_state.sort_buffer.link_idx[j_l_ - 1, i_b]
                 j_l_ = j_l_ - 1
             collider_state.sort_buffer.value[j_l_, i_b] = key_value
             collider_state.sort_buffer.is_max[j_l_, i_b] = key_is_max
-            collider_state.sort_buffer.i_l[j_l_, i_b] = key_i_l
+            collider_state.sort_buffer.link_idx[j_l_, i_b] = key_i_l
 
         # Sweep the sorted boxes, an opening box being tested against every box still open
         n_active = 0
         for i_l_ in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i_l_, i_b]
+            i_l = collider_state.sort_buffer.link_idx[i_l_, i_b]
             if not collider_state.sort_buffer.is_max[i_l_, i_b]:
                 for j_l_ in range(n_active):
                     j_l = collider_state.active_buffer[j_l_, i_b]

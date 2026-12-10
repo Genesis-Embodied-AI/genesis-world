@@ -122,7 +122,7 @@ def func_clear_cache(i_b: int, gjk_state: GJKState):
     """
     gjk_state.support_mesh_prev_vertex_id[0, i_b] = -1
     gjk_state.support_mesh_prev_vertex_id[1, i_b] = -1
-    gjk_state.multi_contact_flag[i_b] = False
+    gjk_state.is_multi_contact[i_b] = False
     gjk_state.last_searched_simplex_vertex_id[i_b] = 0
 
 
@@ -310,7 +310,7 @@ def func_gjk_contact(
                             func_multi_contact(
                                 i_ga, i_gb, i_b, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
                             )
-                            gjk_state.multi_contact_flag[i_b] = True
+                            gjk_state.is_multi_contact[i_b] = True
     else:
         gjk_flag = func_safe_gjk(
             i_ga,
@@ -365,7 +365,7 @@ def func_gjk_contact(
                     func_multi_contact(
                         i_ga, i_gb, i_b, i_f, pos_a, quat_a, pos_b, quat_b, gjk_state, dyn_info, gjk_info
                     )
-                    gjk_state.multi_contact_flag[i_b] = True
+                    gjk_state.is_multi_contact[i_b] = True
 
     # Compute the final contact points and normals
     n_contacts = 0

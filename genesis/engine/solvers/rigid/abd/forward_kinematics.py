@@ -244,14 +244,14 @@ def func_COM_root_sum(
             mass = dyn_info.links.inertial_mass[I_l]
             dyn_state.links.mass_sum[i_l_root, i_b] = dyn_state.links.mass_sum[i_l_root, i_b] + mass
             dyn_state.links.root_COM_bw[i_l_root, i_b] = (
-                dyn_state.links.root_COM_bw[i_l_root, i_b] + mass * dyn_state.links.i_pos_bw[i_l, i_b]
+                dyn_state.links.root_COM_bw[i_l_root, i_b] + mass * dyn_state.links.inertial_pos_bw[i_l, i_b]
             )
 
     mass_sum = dyn_state.links.mass_sum[i_l_root, i_b]
     if mass_sum > EPS:
         dyn_state.links.root_COM[i_l_root, i_b] = dyn_state.links.root_COM_bw[i_l_root, i_b] / mass_sum
     else:
-        dyn_state.links.root_COM[i_l_root, i_b] = dyn_state.links.i_pos_bw[i_l_root, i_b]
+        dyn_state.links.root_COM[i_l_root, i_b] = dyn_state.links.inertial_pos_bw[i_l_root, i_b]
 
 
 @qd.func
@@ -270,7 +270,7 @@ def func_COM_link(i_l, i_b, dyn_state: DynState, dyn_info: DynInfo, rigid_info: 
     # each link (see func_COM_links).
     if i_l != i_l_root:
         dyn_state.links.root_COM[i_l, i_b] = root_COM
-    dyn_state.links.i_pos[i_l, i_b] = dyn_state.links.i_pos_bw[i_l, i_b] - root_COM
+    dyn_state.links.inertial_pos[i_l, i_b] = dyn_state.links.inertial_pos_bw[i_l, i_b] - root_COM
     (
         dyn_state.links.cinr_inertial[i_l, i_b],
         dyn_state.links.cinr_pos[i_l, i_b],
@@ -279,8 +279,8 @@ def func_COM_link(i_l, i_b, dyn_state: DynState, dyn_info: DynInfo, rigid_info: 
     ) = gu.qd_transform_inertia_by_trans_quat(
         dyn_info.links.inertial_i[I_l],
         dyn_info.links.inertial_mass[I_l],
-        dyn_state.links.i_pos[i_l, i_b],
-        dyn_state.links.i_quat[i_l, i_b],
+        dyn_state.links.inertial_pos[i_l, i_b],
+        dyn_state.links.inertial_quat[i_l, i_b],
         EPS,
     )
 
@@ -332,7 +332,7 @@ def func_COM_root(
         for i_l in range(i_l_root, i_l_end):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.root_idx[I_l] == i_l_root:
-                (dyn_state.links.i_pos_bw[i_l, i_b], dyn_state.links.i_quat[i_l, i_b]) = (
+                (dyn_state.links.inertial_pos_bw[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
                     gu.qd_transform_pos_quat_by_trans_quat(
                         dyn_info.links.inertial_pos[I_l],
                         dyn_info.links.inertial_quat[I_l],
@@ -363,7 +363,7 @@ def func_COM_links(dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         i_l_root = dyn_info.links.root_idx[I_l]
         if func_is_awake_link(i_l_root, i_b, dyn_state, rigid_config):
-            (dyn_state.links.i_pos_bw[i_l, i_b], dyn_state.links.i_quat[i_l, i_b]) = (
+            (dyn_state.links.inertial_pos_bw[i_l, i_b], dyn_state.links.inertial_quat[i_l, i_b]) = (
                 gu.qd_transform_pos_quat_by_trans_quat(
                     dyn_info.links.inertial_pos[I_l],
                     dyn_info.links.inertial_quat[I_l],
