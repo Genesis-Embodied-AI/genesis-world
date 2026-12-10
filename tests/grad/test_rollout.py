@@ -116,9 +116,16 @@ def test_model_setter_rollout_boundary(show_viewer, tol):
     with pytest.raises(gs.GenesisException, match="Gradients with respect to model parameters are not supported"):
         box.set_mass(mass)
     assert_allclose(box.get_mass(), 3.0, tol=tol)
+    gains_before = box.get_dofs_kp()
+    with pytest.raises(gs.GenesisException, match="Gradients with respect to model parameters are not supported"):
+        box.set_dofs_kp(mass)
+    assert_allclose(box.get_dofs_kp(), gains_before, tol=tol)
     with torch.no_grad():
         box.set_mass(mass)
     assert_allclose(box.get_mass(), 5.0, tol=tol)
+    velocity, force = rollout()
+    (force_grad,) = torch.autograd.grad(velocity, force)
+    assert_allclose(force_grad[0], dt / 5.0, tol=tol)
 
 
 def test_state_query_grad_parity(show_viewer):

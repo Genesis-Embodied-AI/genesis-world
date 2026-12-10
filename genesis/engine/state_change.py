@@ -2029,6 +2029,20 @@ class scoped_kind:
         return wrapper
 
 
+def _has_tracked_tensor(values: tuple[Any, ...]) -> bool:
+    """Check tensor inputs, including lists and tuples forwarded by model setters."""
+    pending = list(values)
+    seen = set()
+    while pending:
+        value = pending.pop()
+        if isinstance(value, torch.Tensor) and value.requires_grad:
+            return True
+        if isinstance(value, (tuple, list)) and id(value) not in seen:
+            seen.add(id(value))
+            pending.extend(value)
+    return False
+
+
 def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = True) -> Callable[..., Any]:
     """Tag a method of a solver or of one of its entities writing its state.
 
@@ -2105,7 +2119,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             if method_writes.is_model:
                 if not solver.is_recording:
                     return run_recording(self, *args, **kwargs)
-                if any(isinstance(value, torch.Tensor) and value.requires_grad for value in (*args, *kwargs.values())):
+                if _has_tracked_tensor((*args, *kwargs.values())):
                     gs.raise_exception("Gradients with respect to model parameters are not supported.")
                 # A model edit invalidates the old rollout. Its own refreshes must not append nodes that the same
                 # edit would invalidate before the next step can use them.
