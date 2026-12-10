@@ -790,12 +790,12 @@ def func_box_face(
     verts = qd.Vector([0.0 for _ in range(3 * 4)], dt=gs.qd_float)
     if n_verts:
         for i_v in qd.static(range(4)):
-            bit0 = i_v & 1
-            bit1 = i_v >> 1
+            bit1 = i_v & 1
+            bit2 = i_v >> 1
             # +1, +1, -1, -1
-            sign1 = 1 - 2 * bit1
+            sign1 = 1 - 2 * bit2
             # +1, -1, -1, +1
-            sign2 = 1 - 2 * (bit0 ^ bit1)
+            sign2 = 1 - 2 * (bit1 ^ bit2)
 
             # Flip sign2 based on [side]
             sign2 = sign2 * side

@@ -409,7 +409,7 @@ def func_extended_epa(
         i_f_nearest = -1
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
-            i_f = gjk_state.polytope_faces_map[i_f_, i_wk]
+            i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             if gjk_state.polytope_faces.is_visited[i_f, i_wk] == 1:
                 continue
 
@@ -524,7 +524,7 @@ def func_extended_epa(
 
             # Store face in the map
             i_f_ = gjk_state.polytope.n_faces_map[i_wk]
-            gjk_state.polytope_faces_map[i_f_, i_wk] = i_f
+            gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
             gjk_state.polytope.n_faces_map[i_wk] += 1
 

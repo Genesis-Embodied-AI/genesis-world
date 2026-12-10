@@ -1196,11 +1196,11 @@ def func_solve_mass_block(
     range is what lets several chains share one pair of buffers: writing a row outside it would race with the chain
     that owns it.
     """
-    # The LDL^T factor couples a dof with the chain of its mass parents alone (see dofs_mass_parent in rigid/data.py),
-    # which is shorter than its block, so each substitution walks that chain, the backward one scattering each final
-    # value to the ancestors of its dof, which the range holds since it starts on a mass block. This func is never
-    # auto-reversed: the backward pass seeds mass_mat.grad directly via the implicit function theorem (see
-    # kernel_manual_compute_qacc_bw in manual_bw.py).
+    # The LDL^T factor couples a dof with the chain of its mass parents alone (see dofs_mass_parent_idx in
+    # rigid/data.py), which is shorter than its block, so each substitution walks that chain, the backward one
+    # scattering each final value to the ancestors of its dof, which the range holds since it starts on a mass block.
+    # This func is never auto-reversed: the backward pass seeds mass_mat.grad directly via the implicit function theorem
+    # (see kernel_manual_compute_qacc_bw in manual_bw.py).
     n_dofs = i_d_end - i_d_start
     for i_d in range(i_d_start, i_d_end):
         out[i_d, i_b] = vec[i_d, i_b]
@@ -1211,7 +1211,7 @@ def func_solve_mass_block(
         x_i = out[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
-            j_d = rigid_info.dofs_mass_parent[j_d]
+            j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
             out[j_d, i_b] = out[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
@@ -1225,7 +1225,7 @@ def func_solve_mass_block(
         x_i = out[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
-            j_d = rigid_info.dofs_mass_parent[j_d]
+            j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
             x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * out[j_d, i_b]

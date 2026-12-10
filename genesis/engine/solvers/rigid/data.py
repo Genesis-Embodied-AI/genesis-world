@@ -114,7 +114,7 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     dofs_mass_envelope_start: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     # Mass parent of each dof within its mass block, -1 for none: the previous dof of its link, else the last dof of
     # its nearest ancestor link holding one.
-    dofs_mass_parent: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
+    dofs_mass_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     # Mask of the (dof, dof) pairs the mass matrix couples: a dof with its ancestors along the kinematic chain and the
     # dofs of its own link, within its mass block.
     mass_parent_mask: qd.Tensor = field(float, shape=(DOFS, DOFS), labels=DYNAMICS)
@@ -406,8 +406,8 @@ class FacesInfo(Data, kind=DataKind.CONSTANT, shape=(FACES,)):
 class EdgesInfo(Data, kind=DataKind.CONSTANT, shape=(EDGES,)):
     """The edges of the collision meshes of the rigid geoms, with their length."""
 
-    v0: qd.Tensor = field(int)
-    v1: qd.Tensor = field(int)
+    vert1_idx: qd.Tensor = field(int)
+    vert2_idx: qd.Tensor = field(int)
     length: qd.Tensor = field(float)
 
 

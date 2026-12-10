@@ -111,7 +111,7 @@ def kernel_wake_up_entities_held_by_links(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         n_contacts_hibernated = collider_state.n_contacts_hibernated[i_b]
-        for i_edge in range(n_contacts_hibernated + constraint_state.n_equalities[i_b]):
+        for i_edge in range(n_contacts_hibernated + constraint_state.qd_n_equalities[i_b]):
             i_l1 = -1
             i_l2 = -1
             if i_edge < n_contacts_hibernated:

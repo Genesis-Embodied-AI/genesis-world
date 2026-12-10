@@ -37,7 +37,7 @@ CONE_FREE_REUSE = "cone_free_reuse"
 NOSLIP = "noslip"
 NOSLIP_COOPERATIVE = "noslip_cooperative"
 HIBERNATION = "hibernation"
-# The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_tree_pos)
+# The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_tree_slot_idx)
 RCM = "rcm"
 # The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
 CONTACT_GROUPING = "contact_grouping"
@@ -51,7 +51,7 @@ class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
     # Slices of a packed index array per (island, env): the items of island i_island are idx[start[i_island, i_b] :
     # start[i_island, i_b] + n_items[i_island, i_b]]. next is the write cursor of the partition build, start + n_items
     # once built. An island holds at least one tree, hence one slice per tree.
-    next: qd.Tensor = field(int, labels=COOPERATIVE)
+    next_idx: qd.Tensor = field(int, labels=COOPERATIVE)
     n_items: qd.Tensor = field(int, labels=COOPERATIVE)
     start: qd.Tensor = field(int, labels=COOPERATIVE)
 
@@ -73,8 +73,8 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     links_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), labels=(COOPERATIVE, HIBERNATION))
     dof_slices: IslandSlices
     dofs_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # Inverse of dofs_idx: dof_local_pos[d] is the island-local position of global dof d
-    dof_local_pos: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    # Inverse of dofs_idx: dofs_slot_idx[d] is the island-local position of global dof d
+    dofs_slot_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dofs_island_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
     # in abd/misc.py).
@@ -87,8 +87,8 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # uncomputed default (0 truncates), so only the CPU per-island path reads it.
     dof_env_start_local: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
     dof_env_col_end: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
-    # Contact lists of the islands, for the CPU skyline reorder (see rcm_tree_pos). contacts_idx also carries the input
-    # order of the cooperative contact sort (see func_sort_contacts_coop_per_env in island.py).
+    # Contact lists of the islands, for the CPU skyline reorder (see rcm_tree_slot_idx). contacts_idx also carries the
+    # input order of the cooperative contact sort (see func_sort_contacts_coop_per_env in island.py).
     contact_slices: IslandSlices = field(labels=RCM)
     contacts_idx: qd.Tensor = field(int, shape=(CONTACTS, ENVS), labels=(COOPERATIVE, CONTACT_GROUPING))
     row_slices: IslandSlices
@@ -109,10 +109,10 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     factor_worklist_n_islands: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
     # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path: the island-local slot, the
     # contact degree and the ordered flag of each tree, and the resulting visit order.
-    rcm_tree_pos: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
+    rcm_tree_slot_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
     rcm_tree_degree: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
     rcm_tree_is_ordered: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
-    rcm_tree_order: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
+    rcm_tree_sort_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
     # Per-island Newton / CG iteration state (see linesearch.py), indexed [i_island, i_b]: inertia is the trace of the
     # mass matrix over the island's dofs, the scale of its convergence tests, and is_improved says whether the island
     # still iterates, every pass of an iteration being confined to the islands that do. ls_improvement carries
@@ -127,7 +127,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
 
     # /!\ The declaration order is the allocation order, which changing may reduce runtime speed by >10% /!\
     n_rows: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
+    qd_n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,

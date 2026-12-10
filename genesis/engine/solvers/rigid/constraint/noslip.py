@@ -26,7 +26,7 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor
         x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
-            j_d = rigid_info.dofs_mass_parent[j_d]
+            j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
             vec[j_d, i_slot] = vec[j_d, i_slot] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
@@ -40,7 +40,7 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor
         x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
-            j_d = rigid_info.dofs_mass_parent[j_d]
+            j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
             x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, i_slot]

@@ -1431,9 +1431,11 @@ def kernel_fem_surface_force(
     # Each surface vertex applies the couplings of its incident triangles in increasing triangle index, which
     # reproduces a serial sweep over the triangles without a write race on the vertices they share.
     for i_v_, i_b in qd.ndrange(
-        fem_info.surface_vertices.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.vel))
+        fem_info.surface_vertices_idx.shape[0],
+        fem_state.vertices.pos.shape[1],
+        axes=qd.static(eoa(fem_state.vertices.vel)),
     ):
-        i_v = fem_info.surface_vertices[i_v_]
+        i_v = fem_info.surface_vertices_idx[i_v_]
         pos = fem_state.vertices.pos[i_v, i_b]
         vel_fem_sv = fem_state.vertices.vel_next[i_v, i_b]
         i_s_start = fem_info.surface_vertices_tri_start[i_v_]
@@ -1490,11 +1492,11 @@ def kernel_fem_surface_force(
                 i_s = fem_info.surface_vertices_tri_idx[i_s_start + i_s_]
                 mass = fem_info.surface_vertices_tri_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
 
-                tri2v = fem_info.surfaces.tri2v[i_s]
+                tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
                 surface_normal = triangle_face_normal(
-                    fem_state.vertices.pos[tri2v[0], i_b],
-                    fem_state.vertices.pos[tri2v[1], i_b],
-                    fem_state.vertices.pos[tri2v[2], i_b],
+                    fem_state.vertices.pos[tri2v_idx[0], i_b],
+                    fem_state.vertices.pos[tri2v_idx[1], i_b],
+                    fem_state.vertices.pos[tri2v_idx[2], i_b],
                     rigid_info.EPS[None],
                 )
 
@@ -1555,9 +1557,9 @@ def kernel_fem_surface_force(
         if qd.static(legacy_coupler_config.has_fem_sph):
             for i_s_ in range(n_tris):
                 i_s = fem_info.surface_vertices_tri_idx[i_s_start + i_s_]
-                tri2v = fem_info.surfaces.tri2v[i_s]
+                tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
                 for k in qd.static(range(3)):
-                    if tri2v[k] == i_v:
+                    if tri2v_idx[k] == i_v:
                         for i_sg in range(
                             sph_boundaries.tris_segment_start[i_s], sph_boundaries.tris_segment_start[i_s + 1]
                         ):
@@ -2152,11 +2154,11 @@ def func_segment_corners(
     if qd.static(legacy_coupler_config.has_fem_sph):
         if i_sg < n_fem_segments:
             i_s = sph_boundaries.fem_segments_tri_idx[i_sg]
-            tri2v = fem_info.surfaces.tri2v[i_s]
+            tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
             corners_bary = sph_boundaries.fem_segments_corners_bary[i_sg]
             verts_pos = qd.Matrix.zero(gs.qd_float, 3, 3)
             for k in qd.static(range(3)):
-                i_v = tri2v[k]
+                i_v = tri2v_idx[k]
                 vert_pos = fem_state.vertices.pos[i_v, i_b]
                 for i in qd.static(range(3)):
                     verts_pos[k, i] = vert_pos[i]

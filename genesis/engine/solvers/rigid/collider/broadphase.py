@@ -33,7 +33,7 @@ def func_is_link_pair_bound(
     The geometries of two links held that way may overlap by design (a nut on its bolt), so that they do not collide.
     """
     is_bound = False
-    for i_eq in range(rigid_info.n_equalities[None], constraint_state.n_equalities[i_b]):
+    for i_eq in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
         eq_type = equalities_info.eq_type[i_eq, i_b]
         if eq_type == gs.EQUALITY_TYPE.WELD or eq_type == gs.EQUALITY_TYPE.SCREW:
             i_l1 = equalities_info.eq_obj1id[i_eq, i_b]

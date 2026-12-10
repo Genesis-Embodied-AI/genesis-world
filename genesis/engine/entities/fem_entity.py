@@ -323,8 +323,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
             else:
                 self._n_surface_vertices = 0
 
-            tri2el = np.repeat(np.arange(self.elems.shape[0], dtype=gs.np_int)[:, np.newaxis], 4, axis=1)
-            unique_el = tri2el.flat[unique_idcs]
+            tri2el_idx = np.repeat(np.arange(self.elems.shape[0], dtype=gs.np_int)[:, np.newaxis], 4, axis=1)
+            unique_el = tri2el_idx.flat[unique_idcs]
             self._surface_el_np = unique_el[cnt == 1]
 
     # ------------------------------------------------------------------------------------
@@ -446,8 +446,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
                 v_start=self._v_start,
                 s_start=self._s_start,
                 vertices=self._desc.init_positions,
-                tri2v=self._surface_tri_np,
-                tri2el=self._surface_el_np,
+                tri2v_idx=self._surface_tri_np,
+                tri2el_idx=self._surface_el_np,
             )
         else:
             self._solver.add_elements(
@@ -457,8 +457,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
                 s_start=self._s_start,
                 vertices=self._desc.init_positions,
                 elems=self.elems,
-                tri2v=self._surface_tri_np,
-                tri2el=self._surface_el_np,
+                tri2v_idx=self._surface_tri_np,
+                tri2el_idx=self._surface_el_np,
             )
 
         self._is_built = True

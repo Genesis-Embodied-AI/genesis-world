@@ -442,7 +442,7 @@ def kernel_fit_mesh_instances(
         if qd.static(has_is_active):
             is_placed = is_placed and instances_is_active[i_inst, i_b]
         if is_placed:
-            i_node_root = meshes.trees_root[i_t]
+            i_node_root = meshes.trees_root_idx[i_t]
             aabb_min, aabb_max = gu.qd_transform_aabb(
                 meshes.tree.nodes_min[0, i_node_root],
                 meshes.tree.nodes_max[0, i_node_root],

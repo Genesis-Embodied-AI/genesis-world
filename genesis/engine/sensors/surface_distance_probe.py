@@ -183,7 +183,7 @@ def _kernel_surface_distance_probe_bvh(
             track_quat = dyn_state.links.quat[i_l_track, i_b]
             # The tree of the chunk lives in the frame of its tracked link
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
-            i_node_root = bvh.trees.trees_root[i_c]
+            i_node_root = bvh.trees.trees_root_idx[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             dist_sqr_chunk = func_bvh_traverse(
                 i_b,

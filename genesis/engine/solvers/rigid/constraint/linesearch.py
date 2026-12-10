@@ -85,7 +85,7 @@ def func_row_p0_terms(
     func_row_alpha_terms).
     """
     terms = qd.Vector.zero(gs.qd_float, 5)
-    kink_0 = gs.qd_float(qd.math.inf)
+    kink0 = gs.qd_float(qd.math.inf)
     if qd.static(row_kind in (0, 1)):
         is_equality_row = True
         if qd.static(row_kind == 0):
@@ -104,10 +104,10 @@ def func_row_p0_terms(
         )
         terms[2] = terms[2] + terms_alpha[1]
         terms[3] = terms[3] + terms_alpha[2]
-        kink_0 = kinks_alpha[0]
+        kink0 = kinks_alpha[0]
     if qd.static(rigid_config.enable_signorini_contact):
         terms[4] = qd.abs(terms[2])
-    return terms, kink_0
+    return terms, kink0
 
 
 @qd.func
@@ -154,9 +154,9 @@ def func_row_alpha_terms(
             bound = diag * frictionloss
             is_neg0 = Jaref <= -bound
             is_pos0 = Jaref >= bound
-            cost_0 = coef_0
+            cost0 = coef_0
             if is_neg0 or is_pos0:
-                cost_0 = is_neg0 * frictionloss * (-0.5 * bound - Jaref) + is_pos0 * frictionloss * (
+                cost0 = is_neg0 * frictionloss * (-0.5 * bound - Jaref) + is_pos0 * frictionloss * (
                     -0.5 * bound + Jaref
                 )
             for i in qd.static(range(3)):
@@ -171,7 +171,7 @@ def func_row_alpha_terms(
                         )
                         coef_1_i = is_neg * (-frictionloss * jv) + is_pos * (frictionloss * jv)
                         coef_2_i = 0.0
-                    terms[3 * i] = coef_0_i - cost_0
+                    terms[3 * i] = coef_0_i - cost0
                     terms[3 * i + 1] = coef_1_i
                     terms[3 * i + 2] = coef_2_i
     if qd.static(rigid_config.enable_elliptic_friction and row_kind in (0, 3)):
@@ -327,14 +327,14 @@ def func_ls_state_init(
     sums_dofs: qd.types.vector(5),
     sums_rows: qd.types.vector(5),
     inertia: float,
-    kink_0: float,
+    kink0: float,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
     """Initialize one island's line search from its initialization sums over its dofs (see func_dof_p0_terms) and over
     its rows (see func_row_p0_terms), on the island's own inertia scale.
 
-    The first trial step is the Newton step of the quadratic model at alpha = 0, capped at kink_0, the nearest step at
+    The first trial step is the Newton step of the quadratic model at alpha = 0, capped at kink0, the nearest step at
     which a cone row changes regime (see func_row_alpha_terms): past it the model no longer describes the cost, and a
     trial far beyond it costs the search a bisection back to the kink.
 
@@ -365,12 +365,12 @@ def func_ls_state_init(
         pt0_hess = EPS
     phase = 0
     ls_result = 0
-    alpha_0 = qd.min(-pt0_grad / pt0_hess, kink_0)
+    alpha0 = qd.min(-pt0_grad / pt0_hess, kink0)
     if search_norm < EPS:
         phase = 3
         ls_result = 1
-        alpha_0 = 0.0
-    return phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha_0
+        alpha0 = 0.0
+    return phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha0
 
 
 @qd.func
@@ -405,14 +405,14 @@ def func_ls_state_advance(
     base_2: float,
     pt0_grad: float,
     pt0_hess: float,
-    kink_0: float,
+    kink0: float,
     rigid_info: RigidInfo,
 ):
     """Advance one island's line search by one transition from the accumulated terms of its pending candidates.
 
     sums_alphas holds the terms of the n_alphas pending candidates alphas, pt1 and pt2 the bracket points carried
     between rounds as (alpha, cost, first and second derivative, next regime change beyond alpha), kinks the next regime
-    change beyond each candidate and kink_0 the one beyond alpha = 0 (see func_row_alpha_terms). A walk step stops at
+    change beyond each candidate and kink0 the one beyond alpha = 0 (see func_row_alpha_terms). A walk step stops at
     the regime change ahead of its point and the refinement's third candidate is the first regime change inside the
     bracket, else its midpoint, so every round crosses one piece of the cost.
 
@@ -453,7 +453,7 @@ def func_ls_state_advance(
             pt1_cost = 0.0
             pt1_grad = pt0_grad
             pt1_hess = pt0_hess
-            pt1_kink = kink_0
+            pt1_kink = kink0
         if qd.abs(pt1_grad) < gtol:
             if qd.abs(pt1_alpha) < EPS:
                 ls_result = 2
@@ -701,7 +701,7 @@ def func_row_p0_sums_by_class_per_env(
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     sums_rows = qd.Vector.zero(gs.qd_float, 5)
-    kink_0 = gs.qd_float(qd.math.inf)
+    kink0 = gs.qd_float(qd.math.inf)
     i_row = tid
     while i_row < ne:
         terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=1)
@@ -719,14 +719,14 @@ def func_row_p0_sums_by_class_per_env(
                 nef + i_cone * CONE_DIM, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
             )
             sums_rows = sums_rows + terms
-            kink_0 = qd.min(kink_0, kink)
+            kink0 = qd.min(kink0, kink)
             i_cone = i_cone + stride
     i_row = ncone + tid
     while i_row < n_rows:
         terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=4)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
-    return sums_rows, kink_0
+    return sums_rows, kink0
 
 
 @qd.func
@@ -825,7 +825,7 @@ def func_search_single_island_per_env(
                 i_d = constraint_state.island.dofs_idx[i_d_, i_b]
             sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
-        sums_rows, kink_0 = func_row_p0_sums_by_class_per_env(
+        sums_rows, kink0 = func_row_p0_sums_by_class_per_env(
             i_b, tid, stride, ne, nef, ncone, n_rows, constraint_state, rigid_config
         )
         if qd.static(is_coop):
@@ -833,13 +833,13 @@ def func_search_single_island_per_env(
                 sums_dofs[i] = su.qd_block_sum(sums_dofs[i])
                 sums_rows[i] = su.qd_block_sum(sums_rows[i])
             if qd.static(rigid_config.enable_signorini_contact):
-                kink_0 = su.qd_block_min(kink_0)
-        phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha_0 = func_ls_state_init(
-            sums_dofs, sums_rows, constraint_state.island.inertia[0, i_b], kink_0, rigid_info, rigid_config
+                kink0 = su.qd_block_min(kink0)
+        phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha0 = func_ls_state_init(
+            sums_dofs, sums_rows, constraint_state.island.inertia[0, i_b], kink0, rigid_info, rigid_config
         )
         n_alphas = 1
         alphas = qd.Vector.zero(gs.qd_float, 3)
-        alphas[0] = alpha_0
+        alphas[0] = alpha0
         pt1 = qd.Vector.zero(gs.qd_float, 5)
         pt2 = qd.Vector.zero(gs.qd_float, 5)
         is_pt2_updated = 0
@@ -889,7 +889,7 @@ def func_search_single_island_per_env(
                 base_2,
                 pt0_grad,
                 pt0_hess,
-                kink_0,
+                kink0,
                 rigid_info,
             )
         # A null step converges the island; otherwise its dofs and rows take the step
@@ -1025,7 +1025,7 @@ def func_linesearch_islands_serial_per_env(
                     i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                     sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
                 sums_rows = qd.Vector.zero(gs.qd_float, 5)
-                kink_0 = gs.qd_float(qd.math.inf)
+                kink0 = gs.qd_float(qd.math.inf)
                 for i_row_ in range(i_row_end - i_row_start):
                     i_row = func_list_item(
                         constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
@@ -1034,18 +1034,18 @@ def func_linesearch_islands_serial_per_env(
                         i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                     )
                     sums_rows = sums_rows + terms
-                    kink_0 = qd.min(kink_0, kink)
-                phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha_0 = func_ls_state_init(
+                    kink0 = qd.min(kink0, kink)
+                phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha0 = func_ls_state_init(
                     sums_dofs,
                     sums_rows,
                     constraint_state.island.inertia[i_island, i_b],
-                    kink_0,
+                    kink0,
                     rigid_info,
                     rigid_config,
                 )
                 n_alphas = 1
                 alphas = qd.Vector.zero(gs.qd_float, 3)
-                alphas[0] = alpha_0
+                alphas[0] = alpha0
                 pt1 = qd.Vector.zero(gs.qd_float, 5)
                 pt2 = qd.Vector.zero(gs.qd_float, 5)
                 is_pt2_updated = 0
@@ -1093,7 +1093,7 @@ def func_linesearch_islands_serial_per_env(
                         base_2,
                         pt0_grad,
                         pt0_hess,
-                        kink_0,
+                        kink0,
                         rigid_info,
                     )
                 # A null step converges the island; otherwise its dofs and rows take the step
@@ -1306,7 +1306,7 @@ def func_linesearch_islands_coop_per_env(
                         )
                         j_d_ = j_d_ + _K
                     sums_rows_island = qd.Vector.zero(gs.qd_float, 5)
-                    kink_0_island = gs.qd_float(qd.math.inf)
+                    kink0_island = gs.qd_float(qd.math.inf)
                     j_row_start = constraint_state.island.row_slices.start[j_island, i_b]
                     j_row_end = j_row_start + constraint_state.island.row_slices.n_items[j_island, i_b]
                     j_row_range_start = func_list_range_start(
@@ -1321,7 +1321,7 @@ def func_linesearch_islands_coop_per_env(
                             j_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                         sums_rows_island = sums_rows_island + terms
-                        kink_0_island = qd.min(kink_0_island, kink)
+                        kink0_island = qd.min(kink0_island, kink)
                         j_row_ = j_row_ + _K
                     for i in qd.static(range(5)):
                         sum_dofs_block = su.qd_block_sum(sums_dofs_island[i])
@@ -1330,7 +1330,7 @@ def func_linesearch_islands_coop_per_env(
                             sh_sums[i * _K + tid] = sum_dofs_block
                             sh_sums[(5 + i) * _K + tid] = sum_rows_block
                     if qd.static(rigid_config.enable_signorini_contact):
-                        kink_min_block = su.qd_block_min(kink_0_island)
+                        kink_min_block = su.qd_block_min(kink0_island)
                         if tid == j_island_:
                             sh_kinks[tid] = kink_min_block
             qd.simt.block.sync()
@@ -1354,7 +1354,7 @@ def func_linesearch_islands_coop_per_env(
                 i_row_ = j_chunk_ * _K + tid
                 j_island_ = -1
                 terms_rows = qd.Vector.zero(gs.qd_float, 5)
-                kink_0_row = gs.qd_float(qd.math.inf)
+                kink0_row = gs.qd_float(qd.math.inf)
                 if i_row_ < i_row_end - i_row_start:
                     i_row = func_list_item(
                         constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
@@ -1363,7 +1363,7 @@ def func_linesearch_islands_coop_per_env(
                     if n_islands_group > 1:
                         j_island_ = constraint_state.island.rows_island_idx[i_row, i_b] - i_island_start
                     if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
-                        terms_rows, kink_0_row = func_row_p0_terms(
+                        terms_rows, kink0_row = func_row_p0_terms(
                             i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
@@ -1372,7 +1372,7 @@ def func_linesearch_islands_coop_per_env(
                         tid, j_island_, j_island_prev_, j_island_next_, (5 + i) * _K, terms_rows[i], sh_sums
                     )
                 if qd.static(rigid_config.enable_signorini_contact):
-                    su.qd_segment_min(tid, j_island_, j_island_prev_, j_island_next_, 0, kink_0_row, sh_kinks)
+                    su.qd_segment_min(tid, j_island_, j_island_prev_, j_island_next_, 0, kink0_row, sh_kinks)
                 qd.simt.block.sync()
 
         # The owner lane closes the initialization of its island and keeps the search state in registers
@@ -1392,7 +1392,7 @@ def func_linesearch_islands_coop_per_env(
         n_ls_iters = 1
         alpha_accepted = gs.qd_float(0.0)
         improvement = gs.qd_float(0.0)
-        kink_0 = gs.qd_float(qd.math.inf)
+        kink0 = gs.qd_float(qd.math.inf)
         if is_active:
             sums_dofs = qd.Vector.zero(gs.qd_float, 5)
             sums_rows = qd.Vector.zero(gs.qd_float, 5)
@@ -1400,11 +1400,11 @@ def func_linesearch_islands_coop_per_env(
                 sums_dofs[i] = sh_sums[i * _K + tid]
                 sums_rows[i] = sh_sums[(5 + i) * _K + tid]
             if qd.static(rigid_config.enable_signorini_contact):
-                kink_0 = sh_kinks[tid]
-            phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha_0 = func_ls_state_init(
-                sums_dofs, sums_rows, constraint_state.island.inertia[i_island, i_b], kink_0, rigid_info, rigid_config
+                kink0 = sh_kinks[tid]
+            phase, ls_result, gtol, base_1, base_2, pt0_grad, pt0_hess, alpha0 = func_ls_state_init(
+                sums_dofs, sums_rows, constraint_state.island.inertia[i_island, i_b], kink0, rigid_info, rigid_config
             )
-            alphas[0] = alpha_0
+            alphas[0] = alpha0
             n_alphas = 1
         qd.simt.block.sync()
         is_pending = phase >= 0 and phase < 3
@@ -1540,7 +1540,7 @@ def func_linesearch_islands_coop_per_env(
                     base_2,
                     pt0_grad,
                     pt0_hess,
-                    kink_0,
+                    kink0,
                     rigid_info,
                 )
             qd.simt.block.sync()

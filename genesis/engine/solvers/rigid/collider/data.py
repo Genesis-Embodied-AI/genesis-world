@@ -348,7 +348,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     polytope: EPAPolytope = field(labels=EPA)
     polytope_verts: MDVertex = field(shape=(POLYTOPE_VERTS, WORKERS), labels=EPA)
     polytope_faces: EPAPolytopeFace = field(labels=EPA)
-    polytope_faces_map: qd.Tensor = field(int, shape=(POLYTOPE_FACES, WORKERS), labels=EPA)
+    polytope_map_faces_idx: qd.Tensor = field(int, shape=(POLYTOPE_FACES, WORKERS), labels=EPA)
     polytope_horizon_data: EPAPolytopeHorizonData = field(shape=(POLYTOPE_HORIZONS, WORKERS), labels=EPA)
     polytope_horizon_stack: EPAPolytopeHorizonData = field(shape=(3 * POLYTOPE_FACES, WORKERS), labels=EPA)
     # Multi-contact detection (MuJoCo compatibility)

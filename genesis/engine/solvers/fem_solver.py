@@ -306,13 +306,13 @@ class FEMElementsInfo(Data, kind=DataKind.CONSTANT, shape=(ELEMENTS,)):
     """
     Model parameters of the FEM elements, one value per element.
 
-    `el2v` holds the vertices of an element, `mu` and `lam` its Lame parameters, `mass_scaled` its mass multiplied by
-    the volume scale of the solver, `B` the inverse of its deformation gradient at rest, `V` its rest volume, `model`
+    `el2v_idx` holds the vertices of an element, `mu` and `lam` its Lame parameters, `mass_scaled` its mass multiplied
+    by the volume scale of the solver, `B` the inverse of its deformation gradient at rest, `V` its rest volume, `model`
     the constitutive model of its material, `is_muscle` whether its material is a muscle, of active stiffness
     `muscle_stiffness`, whose fibers follow `muscle_direction` and its group `muscle_group`.
     """
 
-    el2v: qd.Tensor = field((int, 4))
+    el2v_idx: qd.Tensor = field((int, 4))
     mu: qd.Tensor = field(float)
     lam: qd.Tensor = field(float)
     mass_scaled: qd.Tensor = field(float)
@@ -346,8 +346,8 @@ class FEMSurfacesInfo(Data, kind=DataKind.CONSTANT, shape=(SURFACES,)):
     They hold their vertices and the element each one bounds.
     """
 
-    tri2v: qd.Tensor = field((int, 3))
-    tri2el: qd.Tensor = field(int)
+    tri2v_idx: qd.Tensor = field((int, 3))
+    tri2el_idx: qd.Tensor = field(int)
 
 
 class FEMInfo(Data, kind=DataKind.CONSTANT):
@@ -392,7 +392,7 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     # Whether some element was added with its vertices in the wrong order
     has_inverted_elements: qd.Tensor = field(bool, shape=(), kind=DataKind.INFO)
     # The vertices of the surface triangles, and the lumped mass of the surface at each one
-    surface_vertices: qd.Tensor = field(int, shape=(SURFACE_VERTICES,))
+    surface_vertices_idx: qd.Tensor = field(int, shape=(SURFACE_VERTICES,))
     surface_vert_mass: qd.Tensor = field(float, shape=(SURFACE_VERTICES,))
     # The triangles incident to each surface vertex in increasing order, in compressed sparse row (CSR) layout, with the
     # scaled mass of the element each one bounds.
@@ -400,7 +400,7 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     surface_vertices_tri_idx: qd.Tensor = field(int, shape=(3 * SURFACES,))
     surface_vertices_tri_mass_scaled: qd.Tensor = field(float, shape=(3 * SURFACES,))
     # The elements touching the surface triangles
-    surface_elements: qd.Tensor = field(int, shape=(SURFACE_ELEMENTS,))
+    surface_elements_idx: qd.Tensor = field(int, shape=(SURFACE_ELEMENTS,))
     # The corners of each vertex in CSR layout, element by element, each one packed as 4 times its element plus its
     # local index. A vertex gathers the terms of its corners in this order, so the implicit solve and the internal force
     # getter sum them without atomics.
@@ -677,7 +677,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 *[entity.surface_triangles + entity.v_start for entity in self._entities],
             ]
         )
-        el2v = np.concatenate(
+        el2v_idx = np.concatenate(
             [np.zeros((0, 4), dtype=gs.np_int), *[entity.elems + entity.v_start for entity in volume_entities]]
         )
         elements_idx = np.concatenate(
@@ -688,8 +688,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
         vertices_is_on_surface = np.zeros(self.n_vertices, dtype=bool)
         vertices_is_on_surface[surface_triangles] = True
-        (surface_vertices,) = vertices_is_on_surface.nonzero()
-        surface_elements = elements_idx[vertices_is_on_surface[el2v].any(axis=1)]
+        (surface_vertices_idx,) = vertices_is_on_surface.nonzero()
+        surface_elements_idx = elements_idx[vertices_is_on_surface[el2v_idx].any(axis=1)]
 
         # The clusters of the vertices of each entity of elements, and the elements touching them (see FEMInfo). The
         # vertices of an entity split in halves at the median of their rest positions along their longest extent, then
@@ -714,7 +714,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         (clustered_vertices,) = (vertices_cluster_idx >= 0).nonzero()
         clusters_vertices_idx = clustered_vertices[np.argsort(vertices_cluster_idx[clustered_vertices], kind="stable")]
         # The pairs of a cluster and an element touching it, sorted by cluster then element
-        corners_cluster_idx = vertices_cluster_idx[el2v]
+        corners_cluster_idx = vertices_cluster_idx[el2v_idx]
         corners_element_idx = np.broadcast_to(elements_idx[:, None], corners_cluster_idx.shape)
         clusters_elements = np.unique(
             np.stack((corners_cluster_idx, corners_element_idx), axis=-1).reshape((-1, 2)), axis=0
@@ -732,7 +732,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             coarse_entities_cluster_start=np.concatenate(([0], np.cumsum(entities_n_clusters))),
             coarse_entities_entry_start=coarse_entities_entry_start,
         )
-        self.data_manager = FEMData(self, len(surface_vertices), len(surface_elements), clusters)
+        self.data_manager = FEMData(self, len(surface_vertices_idx), len(surface_elements_idx), clusters)
         self.fem_state = self.data_manager.fem_state
         self.fem_info = self.data_manager.fem_info
         self.register_errors(
@@ -754,38 +754,38 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 )
 
             n_vertices = self.n_vertices
-            pos = qd_to_numpy(self.fem_state.vertices.pos, row_mask=surface_vertices, col_mask=0, keepdim=False)
+            pos = qd_to_numpy(self.fem_state.vertices.pos, row_mask=surface_vertices_idx, col_mask=0, keepdim=False)
             surface_vertices_mapping = np.full(n_vertices, -1, dtype=gs.np_int)
-            surface_vertices_mapping[surface_vertices] = np.arange(len(surface_vertices))
+            surface_vertices_mapping[surface_vertices_idx] = np.arange(len(surface_vertices_idx))
             surface_mesh_tris = surface_vertices_mapping[surface_triangles]
             # The incident triangles of each surface vertex in increasing triangle index (stable sort of the corners)
             corners_order = np.argsort(surface_mesh_tris, axis=None, kind="stable")
             corners_tri_idx = corners_order // 3
-            tri2el = qd_to_numpy(self.fem_info.surfaces.tri2el)
+            tri2el_idx = qd_to_numpy(self.fem_info.surfaces.tri2el_idx)
             topology_values = [
-                (self.fem_info.surface_vertices, surface_vertices),
+                (self.fem_info.surface_vertices_idx, surface_vertices_idx),
                 (self.fem_info.surface_vert_mass, igl.massmatrix(pos, surface_mesh_tris).diagonal()),
                 (
                     self.fem_info.surface_vertices_tri_start,
-                    np.searchsorted(surface_mesh_tris.take(corners_order), np.arange(len(surface_vertices) + 1)),
+                    np.searchsorted(surface_mesh_tris.take(corners_order), np.arange(len(surface_vertices_idx) + 1)),
                 ),
                 (self.fem_info.surface_vertices_tri_idx, corners_tri_idx),
                 (
                     self.fem_info.surface_vertices_tri_mass_scaled,
-                    qd_to_numpy(self.fem_info.elements.mass_scaled)[tri2el[corners_tri_idx]],
+                    qd_to_numpy(self.fem_info.elements.mass_scaled)[tri2el_idx[corners_tri_idx]],
                 ),
-                (self.fem_info.surface_elements, surface_elements),
+                (self.fem_info.surface_elements_idx, surface_elements_idx),
             ]
             if self.fem_config.enable_cooperative_kernels or self._use_implicit_solver:
                 # The corners of every element, those of Cloth ones included since their vertices are counted too. The
                 # SAP coupler gathers the terms of the vertices of the implicit solver in their order on every backend.
-                elements_el2v = qd_to_numpy(self.fem_info.elements.el2v)
+                elements_el2v_idx = qd_to_numpy(self.fem_info.elements.el2v_idx)
                 topology_values += [
                     (
                         self.fem_info.vertices_corners_start,
-                        np.searchsorted(np.sort(elements_el2v, axis=None), np.arange(n_vertices + 1)),
+                        np.searchsorted(np.sort(elements_el2v_idx, axis=None), np.arange(n_vertices + 1)),
                     ),
-                    (self.fem_info.vertices_corners_idx, np.argsort(elements_el2v, axis=None, kind="stable")),
+                    (self.fem_info.vertices_corners_idx, np.argsort(elements_el2v_idx, axis=None, kind="stable")),
                 ]
             if self._use_implicit_solver:
                 topology_values += [
@@ -869,8 +869,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         s_start: int,
         vertices: np.ndarray,
         elems: np.ndarray,
-        tri2v: np.ndarray,
-        tri2el: np.ndarray,
+        tri2v_idx: np.ndarray,
+        tri2el_idx: np.ndarray,
     ) -> None:
         """Add the vertices, elements and surface triangles of an entity at rest, with its material parameters."""
         is_muscle = isinstance(material, FEM.Muscle)
@@ -886,15 +886,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             muscle_stiffness=material.stiffness if is_muscle else 0.0,
             vertices=vertices,
             elems=elems,
-            tri2v=tri2v,
-            tri2el=tri2el,
+            tri2v_idx=tri2v_idx,
+            tri2el_idx=tri2el_idx,
             fem_state=self.fem_state,
             fem_info=self.fem_info,
             is_muscle=is_muscle,
         )
 
     def add_cloth(
-        self, v_start: int, s_start: int, vertices: np.ndarray, tri2v: np.ndarray, tri2el: np.ndarray
+        self, v_start: int, s_start: int, vertices: np.ndarray, tri2v_idx: np.ndarray, tri2el_idx: np.ndarray
     ) -> None:
         """
         Add cloth vertices and surface triangles to the solver, for position tracking and coupling only.
@@ -902,7 +902,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         Cloth elements and mass are owned by the incremental potential contact (IPC) coupler, so the vertex info holds
         placeholder values and each surface triangle references itself as element.
         """
-        kernel_add_cloth(v_start, s_start, vertices, tri2v, tri2el, self.fem_state, self.fem_info)
+        kernel_add_cloth(v_start, s_start, vertices, tri2v_idx, tri2el_idx, self.fem_state, self.fem_info)
 
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
@@ -1085,7 +1085,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
     def get_elements_el2v(self, elements_idx=None, *, copy: bool | None = True):
         """Get the global index of the four vertices of some elements."""
-        return self._read_data(self.fem_info.elements.el2v, None, elements_idx, copy=copy, is_batched=False)
+        return self._read_data(self.fem_info.elements.el2v_idx, None, elements_idx, copy=copy, is_batched=False)
 
     @gs.assert_built
     @mutates
@@ -1238,11 +1238,11 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
     @property
     def n_surface_vertices(self) -> int:
-        return self.fem_info.surface_vertices.shape[0]
+        return self.fem_info.surface_vertices_idx.shape[0]
 
     @property
     def n_surface_elements(self) -> int:
-        return self.fem_info.surface_elements.shape[0]
+        return self.fem_info.surface_elements_idx.shape[0]
 
 
 class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
@@ -1576,9 +1576,9 @@ def func_element_precompute_grad(
 @qd.func
 def func_element_J_F(i_el: int, i_b: int, vertices_pos: qd.Tensor, fem_info: FEMInfo):
     """Return the determinant J and the deformation gradient F of an element, its vertices at `vertices_pos`."""
-    el2v = fem_info.elements.el2v[i_el]
-    pos_v4 = vertices_pos[el2v[3], i_b]
-    pos_rel = qd.Matrix.cols([vertices_pos[el2v[i_v_], i_b] - pos_v4 for i_v_ in qd.static(range(3))])
+    el2v_idx = fem_info.elements.el2v_idx[i_el]
+    pos_v4 = vertices_pos[el2v_idx[3], i_b]
+    pos_rel = qd.Matrix.cols([vertices_pos[el2v_idx[i_v_], i_b] - pos_v4 for i_v_ in qd.static(range(3))])
     F = pos_rel @ fem_info.elements.B[i_el]
     J = F.determinant()
     return J, F
@@ -1605,10 +1605,10 @@ def func_element_internal_force(i_el: int, i_b: int, fem_state: FEMState, fem_in
 @qd.func
 def func_element_displacement(i_el: int, i_b: int, fem_state: FEMState, fem_info: FEMInfo):
     """Return the displacement of each vertex of an element over a substep, one per column."""
-    el2v = fem_info.elements.el2v[i_el]
+    el2v_idx = fem_info.elements.el2v_idx[i_el]
     return qd.Matrix.cols(
         [
-            fem_state.vertices.pos_next[el2v[i_v_], i_b] - fem_state.vertices.pos[el2v[i_v_], i_b]
+            fem_state.vertices.pos_next[el2v_idx[i_v_], i_b] - fem_state.vertices.pos[el2v_idx[i_v_], i_b]
             for i_v_ in qd.static(range(4))
         ]
     )
@@ -1735,9 +1735,9 @@ def kernel_compute_vel(fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.te
     """Add the velocity the elastic forces of the elements give their vertices over a substep."""
     for i_el, i_b in qd.ndrange(*fem_state.elements.actu.shape, axes=qd.static(eoa(fem_state.elements.actu))):
         force = func_element_internal_force(i_el, i_b, fem_state, fem_info, fem_config)
-        el2v = fem_info.elements.el2v[i_el]
+        el2v_idx = fem_info.elements.el2v_idx[i_el]
         for i_v_ in qd.static(range(4)):
-            i_v = el2v[i_v_]
+            i_v = el2v_idx[i_v_]
             dv = fem_info.substep_dt[None] * fem_info.vertices.mass_inv[i_v] * force[:, i_v_]
             qd.atomic_add(fem_state.vertices.vel_next[i_v, i_b], dv)
 
@@ -1948,7 +1948,7 @@ def func_build_coarse(
             i_el_ = i_chunk_ * N_LANES + i_lane
             if i_el_ < n_elements_cluster:
                 i_el = fem_info.clusters_elements_idx[i_el_start + i_el_]
-                el2v = fem_info.elements.el2v[i_el]
+                el2v_idx = fem_info.elements.el2v_idx[i_el]
                 # The position of each vertex relative to the center of rotation of its cluster, and the rigid motion
                 # i_d_cluster of the free vertices of cluster i_c: a translation along axis i_d_cluster for the first
                 # three, else a rotation about axis i_d_cluster - 3.
@@ -1956,7 +1956,7 @@ def func_build_coarse(
                 x = qd.Matrix.zero(gs.qd_float, 3, 4)
                 is_free = qd.Vector.zero(gs.qd_int, 4)
                 for i_v_ in qd.static(range(4)):
-                    i_v = el2v[i_v_]
+                    i_v = el2v_idx[i_v_]
                     j_c = fem_info.vertices_cluster_idx[i_v]
                     i_v_start = fem_info.clusters_vertices_start[j_c]
                     i_v_ref = fem_info.clusters_vertices_idx[i_v_start]
@@ -1980,7 +1980,7 @@ def func_build_coarse(
                 forces = forces + corner_mass * fem_info.dt_sq_inv[None] * mass_factor * x
                 # Their restriction to the rigid motions of the cluster of each vertex
                 for i_v_ in qd.static(range(4)):
-                    j_c = fem_info.vertices_cluster_idx[el2v[i_v_]]
+                    j_c = fem_info.vertices_cluster_idx[el2v_idx[i_v_]]
                     force_corner = forces[:, i_v_]
                     if not is_free[i_v_]:
                         force_corner = qd.Vector.zero(gs.qd_float, 3)
@@ -2256,7 +2256,7 @@ def func_accumulate_vertex(
                 i_el = i_corner // 4
                 j_v_ = i_corner % 4
                 V = fem_info.elements.V[i_el]
-                el2v = fem_info.elements.el2v[i_el]
+                el2v_idx = fem_info.elements.el2v_idx[i_el]
                 is_new_element = True
                 if qd.static(is_serial):
                     is_new_element = j_v_ == 0
@@ -2264,7 +2264,7 @@ def func_accumulate_vertex(
                     S = func_element_mapping_matrix(i_el, fem_info)
                     if qd.static(gather_Ap and is_serial):
                         p = qd.Matrix.cols(
-                            [fem_state.vertices_solve.p[el2v[k_v_], i_b] for k_v_ in qd.static(range(4))]
+                            [fem_state.vertices_solve.p[el2v_idx[k_v_], i_b] for k_v_ in qd.static(range(4))]
                         )
                         _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                         stress = V * damping_beta_factor * HdF
@@ -2285,7 +2285,7 @@ def func_accumulate_vertex(
                         mat_corner = mat_corner + (V * damping_beta_factor * HdF @ S_corner).outer_product(I[:, i])
 
                 if qd.static(is_serial):
-                    j_v = el2v[j_v_]
+                    j_v = el2v_idx[j_v_]
                     if qd.static(gather_Ap):
                         fem_state.vertices_solve.Ap[j_v, i_b] = fem_state.vertices_solve.Ap[j_v, i_b] + vec_corner
                     else:
@@ -2367,8 +2367,8 @@ def func_accumulate_vertices(
             # The stress along the search direction (see 'FEMElementsEnergy')
             if envs_is_active[i_b]:
                 S = func_element_mapping_matrix(i_el, fem_info)
-                el2v = fem_info.elements.el2v[i_el]
-                p = qd.Matrix.cols([fem_state.vertices_solve.p[el2v[j_v_], i_b] for j_v_ in qd.static(range(4))])
+                el2v_idx = fem_info.elements.el2v_idx[i_el]
+                p = qd.Matrix.cols([fem_state.vertices_solve.p[el2v_idx[j_v_], i_b] for j_v_ in qd.static(range(4))])
                 _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                 V = fem_info.elements.V[i_el]
                 fem_state.elements_energy.stress[i_el, i_b] = V * fem_info.damping_beta_factor[None] * HdF
@@ -2590,8 +2590,10 @@ def func_pcg_solve_per_env_block(
                 i_el = i_chunk_ * BLOCK_DIM + tid
                 if i_el < fem_info.elements.V.shape[0]:
                     S = func_element_mapping_matrix(i_el, fem_info)
-                    el2v = fem_info.elements.el2v[i_el]
-                    p = qd.Matrix.cols([fem_state.vertices_solve.p[el2v[i_v_], i_b] for i_v_ in qd.static(range(4))])
+                    el2v_idx = fem_info.elements.el2v_idx[i_el]
+                    p = qd.Matrix.cols(
+                        [fem_state.vertices_solve.p[el2v_idx[i_v_], i_b] for i_v_ in qd.static(range(4))]
+                    )
                     _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                     V = fem_info.elements.V[i_el]
                     fem_state.elements_energy.stress[i_el, i_b] = V * fem_info.damping_beta_factor[None] * HdF
@@ -2933,12 +2935,12 @@ def kernel_compute_implicit_force(
         *fem_state.elements_energy.energy.shape, axes=qd.static(eoa(fem_state.elements_energy.energy))
     ):
         _, gradient = func_element_energy_gradient_damped(i_el, i_b, fem_state, fem_info, fem_config)
-        el2v = fem_info.elements.el2v[i_el]
+        el2v_idx = fem_info.elements.el2v_idx[i_el]
         S = func_element_mapping_matrix(i_el, fem_info)
         force = -fem_info.elements.V[i_el] * gradient @ S.transpose()
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         for i_v_ in qd.static(range(4)):
-            i_v = el2v[i_v_]
+            i_v = el2v_idx[i_v_]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                 qd.atomic_add(fem_state.vertices_energy.force[i_v, i_b], force[:, i_v_])
     for i_v, i_b in qd.ndrange(
@@ -2962,13 +2964,13 @@ def kernel_material_data_grad(
     The forces seeded with lambda pull on that data (see '_implicit_solve_grad').
     """
     for i_el, i_b in qd.ndrange(*fem_state.elements.actu.shape, axes=qd.static(eoa(fem_state.elements.actu))):
-        el2v = fem_info.elements.el2v[i_el]
+        el2v_idx = fem_info.elements.el2v_idx[i_el]
         S = func_element_mapping_matrix(i_el, fem_info)
         # The forces -V * gradient @ S^T on the free vertices dotted with lambda give <gradient, -V * lambda @ S>
         vertices_lambda = qd.Matrix.zero(gs.qd_float, 3, 4)
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         for i_v_ in qd.static(range(4)):
-            i_v = el2v[i_v_]
+            i_v = el2v_idx[i_v_]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                 vertices_lambda[:, i_v_] = fem_state.vertices_energy.force.grad[i_v, i_b]
         gradient_grad = -fem_info.elements.V[i_el] * vertices_lambda @ S
@@ -2986,9 +2988,9 @@ def kernel_material_data_grad(
         # F_start = pos_rel B, the columns of pos_rel holding the first three vertices relative to the last
         pos_rel_grad = F_start_grad @ fem_info.elements.B[i_el].transpose()
         for i_v_ in qd.static(range(3)):
-            qd.atomic_add(fem_state.vertices.pos.grad[el2v[i_v_], i_b], pos_rel_grad[:, i_v_])
+            qd.atomic_add(fem_state.vertices.pos.grad[el2v_idx[i_v_], i_b], pos_rel_grad[:, i_v_])
         qd.atomic_add(
-            fem_state.vertices.pos.grad[el2v[3], i_b], -pos_rel_grad[:, 0] - pos_rel_grad[:, 1] - pos_rel_grad[:, 2]
+            fem_state.vertices.pos.grad[el2v_idx[3], i_b], -pos_rel_grad[:, 0] - pos_rel_grad[:, 1] - pos_rel_grad[:, 2]
         )
 
 
@@ -3022,8 +3024,8 @@ def func_add_vertices_and_surfaces(
     mass: float,
     friction_mu: float,
     vertices: qd.types.ndarray(),
-    tri2v: qd.types.ndarray(),
-    tri2el: qd.types.ndarray(),
+    tri2v_idx: qd.types.ndarray(),
+    tri2el_idx: qd.types.ndarray(),
     fem_state: FEMState,
     fem_info: FEMInfo,
 ):
@@ -3031,7 +3033,7 @@ def func_add_vertices_and_surfaces(
     Add the vertices of an entity at rest and its surface triangles.
 
     The vertices start with mass `mass` and friction coefficient `friction_mu`, and the triangles reference the elements
-    `tri2el` offset by `i_el_start`.
+    `tri2el_idx` offset by `i_el_start`.
     """
     for i_v_, i_b in qd.ndrange(
         vertices.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
@@ -3046,12 +3048,12 @@ def func_add_vertices_and_surfaces(
         fem_info.vertices.mass_over_dt_sq[i_v] = 0.0
         fem_info.vertices.friction_mu[i_v] = friction_mu
 
-    for i_s_ in range(tri2v.shape[0]):
+    for i_s_ in range(tri2v_idx.shape[0]):
         i_s = i_s_ + i_s_start
-        fem_info.surfaces.tri2v[i_s] = qd.Vector(
-            [tri2v[i_s_, i] + i_v_start for i in qd.static(range(3))], dt=gs.qd_int
+        fem_info.surfaces.tri2v_idx[i_s] = qd.Vector(
+            [tri2v_idx[i_s_, i] + i_v_start for i in qd.static(range(3))], dt=gs.qd_int
         )
-        fem_info.surfaces.tri2el[i_s] = tri2el[i_s_] + i_el_start
+        fem_info.surfaces.tri2el_idx[i_s] = tri2el_idx[i_s_] + i_el_start
 
 
 @qd.kernel(fastcache=True)
@@ -3067,22 +3069,22 @@ def kernel_add_elements(
     muscle_stiffness: float,
     vertices: qd.types.ndarray(),
     elems: qd.types.ndarray(),
-    tri2v: qd.types.ndarray(),
-    tri2el: qd.types.ndarray(),
+    tri2v_idx: qd.types.ndarray(),
+    tri2el_idx: qd.types.ndarray(),
     fem_state: FEMState,
     fem_info: FEMInfo,
     is_muscle: bool,
 ):
     """Add the vertices, elements and surface triangles of an entity at rest, with the parameters of its material."""
     func_add_vertices_and_surfaces(
-        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, vertices, tri2v, tri2el, fem_state, fem_info
+        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, vertices, tri2v_idx, tri2el_idx, fem_state, fem_info
     )
 
     for i_el_ in range(elems.shape[0]):
         i_el = i_el_ + i_el_start
-        el2v = qd.Vector([elems[i_el_, i] + i_v_start for i in qd.static(range(4))], dt=gs.qd_int)
-        pos_v4 = fem_state.vertices.pos[el2v[3], 0]
-        pos_rel = qd.Matrix.cols([fem_state.vertices.pos[el2v[j_v_], 0] - pos_v4 for j_v_ in qd.static(range(3))])
+        el2v_idx = qd.Vector([elems[i_el_, i] + i_v_start for i in qd.static(range(4))], dt=gs.qd_int)
+        pos_v4 = fem_state.vertices.pos[el2v_idx[3], 0]
+        pos_rel = qd.Matrix.cols([fem_state.vertices.pos[el2v_idx[j_v_], 0] - pos_v4 for j_v_ in qd.static(range(3))])
         fem_info.elements.B[i_el] = pos_rel.inverse()
         det = pos_rel.determinant()
         # The determinant is negative for vertices in the expected order
@@ -3090,7 +3092,7 @@ def kernel_add_elements(
             fem_info.has_inverted_elements[()] = True
         V = qd.abs(det) / 6.0
         fem_info.elements.V[i_el] = V
-        fem_info.elements.el2v[i_el] = el2v
+        fem_info.elements.el2v_idx[i_el] = el2v_idx
         fem_info.elements.model[i_el] = model
         fem_info.elements.mu[i_el] = mu
         fem_info.elements.lam[i_el] = lam
@@ -3107,7 +3109,7 @@ def kernel_add_elements(
         i_el = i_el_ + i_el_start
         corner_mass = 0.25 * rho * fem_info.elements.V[i_el]
         for j_v_ in qd.static(range(4)):
-            j_v = fem_info.elements.el2v[i_el][j_v_]
+            j_v = fem_info.elements.el2v_idx[i_el][j_v_]
             fem_info.vertices.mass[j_v] = fem_info.vertices.mass[j_v] + corner_mass
             fem_info.vertices.mass_over_dt_sq[j_v] = (
                 fem_info.vertices.mass_over_dt_sq[j_v] + corner_mass * fem_info.dt_sq_inv[None]
@@ -3128,14 +3130,14 @@ def kernel_add_cloth(
     i_v_start: int,
     i_s_start: int,
     vertices: qd.types.ndarray(),
-    tri2v: qd.types.ndarray(),
-    tri2el: qd.types.ndarray(),
+    tri2v_idx: qd.types.ndarray(),
+    tri2el_idx: qd.types.ndarray(),
     fem_state: FEMState,
     fem_info: FEMInfo,
 ):
     """Add the vertices and surface triangles of a cloth entity, each triangle being its own element."""
     func_add_vertices_and_surfaces(
-        i_v_start, i_s_start, i_s_start, 1.0, 0.0, vertices, tri2v, tri2el, fem_state, fem_info
+        i_v_start, i_s_start, i_s_start, 1.0, 0.0, vertices, tri2v_idx, tri2el_idx, fem_state, fem_info
     )
 
 

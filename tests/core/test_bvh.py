@@ -55,8 +55,8 @@ def test_build_tree(bvh):
     n_trees, n_leaves = bvh_state.leaves.aabbs_min.shape
     n_internal = n_leaves - 1
     leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx)
-    left = qd_to_numpy(bvh_state.tree.nodes_left)
-    right = qd_to_numpy(bvh_state.tree.nodes_right)
+    left = qd_to_numpy(bvh_state.tree.nodes_left_idx)
+    right = qd_to_numpy(bvh_state.tree.nodes_right_idx)
 
     # The leaf nodes hold a permutation of the leaves
     for i_t in range(n_trees):
@@ -137,7 +137,7 @@ def test_query(bvh):
             visitor.results.trees_count[i_t] = 0
         for i_t, i_q in qd.ndrange(leaves.aabbs_min.shape[0], leaves.aabbs_min.shape[1]):
             if i_q < trees_n_leaves[i_t]:
-                i_root = trees.trees_root[i_t]
+                i_root = trees.trees_root_idx[i_t]
                 leaf_offset = trees.trees_leaf_offset[i_t]
                 func_bvh_traverse(
                     i_t,

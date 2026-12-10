@@ -72,7 +72,7 @@ def func_epa(
         lower_sq = gjk_info.FLOAT_MAX_SQ[None]
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
-            i_f = gjk_state.polytope_faces_map[i_f_, i_wk]
+            i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
             if face_dist_sq < lower_sq:
@@ -189,7 +189,7 @@ def func_epa(
             if (dist_sq >= lower_sq) and (dist_sq <= upper_sq):
                 # Store face in the map
                 i_f_ = gjk_state.polytope.n_faces_map[i_wk]
-                gjk_state.polytope_faces_map[i_f_, i_wk] = i_f
+                gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
                 gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
                 gjk_state.polytope.n_faces_map[i_wk] += 1
 
@@ -376,9 +376,9 @@ def func_delete_face_from_polytope(i_wk: int, i_f: int, gjk_state: GJKState):
     """
     i_f_ = gjk_state.polytope_faces.map_idx[i_f, i_wk]
     if i_f_ >= 0:
-        i_f_last = gjk_state.polytope_faces_map[gjk_state.polytope.n_faces_map[i_wk] - 1, i_wk]
+        i_f_last = gjk_state.polytope_map_faces_idx[gjk_state.polytope.n_faces_map[i_wk] - 1, i_wk]
         # Make the map to point to the last face
-        gjk_state.polytope_faces_map[i_f_, i_wk] = i_f_last
+        gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f_last
         # Change map index of the last face
         gjk_state.polytope_faces.map_idx[i_f_last, i_wk] = i_f_
 
@@ -556,7 +556,7 @@ def func_epa_init_polytope_2d(
     if status == RETURN_CODE.SUCCESS:
         # Initialize face map
         for i_f in qd.static(range(6)):
-            gjk_state.polytope_faces_map[i_f, i_wk] = i_f
+            gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
         gjk_state.polytope.n_faces_map[i_wk] = 6
 
@@ -704,7 +704,7 @@ def func_epa_init_polytope_3d(
     if status == EPA_POLY_INIT_RETURN_CODE.SUCCESS:
         # Initialize face map
         for i_f in qd.static(range(6)):
-            gjk_state.polytope_faces_map[i_f, i_wk] = i_f
+            gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
         gjk_state.polytope.n_faces_map[i_wk] = 6
 
@@ -789,7 +789,7 @@ def func_epa_init_polytope_4d(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo)
     if status == EPA_POLY_INIT_RETURN_CODE.SUCCESS:
         # Initialize face map
         for i_f in qd.static(range(4)):
-            gjk_state.polytope_faces_map[i_f, i_wk] = i_f
+            gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
         gjk_state.polytope.n_faces_map[i_wk] = 4
 
@@ -983,7 +983,7 @@ def func_safe_epa(
         lower_sq = gjk_info.FLOAT_MAX_SQ[None]
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
-            i_f = gjk_state.polytope_faces_map[i_f_, i_wk]
+            i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
             if face_dist_sq < lower_sq:
@@ -1114,7 +1114,7 @@ def func_safe_epa(
             if dist_sq >= qd.max(lower - tolerance, 0.0) ** 2 and dist_sq <= (upper + tolerance) ** 2:
                 # Store face in the map
                 i_f_ = gjk_state.polytope.n_faces_map[i_wk]
-                gjk_state.polytope_faces_map[i_f_, i_wk] = i_f
+                gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
                 gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
                 gjk_state.polytope.n_faces_map[i_wk] += 1
 
@@ -1285,7 +1285,7 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
 
     # Initialize face map
     for i_f in qd.static(range(4)):
-        gjk_state.polytope_faces_map[i_f, i_wk] = i_f
+        gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
     gjk_state.polytope.n_faces_map[i_wk] = 4
 

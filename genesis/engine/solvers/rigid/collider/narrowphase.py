@@ -2308,16 +2308,16 @@ def func_contact_mpr_terrain(
 
                 # The first contact on a face spans the patch of that face, the part of geom A under its plane over the
                 # prism tops in that plane, its corners standing for it. The samples follow directions fixed to geom A.
-                normal_0 = qd.Vector([plane_best[0], plane_best[1], plane_best[2]])
+                normal0 = qd.Vector([plane_best[0], plane_best[1], plane_best[2]])
                 origin = contact_pos_best
                 n_dirs = 0
                 axis_1 = qd.Vector.zero(gs.qd_float, 3)
                 axis_2 = qd.Vector.zero(gs.qd_float, 3)
-                if is_multi_contact and normal_0.norm() > 0.5:
+                if is_multi_contact and normal0.norm() > 0.5:
                     n_dirs = N_DIRECTIONS
-                    normal_0_world = gu.qd_transform_by_quat(normal_0, quat_b)
+                    normal0_world = gu.qd_transform_by_quat(normal0, quat_b)
                     axis_1_world, axis_2_world = func_contact_orthogonals(
-                        i_ga, i_gb, i_b, normal_0_world, dyn_state, dyn_info, rigid_info, rigid_config
+                        i_ga, i_gb, i_b, normal0_world, dyn_state, dyn_info, rigid_info, rigid_config
                     )
                     axis_1 = gu.qd_inv_transform_by_quat(axis_1_world, quat_b)
                     axis_2 = gu.qd_inv_transform_by_quat(axis_2_world, quat_b)
@@ -2376,7 +2376,7 @@ def func_contact_mpr_terrain(
                                 slope = 0.0 if is_deepest else slope_narrow
                             elif i_iter == 1 and has_sample_narrow == 1:
                                 slope = slope_wide
-                            direction = (slope * direction_tangent - normal_0) / qd.sqrt(1.0 + slope * slope)
+                            direction = (slope * direction_tangent - normal0) / qd.sqrt(1.0 + slope * slope)
                             point = mpr.func_support_driver(
                                 i_ga,
                                 i_wk,
@@ -2389,8 +2389,8 @@ def func_contact_mpr_terrain(
                                 rigid_config,
                                 collider_config,
                             )
-                            point = point - capsule_radius * (direction + normal_0)
-                            is_under = plane_best[3] - normal_0.dot(point) >= -depth_rounding
+                            point = point - capsule_radius * (direction + normal0)
+                            is_under = plane_best[3] - normal0.dot(point) >= -depth_rounding
                             if is_under:
                                 slope_in = slope
                                 has_sample = 1
@@ -2551,7 +2551,7 @@ def func_contact_mpr_terrain(
                         n_outline = outlines_n_verts[0] if i_v < MAX_PIECE_VERTS else outlines_n_verts[1]
                         if i_v < 2 * MAX_PIECE_VERTS and i_v % MAX_PIECE_VERTS < n_outline:
                             point = su.qd_lane_local_get(outlines, i_chunk_, block_dim)
-                            point = point + (plane_best[3] - normal_0.dot(point)) * normal_0
+                            point = point + (plane_best[3] - normal0.dot(point)) * normal0
                             x_lo = qd.min(x_lo, point[0])
                             x_hi = qd.max(x_hi, point[0])
                             y_lo = qd.min(y_lo, point[1])
@@ -2580,7 +2580,7 @@ def func_contact_mpr_terrain(
                     n_clip = 0
                     triangle_face = qd.Matrix.zero(gs.qd_float, 3, 2)
                     # The face of the terrain the points of the pieces lie over, which their depth is measured to
-                    face_normal = normal_0
+                    face_normal = normal0
                     face_offset = plane_best[3]
                     is_joined = True
                     if not is_half_space:
@@ -2600,17 +2600,17 @@ def func_contact_mpr_terrain(
                         # dip being a region of its own
                         triangle_center = (triangle[0, :] + triangle[1, :] + triangle[2, :]) / 3.0
                         center_offset = triangle_center - origin
-                        center_along = (center_offset - center_offset.dot(normal_0) * normal_0).norm()
-                        center_gap = qd.abs(plane_best[3] - normal_0.dot(triangle_center))
+                        center_along = (center_offset - center_offset.dot(normal0) * normal0).norm()
+                        center_gap = qd.abs(plane_best[3] - normal0.dot(triangle_center))
                         is_joined = (
-                            top_normal.dot(normal_0) > normal_cos_tol
+                            top_normal.dot(normal0) > normal_cos_tol
                             and center_gap <= pruning_tol * center_along + depth_rounding
                         )
                         if is_joined:
                             midpoint = 0.5 * (triangle_center + contact_pos_best)
                             height_mid = func_terrain_height(midpoint, collider_info)
                             terrain_mid = qd.Vector([midpoint[0], midpoint[1], height_mid])
-                            is_joined = normal_0.dot(terrain_mid) - plane_best[3] > -penetration_best
+                            is_joined = normal0.dot(terrain_mid) - plane_best[3] > -penetration_best
                         for i_corner in qd.static(range(3)):
                             corner_offset = triangle[i_corner, :] - origin
                             triangle_face[i_corner, 0] = corner_offset.dot(axis_1)
@@ -2698,7 +2698,7 @@ def func_contact_mpr_terrain(
                 # contact of a point sits half its depth under it, so that the contacts lie along the normal at half
                 # the depths of their points.
                 deepest_offset = point_deepest - origin
-                deepest_depth = plane_best[3] - normal_0.dot(point_deepest)
+                deepest_depth = plane_best[3] - normal0.dot(point_deepest)
                 deepest_x = deepest_offset.dot(axis_1)
                 deepest_y = deepest_offset.dot(axis_2)
                 # The vertices of the patch in the plane of the face, and their depths, spread over the lanes like it
@@ -2788,7 +2788,7 @@ def func_contact_mpr_terrain(
                 for i_v in range(n_hull + 1):
                     hull_row = su.qd_lane_slot_read(hull, qd.min(i_v, MAX_HULL_VERTS - 1), block_dim)
                     point = qd.Vector([hull_row[0], hull_row[1], hull_row[2]])
-                    normal = normal_0
+                    normal = normal0
                     depth = hull_row[3]
                     is_selected = (
                         i_v == selection[0] or i_v == selection[1] or i_v == selection[2] or i_v == selection[3]
@@ -2894,9 +2894,9 @@ def func_recompute_perturbed_contact(
     normal: qd.types.vector(3),
     penetration: float,
     contact_pos: qd.types.vector(3),
-    normal_0: qd.types.vector(3),
-    contact_pos_0: qd.types.vector(3),
-    penetration_0: float,
+    normal0: qd.types.vector(3),
+    contact_pos0: qd.types.vector(3),
+    penetration0: float,
     quat_rot: qd.types.vector(4),
     pos_a_original: qd.types.vector(3),
     quat_a_original: qd.types.vector(4),
@@ -2912,17 +2912,17 @@ def func_recompute_perturbed_contact(
     rigid_config: qd.template(),
     geom_pair_scale: float,
     is_gjk_used: bool,
-    is_gjk_used_0: bool,
+    is_gjk_used0: bool,
 ):
     """
     Bring a contact found on the perturbed geoms back to the unperturbed geoms, on the patch of contact 0 or its own.
 
     The witnesses of the perturbed detection, un-rotated by the perturbation 'quat_rot' of their own geom, are exact
-    material points of the unperturbed geoms. A contact whose depth along the normal of contact 0 'normal_0' can be
+    material points of the unperturbed geoms. A contact whose depth along the normal of contact 0 'normal0' can be
     estimated at its witnesses lies on the patch of contact 0 and takes that normal, and one of negative depth, past the
-    edge of the patch, moves towards contact 0 ('contact_pos_0', 'penetration_0') to where its depth vanishes. Any
+    edge of the patch, moves towards contact 0 ('contact_pos0', 'penetration0') to where its depth vanishes. Any
     other contact keeps the normal of the face of the Minkowski difference that the detection found, on its own patch.
-    'is_gjk_used_0' says whether Gilbert-Johnson-Keerthi (GJK) rather than Minkowski portal refinement (MPR) detected
+    'is_gjk_used0' says whether Gilbert-Johnson-Keerthi (GJK) rather than Minkowski portal refinement (MPR) detected
     contact 0, which sets the accuracy of its depth.
 
     Returns the normal, the non-negative depth and the position.
@@ -2938,15 +2938,15 @@ def func_recompute_perturbed_contact(
         # The polytope face normal can differ from the witness separation, so recover each material point directly
         witness_a = gjk_state.witness.point_a[0, i_wk]
         witness_b = gjk_state.witness.point_b[0, i_wk]
-    witness_a = R_inv @ (witness_a - contact_pos_0) + contact_pos_0
-    witness_b = R @ (witness_b - contact_pos_0) + contact_pos_0
+    witness_a = R_inv @ (witness_a - contact_pos0) + contact_pos0
+    witness_b = R @ (witness_b - contact_pos0) + contact_pos0
 
     # Geom A lies on the positive side of the normal, so that the depth at the witness of geom A is the height of the
     # surface of geom B above it, and the depth at the witness of geom B its height above the surface of geom A
-    depth = normal_0.dot(witness_b - witness_a)
+    depth = normal0.dot(witness_b - witness_a)
     # The point steps back from the witness of geom B by half the depth: averaging both witnesses would slide it off the
     # feature by an amount quadratic in the perturbation angle
-    contact_pos = witness_b - 0.5 * depth * normal_0
+    contact_pos = witness_b - 0.5 * depth * normal0
     has_depth_estimate = False
     # Support points of the detection on the unperturbed geoms, one per row, of geom A and of geom B
     supports_a = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -2954,8 +2954,8 @@ def func_recompute_perturbed_contact(
     has_supports = False
     if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
         # The plane of geom A passes through its witness of contact 0, with the normal of contact 0
-        depth = normal_0.dot(witness_b - contact_pos_0) + 0.5 * penetration_0
-        contact_pos = witness_b - 0.5 * depth * normal_0
+        depth = normal0.dot(witness_b - contact_pos0) + 0.5 * penetration0
+        contact_pos = witness_b - 0.5 * depth * normal0
         has_depth_estimate = True
     elif not (
         (dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.CAPSULE and dyn_info.geoms.type[i_gb] == gs.GEOM_TYPE.CAPSULE)
@@ -2986,7 +2986,7 @@ def func_recompute_perturbed_contact(
                     )
                 else:
                     support_a = gjk_state.polytope_verts.pos_a[i_v, i_wk]
-                    support_a = R_inv @ (support_a - contact_pos_0) + contact_pos_0
+                    support_a = R_inv @ (support_a - contact_pos0) + contact_pos0
                 if (
                     geom_type_b == gs.GEOM_TYPE.BOX
                     or geom_type_b == gs.GEOM_TYPE.MESH
@@ -2997,12 +2997,12 @@ def func_recompute_perturbed_contact(
                     )
                 else:
                     support_b = gjk_state.polytope_verts.pos_b[i_v, i_wk]
-                    support_b = R @ (support_b - contact_pos_0) + contact_pos_0
+                    support_b = R @ (support_b - contact_pos0) + contact_pos0
             else:
                 support_a = mpr_state.simplex_support.v1[i_v_ + 1, i_wk]
                 support_b = mpr_state.simplex_support.v2[i_v_ + 1, i_wk]
-                support_a = R_inv @ (support_a - contact_pos_0) + contact_pos_0
-                support_b = R @ (support_b - contact_pos_0) + contact_pos_0
+                support_a = R_inv @ (support_a - contact_pos0) + contact_pos0
+                support_b = R @ (support_b - contact_pos0) + contact_pos0
             supports_a[i_v_, :] = support_a
             supports_b[i_v_, :] = support_b
 
@@ -3020,13 +3020,13 @@ def func_recompute_perturbed_contact(
             # split one support vertex into two of its points, so the height is measured against its longest edge. Both
             # sides are compared squared, (a + b)^2 <= 2 (a^2 + b^2) widening the rounding bound by at most root two.
             edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (v_3 - v_2).norm_sqr())
-            area_normal = edge_1.cross(edge_2).dot(normal_0)
-            if area_normal**2 <= 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos_0.norm_sqr()):
+            area_normal = edge_1.cross(edge_2).dot(normal0)
+            if area_normal**2 <= 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos0.norm_sqr()):
                 is_supports_degenerate[i_side] = 1
                 # The ends of the edge are the two points farthest apart along the contact plane, where it lies
-                span_12 = edge_1 - edge_1.dot(normal_0) * normal_0
-                span_13 = edge_2 - edge_2.dot(normal_0) * normal_0
-                span_23 = (v_3 - v_2) - (v_3 - v_2).dot(normal_0) * normal_0
+                span_12 = edge_1 - edge_1.dot(normal0) * normal0
+                span_13 = edge_2 - edge_2.dot(normal0) * normal0
+                span_23 = (v_3 - v_2) - (v_3 - v_2).dot(normal0) * normal0
                 end_1, end_2, span = v_1, v_2, span_12
                 if span_13.norm_sqr() > span.norm_sqr():
                     end_2, span = v_3, span_13
@@ -3041,10 +3041,10 @@ def func_recompute_perturbed_contact(
             # Two edges touch where they cross seen along the normal of contact 0, both closest points being material
             # points on one line along it, which makes the depth exact
             edge_a_1, edge_a_2, edge_b_1, edge_b_2 = ends[0, :], ends[1, :], ends[2, :], ends[3, :]
-            proj_a_1 = edge_a_1 - edge_a_1.dot(normal_0) * normal_0
-            proj_a_2 = edge_a_2 - edge_a_2.dot(normal_0) * normal_0
-            proj_b_1 = edge_b_1 - edge_b_1.dot(normal_0) * normal_0
-            proj_b_2 = edge_b_2 - edge_b_2.dot(normal_0) * normal_0
+            proj_a_1 = edge_a_1 - edge_a_1.dot(normal0) * normal0
+            proj_a_2 = edge_a_2 - edge_a_2.dot(normal0) * normal0
+            proj_b_1 = edge_b_1 - edge_b_1.dot(normal0) * normal0
+            proj_b_2 = edge_b_2 - edge_b_2.dot(normal0) * normal0
             length_sq_a = (proj_a_2 - proj_a_1).norm_sqr()
             length_sq_b = (proj_b_2 - proj_b_1).norm_sqr()
             if length_sq_a > EPS * geom_pair_scale**2 and length_sq_b > EPS * geom_pair_scale**2:
@@ -3054,7 +3054,7 @@ def func_recompute_perturbed_contact(
                     ratio_b = (closest_b - proj_b_1).dot(proj_b_2 - proj_b_1) / length_sq_b
                     witness_a = edge_a_1 + ratio_a * (edge_a_2 - edge_a_1)
                     witness_b = edge_b_1 + ratio_b * (edge_b_2 - edge_b_1)
-                    depth = normal_0.dot(witness_b - witness_a)
+                    depth = normal0.dot(witness_b - witness_a)
                     contact_pos = 0.5 * (witness_a + witness_b)
                     has_depth_estimate = True
         else:
@@ -3069,8 +3069,8 @@ def func_recompute_perturbed_contact(
                 if is_supports_edge[i_side] == 1:
                     end_1, end_2 = ends[2 * i_side, :], ends[2 * i_side + 1, :]
                     R_side = R if qd.static(i_side == 0) else R_inv
-                    lift_1 = normal_0.dot(R_side @ (end_1 - contact_pos_0) - (end_1 - contact_pos_0))
-                    lift_2 = normal_0.dot(R_side @ (end_2 - contact_pos_0) - (end_2 - contact_pos_0))
+                    lift_1 = normal0.dot(R_side @ (end_1 - contact_pos0) - (end_1 - contact_pos0))
+                    lift_2 = normal0.dot(R_side @ (end_2 - contact_pos0) - (end_2 - contact_pos0))
                     if qd.static(i_side == 0):
                         lift_1, lift_2 = -lift_1, -lift_2
                     if qd.abs(lift_2 - lift_1) > EPS * (qd.abs(lift_1) + qd.abs(lift_2)):
@@ -3085,7 +3085,7 @@ def func_recompute_perturbed_contact(
                 supports_other = supports_b if qd.static(i_side == 0) else supports_a
                 v_1, v_2, v_3 = supports_other[0, :], supports_other[1, :], supports_other[2, :]
                 edge_1, edge_2 = v_2 - v_1, v_3 - v_1
-                area = edge_1.cross(edge_2).dot(normal_0)
+                area = edge_1.cross(edge_2).dot(normal0)
                 is_covered = False
                 for i_witness in qd.static(range(2)):
                     # The deepened end first, then the witness of the detection
@@ -3097,21 +3097,21 @@ def func_recompute_perturbed_contact(
                     if is_candidate:
                         if is_supports_degenerate[1 - i_side] == 0:
                             offset = witness - v_1
-                            lambda_2 = offset.cross(edge_2).dot(normal_0) / area
-                            lambda_3 = edge_1.cross(offset).dot(normal_0) / area
+                            lambda_2 = offset.cross(edge_2).dot(normal0) / area
+                            lambda_3 = edge_1.cross(offset).dot(normal0) / area
                             if lambda_2 >= 0.0 and lambda_3 >= 0.0 and lambda_2 + lambda_3 <= 1.0:
                                 is_covered = True
                                 if qd.static(i_side == 0):
                                     witness_a = witness
                                 else:
                                     witness_b = witness
-                                height = normal_0.dot(v_1 + lambda_2 * edge_1 + lambda_3 * edge_2)
-                                bound = height - normal_0.dot(witness_a)
+                                height = normal0.dot(v_1 + lambda_2 * edge_1 + lambda_3 * edge_2)
+                                bound = height - normal0.dot(witness_a)
                                 if qd.static(i_side == 1):
-                                    bound = normal_0.dot(witness_b) - height
+                                    bound = normal0.dot(witness_b) - height
                                 if not has_depth_estimate or bound > depth:
                                     depth = bound
-                                    contact_pos = witness + (0.5 if qd.static(i_side == 0) else -0.5) * bound * normal_0
+                                    contact_pos = witness + (0.5 if qd.static(i_side == 0) else -0.5) * bound * normal0
                                     has_depth_estimate = True
 
     # Available support triangles define the unperturbed normal below. Un-rotating the detection normal instead mixes
@@ -3119,26 +3119,26 @@ def func_recompute_perturbed_contact(
     if not has_depth_estimate and not has_supports:
         # The un-rotated perturbed normal is the normal of the tangent plane of the other geom at its witness, against
         # which the anchor witness measures its depth. Without support triangles, the side whose un-rotated normal stays
-        # closer to normal_0 is the tangent plane and the opposite witness is the anchor, keeping the result invariant
+        # closer to normal0 is the tangent plane and the opposite witness is the anchor, keeping the result invariant
         # under swapping A and B. A plane tilted beyond the relative rotation of both geoms belongs to another face,
         # along which this depth is ill-conditioned, so that the separation of both witnesses stays.
         tangent_normal_b = R @ normal
         tangent_normal_a = R_inv @ normal
-        slope_b = tangent_normal_b.dot(normal_0)
-        slope_a = tangent_normal_a.dot(normal_0)
+        slope_b = tangent_normal_b.dot(normal0)
+        slope_a = tangent_normal_a.dot(normal0)
         is_witness_b_anchor = slope_a > slope_b
         tangent_normal = tangent_normal_a if is_witness_b_anchor else tangent_normal_b
         tangent_slope = slope_a if is_witness_b_anchor else slope_b
         if tangent_slope >= qd.cos(2.0 * collider_info.mc_perturbation[None]):
             depth = tangent_normal.dot(witness_b - witness_a) / tangent_slope
-            contact_pos = witness_a + 0.5 * depth * normal_0
+            contact_pos = witness_a + 0.5 * depth * normal0
             if is_witness_b_anchor:
-                contact_pos = witness_b - 0.5 * depth * normal_0
+                contact_pos = witness_b - 0.5 * depth * normal0
             has_depth_estimate = True
 
     # When the projected support triangles miss the witnesses, their Minkowski normal measures the separation on the
     # unperturbed geoms. The detection normal stands in for a support triangle too thin to be oriented.
-    contact_normal = normal_0
+    contact_normal = normal0
     if not has_depth_estimate:
         contact_normal = normal
         if has_supports:
@@ -3148,7 +3148,7 @@ def func_recompute_perturbed_contact(
             face_normal = edge_1.cross(edge_2)
             # See the support triangles above for the degeneracy bound
             edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (minkowski_3 - minkowski_2).norm_sqr())
-            if face_normal.norm_sqr() > 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos_0.norm_sqr()):
+            if face_normal.norm_sqr() > 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos0.norm_sqr()):
                 contact_normal = face_normal.normalized()
                 if contact_normal.dot(normal) < 0.0:
                     contact_normal = -contact_normal
@@ -3176,13 +3176,13 @@ def func_recompute_perturbed_contact(
     # interpolation divides by their difference of depth, which must exceed its own error: the rounding of both depths
     # and the stopping tolerance of the detection of contact 0.
     depth_noise = EPS * geom_pair_scale
-    if is_gjk_used_0:
+    if is_gjk_used0:
         if not func_is_discrete_geoms(i_ga, i_gb, dyn_info):
             depth_noise = qd.max(depth_noise, gjk_info.tolerance[None])
     else:
         depth_noise = qd.max(depth_noise, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
-    if has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise:
-        contact_pos += depth / (depth - penetration_0) * (contact_pos_0 - contact_pos)
+    if has_depth_estimate and depth < 0.0 and penetration0 - depth > depth_noise:
+        contact_pos += depth / (depth - penetration0) * (contact_pos0 - contact_pos)
     depth = qd.max(depth, 0.0)
     return contact_normal, depth, contact_pos
 
@@ -4011,11 +4011,11 @@ def func_convex_convex_contact(
 
         # Pre-allocate some buffers Note that the variables post-fixed with _0 are the values of these variables for
         # contact 0 (used for multi-contact).
-        is_col_0 = False
-        penetration_0 = gs.qd_float(0.0)
-        normal_0 = qd.Vector.zero(gs.qd_float, 3)
-        contact_pos_0 = qd.Vector.zero(gs.qd_float, 3)
-        is_gjk_used_0 = False
+        is_col0 = False
+        penetration0 = gs.qd_float(0.0)
+        normal0 = qd.Vector.zero(gs.qd_float, 3)
+        contact_pos0 = qd.Vector.zero(gs.qd_float, 3)
+        is_gjk_used0 = False
         i_c0 = -1
 
         # Whether narrowphase detected a contact.
@@ -4043,13 +4043,13 @@ def func_convex_convex_contact(
             is_gjk_used = False
 
             # Apply perturbations to thread-local state, starting from the original state
-            if is_multi_contact and is_col_0:
+            if is_multi_contact and is_col0:
                 quat_rot, has_target_corner, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr = func_perturb_geom_pair(
                     i_det,
                     axis_1,
                     axis_2,
                     overlap_axes,
-                    contact_pos_0,
+                    contact_pos0,
                     pos_a_original,
                     quat_a_original,
                     pos_b_original,
@@ -4062,7 +4062,7 @@ def func_convex_convex_contact(
             is_col = False
             # Slot of the contact added by this detection, -1 if none
             i_c_added = -1
-            is_detection_run = (is_multi_contact and is_col_0 and has_target_corner) or (i_det == 0)
+            is_detection_run = (is_multi_contact and is_col0 and has_target_corner) or (i_det == 0)
             is_analytic = False
             if is_detection_run:
                 is_analytic, is_col, normal, contact_pos, penetration = func_analytic_contact(
@@ -4291,9 +4291,9 @@ def func_convex_convex_contact(
                 )
 
             if i_det == 0:
-                is_col_0, normal_0, penetration_0, contact_pos_0 = is_col, normal, penetration, contact_pos
-                is_gjk_used_0 = is_gjk_used
-                if is_col_0:
+                is_col0, normal0, penetration0, contact_pos0 = is_col, normal, penetration, contact_pos
+                is_gjk_used0 = is_gjk_used
+                if is_col0:
                     # A manifold holds every contact of the pair, which contact 0 and the perturbations would repeat
                     if not is_manifold_done:
                         i_c_added = func_add_contact(
@@ -4301,9 +4301,9 @@ def func_convex_convex_contact(
                             i_gb,
                             i_b,
                             i_pair,
-                            normal_0,
-                            contact_pos_0,
-                            penetration_0,
+                            normal0,
+                            contact_pos0,
+                            penetration0,
                             dyn_state,
                             collider_state,
                             dyn_info,
@@ -4368,9 +4368,9 @@ def func_convex_convex_contact(
                         normal,
                         penetration,
                         contact_pos,
-                        normal_0,
-                        contact_pos_0,
-                        penetration_0,
+                        normal0,
+                        contact_pos0,
+                        penetration0,
                         quat_rot,
                         pos_a_original,
                         quat_a_original,
@@ -4386,13 +4386,13 @@ def func_convex_convex_contact(
                         rigid_config,
                         geom_pair_scale,
                         is_gjk_used,
-                        is_gjk_used_0,
+                        is_gjk_used0,
                     )
 
                 # For MuJoCo-compatible GJK, set penetration of perturbed contacts to equal the initial contact's
                 # penetration, matching MuJoCo's behavior (engine_collision_convex.c:1010).
                 if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)):
-                    penetration = penetration_0
+                    penetration = penetration0
 
                 # Discard repeated contact points, a contact at the same point on another patch being kept: see
                 # _func_multicontact_accept
@@ -4625,10 +4625,10 @@ def _func_multicontact_detect(
     i_ga = collider_state.work_queue.geom_a_idx[i_work]
     i_gb = collider_state.work_queue.geom_b_idx[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
-    status_0 = collider_state.work_queue.contact0_status[i_work]
-    is_gjk_preferred_0 = status_0 == MULTICONTACT_ENTRY.GJK
+    status0 = collider_state.work_queue.contact0_status[i_work]
+    is_gjk_preferred0 = status0 == MULTICONTACT_ENTRY.GJK
     # Whether GJK detected contact 0, in an earlier stage (see MULTICONTACT_ENTRY) or in this one below
-    is_gjk_used_0 = status_0 == MULTICONTACT_ENTRY.DETECTED
+    is_gjk_used0 = status0 == MULTICONTACT_ENTRY.DETECTED
 
     pos_a_original = dyn_state.geoms.pos[i_ga, i_b]
     quat_a_original = dyn_state.geoms.quat[i_ga, i_b]
@@ -4654,10 +4654,10 @@ def _func_multicontact_detect(
         tol = qd.min(tol, overlap_merge_tol)
     normal_cos_tol = qd.cos(2.0 * collider_info.mc_perturbation[None])
 
-    normal_0 = collider_state.work_queue.contact_normal[i_work, 0]
-    contact_pos_0 = collider_state.work_queue.contact_pos[i_work, 0]
-    penetration_0 = collider_state.work_queue.contact_penetration[i_work, 0]
-    has_contact_0 = status_0 == MULTICONTACT_ENTRY.SEED or status_0 == MULTICONTACT_ENTRY.DETECTED
+    normal0 = collider_state.work_queue.contact_normal[i_work, 0]
+    contact_pos0 = collider_state.work_queue.contact_pos[i_work, 0]
+    penetration0 = collider_state.work_queue.contact_penetration[i_work, 0]
+    has_contact0 = status0 == MULTICONTACT_ENTRY.SEED or status0 == MULTICONTACT_ENTRY.DETECTED
     is_gjk_multi_done = False
     n_contacts = gs.qd_int(0)
     contact_pos_local = qd.Matrix.zero(gs.qd_float, collider_config.max_contacts_per_convex_pair, 3)
@@ -4672,20 +4672,20 @@ def _func_multicontact_detect(
         # A zero axis skips the detection: see func_contact_overlap_axes
         has_target_corner = True
         is_initial_detection = i_det == 0
-        is_active = is_gjk_preferred_0
+        is_active = is_gjk_preferred0
         if not is_initial_detection:
-            is_active = is_multi_contact and has_contact_0 and not is_gjk_multi_done
+            is_active = is_multi_contact and has_contact0 and not is_gjk_multi_done
         slot_status = MULTICONTACT_SLOT.EMPTY
         slot_normal = qd.Vector.zero(gs.qd_float, 3)
         slot_pos = qd.Vector.zero(gs.qd_float, 3)
         slot_penetration = gs.qd_float(0.0)
         is_slot_written = False
-        if is_initial_detection and not is_gjk_preferred_0:
+        if is_initial_detection and not is_gjk_preferred0:
             # Slot 0 holds contact 0, detected, refined and cached by the contact0 kernel or by GJK in the first stage
             if qd.static(gjk_config.enable_contact_patch):
                 slot_status = MULTICONTACT_SLOT.BASE
-                slot_normal = normal_0
-                slot_pos = contact_pos_0
+                slot_normal = normal0
+                slot_pos = contact_pos0
                 slot_penetration = collider_state.work_queue.contact_penetration[i_work, 0]
             else:
                 collider_state.work_queue.contact_status[i_work, 0] = MULTICONTACT_SLOT.BASE
@@ -4694,7 +4694,7 @@ def _func_multicontact_detect(
             if not is_initial_detection and not is_axes_computed:
                 if qd.static(rigid_config.enable_mujoco_compatibility):
                     axis_1, axis_2 = func_contact_orthogonals(
-                        i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
+                        i_ga, i_gb, i_b, normal0, dyn_state, dyn_info, rigid_info, rigid_config
                     )
                 is_axes_computed = True
             # Declared ahead of the branches that assign them, as quadrants scoping requires.
@@ -4709,7 +4709,7 @@ def _func_multicontact_detect(
                     axis_1,
                     axis_2,
                     overlap_axes,
-                    contact_pos_0,
+                    contact_pos0,
                     pos_a_original,
                     quat_a_original,
                     pos_b_original,
@@ -4834,10 +4834,10 @@ def _func_multicontact_detect(
                         rigid_config,
                     )
                     if not is_gjk_multi_done:
-                        normal_0 = normal
-                        contact_pos_0 = contact_pos
-                        penetration_0 = penetration
-                        is_gjk_used_0 = is_gjk_used
+                        normal0 = normal
+                        contact_pos0 = contact_pos
+                        penetration0 = penetration
+                        is_gjk_used0 = is_gjk_used
                         slot_status = MULTICONTACT_SLOT.BASE
                         slot_normal = normal
                         slot_pos = contact_pos
@@ -4845,7 +4845,7 @@ def _func_multicontact_detect(
                     # The cache holds the refined depth, as on the monolithic path
                     collider_state.contact_cache.normal[i_pair, i_b] = normal
                     collider_state.contact_cache.penetration[i_pair, i_b] = penetration
-                    has_contact_0 = True
+                    has_contact0 = True
                 else:
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
                     collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
@@ -4862,9 +4862,9 @@ def _func_multicontact_detect(
                         normal,
                         penetration,
                         contact_pos,
-                        normal_0,
-                        contact_pos_0,
-                        penetration_0,
+                        normal0,
+                        contact_pos0,
+                        penetration0,
                         quat_rot,
                         pos_a_original,
                         quat_a_original,
@@ -4880,7 +4880,7 @@ def _func_multicontact_detect(
                         rigid_config,
                         geom_pair_scale,
                         is_gjk_used,
-                        is_gjk_used_0,
+                        is_gjk_used0,
                     )
                 slot_status = MULTICONTACT_SLOT.PERTURBED
                 slot_normal = normal
@@ -4921,17 +4921,17 @@ def _func_multicontact_detect(
     # A contact 0 found with Gilbert-Johnson-Keerthi (GJK) is stored in slot 0 as the contact0 kernel stores the MPR
     # seed, for the stages that aim and perturb around it, unless nothing is left to detect for the pair
     is_detected_for_later = False
-    if is_gjk_preferred_0:
-        status_0 = MULTICONTACT_ENTRY.DONE
-        if has_contact_0 and is_multi_contact and not is_gjk_multi_done:
-            status_0 = MULTICONTACT_ENTRY.DETECTED if is_gjk_used_0 else MULTICONTACT_ENTRY.SEED
+    if is_gjk_preferred0:
+        status0 = MULTICONTACT_ENTRY.DONE
+        if has_contact0 and is_multi_contact and not is_gjk_multi_done:
+            status0 = MULTICONTACT_ENTRY.DETECTED if is_gjk_used0 else MULTICONTACT_ENTRY.SEED
             is_detected_for_later = True
             # Without the contact patch, detection 0 stored its contact in slot 0 already
             if qd.static(gjk_config.enable_contact_patch):
-                collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
-                collider_state.work_queue.contact_normal[i_work, 0] = normal_0
-                collider_state.work_queue.contact_penetration[i_work, 0] = penetration_0
-        collider_state.work_queue.contact0_status[i_work] = status_0
+                collider_state.work_queue.contact_pos[i_work, 0] = contact_pos0
+                collider_state.work_queue.contact_normal[i_work, 0] = normal0
+                collider_state.work_queue.contact_penetration[i_work, 0] = penetration0
+        collider_state.work_queue.contact0_status[i_work] = status0
 
     if qd.static(gjk_config.enable_contact_patch):
         if not is_detected_for_later:
@@ -5226,13 +5226,13 @@ def func_narrowphase_multicontact(
                     for i_det in range(1, N_PERTURBATIONS + 1):
                         collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
             for i_stage in range(3):
-                status_0 = MULTICONTACT_ENTRY.DONE
+                status0 = MULTICONTACT_ENTRY.DONE
                 if i_work < n_queue:
-                    status_0 = collider_state.work_queue.contact0_status[i_work]
-                has_contact_0 = status_0 == MULTICONTACT_ENTRY.SEED or status_0 == MULTICONTACT_ENTRY.DETECTED
+                    status0 = collider_state.work_queue.contact0_status[i_work]
+                has_contact0 = status0 == MULTICONTACT_ENTRY.SEED or status0 == MULTICONTACT_ENTRY.DETECTED
                 if i_stage == 1:
                     if qd.static(rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility):
-                        if i_unit == 0 and has_contact_0:
+                        if i_unit == 0 and has_contact0:
                             # Contact 0 is read from slot 0, where the contact0 kernel stores the Minkowski portal
                             # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
                             i_b = collider_state.work_queue.env_idx[i_work]
@@ -5295,13 +5295,13 @@ def func_narrowphase_multicontact(
                         if i_stage == 0:
                             if i_unit == 0:
                                 if qd.static(gjk_config.enable_contact_patch):
-                                    if status_0 == MULTICONTACT_ENTRY.GJK:
+                                    if status0 == MULTICONTACT_ENTRY.GJK:
                                         i_det_end = 1
                                 else:
                                     i_det_end = 1
                         else:
                             if qd.static(gjk_config.enable_contact_patch):
-                                if has_contact_0:
+                                if has_contact0:
                                     i_det_end = N_PERTURBATIONS + 1
                             else:
                                 i_det_start = i_unit + 1
@@ -5316,7 +5316,7 @@ def func_narrowphase_multicontact(
                         if qd.static(
                             rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility
                         ):
-                            if i_stage == 2 and has_contact_0:
+                            if i_stage == 2 and has_contact0:
                                 for i_aim in qd.static(range(4)):
                                     for i in qd.static(range(3)):
                                         overlap_axes[i_aim, i] = sh_aim_axes[tid // n_units, i_aim, i]
@@ -5369,9 +5369,9 @@ def _func_enqueue_for_multicontact(
     i_ga: int,
     i_gb: int,
     i_pair: int,
-    contact_pos_0: qd.types.vector(3),
-    normal_0: qd.types.vector(3),
-    penetration_0: float,
+    contact_pos0: qd.types.vector(3),
+    normal0: qd.types.vector(3),
+    penetration0: float,
     collider_state: ColliderState,
     prefer_gjk: bool,
 ):
@@ -5380,9 +5380,9 @@ def _func_enqueue_for_multicontact(
     collider_state.work_queue.geom_a_idx[i_work] = i_ga
     collider_state.work_queue.geom_b_idx[i_work] = i_gb
     collider_state.work_queue.pair_idx[i_work] = i_pair
-    collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
-    collider_state.work_queue.contact_normal[i_work, 0] = normal_0
-    collider_state.work_queue.contact_penetration[i_work, 0] = penetration_0
+    collider_state.work_queue.contact_pos[i_work, 0] = contact_pos0
+    collider_state.work_queue.contact_normal[i_work, 0] = normal0
+    collider_state.work_queue.contact_penetration[i_work, 0] = penetration0
     collider_state.work_queue.contact0_status[i_work] = (
         MULTICONTACT_ENTRY.GJK if prefer_gjk else MULTICONTACT_ENTRY.SEED
     )
@@ -5799,13 +5799,13 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                         quat_a = dyn_state.geoms.quat[i_ga, i_b]
                         pos_b = dyn_state.geoms.pos[i_gb, i_b]
                         quat_b = dyn_state.geoms.quat[i_gb, i_b]
-                        normal_0 = collider_state.contact_data.normal[j_c, i_b]
-                        contact_pos_0 = collider_state.contact_data.pos[j_c, i_b]
-                        penetration_0 = collider_state.contact_data.penetration[j_c, i_b]
+                        normal0 = collider_state.contact_data.normal[j_c, i_b]
+                        contact_pos0 = collider_state.contact_data.pos[j_c, i_b]
+                        penetration0 = collider_state.contact_data.penetration[j_c, i_b]
                         i_det = collider_state.diff_contact_input.detection_idx[i_c, i_b]
 
                         axis_1, axis_2 = func_contact_orthogonals(
-                            i_ga, i_gb, i_b, normal_0, dyn_state, dyn_info, rigid_info, rigid_config
+                            i_ga, i_gb, i_b, normal0, dyn_state, dyn_info, rigid_info, rigid_config
                         )
                         overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
                         quat_rot, _, pos_a_curr, quat_a_curr, pos_b_curr, quat_b_curr = func_perturb_geom_pair(
@@ -5813,7 +5813,7 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                             axis_1,
                             axis_2,
                             overlap_axes,
-                            contact_pos_0,
+                            contact_pos0,
                             pos_a,
                             quat_a,
                             pos_b,
@@ -5839,9 +5839,9 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                             contact_normal,
                             penetration,
                             contact_pos,
-                            normal_0,
-                            contact_pos_0,
-                            penetration_0,
+                            normal0,
+                            contact_pos0,
+                            penetration0,
                             quat_rot,
                             pos_a,
                             quat_a,
@@ -5857,7 +5857,7 @@ def kernel_narrow_phase_diff_convex_vs_convex(
                             rigid_config,
                             geom_pair_scale,
                             is_gjk_used=False,
-                            is_gjk_used_0=False,
+                            is_gjk_used0=False,
                         )
                         weight = 1.0
                     else:

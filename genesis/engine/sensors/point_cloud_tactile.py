@@ -442,7 +442,7 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             proximity_query.sums.pressure[i_p, i_b] = qd.Vector.zero(gs.qd_float, 2)
             proximity_query.sums.moment[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 2, 3)
-            i_node_root = bvh.trees.trees_root[i_c]
+            i_node_root = bvh.trees.trees_root_idx[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
                 i_b,
@@ -1343,7 +1343,7 @@ def _kernel_elastomer_surface_state(
                 quat=track_quat_inv,
             )
             i_l_sensor = links_idx[i_s]
-            i_node_root = bvh.trees.trees_root[i_c]
+            i_node_root = bvh.trees.trees_root_idx[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
                 i_b,

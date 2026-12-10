@@ -1147,7 +1147,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.rigid_info.dofs_mass_block_start.from_numpy(dofs_mass_block_start)
         self.rigid_info.dofs_mass_block_end.from_numpy(dofs_mass_block_end)
 
-        dofs_mass_parent = np.full(self.n_dofs_, -1, dtype=gs.np_int)
+        dofs_mass_parent_idx = np.full(self.n_dofs_, -1, dtype=gs.np_int)
         for link in self.links:
             for i_d in range(link.dof_start, link.dof_end):
                 j_d = i_d - 1
@@ -1159,8 +1159,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     if j_l != -1:
                         j_d = self.links[j_l].dof_end - 1
                 if j_d >= dofs_mass_block_start[i_d]:
-                    dofs_mass_parent[i_d] = j_d
-        self.rigid_info.dofs_mass_parent.from_numpy(dofs_mass_parent)
+                    dofs_mass_parent_idx[i_d] = j_d
+        self.rigid_info.dofs_mass_parent_idx.from_numpy(dofs_mass_parent_idx)
 
     def _dispatch_heterogeneous_vgeoms(self):
         """

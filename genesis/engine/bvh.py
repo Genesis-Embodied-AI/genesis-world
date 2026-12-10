@@ -92,11 +92,12 @@ class BVHTreeState(Data, kind=DataKind.SCRATCH, shape=(BVH_TREES, BVH_NODES)):
 
     A tree of row i_t spans the nodes from its root, its internal nodes first and then its leaves, the leaf node i_node
     holding the leaf leaves_idx[i_t, i_node - leaf_offset]. A tree of a set roots at node 0 with a leaf offset of
-    n_leaves - 1, and a packed tree at its own root and offset (see BVHPackedTrees). A leaf node holds -1 in nodes_left.
+    n_leaves - 1, and a packed tree at its own root and offset (see BVHPackedTrees). The nodes_left_idx of a leaf node
+    is -1.
     """
 
-    nodes_left: qd.Tensor = field(int)
-    nodes_right: qd.Tensor = field(int)
+    nodes_left_idx: qd.Tensor = field(int)
+    nodes_right_idx: qd.Tensor = field(int)
     nodes_min: qd.Tensor = field((float, 3))
     nodes_max: qd.Tensor = field((float, 3))
     leaves_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES))
@@ -119,7 +120,7 @@ class BVHState(Data, kind=DataKind.SCRATCH):
     sort_scratch: qd.Tensor = field(qd.u32, shape=(SORT_SLOTS,), labels=DEVICE_RADIX_SORT)
     sort_hist: qd.Tensor = field(int, shape=(SORT_CHUNKS, 256), labels=PER_TREE_RADIX_SORT)
     n_keys: qd.Tensor = field(int, shape=())
-    nodes_parent: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
+    nodes_parent_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
     nodes_fitted: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
     fit_frontier: qd.Tensor = field(int, shape=(BVH_TREES, 2, BVH_LEAVES - 1), labels=BLOCK_SWEEP_FIT)
     lanes_min: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
@@ -144,7 +145,7 @@ class BVHPackedTrees(Data, kind=DataKind.CONSTANT):
 
     tree: BVHTreeState
     # Root node of each tree
-    trees_root: qd.Tensor = field(int, shape=(BVH_PACKED_TREES,))
+    trees_root_idx: qd.Tensor = field(int, shape=(BVH_PACKED_TREES,))
     # Offset from a leaf node of each tree to its slot in leaves_idx
     trees_leaf_offset: qd.Tensor = field(int, shape=(BVH_PACKED_TREES,))
 
@@ -322,7 +323,7 @@ def _func_fit_ancestors(
     if qd.static(bool(node_fit)):
         node_fit.func_fit_leaf(i_t, i_node, i_leaf)
     for _ in range(n_leaves):
-        i_node_parent = bvh_state.nodes_parent[i_t, i_node]
+        i_node_parent = bvh_state.nodes_parent_idx[i_t, i_node]
         if i_node_parent < 0:
             break
         # The box of this node must be visible to the sibling's thread before the arrival it may win: a device fence
@@ -334,8 +335,8 @@ def _func_fit_ancestors(
             qd.simt.grid.mem_fence()
         if n_arrived == 0:
             break
-        i_node_left = bvh_state.tree.nodes_left[i_t, i_node_parent]
-        i_node_right = bvh_state.tree.nodes_right[i_t, i_node_parent]
+        i_node_left = bvh_state.tree.nodes_left_idx[i_t, i_node_parent]
+        i_node_right = bvh_state.tree.nodes_right_idx[i_t, i_node_parent]
         bvh_state.tree.nodes_min[i_t, i_node_parent] = qd.min(
             bvh_state.tree.nodes_min[i_t, i_node_left], bvh_state.tree.nodes_min[i_t, i_node_right]
         )
@@ -359,7 +360,7 @@ def _func_push_fit_parent(
     # stay in uniform control flow: an inactive lane adds 0 to a valid slot instead of skipping the call.
     i_node_parent = -1
     if is_active:
-        i_node_parent = bvh_state.nodes_parent[i_t, i_node]
+        i_node_parent = bvh_state.nodes_parent_idx[i_t, i_node]
     n_arrival = qd.i32(i_node_parent >= 0)
     n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_node_parent, 0)], n_arrival)
     n_push = qd.i32(n_arrival == 1 and n_arrived == 1)
@@ -407,8 +408,8 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
             is_active = i_node_ < n_nodes_frontier
             i_node = bvh_state.fit_frontier[i_t, i_frontier, qd.min(i_node_, n_nodes_frontier - 1)]
             if is_active:
-                i_node_left = bvh_state.tree.nodes_left[i_t, i_node]
-                i_node_right = bvh_state.tree.nodes_right[i_t, i_node]
+                i_node_left = bvh_state.tree.nodes_left_idx[i_t, i_node]
+                i_node_right = bvh_state.tree.nodes_right_idx[i_t, i_node]
                 bvh_state.tree.nodes_min[i_t, i_node] = qd.min(
                     bvh_state.tree.nodes_min[i_t, i_node_left], bvh_state.tree.nodes_min[i_t, i_node_right]
                 )
@@ -567,12 +568,12 @@ def func_build_bvh(
         leaf_bits = qd.max(1, 32 - qd.math.clz(qd.u32(n_leaves - 1)))
         leaf_mask = (qd.u64(1) << leaf_bits) - qd.u64(1)
         bvh_state.tree.leaves_idx[i_t, i_leaf_] = qd.i32(bvh_state.leaves_keys[i_t * n_leaves + i_leaf_] & leaf_mask)
-        bvh_state.tree.nodes_left[i_t, n_leaves - 1 + i_leaf_] = -1
-        bvh_state.tree.nodes_right[i_t, n_leaves - 1 + i_leaf_] = -1
+        bvh_state.tree.nodes_left_idx[i_t, n_leaves - 1 + i_leaf_] = -1
+        bvh_state.tree.nodes_right_idx[i_t, n_leaves - 1 + i_leaf_] = -1
     for i_t, i_node in qd.ndrange(n_trees, bvh_state.nodes_fitted.shape[1]):
         bvh_state.nodes_fitted[i_t, i_node] = 0
     for i_t in range(n_trees):
-        bvh_state.nodes_parent[i_t, 0] = -1
+        bvh_state.nodes_parent_idx[i_t, 0] = -1
 
     # Radix tree: internal node i covers the sorted leaves sharing the longest key prefix around split i (Karras 2012)
     # Internal node i_node owns a range of sorted leaves that starts at leaf i_node and extends toward the longer prefix
@@ -610,10 +611,10 @@ def func_build_bvh(
         i_leaf_split_ = i_node + split * direction + qd.min(direction, 0)
         i_node_left = i_leaf_split_ + n_leaves - 1 if qd.min(i_node, j_leaf_) == i_leaf_split_ else i_leaf_split_
         i_node_right = i_leaf_split_ + n_leaves if qd.max(i_node, j_leaf_) == i_leaf_split_ + 1 else i_leaf_split_ + 1
-        bvh_state.tree.nodes_left[i_t, i_node] = i_node_left
-        bvh_state.tree.nodes_right[i_t, i_node] = i_node_right
-        bvh_state.nodes_parent[i_t, i_node_left] = i_node
-        bvh_state.nodes_parent[i_t, i_node_right] = i_node
+        bvh_state.tree.nodes_left_idx[i_t, i_node] = i_node_left
+        bvh_state.tree.nodes_right_idx[i_t, i_node] = i_node_right
+        bvh_state.nodes_parent_idx[i_t, i_node_left] = i_node
+        bvh_state.nodes_parent_idx[i_t, i_node_right] = i_node
 
     # Node boxes, bottom-up from the leaves (see BVH_FIT_KIND for the regimes)
     if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.BLOCK_SWEEP):
@@ -653,14 +654,14 @@ def build_packed_bvh(
     if n_trees == 0:
         return packed_cls(
             sizes=dict(bvh_trees=1, bvh_nodes=0, bvh_leaves=0, bvh_packed_trees=0, **sizes),
-            unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root, BVHPackedTrees.trees_leaf_offset): True},
+            unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root_idx, BVHPackedTrees.trees_leaf_offset): True},
         )
     trees_leaf_start = np.cumsum(trees_n_leaves) - trees_n_leaves
-    trees_root = np.cumsum(2 * trees_n_leaves - 1) - (2 * trees_n_leaves - 1)
-    trees_leaf_offset = trees_root + trees_n_leaves - 1 - trees_leaf_start
-    nodes_left = np.empty(2 * n_leaves - n_trees, dtype=gs.np_int)
-    nodes_right = np.empty_like(nodes_left)
-    nodes_min = np.empty((len(nodes_left), 3), dtype=gs.np_float)
+    trees_root_idx = np.cumsum(2 * trees_n_leaves - 1) - (2 * trees_n_leaves - 1)
+    trees_leaf_offset = trees_root_idx + trees_n_leaves - 1 - trees_leaf_start
+    nodes_left_idx = np.empty(2 * n_leaves - n_trees, dtype=gs.np_int)
+    nodes_right_idx = np.empty_like(nodes_left_idx)
+    nodes_min = np.empty((len(nodes_left_idx), 3), dtype=gs.np_float)
     nodes_max = np.empty_like(nodes_min)
     leaves_idx = np.empty(n_leaves, dtype=gs.np_int)
     for n_leaves_tree in np.unique(trees_n_leaves).tolist():
@@ -671,28 +672,32 @@ def build_packed_bvh(
         bvh_state.leaves.aabbs_max.from_numpy(np.stack([trees_aabb_max[i_t] for i_t in trees_idx], dtype=gs.np_float))
         kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
         # The nodes and the leaves of each tree, its rows first, the children of a packed node being absolute
-        trees_nodes_left = qd_to_numpy(bvh_state.tree.nodes_left, transpose=True).T
-        trees_nodes_right = qd_to_numpy(bvh_state.tree.nodes_right, transpose=True).T
+        trees_nodes_left_idx = qd_to_numpy(bvh_state.tree.nodes_left_idx, transpose=True).T
+        trees_nodes_right_idx = qd_to_numpy(bvh_state.tree.nodes_right_idx, transpose=True).T
         trees_nodes_min = qd_to_numpy(bvh_state.tree.nodes_min, transpose=True).swapaxes(0, 1)
         trees_nodes_max = qd_to_numpy(bvh_state.tree.nodes_max, transpose=True).swapaxes(0, 1)
         trees_leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx, transpose=True).T
-        nodes_idx = trees_root[trees_idx, None] + np.arange(2 * n_leaves_tree - 1)
-        nodes_left[nodes_idx] = np.where(trees_nodes_left >= 0, trees_nodes_left + trees_root[trees_idx, None], -1)
-        nodes_right[nodes_idx] = np.where(trees_nodes_right >= 0, trees_nodes_right + trees_root[trees_idx, None], -1)
+        nodes_idx = trees_root_idx[trees_idx, None] + np.arange(2 * n_leaves_tree - 1)
+        nodes_left_idx[nodes_idx] = np.where(
+            trees_nodes_left_idx >= 0, trees_nodes_left_idx + trees_root_idx[trees_idx, None], -1
+        )
+        nodes_right_idx[nodes_idx] = np.where(
+            trees_nodes_right_idx >= 0, trees_nodes_right_idx + trees_root_idx[trees_idx, None], -1
+        )
         nodes_min[nodes_idx] = trees_nodes_min
         nodes_max[nodes_idx] = trees_nodes_max
         leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_leaves_tree)] = (
             trees_leaves_idx + trees_leaf_start[trees_idx, None]
         )
     packed_trees = packed_cls(
-        sizes=dict(bvh_trees=1, bvh_nodes=len(nodes_left), bvh_leaves=n_leaves, bvh_packed_trees=n_trees, **sizes)
+        sizes=dict(bvh_trees=1, bvh_nodes=len(nodes_left_idx), bvh_leaves=n_leaves, bvh_packed_trees=n_trees, **sizes)
     )
-    packed_trees.tree.nodes_left.from_numpy(nodes_left[None])
-    packed_trees.tree.nodes_right.from_numpy(nodes_right[None])
+    packed_trees.tree.nodes_left_idx.from_numpy(nodes_left_idx[None])
+    packed_trees.tree.nodes_right_idx.from_numpy(nodes_right_idx[None])
     packed_trees.tree.nodes_min.from_numpy(nodes_min[None])
     packed_trees.tree.nodes_max.from_numpy(nodes_max[None])
     packed_trees.tree.leaves_idx.from_numpy(leaves_idx[None])
-    packed_trees.trees_root.from_numpy(trees_root)
+    packed_trees.trees_root_idx.from_numpy(trees_root_idx)
     packed_trees.trees_leaf_offset.from_numpy(trees_leaf_offset)
     return packed_trees
 
@@ -820,7 +825,7 @@ def func_bvh_traverse(
     # One pending sibling per level of each tree: a tree splits one key bit per level below the bits every key of the
     # set shares, so its depth is at most the morton bits plus the leaf bits, well under 64.
     STACK_SIZE = qd.static(128 if visitor.is_instance_level else 64)
-    i_b_ = i_b if tree.nodes_left.shape[0] > 1 else 0
+    i_b_ = i_b if tree.nodes_left_idx.shape[0] > 1 else 0
     stack = qd.Vector.zero(gs.qd_int, STACK_SIZE)
     stack[0] = i_node_root
     n_stack = 1
@@ -853,7 +858,7 @@ def func_bvh_traverse(
             is_node_hit = visitor.func_is_node_hit(i_b, i_query, i_node, node_min, node_max, query_node, bound)
         if is_node_hit:
             if is_top:
-                i_node_left = tree.nodes_left[i_b_, i_node]
+                i_node_left = tree.nodes_left_idx[i_b_, i_node]
                 if i_node_left < 0:
                     i_leaf = tree.leaves_idx[i_b_, i_node - leaf_offset]
                     if qd.static(not visitor.is_instance_level):
@@ -867,22 +872,22 @@ def func_bvh_traverse(
                             query_inner = query_entered
                             inner_leaf_base = leaf_base_entered
                             inner_leaf_offset = visitor.instances.trees_leaf_offset[i_t]
-                            stack[n_stack] = -2 - visitor.instances.trees_root[i_t]
+                            stack[n_stack] = -2 - visitor.instances.trees_root_idx[i_t]
                             n_stack += 1
                 else:
-                    stack[n_stack] = tree.nodes_right[i_b_, i_node]
+                    stack[n_stack] = tree.nodes_right_idx[i_b_, i_node]
                     stack[n_stack + 1] = i_node_left
                     n_stack += 2
             if qd.static(visitor.is_instance_level):
                 if not is_top:
-                    i_node_left = visitor.instances.tree.nodes_left[0, i_node]
+                    i_node_left = visitor.instances.tree.nodes_left_idx[0, i_node]
                     if i_node_left < 0:
                         i_leaf = visitor.instances.tree.leaves_idx[0, i_node - inner_leaf_offset]
                         bound = visitor.inner.func_visit_leaf(
                             i_b, i_query, i_inst, inner_leaf_base + i_leaf, query_inner, bound
                         )
                     else:
-                        stack[n_stack] = -2 - visitor.instances.tree.nodes_right[0, i_node]
+                        stack[n_stack] = -2 - visitor.instances.tree.nodes_right_idx[0, i_node]
                         stack[n_stack + 1] = -2 - i_node_left
                         n_stack += 2
     return bound
