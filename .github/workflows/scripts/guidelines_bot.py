@@ -44,7 +44,8 @@ class Severity(enum.StrEnum):
     FIXABLE = "fixable"
     """Closes the item until an edit of its author fixes it."""
     MINOR = "minor"
-    """Is reported, and never closes the item."""
+    """Is reported, and never closes the item. A violation that only new commits fix is minor, since GitHub attaches no
+    commit to a closed pull request, which the bot could then never see fixed."""
 
 
 class Outcome(enum.StrEnum):
@@ -117,7 +118,7 @@ VIOLATIONS = {
         "pr_no_issue": Violation(
             f"Pull request resolves no issue, violating the {CONTRIBUTING}",
             Severity.FIXABLE,
-            "the pull request resolves no issue.",
+            None,
         ),
         "pr_issue_no_application": Violation(
             f"The issue this pull request resolves states no practical application, violating the {CONTRIBUTING}",
@@ -143,7 +144,7 @@ VIOLATIONS = {
         ),
         "pr_scope": Violation(
             f"Pull request covers more than one orthogonal objective, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
+            Severity.MINOR,
             "it covers more than one orthogonal objective.",
         ),
         "pr_validation": Violation(
@@ -151,8 +152,13 @@ VIOLATIONS = {
             Severity.FIXABLE,
             "the pull request lacks the validation that the Tests and validation section of its template asks for (the "
             "tests run and their environment, a screenshot or video for a physics or rendering change, a performance "
-            "comparison for a physics or rendering change, an accuracy comparison for a physics change), or it fixes a "
-            "bug without the regression test that `AGENTS.md` asks for.",
+            "comparison for a physics or rendering change, an accuracy comparison for a physics change).",
+        ),
+        "pr_no_regression_test": Violation(
+            f"Bug fix lacks the regression test that the {CODING} ask for",
+            Severity.MINOR,
+            "the pull request fixes a bug without adding or extending the test that fails without the fix, as "
+            "`CODING_GUIDELINES.md` asks.",
         ),
     },
 }
@@ -317,7 +323,7 @@ def review(repo, number, kind):
     violations = list(dict.fromkeys(output["violations"]))
     if kind == "pr":
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
-        if not issues and "pr_no_issue" not in violations:
+        if not issues:
             violations.append("pr_no_issue")
         # The bot closes as not planned too, for violations its author can fix, which is no decision of a maintainer.
         if issues and all(i["state_reason"] == "not_planned" and not i["is_closed_by_guidelines_bot"] for i in issues):
