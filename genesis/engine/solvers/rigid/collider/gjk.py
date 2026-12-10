@@ -1455,7 +1455,7 @@ def func_search_valid_simplex_vertex(
     geoms_n_verts = gs.qd_ivec2(0, 0)
     for i_side in range(2):
         i_g = i_ga if i_side == 0 else i_gb
-        geoms_n_verts[i_side] = func_num_discrete_geom_vertices(i_g, dyn_info)
+        geoms_n_verts[i_side] = func_n_discrete_geom_vertices(i_g, dyn_info)
 
     n_cases = geoms_n_verts[0] * geoms_n_verts[1]
     for i_case_ in range(n_cases):
@@ -1490,7 +1490,7 @@ def func_search_valid_simplex_vertex(
 
 
 @qd.func
-def func_num_discrete_geom_vertices(i_g: int, dyn_info: DynInfo):
+def func_n_discrete_geom_vertices(i_g: int, dyn_info: DynInfo):
     """
     Count the number of discrete vertices in the geometry.
     """
