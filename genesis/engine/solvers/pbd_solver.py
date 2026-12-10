@@ -537,8 +537,8 @@ def func_poly6(dist: float, pbd_info: PBDInfo):
     """Return the poly6 smoothing kernel at a distance divided by the scale of the distances (see PBDInfo)."""
     result = gs.qd_float(0.0)
     if 0 < dist < 1.0:
-        falloff = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
-        result = pbd_info.poly6_coef[None] * falloff
+        rhs = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
+        result = pbd_info.poly6_coef[None] * rhs
     return result
 
 
@@ -727,7 +727,7 @@ def func_apply_topology_dpos(pbd_state: PBDState, pbd_info: PBDInfo):
 
 @qd.func
 def func_copy_particle(i_p_src: int, i_p_dst: int, i_b: int, particles_src: PBDParticles, particles_dst: PBDParticles):
-    """Copy the state of a particle between its original and sorted positions, its activity aside."""
+    """Copy the state of a particle onto a slot of the same environment, its activity aside."""
     particles_dst.pos[i_p_dst, i_b] = particles_src.pos[i_p_src, i_b]
     particles_dst.vel[i_p_dst, i_b] = particles_src.vel[i_p_src, i_b]
     particles_dst.ipos[i_p_dst, i_b] = particles_src.ipos[i_p_src, i_b]
@@ -773,19 +773,19 @@ def func_solve_collision(i_p_: int, j_p_: int, i_b: int, pbd_state: PBDState, pb
     dist_curr = offset_ij.norm(eps)
     dist0 = (pbd_info.particles.pos0[i_p] - pbd_info.particles.pos0[j_p]).norm(eps)
     # The particles touch at twice their radius
-    dist_target = pbd_info.particle_size[None]
-    if dist_curr < dist_target and dist0 > dist_target:
+    target_dist = pbd_info.particle_size[None]
+    if dist_curr < target_dist and dist0 > target_dist:
         w_i = pbd_state.particles_reordered.is_free[i_p_, i_b] / pbd_info.particles.mass[i_p]
         w_j = pbd_state.particles_reordered.is_free[j_p_, i_b] / pbd_info.particles.mass[j_p]
-        normal = offset_ij / dist_curr
-        dpos = pbd_state.particles_reordered.dpos[i_p_, i_b] + w_i / (w_i + w_j) * (dist_target - dist_curr) * normal
+        n = offset_ij / dist_curr
+        dpos = pbd_state.particles_reordered.dpos[i_p_, i_b] + w_i / (w_i + w_j) * (target_dist - dist_curr) * n
 
         # Friction of unified particle physics, from the tangential displacements of the particles over the substep
         dpos_rel = (pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.ipos[i_p_, i_b]) - (
             pbd_state.particles_reordered.pos[j_p_, i_b] - pbd_state.particles_reordered.ipos[j_p_, i_b]
         )
-        dpos_tan = -(dpos_rel - normal * normal.dot(dpos_rel))
-        depth = dist_target - dist_curr
+        dpos_tan = -(dpos_rel - n * n.dot(dpos_rel))
+        depth = target_dist - dist_curr
         mu_s = qd.max(pbd_info.particles.mu_s[i_p], pbd_info.particles.mu_s[j_p])
         mu_k = qd.max(pbd_info.particles.mu_k[i_p], pbd_info.particles.mu_k[j_p])
         if dpos_tan.norm() < mu_s * depth:
