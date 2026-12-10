@@ -271,15 +271,15 @@ def func_add_polytope_vertex_contacts_sdf(
         n_column_verts_left = 0
         for i_group in range(n_groups):
             i_v_min = -1
-            i_c_start = 0
-            i_c_end = 0
+            i_v_start = 0
+            i_v_end = 0
             if not seeded:
                 if qd.static(block_dim > 1):
-                    i_c_end = n_scan_verts
+                    i_v_end = n_scan_verts
                 else:
                     column_vert_range = su.qd_lane_slot_read(columns_vert_range, i_group, block_dim)
-                    i_c_start = column_vert_range[0]
-                    i_c_end = column_vert_range[1]
+                    i_v_start = column_vert_range[0]
+                    i_v_end = column_vert_range[1]
             else:
                 if i_group == 0:
                     i_v_min = sdf.sdf_func_find_closest_vert(i_ga, i_b, center_b_world, dyn_state, dyn_info, sdf_info)
@@ -291,7 +291,7 @@ def func_add_polytope_vertex_contacts_sdf(
                     if su.qd_is_lane_slot_seen(seen_verts, n_seen, i_v_min, tid, block_dim):
                         i_v_min = -1
                 if i_v_min >= 0:
-                    i_v_start = i_v_min
+                    i_v_seed = i_v_min
                     pos_min = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v_min], ga_pos, ga_quat)
                     sd_min = sdf.sdf_func_world_local(i_gb, pos_min, gb_pos, gb_quat, dyn_info.geoms, sdf_info)
                     i_v_cur = -1
@@ -329,27 +329,27 @@ def func_add_polytope_vertex_contacts_sdf(
                     if su.qd_is_lane_slot_seen(seen_verts, n_seen, i_v_min, tid, block_dim):
                         i_v_min = -1
                     if n_seen < n_max:
-                        su.qd_lane_slot_write(seen_verts, n_seen, i_v_start, tid, block_dim)
+                        su.qd_lane_slot_write(seen_verts, n_seen, i_v_seed, tid, block_dim)
                         n_seen = n_seen + 1
-                    if i_v_min >= 0 and i_v_min != i_v_start and n_seen < n_max:
+                    if i_v_min >= 0 and i_v_min != i_v_seed and n_seen < n_max:
                         su.qd_lane_slot_write(seen_verts, n_seen, i_v_min, tid, block_dim)
                         n_seen = n_seen + 1
                 if i_v_min >= 0:
                     # The leading index of the range selects the minimum itself, the others its 1-ring.
-                    i_c_start = collider_info.vert_neighbor_start[i_v_min] - 1
-                    i_c_end = collider_info.vert_neighbor_start[i_v_min] + collider_info.vert_n_neighbors[i_v_min]
+                    i_v_start = collider_info.vert_neighbor_start[i_v_min] - 1
+                    i_v_end = collider_info.vert_neighbor_start[i_v_min] + collider_info.vert_n_neighbors[i_v_min]
             # The lanes split the vert range in batches of block_dim verts, each lane running the gate and the SDF query
             # of one vert of the batch. The verts kept for insertion are then inserted one at a time in vert order,
             # every lane updating its own copy of the buffer alike, so the buffer is the one the serial scan selects.
-            for i_chunk_ in range((i_c_end - i_c_start + block_dim - 1) // block_dim):
+            for i_chunk_ in range((i_v_end - i_v_start + block_dim - 1) // block_dim):
                 # Read by every lane ahead of the per-vert branches, which only some lanes enter
                 pen_weakest = su.qd_lane_slot_read(top_pen, j_v_weakest_, block_dim)
-                i_c = i_c_start + i_chunk_ * block_dim + tid
-                is_vert = i_c < i_c_end
+                i_v_ = i_v_start + i_chunk_ * block_dim + tid
+                is_vert = i_v_ < i_v_end
                 if qd.static(block_dim > 1):
                     if not seeded:
                         # The lanes take the next verts of the columns in order, from the column the last batch stopped in.
-                        i_c = -1
+                        i_v_ = -1
                         n_lanes_filled = 0
                         for i_fill_ in range(n_columns):
                             if n_lanes_filled == block_dim:
@@ -363,11 +363,11 @@ def func_add_polytope_vertex_contacts_sdf(
                                 n_column_verts_left = column_vert_range[1] - column_vert_range[0]
                             n_taken = qd.min(n_column_verts_left, block_dim - n_lanes_filled)
                             if tid >= n_lanes_filled and tid < n_lanes_filled + n_taken:
-                                i_c = i_v_col_start + tid - n_lanes_filled
+                                i_v_ = i_v_col_start + tid - n_lanes_filled
                             n_lanes_filled = n_lanes_filled + n_taken
                             i_v_col_start = i_v_col_start + n_taken
                             n_column_verts_left = n_column_verts_left - n_taken
-                        is_vert = i_c >= 0
+                        is_vert = i_v_ >= 0
                 i_v = i_v_min
                 vertex_pos = qd.Vector.zero(gs.qd_float, 3)
                 pen_v = gs.qd_float(0.0)
@@ -375,11 +375,11 @@ def func_add_polytope_vertex_contacts_sdf(
                 if is_vert:
                     vertex_local = qd.Vector.zero(gs.qd_float, 3)
                     if not seeded:
-                        i_v = collider_info.verts_spatial_grid.verts_idx[i_c]
-                        vertex_local = collider_info.verts_spatial_grid.verts_pos[i_c]
+                        i_v = collider_info.verts_spatial_grid.verts_idx[i_v_]
+                        vertex_local = collider_info.verts_spatial_grid.verts_pos[i_v_]
                     else:
-                        if i_c > i_c_start:
-                            i_v = collider_info.vert_neighbors[i_c]
+                        if i_v_ > i_v_start:
+                            i_v = collider_info.vert_neighbors[i_v_]
                         vertex_local = dyn_info.verts.init_pos[i_v]
                     vertex_pos = gu.qd_transform_by_trans_quat(vertex_local, ga_pos, ga_quat)
                     is_candidate = True
@@ -1538,7 +1538,7 @@ def func_convex_hull_insert(
     hull: qd.template(),
     length_tol: float,
     block_dim: qd.template(),
-    max_hull: qd.template(),
+    max_hulls: qd.template(),
 ):
     """Add a point to a convex polygon of a plane in place, returning its number of vertices.
 
@@ -1546,7 +1546,7 @@ def func_convex_hull_insert(
     spread over the lanes of a block (see su.qd_lane_vector_get), points in space measured by their coordinates along
     the two axes from 'origin', each row holding the position of a point then a value it carries along. A point
     within 'length_tol' of the polygon leaves it as it is. A polygon of fewer than three vertices is a point or a
-    segment, which keeps its farthest points. A polygon of 'max_hull' vertices drops the vertex spanning the least
+    segment, which keeps its farthest points. A polygon of 'max_hulls' vertices drops the vertex spanning the least
     area with its neighbors to make room, which keeps the vertices of a round outline evenly spread. Every lane of the
     block calls it with the same arguments but 'tid', the lanes sharing the edges and vertices of the polygon.
     """
@@ -1592,14 +1592,14 @@ def func_convex_hull_insert(
         # into several runs. Each lane measures the edges starting at the vertices it holds, each edge seeing the point
         # taking a bit of a mask.
         edges_seen = qd.u32(0)
-        i_farthest = max_hull
+        i_farthest = max_hulls
         dist_farthest = -length_tol
         for i_chunk_ in range(n_rows):
-            i_e = i_chunk_ * block_dim + tid
+            i_edge = i_chunk_ * block_dim + tid
             row_u = su.qd_lane_local_get(hull, i_chunk_, block_dim)
-            row_v = su.qd_lane_slot_gather(hull, (i_e + 1) % n_hull, block_dim)
+            row_v = su.qd_lane_slot_gather(hull, (i_edge + 1) % n_hull, block_dim)
             is_seen = False
-            if i_e < n_hull:
+            if i_edge < n_hull:
                 u = qd.Vector([row_u[0], row_u[1], row_u[2]]) - origin
                 v = qd.Vector([row_v[0], row_v[1], row_v[2]]) - origin
                 u_2d = qd.Vector([axis_0.dot(u), axis_1.dot(u)])
@@ -1608,15 +1608,15 @@ def func_convex_hull_insert(
                 is_seen = dist < length_tol
                 if dist < dist_farthest:
                     dist_farthest = dist
-                    i_farthest = i_e
+                    i_farthest = i_edge
             if qd.static(block_dim > 1):
                 edges_seen = edges_seen | (su.qd_block_ballot(is_seen) << qd.u32(i_chunk_ * block_dim))
             elif is_seen:
-                edges_seen = edges_seen | (qd.u32(1) << qd.u32(i_e))
+                edges_seen = edges_seen | (qd.u32(1) << qd.u32(i_edge))
         if qd.static(block_dim > 1):
             dist_min = su.qd_block_min(dist_farthest)
-            i_farthest = su.qd_block_min(qd.select(dist_farthest <= dist_min, i_farthest, max_hull))
-        if i_farthest < max_hull:
+            i_farthest = su.qd_block_min(qd.select(dist_farthest <= dist_min, i_farthest, max_hulls))
+        if i_farthest < max_hulls:
             # The run leaves two vertices of the polygon at least, between which the point goes. It extends forward
             # then backward from the farthest edge over the bits of the seen edges rotated to start at that edge.
             mask = (qd.u32(1) << qd.u32(n_hull)) - qd.u32(1)
@@ -1640,15 +1640,15 @@ def func_convex_hull_insert(
                 row = su.qd_lane_slot_gather(vertices, (i_last + 1 + i_v) % n_hull, block_dim)
                 if i_v < n_kept:
                     su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
-            if n_kept + 1 > max_hull:
+            if n_kept + 1 > max_hulls:
                 # Each kept vertex spans an area with the vertices before and after it, the point following the last
                 # kept vertex and preceding the first one
-                i_dropped = max_hull
+                i_dropped = max_hulls
                 area_min = gs.qd_float(1e30)
                 for i_chunk_ in range(n_rows):
                     i_v = i_chunk_ * block_dim + tid
                     row_prev = su.qd_lane_slot_gather(hull, qd.max(i_v - 1, 0), block_dim)
-                    row_next = su.qd_lane_slot_gather(hull, qd.min(i_v + 1, max_hull - 1), block_dim)
+                    row_next = su.qd_lane_slot_gather(hull, qd.min(i_v + 1, max_hulls - 1), block_dim)
                     row_curr = su.qd_lane_local_get(hull, i_chunk_, block_dim)
                     prev = point_offset
                     if i_v > 0:
@@ -1663,11 +1663,11 @@ def func_convex_hull_insert(
                         i_dropped = i_v
                 if qd.static(block_dim > 1):
                     area_least = su.qd_block_min(area_min)
-                    i_dropped = su.qd_block_min(qd.select(area_min <= area_least, i_dropped, max_hull))
+                    i_dropped = su.qd_block_min(qd.select(area_min <= area_least, i_dropped, max_hulls))
                 vertices = hull
                 for i_chunk_ in range(n_rows):
                     i_v = i_chunk_ * block_dim + tid
-                    row = su.qd_lane_slot_gather(vertices, qd.min(i_v + 1, max_hull - 1), block_dim)
+                    row = su.qd_lane_slot_gather(vertices, qd.min(i_v + 1, max_hulls - 1), block_dim)
                     if i_v >= i_dropped and i_v < n_kept - 1:
                         su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
                 n_kept = n_kept - 1
@@ -2511,7 +2511,7 @@ def func_contact_mpr_terrain(
                             has_extreme = 1
                     su.qd_lane_slot_write(extremes, i_extreme, extreme, tid, block_dim)
                     su.qd_lane_slot_write(has_extremes, i_extreme, has_extreme, tid, block_dim)
-                max_piece = qd.static(N_DIRECTIONS + 3)
+                max_pieces = qd.static(N_DIRECTIONS + 3)
                 # Whether the deepest point of geom A lies over a prism top in the plane of the face
                 is_deepest_on_face = is_half_space and has_deepest == 1
                 n_points_face = 0
@@ -2552,14 +2552,14 @@ def func_contact_mpr_terrain(
                         outline_starts = qd.u32(1)
                     outlines_starts[i_outline] = outline_starts
                     n_outlines[i_outline] = qd.cast(qd.math.popcnt(outline_starts), gs.qd_int)
-                n_piece_rows = qd.static((2 * max_piece + block_dim - 1) // block_dim)
+                n_piece_rows = qd.static((2 * max_pieces + block_dim - 1) // block_dim)
                 outlines = qd.Matrix.zero(gs.qd_float, n_piece_rows, 3)
                 if qd.static(block_dim > 1):
                     for i_chunk_ in range(n_piece_rows):
                         # The extreme of a slot is that of the bit of its rank in the mask of its outline
                         i_v = i_chunk_ * block_dim + tid
-                        i_outline = qd.min(i_v // max_piece, 1)
-                        i_v_ = i_v - i_outline * max_piece
+                        i_outline = qd.min(i_v // max_pieces, 1)
+                        i_v_ = i_v - i_outline * max_pieces
                         is_slot = i_v_ < n_outlines[i_outline]
                         i_bit = qd.cast(qd.math.fns(outlines_starts[i_outline], qd.u32(0), i_v_ + 1), gs.qd_int)
                         i_extreme = i_outline * N_DIRECTIONS + qd.select(is_slot, i_bit, 0)
@@ -2575,7 +2575,7 @@ def func_contact_mpr_terrain(
                         if (outline_starts >> qd.u32(i_bit)) & qd.u32(1) == qd.u32(1):
                             starts_before = outline_starts & ((qd.u32(1) << qd.u32(i_bit)) - qd.u32(1))
                             i_v_ = qd.cast(qd.math.popcnt(starts_before), gs.qd_int)
-                            outlines[i_outline * max_piece + i_v_, :] = extremes[i_extreme, :]
+                            outlines[i_outline * max_pieces + i_v_, :] = extremes[i_extreme, :]
 
                 # Each prism top in the plane of the face clips both outlines (Sutherland-Hodgman), which handles a
                 # region of any shape, the rails of a base say, and the convex hull of the clipped pieces is the
@@ -2594,8 +2594,8 @@ def func_contact_mpr_terrain(
                     footprint_radius = gs.qd_float(0.0)
                     for i_chunk_ in range(n_piece_rows):
                         i_v = i_chunk_ * block_dim + tid
-                        n_outline = n_outlines[0] if i_v < max_piece else n_outlines[1]
-                        if i_v < 2 * max_piece and i_v % max_piece < n_outline:
+                        n_outline = n_outlines[0] if i_v < max_pieces else n_outlines[1]
+                        if i_v < 2 * max_pieces and i_v % max_pieces < n_outline:
                             point = su.qd_lane_local_get(outlines, i_chunk_, block_dim)
                             point = point + (plane_best[3] - normal_0.dot(point)) * normal_0
                             x_lo = qd.min(x_lo, point[0])
@@ -2673,29 +2673,29 @@ def func_contact_mpr_terrain(
                                 i_v_ = i_chunk_ * block_dim + tid
                                 # Every lane gathers a slot, the rows past the outline included, so the slot stays in
                                 # the half of the outline for the buffer to hold it
-                                i_v = i_outline * max_piece + qd.min(i_v_, max_piece - 1)
+                                i_v = i_outline * max_pieces + qd.min(i_v_, max_pieces - 1)
                                 row = su.qd_lane_slot_gather(outlines, i_v, block_dim)
                                 if i_v_ < n_piece:
                                     su.qd_lane_local_set(pieces, i_chunk_, row, block_dim)
                             i_src = 0
                             is_deepest_in = i_outline == 1 and n_piece > 0 and has_deepest == 1
-                            for i_e in range(n_clip + 1):
+                            for i_edge in range(n_clip + 1):
                                 # Each clip keeps the side where 'offset + inward_normal . (p - origin)' is
                                 # non-negative: the inner side of each edge of the face, then the part touching the
                                 # face, the rest of the outline standing clear of the terrain. Each clip lets in the
                                 # points within the rounding of the pair, so that a point on an edge between two prism
                                 # tops stays in at least one of them.
-                                corner = triangle_face[i_e % 3, :]
-                                edge = triangle_face[(i_e + 1) % 3, :] - corner
+                                corner = triangle_face[i_edge % 3, :]
+                                edge = triangle_face[(i_edge + 1) % 3, :] - corner
                                 inward_normal = orientation * qd.Vector([-edge[1], edge[0]])
                                 inward_normal_3d = inward_normal[0] * axis_0 + inward_normal[1] * axis_1
                                 offset = depth_rounding * edge.norm() - inward_normal.dot(corner)
-                                if i_e == n_clip:
+                                if i_edge == n_clip:
                                     inward_normal_3d = -face_normal
                                     offset = face_offset + depth_rounding - face_normal.dot(origin)
                                 if offset + inward_normal_3d.dot(point_deepest - origin) < 0.0:
                                     is_deepest_in = False
-                                i_dst = max_piece - i_src
+                                i_dst = max_pieces - i_src
                                 n_out = 0
                                 # Each edge starts where the previous one ends
                                 point_p = su.qd_lane_slot_read(pieces, i_src, block_dim)
@@ -2703,10 +2703,10 @@ def func_contact_mpr_terrain(
                                     point_q = su.qd_lane_slot_read(pieces, i_src + (i_v_ + 1) % n_piece, block_dim)
                                     side_p = offset + inward_normal_3d.dot(point_p - origin)
                                     side_q = offset + inward_normal_3d.dot(point_q - origin)
-                                    if side_p >= 0.0 and n_out < max_piece:
+                                    if side_p >= 0.0 and n_out < max_pieces:
                                         su.qd_lane_slot_write(pieces, i_dst + n_out, point_p, tid, block_dim)
                                         n_out = n_out + 1
-                                    if side_p * side_q < 0.0 and n_out < max_piece:
+                                    if side_p * side_q < 0.0 and n_out < max_pieces:
                                         crossing = point_p + side_p / (side_p - side_q) * (point_q - point_p)
                                         su.qd_lane_slot_write(pieces, i_dst + n_out, crossing, tid, block_dim)
                                         n_out = n_out + 1
@@ -2728,7 +2728,7 @@ def func_contact_mpr_terrain(
                                     hull,
                                     length_tol=0.01 * tol,
                                     block_dim=block_dim,
-                                    max_hull=N_HULL,
+                                    max_hulls=N_HULL,
                                 )
 
                 # The vertices of the patch join the candidates of the pair. The deepest point of geom A over the face
@@ -3493,10 +3493,10 @@ def func_contact_overlap_axes(
         # settled bits when an insertion removes the visible chain.
         edges_settled = qd.Vector.zero(gs.qd_int, 2)
         i_g_refine = 0
-        i_e_refine = 0
+        i_edge_refine = 0
         for i_query in range(4 + 2 * (6 + 8)):
             i_g = i_query // 2
-            i_e = 0
+            i_edge = 0
             direction_x = 1.0 if i_query % 2 == 0 else -1.0
             direction_y = gs.qd_float(0.0)
             is_query = i_query < 4
@@ -3506,14 +3506,14 @@ def func_contact_overlap_axes(
                         n_points = polygons_size[i_g_refine]
                         if n_points < 2 or n_points >= 8 or edges_settled[i_g_refine] == (1 << n_points) - 1:
                             i_g_refine += 1
-                            i_e_refine = 0
+                            i_edge_refine = 0
                 if i_g_refine < 2:
-                    i_e_refine = 0
+                    i_edge_refine = 0
                     span_max = gs.qd_float(-1.0)
-                    for j_e in range(polygons_size[i_g_refine]):
-                        if edges_settled[i_g_refine] & (1 << j_e) == 0:
-                            j_v0 = 8 * i_g_refine + j_e
-                            j_v1 = 8 * i_g_refine + (j_e + 1) % polygons_size[i_g_refine]
+                    for j_edge in range(polygons_size[i_g_refine]):
+                        if edges_settled[i_g_refine] & (1 << j_edge) == 0:
+                            j_v0 = 8 * i_g_refine + j_edge
+                            j_v1 = 8 * i_g_refine + (j_edge + 1) % polygons_size[i_g_refine]
                             edge_x = polygons[j_v1, 0] - polygons[j_v0, 0]
                             edge_y = polygons[j_v1, 1] - polygons[j_v0, 1]
                             edge_length_sqr = edge_x**2 + edge_y**2
@@ -3524,18 +3524,18 @@ def func_contact_overlap_axes(
                             span = edge_length_sqr / qd.max(distance, EPS**2)
                             if span > span_max:
                                 span_max = span
-                                i_e_refine = j_e
+                                i_edge_refine = j_edge
                     # Both directed seed edges span the same segment. Contact 0 selects the side to refine first
                     if polygons_size[i_g_refine] == 2 and edges_settled[i_g_refine] == 0:
                         i_v0 = 8 * i_g_refine
                         edge_x = polygons[i_v0 + 1, 0] - polygons[i_v0, 0]
                         edge_y = polygons[i_v0 + 1, 1] - polygons[i_v0, 1]
                         side = edge_y * polygons[i_v0, 0] - edge_x * polygons[i_v0, 1]
-                        i_e_refine = 0 if side <= 0.0 else 1
-                    i_g, i_e = i_g_refine, i_e_refine
+                        i_edge_refine = 0 if side <= 0.0 else 1
+                    i_g, i_edge = i_g_refine, i_edge_refine
                     n_points = polygons_size[i_g]
-                    i_v0 = 8 * i_g + i_e
-                    i_v1 = 8 * i_g + (i_e + 1) % n_points
+                    i_v0 = 8 * i_g + i_edge
+                    i_v1 = 8 * i_g + (i_edge + 1) % n_points
                     edge_x = polygons[i_v1, 0] - polygons[i_v0, 0]
                     edge_y = polygons[i_v1, 1] - polygons[i_v0, 1]
                     edge_norm = qd.sqrt(edge_x**2 + edge_y**2)
@@ -3579,16 +3579,16 @@ def func_contact_overlap_axes(
                             polygons[8 * i_g + n_points, i_3] = corner[i_3]
                         polygons_size[i_g] = n_points + 1
                 else:
-                    i_v0 = 8 * i_g + i_e
-                    i_v1 = 8 * i_g + (i_e + 1) % n_points
+                    i_v0 = 8 * i_g + i_edge
+                    i_v1 = 8 * i_g + (i_edge + 1) % n_points
                     edge_x, edge_y = polygons[i_v1, 0] - polygons[i_v0, 0], polygons[i_v1, 1] - polygons[i_v0, 1]
                     side = edge_x * (corner[1] - polygons[i_v0, 1]) - edge_y * (corner[0] - polygons[i_v0, 0])
                     if side < -coincidence_tol * qd.sqrt(edge_x**2 + edge_y**2):
                         is_local = True
-                        for j_e_ in range(2):
-                            j_e = (i_e + n_points - 1 + 2 * j_e_) % n_points
-                            j_v0 = 8 * i_g + j_e
-                            j_v1 = 8 * i_g + (j_e + 1) % n_points
+                        for j_edge_ in range(2):
+                            j_edge = (i_edge + n_points - 1 + 2 * j_edge_) % n_points
+                            j_v0 = 8 * i_g + j_edge
+                            j_v1 = 8 * i_g + (j_edge + 1) % n_points
                             neighbor_x = polygons[j_v1, 0] - polygons[j_v0, 0]
                             neighbor_y = polygons[j_v1, 1] - polygons[j_v0, 1]
                             neighbor_side = neighbor_x * (corner[1] - polygons[j_v0, 1])
@@ -3596,37 +3596,37 @@ def func_contact_overlap_axes(
                             if neighbor_side < 0.0:
                                 is_local = False
                         if is_local:
-                            for i_v_ in range(n_points - i_e - 1):
+                            for i_v_ in range(n_points - i_edge - 1):
                                 i_v = 8 * i_g + n_points - i_v_
                                 for i_3 in qd.static(range(3)):
                                     polygons[i_v, i_3] = polygons[i_v - 1, i_3]
                             for i_3 in qd.static(range(3)):
-                                polygons[8 * i_g + i_e + 1, i_3] = corner[i_3]
+                                polygons[8 * i_g + i_edge + 1, i_3] = corner[i_3]
                             polygons_size[i_g] = n_points + 1
-                            edges_lower = edges_settled[i_g] & ((1 << i_e) - 1)
-                            edges_upper = (edges_settled[i_g] >> (i_e + 1)) << (i_e + 2)
+                            edges_lower = edges_settled[i_g] & ((1 << i_edge) - 1)
+                            edges_upper = (edges_settled[i_g] >> (i_edge + 1)) << (i_edge + 2)
                             edges_settled[i_g] = edges_lower | edges_upper
                         else:
                             edges_visible = gs.qd_int(0)
-                            for j_e in range(n_points):
-                                j_v0 = 8 * i_g + j_e
-                                j_v1 = 8 * i_g + (j_e + 1) % n_points
+                            for j_edge in range(n_points):
+                                j_v0 = 8 * i_g + j_edge
+                                j_v1 = 8 * i_g + (j_edge + 1) % n_points
                                 edge_x = polygons[j_v1, 0] - polygons[j_v0, 0]
                                 edge_y = polygons[j_v1, 1] - polygons[j_v0, 1]
                                 side = edge_x * (corner[1] - polygons[j_v0, 1])
                                 side -= edge_y * (corner[0] - polygons[j_v0, 0])
                                 if side < 0.0:
-                                    edges_visible |= 1 << j_e
+                                    edges_visible |= 1 << j_edge
                             i_v_start_ = 0
                             i_v_last_ = 0
                             n_visible_runs = 0
-                            for j_e in range(n_points):
-                                is_visible = edges_visible & (1 << j_e) != 0
-                                is_prev_visible = edges_visible & (1 << ((j_e + n_points - 1) % n_points)) != 0
+                            for j_edge in range(n_points):
+                                is_visible = edges_visible & (1 << j_edge) != 0
+                                is_prev_visible = edges_visible & (1 << ((j_edge + n_points - 1) % n_points)) != 0
                                 if is_prev_visible and not is_visible:
-                                    i_v_start_ = j_e
+                                    i_v_start_ = j_edge
                                 if is_visible and not is_prev_visible:
-                                    i_v_last_ = j_e
+                                    i_v_last_ = j_edge
                                     n_visible_runs += 1
                             if n_visible_runs == 1:
                                 n_kept = (i_v_last_ + n_points - i_v_start_) % n_points + 1
@@ -3710,7 +3710,7 @@ def func_contact_overlap_axes(
                                 polygons_size[i_g] = n_hull
                                 edges_settled[i_g] = 0
                     else:
-                        edges_settled[i_g] |= 1 << i_e
+                        edges_settled[i_g] |= 1 << i_edge
 
     # Two eight-vertex hulls and the depth half-plane bound at most seventeen overlap vertices
     overlap = qd.Matrix.zero(gs.qd_float, 17, 2)
@@ -3764,27 +3764,28 @@ def func_contact_overlap_axes(
             if depth_origin + slope[0] * overlap[i_v, 0] + slope[1] * overlap[i_v, 1] >= 0.0:
                 is_pressed_subject = True
         is_pressed_clip = False
-        for i_e in range(n_clip):
-            if depth_origin + slope[0] * polygons[8 + i_e, 0] + slope[1] * polygons[8 + i_e, 1] >= 0.0:
+        for i_edge in range(n_clip):
+            if depth_origin + slope[0] * polygons[8 + i_edge, 0] + slope[1] * polygons[8 + i_edge, 1] >= 0.0:
                 is_pressed_clip = True
         if not (is_pressed_subject and is_pressed_clip):
             n_overlap = 0
             n_clip = 0
         clip_area = gs.qd_float(0.0)
-        for i_e in range(n_clip):
-            i_e_next = (i_e + 1) % n_clip
+        for i_edge in range(n_clip):
+            i_edge_next = (i_edge + 1) % n_clip
             clip_area += (
-                polygons[8 + i_e, 0] * polygons[8 + i_e_next, 1] - polygons[8 + i_e, 1] * polygons[8 + i_e_next, 0]
+                polygons[8 + i_edge, 0] * polygons[8 + i_edge_next, 1]
+                - polygons[8 + i_edge, 1] * polygons[8 + i_edge_next, 0]
             )
         orientation = 1.0 if clip_area >= 0.0 else -1.0
-        for i_e in range(n_clip + 1):
+        for i_edge in range(n_clip + 1):
             # Each clip keeps the side where the affine function 'offset + inward_normal . p' is non-negative
             inward_normal = slope
             offset = depth_origin
-            if i_e < n_clip:
-                corner_x, corner_y = polygons[8 + i_e, 0], polygons[8 + i_e, 1]
-                edge_x = polygons[8 + (i_e + 1) % n_clip, 0] - corner_x
-                edge_y = polygons[8 + (i_e + 1) % n_clip, 1] - corner_y
+            if i_edge < n_clip:
+                corner_x, corner_y = polygons[8 + i_edge, 0], polygons[8 + i_edge, 1]
+                edge_x = polygons[8 + (i_edge + 1) % n_clip, 0] - corner_x
+                edge_y = polygons[8 + (i_edge + 1) % n_clip, 1] - corner_y
                 inward_normal = orientation * qd.Vector([-edge_y, edge_x])
                 offset = -(inward_normal[0] * corner_x + inward_normal[1] * corner_y)
             overlap_out = qd.Matrix.zero(gs.qd_float, 17, 2)

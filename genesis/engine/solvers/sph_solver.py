@@ -577,10 +577,10 @@ def func_segment_volume(
     if (centroid - pos).norm() < support_radius + extent:
         # The far field of the radial antiderivative is the solid angle of the segment, singular on the surface, which
         # is taken in closed form (Van Oosterom and Strackee) and the smooth remainder by quadrature
-        for i_k in range(quad_weight.shape[0]):
-            offset = corners.transpose() @ quad_bary[i_k] - pos
+        for i_quad in range(quad_weight.shape[0]):
+            offset = corners.transpose() @ quad_bary[i_quad] - pos
             dist = qd.max(offset.norm(), 1e-9)
-            weight = quad_weight[i_k] * area
+            weight = quad_weight[i_quad] * area
             volume = volume + weight * func_cubic_kernel_radial_integral(
                 dist, support_radius, kernel_norm
             ) / dist**3 * offset.dot(normal)
@@ -621,9 +621,9 @@ def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), e
     dist = qd.abs((pos - corner_0).dot(normal))
     if not is_inside:
         dist = gs.qd_float(1e9)
-        for i_e in qd.static(range(3)):
-            edge_start = corner_0 if i_e == 0 else (corner_1 if i_e == 1 else corner_2)
-            edge_end = corner_1 if i_e == 0 else (corner_2 if i_e == 1 else corner_0)
+        for i_edge in qd.static(range(3)):
+            edge_start = corner_0 if i_edge == 0 else (corner_1 if i_edge == 1 else corner_2)
+            edge_end = corner_1 if i_edge == 0 else (corner_2 if i_edge == 1 else corner_0)
             edge_param = qd.min(
                 qd.max(
                     (pos - edge_start).dot(edge_end - edge_start) / qd.max((edge_end - edge_start).norm_sqr(), 1e-30),

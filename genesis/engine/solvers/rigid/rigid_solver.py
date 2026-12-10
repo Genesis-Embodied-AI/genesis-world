@@ -2122,11 +2122,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 links_idx_body = [link.idx for link in self.links if links_anchor[link.idx] is anchor]
                 if name == "mass" and len(links_idx_body) == 1:
                     continue
-                if name == "mass" and scale_inertia and all(i_b in values_idx_by_link for i_b in links_idx_body):
+                if name == "mass" and scale_inertia and all(j_l in values_idx_by_link for j_l in links_idx_body):
                     # The rescale check reads the values back and stalls the GPU, so it runs in debug mode only.
                     if not gs.debug:
                         continue
-                    ratios = values[..., [values_idx_by_link[i_b] for i_b in links_idx_body]]
+                    ratios = values[..., [values_idx_by_link[j_l] for j_l in links_idx_body]]
                     ratios = ratios / self.get_links_mass(links_idx_body, envs_idx)
                     if torch.allclose(ratios, ratios[..., :1], rtol=gs.EPS, atol=gs.EPS):
                         continue

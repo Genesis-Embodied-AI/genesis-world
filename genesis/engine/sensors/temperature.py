@@ -349,8 +349,8 @@ def _kernel_contact_heat(
                 ix = min(max(0, int(u_x)), nx - 1)
                 iy = min(max(0, int(u_y)), ny - 1)
                 iz = min(max(0, int(u_z)), nz - 1)
-                cell_idx = ix * (ny * nz) + iy * nz + iz
-                T_cell = output[start + cell_idx, i_b]
+                i_cell_ = ix * (ny * nz) + iy * nz + iz
+                T_cell = output[start + i_cell_, i_b]
                 area_base = contact_area[i_c_, i_b] + eps
                 area = qd.max(
                     area_base,
@@ -359,7 +359,7 @@ def _kernel_contact_heat(
                 flux = k_eff * (T_other - T_cell) / (vol / area + eps)
                 Q_vol = flux * area / vol
                 delta_T = dt * Q_vol / rcp
-                output[start + cell_idx, i_b] = T_cell + delta_T
+                output[start + i_cell_, i_b] = T_cell + delta_T
 
     # Link temps update for all contacts (both links) when use_link_temps
     if use_link_temps:

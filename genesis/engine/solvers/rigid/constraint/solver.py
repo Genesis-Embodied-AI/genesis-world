@@ -594,21 +594,21 @@ def kernel_get_equality_constraints(
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(_B):
         i_row_start = gs.qd_int(0)
-        i_e_start = gs.qd_int(0)
+        i_eq_start = gs.qd_int(0)
         if qd.static(is_padded):
-            i_e_start = i_b * n_eqs_max
+            i_eq_start = i_b * n_eqs_max
         else:
             for j_b in range(i_b):
-                i_e_start = i_e_start + constraint_state.qd_n_equalities[j_b]
+                i_eq_start = i_eq_start + constraint_state.qd_n_equalities[j_b]
 
-        for i_e_ in range(constraint_state.qd_n_equalities[i_b]):
-            i_e = i_e_start + i_e_
+        for i_eq_ in range(constraint_state.qd_n_equalities[i_b]):
+            i_eq = i_eq_start + i_eq_
 
-            iout[i_e, 0] = dyn_info.equalities.eq_type[i_e_, i_b]
-            iout[i_e, 1] = dyn_info.equalities.eq_obj1id[i_e_, i_b]
-            iout[i_e, 2] = dyn_info.equalities.eq_obj2id[i_e_, i_b]
+            iout[i_eq, 0] = dyn_info.equalities.eq_type[i_eq_, i_b]
+            iout[i_eq, 1] = dyn_info.equalities.eq_obj1id[i_eq_, i_b]
+            iout[i_eq, 2] = dyn_info.equalities.eq_obj2id[i_eq_, i_b]
 
-            eq_type = dyn_info.equalities.eq_type[i_e_, i_b]
+            eq_type = dyn_info.equalities.eq_type[i_eq_, i_b]
             n_rows = 1
             if eq_type == gs.EQUALITY_TYPE.CONNECT:
                 n_rows = 3
@@ -617,7 +617,7 @@ def kernel_get_equality_constraints(
             elif eq_type == gs.EQUALITY_TYPE.SCREW:
                 n_rows = 5
             for i_row_ in range(n_rows):
-                fout[i_e, i_row_] = constraint_state.efc_force[i_row_start + i_row_, i_b]
+                fout[i_eq, i_row_] = constraint_state.efc_force[i_row_start + i_row_, i_b]
             i_row_start = i_row_start + n_rows
 
 
@@ -1239,11 +1239,11 @@ def func_equality_jdotv(
 
 @qd.func
 def func_equality_link_rows(
-    i_b: int, i_e: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+    i_b: int, i_eq: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Return the rows of an equality constraint coupling two links: a connect, a weld or a screw.
 
-    The equality is the one i_e of env i_b. Row r constrains lin_dirs[r] . (v1 - v2) + ang_dirs[r] . (w1 - w2) to bring
+    The equality is the one i_eq of env i_b. Row r constrains lin_dirs[r] . (v1 - v2) + ang_dirs[r] . (w1 - w2) to bring
     errors[r] to zero, v1 being the velocity of point1 attached to link1, v2 of point2 attached to link2, and w1, w2
     their angular velocities. A connect keeps an anchor of each link together with 3 rows, a weld also keeps their
     orientations with 3 more, and a screw leaves link2 a single dof relative to link1 with 5 rows. The data of the
@@ -1257,12 +1257,12 @@ def func_equality_link_rows(
     """
     EPS = rigid_info.EPS[None]
 
-    eq_type = dyn_info.equalities.eq_type[i_e, i_b]
-    i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-    i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+    eq_type = dyn_info.equalities.eq_type[i_eq, i_b]
+    i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+    i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
     I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
     I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
-    eq_data = dyn_info.equalities.eq_data[i_e, i_b]
+    eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
     invweight = dyn_info.links.invweight[I_l1] + dyn_info.links.invweight[I_l2]
 
     # The rows of a weld, the largest equality, size the directions (see func_add_relative_motion_rows)
@@ -1320,7 +1320,7 @@ def func_equality_link_rows(
         pitch_sin = eq_data[14]
 
         # point1 faces the anchor of link2 across the axis, so the two differ by the radial error alone.
-        point1, point2, axis, travel = func_screw_frame(i_b, i_e, dyn_state, dyn_info)
+        point1, point2, axis, travel = func_screw_frame(i_b, i_eq, dyn_state, dyn_info)
         # Orientation link1 would have if rigidly attached to link2 at the reference pose.
         quat2_ref = gu.qd_quat_mul(dyn_state.links.quat[i_l2, i_b], gu.qd_inv_quat(relpose))
 
@@ -1379,7 +1379,7 @@ def func_equality_link_rows(
 @qd.func
 def func_equality_links(
     i_b: int,
-    i_e: int,
+    i_eq: int,
     dyn_state: DynState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
@@ -1388,17 +1388,17 @@ def func_equality_links(
 ):
     """Add the rows of an equality constraint coupling two links: a connect, a weld or a screw.
 
-    The equality is the one i_e of env i_b, its rows those of func_equality_link_rows. All types share one walk of the
+    The equality is the one i_eq of env i_b, its rows those of func_equality_link_rows. All types share one walk of the
     kinematic chains for the Jacobian of their rows and one for its bias.
     """
     EPS = rigid_info.EPS[None]
 
-    eq_type = dyn_info.equalities.eq_type[i_e, i_b]
-    i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-    i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
-    eq_data = dyn_info.equalities.eq_data[i_e, i_b]
+    eq_type = dyn_info.equalities.eq_type[i_eq, i_b]
+    i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+    i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
+    eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
     n_rows, point1, point2, lin_dirs, ang_dirs, errors, rows_invweight = func_equality_link_rows(
-        i_b, i_e, dyn_state, dyn_info, rigid_info, rigid_config
+        i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config
     )
 
     dyn_state.links.is_constrained[i_l1, i_b] = True
@@ -1469,7 +1469,7 @@ def func_equality_links(
         # for each relative velocity x.
         arefs_bias = arefs_bias + lin_dirs @ vel_rel.cross(omega1) + ang_dirs @ omega_rel.cross(omega1)
 
-    sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+    sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
     error_norm = errors.norm()
     for i_row_ in range(n_rows):
         imp, aref = gu.imp_aref(sol_params, -error_norm, jac_qvel[i_row_], errors[i_row_])
@@ -1483,7 +1483,7 @@ def func_equality_links(
 @qd.func
 def func_equality_joint(
     i_b: int,
-    i_e: int,
+    i_eq: int,
     dyn_state: DynState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
@@ -1492,18 +1492,18 @@ def func_equality_joint(
 ):
     EPS = rigid_info.EPS[None]
 
-    sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+    sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
 
     I_joint1 = (
-        [dyn_info.equalities.eq_obj1id[i_e, i_b], i_b]
+        [dyn_info.equalities.eq_obj1id[i_eq, i_b], i_b]
         if qd.static(rigid_config.batch_joints_info)
-        else dyn_info.equalities.eq_obj1id[i_e, i_b]
+        else dyn_info.equalities.eq_obj1id[i_eq, i_b]
     )
     i_qpos1 = dyn_info.joints.q_start[I_joint1]
     i_dof1 = dyn_info.joints.dof_start[I_joint1]
     I_dof1 = [i_dof1, i_b] if qd.static(rigid_config.batch_dofs_info) else i_dof1
 
-    i_joint2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+    i_joint2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
     i_dof2 = -1
     diff = gs.qd_float(0.0)
     if i_joint2 >= 0:
@@ -1520,7 +1520,7 @@ def func_equality_joint(
     pos1 = rigid_info.qpos[i_qpos1, i_b]
     ref1 = rigid_info.qpos0[i_qpos1, i_b]
 
-    pos, deriv = gu.joint_equality_residual(pos1 - ref1, diff, dyn_info.equalities.eq_data[i_e, i_b])
+    pos, deriv = gu.joint_equality_residual(pos1 - ref1, diff, dyn_info.equalities.eq_data[i_eq, i_b])
 
     constraint_state.jac[i_row, i_dof1, i_b] = gs.qd_float(1.0)
     jac_qvel = dyn_state.dofs.vel[i_dof1, i_b]
@@ -1585,11 +1585,11 @@ def func_add_equality_constraints(
         constraint_state.n_rows[i_b] = 0
         constraint_state.n_rows_equality[i_b] = 0
 
-        for i_e in range(constraint_state.qd_n_equalities[i_b]):
-            if dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.JOINT:
-                func_equality_joint(i_b, i_e, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+        for i_eq in range(constraint_state.qd_n_equalities[i_b]):
+            if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
+                func_equality_joint(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
             else:
-                func_equality_links(i_b, i_e, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                func_equality_links(i_b, i_eq, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -1813,10 +1813,10 @@ def _func_add_joint_limit_row(
 
 
 @qd.func
-def func_screw_frame(i_b: int, i_e: int, dyn_state: DynState, dyn_info: DynInfo):
+def func_screw_frame(i_b: int, i_eq: int, dyn_state: DynState, dyn_info: DynInfo):
     """Locate a screw constraint in the world frame and measure its travel.
 
-    The screw constraint is the equality i_e of env i_b. Its data follows the layout of kernel_add_dynamic_constraint,
+    The screw constraint is the equality i_eq of env i_b. Its data follows the layout of kernel_add_dynamic_constraint,
     with the type-specific entries:
     [10:13] the unit screw axis, in the frame of link1
     [13:15] (cos, sin) of the direction of (1, p), p being the travel per radian of turn, so that the coupling row
@@ -1826,9 +1826,9 @@ def func_screw_frame(i_b: int, i_e: int, dyn_state: DynState, dyn_info: DynInfo)
     Returns the point of the axis facing the anchor of link2, that anchor, the axis and the travel of link2 along it,
     all in the world frame.
     """
-    i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-    i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
-    eq_data = dyn_info.equalities.eq_data[i_e, i_b]
+    i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+    i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
+    eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
     anchor2_pos = gs.qd_vec3([eq_data[0], eq_data[1], eq_data[2]])
     anchor1_pos = gs.qd_vec3([eq_data[3], eq_data[4], eq_data[5]])
     axis_local = gs.qd_vec3([eq_data[10], eq_data[11], eq_data[12]])
@@ -1941,19 +1941,19 @@ def func_add_dynamic_constraint_rows_batch(
         32 if rigid_config.enable_cooperative_constraint_kernels and rigid_config.enable_joint_limit else 1
     )
     EPS = rigid_info.EPS[None]
-    i_e_start = rigid_info.n_equalities[None]
-    i_e_end = constraint_state.qd_n_equalities[i_b]
-    n_chunks = (i_e_end - i_e_start + BLOCK_DIM - 1) // BLOCK_DIM
+    i_eq_start = rigid_info.n_equalities[None]
+    i_eq_end = constraint_state.qd_n_equalities[i_b]
+    n_chunks = (i_eq_end - i_eq_start + BLOCK_DIM - 1) // BLOCK_DIM
 
     # The number of reserved friction rows sets where they start
     n_friction = 0
     for i_chunk_ in range(n_chunks):
-        i_e = i_e_start + i_chunk_ * BLOCK_DIM + tid
+        i_eq = i_eq_start + i_chunk_ * BLOCK_DIM + tid
         has_friction = False
-        if i_e < i_e_end:
+        if i_eq < i_eq_end:
             has_friction = (
-                dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.SCREW
-                and dyn_info.equalities.eq_data[i_e, i_b][17] > EPS
+                dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.SCREW
+                and dyn_info.equalities.eq_data[i_eq, i_b][17] > EPS
             )
         n_friction_chunk = qd.cast(has_friction, gs.qd_int)
         if qd.static(BLOCK_DIM > 1):
@@ -1962,7 +1962,7 @@ def func_add_dynamic_constraint_rows_batch(
 
     i_row_friction_next = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b] - n_friction
     for i_chunk_ in range(n_chunks):
-        i_e = i_e_start + i_chunk_ * BLOCK_DIM + tid
+        i_eq = i_eq_start + i_chunk_ * BLOCK_DIM + tid
         has_friction = False
         has_limit = False
         point1 = qd.Vector.zero(gs.qd_float, 3)
@@ -1970,10 +1970,10 @@ def func_add_dynamic_constraint_rows_batch(
         axis = qd.Vector.zero(gs.qd_float, 3)
         travel = gs.qd_float(0.0)
         eq_data = qd.Vector.zero(gs.qd_float, 18)
-        if i_e < i_e_end:
-            if dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.SCREW:
-                eq_data = dyn_info.equalities.eq_data[i_e, i_b]
-                point1, point2, axis, travel = func_screw_frame(i_b, i_e, dyn_state, dyn_info)
+        if i_eq < i_eq_end:
+            if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.SCREW:
+                eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
+                point1, point2, axis, travel = func_screw_frame(i_b, i_eq, dyn_state, dyn_info)
                 has_friction = eq_data[17] > EPS
                 has_limit = travel < eq_data[15] or travel > eq_data[16]
         n_friction_incl = qd.cast(has_friction, gs.qd_int)
@@ -1985,8 +1985,8 @@ def func_add_dynamic_constraint_rows_batch(
             n_limit_incl, n_limit_chunk = su.qd_block_scan(n_limit_incl)
 
         if has_friction or has_limit:
-            i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-            i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+            i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+            i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
             I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
             I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
             invweight = dyn_info.links.invweight[I_l1] + dyn_info.links.invweight[I_l2]
@@ -2030,7 +2030,7 @@ def func_add_dynamic_constraint_rows_batch(
                     )
 
                     row_invweight = invweight[1] if is_turn else invweight[0]
-                    sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+                    sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
                     imp, aref = gu.imp_aref(sol_params, pos_delta, jac_qvel[0], pos_delta)
                     diag = qd.max(row_invweight * (1.0 - imp) / imp, EPS)
 
@@ -2192,9 +2192,9 @@ def func_add_frictionloss_constraints(
                         constraint_state.jac_n_dofs[i_row, i_b] = 1
 
         # The dry friction rows of the screw constraints close the block, written by func_add_dynamic_constraint_rows_batch.
-        for i_e in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
-            if dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.SCREW:
-                if dyn_info.equalities.eq_data[i_e, i_b][17] > EPS:
+        for i_eq in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
+            if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.SCREW:
+                if dyn_info.equalities.eq_data[i_eq, i_b][17] > EPS:
                     qd.atomic_add(constraint_state.n_rows[i_b], 1)
                     qd.atomic_add(constraint_state.n_rows_frictionloss[i_b], 1)
 
@@ -2230,7 +2230,7 @@ def kernel_add_dynamic_constraint(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        i_e = constraint_state.qd_n_equalities[i_b]
+        i_eq = constraint_state.qd_n_equalities[i_b]
         anchor = gu.qd_transform_by_trans_quat(
             gs.qd_vec3([anchor_pos[i_b_, 0], anchor_pos[i_b_, 1], anchor_pos[i_b_, 2]]),
             dyn_state.links.pos[i_l_anchor, i_b],
@@ -2244,18 +2244,18 @@ def kernel_add_dynamic_constraint(
         )
         relpose = gu.qd_quat_mul(gu.qd_inv_quat(dyn_state.links.quat[i_l1, i_b]), dyn_state.links.quat[i_l2, i_b])
 
-        dyn_info.equalities.eq_type[i_e, i_b] = eq_type
-        dyn_info.equalities.eq_obj1id[i_e, i_b] = i_l1
-        dyn_info.equalities.eq_obj2id[i_e, i_b] = i_l2
+        dyn_info.equalities.eq_type[i_eq, i_b] = eq_type
+        dyn_info.equalities.eq_obj1id[i_eq, i_b] = i_l1
+        dyn_info.equalities.eq_obj2id[i_eq, i_b] = i_l2
         for i_3 in qd.static(range(3)):
-            dyn_info.equalities.eq_data[i_e, i_b][i_3] = pos2[i_3]
-            dyn_info.equalities.eq_data[i_e, i_b][i_3 + 3] = pos1[i_3]
+            dyn_info.equalities.eq_data[i_eq, i_b][i_3] = pos2[i_3]
+            dyn_info.equalities.eq_data[i_eq, i_b][i_3 + 3] = pos1[i_3]
         for i_4 in qd.static(range(4)):
-            dyn_info.equalities.eq_data[i_e, i_b][i_4 + 6] = relpose[i_4]
+            dyn_info.equalities.eq_data[i_eq, i_b][i_4 + 6] = relpose[i_4]
         for i_t in qd.static(range(8)):
-            dyn_info.equalities.eq_data[i_e, i_b][i_t + 10] = eq_data_tail[i_b_, i_t]
+            dyn_info.equalities.eq_data[i_eq, i_b][i_t + 10] = eq_data_tail[i_b_, i_t]
 
-        dyn_info.equalities.sol_params[i_e, i_b] = qd.Vector(
+        dyn_info.equalities.sol_params[i_eq, i_b] = qd.Vector(
             [2 * rigid_info.substep_dt[None], 1.0, 0.9, 0.95, 0.001, 0.5, 2.0]
         )
 
@@ -2277,10 +2277,10 @@ def kernel_delete_dynamic_constraint(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        for i_e in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
-            i_la = dyn_info.equalities.eq_obj1id[i_e, i_b]
-            i_lb = dyn_info.equalities.eq_obj2id[i_e, i_b]
-            if dyn_info.equalities.eq_type[i_e, i_b] == eq_type and (
+        for i_eq in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
+            i_la = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+            i_lb = dyn_info.equalities.eq_obj2id[i_eq, i_b]
+            if dyn_info.equalities.eq_type[i_eq, i_b] == eq_type and (
                 (i_la == i_l1 and i_lb == i_l2) or (i_la == i_l2 and i_lb == i_l1)
             ):
                 # Nothing else wakes a link held asleep by the deleted constraint (see the hibernation pass of
@@ -2295,15 +2295,15 @@ def kernel_delete_dynamic_constraint(
                             func_wakeup_island(
                                 i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
                             )
-                if i_e < constraint_state.qd_n_equalities[i_b] - 1:
+                if i_eq < constraint_state.qd_n_equalities[i_b] - 1:
                     # Swap-remove must move the whole constraint record, not just its type,
                     # otherwise the surviving slot keeps the deleted constraint's links/data.
-                    j_e = constraint_state.qd_n_equalities[i_b] - 1
-                    dyn_info.equalities.eq_type[i_e, i_b] = dyn_info.equalities.eq_type[j_e, i_b]
-                    dyn_info.equalities.eq_obj1id[i_e, i_b] = dyn_info.equalities.eq_obj1id[j_e, i_b]
-                    dyn_info.equalities.eq_obj2id[i_e, i_b] = dyn_info.equalities.eq_obj2id[j_e, i_b]
-                    dyn_info.equalities.eq_data[i_e, i_b] = dyn_info.equalities.eq_data[j_e, i_b]
-                    dyn_info.equalities.sol_params[i_e, i_b] = dyn_info.equalities.sol_params[j_e, i_b]
+                    j_eq = constraint_state.qd_n_equalities[i_b] - 1
+                    dyn_info.equalities.eq_type[i_eq, i_b] = dyn_info.equalities.eq_type[j_eq, i_b]
+                    dyn_info.equalities.eq_obj1id[i_eq, i_b] = dyn_info.equalities.eq_obj1id[j_eq, i_b]
+                    dyn_info.equalities.eq_obj2id[i_eq, i_b] = dyn_info.equalities.eq_obj2id[j_eq, i_b]
+                    dyn_info.equalities.eq_data[i_eq, i_b] = dyn_info.equalities.eq_data[j_eq, i_b]
+                    dyn_info.equalities.sol_params[i_eq, i_b] = dyn_info.equalities.sol_params[j_eq, i_b]
                 constraint_state.qd_n_equalities[i_b] = constraint_state.qd_n_equalities[i_b] - 1
 
 

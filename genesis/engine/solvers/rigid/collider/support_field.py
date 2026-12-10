@@ -154,10 +154,10 @@ def _kernel_init_support(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_cell in range(n_records):
         i_v_start = tables_vert_start[i_cell // n_geom_cells]
-        for i_k in qd.static(range(2)):
-            i_v = records_vid[i_cell, i_k]
-            support_field_info.support_vid[2 * i_cell + i_k] = i_v
-            support_field_info.support_v[2 * i_cell + i_k] = dyn_info.verts.init_pos[i_v_start + i_v]
+        for k in qd.static(range(2)):
+            i_v = records_vid[i_cell, k]
+            support_field_info.support_vid[2 * i_cell + k] = i_v
+            support_field_info.support_v[2 * i_cell + k] = dyn_info.verts.init_pos[i_v_start + i_v]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_t in range(tables_vert_start.shape[0]):
@@ -267,8 +267,8 @@ def _func_support_mesh(i_g: int, d_mesh: qd.types.vector(3), dyn_info: DynInfo, 
     i_s_start = support_field_info.support_list_start[i_cell]
     i_s_end = support_field_info.support_list_start[i_cell + 1]
     for i_chunk_ in range((i_s_end - i_s_start + 3) // 4):
-        for i_k in qd.static(range(4)):
-            i_s = qd.min(i_s_start + 4 * i_chunk_ + i_k, i_s_end - 1)
+        for k in qd.static(range(4)):
+            i_s = qd.min(i_s_start + 4 * i_chunk_ + k, i_s_end - 1)
             pos = support_field_info.support_v[i_s]
             dot = pos.dot(d_mesh)
             if dot > dot_max:

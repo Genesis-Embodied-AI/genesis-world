@@ -417,17 +417,17 @@ def func_forward_kinematics_link(
 
     pos = W(I_l0, dyn_info.links.pos[I_l], dyn_state.links.pos_bw, BW)
     quat = W(I_l0, dyn_info.links.quat[I_l], dyn_state.links.quat_bw, BW)
-    i_p = dyn_info.links.parent_idx[I_l]
-    if i_p != -1:
+    i_l_parent = dyn_info.links.parent_idx[I_l]
+    if i_l_parent != -1:
         # A root hangs from the fixed root link of another root, whose pose it reads as the setters wrote it while the
         # thread of that root copies it to the link (see root_idx in rigid/data.py)
-        parent_pos = dyn_state.links.pos[i_p, i_b]
-        parent_quat = dyn_state.links.quat[i_p, i_b]
+        parent_pos = dyn_state.links.pos[i_l_parent, i_b]
+        parent_quat = dyn_state.links.quat[i_l_parent, i_b]
         if dyn_info.links.root_idx[I_l] == i_l:
-            I_p = [i_p, i_b] if qd.static(rigid_config.batch_links_info) else i_p
-            i_fr_p = dyn_info.links.fixed_root_idx[I_p]
-            parent_pos = dyn_state.fixed_roots.pos[i_fr_p, i_b]
-            parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_p, i_b], rigid_info.EPS[None])
+            I_l_parent = [i_l_parent, i_b] if qd.static(rigid_config.batch_links_info) else i_l_parent
+            i_fr_parent = dyn_info.links.fixed_root_idx[I_l_parent]
+            parent_pos = dyn_state.fixed_roots.pos[i_fr_parent, i_b]
+            parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
         pos_ = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
         quat_ = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
@@ -721,10 +721,10 @@ def func_forward_velocity_link(
     cvel_ang = W(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
 
     # A root starts at rest, its parent never moving (see root_idx in rigid/data.py)
-    i_p = dyn_info.links.parent_idx[I_l]
-    if i_p != -1 and dyn_info.links.root_idx[I_l] != i_l:
-        cvel_vel = W(I_j0, dyn_state.links.cd_vel[i_p, i_b], dyn_state.links.cd_vel_bw, BW)
-        cvel_ang = W(I_j0, dyn_state.links.cd_ang[i_p, i_b], dyn_state.links.cd_ang_bw, BW)
+    i_l_parent = dyn_info.links.parent_idx[I_l]
+    if i_l_parent != -1 and dyn_info.links.root_idx[I_l] != i_l:
+        cvel_vel = W(I_j0, dyn_state.links.cd_vel[i_l_parent, i_b], dyn_state.links.cd_vel_bw, BW)
+        cvel_ang = W(I_j0, dyn_state.links.cd_ang[i_l_parent, i_b], dyn_state.links.cd_ang_bw, BW)
 
     for i_j_ in range(n_joints):
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
@@ -814,10 +814,10 @@ def func_update_acc_link(
     """
     BW = qd.static(is_backward)
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    i_p = dyn_info.links.parent_idx[I_l]
+    i_l_parent = dyn_info.links.parent_idx[I_l]
 
     # A root accelerates as a link without parent, its parent never moving (see root_idx in rigid/data.py)
-    if i_p == -1 or dyn_info.links.root_idx[I_l] == i_l:
+    if i_l_parent == -1 or dyn_info.links.root_idx[I_l] == i_l:
         i_e = dyn_info.links.entity_idx[I_l]
         dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
         dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -825,11 +825,11 @@ def func_update_acc_link(
             dyn_state.links.cacc_lin[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
             dyn_state.links.cacc_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     else:
-        dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_p, i_b]
-        dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_p, i_b]
+        dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_l_parent, i_b]
+        dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_l_parent, i_b]
         if qd.static(update_cacc):
-            dyn_state.links.cacc_lin[i_l, i_b] = dyn_state.links.cacc_lin[i_p, i_b]
-            dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_p, i_b]
+            dyn_state.links.cacc_lin[i_l, i_b] = dyn_state.links.cacc_lin[i_l_parent, i_b]
+            dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_l_parent, i_b]
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         # cacc = cacc_parent + cdofdot * qvel + cdof * qacc
@@ -1065,32 +1065,32 @@ def func_sweep_links_by_level(
                 is_awake = func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config)
         # From the leaves up, the walk starts past the deepest level, where the entries of the next group begin, and
         # steps back through the level starts
-        i_k_start = groups_level_start[i_group]
-        i_k_end = i_k_start
+        i_l_start = groups_level_start[i_group]
+        i_l_end = i_l_start
         if qd.static(IS_LEAF_TO_ROOT):
-            i_k_end = groups_levels_links_idx.shape[0]
+            i_l_end = groups_levels_links_idx.shape[0]
             if i_group + 1 < groups_n_levels.shape[0]:
-                i_k_end = groups_level_start[i_group + 1]
+                i_l_end = groups_level_start[i_group + 1]
         n_levels = groups_n_levels[i_group]
         if n_levels > 0:
             if qd.static(IS_LEAF_TO_ROOT):
-                i_k_start = rigid_info.roots_levels_links_start[i_k_end - 1]
+                i_l_start = rigid_info.roots_levels_links_start[i_l_end - 1]
             else:
-                i_k_end = groups_levels_links_end[i_k_start]
+                i_l_end = groups_levels_links_end[i_l_start]
         # The envs of a block hold the same group, so every lane of the block walks the same levels and meets every sync
         for i_level_ in range(n_levels):
             # The bound of the next level is read ahead, so its latency overlaps the work on this one
-            i_k_next = i_k_start
+            i_l_next = i_l_start
             if i_level_ + 1 < n_levels:
                 if qd.static(IS_LEAF_TO_ROOT):
-                    i_k_next = rigid_info.roots_levels_links_start[i_k_start - 1]
+                    i_l_next = rigid_info.roots_levels_links_start[i_l_start - 1]
                 else:
-                    i_k_next = groups_levels_links_end[i_k_end]
+                    i_l_next = groups_levels_links_end[i_l_end]
             if is_awake:
-                for i_chunk_ in range((i_k_end - i_k_start + N_LANES_PER_ENV - 1) // N_LANES_PER_ENV):
-                    i_k = i_k_start + i_chunk_ * N_LANES_PER_ENV + i_lane
-                    if i_k < i_k_end:
-                        i_l = groups_levels_links_idx[i_k]
+                for i_chunk_ in range((i_l_end - i_l_start + N_LANES_PER_ENV - 1) // N_LANES_PER_ENV):
+                    i_l_ = i_l_start + i_chunk_ * N_LANES_PER_ENV + i_lane
+                    if i_l_ < i_l_end:
+                        i_l = groups_levels_links_idx[i_l_]
                         if qd.static(sweep_pass == LINK_SWEEP_PASS.FORWARD_KINEMATICS):
                             func_forward_kinematics_link(
                                 i_l,
@@ -1139,11 +1139,11 @@ def func_sweep_links_by_level(
                                     dyn_state.links.cfrc_ang[i_l, i_b] + dyn_state.links.cfrc_ang[j_l, i_b]
                                 )
             if qd.static(IS_LEAF_TO_ROOT):
-                i_k_end = i_k_start
-                i_k_start = i_k_next
+                i_l_end = i_l_start
+                i_l_start = i_l_next
             else:
-                i_k_start = i_k_end
-                i_k_end = i_k_next
+                i_l_start = i_l_end
+                i_l_end = i_l_next
             qd.simt.block.sync()
 
 

@@ -491,24 +491,24 @@ def func_extended_epa(
 
         # Attach the new faces
         attach_flag = GJK.RETURN_CODE.SUCCESS
-        for i_e in range(nedges):
+        for i_edge in range(nedges):
             # Face id of the current face to attach
-            i_f0 = nfaces + i_e
+            i_f0 = nfaces + i_edge
             # Face id of the next face to attach
-            i_f1 = nfaces + (i_e + 1) % nedges
+            i_f1 = nfaces + (i_edge + 1) % nedges
 
-            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_e, i_b]
-            horizon_i_e = gjk_state.polytope_horizon_data.edge_idx[i_e, i_b]
+            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_edge, i_b]
+            horizon_i_edge = gjk_state.polytope_horizon_data.edge_idx[i_edge, i_b]
 
-            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_e]
-            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_e + 1) % 3]
+            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_edge]
+            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_edge + 1) % 3]
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_e] = i_f0
+            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_edge] = i_f0
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            adj_i_f_0 = i_f0 - 1 if (i_e > 0) else nfaces + nedges - 1
+            adj_i_f_0 = i_f0 - 1 if (i_edge > 0) else nfaces + nedges - 1
             adj_i_f_1 = horizon_i_f
             adj_i_f_2 = i_f1
 

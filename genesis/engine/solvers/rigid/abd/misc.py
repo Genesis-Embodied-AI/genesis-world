@@ -1100,8 +1100,8 @@ def kernel_clear_external_force(dyn_state: DynState, rigid_config: qd.template()
 
 
 @qd.func
-def func_list_range_start(ids: qd.Tensor, i_pos_lo: int, i_pos_hi: int, i_b: int):
-    """First index of the ascending id list ids[i_pos_lo:i_pos_hi] of one env when its indices are consecutive, -1
+def func_list_range_start(ids: qd.Tensor, i_item_lo: int, i_item_hi: int, i_b: int):
+    """First index of the ascending id list ids[i_item_lo:i_item_hi] of one env when its indices are consecutive, -1
     otherwise (0 for an empty range).
 
     A sweep over a consecutive range indexes its items directly, see func_list_item. The constraint list ascends by
@@ -1109,18 +1109,18 @@ def func_list_range_start(ids: qd.Tensor, i_pos_lo: int, i_pos_hi: int, i_b: int
     reorders it.
     """
     i_item_start = 0
-    if i_pos_hi > i_pos_lo:
-        i_item_start = ids[i_pos_lo, i_b]
-        if ids[i_pos_hi - 1, i_b] - i_item_start + 1 != i_pos_hi - i_pos_lo:
+    if i_item_hi > i_item_lo:
+        i_item_start = ids[i_item_lo, i_b]
+        if ids[i_item_hi - 1, i_b] - i_item_start + 1 != i_item_hi - i_item_lo:
             i_item_start = -1
     return i_item_start
 
 
 @qd.func
-def func_list_item(ids: qd.Tensor, i_pos: int, i_pos_lo: int, i_item_start: int, i_b: int):
-    """Item at position i_pos of the id list ids[i_pos_lo:...] of one env: an offset from ``i_item_start`` when the
+def func_list_item(ids: qd.Tensor, i_item_: int, i_item_lo: int, i_item_start: int, i_b: int):
+    """Item at position i_item_ of the id list ids[i_item_lo:...] of one env: an offset from ``i_item_start`` when the
     range is consecutive (see func_list_range_start), otherwise the list entry."""
-    i_item = i_item_start + (i_pos - i_pos_lo)
+    i_item = i_item_start + (i_item_ - i_item_lo)
     if i_item_start < 0:
-        i_item = ids[i_pos, i_b]
+        i_item = ids[i_item_, i_b]
     return i_item

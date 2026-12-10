@@ -158,24 +158,24 @@ def func_epa(
             break
 
         # Attach the new faces
-        for i_e in range(nedges):
+        for i_edge in range(nedges):
             # Face id of the current face to attach
-            i_f0 = nfaces + i_e
+            i_f0 = nfaces + i_edge
             # Face id of the next face to attach
-            i_f1 = nfaces + (i_e + 1) % nedges
+            i_f1 = nfaces + (i_edge + 1) % nedges
 
-            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_e, i_b]
-            horizon_i_e = gjk_state.polytope_horizon_data.edge_idx[i_e, i_b]
+            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_edge, i_b]
+            horizon_i_edge = gjk_state.polytope_horizon_data.edge_idx[i_edge, i_b]
 
-            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_e]
-            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_e + 1) % 3]
+            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_edge]
+            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_edge + 1) % 3]
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_e] = i_f0
+            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_edge] = i_f0
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            adj_i_f_0 = i_f0 - 1 if (i_e > 0) else nfaces + nedges - 1
+            adj_i_f_0 = i_f0 - 1 if (i_edge > 0) else nfaces + nedges - 1
             adj_i_f_1 = horizon_i_f
             adj_i_f_2 = i_f1
 
@@ -278,7 +278,7 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
     while top > 0:
         # Pop the top face from the stack
         i_f = gjk_state.polytope_horizon_stack.face_idx[top - 1, i_b]
-        i_e = gjk_state.polytope_horizon_stack.edge_idx[top - 1, i_b]
+        i_edge = gjk_state.polytope_horizon_stack.edge_idx[top - 1, i_b]
         i_v = gjk_state.polytope_faces.verts_idx[i_f, i_b][0]
         v = gjk_state.polytope_verts.mink[i_v, i_b]
         top -= 1
@@ -298,8 +298,8 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
             # times the rounding of the three vertices, doubled to cover the rounding of the products. Both sides are
             # compared squared, the sums of norms bounded by their sums of squares as (a + b)^2 <= 2 (a^2 + b^2) and
             # (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound by at most root twelve.
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_b][i_e]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_b][(i_e + 1) % 3]
+            i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_b][i_edge]
+            i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_b][(i_edge + 1) % 3]
             edge_1 = gjk_state.polytope_verts.mink[i_v1, i_b] - w
             edge_2 = gjk_state.polytope_verts.mink[i_v2, i_b] - w
             supports_norm_sqr = (
@@ -321,22 +321,22 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
 
             # Add the other two or three edges of the face to the stack.
             # The order is important to form a closed loop.
-            for j_e_ in range(0 if is_first else 1, 3):
-                j_e = (i_e + j_e_) % 3
-                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f, i_b][j_e]
+            for j_edge_ in range(0 if is_first else 1, 3):
+                j_edge = (i_edge + j_edge_) % 3
+                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f, i_b][j_edge]
                 adj_face_is_deleted = gjk_state.polytope_faces.map_idx[i_f_adj, i_b] == -2
                 if not adj_face_is_deleted:
                     # Get the related edge id from the adjacent face. Since adjacent faces have different
                     # orientations, we need to use the ending vertex of the edge.
-                    i_v_start = gjk_state.polytope_faces.verts_idx[i_f, i_b][(j_e + 1) % 3]
-                    i_e_adj = func_get_edge_idx(i_b, i_f_adj, i_v_start, gjk_state)
+                    i_v_start = gjk_state.polytope_faces.verts_idx[i_f, i_b][(j_edge + 1) % 3]
+                    i_edge_adj = func_get_edge_idx(i_b, i_f_adj, i_v_start, gjk_state)
 
                     gjk_state.polytope_horizon_stack.face_idx[top, i_b] = i_f_adj
-                    gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = i_e_adj
+                    gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = i_edge_adj
                     top += 1
         else:
             # If not visible, add the edge to the horizon.
-            flag = func_add_edge_to_horizon(i_b, i_f, i_e, gjk_state)
+            flag = func_add_edge_to_horizon(i_b, i_f, i_edge, gjk_state)
             if flag:
                 # If the edges do not form a closed loop, there is an error in the algorithm.
                 break
@@ -347,12 +347,12 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
 
 
 @qd.func
-def func_add_edge_to_horizon(i_b: int, i_f: int, i_e: int, gjk_state: GJKState):
+def func_add_edge_to_horizon(i_b: int, i_f: int, i_edge: int, gjk_state: GJKState):
     """
     Add an edge to the horizon data structure.
     """
     horizon_nedges = gjk_state.polytope.horizon_nedges[i_b]
-    gjk_state.polytope_horizon_data.edge_idx[horizon_nedges, i_b] = i_e
+    gjk_state.polytope_horizon_data.edge_idx[horizon_nedges, i_b] = i_edge
     gjk_state.polytope_horizon_data.face_idx[horizon_nedges, i_b] = i_f
     gjk_state.polytope.horizon_nedges[i_b] += 1
 
@@ -1090,24 +1090,24 @@ def func_safe_epa(
         # Attach the new faces
         # print("Attaching new faces to the polytope")
         attach_flag = RETURN_CODE.SUCCESS
-        for i_e in range(nedges):
+        for i_edge in range(nedges):
             # Face id of the current face to attach
-            i_f0 = nfaces + i_e
+            i_f0 = nfaces + i_edge
             # Face id of the next face to attach
-            i_f1 = nfaces + (i_e + 1) % nedges
+            i_f1 = nfaces + (i_edge + 1) % nedges
 
-            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_e, i_b]
-            horizon_i_e = gjk_state.polytope_horizon_data.edge_idx[i_e, i_b]
+            horizon_i_f = gjk_state.polytope_horizon_data.face_idx[i_edge, i_b]
+            horizon_i_edge = gjk_state.polytope_horizon_data.edge_idx[i_edge, i_b]
 
-            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_e]
-            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_e + 1) % 3]
+            horizon_v1 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][horizon_i_edge]
+            horizon_v2 = gjk_state.polytope_faces.verts_idx[horizon_i_f, i_b][(horizon_i_edge + 1) % 3]
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_e] = i_f0
+            gjk_state.polytope_faces.adj_idx[horizon_i_f, i_b][horizon_i_edge] = i_f0
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
-            adj_i_f_0 = i_f0 - 1 if (i_e > 0) else nfaces + nedges - 1
+            adj_i_f_0 = i_f0 - 1 if (i_edge > 0) else nfaces + nedges - 1
             adj_i_f_1 = horizon_i_f
             adj_i_f_2 = i_f1
 
@@ -1164,17 +1164,17 @@ def func_safe_epa(
             face_v3 = gjk_state.polytope_verts.mink[face_iv3, i_b]
             proj_o, proj_flag = func_project_origin_to_plane(face_v1, face_v2, face_v3, gjk_info)
             _lambda = func_triangle_affine_coords(proj_o, face_v1, face_v2, face_v3)
-            i_e = 1
+            i_edge = 1
             lambda_min = _lambda[0]
             if _lambda[1] < lambda_min:
-                i_e, lambda_min = 2, _lambda[1]
+                i_edge, lambda_min = 2, _lambda[1]
             if _lambda[2] < lambda_min:
-                i_e, lambda_min = 0, _lambda[2]
+                i_edge, lambda_min = 0, _lambda[2]
             is_walking = False
             # A face onto whose plane the origin cannot be projected gives no coordinates to walk by, and only the faces
             # still in the map lie within the bounds of the depth
             if proj_flag == RETURN_CODE.SUCCESS and lambda_min < 0.0:
-                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f_nearest, i_b][i_e]
+                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f_nearest, i_b][i_edge]
                 if gjk_state.polytope_faces.map_idx[i_f_adj, i_b] >= 0:
                     normal_adj = gjk_state.polytope_faces.normal[i_f_adj, i_b]
                     normal_gap = normal_adj - gjk_state.polytope_faces.normal[i_f_nearest, i_b]

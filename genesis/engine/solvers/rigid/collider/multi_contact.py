@@ -901,15 +901,15 @@ def func_clip_polygon(
     if clipping_polygon_nface >= 3:
         # For each edge of the clipping polygon, find the half-plane that is defined by the edge and the normal.
         # The normal of half-plane is perpendicular to the edge and face normal.
-        for i_e in range(clipping_polygon_nface):
-            v1 = gjk_state.contact_faces.vert1[i_e, i_b]
-            v2 = gjk_state.contact_faces.vert1[(i_e + 1) % clipping_polygon_nface, i_b]
-            v3 = gjk_state.contact_faces.vert1[(i_e + 2) % clipping_polygon_nface, i_b]
+        for i_edge in range(clipping_polygon_nface):
+            v1 = gjk_state.contact_faces.vert1[i_edge, i_b]
+            v2 = gjk_state.contact_faces.vert1[(i_edge + 1) % clipping_polygon_nface, i_b]
+            v3 = gjk_state.contact_faces.vert1[(i_edge + 2) % clipping_polygon_nface, i_b]
 
             if clipping_polygon == 2:
-                v1 = gjk_state.contact_faces.vert2[i_e, i_b]
-                v2 = gjk_state.contact_faces.vert2[(i_e + 1) % clipping_polygon_nface, i_b]
-                v3 = gjk_state.contact_faces.vert2[(i_e + 2) % clipping_polygon_nface, i_b]
+                v1 = gjk_state.contact_faces.vert2[i_edge, i_b]
+                v2 = gjk_state.contact_faces.vert2[(i_edge + 1) % clipping_polygon_nface, i_b]
+                v3 = gjk_state.contact_faces.vert2[(i_edge + 2) % clipping_polygon_nface, i_b]
 
             # Plane normal
             res = (v2 - v1).cross(normal)
@@ -919,10 +919,10 @@ def func_clip_polygon(
             if not inside_v3:
                 res = -res
 
-            gjk_state.contact_halfspaces.normal[i_e, i_b] = res
+            gjk_state.contact_halfspaces.normal[i_edge, i_b] = res
 
             # Plane distance
-            gjk_state.contact_halfspaces.dist[i_e, i_b] = v1.dot(res)
+            gjk_state.contact_halfspaces.dist[i_edge, i_b] = v1.dot(res)
 
         # Initialize buffers to store the clipped polygons
         nclipped = gs.qd_ivec2(0, 0)
@@ -939,14 +939,14 @@ def func_clip_polygon(
 
         # For each edge of the clipping polygon, clip the subject polygon against it.
         # Here we use the Sutherland-Hodgman algorithm.
-        for i_e in range(clipping_polygon_nface):
+        for i_edge in range(clipping_polygon_nface):
             # Get the point [a] on the clipping polygon edge,
             # and the normal [n] of the half-plane defined by the edge.
-            a = gjk_state.contact_faces.vert1[i_e, i_b]
+            a = gjk_state.contact_faces.vert1[i_edge, i_b]
             if clipping_polygon == 2:
-                a = gjk_state.contact_faces.vert2[i_e, i_b]
-            n = gjk_state.contact_halfspaces.normal[i_e, i_b]
-            d = gjk_state.contact_halfspaces.dist[i_e, i_b]
+                a = gjk_state.contact_faces.vert2[i_edge, i_b]
+            n = gjk_state.contact_halfspaces.normal[i_edge, i_b]
+            d = gjk_state.contact_halfspaces.dist[i_edge, i_b]
 
             for i_v in range(nclipped[pi]):
                 # Get edge PQ of the subject polygon

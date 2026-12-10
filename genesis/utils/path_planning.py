@@ -416,16 +416,16 @@ class RRT(PathPlanner):
                     )
 
                 # find nearest neighbor
-                nearest_neighbor_idx = -1
+                i_n_nearest = -1
                 nearest_neighbor_dist = gs.qd_float(1e30)
                 for i_n in range(self._rrt_tree_size[i_b]):
                     dist = (self._rrt_node_info.configuration[i_n, i_b] - random_sample).norm_sqr()
                     if dist < nearest_neighbor_dist:
                         nearest_neighbor_dist = dist
-                        nearest_neighbor_idx = i_n
+                        i_n_nearest = i_n
 
                 # steer from nearest neighbor to random sample
-                nearest_config = self._rrt_node_info.configuration[nearest_neighbor_idx, i_b]
+                nearest_config = self._rrt_node_info.configuration[i_n_nearest, i_b]
                 direction = random_sample - nearest_config
                 steer_result = qd.Vector.zero(gs.qd_float, self._entity.n_qs)
                 for i_q in range(self._entity.n_qs):
@@ -437,7 +437,7 @@ class RRT(PathPlanner):
                 if self._rrt_tree_size[i_b] < self._rrt_max_nodes - 1:
                     # add new node
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].configuration = steer_result
-                    self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = nearest_neighbor_idx
+                    self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = i_n_nearest
                     self._rrt_tree_size[i_b] += 1
 
                     # set the steer result and collision check for i_b
@@ -775,7 +775,7 @@ class RRTConnect(PathPlanner):
                         )
 
                 # find nearest neighbor
-                nearest_neighbor_idx = -1
+                i_n_nearest = -1
                 nearest_neighbor_dist = gs.qd_float(1e30)
                 for i_n in range(self._rrt_tree_size[i_b]):
                     if forward_pass:
@@ -789,10 +789,10 @@ class RRTConnect(PathPlanner):
                     dist = (self._rrt_node_info.configuration[i_n, i_b] - random_sample).norm_sqr()
                     if dist < nearest_neighbor_dist:
                         nearest_neighbor_dist = dist
-                        nearest_neighbor_idx = i_n
+                        i_n_nearest = i_n
 
                 # steer from nearest neighbor to random sample
-                nearest_config = self._rrt_node_info.configuration[nearest_neighbor_idx, i_b]
+                nearest_config = self._rrt_node_info.configuration[i_n_nearest, i_b]
                 direction = random_sample - nearest_config
                 steer_result = qd.Vector.zero(gs.qd_float, self._entity.n_qs)
                 for i_q in range(self._entity.n_qs):
@@ -805,9 +805,9 @@ class RRTConnect(PathPlanner):
                     # add new node
                     self._rrt_node_info[self._rrt_tree_size[i_b], i_b].configuration = steer_result
                     if forward_pass:
-                        self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = nearest_neighbor_idx
+                        self._rrt_node_info[self._rrt_tree_size[i_b], i_b].parent_idx = i_n_nearest
                     else:
-                        self._rrt_node_info[self._rrt_tree_size[i_b], i_b].child_idx = nearest_neighbor_idx
+                        self._rrt_node_info[self._rrt_tree_size[i_b], i_b].child_idx = i_n_nearest
                     self._rrt_tree_size[i_b] += 1
 
                     # set the steer result and collision check for i_b

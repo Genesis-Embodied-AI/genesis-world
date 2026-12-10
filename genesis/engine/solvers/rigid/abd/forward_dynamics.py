@@ -196,22 +196,28 @@ def func_crb_fold(
         for i_rev in range(i_l_end - i_l_root):
             i_l = i_l_end - 1 - i_rev
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            i_p = dyn_info.links.parent_idx[I_l]
-            I_p = [i_p, i_b]
+            i_l_parent = dyn_info.links.parent_idx[I_l]
+            I_l_parent = [i_l_parent, i_b]
 
-            if dyn_info.links.root_idx[I_l] == i_l_root and i_p != -1:
+            if dyn_info.links.root_idx[I_l] == i_l_root and i_l_parent != -1:
                 func_add_safe_backward(
-                    I_p, dyn_state.links.crb_inertial[i_l, i_b], dyn_state.links.crb_inertial, is_backward
+                    I_l_parent, dyn_state.links.crb_inertial[i_l, i_b], dyn_state.links.crb_inertial, is_backward
                 )
-                func_add_safe_backward(I_p, dyn_state.links.crb_mass[i_l, i_b], dyn_state.links.crb_mass, is_backward)
-                func_add_safe_backward(I_p, dyn_state.links.crb_pos[i_l, i_b], dyn_state.links.crb_pos, is_backward)
-                func_add_safe_backward(I_p, dyn_state.links.crb_quat[i_l, i_b], dyn_state.links.crb_quat, is_backward)
+                func_add_safe_backward(
+                    I_l_parent, dyn_state.links.crb_mass[i_l, i_b], dyn_state.links.crb_mass, is_backward
+                )
+                func_add_safe_backward(
+                    I_l_parent, dyn_state.links.crb_pos[i_l, i_b], dyn_state.links.crb_pos, is_backward
+                )
+                func_add_safe_backward(
+                    I_l_parent, dyn_state.links.crb_quat[i_l, i_b], dyn_state.links.crb_quat, is_backward
+                )
                 if qd.static(fold_link_force):
                     func_add_safe_backward(
-                        I_p, dyn_state.links.cfrc_vel[i_l, i_b], dyn_state.links.cfrc_vel, is_backward
+                        I_l_parent, dyn_state.links.cfrc_vel[i_l, i_b], dyn_state.links.cfrc_vel, is_backward
                     )
                     func_add_safe_backward(
-                        I_p, dyn_state.links.cfrc_ang[i_l, i_b], dyn_state.links.cfrc_ang, is_backward
+                        I_l_parent, dyn_state.links.cfrc_ang[i_l, i_b], dyn_state.links.cfrc_ang, is_backward
                     )
 
 
@@ -592,19 +598,22 @@ def func_factor_mass_tree_tiled(
                 n_blocks = (n_block_dofs + T - 1) // T
 
                 # Phase 1: copy the reverse-indexed symmetric M block (+ implicit damping) into the scratch workspace.
-                # mass_mat stores the lower triangle of M, so M[ri_, rj_] with ri_ <= rj_ is read from M[rj_, ri_].
+                # mass_mat stores the lower triangle of M, so M[i_d_rev_, j_d_rev_] with i_d_rev_ <= j_d_rev_ is read
+                # from M[j_d_rev_, i_d_rev_].
                 for i_chunk_ in range((n_block_dofs + T - 1) // T):
                     i_d_ = i_chunk_ * T + tid
                     if i_d_ < n_block_dofs:
-                        ri_ = n_block_dofs - 1 - i_d_
+                        i_d_rev_ = n_block_dofs - 1 - i_d_
                         for j_d_ in range(i_d_ + 1):
-                            rj_ = n_block_dofs - 1 - j_d_  # i_d_ >= j_d_  =>  ri_ <= rj_
-                            m = rigid_info.mass_mat[i_d_start + rj_, i_d_start + ri_, i_b]
+                            # i_d_ >= j_d_  =>  i_d_rev_ <= j_d_rev_
+                            j_d_rev_ = n_block_dofs - 1 - j_d_
+                            m = rigid_info.mass_mat[i_d_start + j_d_rev_, i_d_start + i_d_rev_, i_b]
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + j_d_] = m
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + j_d_, i_d_start + i_d_] = m
                         if qd.static(implicit_damping):
-                            # Reverse-diagonal slot i_d_ holds M[ri_, ri_]; damping/act_bias index the original DOF.
-                            i_d = i_d_start + ri_
+                            # Reverse-diagonal slot i_d_ holds M[i_d_rev_, i_d_rev_]. Damping/act_bias index the
+                            # original DOF.
+                            i_d = i_d_start + i_d_rev_
                             I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                             rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_] = (
                                 rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_, i_d_start + i_d_]
@@ -668,17 +677,18 @@ def func_factor_mass_tree_tiled(
                     i_pair = i_chunk_ * T + tid
                     if i_pair < n_strict_lower:
                         i_d_, j_d_ = func_linear_to_lower_tri(i_pair, strict=True)
-                        ri_ = n_block_dofs - 1 - i_d_
-                        rj_ = n_block_dofs - 1 - j_d_  # i_d_ > j_d_  =>  rj_ > ri_  (a lower G_rev entry)
-                        g_num = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + rj_, i_d_start + ri_]
-                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + ri_, i_d_start + ri_]
+                        i_d_rev_ = n_block_dofs - 1 - i_d_
+                        # i_d_ > j_d_  =>  j_d_rev_ > i_d_rev_  (a lower G_rev entry)
+                        j_d_rev_ = n_block_dofs - 1 - j_d_
+                        g_num = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + j_d_rev_, i_d_start + i_d_rev_]
+                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = g_num / g_den
 
                 for i_chunk_ in range((n_block_dofs + T - 1) // T):
                     i_d_ = i_chunk_ * T + tid
                     if i_d_ < n_block_dofs:
-                        ri_ = n_block_dofs - 1 - i_d_
-                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + ri_, i_d_start + ri_]
+                        i_d_rev_ = n_block_dofs - 1 - i_d_
+                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
                         rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (g_den * g_den)
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()

@@ -883,8 +883,8 @@ class RasterizerContext(BuildableMixin):
                 # One node per element, holding one instance per rendered environment of the unit mesh it stretches
                 colors = None if isinstance(shape.color, tuple) else tensor_to_array(shape.color).tolist()
                 envs_mask = self._get_envs_mask(shape_nodes)
-                for i_e, element_T in enumerate(nodes_T):
-                    color = shape.color if colors is None else tuple(colors[i_e])
+                for i_el, element_T in enumerate(nodes_T):
+                    color = shape.color if colors is None else tuple(colors[i_el])
                     mesh = mu.create_cylinder(radius=1.0, height=1.0, sections=12, color=color)
                     mesh.apply_translation((0.0, 0.0, 0.5))
                     mesh_node = pyrender.Mesh.from_trimesh(mesh, poses=element_T, is_marker=True, envs=envs_mask)

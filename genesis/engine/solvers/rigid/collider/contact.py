@@ -1072,7 +1072,7 @@ def func_contact_is_after(i_b: int, i_x: int, i_y: int, collider_state: Collider
     """
     # Sort key of each contact, compared lexicographically, in two stages read one after the other
     keys = qd.Matrix.zero(gs.qd_float, 2, 3)
-    for i_k, i_c in qd.static(enumerate((i_x, i_y))):
+    for k, i_c in qd.static(enumerate((i_x, i_y))):
         key = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(order == CONTACT_ORDER.LINK_PAIR):
             i_la = collider_state.contact_data.link_a[i_c, i_b]
@@ -1089,7 +1089,7 @@ def func_contact_is_after(i_b: int, i_x: int, i_y: int, collider_state: Collider
                 i_c,
             )
         for i_3 in qd.static(range(3)):
-            keys[i_k, i_3] = key[i_3]
+            keys[k, i_3] = key[i_3]
     is_after = False
     is_tied = True
     for i_3 in qd.static(range(3)):
@@ -1102,13 +1102,13 @@ def func_contact_is_after(i_b: int, i_x: int, i_y: int, collider_state: Collider
     if qd.static(order == CONTACT_ORDER.INTRINSIC):
         if is_tied:
             keys_tail = qd.Matrix.zero(gs.qd_float, 2, 7)
-            for i_k, i_c in qd.static(enumerate((i_x, i_y))):
+            for k, i_c in qd.static(enumerate((i_x, i_y))):
                 pos = collider_state.contact_data.pos[i_c, i_b]
                 normal = collider_state.contact_data.normal[i_c, i_b]
-                keys_tail[i_k, 0] = collider_state.contact_data.penetration[i_c, i_b]
+                keys_tail[k, 0] = collider_state.contact_data.penetration[i_c, i_b]
                 for i_3 in qd.static(range(3)):
-                    keys_tail[i_k, 1 + i_3] = pos[i_3]
-                    keys_tail[i_k, 4 + i_3] = normal[i_3]
+                    keys_tail[k, 1 + i_3] = pos[i_3]
+                    keys_tail[k, 4 + i_3] = normal[i_3]
             for i_7 in qd.static(range(7)):
                 if is_tied:
                     if keys_tail[0, i_7] > keys_tail[1, i_7]:
@@ -1498,33 +1498,33 @@ def func_contact_support_hull(
         if not is_converged and n_kept > 2:
             poss = qd.Matrix.zero(gs.qd_float, 5, 2)
             losses = qd.Vector.zero(gs.qd_float, 3)
-            for i_k in qd.static(range(5)):
-                pos = func_contact_hull_vertex_pos(i_b, i_cb_start, i_k - 2, n_kept, collider_state)
-                poss[i_k, 0], poss[i_k, 1] = pos[0], pos[1]
-            for i_k in qd.static(range(3)):
-                dir_in = qd.Vector([poss[i_k + 1, 0] - poss[i_k, 0], poss[i_k + 1, 1] - poss[i_k, 1]])
-                dir_out = qd.Vector([poss[i_k + 2, 0] - poss[i_k + 1, 0], poss[i_k + 2, 1] - poss[i_k + 1, 1]])
-                losses[i_k] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
-            for i_k in qd.static(range(4)):
-                poss[i_k, 0], poss[i_k, 1] = poss[i_k + 1, 0], poss[i_k + 1, 1]
+            for k in qd.static(range(5)):
+                pos = func_contact_hull_vertex_pos(i_b, i_cb_start, k - 2, n_kept, collider_state)
+                poss[k, 0], poss[k, 1] = pos[0], pos[1]
+            for k in qd.static(range(3)):
+                dir_in = qd.Vector([poss[k + 1, 0] - poss[k, 0], poss[k + 1, 1] - poss[k, 1]])
+                dir_out = qd.Vector([poss[k + 2, 0] - poss[k + 1, 0], poss[k + 2, 1] - poss[k + 1, 1]])
+                losses[k] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
+            for k in qd.static(range(4)):
+                poss[k, 0], poss[k, 1] = poss[k + 1, 0], poss[k + 1, 1]
             for i_h in range(n_kept):
                 dir_in = qd.Vector([poss[1, 0] - poss[0, 0], poss[1, 1] - poss[0, 1]])
                 dir_out = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
                 is_between = dir_in.dot(dir_out) > 0.0
                 is_vertex_collinear = losses[1] <= rounding * (dir_in.norm() + dir_out.norm())
                 is_least = True
-                for i_k in qd.static((0, 2)):
+                for k in qd.static((0, 2)):
                     # Removal eligibility takes precedence over positional tie-breaking.
-                    is_tie = qd.abs(losses[1] - losses[i_k]) <= area_rounding
-                    is_tie = is_tie and ((losses[1] <= area_tol) == (losses[i_k] <= area_tol))
-                    is_before = poss[1, 0] < poss[i_k, 0] or (poss[1, 0] <= poss[i_k, 0] and poss[1, 1] < poss[i_k, 1])
-                    is_least = is_least and ((not is_tie and losses[1] < losses[i_k]) or (is_tie and is_before))
+                    is_tie = qd.abs(losses[1] - losses[k]) <= area_rounding
+                    is_tie = is_tie and ((losses[1] <= area_tol) == (losses[k] <= area_tol))
+                    is_before = poss[1, 0] < poss[k, 0] or (poss[1, 0] <= poss[k, 0] and poss[1, 1] < poss[k, 1])
+                    is_least = is_least and ((not is_tie and losses[1] < losses[k]) or (is_tie and is_before))
                 if is_between and is_least and (is_vertex_collinear or losses[1] <= area_tol):
                     i_cb = collider_state.contact_hull_stack[i_cb_start + i_h, i_b]
                     collider_state.contact_hull_stack[i_cb_start + i_h, i_b] = -1 - i_cb
                 pos_last = func_contact_hull_vertex_pos(i_b, i_cb_start, i_h + 3, n_kept, collider_state)
-                for i_k in qd.static(range(3)):
-                    poss[i_k, 0], poss[i_k, 1] = poss[i_k + 1, 0], poss[i_k + 1, 1]
+                for k in qd.static(range(3)):
+                    poss[k, 0], poss[k, 1] = poss[k + 1, 0], poss[k + 1, 1]
                 poss[3, 0], poss[3, 1] = pos_last[0], pos_last[1]
                 losses[0], losses[1] = losses[1], losses[2]
                 dir_in = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
@@ -1910,11 +1910,13 @@ def func_clamp_prune_contacts_coop(
                     if i_step == 0:
                         slot_mask = (2 << i_level) - 1
                     # The lower slot of each pair has the bit of the pair distance cleared, so that the threads take
-                    # the pairs directly by inserting a cleared bit at that position into their pair index
+                    # the pairs directly by inserting a cleared bit at that position into their comparator index
                     i_bit_pair = i_level - i_step
                     for i_chunk_ in range(((1 << (n_level - 1)) + _K * _W - 1) // (_K * _W)):
-                        i_pair = i_chunk_ * _K * _W + i_thread
-                        i_c_ = ((i_pair >> i_bit_pair) << (i_bit_pair + 1)) | (i_pair & ((1 << i_bit_pair) - 1))
+                        i_comparator = i_chunk_ * _K * _W + i_thread
+                        i_c_ = ((i_comparator >> i_bit_pair) << (i_bit_pair + 1)) | (
+                            i_comparator & ((1 << i_bit_pair) - 1)
+                        )
                         j_c_ = i_c_ ^ slot_mask
                         if j_c_ < n_live:
                             i_c = 0

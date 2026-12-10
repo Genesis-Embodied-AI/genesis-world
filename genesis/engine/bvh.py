@@ -523,23 +523,23 @@ def func_build_bvh(
             shift = 8 * i_pass
             for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
                 i_h = i_t * n_sort_chunks + i_c
-                for i_d in range(256):
-                    bvh_state.sort_hist[i_h, i_d] = 0
+                for i_digit in range(256):
+                    bvh_state.sort_hist[i_h, i_digit] = 0
                 for i_a in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
                     key = qd.u64(0)
                     if qd.static(i_pass % 2 == 0):
                         key = bvh_state.leaves_keys[i_t * n_leaves + i_a]
                     else:
                         key = bvh_state.keys_scratch[i_t * n_leaves + i_a]
-                    digit = qd.i32((key >> shift) & qd.u64(0xFF))
-                    bvh_state.sort_hist[i_h, digit] = bvh_state.sort_hist[i_h, digit] + 1
+                    i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
+                    bvh_state.sort_hist[i_h, i_digit] = bvh_state.sort_hist[i_h, i_digit] + 1
             for i_t in range(n_trees):
                 total = 0
-                for i_d in range(256):
+                for i_digit in range(256):
                     for i_c in range(n_sort_chunks):
                         i_h = i_t * n_sort_chunks + i_c
-                        count = bvh_state.sort_hist[i_h, i_d]
-                        bvh_state.sort_hist[i_h, i_d] = total
+                        count = bvh_state.sort_hist[i_h, i_digit]
+                        bvh_state.sort_hist[i_h, i_digit] = total
                         total += count
             for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
                 i_h = i_t * n_sort_chunks + i_c
@@ -549,9 +549,9 @@ def func_build_bvh(
                         key = bvh_state.leaves_keys[i_t * n_leaves + i_a]
                     else:
                         key = bvh_state.keys_scratch[i_t * n_leaves + i_a]
-                    digit = qd.i32((key >> shift) & qd.u64(0xFF))
-                    slot = bvh_state.sort_hist[i_h, digit]
-                    bvh_state.sort_hist[i_h, digit] = slot + 1
+                    i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
+                    slot = bvh_state.sort_hist[i_h, i_digit]
+                    bvh_state.sort_hist[i_h, i_digit] = slot + 1
                     if qd.static(i_pass % 2 == 0):
                         bvh_state.keys_scratch[i_t * n_leaves + slot] = key
                     else:

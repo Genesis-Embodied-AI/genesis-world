@@ -870,10 +870,10 @@ def func_gjk_subdistance(i_b: int, n: int, gjk_state: GJKState, gjk_info: GJKInf
             # Iterate through 3 edges of the triangle
             num_iter = 3
 
-        for i_e in range(num_iter):
-            i_s1, i_s2 = i_e, (i_e + 1) % 3
-            if i_e >= 3:
-                i_s1, i_s2 = i_e - 3, 3
+        for i_edge in range(num_iter):
+            i_s1, i_s2 = i_edge, (i_edge + 1) % 3
+            if i_edge >= 3:
+                i_s1, i_s2 = i_edge - 3, 3
 
             _lambda1d = func_gjk_subdistance_1d(i_b, i_s1, i_s2, gjk_state)
 

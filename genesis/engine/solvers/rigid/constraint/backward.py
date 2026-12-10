@@ -786,16 +786,16 @@ def kernel_manual_add_equality_constraints_bw(
         # Equality is the first constraint group; row counter starts at 0.
         i_row_next = gs.qd_int(0)
 
-        for i_e in range(constraint_state.qd_n_equalities[i_b]):
-            if dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.JOINT:
+        for i_eq in range(constraint_state.qd_n_equalities[i_b]):
+            if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
                 i_row = i_row_next
                 i_row_next = i_row_next + 1
 
                 # ---- Replay forward intermediates ----
                 I_joint1 = (
-                    [dyn_info.equalities.eq_obj1id[i_e, i_b], i_b]
+                    [dyn_info.equalities.eq_obj1id[i_eq, i_b], i_b]
                     if qd.static(rigid_config.batch_joints_info)
-                    else dyn_info.equalities.eq_obj1id[i_e, i_b]
+                    else dyn_info.equalities.eq_obj1id[i_eq, i_b]
                 )
                 i_qpos1 = dyn_info.joints.q_start[I_joint1]
                 i_dof1 = dyn_info.joints.dof_start[I_joint1]
@@ -803,7 +803,7 @@ def kernel_manual_add_equality_constraints_bw(
 
                 pos1 = rigid_info.qpos[i_qpos1, i_b]
                 ref1 = rigid_info.qpos0[i_qpos1, i_b]
-                i_joint2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                i_joint2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
                 i_qpos2 = -1
                 i_dof2 = -1
                 diff = gs.qd_float(0.0)
@@ -813,11 +813,11 @@ def kernel_manual_add_equality_constraints_bw(
                     i_dof2 = dyn_info.joints.dof_start[I_joint2]
                     diff = rigid_info.qpos[i_qpos2, i_b] - rigid_info.qpos0[i_qpos2, i_b]
 
-                a0 = dyn_info.equalities.eq_data[i_e, i_b][0]
-                a1 = dyn_info.equalities.eq_data[i_e, i_b][1]
-                a2 = dyn_info.equalities.eq_data[i_e, i_b][2]
-                a3 = dyn_info.equalities.eq_data[i_e, i_b][3]
-                a4 = dyn_info.equalities.eq_data[i_e, i_b][4]
+                a0 = dyn_info.equalities.eq_data[i_eq, i_b][0]
+                a1 = dyn_info.equalities.eq_data[i_eq, i_b][1]
+                a2 = dyn_info.equalities.eq_data[i_eq, i_b][2]
+                a3 = dyn_info.equalities.eq_data[i_eq, i_b][3]
+                a4 = dyn_info.equalities.eq_data[i_eq, i_b][4]
 
                 diff2 = diff * diff
                 diff3 = diff2 * diff
@@ -839,7 +839,7 @@ def kernel_manual_add_equality_constraints_bw(
                     jac_qvel = jac_qvel + jac2 * vel2
                     invweight = invweight + dyn_info.dofs.invweight[I_dof2]
 
-                sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+                sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
                 imp, b_coef, k_coef, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, pos)
                 width = sol_params[4]
 
@@ -887,7 +887,7 @@ def kernel_manual_add_equality_constraints_bw(
                     dyn_state.dofs.vel.grad[i_dof2, i_b] += dL_d_jac_qvel * jac2
                     # qpos2 enters via pos (d_pos/d_pos2 = -deriv) and deriv (d_deriv/d_diff).
                     rigid_info.qpos.grad[i_qpos2, i_b] += dL_d_pos * (-deriv) + dL_d_deriv * d_deriv_d_diff
-            elif dyn_info.equalities.eq_type[i_e, i_b] == gs.EQUALITY_TYPE.CONNECT:
+            elif dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.CONNECT:
                 # ----------------------------------------------------------
                 # CONNECT: 3 rows pin global_anchor1 == global_anchor2.
                 #
@@ -907,20 +907,20 @@ def kernel_manual_add_equality_constraints_bw(
                 #   stored aref[i_row] = aref - jdotv[i_3], jdotv = jdotv1 - jdotv2 (func_equality_jdotv)
                 #   diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
                 # ----------------------------------------------------------
-                i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-                i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+                i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
                 I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
                 I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
 
                 anchor1_local = gs.qd_vec3(
-                    dyn_info.equalities.eq_data[i_e, i_b][0],
-                    dyn_info.equalities.eq_data[i_e, i_b][1],
-                    dyn_info.equalities.eq_data[i_e, i_b][2],
+                    dyn_info.equalities.eq_data[i_eq, i_b][0],
+                    dyn_info.equalities.eq_data[i_eq, i_b][1],
+                    dyn_info.equalities.eq_data[i_eq, i_b][2],
                 )
                 anchor2_local = gs.qd_vec3(
-                    dyn_info.equalities.eq_data[i_e, i_b][3],
-                    dyn_info.equalities.eq_data[i_e, i_b][4],
-                    dyn_info.equalities.eq_data[i_e, i_b][5],
+                    dyn_info.equalities.eq_data[i_eq, i_b][3],
+                    dyn_info.equalities.eq_data[i_eq, i_b][4],
+                    dyn_info.equalities.eq_data[i_eq, i_b][5],
                 )
 
                 quat1 = dyn_state.links.quat[i_l1, i_b]
@@ -934,7 +934,7 @@ def kernel_manual_add_equality_constraints_bw(
 
                 invweight = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
 
-                sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+                sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
                 imp, b_coef, k_coef, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -penetration)
                 width = sol_params[4]
 
@@ -1069,33 +1069,33 @@ def kernel_manual_add_equality_constraints_bw(
                 #   quat3_d = qd_quat_mul(quat2_d, q)
                 #   jac[i_row+3+i_3, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
                 # ----------------------------------------------------------
-                i_l1 = dyn_info.equalities.eq_obj1id[i_e, i_b]
-                i_l2 = dyn_info.equalities.eq_obj2id[i_e, i_b]
+                i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+                i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
                 I_l1 = [i_l1, i_b] if qd.static(rigid_config.batch_links_info) else i_l1
                 I_l2 = [i_l2, i_b] if qd.static(rigid_config.batch_links_info) else i_l2
 
                 # WELD eq_data layout (per forward comment):
                 # [0:3] anchor2 (local), [3:6] anchor1 (local), [6:10] relpose, [10] torquescale
                 anchor1_local = gs.qd_vec3(
-                    dyn_info.equalities.eq_data[i_e, i_b][3],
-                    dyn_info.equalities.eq_data[i_e, i_b][4],
-                    dyn_info.equalities.eq_data[i_e, i_b][5],
+                    dyn_info.equalities.eq_data[i_eq, i_b][3],
+                    dyn_info.equalities.eq_data[i_eq, i_b][4],
+                    dyn_info.equalities.eq_data[i_eq, i_b][5],
                 )
                 anchor2_local = gs.qd_vec3(
-                    dyn_info.equalities.eq_data[i_e, i_b][0],
-                    dyn_info.equalities.eq_data[i_e, i_b][1],
-                    dyn_info.equalities.eq_data[i_e, i_b][2],
+                    dyn_info.equalities.eq_data[i_eq, i_b][0],
+                    dyn_info.equalities.eq_data[i_eq, i_b][1],
+                    dyn_info.equalities.eq_data[i_eq, i_b][2],
                 )
                 relpose = qd.Vector(
                     [
-                        dyn_info.equalities.eq_data[i_e, i_b][6],
-                        dyn_info.equalities.eq_data[i_e, i_b][7],
-                        dyn_info.equalities.eq_data[i_e, i_b][8],
-                        dyn_info.equalities.eq_data[i_e, i_b][9],
+                        dyn_info.equalities.eq_data[i_eq, i_b][6],
+                        dyn_info.equalities.eq_data[i_eq, i_b][7],
+                        dyn_info.equalities.eq_data[i_eq, i_b][8],
+                        dyn_info.equalities.eq_data[i_eq, i_b][9],
                     ],
                     dt=gs.qd_float,
                 )
-                torquescale = dyn_info.equalities.eq_data[i_e, i_b][10]
+                torquescale = dyn_info.equalities.eq_data[i_eq, i_b][10]
 
                 quat_body1 = dyn_state.links.quat[i_l1, i_b]
                 quat_body2 = dyn_state.links.quat[i_l2, i_b]
@@ -1123,7 +1123,7 @@ def kernel_manual_add_equality_constraints_bw(
                 invweight_pos = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
                 invweight_rot = dyn_info.links.invweight[I_l1][1] + dyn_info.links.invweight[I_l2][1]
 
-                sol_params = dyn_info.equalities.sol_params[i_e, i_b]
+                sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
                 imp, b_coef, k_coef, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -pos_imp)
                 width = sol_params[4]
 

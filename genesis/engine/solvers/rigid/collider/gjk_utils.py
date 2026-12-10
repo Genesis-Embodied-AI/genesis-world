@@ -32,15 +32,15 @@ def func_ray_triangle_intersection(
 
     # Signed volumes of the tetrahedrons formed by the ray and triangle edges
     vols = gs.qd_vec3(0.0, 0.0, 0.0)
-    for i_e in range(3):
+    for i_edge in range(3):
         v1, v2 = gs.qd_vec3(0.0, 0.0, 0.0), gs.qd_vec3(0.0, 0.0, 0.0)
-        if i_e == 0:
+        if i_edge == 0:
             v1, v2 = tri_v1 - ray_v1, tri_v2 - ray_v1
-        if i_e == 1:
+        if i_edge == 1:
             v1, v2 = tri_v2 - ray_v1, tri_v3 - ray_v1
-        elif i_e == 2:
+        elif i_edge == 2:
             v1, v2 = tri_v3 - ray_v1, tri_v1 - ray_v1
-        vols[i_e] = func_det3(v1, v2, ray)
+        vols[i_edge] = func_det3(v1, v2, ray)
 
     return (vols >= 0.0).all() or (vols <= 0.0).all()
 

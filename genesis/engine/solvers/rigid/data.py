@@ -89,9 +89,9 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     trees_n_dofs: qd.Tensor = field(int, shape=(TREES,))
     links_tree_idx: qd.Tensor = field(int, shape=(LINKS,))
     # The links of every tree level by level, for the level sweep (see func_sweep_links_by_level). The levels of tree
-    # i_t start at entry trees_level_start[i_t] and number trees_n_levels[i_t], and the level of entry i_k ends before
-    # entry trees_levels_links_end[i_k]. The root tables list the links of every root the same way, the level of entry
-    # i_k starting at entry roots_levels_links_start[i_k].
+    # i_t start at entry trees_level_start[i_t] and number trees_n_levels[i_t], and the level of entry i_l_ ends before
+    # entry trees_levels_links_end[i_l_]. The root tables list the links of every root the same way, the level of entry
+    # i_l_ starting at entry roots_levels_links_start[i_l_].
     trees_level_start: qd.Tensor = field(int, shape=(TREES,), labels=LEVEL_SWEEP)
     trees_n_levels: qd.Tensor = field(int, shape=(TREES,), labels=LEVEL_SWEEP)
     trees_levels_links_idx: qd.Tensor = field(int, shape=(TREES_LEVELS_LINKS,), labels=LEVEL_SWEEP)

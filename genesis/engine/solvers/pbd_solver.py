@@ -602,18 +602,18 @@ def kernel_apply_external_force(
 def kernel_solve_stretch(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.template()):
     """Project the stretch constraints of the edges on the particles, the given number of times."""
     for _ in qd.static(range(pbd_config.n_stretch_iterations)):
-        for i_e, i_b in qd.ndrange(
+        for i_edge, i_b in qd.ndrange(
             pbd_info.edges.len_rest.shape[0],
             pbd_state.particles.pos.shape[1],
             axes=qd.static(eoa(pbd_state.particles.pos)),
         ):
-            i_v1, i_v2 = pbd_info.edges.particles_idx[i_e]
+            i_v1, i_v2 = pbd_info.edges.particles_idx[i_edge]
             w1 = pbd_state.particles.is_free[i_v1, i_b] / pbd_info.particles.mass[i_v1]
             w2 = pbd_state.particles.is_free[i_v2, i_b] / pbd_info.particles.mass[i_v2]
             n = pbd_state.particles.pos[i_v1, i_b] - pbd_state.particles.pos[i_v2, i_b]
-            C = n.norm() - pbd_info.edges.len_rest[i_e]
-            alpha = pbd_info.edges.stretch_compliance[i_e] / pbd_info.substep_dt_sq[None]
-            dp = -C / (w1 + w2 + alpha) * n / n.norm(pbd_info.EPS[None]) * pbd_info.edges.stretch_relaxation[i_e]
+            C = n.norm() - pbd_info.edges.len_rest[i_edge]
+            alpha = pbd_info.edges.stretch_compliance[i_edge] / pbd_info.substep_dt_sq[None]
+            dp = -C / (w1 + w2 + alpha) * n / n.norm(pbd_info.EPS[None]) * pbd_info.edges.stretch_relaxation[i_edge]
             qd.atomic_add(pbd_state.particles.dpos[i_v1, i_b], dp * w1)
             qd.atomic_add(pbd_state.particles.dpos[i_v2, i_b], -dp * w2)
         func_apply_topology_dpos(pbd_state, pbd_info)
@@ -1026,7 +1026,7 @@ def kernel_add_particles(
 
 @qd.kernel(fastcache=True)
 def kernel_add_edges(
-    i_e_start: int,
+    i_edge_start: int,
     i_p_start: int,
     stretch_compliance: float,
     stretch_relaxation: float,
@@ -1034,12 +1034,12 @@ def kernel_add_edges(
     edges_len_rest: qd.types.ndarray(),
     pbd_info: PBDInfo,
 ):
-    for i_e_ in range(edges.shape[0]):
-        i_e = i_e_ + i_e_start
-        pbd_info.edges.stretch_compliance[i_e] = stretch_compliance
-        pbd_info.edges.stretch_relaxation[i_e] = stretch_relaxation
-        pbd_info.edges.len_rest[i_e] = edges_len_rest[i_e_]
-        pbd_info.edges.particles_idx[i_e] = qd.Vector([edges[i_e_, 0], edges[i_e_, 1]]) + i_p_start
+    for i_edge_ in range(edges.shape[0]):
+        i_edge = i_edge_ + i_edge_start
+        pbd_info.edges.stretch_compliance[i_edge] = stretch_compliance
+        pbd_info.edges.stretch_relaxation[i_edge] = stretch_relaxation
+        pbd_info.edges.len_rest[i_edge] = edges_len_rest[i_edge_]
+        pbd_info.edges.particles_idx[i_edge] = qd.Vector([edges[i_edge_, 0], edges[i_edge_, 1]]) + i_p_start
 
 
 @qd.kernel(fastcache=True)

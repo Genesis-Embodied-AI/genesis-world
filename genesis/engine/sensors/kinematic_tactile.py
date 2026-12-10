@@ -460,9 +460,9 @@ def _kernel_contact_depth_probe(
 
         # Inactive filler probe (probe_radius == 0): reads zero depth (which contact-probe interprets as no contact).
         if probe_radii[i_p] <= gs.qd_float(0.0):
-            cache_idx = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
-            output_gt[cache_idx, i_b] = gs.qd_float(0.0)
-            output_measured[cache_idx, i_b] = gs.qd_float(0.0)
+            i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
+            output_gt[i_cache, i_b] = gs.qd_float(0.0)
+            output_measured[i_cache, i_b] = gs.qd_float(0.0)
             continue
 
         probe_pos_local = qd.Vector(
@@ -495,9 +495,9 @@ def _kernel_contact_depth_probe(
             sdf_info,
         )
         max_penetration_m = max_penetration_m * probe_gains[i_b, i_p]  # gain on measured branch only
-        cache_idx = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
-        output_gt[cache_idx, i_b] = max_penetration_gt
-        output_measured[cache_idx, i_b] = max_penetration_m
+        i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
+        output_gt[i_cache, i_b] = max_penetration_gt
+        output_measured[i_cache, i_b] = max_penetration_m
 
 
 # ============================ Raycast / BVH contact-depth path ============================
@@ -563,9 +563,9 @@ def _kernel_contact_depth_probe_bvh(
         i_s = probe_sensor_idx[i_p]
 
         if probe_radii[i_p] <= gs.qd_float(0.0):
-            cache_idx = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
-            output_gt[cache_idx, i_b] = gs.qd_float(0.0)
-            output_measured[cache_idx, i_b] = gs.qd_float(0.0)
+            i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
+            output_gt[i_cache, i_b] = gs.qd_float(0.0)
+            output_measured[i_cache, i_b] = gs.qd_float(0.0)
             continue
 
         probe_pos_local = qd.Vector(
@@ -592,9 +592,9 @@ def _kernel_contact_depth_probe_bvh(
         max_penetration_gt = qd.max(0.0, probe_radius - signed_dist)
         max_penetration_m = qd.max(0.0, probe_radius_m - signed_dist)
         max_penetration_m = max_penetration_m * probe_gains[i_b, i_p]
-        cache_idx = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
-        output_gt[cache_idx, i_b] = max_penetration_gt
-        output_measured[cache_idx, i_b] = max_penetration_m
+        i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
+        output_gt[i_cache, i_b] = max_penetration_gt
+        output_measured[i_cache, i_b] = max_penetration_m
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
