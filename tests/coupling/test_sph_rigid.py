@@ -14,7 +14,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_liquid_removal_inside_bodies(n_envs):
+def test_liquid_removal_inside_entities(n_envs):
     PARTICLE_SIZE = 0.02
     BALL_RADIUS = 0.06
     BOX_SIZE = (0.1, 0.1, 0.04)
@@ -46,7 +46,7 @@ def test_liquid_removal_inside_bodies(n_envs):
     )
     scene.build(n_envs=n_envs)
 
-    # The liquid sampled inside the rigid bodies, or within half a particle size of their surface where liquid rests
+    # The liquid sampled inside the rigid entities, or within half a particle size of their surface where liquid rests
     # against a wall, is removed at build. The ball is a mesh inscribed in its sphere, whose faces lie up to their
     # sagitta inside it, so a particle that close to the inflated sphere may lie on either side of the inflated mesh.
     offset = 0.5 * PARTICLE_SIZE
