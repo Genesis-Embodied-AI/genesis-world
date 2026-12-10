@@ -20,7 +20,7 @@ NT_VEC_SLOTS = Size("nt_vec_slots")
 JAC_DOFS = Size("jac_dofs")
 # Lanes of the cooperative noslip sweep, one without it (see noslip_MinvJT)
 NOSLIP_LANES = Size("noslip_lanes")
-# Size classes of the work-lists of the tiled island seed (see factor_worklist_i_b)
+# Size classes of the work-lists of the tiled island seed (see factor_worklist_batch_idx)
 TILE_CLASSES = Size("tile_classes")
 
 # The arrays of the constraint state and of the islands the cooperative kernels read, one env per block, which they
@@ -41,7 +41,7 @@ HIBERNATION = "hibernation"
 RCM = "rcm"
 # The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
 CONTACT_GROUPING = "contact_grouping"
-# The work-lists of the tiled island seed (see factor_worklist_i_b)
+# The work-lists of the tiled island seed (see factor_worklist_batch_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
 
 
@@ -104,8 +104,8 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     # island_tile_caps): class c holds its factor_worklist_size[c] awake islands in its own region of the two index
     # lists, of n_trees * _B slots each, in the order of the atomic reservation of the partition pass. Read where an env
     # can hold several islands (see func_island_tiled_factor_solve_all in solver.py).
-    factor_worklist_i_b: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
-    factor_worklist_i_island: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
+    factor_worklist_batch_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
+    factor_worklist_island_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
     factor_worklist_size: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
     # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path: the island-local slot, the
     # contact degree and the ordered flag of each tree, and the resulting visit order.

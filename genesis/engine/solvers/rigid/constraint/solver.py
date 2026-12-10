@@ -1708,15 +1708,15 @@ def func_append_factor_worklist(
     if is_listed:
         CAPS = qd.static(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
         N_CLASSES = qd.static(len(CAPS))
-        region = constraint_state.island.factor_worklist_i_b.shape[0] // N_CLASSES
+        region = constraint_state.island.factor_worklist_batch_idx.shape[0] // N_CLASSES
         n_island_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
         i_class = N_CLASSES - 1
         for k in qd.static(range(N_CLASSES - 2, -1, -1)):
             if n_island_dofs <= CAPS[k]:
                 i_class = k
         i_work = i_class * region + qd.atomic_add(constraint_state.island.factor_worklist_size[i_class], 1)
-        constraint_state.island.factor_worklist_i_b[i_work] = i_b
-        constraint_state.island.factor_worklist_i_island[i_work] = i_island
+        constraint_state.island.factor_worklist_batch_idx[i_work] = i_b
+        constraint_state.island.factor_worklist_island_idx[i_work] = i_island
 
 
 @qd.func
@@ -3497,7 +3497,7 @@ def func_island_hessian_assemble_all(
     n_slots = (
         constraint_state.n_rows
         if qd.static(rigid_config.is_single_island)
-        else constraint_state.island.factor_worklist_i_b
+        else constraint_state.island.factor_worklist_batch_idx
     ).shape[0]
     qd.loop_config(name="island_hessian_assemble", block_dim=BLOCK_DIM)
     for i_work, tid in qd.ndrange(n_slots, BLOCK_DIM):
@@ -3516,8 +3516,8 @@ def func_island_hessian_assemble_all(
             i_class = i_work // region
             is_listed = i_work - i_class * region < constraint_state.island.factor_worklist_size[i_class]
             if is_listed:
-                i_b = constraint_state.island.factor_worklist_i_b[i_work]
-                i_island = constraint_state.island.factor_worklist_i_island[i_work]
+                i_b = constraint_state.island.factor_worklist_batch_idx[i_work]
+                i_island = constraint_state.island.factor_worklist_island_idx[i_work]
         if is_listed:
             if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                 if constraint_state.island.is_improved[i_island, i_b]:
@@ -3611,7 +3611,7 @@ def func_island_tiled_factor_solve_all(
     region = (
         constraint_state.n_rows
         if qd.static(rigid_config.is_single_island)
-        else constraint_state.island.factor_worklist_i_b
+        else constraint_state.island.factor_worklist_batch_idx
     ).shape[0] // qd.static(1 if rigid_config.is_single_island else N_CLASSES)
     for i_class in qd.static(range(N_CLASSES)):
         if qd.static(not rigid_config.is_single_island or i_class == N_CLASSES - 1):
@@ -3628,8 +3628,8 @@ def func_island_tiled_factor_solve_all(
                     i_b = i_work
                     i_island = 0
                     if qd.static(not rigid_config.is_single_island):
-                        i_b = constraint_state.island.factor_worklist_i_b[i_class * region + i_work]
-                        i_island = constraint_state.island.factor_worklist_i_island[i_class * region + i_work]
+                        i_b = constraint_state.island.factor_worklist_batch_idx[i_class * region + i_work]
+                        i_island = constraint_state.island.factor_worklist_island_idx[i_class * region + i_work]
                     if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                         # An island converged in the iterations keeps its factor and solve; a hibernated one is off the
                         # lists (see func_append_factor_worklist)
