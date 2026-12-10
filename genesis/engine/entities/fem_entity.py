@@ -622,15 +622,13 @@ class FEMEntity(DynamicTextureMixin, Entity):
     def _get_morph_identifier(self) -> str:
         morph = self._morph
 
-        if isinstance(morph, gs.morphs.Box):
-            return "fem_box"
-        if isinstance(morph, gs.morphs.Sphere):
-            return "fem_sphere"
-        if isinstance(morph, gs.morphs.Cylinder):
-            return "fem_cylinder"
-        if isinstance(morph, gs.morphs.Mesh):
-            return f"fem_{Path(morph.file).stem}"
-        return "fem_entity"
+        match morph:
+            case gs.morphs.Primitive():
+                return f"fem_{morph._identifier()}"
+            case gs.morphs.Mesh():
+                return f"fem_{Path(morph.file).stem}"
+            case _:
+                return "fem_entity"
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

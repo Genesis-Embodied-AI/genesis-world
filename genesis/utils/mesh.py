@@ -23,6 +23,7 @@ from PIL import Image
 
 import genesis as gs
 from genesis.constants import TEXTURE_MAP_TYPE
+from genesis.typing import PositiveVec3FType, UnitIntervalVec4Type
 
 from . import geom as gu, serialization
 from .cache import (
@@ -69,6 +70,8 @@ PLANE_MAX_CELL_SIZE = 50.0
 # Number of rays cast to estimate the wall thickness of a mesh, whatever its number of faces. The fraction of the
 # surface thinner than the estimate departs from the quantile asked by an error decreasing as its inverse square root.
 WALL_THICKNESS_N_RAYS = 4096
+# Latitude and longitude sections of the collision mesh of a capsule.
+COLLISION_CAPSULE_COUNT = (16, 16)
 # Number of triangles per leaf of the bounding volume hierarchy of 'cast_rays'
 BVH_LEAF_SIZE = 4
 
@@ -1389,7 +1392,7 @@ def create_frame(
     head_length: float = 0.03,
     sections: int = 12,
 ) -> trimesh.Trimesh:
-    origin = create_sphere(radius=origin_radius, subdivisions=2)
+    origin = create_ellipsoid(radii=origin_radius, subdivisions=2)
 
     # The arrows point along z, then rotate onto x and y
     axes = []
@@ -1556,11 +1559,18 @@ def _create_unit_sphere_impl(subdivisions):
     return vertices, faces, attrs
 
 
-def create_sphere(radius, subdivisions=3, color=(1.0, 1.0, 1.0, 1.0)):
+def create_ellipsoid(
+    radii: PositiveVec3FType | float, subdivisions: int = 3, color: UnitIntervalVec4Type | None = (1.0, 1.0, 1.0, 1.0)
+) -> trimesh.Trimesh:
     vertices, faces, attrs = _create_unit_sphere_impl(subdivisions=subdivisions)
-    vertices = vertices * radius
+    vertices = vertices * radii
+    # The normal of a surface scaled by 'radii' is scaled by its inverse
+    attrs = {name: normals / radii for name, normals in attrs.items()}
+    for normals in attrs.values():
+        normals /= np.linalg.norm(normals, axis=-1, keepdims=True)
     visual = trimesh.visual.ColorVisuals()
-    visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
+    if color is not None:
+        visual._data["vertex_colors"] = np.tile(color_f32_to_u8(color), (len(vertices), 1))
     mesh = trimesh.Trimesh(vertices=vertices, faces=faces, visual=visual, process=False)
     mesh._cache.id_set()
     mesh._cache.cache.update(attrs)

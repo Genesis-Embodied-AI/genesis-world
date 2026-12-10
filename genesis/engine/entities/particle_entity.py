@@ -480,17 +480,15 @@ class ParticleEntity(Entity):
     def _get_morph_identifier(self) -> str:
         morph = self._morph
 
-        if isinstance(morph, gs.morphs.Box):
-            return "box"
-        if isinstance(morph, gs.morphs.Sphere):
-            return "sphere"
-        if isinstance(morph, gs.morphs.Cylinder):
-            return "cylinder"
-        if isinstance(morph, gs.morphs.Mesh):
-            return Path(morph.file).stem
-        if isinstance(morph, gs.morphs.Nowhere):
-            return "emitter"
-        return "particle"
+        match morph:
+            case gs.morphs.Primitive():
+                return morph._identifier()
+            case gs.morphs.Mesh():
+                return Path(morph.file).stem
+            case gs.morphs.Nowhere():
+                return "emitter"
+            case _:
+                return "particle"
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

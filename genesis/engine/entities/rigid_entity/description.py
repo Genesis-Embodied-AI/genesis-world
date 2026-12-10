@@ -25,7 +25,7 @@ import genesis as gs
 from genesis.constants import EQUALITY_TYPE, GEOM_TYPE, JOINT_TYPE
 from genesis.engine.materials.base import Material
 from genesis.engine.mesh import InertialProperties
-from genesis.options.morphs import Morph
+from genesis.options.morphs import Morph, Primitive
 from genesis.options.options import Options
 from genesis.options.patches import resolve_patches_fields
 from genesis.options.surfaces import DynamicVertices, Surface
@@ -736,7 +736,9 @@ class KinematicEntityDescription(EntityDescription):
             vgeoms=[description_from_info(RigidVisGeomDescription, vg_info) for vg_info in vg_infos],
         )
 
-    def _load_primitive(self, morph, resolution: Resolution, load_geom_only_for_heterogeneous=False):
+    def _load_primitive(
+        self, morph: Primitive, resolution: Resolution, load_geom_only_for_heterogeneous: bool = False
+    ) -> list[dict[str, Any]]:
         if morph.fixed:
             joint_type = gs.JOINT_TYPE.FIXED
             n_qs = 0
@@ -750,38 +752,43 @@ class KinematicEntityDescription(EntityDescription):
 
         metadata: dict[str, Any] = {"texture_path": None}
 
-        if isinstance(morph, gs.options.morphs.Box):
-            extents = np.array(morph.size)
-            tmesh = mu.create_box(extents=extents)
-            cmesh = tmesh
-            geom_data = extents
-            geom_type = gs.GEOM_TYPE.BOX
-            link_name_prefix = "box"
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_sphere(radius=morph.radius)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius])
-            geom_type = gs.GEOM_TYPE.SPHERE
-            link_name_prefix = "sphere"
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius, morph.height])
-            geom_type = gs.GEOM_TYPE.CYLINDER
-            link_name_prefix = "cylinder"
-        elif isinstance(morph, gs.options.morphs.Plane):
-            metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
-            tmesh, cmesh = mu.create_plane(
-                normal=morph.normal,
-                plane_size=morph.plane_size,
-                tile_size=morph.tile_size,
-                color_or_texture=metadata["texture_path"],
-            )
-            geom_data = np.array(morph.normal)
-            geom_type = gs.GEOM_TYPE.PLANE
-            link_name_prefix = "plane"
-        else:
-            gs.raise_exception("Unsupported primitive shape")
+        match morph:
+            case gs.morphs.Box():
+                geom_data = np.array(morph.size)
+                tmesh = cmesh = mu.create_box(extents=geom_data)
+                geom_type = gs.GEOM_TYPE.BOX
+            case gs.morphs.Sphere():
+                tmesh = cmesh = mu.create_ellipsoid(radii=morph.radius)
+                geom_data = np.array([morph.radius])
+                geom_type = gs.GEOM_TYPE.SPHERE
+            case gs.morphs.Cylinder():
+                tmesh = cmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CYLINDER
+            case gs.morphs.Capsule():
+                tmesh = trimesh.creation.capsule(radius=morph.radius, height=morph.height)
+                cmesh = trimesh.creation.capsule(
+                    radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT
+                )
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CAPSULE
+            case gs.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+                cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
+                geom_data = np.array(morph.radii)
+                geom_type = gs.GEOM_TYPE.ELLIPSOID
+            case gs.morphs.Plane():
+                metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
+                tmesh, cmesh = mu.create_plane(
+                    normal=morph.normal,
+                    plane_size=morph.plane_size,
+                    tile_size=morph.tile_size,
+                    color_or_texture=metadata["texture_path"],
+                )
+                geom_data = np.array(morph.normal)
+                geom_type = gs.GEOM_TYPE.PLANE
+            case _:
+                gs.raise_exception("Unsupported primitive shape")
 
         # contains one visual geom (vgeom) and one collision geom (geom)
         g_infos = []
@@ -811,7 +818,7 @@ class KinematicEntityDescription(EntityDescription):
         if load_geom_only_for_heterogeneous:
             return g_infos
 
-        link_name = f"{link_name_prefix}_baselink"
+        link_name = f"{geom_type.name.lower()}_baselink"
         self._resolve_geoms_values(morph, [(link_name,)], [g_infos], resolution)
         self._resolve_link(
             l_info=dict(
@@ -830,7 +837,7 @@ class KinematicEntityDescription(EntityDescription):
             ),
             j_infos=[
                 dict(
-                    name=f"{link_name_prefix}_baselink_joint",
+                    name=f"{link_name}_joint",
                     n_qs=n_qs,
                     n_dofs=n_dofs,
                     type=joint_type,

@@ -16,23 +16,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
-from .conftest import ellipsoid_mjcf
-
-
-def _capsule_mjcf_path(tmp_path, radius, length, name="capsule"):
-    mjcf = ET.Element("mujoco", model=name)
-    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body")
-    ET.SubElement(body, "geom", type="capsule", size=f"{radius} {0.5 * length}")
-    ET.SubElement(body, "joint", type="free")
-    path = tmp_path / f"{name}.xml"
-    ET.ElementTree(mjcf).write(path)
-    return str(path)
-
-
-def _ellipsoid_mjcf_path(tmp_path, semi_axes):
-    path = tmp_path / "ellipsoid.xml"
-    ET.ElementTree(ellipsoid_mjcf(semi_axes)).write(path)
-    return str(path)
 
 
 @pytest.mark.required("sparse")
@@ -106,8 +89,7 @@ def test_plane_convex(show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("model_name", ["ellipsoid"])
-def test_ellipsoid(xml_path, show_viewer):
+def test_ellipsoid(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -123,9 +105,9 @@ def test_ellipsoid(xml_path, show_viewer):
     )
     scene.add_entity(gs.morphs.Plane())
     entity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=xml_path,
+        gs.morphs.Ellipsoid(
             pos=(0, 0, 0.2),
+            radii=(0.05, 0.05, 0.02),
         ),
         visualize_contact=True,
     )
@@ -170,7 +152,7 @@ def test_ellipsoid(xml_path, show_viewer):
     ],
 )
 @pytest.mark.parametrize("gjk_collision", [False, True])
-def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer, tmp_path):
+def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer):
     WORLD_TILT_ANGLE = 50.0
     HEIGHT = 0.02
     # The smooth-primitive characteristic length must be small enough to amplify the bias and make drift evident
@@ -264,68 +246,71 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
             visualize_contact=True,
         )
 
-    if entity_kind == "sphere":
-        if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
-            sphere_mesh = trimesh.creation.icosphere(
-                radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
-            )
-            # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
-            # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
-            # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
-            # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
-            # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
-            bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
-            cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
-            sin_t = float(np.linalg.norm(cross_axis))
-            if sin_t > 1e-12:
-                cross_axis = cross_axis / sin_t
-                angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
-                sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
-            is_entity_convex = entity_type == "mesh"
+    match entity_kind:
+        case "sphere":
+            if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
+                sphere_mesh = trimesh.creation.icosphere(
+                    radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
+                )
+                # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
+                # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
+                # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
+                # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
+                # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
+                bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
+                cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
+                sin_t = float(np.linalg.norm(cross_axis))
+                if sin_t > 1e-12:
+                    cross_axis = cross_axis / sin_t
+                    angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
+                    sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
+                is_entity_convex = entity_type == "mesh"
+                entity = scene.add_entity(
+                    morph=gs.morphs.MeshSet(
+                        files=(sphere_mesh,),
+                        convexify=is_entity_convex,
+                        decimate=False,
+                    ),
+                    # visualize_contact=True,
+                )
+                # Manually overwrite convex flag to forcibly exercise non-convex collision path
+                entity.geoms[0]._is_convex = is_entity_convex
+            else:
+                entity = scene.add_entity(
+                    morph=gs.morphs.Sphere(
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+        case "cylinder":
             entity = scene.add_entity(
-                morph=gs.morphs.MeshSet(
-                    files=(sphere_mesh,),
-                    convexify=is_entity_convex,
-                    decimate=False,
-                ),
-                # visualize_contact=True,
-            )
-            # Manually overwrite convex flag to forcibly exercise non-convex collision path
-            entity.geoms[0]._is_convex = is_entity_convex
-        else:
-            entity = scene.add_entity(
-                morph=gs.morphs.Sphere(
+                morph=gs.morphs.Cylinder(
                     radius=SMOOTH_RADIUS,
+                    height=CYLINDER_HEIGHT,
                 ),
             )
-    elif entity_kind == "cylinder":
-        entity = scene.add_entity(
-            morph=gs.morphs.Cylinder(
-                radius=SMOOTH_RADIUS,
-                height=CYLINDER_HEIGHT,
-            ),
-        )
-    elif entity_kind == "capsule":
-        # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
-        # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
-        # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
-        # contact). MuJoCo rejects an exact zero length so we use a tiny positive value.
-        entity = scene.add_entity(
-            morph=(
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, gs.EPS, name="capsule_v"),
-                ),
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, CYLINDER_HEIGHT, name="capsule_h"),
+        case "capsule":
+            # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
+            # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
+            # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
+            # contact). The height of a capsule must be positive, so we use a tiny positive value.
+            entity = scene.add_entity(
+                morph=(
+                    gs.morphs.Capsule(
+                        height=gs.EPS,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                    gs.morphs.Capsule(
+                        height=CYLINDER_HEIGHT,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+            )
+        case _:  # if entity_kind == "ellipsoid":
+            entity = scene.add_entity(
+                morph=gs.morphs.Ellipsoid(
+                    radii=ELLIPSOID_SEMI_AXES,
                 ),
             )
-        )
-    else:  # if entity_kind == "ellipsoid":
-        entity = scene.add_entity(
-            morph=gs.morphs.MJCF(
-                file=_ellipsoid_mjcf_path(tmp_path, ELLIPSOID_SEMI_AXES),
-            ),
-        )
     scene.build(n_envs=N_ENVS)
 
     # Randomly sample position in local frame.
@@ -508,7 +493,7 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
-def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, monkeypatch, show_viewer):
+def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
     ANGLE = np.deg2rad(15.0)
     N_STEPS = 80
 
@@ -553,8 +538,7 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
     tan_angle = np.tan(ANGLE)
     capsule_radius, capsule_half_length = 0.03, 0.1
     cylinder_radius, cylinder_half_height = 0.02, 0.06
-    spheroid_a, _, spheroid_c = map(float, ellipsoid.find(".//geom").get("size").split())
-    quat_along = gu.rotvec_to_quat(np.array([0.0, 0.0, 0.5 * np.pi]))
+    spheroid_a, spheroid_c = 0.05, 0.02
     entities = []
     for y, morph, height in (
         (
@@ -566,15 +550,17 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
         ),
         (
             -0.6,
-            gs.morphs.MJCF(
-                file=ET.tostring(ellipsoid, encoding="unicode"),
+            gs.morphs.Ellipsoid(
+                radii=(spheroid_a, spheroid_a, spheroid_c),
             ),
             np.hypot(spheroid_a * np.sin(ANGLE), spheroid_c * np.cos(ANGLE)) / np.cos(ANGLE),
         ),
         (
             0.0,
-            gs.morphs.MJCF(
-                file=free_capsule,
+            gs.morphs.Capsule(
+                euler=(0.0, 90.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
             ),
             tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE),
         ),
@@ -589,9 +575,10 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, free_capsule, ellipsoid, mo
         ),
         (
             1.2,
-            gs.morphs.MJCF(
-                quat=quat_along,
-                file=free_capsule,
+            gs.morphs.Capsule(
+                euler=(90.0, 0.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
             ),
             capsule_radius / np.cos(ANGLE),
         ),

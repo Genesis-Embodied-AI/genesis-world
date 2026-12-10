@@ -681,6 +681,9 @@ def test_urdf_capsule(tmp_path, show_viewer, tol):
                         <geometry>
                             <capsule length="0.06" radius="0.03"/>
                         </geometry>
+                        <material name="red">
+                            <color rgba="1 0 0 1"/>
+                        </material>
                     </visual>
                 </link>
             </robot>
@@ -718,6 +721,7 @@ def test_urdf_capsule(tmp_path, show_viewer, tol):
     # the collision capsule settles against the plane (link at z=0.07), the visual spans z in [0.01, 0.13].
     assert np.linalg.norm(vgeom_verts - (0.0, 0.0, 0.01), axis=-1, ord=np.inf).min() < 1e-3
     assert np.linalg.norm(vgeom_verts - (0.0, 0.0, 0.13), axis=-1, ord=np.inf).min() < 1e-3
+    assert_equal(np.unique(vgeom.vmesh.trimesh.visual.vertex_colors, axis=0), (255, 0, 0, 255))
 
 
 @pytest.mark.required

@@ -725,9 +725,9 @@ class RasterizerContext(BuildableMixin):
                 if radius == 0.0:
                     sphere = None
                 elif shape.surface is None:
-                    sphere = mu.create_sphere(radius=radius, color=shape.color)
+                    sphere = mu.create_ellipsoid(radii=radius, color=shape.color)
                 else:
-                    sphere = mu.create_sphere(radius, subdivisions=1)
+                    sphere = mu.create_ellipsoid(radii=radius, subdivisions=1)
                     sphere.visual = mu.surface_uvs_to_trimesh_visual(shape.surface, n_verts=len(sphere.vertices))
                 is_tets = not is_marker and self.render_particle_as == "tet"
                 if is_tets:

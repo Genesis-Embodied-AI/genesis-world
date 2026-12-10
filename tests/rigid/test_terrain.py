@@ -1,12 +1,12 @@
 import itertools
 import os
-import xml.etree.ElementTree as ET
 
-import igl
 import numpy as np
 import pytest
 import torch
 import trimesh
+
+import igl
 
 import genesis as gs
 import genesis.utils.geom as gu
@@ -383,8 +383,6 @@ def test_geoms_on_face_or_edge_rest(
     profiles,
     geom_mode,
     precision,
-    free_capsule,
-    ellipsoid,
     show_viewer,
 ):
     BOX_SIZE = (0.12, 0.06, 0.025)
@@ -503,14 +501,15 @@ def test_geoms_on_face_or_edge_rest(
         box_half_height, box_bottom = 0.5 * BOX_SIZE[2], tan_angle * 0.5 * BOX_SIZE[0]
         entities.append((box, profile, band_y - 1.2, box_half_height, box_bottom, quat_identity, True, "face"))
         capsule = scene.add_entity(
-            morph=gs.morphs.MJCF(
-                file=free_capsule,
+            morph=gs.morphs.Capsule(
+                height=0.2,
+                radius=0.03,
             ),
             visualize_contact=True,
         )
         capsule_radius, capsule_half_length = capsule.geoms[0].data[0], 0.5 * capsule.geoms[0].data[1]
         capsule_bottom = tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE) - capsule_radius
-        entities.append((capsule, profile, band_y - 0.8, capsule_radius, capsule_bottom, quat_identity, False, "line"))
+        entities.append((capsule, profile, band_y - 0.8, capsule_radius, capsule_bottom, quat_lying, False, "line"))
         cylinder = scene.add_entity(
             morph=(
                 gs.morphs.Cylinder(
@@ -588,8 +587,8 @@ def test_geoms_on_face_or_edge_rest(
         # than on their faces, so that the spheroid and the sphere rest on the other profiles alone
         if profile not in ("slope", "rails"):
             spheroid = scene.add_entity(
-                morph=gs.morphs.MJCF(
-                    file=ET.tostring(ellipsoid, encoding="unicode"),
+                morph=gs.morphs.Ellipsoid(
+                    radii=(0.05, 0.05, 0.02),
                 ),
                 visualize_contact=True,
             )
