@@ -117,7 +117,7 @@ def build_ipc_scene_config(options, sim_options, dt):
 
     config["dt"] = dt
     gravity = sim_options.gravity
-    config["gravity"] = [[float(e)] for e in gravity]
+    config["gravity"] = [[float(value)] for value in gravity]
 
     # Newton solver options (only set if specified)
     _set_if_not_none(config, ["newton", "max_iter"], options.newton_max_iterations)
@@ -171,10 +171,10 @@ def _set_if_not_none(config, keys, value):
         value = int(value)
     elif isinstance(value, (float, np.floating)):
         value = float(value)
-    d = config
+    node = config
     for key in keys[:-1]:
-        d = d[key]
-    d[keys[-1]] = value
+        node = node[key]
+    node[keys[-1]] = value
 
 
 def read_ipc_geometry_metadata(geo):

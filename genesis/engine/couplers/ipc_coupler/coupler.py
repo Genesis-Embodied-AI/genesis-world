@@ -718,9 +718,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     joint_axis = joints_xaxis[env_idx, joint.idx]
                     joint_pos = joints_xanchor[env_idx, joint.idx]
 
-                    v1 = joint_pos - 0.5 * joint_axis
-                    v2 = joint_pos + 0.5 * joint_axis
-                    vertices = np.array([v2, v1] if reverse_verts else [v1, v2], dtype=np.float64)
+                    pos_1 = joint_pos - 0.5 * joint_axis
+                    pos_2 = joint_pos + 0.5 * joint_axis
+                    vertices = np.array([pos_2, pos_1] if reverse_verts else [pos_1, pos_2], dtype=np.float64)
                     edges = np.array([[0, 1]], dtype=np.int32)
                     joint_geom = uipc.geometry.linemesh(vertices, edges)
                     if self.n_envs > 0:
@@ -749,8 +749,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
             # Store articulation data
             self._articulation_data_by_entity[entity] = ArticulatedEntityData(
-                joints_child_link=[j.link for j, *_ in joints],
-                joints_q_idx_local=[j.qs_idx_local[0] for j, *_ in joints],
+                joints_child_link=[joint.link for joint, *_ in joints],
+                joints_q_idx_local=[joint.qs_idx_local[0] for joint, *_ in joints],
                 articulation_slots=articulation_geom_slots,
                 ref_dof_prev=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
                 qpos_stored=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
@@ -1001,23 +1001,26 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         mass_matrix = qd_to_numpy(self.rigid_solver.mass_mat, transpose=True)
 
-        for entity, ad in self._articulation_data_by_entity.items():
+        for entity, articulation_data in self._articulation_data_by_entity.items():
             # Copy stored qpos to articulation_data.qpos_current
-            ad.qpos_current[:] = ad.qpos_stored
+            articulation_data.qpos_current[:] = articulation_data.qpos_stored
 
             # Compute delta_theta_tilde = qpos_current - ref_dof_prev (per joint)
-            ad.delta_theta_tilde[:] = (
-                ad.qpos_current[..., ad.joints_q_idx_local] - ad.ref_dof_prev[..., ad.joints_q_idx_local]
+            articulation_data.delta_theta_tilde[:] = (
+                articulation_data.qpos_current[..., articulation_data.joints_q_idx_local]
+                - articulation_data.ref_dof_prev[..., articulation_data.joints_q_idx_local]
             )
 
             # Update IPC geometry for each articulated entity
             for env_idx in range(self.n_envs_):
-                articulation_slot = ad.articulation_slots[env_idx]
+                articulation_slot = articulation_data.articulation_slots[env_idx]
                 articulation_geom = articulation_slot.geometry()
 
                 # Update ref_dof_prev on all ABD instances
                 if self.options.enable_rigid_dofs_sync:
-                    for child_link, prev_link_transform in zip(ad.joints_child_link, ad.prev_links_transform):
+                    for child_link, prev_link_transform in zip(
+                        articulation_data.joints_child_link, articulation_data.prev_links_transform
+                    ):
                         link_transform = prev_link_transform[env_idx]
                         if link_transform is None:
                             link_transform = self._abd_transforms_by_link[child_link][env_idx]
@@ -1029,7 +1032,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
                 # Set delta_theta_tilde to IPC geometry
                 delta_theta_tilde_attr = articulation_geom["joint"].find("delta_theta_tilde")
-                uipc.view(delta_theta_tilde_attr)[:] = ad.delta_theta_tilde[env_idx]
+                uipc.view(delta_theta_tilde_attr)[:] = articulation_data.delta_theta_tilde[env_idx]
 
                 # Extract and transfer mass matrix from Genesis to IPC
                 dofs_idx = slice(entity.dof_start, entity.dof_end)
@@ -1044,20 +1047,20 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         if COUPLING_TYPE.EXTERNAL_ARTICULATION not in self._entities_by_coup_type:
             return
 
-        for entity, ad in self._articulation_data_by_entity.items():
+        for entity, articulation_data in self._articulation_data_by_entity.items():
             # Read 'delta_theta_ipc' from IPC
             for env_idx in range(self.n_envs_):
-                scene_art_geom = ad.articulation_slots[env_idx].geometry()
+                scene_art_geom = articulation_data.articulation_slots[env_idx].geometry()
                 delta_theta_attr = scene_art_geom["joint"].find("delta_theta")
-                ad.delta_theta_ipc[env_idx] = delta_theta_attr.view()
+                articulation_data.delta_theta_ipc[env_idx] = delta_theta_attr.view()
 
             # Compute qpos_new: copy ref_dof_prev then scatter joint deltas
-            ad.qpos_new[:] = ad.ref_dof_prev
-            ad.qpos_new[..., ad.joints_q_idx_local] += ad.delta_theta_ipc
+            articulation_data.qpos_new[:] = articulation_data.ref_dof_prev
+            articulation_data.qpos_new[..., articulation_data.joints_q_idx_local] += articulation_data.delta_theta_ipc
 
             # Set qpos for all DOFs.
             # For non-fixed base robots, apply base link transform from IPC.
-            qpos_new = ad.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
+            qpos_new = articulation_data.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
             if not entity.base_link.is_fixed:
                 abd_entry = self._abd_data_by_link[entity.base_link]
                 for env_idx in range(self.n_envs_):
@@ -1073,11 +1076,13 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 self._apply_base_link_velocity_from_ipc(entity)
 
             # Update ref_dof_prev for next timestep
-            ad.ref_dof_prev[:] = ad.qpos_new
+            articulation_data.ref_dof_prev[:] = articulation_data.qpos_new
 
             # Store current link transforms to prev_links_transform
             for env_idx in range(self.n_envs_):
-                for child_link, prev_link_transform in zip(ad.joints_child_link, ad.prev_links_transform):
+                for child_link, prev_link_transform in zip(
+                    articulation_data.joints_child_link, articulation_data.prev_links_transform
+                ):
                     link_transform = self._abd_transforms_by_link[child_link][env_idx]
                     prev_link_transform[env_idx] = link_transform.copy()
 

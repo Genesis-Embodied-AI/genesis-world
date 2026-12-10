@@ -58,14 +58,14 @@ def kernel_update_hybrid_soft_part(
     integrated them, past the grid-to-particle transfer. Their forces add exactly to the coupling forces of the links
     with `is_deterministic` (see func_add_external_wrench), except in the variant autodiff reverses (`is_backward`).
     """
-    for i_hp, i_b in qd.ndrange(
+    for i_p_, i_b in qd.ndrange(
         rigid_mpm_hybrid_info.particles_idx.shape[0],
         mpm_state.particles.pos.shape[1],
         axes=qd.static(eoa(mpm_state.particles.pos)),
     ):
-        i_p = rigid_mpm_hybrid_info.particles_idx[i_hp]
+        i_p = rigid_mpm_hybrid_info.particles_idx[i_p_]
         if mpm_state.particles.is_active[i_p, i_b]:
-            i_group_start = rigid_mpm_hybrid_info.particles_group_start[i_hp]
+            i_group_start = rigid_mpm_hybrid_info.particles_group_start[i_p_]
             i_group = i_group_start + mpm_info.particles.muscle_group[i_p]
             i_l = rigid_mpm_hybrid_info.groups_link_idx[i_group]
             i_g = rigid_mpm_hybrid_info.groups_geom_idx[i_group]
@@ -77,7 +77,7 @@ def kernel_update_hybrid_soft_part(
 
             # The target position follows the link in minimal coordinates
             x_init_local = gu.qd_inv_transform_by_trans_quat(
-                rigid_mpm_hybrid_info.particles_init_pos[i_hp], trans_local_to_global, quat_local_to_global
+                rigid_mpm_hybrid_info.particles_init_pos[i_p_], trans_local_to_global, quat_local_to_global
             )
             scaled_pos = gu.qd_transform_by_quat(gu.qd_inv_transform_by_quat(g_pos_0, g_quat_0), g_quat_0)
             tx_pos, tx_quat = gu.qd_transform_pos_quat_by_trans_quat(
