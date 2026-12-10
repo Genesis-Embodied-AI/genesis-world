@@ -20,7 +20,7 @@ NT_VEC_SLOTS = Size("nt_vec_slots")
 JAC_DOFS = Size("jac_dofs")
 # Lanes of the cooperative noslip sweep, one without it (see noslip_MinvJT)
 NOSLIP_LANES = Size("noslip_lanes")
-# Size classes of the work-lists of the tiled island seed (see factor_worklist_batch_idx)
+# Size classes of the work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILE_CLASSES = Size("tile_classes")
 
 # The arrays of the constraint state and of the islands the cooperative kernels read, one env per block, which they
@@ -41,7 +41,7 @@ HIBERNATION = "hibernation"
 RCM = "rcm"
 # The grouping of the contacts by island, for the skyline reorder or the cooperative contact sort (see contacts_idx)
 CONTACT_GROUPING = "contact_grouping"
-# The work-lists of the tiled island seed (see factor_worklist_batch_idx)
+# The work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
 
 
@@ -97,16 +97,16 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     rows_island_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # is_hibernated marks an island whose every link is asleep. hibernated_next_link chains the links of a sleeping
     # component, which the partition build re-unions before labeling, so the component stays one island across steps
-    # although its bodies generate no live contacts.
+    # although its links generate no live contacts.
     is_hibernated: qd.Tensor = field(int, shape=(TREES, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
     hibernated_next_link: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
     # (env, island) work-lists of the cooperative per-island factor+solve, one per island size class (see
-    # island_tile_caps): class c holds its factor_worklist_size[c] awake islands in its own region of the two index
+    # island_tile_caps): class c holds its factor_worklist_n_islands[c] awake islands in its own region of the two index
     # lists, of n_trees * _B slots each, in the order of the atomic reservation of the partition pass. Read where an env
     # can hold several islands (see func_island_tiled_factor_solve_all in solver.py).
-    factor_worklist_batch_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
+    factor_worklist_env_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
     factor_worklist_island_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
-    factor_worklist_size: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
+    factor_worklist_n_islands: qd.Tensor = field(int, shape=(TILE_CLASSES,), labels=TILED_ISLAND_SEED)
     # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path: the island-local slot, the
     # contact degree and the ordered flag of each tree, and the resulting visit order.
     rcm_tree_pos: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, RCM))
@@ -130,9 +130,9 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     qd_n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. They occupy
-    # [n_rows_equality + n_rows_frictionloss, n_rows_equality + n_rows_frictionloss + n_rows_cone), the start of the
-    # contact segment.
+    # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,
+    # frictionloss, contact and joint-limit segments in order, ne = n_rows_equality ending the equality rows, nef = ne +
+    # n_rows_frictionloss the first contact row and ncone = nef + n_rows_cone ending the cone rows.
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
     # leaves stale (see 'ChangeLog.register_cleaner')
@@ -173,10 +173,10 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # TODO: Allocate the lower triangle alone.
     nt_H: qd.Tensor = field(float, shape=(ENVS, DOFS, DOFS), labels=NEWTON)
     # Jacobi scale of each dof under enable_jacobi_equilibration, s_i = 1 / sqrt(diag(M + J^T D J)_i), 1 on an empty
-    # diagonal, refreshed before every rebuild (see func_jacobi_scale). The assembly writes H scaled, nt_H holds the
-    # factor of S H S, the update vectors are scaled when built, and the batch solve scales grad and Mgrad, so Mgrad =
-    # H^-1 grad exactly. The unit diagonal keeps the mixed units of the Hessian within float32 conditioning at any
-    # geometry scale and makes the EPS pivot floor relative.
+    # diagonal, refreshed before every rebuild (see func_hessian_direct_per_island). The assembly writes H scaled, nt_H
+    # holds the factor of S H S, the update vectors are scaled when built, and the batch solve scales grad and Mgrad, so
+    # Mgrad = H^-1 grad exactly. The unit diagonal keeps the mixed units of the Hessian within float32 conditioning at
+    # any geometry scale and makes the EPS pivot floor relative.
     nt_jacobi: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, NEWTON))
     # The rows whose active state changed, which the incremental Cholesky update iterates over
     incr_changed_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NEWTON))
@@ -218,9 +218,9 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Iteration of the solver loop, from 0
     solver_iter_counter: qd.Tensor = field(qd.i32, shape=())
     # An ndarray on every backend, since graph.do_while takes the same ndarray on every call
-    graph_counter: qd.Tensor = field(qd.i32, shape=(), ndarray=True)
+    n_iters_left: qd.Tensor = field(qd.i32, shape=(), ndarray=True)
     # Iterations left to the graph loop past the current one, resumed once an env iterates on
-    graph_counter_next: qd.Tensor = field(qd.i32, shape=())
+    n_iters_left_next: qd.Tensor = field(qd.i32, shape=())
     # Diagonal of the Hessian without its cone blocks (see nt_H)
     nt_H_cone_free_diag: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=CONE_FREE_REUSE)
     # M^-1 J^T of the two rows of the pair the noslip sweep updates, in the two columns of the env, or of the lane of

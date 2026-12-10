@@ -13,10 +13,10 @@ from .data import ConstraintState
 
 # Partition the dof-carrying kinematic trees (see trees_root_idx in rigid/data.py) into islands: the connected
 # components of the trees under the edges of (1) the contacts, (2) the equality constraints (CONNECT/WELD on links,
-# JOINT on joints) and (3) the hibernation chains. A single Genesis entity holding several free bodies (common in MJCF)
-# thus splits into one island per free body, while an articulated body's links stay one island. Each island is an
-# exactly decoupled (block-diagonal) sub-problem of the constraint solve. A component is labeled by its smallest tree,
-# whatever the order its edges are met in, which keeps the partition, hence the per-island solve, deterministic.
+# JOINT on joints) and (3) the hibernation chains. A single Genesis entity holding several free kinematic trees (common
+# in MJCF) thus splits into one island per tree, while the links of one tree stay one island. Each island is an exactly
+# decoupled (block-diagonal) sub-problem of the constraint solve. A component is labeled by its smallest tree, whatever
+# the order its edges are met in, which keeps the partition, hence the per-island solve, deterministic.
 
 
 @qd.func
@@ -32,14 +32,14 @@ def func_find_tree_root(i_t: int, i_b: int, constraint_state: ConstraintState):
 
 
 @qd.func
-def func_union_trees(i_ta: int, i_tb: int, i_b: int, constraint_state: ConstraintState):
+def func_union_trees(i_t1: int, i_t2: int, i_b: int, constraint_state: ConstraintState):
     # Union by minimum index: the root of a component is its smallest tree, regardless of the order edges are processed
-    i_rta = func_find_tree_root(i_ta, i_b, constraint_state)
-    i_rtb = func_find_tree_root(i_tb, i_b, constraint_state)
-    if i_rta < i_rtb:
-        constraint_state.island.trees_parent_idx[i_rtb, i_b] = i_rta
-    elif i_rtb < i_rta:
-        constraint_state.island.trees_parent_idx[i_rta, i_b] = i_rtb
+    i_rt1 = func_find_tree_root(i_t1, i_b, constraint_state)
+    i_rt2 = func_find_tree_root(i_t2, i_b, constraint_state)
+    if i_rt1 < i_rt2:
+        constraint_state.island.trees_parent_idx[i_rt2, i_b] = i_rt1
+    elif i_rt2 < i_rt1:
+        constraint_state.island.trees_parent_idx[i_rt1, i_b] = i_rt2
 
 
 @qd.func
@@ -58,31 +58,31 @@ def func_edge_trees(
     """Trees coupled by edge i_edge of one env: the live contacts first, in contact_sort_idx order from i_c_start,
     then the equality constraints, then (under hibernation) the chain successor of every link.
 
-    Either tree is -1 when the edge couples no two dof-carrying trees: a contact against a fixed body, a link with no
+    Either tree is -1 when the edge couples no two dof-carrying trees: a contact against a fixed link, a link with no
     chain successor.
     """
     n_links = rigid_info.links_tree_idx.shape[0]
-    i_la = -1
-    i_lb = -1
+    i_l1 = -1
+    i_l2 = -1
     if i_edge < n_contacts:
         i_c = collider_state.contact_sort_idx[i_c_start + i_edge, i_b]
-        i_la = collider_state.contact_data.link_a[i_c, i_b]
-        i_lb = collider_state.contact_data.link_b[i_c, i_b]
+        i_l1 = collider_state.contact_data.link_a[i_c, i_b]
+        i_l2 = collider_state.contact_data.link_b[i_c, i_b]
     elif i_edge < n_contacts + n_equalities:
-        i_la, i_lb = func_equality_links(i_edge - n_contacts, i_b, n_links, dyn_info, rigid_config)
+        i_l1, i_l2 = func_equality_links(i_edge - n_contacts, i_b, n_links, dyn_info, rigid_config)
     else:
         if qd.static(rigid_config.use_hibernation):
-            i_la = i_edge - n_contacts - n_equalities
-            i_lb = constraint_state.island.hibernated_next_link[i_la, i_b]
-            if i_lb >= n_links or i_lb == i_la:
-                i_lb = -1
-    i_ta = -1
-    i_tb = -1
-    if i_la >= 0 and i_lb >= 0:
+            i_l1 = i_edge - n_contacts - n_equalities
+            i_l2 = constraint_state.island.hibernated_next_link[i_l1, i_b]
+            if i_l2 >= n_links or i_l2 == i_l1:
+                i_l2 = -1
+    i_t1 = -1
+    i_t2 = -1
+    if i_l1 >= 0 and i_l2 >= 0:
         # A static link belongs to no tree (links_tree_idx -1) and joins no island
-        i_ta = rigid_info.links_tree_idx[i_la]
-        i_tb = rigid_info.links_tree_idx[i_lb]
-    return i_ta, i_tb
+        i_t1 = rigid_info.links_tree_idx[i_l1]
+        i_t2 = rigid_info.links_tree_idx[i_l2]
+    return i_t1, i_t2
 
 
 @qd.func
@@ -240,7 +240,7 @@ def func_group_rows_by_island_coop_per_env(
 
 
 @qd.func
-def func_dof_range_start(i_island: int, i_b: int, constraint_state: ConstraintState):
+def func_dof_range_start_per_island(i_island: int, i_b: int, constraint_state: ConstraintState):
     """First dof of an island whose ascending dof list holds consecutive dofs, -1 otherwise (see dof_range_start in
     constraint/data.py).
 
@@ -270,7 +270,7 @@ def func_build_islands_per_env(
     tree. Each island then lists its dofs (the trees in ascending order, the dofs of each in ascending order, so an
     island's dofs ascend) and, under hibernation, which alone reads them, its links, and holds its inertia (the trace of
     the mass matrix over its dofs, the scale of its convergence tests) and, under hibernation, its sleeping flag. The
-    sleepers of an island an awake body reaches wake here, with their kept contacts
+    sleepers of an island an awake link reaches wake here, with their kept contacts
     (func_promote_woken_contacts_per_env). A settled island falls asleep after the solve
     (func_hibernate_island_if_settled). The caller sorts the live contacts and, on the CPU skyline path, reorders each
     island's dofs by contact adjacency (func_reorder_island_dofs_per_env).
@@ -293,7 +293,7 @@ def func_build_islands_per_env(
     for i_t in range(n_trees):
         constraint_state.island.trees_parent_idx[i_t, i_b] = i_t
     for i_edge in range(n_edges):
-        i_ta, i_tb = func_edge_trees(
+        i_t1, i_t2 = func_edge_trees(
             i_edge,
             i_b,
             i_c_start,
@@ -305,8 +305,8 @@ def func_build_islands_per_env(
             rigid_info,
             rigid_config,
         )
-        if i_ta >= 0 and i_tb >= 0:
-            func_union_trees(i_ta, i_tb, i_b, constraint_state)
+        if i_t1 >= 0 and i_t2 >= 0:
+            func_union_trees(i_t1, i_t2, i_b, constraint_state)
 
     # The tree arrays hold one padding slot in a scene without a tree (see n_trees_), which carries no dof and labels
     # no island
@@ -376,13 +376,15 @@ def func_build_islands_per_env(
                     constraint_state.island.inertia[i_island, i_b] + rigid_info.mass_mat[i_d, i_d, i_b]
                 )
     for i_island in range(n_islands):
-        constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start(i_island, i_b, constraint_state)
+        constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start_per_island(
+            i_island, i_b, constraint_state
+        )
 
     # An island is hibernated unless one of its links is awake. The sleeping links of an awake island then wake, so an
-    # island is solved whole or sleeps whole: a sleeper an awake dynamic body reaches, by a contact or an equality
-    # constraint, joins that body's island through the edge together with the rest of its chain, and waking it here
+    # island is solved whole or sleeps whole: a sleeper an awake dynamic link reaches, by a contact or an equality
+    # constraint, joins that link's island through the edge together with the rest of its chain, and waking it here
     # solves it this step, so it responds to the blow in place of standing as an immovable obstacle. A sleeper resting
-    # on fixed bodies or on other sleepers alone has no awake link in its island and sleeps on.
+    # on fixed links or on other sleepers alone has no awake link in its island and sleeps on.
     if qd.static(rigid_config.use_hibernation):
         if has_sleepers:
             for i_l in range(n_links):
@@ -523,7 +525,7 @@ def func_build_islands_coop_per_env(
         qd.simt.block.sync()
         i_edge = tid
         while i_edge < n_edges:
-            i_ta, i_tb = func_edge_trees(
+            i_t1, i_t2 = func_edge_trees(
                 i_edge,
                 i_b,
                 i_c_start,
@@ -535,12 +537,12 @@ def func_build_islands_coop_per_env(
                 rigid_info,
                 rigid_config,
             )
-            if i_ta >= 0 and i_tb >= 0:
-                i_rta = func_tree_component(i_ta, i_b, constraint_state)
-                i_rtb = func_tree_component(i_tb, i_b, constraint_state)
-                if i_rta != i_rtb:
+            if i_t1 >= 0 and i_t2 >= 0:
+                i_rt1 = func_tree_component(i_t1, i_b, constraint_state)
+                i_rt2 = func_tree_component(i_t2, i_b, constraint_state)
+                if i_rt1 != i_rt2:
                     qd.atomic_min(
-                        constraint_state.island.trees_parent_idx[qd.max(i_rta, i_rtb), i_b], qd.min(i_rta, i_rtb)
+                        constraint_state.island.trees_parent_idx[qd.max(i_rt1, i_rt2), i_b], qd.min(i_rt1, i_rt2)
                     )
                     constraint_state.island.n_islands[i_b] = 1
             i_edge = i_edge + _K
@@ -662,7 +664,9 @@ def func_build_islands_coop_per_env(
         qd.simt.block.sync()
     i_island = tid
     while i_island < n_islands:
-        constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start(i_island, i_b, constraint_state)
+        constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start_per_island(
+            i_island, i_b, constraint_state
+        )
         i_island = i_island + _K
 
     # An island is hibernated unless one of its links is awake, the sleeping links of an awake island then waking, see
@@ -704,16 +708,16 @@ def func_build_islands_coop_per_env(
             i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
             mass = rigid_info.mass_mat[i_d, i_d, i_b]
         i_island_prev, i_island_next = su.qd_slot_neighbors(tid, i_island)
-        total, is_tail = su.qd_segmented_sum(tid, i_island, i_island_prev, i_island_next, mass)
+        mass_sum, is_tail = su.qd_segmented_sum(tid, i_island, i_island_prev, i_island_next, mass)
         if is_tail:
-            constraint_state.island.inertia[i_island, i_b] = constraint_state.island.inertia[i_island, i_b] + total
+            constraint_state.island.inertia[i_island, i_b] = constraint_state.island.inertia[i_island, i_b] + mass_sum
         qd.simt.block.sync()
 
 
 @qd.func
 def func_contact_island(i_c: int, i_b: int, collider_state: ColliderState, constraint_state: ConstraintState):
     # A contact belongs to the island of its dof-carrying endpoint: both endpoints share an island when both carry dofs,
-    # since the contact unioned them, otherwise one side is a fixed body.
+    # since the contact unioned them, otherwise one side is a fixed link.
     i_la = collider_state.contact_data.link_a[i_c, i_b]
     i_island = constraint_state.island.links_island_idx[i_la, i_b]
     if i_island < 0:
@@ -747,7 +751,7 @@ def func_reorder_island_dofs_per_env(
     """Fill-reducing DOF reordering for the CPU per-island skyline path: rebuild each island's dofs_idx in reverse
     Cuthill-McKee order of its kinematic trees over the contact adjacency, instead of ascending tree order.
 
-    The build-time DOF order says nothing about which bodies end up in contact, so a settled pile otherwise produces a
+    The build-time DOF order says nothing about which trees end up in contact, so a settled pile otherwise produces a
     near-dense skyline; ordering trees by contact adjacency shrinks the envelope the factor, rank-1 updates and
     triangular solves sweep. Trees stay contiguous with their DOFs in original relative order, preserving the local
     contiguity of the mass blocks. Every per-island consumer addresses nt_H through (dofs_idx, dof_local_pos) pairs with
@@ -770,11 +774,11 @@ def func_reorder_island_dofs_per_env(
             constraint_state.island.contact_slices.n[i_island, i_b] = (
                 constraint_state.island.contact_slices.n[i_island, i_b] + 1
             )
-    i_c_next = 0
+    i_c_start = 0
     for i_island in range(n_islands):
-        constraint_state.island.contact_slices.start[i_island, i_b] = i_c_next
-        constraint_state.island.contact_slices.next[i_island, i_b] = i_c_next
-        i_c_next = i_c_next + constraint_state.island.contact_slices.n[i_island, i_b]
+        constraint_state.island.contact_slices.start[i_island, i_b] = i_c_start
+        constraint_state.island.contact_slices.next[i_island, i_b] = i_c_start
+        i_c_start = i_c_start + constraint_state.island.contact_slices.n[i_island, i_b]
     for i_c_ in range(n_contacts - i_c_live_start):
         i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
         i_island = func_contact_island(i_c, i_b, collider_state, constraint_state)
