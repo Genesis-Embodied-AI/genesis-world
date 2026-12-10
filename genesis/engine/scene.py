@@ -602,10 +602,11 @@ class Scene(BuildableMixin, RBC):
         if not isinstance(morph, (gs.morphs.Primitive, gs.morphs.Mesh)):
             gs.raise_exception("Light morph only supports `gs.morphs.Primitive` or `gs.morphs.Mesh`.")
         meshes = gs.Mesh.from_morph_surface(morph, gs.surfaces.Plastic(smooth=False))
+        pos, quat = gu.transform_pos_quat_by_trans_quat(
+            np.array(morph.offset_pos), np.array(morph.offset_quat), np.array(morph.pos), np.array(morph.quat)
+        )
         for mesh in meshes:
-            self._visualizer.add_mesh_light(
-                mesh, color, intensity, morph.pos, morph.quat, revert_dir, double_sided, cutoff
-            )
+            self._visualizer.add_mesh_light(mesh, color, intensity, pos, quat, revert_dir, double_sided, cutoff)
 
     @gs.assert_unbuilt
     def add_light(
