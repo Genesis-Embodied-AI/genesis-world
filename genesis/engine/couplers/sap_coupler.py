@@ -1246,12 +1246,12 @@ def func_tet_barycentric(pos, tet_vertices):
     pos_v4 = tet_vertices[:, 3]
 
     # Compute the volumes of the tetrahedra formed by the point and the vertices
-    volume_tet_inv = 1.0 / ((pos_v2 - pos_v1).dot((pos_v3 - pos_v1).cross(pos_v4 - pos_v1)))
+    vol_tet_inv = 1.0 / ((pos_v2 - pos_v1).dot((pos_v3 - pos_v1).cross(pos_v4 - pos_v1)))
 
     # Compute the barycentric coordinates
-    w1 = (pos - pos_v2).dot((pos_v4 - pos_v2).cross(pos_v3 - pos_v2)) * volume_tet_inv
-    w2 = (pos - pos_v3).dot((pos_v4 - pos_v3).cross(pos_v1 - pos_v3)) * volume_tet_inv
-    w3 = (pos - pos_v4).dot((pos_v2 - pos_v4).cross(pos_v1 - pos_v4)) * volume_tet_inv
+    w1 = (pos - pos_v2).dot((pos_v4 - pos_v2).cross(pos_v3 - pos_v2)) * vol_tet_inv
+    w2 = (pos - pos_v3).dot((pos_v4 - pos_v3).cross(pos_v1 - pos_v3)) * vol_tet_inv
+    w3 = (pos - pos_v4).dot((pos_v2 - pos_v4).cross(pos_v1 - pos_v4)) * vol_tet_inv
     w4 = 1.0 - w1 - w2 - w3
 
     return qd.Vector([w1, w2, w3, w4], dt=gs.qd_float)
@@ -1312,7 +1312,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self._sap_convergence_rtol = options.sap_convergence_rtol
         if self._sap_convergence_rtol is None:
             self._sap_convergence_rtol = CONVERGENCE_RTOL_DEFAULT[gs.np_float]
-        self._has_lagged_friction = options.enable_lagged_friction
+        self._enable_lagged_friction = options.enable_lagged_friction
         self._has_rigid_fem_contact = False
 
         self._has_rigid_rigid_contact = False
@@ -1688,7 +1688,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 link_constraints=not has_link_constraints,
                 host_sort=is_device_sort,
                 device_sort=not is_device_sort,
-                lagged_friction=not self._has_lagged_friction,
+                lagged_friction=not self._enable_lagged_friction,
                 scratch_chain_storage=chain_storage != ChainStorage.SCRATCH,
             ),
         )
@@ -1732,7 +1732,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             has_joint_equalities=self._has_joint_equalities,
             has_fem_contacts=max_env_fem_entries > 0,
             has_link_constraints=has_link_constraints,
-            enable_lagged_friction=self._has_lagged_friction,
+            enable_lagged_friction=self._enable_lagged_friction,
             batch_links_info=self.rigid_solver.options.batch_links_info,
             enable_cooperative_kernels=enable_cooperative_kernels,
             chain_storage=chain_storage,
@@ -1746,8 +1746,8 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self.build_errno(self.n_envs_)
 
         def report_overflow(code: SAPErrorCode) -> str:
-            # One error flag serves every handler of a kind of contact, so the message reads the last detection to name
-            # the handler and the environment past their capacity, which broad pairs and contact candidates share.
+            # One error flag serves every handler of a kind of contact, so the message reads the counts of the last
+            # detection to name the handler and the environment past their capacity.
             option = "max_contacts" if code == SAPErrorCode.OVERFLOW_CONTACTS else "max_collision_pairs"
             for handler in self.handlers.contacts:
                 if code == SAPErrorCode.OVERFLOW_BROAD_PAIRS:
@@ -1822,7 +1822,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         if self.sap_data is None:
             return
         yield from iter_data(self.sap_data, "errno", DataKind.STATE)
-        if self._has_lagged_friction:
+        if self._enable_lagged_friction:
             yield from iter_data(self.sap_data, "lagged_friction")
 
     # ------------------------------------------------------------------------------------
@@ -2409,7 +2409,7 @@ def kernel_order_constraints(
                             i_target = func_contact_target(
                                 i_con_, i_item % MAX_ENTRIES, fem_info, handler, is_fem=incidence.is_fem
                             )
-                i_entry_ = 0
+                i_rank = 0
                 i_lane_first = i_lane
                 n_entries_tile = 1
                 if qd.static(N_LANES > 1):
@@ -2420,14 +2420,14 @@ def kernel_order_constraints(
                             i_lane_first = qd.min(i_lane_first, j_lane)
                             n_entries_tile = n_entries_tile + 1
                             if j_lane < i_lane:
-                                i_entry_ = i_entry_ + 1
+                                i_rank = i_rank + 1
                 i_entry_start = 0
                 if i_target >= 0 and i_lane == i_lane_first:
                     i_entry_start = qd.atomic_add(incidence.starts[i_target + 1, i_b], n_entries_tile)
                 if qd.static(N_LANES > 1):
                     i_entry_start = su.qd_block_shuffle(i_entry_start, i_lane_first)
                 if i_target >= 0:
-                    incidence.entries[i_entry_start + i_entry_] = i_con * MAX_ENTRIES + i_item % MAX_ENTRIES
+                    incidence.entries[i_entry_start + i_rank] = i_con * MAX_ENTRIES + i_item % MAX_ENTRIES
 
 
 @qd.func
@@ -2811,7 +2811,7 @@ def kernel_init_sap_solve(
             i_v_start = sap_info.chunks_vertex_start[i_u_start]
             i_v_end = sap_info.chunks_vertex_end[i_u_end - 1]
             # The vertices of the entity holding a contact, summed over the lanes
-            n_contact_vertices = 0
+            n_contact_verts = 0
             if qd.static(sap_config.has_fem_contacts):
                 for i_chunk_ in range((i_v_end - i_v_start + N_LANES - 1) // N_LANES):
                     i_v = i_v_start + i_chunk_ * N_LANES + i_lane
@@ -2820,9 +2820,9 @@ def kernel_init_sap_solve(
                             sap_state.constraint_order.fem_incidence_start[i_v + 1, i_b]
                             > sap_state.constraint_order.fem_incidence_start[i_v, i_b]
                         ):
-                            n_contact_vertices = n_contact_vertices + 1
+                            n_contact_verts = n_contact_verts + 1
                 if qd.static(N_LANES > 1):
-                    n_contact_vertices = su.qd_block_sum(n_contact_vertices)
+                    n_contact_verts = su.qd_block_sum(n_contact_verts)
             x_ref = fem_state.vertices.pos[i_v_start, i_b]
             # The mass, then its first and second moments
             mass = gs.qd_float(0.0)
@@ -2835,7 +2835,7 @@ def kernel_init_sap_solve(
                     v = fem_state.vertices.vel_next[i_v, i_b]
                     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
                         v = fem_state.vertices.vel[i_v, i_b]
-                        if n_contact_vertices == 0:
+                        if n_contact_verts == 0:
                             v = v + fem_info.gravity[i_b] * dt
                         fem_state.vertices.vel_next[i_v, i_b] = v
                         fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices.pos[i_v, i_b] + v * dt
@@ -4240,9 +4240,9 @@ def func_compute_fem_vertex(
         z = sap_state.fem_vertices.z[i_v, i_b]
         if is_free:
             sol = sap_state.fem_coarse.sol[i_e, i_b]
-            sol_lin = qd.Vector([sol[0], sol[1], sol[2]])
-            sol_ang = qd.Vector([sol[3], sol[4], sol[5]])
-            z = z + sol_lin + sol_ang.cross(offset)
+            c_lin = qd.Vector([sol[0], sol[1], sol[2]])
+            c_ang = qd.Vector([sol[3], sol[4], sol[5]])
+            z = z + c_lin + c_ang.cross(offset)
         p = z + sap_state.envs.beta[i_b] * sap_state.fem_vertices.p[i_v, i_b]
         sap_state.fem_vertices.p[i_v, i_b] = p
         sap_state.fem_vertices.Ap[i_v, i_b] = inertia * p
@@ -4298,7 +4298,7 @@ def func_invert_rigid_hessian(
     The Hessian of a block is its mass matrix plus J^T G J, the Hessians G of the constraints mapped to the dofs by
     their Jacobians J. The constraints act on a dof through the links of its subtree, so that two dofs of a chain couple
     through the constraints of the subtree of the deeper one, S_i^T K S_j, S the motion of a dof and K the Hessians of
-    the constraints of that subtree with respect to their spatial velocity, summed in a fixed order (see
+    the constraints of the links of that subtree with respect to their spatial velocity, summed in a fixed order (see
     func_compute_link_wrench). Each block takes an LDL^T factor on its first dof, then each dof solves its unit vector,
     its column of the inverse, which preconditions the conjugate gradient (see func_compute_rigid_dof).
     """
@@ -5229,8 +5229,8 @@ class DelassusRegularizationMixin:
                 n_chain_dofs = sap_info.n_chain_dofs[None]
                 # FIXME: quadrants#1097 - the thread index is a raw expression until bound to a local, which costs
                 # nothing but this extra line.
-                i_flat = qd.global_thread_idx()
-                i_d_start = i_flat * 2 * n_chain_dofs
+                i_thread = qd.global_thread_idx()
+                i_d_start = i_thread * 2 * n_chain_dofs
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
@@ -5604,7 +5604,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         W_ll = qd.Matrix.zero(gs.qd_float, 3, 3)
         W_aa = qd.Matrix.zero(gs.qd_float, 3, 3)
         W_mixed = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for i_mode in range(5):
+        for mode in range(5):
             W_mode = func_link_point_delassus(
                 self.link_equalities.constraints.link1_idx[i_con],
                 self.link_equalities.constraints.link2_idx[i_con],
@@ -5620,18 +5620,18 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                 rigid_info,
                 sap_config,
                 max_chain_dofs,
-                i_mode,
+                mode,
             )
-            if i_mode == 0:
+            if mode == 0:
                 W_ll = W_mode
-            elif i_mode == 1:
+            elif mode == 1:
                 W_aa = W_mode
             else:
                 # Row s of the mixed diagonals holds the diagonal of the walk shifted by s rows
                 for i in qd.static(range(3)):
-                    if i_mode == 2:
+                    if mode == 2:
                         W_mixed[0, i] = W_mode[i, i]
-                    elif i_mode == 3:
+                    elif mode == 3:
                         W_mixed[1, i] = W_mode[i, i]
                     else:
                         W_mixed[2, i] = W_mode[i, i]
@@ -5678,8 +5678,8 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             self.link_equalities.constraints.G[i_con][i_row_, j_row_] = beta_factor * d_i.dot(W @ d_j)
         # The regularization has no stiffness floor: the rows of a weld mix linear and angular units, so that one
         # stiffness floors the direction that their coupling leaves soft, letting a weld held far from its links sag.
-        H = func_inverse_psd6(self.link_equalities.constraints.G[i_con], sap_info.coarse_pivot_rtol[None])
-        self.link_equalities.constraints.G[i_con] = H
+        G = func_inverse_psd6(self.link_equalities.constraints.G[i_con], sap_info.coarse_pivot_rtol[None])
+        self.link_equalities.constraints.G[i_con] = G
         # K = D^T G D, the columns of D being the linear directions then the angular ones
         for i, j in qd.ndrange(6, 6):
             i_axis = i % 3
@@ -5693,7 +5693,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                     d_i[k] = self.link_equalities.constraints.ang_dirs[i_con][k, i_axis]
                 if j >= 3:
                     d_j[k] = self.link_equalities.constraints.ang_dirs[i_con][k, j_axis]
-            self.link_equalities.constraints.K[i_con][i, j] = d_i.dot(H @ d_j)
+            self.link_equalities.constraints.K[i_con][i, j] = d_i.dot(G @ d_j)
 
     @qd.func
     def func_compute_Jx(
@@ -5737,14 +5737,14 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         x = self.link_equalities.constraints.gamma[i_con]
         if qd.static(op != VertexDofOp.GRADIENT):
             x = self.link_equalities.constraints.GJp[i_con]
-        force = self.link_equalities.constraints.lin_dirs[i_con].transpose() @ x
+        f = self.link_equalities.constraints.lin_dirs[i_con].transpose() @ x
         torque = self.link_equalities.constraints.ang_dirs[i_con].transpose() @ x
         pos = self.link_equalities.constraints.point1[i_con]
         if i_side == 1:
             pos = self.link_equalities.constraints.point2[i_con]
-            force = -force
+            f = -f
             torque = -torque
-        return force, (pos - pos_ref).cross(force) + torque
+        return f, (pos - pos_ref).cross(f) + torque
 
     @qd.func
     def func_side_hessian(self, i_con: int, pos_ref: qd.types.vector(3)):
@@ -5830,7 +5830,8 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     """
     Base class for contact handling in SAPCoupler.
 
-    It provides a framework for managing contact pairs, computing gradients, and handling contact-related computations.
+    This class provides a framework for managing contact pairs, computing gradients,
+    and handling contact-related computations.
     """
 
     # Whether the handler collects contact candidates before its contact pairs
@@ -6207,8 +6208,8 @@ class RigidContactHandler(BaseContactHandler):
         for j_side in qd.static(range(self.n_rigid_sides)):
             if i_side == j_side:
                 sign = self.rigid_sides_sign[j_side]
-        force = sign * self.func_contact_impulse(i_con, op=op)
-        return force, (self.contact_pairs.contact_pos[i_con] - pos_ref).cross(force)
+        f = sign * self.func_contact_impulse(i_con, op=op)
+        return f, (self.contact_pairs.contact_pos[i_con] - pos_ref).cross(f)
 
     @qd.func
     def func_side_hessian(self, i_con: int, pos_ref: qd.types.vector(3)):
