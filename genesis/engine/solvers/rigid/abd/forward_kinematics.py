@@ -1033,8 +1033,8 @@ def func_sweep_links_by_level(
     from it (see trees_levels_links_idx in rigid/data.py for the level tables).
     """
     BLOCK_DIM = qd.static(32)
-    N_LANES_PER_ENV = qd.static(rigid_config.level_sweep_n_lanes_per_env)
-    N_ENVS_PER_BLOCK = qd.static(BLOCK_DIM // N_LANES_PER_ENV)
+    N_LANES = qd.static(rigid_config.level_sweep_n_lanes)
+    N_ENVS_PER_BLOCK = qd.static(BLOCK_DIM // N_LANES)
     IS_PER_ROOT = qd.static(sweep_pass not in (LINK_SWEEP_PASS.FORWARD_KINEMATICS, LINK_SWEEP_PASS.FORWARD_VELOCITY))
     IS_LEAF_TO_ROOT = qd.static(sweep_pass == LINK_SWEEP_PASS.INERTIA_FORCE_FOLD)
     # A static tuple index picks the tree or root tables, which a conditional expression cannot do on fields
@@ -1053,8 +1053,8 @@ def func_sweep_links_by_level(
         tid = i_flat % BLOCK_DIM
         i_block = i_flat // BLOCK_DIM
         i_group = i_block // n_env_blocks
-        i_b = (i_block % n_env_blocks) * N_ENVS_PER_BLOCK + tid // N_LANES_PER_ENV
-        i_lane = tid % N_LANES_PER_ENV
+        i_b = (i_block % n_env_blocks) * N_ENVS_PER_BLOCK + tid // N_LANES
+        i_lane = tid % N_LANES
         is_awake = i_b < _B
         if qd.static(not IS_PER_ROOT):
             # A hibernated tree keeps its state (see func_update_cartesian_space)
@@ -1091,8 +1091,8 @@ def func_sweep_links_by_level(
                 else:
                     i_l_next = groups_levels_links_end[i_l_end]
             if is_awake:
-                for i_chunk_ in range((i_l_end - i_l_start + N_LANES_PER_ENV - 1) // N_LANES_PER_ENV):
-                    i_l_ = i_l_start + i_chunk_ * N_LANES_PER_ENV + i_lane
+                for i_chunk_ in range((i_l_end - i_l_start + N_LANES - 1) // N_LANES):
+                    i_l_ = i_l_start + i_chunk_ * N_LANES + i_lane
                     if i_l_ < i_l_end:
                         i_l = groups_levels_links_idx[i_l_]
                         if qd.static(sweep_pass == LINK_SWEEP_PASS.FORWARD_KINEMATICS):

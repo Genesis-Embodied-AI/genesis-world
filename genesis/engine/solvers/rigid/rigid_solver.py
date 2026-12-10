@@ -679,7 +679,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # instructions to a busy GPU, whether the links are grouped by tree or by root.
         enable_level_sweep = gs.backend != gs.cpu
         if enable_level_sweep and not is_generic:
-            n_lanes_per_env = RigidConfig.level_sweep_n_lanes_per_env
+            n_lanes = RigidConfig.level_sweep_n_lanes
             for links_group_idx, links_level in (
                 (self._links_tree_root_idx, self._links_tree_level),
                 (self._links_root_idx, self._links_root_level),
@@ -690,7 +690,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     _, levels_n_links = np.unique(
                         links_group_idx[group_links] * self.n_links + links_level[group_links], return_counts=True
                     )
-                    n_lane_steps = n_lanes_per_env * (-(-levels_n_links // n_lanes_per_env)).sum() * self.n_envs_
+                    n_lane_steps = n_lanes * (-(-levels_n_links // n_lanes)).sum() * self.n_envs_
                     enable_level_sweep &= bool(n_lane_steps <= groups_n_links.max() * get_gpu_core_count())
 
         rigid_config = dict(

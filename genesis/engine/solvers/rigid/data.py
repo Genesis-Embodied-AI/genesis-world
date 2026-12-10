@@ -525,7 +525,7 @@ class RigidConfig(Config):
     enable_level_sweep: bool = False
     # Lanes of the level sweep per env, a power of two dividing its blocks of 32 lanes. Four envs per block balance the
     # lanes a narrow level leaves idle against the links a wide level serializes.
-    level_sweep_n_lanes_per_env: int = 8
+    level_sweep_n_lanes: int = 8
     broadphase_traversal: gs.broadphase_traversal = gs.broadphase_traversal.SAP
     enable_tiled_cholesky_mass_matrix: bool = False
     mass_matrix_fits_shared: bool = False
