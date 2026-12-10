@@ -55,16 +55,16 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
     for i_l, (link, geoms_mesh) in enumerate(zip(links, links_geoms_mesh)):
         geoms_verts = np.concatenate([verts for verts, _ in geoms_mesh])
         geoms_lower, geoms_upper = geoms_verts.min(axis=0), geoms_verts.max(axis=0)
-        lower, upper = geoms_lower - thickness - 2.0 * spacing, geoms_upper + thickness + 2.0 * spacing
-        nodes_axis = [
-            np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)
-        ]
-        if max(map(len, nodes_axis)) > N_NODES_MAX:
-            extent = (geoms_upper - geoms_lower).max()
+        extent = (geoms_upper - geoms_lower).max()
+        if extent / spacing + 11 > N_NODES_MAX:
             gs.raise_exception(
                 f"Link '{link.name}' spans {extent:.3g} m, too large to wrap in a shell thinner than "
                 f"{3.0 * extent / (N_NODES_MAX - 11):.3g} m, got {thickness} m."
             )
+        lower, upper = geoms_lower - thickness - 2.0 * spacing, geoms_upper + thickness + 2.0 * spacing
+        nodes_axis = [
+            np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)
+        ]
         nodes = np.stack(np.meshgrid(*nodes_axis, indexing="ij"), axis=-1).reshape((-1, 3))
         links_nodes_dist = solver.get_links_neutral_signed_distance(links, nodes)
         nodes_level = np.maximum(links_nodes_dist[i_l] - thickness, 0.5 * spacing - links_nodes_dist.min(axis=0))
