@@ -1380,7 +1380,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
             (vgeom.desc.dynamic_vertices is not None, vgeom.entity.surface.vis_mode is not None, vgeom.idx)
             for vgeom in vgeoms
         ]
-        self._slots_vgeom = [vgeoms[i_vg] for *_, i_vg in sorted(vgeoms_order)]
+        self._slots_vgeom = [vgeoms[i_vg_] for *_, i_vg_ in sorted(vgeoms_order)]
         self._n_posed_vgeoms = sum(not is_dynamic for is_dynamic, *_ in vgeoms_order)
         self._n_drawn_vgeoms = sum(not (is_dynamic or is_pinned) for is_dynamic, is_pinned, _ in vgeoms_order)
         self._vgeoms_slot = np.empty(len(vgeoms), dtype=gs.np_int)
@@ -1492,9 +1492,9 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
         )
         if self._has_variants:
             slots_is_active = np.ones((len(vgeoms), solver.n_envs_), dtype=gs.np_bool)
-            for i_s, vgeom in enumerate(self._slots_vgeom):
+            for i_vg, vgeom in enumerate(self._slots_vgeom):
                 if vgeom.active_envs_mask is not None:
-                    slots_is_active[i_s] = tensor_to_array(vgeom.active_envs_mask)
+                    slots_is_active[i_vg] = tensor_to_array(vgeom.active_envs_mask)
             data.vgeoms.is_active.from_numpy(slots_is_active)
         if dynamic_vgeoms:
             dynamic_vverts = data.dynamic_vverts
@@ -1521,13 +1521,13 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                 )
         shapes: list[Shape] = []
         geometries = []
-        for i_s, vgeom in enumerate(self._slots_vgeom):
+        for i_vg, vgeom in enumerate(self._slots_vgeom):
             entity = vgeom.entity
             morph = entity.main_morph
             seg_keys = vgeom.seg_keys
             is_ray_target = entity.spec.use_visual_raycasting
-            if i_s < self._n_drawn_vgeoms:
-                vvert_start, vface_start = self._slots_vvert_start[i_s], self._slots_vface_start[i_s]
+            if i_vg < self._n_drawn_vgeoms:
+                vvert_start, vface_start = self._slots_vvert_start[i_vg], self._slots_vface_start[i_vg]
                 geometries.append(
                     MeshGeometry(
                         vgeom.surface,
@@ -1548,7 +1548,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                         textures=self.dynamic_textures.get(vgeom.vmesh),
                     )
                 )
-            elif i_s >= self._n_posed_vgeoms and entity.surface.vis_mode is None:
+            elif i_vg >= self._n_posed_vgeoms and entity.surface.vis_mode is None:
                 dynamic_vvert_start = self._vgeoms_dynamic_vvert_start[vgeom.idx]
                 shapes.append(
                     DynamicMesh(
@@ -1559,7 +1559,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
                         ),
                         vgeom.uvs,
                         seg_keys,
-                        is_active=None if vgeom.active_envs_mask is None else ArrayRef(data.vgeoms.is_active, i_s),
+                        is_active=None if vgeom.active_envs_mask is None else ArrayRef(data.vgeoms.is_active, i_vg),
                         is_ray_target=is_ray_target,
                         textures=self.dynamic_textures.get(vgeom.vmesh),
                         roles=ShapeRoles.of(entity.idx, is_looks=True, is_debug=False),
