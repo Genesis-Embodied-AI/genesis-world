@@ -819,11 +819,10 @@ class KinematicEntityDescription(EntityDescription):
             return g_infos
 
         link_name_prefix = geom_type.name.lower()
-        link_name = f"{link_name_prefix}_baselink"
-        self._resolve_geoms_values(morph, [(link_name,)], [g_infos], resolution)
+        self._resolve_geoms_values(morph, [(f"{link_name_prefix}_baselink",)], [g_infos], resolution)
         self._resolve_link(
             l_info=dict(
-                name=link_name,
+                name=f"{link_name_prefix}_baselink",
                 parent_idx=-1,
                 root_idx=None,
                 pos=np.array(morph.pos),
