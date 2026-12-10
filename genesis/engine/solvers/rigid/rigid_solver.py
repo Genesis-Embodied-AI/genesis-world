@@ -3108,30 +3108,23 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         return aabb[0] if self.n_envs == 0 else aabb
 
+    @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
         values_t = torch.as_tensor(values)
         if name == "friction":
             if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
                 gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
-        elif name in ("friction_torsional", "friction_rolling"):
-            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
-                gs.raise_exception(f"`{name}` must be non-negative.")
-        else:
-            gs.raise_exception(f"Invalid `name` {name}.")
-
-        if not self._has_selected_items((geoms_idx, self.n_geoms), batched=False):
-            return
-
-        self._write_geoms_friction(values, geoms_idx, name)
-
-    @mutates
-    def _write_geoms_friction(self, values, geoms_idx, name):
-        if name == "friction":
             field = self.dyn_info.geoms.friction
         elif name == "friction_torsional":
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+                gs.raise_exception("`friction_torsional` must be non-negative.")
             field = self.dyn_info.geoms.friction_torsional
-        else:
+        elif name == "friction_rolling":
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+                gs.raise_exception("`friction_rolling` must be non-negative.")
             field = self.dyn_info.geoms.friction_rolling
+        else:
+            gs.raise_exception(f"Invalid `name` {name}.")
 
         if gs.use_zerocopy:
             data = qd_to_torch(field, copy=False)
