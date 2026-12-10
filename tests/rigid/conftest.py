@@ -1474,6 +1474,30 @@ def spring_double_pendulum():
 
 
 @pytest.fixture(scope="session")
+def spring_springref_arm():
+    """Generate an MJCF model of a hinge and a slide whose springs rest away from their neutral positions."""
+    mjcf = ET.Element("mujoco")
+    ET.SubElement(mjcf, "compiler", angle="radian")
+    upper = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="upper", pos="0 0 1")
+    ET.SubElement(upper, "joint", name="hinge", type="hinge", axis="0 1 0", stiffness="5", damping="1", springref="0.4")
+    ET.SubElement(upper, "geom", type="capsule", fromto="0 0 0 0.5 0 0", size="0.05")
+    lower = ET.SubElement(upper, "body", name="lower", pos="0.5 0 0")
+    ET.SubElement(
+        lower,
+        "joint",
+        name="slide",
+        type="slide",
+        axis="1 0 0",
+        stiffness="50",
+        damping="5",
+        ref="0.1",
+        springref="0.3",
+    )
+    ET.SubElement(lower, "geom", type="box", size="0.05 0.05 0.05")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
 def damped_flap():
     """Generate an MJCF model holding a 10 g flap of 1e-6 kg m^2 inertia on a damped hinge, 2 cm above the ground
     plane, so that a light body hits the ground from inside a kinematic tree going through the implicit damping pass."""

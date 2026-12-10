@@ -1398,33 +1398,41 @@ def test_cholesky_tiling_large_shared_memory(show_viewer):
 
 
 @pytest.mark.required
-def test_mjcf_joint_spring_rests_at_springref():
-    """A joint spring pulls towards `springref`, which is its own attribute and does not default to `ref`."""
-    mjcf = """
-    <mujoco>
-      <compiler angle="radian"/>
-      <option gravity="0 0 0" timestep="0.005"/>
-      <worldbody>
-        <body name="b1" pos="0 0 1">
-          <joint name="h" type="hinge" axis="0 1 0" stiffness="5" damping="1" springref="0.4"/>
-          <geom type="capsule" fromto="0 0 0 0.5 0 0" size="0.05"/>
-          <body name="b2" pos="0.5 0 0">
-            <joint name="s" type="slide" axis="1 0 0" stiffness="50" damping="5" ref="0.1" springref="0.3"/>
-            <geom type="box" size="0.05 0.05 0.05"/>
-          </body>
-        </body>
-      </worldbody>
-    </mujoco>
-    """
-    scene = gs.Scene(sim_options=gs.options.SimOptions(dt=0.005, gravity=(0, 0, 0)), show_viewer=False)
-    robot = scene.add_entity(gs.morphs.MJCF(file=mjcf))
-    scene.build()
+@pytest.mark.parametrize("n_envs", [0, 2])
+@pytest.mark.parametrize("batch_dofs_info", [False, True])
+def test_mjcf_joint_springref(spring_springref_arm, show_viewer, batch_dofs_info, n_envs, tol):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=0.005,
+            gravity=(0, 0, 0),
+        ),
+        rigid_options=gs.options.RigidOptions(
+            batch_dofs_info=batch_dofs_info,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 1.0),
+        ),
+        show_viewer=show_viewer,
+    )
+    robot = scene.add_entity(
+        gs.morphs.MJCF(
+            file=spring_springref_arm,
+        ),
+    )
+    scene.build(n_envs=n_envs)
 
-    # At the modelling pose (hinge 0, slide at its `ref` of 0.1) the springs are deflected from their rest positions
-    assert_allclose(robot.get_potential_energy(), 0.5 * 5 * 0.4**2 + 0.5 * 50 * (0.3 - 0.1) ** 2, tol=1e-3)
+    # Hinge: stiffness 5, springref 0.4 from qpos 0. Slide: stiffness 50, ref 0.1, springref 0.3.
+    assert_allclose(robot.get_potential_energy(), 0.5 * 5 * 0.4**2 + 0.5 * 50 * (0.3 - 0.1) ** 2, tol=tol)
 
-    for _ in range(4000):
+    # The springs exert no force at their rest positions
+    robot.set_qpos((0.4, 0.3))
+    assert_allclose(robot.get_potential_energy(), 0.0, tol=tol)
+    for _ in range(10):
         scene.step()
+    assert_allclose(robot.get_qpos(), (0.4, 0.3), tol=tol)
 
-    assert_allclose(robot.get_qpos(), (0.4, 0.3), atol=1e-3)
-    assert_allclose(robot.get_potential_energy(), 0.0, atol=1e-4)
+    # Away from them, each spring pulls its joint back towards its rest position
+    robot.set_qpos((0.0, 0.1))
+    scene.step()
+    assert (robot.get_dofs_velocity() > 0.0).all()

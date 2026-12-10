@@ -3018,8 +3018,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         Gravity contributes ``-sum_i(m_i * g^T * p_i)`` over the links free to move, where ``p_i`` is the center of
         mass (COM) position of link *i*. A link fixed to the world is left out, as it is of the mass of an entity: its
-        potential is a constant of the scene. Joint springs contribute ``0.5 * sum_d(stiffness_d * (q_d - q0_d)^2)``,
-        the elastic energy stored by holding each DOF away from its neutral position. Both are state functions, so
+        potential is a constant of the scene. Joint springs contribute ``0.5 * sum_d(stiffness_d * (q_d - qref_d)^2)``,
+        the elastic energy stored by holding each DOF away from its spring rest position ``qref_d`` (``springref`` in
+        MJCF, the neutral position ``q0_d`` otherwise). Both are state functions, so
         their sum with the kinetic energy is conserved by a passive, frictionless, contact-free model.
 
         Contacts contribute nothing: they are resolved by the constraint solver, which stabilizes a penetration

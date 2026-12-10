@@ -213,6 +213,7 @@ class RigidJointDescription:
     dofs_frictionloss: np.ndarray | None = None
     dofs_stiffness: np.ndarray | None = None
     dofs_springref: np.ndarray | None = None
+    """Rest position of each DOF spring as an offset from the neutral position ``qpos0`` (``springref - ref`` in MJCF). Defaults to zeros."""
     dofs_damping: np.ndarray | None = None
     dofs_armature: np.ndarray | None = None
     dofs_act_gain: np.ndarray | None = None
