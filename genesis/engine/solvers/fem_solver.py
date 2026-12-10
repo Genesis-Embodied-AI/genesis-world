@@ -93,11 +93,11 @@ if TYPE_CHECKING:
 
 # The most clusters an entity splits into, which bounds the size of its coarse matrix, the fewest vertices a cluster
 # holds, and the most clusters of a scene beyond one per entity (see 'FEMSolver.build'). The coarse matrices of an
-# environment then hold at most 36 * MAX_ENTITY_CLUSTERS * MAX_SCENE_CLUSTERS single precision entries, 18 KiB, a small
+# environment then hold at most 36 * MAX_CLUSTERS_ENTITY * MAX_CLUSTERS_SCENE single precision entries, 18 KiB, a small
 # share of the memory of an environment whatever the number of entities.
-MAX_ENTITY_CLUSTERS = 8
-MIN_CLUSTER_VERTICES = 64
-MAX_SCENE_CLUSTERS = 16
+MAX_CLUSTERS_ENTITY = 8
+MIN_VERTICES_CLUSTER = 64
+MAX_CLUSTERS_SCENE = 16
 
 # Default threshold of the PCG solves of a forward simulation on their squared residual relative to its initial one, by
 # precision (see FEMOptions)
@@ -452,7 +452,7 @@ class FEMConfig(Config):
     # vertex, on GPU, where a single thread runs each environment on CPU
     enable_cooperative_kernels: bool
     # The bound on the clusters of an entity that sizes the coarse matrices in the kernels, a power of two up to
-    # MAX_ENTITY_CLUSTERS (see 'FEMSolver.build')
+    # MAX_CLUSTERS_ENTITY (see 'FEMSolver.build')
     max_entity_clusters: int
     # Whether one block of threads runs the whole PCG solve of an environment (see 'FEMSolver.build')
     is_pcg_solved_per_env_block: bool
@@ -595,7 +595,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         self._damping_beta = options.damping_beta
         self._max_vertex_constraints = options.max_vertex_constraints
 
-        # use scaled volume for better numerical stability, similar to p_vol_scale in mpm
+        # use scaled volume for better numerical stability, similar to particle_volume_scale in mpm
         self._vol_scale = 1e4
 
         # The totals over the entities added so far, which 'add_entity' keeps up to date
@@ -616,28 +616,28 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # The implicit solve adds up every term in a fixed order, so it is reproducible bitwise. On CPU, one thread runs
         # each environment, the environments filling the cores. On GPU, the lanes of a subgroup tile gather the terms
         # of a vertex and a block of threads sums those of an environment.
-        enable_cooperative_kernels = gs.backend != gs.cpu
+        is_cooperative = gs.backend != gs.cpu
 
         # The entities holding elements, whose models and muscles the kernels dispatch on, a cloth entity holding
         # surface triangles alone.
-        entities_volume = [entity for entity in self._entities if not isinstance(entity.material, FEM.Cloth)]
-        materials = [entity.material for entity in entities_volume]
+        volume_entities = [entity for entity in self._entities if not isinstance(entity.material, FEM.Cloth)]
+        materials = [entity.material for entity in volume_entities]
         models = {material.model_id for material in materials}
         # The clusters of each entity of elements (see 'FEMCoarseSolve'). Every entity holds one cluster, then the
-        # entities double their clusters in turn as long as theirs keep MIN_CLUSTER_VERTICES vertices, up to
-        # MAX_ENTITY_CLUSTERS, and the scene MAX_SCENE_CLUSTERS.
-        entities_n_clusters = np.ones(len(entities_volume), dtype=gs.np_int)
+        # entities double their clusters in turn as long as theirs keep MIN_VERTICES_CLUSTER vertices, up to
+        # MAX_CLUSTERS_ENTITY, and the scene MAX_CLUSTERS_SCENE.
+        entities_n_clusters = np.ones(len(volume_entities), dtype=gs.np_int)
         entities_max_clusters = [
-            min(MAX_ENTITY_CLUSTERS, entity.n_vertices // MIN_CLUSTER_VERTICES) for entity in entities_volume
+            min(MAX_CLUSTERS_ENTITY, entity.n_vertices // MIN_VERTICES_CLUSTER) for entity in volume_entities
         ]
         is_doubled = True
         while is_doubled:
             is_doubled = False
-            for i_e in range(len(entities_volume)):
+            for i_e in range(len(volume_entities)):
                 n_clusters_entity = entities_n_clusters[i_e]
                 if (
                     2 * n_clusters_entity <= entities_max_clusters[i_e]
-                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_SCENE_CLUSTERS
+                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_CLUSTERS_SCENE
                 ):
                     entities_n_clusters[i_e] = 2 * n_clusters_entity
                     is_doubled = True
@@ -647,15 +647,15 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # environment over the whole device.
         is_pcg_solved_per_env_block = (
             self._use_implicit_solver
-            and enable_cooperative_kernels
+            and is_cooperative
             and 2 * self.n_envs_ * get_gpu_cores_per_unit() >= get_gpu_core_count()
         )
         self.fem_config = FEMConfig(
             use_implicit_solver=self._use_implicit_solver,
-            enable_cooperative_kernels=enable_cooperative_kernels,
+            enable_cooperative_kernels=is_cooperative,
             # The generic kernels outside performance mode serve every scene with the largest bound, sparing a
             # compilation per bound at a small cost for the scenes of small entities.
-            max_entity_clusters=MAX_ENTITY_CLUSTERS if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
+            max_entity_clusters=MAX_CLUSTERS_ENTITY if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
             is_pcg_solved_per_env_block=is_pcg_solved_per_env_block,
             has_linesearch=self._n_linesearch_iterations > 0,
             has_damping_alpha=self._damping_alpha > 0.0,
@@ -670,7 +670,6 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             has_muscle=any([isinstance(material, FEM.Muscle) for material in materials]),
         )
 
-        is_active = self.is_active
         # The topology of the elements (see FEMInfo), from the entities
         surface_triangles = np.concatenate(
             [
@@ -679,18 +678,18 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             ]
         )
         el2v = np.concatenate(
-            [np.zeros((0, 4), dtype=gs.np_int), *[entity.elems + entity.v_start for entity in entities_volume]]
+            [np.zeros((0, 4), dtype=gs.np_int), *[entity.elems + entity.v_start for entity in volume_entities]]
         )
         elements_idx = np.concatenate(
             [
                 np.zeros((0,), dtype=gs.np_int),
-                *[np.arange(entity.el_start, entity.el_start + entity.n_elements) for entity in entities_volume],
+                *[np.arange(entity.el_start, entity.el_start + entity.n_elements) for entity in volume_entities],
             ]
         )
-        is_vertex_on_surface = np.zeros(self.n_vertices, dtype=bool)
-        is_vertex_on_surface[surface_triangles] = True
-        (surface_vertices,) = is_vertex_on_surface.nonzero()
-        surface_elements = elements_idx[is_vertex_on_surface[el2v].any(axis=1)]
+        vertices_is_on_surface = np.zeros(self.n_vertices, dtype=bool)
+        vertices_is_on_surface[surface_triangles] = True
+        (surface_vertices,) = vertices_is_on_surface.nonzero()
+        surface_elements = elements_idx[vertices_is_on_surface[el2v].any(axis=1)]
 
         # The clusters of the vertices of each entity of elements, and the elements touching them (see FEMInfo). The
         # vertices of an entity split in halves at the median of their rest positions along their longest extent, then
@@ -698,19 +697,19 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # the entity.
         vertices_cluster_idx = np.full(self.n_vertices, -1, dtype=gs.np_int)
         n_clusters = 0
-        for entity, n_clusters_entity in zip(entities_volume, entities_n_clusters):
-            verts_pos = tensor_to_array(entity.init_positions)
-            clusters_verts_idx = [np.arange(entity.n_vertices)]
-            while len(clusters_verts_idx) < n_clusters_entity:
-                clusters_verts_halves = []
-                for verts_idx in clusters_verts_idx:
-                    cluster_pos = verts_pos[verts_idx]
+        for entity, n_clusters_entity in zip(volume_entities, entities_n_clusters):
+            vertices_pos = tensor_to_array(entity.init_positions)
+            clusters_vertices = [np.arange(entity.n_vertices)]
+            while len(clusters_vertices) < n_clusters_entity:
+                clusters_vertices_halves = []
+                for vertices_idx in clusters_vertices:
+                    cluster_pos = vertices_pos[vertices_idx]
                     axis = np.argmax(cluster_pos.max(axis=0) - cluster_pos.min(axis=0))
-                    verts_idx_sorted = verts_idx[np.argsort(cluster_pos[:, axis], kind="stable")]
-                    clusters_verts_halves += np.array_split(verts_idx_sorted, 2)
-                clusters_verts_idx = clusters_verts_halves
-            for verts_idx in clusters_verts_idx:
-                vertices_cluster_idx[entity.v_start + verts_idx] = n_clusters
+                    vertices_idx_sorted = vertices_idx[np.argsort(cluster_pos[:, axis], kind="stable")]
+                    clusters_vertices_halves += np.array_split(vertices_idx_sorted, 2)
+                clusters_vertices = clusters_vertices_halves
+            for vertices_idx in clusters_vertices:
+                vertices_cluster_idx[entity.v_start + vertices_idx] = n_clusters
                 n_clusters += 1
         (clustered_vertices,) = (vertices_cluster_idx >= 0).nonzero()
         clusters_vertices_idx = clustered_vertices[np.argsort(vertices_cluster_idx[clustered_vertices], kind="stable")]
@@ -723,7 +722,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         coarse_entities_entry_start = np.concatenate(([0], np.cumsum((6 * entities_n_clusters) ** 2)))
         clusters = FEMClusters(
             vertices_cluster_idx=vertices_cluster_idx,
-            clusters_entity_idx=np.repeat(np.arange(len(entities_volume)), entities_n_clusters),
+            clusters_entity_idx=np.repeat(np.arange(len(volume_entities)), entities_n_clusters),
             clusters_vertices_start=np.searchsorted(
                 vertices_cluster_idx[clusters_vertices_idx], np.arange(n_clusters + 1)
             ),
@@ -746,7 +745,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
         self.vertex_constraints = FEMVertexConstraints(unused=True)
 
-        if is_active:
+        if self.is_active:
             for entity in self._entities:
                 entity._add_to_solver()
             if qd_to_numpy(self.fem_info.has_inverted_elements):
@@ -758,17 +757,17 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             pos = qd_to_numpy(self.fem_state.vertices.pos, row_mask=surface_vertices, col_mask=0, keepdim=False)
             surface_vertices_mapping = np.full(n_vertices, -1, dtype=gs.np_int)
             surface_vertices_mapping[surface_vertices] = np.arange(len(surface_vertices))
-            surface_tris_sv_idx = surface_vertices_mapping[surface_triangles]
+            surface_mesh_tris = surface_vertices_mapping[surface_triangles]
             # The incident triangles of each surface vertex in increasing triangle index (stable sort of the corners)
-            corners_order = np.argsort(surface_tris_sv_idx, axis=None, kind="stable")
+            corners_order = np.argsort(surface_mesh_tris, axis=None, kind="stable")
             corners_tri_idx = corners_order // 3
             tri2el = qd_to_numpy(self.fem_info.surfaces.tri2el)
             topology_values = [
                 (self.fem_info.surface_vertices, surface_vertices),
-                (self.fem_info.surface_vert_mass, igl.massmatrix(pos, surface_tris_sv_idx).diagonal()),
+                (self.fem_info.surface_vert_mass, igl.massmatrix(pos, surface_mesh_tris).diagonal()),
                 (
                     self.fem_info.surface_vertices_tri_start,
-                    np.searchsorted(surface_tris_sv_idx.take(corners_order), np.arange(len(surface_vertices) + 1)),
+                    np.searchsorted(surface_mesh_tris.take(corners_order), np.arange(len(surface_vertices) + 1)),
                 ),
                 (self.fem_info.surface_vertices_tri_idx, corners_tri_idx),
                 (
@@ -1151,10 +1150,10 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_verts_idx = envs_idx[:, None].expand_as(verts_idx)
         is_new = (verts_idx >= 0) & (vertices_slot[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
-        is_new_vert = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
-        is_new_vert.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
+        vertices_is_new = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
+        vertices_is_new.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
         n_constraints = qd_to_torch(self.vertex_constraints.n_constraints, transpose=True)[envs_idx]
-        if (n_constraints + is_new_vert.sum(dim=-1) > self._max_vertex_constraints).any():
+        if (n_constraints + vertices_is_new.sum(dim=-1) > self._max_vertex_constraints).any():
             gs.raise_exception(
                 "No room left for these vertex constraints. Please increase the value of "
                 f"{type(self).__name__}'s option 'max_vertex_constraints' ({self._options.max_vertex_constraints})."
@@ -1202,13 +1201,13 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         vertices_slot = qd_to_torch(constraints.vertices_slot, envs_idx, transpose=True)
         slots_target_pos = qd_to_torch(constraints.target_pos, envs_idx, transpose=True)
         slots_link_idx = qd_to_torch(constraints.link_idx, envs_idx, transpose=True)
-        rows = torch.arange(len(vertices_slot), device=gs.device)[:, None]
+        rows_idx = torch.arange(len(vertices_slot), device=gs.device)[:, None]
         vertices_slot_clamped = vertices_slot.clamp(min=0)
         is_constrained = vertices_slot >= 0
         return FEMVerticesConstraint(
             is_constrained,
-            slots_target_pos[rows, vertices_slot_clamped],
-            is_link_target=is_constrained & (slots_link_idx[rows, vertices_slot_clamped] >= 0),
+            slots_target_pos[rows_idx, vertices_slot_clamped],
+            is_link_target=is_constrained & (slots_link_idx[rows_idx, vertices_slot_clamped] >= 0),
         )
 
     # ------------------------------------------------------------------------------------
@@ -1259,7 +1258,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
             [(vgeom.vmesh, entity, vgeom) for entity in solver.entities for vgeom in entity.vgeoms], solver.n_envs
         )
         # Every mesh views the simulated vertices of the whole solver, so that a renderer reads them once for all
-        verts_pos = ArrayRef(solver.fem_state.vertices.pos)
+        vertices_pos = ArrayRef(solver.fem_state.vertices.pos)
         shapes = []
         for entity in solver.entities:
             # The deprecated 'vis_mode' of an entity shows its tetrahedra as the scene looks, and nothing else
@@ -1299,7 +1298,7 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
                     DynamicMesh(
                         faces,
                         surface,
-                        verts_pos,
+                        vertices_pos,
                         uvs,
                         seg_keys,
                         verts_idx=entity.v_start + verts_idx,
@@ -1344,17 +1343,19 @@ class FEMScopedRenderContext(ScopedRenderContext[FEMSolver]):
         # The constraints are drawn anew once the solver changed, for every environment at once
         if self._constraints_tracker.pull() is not None:
             constraint = solver.get_vertices_constraint()
-            verts_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
-            points_marker = self.resize_marker(points_marker, len(verts_idx))
-            lines_marker = self.resize_marker(lines_marker, len(verts_idx))
+            vertices_idx = torch.nonzero(constraint.is_constrained.any(dim=0))[:, 0]
+            points_marker = self.resize_marker(points_marker, len(vertices_idx))
+            lines_marker = self.resize_marker(lines_marker, len(vertices_idx))
             self._constraints_markers = (points_marker, lines_marker)
-            if len(verts_idx) > 0:
-                verts_pos = qd_to_torch(solver.fem_state.vertices.pos, None, verts_idx, transpose=True)
-                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, verts_idx]
-                points_marker.pos[:] = verts_pos
-                points_marker.is_active[:] = constraint.is_constrained[:, verts_idx]
-                lines_marker.start[:] = verts_pos
-                lines_marker.end[:] = torch.where(has_line[..., None], constraint.target_pos[:, verts_idx], verts_pos)
+            if len(vertices_idx) > 0:
+                vertices_pos = qd_to_torch(solver.fem_state.vertices.pos, None, vertices_idx, transpose=True)
+                has_line = (constraint.is_constrained & ~constraint.is_link_target)[:, vertices_idx]
+                points_marker.pos[:] = vertices_pos
+                points_marker.is_active[:] = constraint.is_constrained[:, vertices_idx]
+                lines_marker.start[:] = vertices_pos
+                lines_marker.end[:] = torch.where(
+                    has_line[..., None], constraint.target_pos[:, vertices_idx], vertices_pos
+                )
         return self._constraints_markers
 
 
@@ -1571,11 +1572,11 @@ def func_element_precompute_grad(
 
 
 @qd.func
-def func_element_J_F(i_el: int, i_b: int, verts_pos: qd.Tensor, fem_info: FEMInfo):
-    """Return the determinant J and the deformation gradient F of an element, its vertices at `verts_pos`."""
-    i_vs = fem_info.elements.el2v[i_el]
-    pos_v4 = verts_pos[i_vs[3], i_b]
-    pos_rel = qd.Matrix.cols([verts_pos[i_vs[k], i_b] - pos_v4 for k in qd.static(range(3))])
+def func_element_J_F(i_el: int, i_b: int, vertices_pos: qd.Tensor, fem_info: FEMInfo):
+    """Return the determinant J and the deformation gradient F of an element, its vertices at `vertices_pos`."""
+    el2v = fem_info.elements.el2v[i_el]
+    pos_v4 = vertices_pos[el2v[3], i_b]
+    pos_rel = qd.Matrix.cols([vertices_pos[el2v[i_v_], i_b] - pos_v4 for i_v_ in qd.static(range(3))])
     F = pos_rel @ fem_info.elements.B[i_el]
     J = F.determinant()
     return J, F
@@ -1602,9 +1603,12 @@ def func_element_internal_force(i_el: int, i_b: int, fem_state: FEMState, fem_in
 @qd.func
 def func_element_displacement(i_el: int, i_b: int, fem_state: FEMState, fem_info: FEMInfo):
     """Return the displacement of each vertex of an element over a substep, one per column."""
-    i_vs = fem_info.elements.el2v[i_el]
+    el2v = fem_info.elements.el2v[i_el]
     return qd.Matrix.cols(
-        [fem_state.vertices.pos_next[i_vs[k], i_b] - fem_state.vertices.pos[i_vs[k], i_b] for k in qd.static(range(4))]
+        [
+            fem_state.vertices.pos_next[el2v[i_v_], i_b] - fem_state.vertices.pos[el2v[i_v_], i_b]
+            for i_v_ in qd.static(range(4))
+        ]
     )
 
 
@@ -1729,10 +1733,10 @@ def kernel_compute_vel(fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.te
     """Add the velocity the elastic forces of the elements give their vertices over a substep."""
     for i_el, i_b in qd.ndrange(*fem_state.elements.actu.shape, axes=qd.static(eoa(fem_state.elements.actu))):
         force = func_element_internal_force(i_el, i_b, fem_state, fem_info, fem_config)
-        i_vs = fem_info.elements.el2v[i_el]
-        for k in qd.static(range(4)):
-            i_v = i_vs[k]
-            dv = fem_info.substep_dt[None] * fem_info.vertices.mass_inv[i_v] * force[:, k]
+        el2v = fem_info.elements.el2v[i_el]
+        for i_v_ in qd.static(range(4)):
+            i_v = el2v[i_v_]
+            dv = fem_info.substep_dt[None] * fem_info.vertices.mass_inv[i_v] * force[:, i_v_]
             qd.atomic_add(fem_state.vertices.vel_next[i_v, i_b], dv)
 
 
@@ -1905,19 +1909,16 @@ def func_is_vertex_free(i_v: int, i_b: int, has_constraints: bool, vertex_constr
 
 @qd.func
 def func_build_coarse(
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    vertex_constraints: FEMVertexConstraints,
-    fem_config: qd.template(),
+    fem_state: FEMState, fem_info: FEMInfo, vertex_constraints: FEMVertexConstraints, fem_config: qd.template()
 ):
     """
     Compute the coarse matrix of the preconditioner of each entity from the Hessian of a substep (see 'FEMCoarseSolve').
 
-    The Hessian is constant over the substep, so the matrix holds for all its Newton iterations. Column (i_c, i_a) of
-    the matrix of an entity, the restriction of the forces of rigid motion i_a of cluster i_c, sums over the elements
-    touching the cluster in their order. On GPU, the lanes of a subgroup tile stride them, then add up their sums along
-    a fixed tree, and the first lane scales the column by its diagonal entry. The lanes of a tile then invert the matrix
-    of an entity (see 'func_coarse_eliminate').
+    The Hessian is constant over the substep, so the matrix holds for all its Newton iterations. The row of rigid motion
+    i_d_cluster of cluster i_c in the matrix of an entity, the restriction of the forces of that motion, sums over the
+    elements touching the cluster in their order. On GPU, the lanes of a subgroup tile stride them, then add up their
+    sums along a fixed tree, and the first lane scales the row by its diagonal entry. The lanes of a tile then invert
+    the matrix of an entity (see 'func_coarse_eliminate').
     """
     # Threads of the GPU subgroup tile whose sum 'qd_block_sum' computes
     TILE_DIM = qd.static(32)
@@ -1931,13 +1932,13 @@ def func_build_coarse(
     for i_flat in range(fem_state.envs_solve.is_active.shape[0] * fem_info.clusters_entity_idx.shape[0] * 6 * N_LANES):
         n_clusters = fem_info.clusters_entity_idx.shape[0]
         i_lane = i_flat % N_LANES
-        i_a = i_flat // N_LANES % 6
+        i_d_cluster = i_flat // N_LANES % 6
         i_c = i_flat // (6 * N_LANES) % n_clusters
         i_b = i_flat // (6 * N_LANES * n_clusters)
         i_e = fem_info.clusters_entity_idx[i_c]
         i_c_start = fem_info.coarse_entities_cluster_start[i_e]
         n_dofs = 6 * (fem_info.coarse_entities_cluster_start[i_e + 1] - i_c_start)
-        column = qd.Vector.zero(gs.qd_float, MAX_DOFS)
+        row = qd.Vector.zero(gs.qd_float, MAX_DOFS)
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
         i_el_start = fem_info.clusters_elements_start[i_c]
         n_elements_cluster = fem_info.clusters_elements_start[i_c + 1] - i_el_start
@@ -1945,27 +1946,27 @@ def func_build_coarse(
             i_el_ = i_chunk_ * N_LANES + i_lane
             if i_el_ < n_elements_cluster:
                 i_el = fem_info.clusters_elements_idx[i_el_start + i_el_]
-                i_vs = fem_info.elements.el2v[i_el]
+                el2v = fem_info.elements.el2v[i_el]
                 # The position of each vertex relative to the center of rotation of its cluster, and the rigid motion
-                # i_a of the free vertices of cluster i_c: a translation along axis i_a for i_a < 3, else a rotation
-                # about axis i_a - 3.
+                # i_d_cluster of the free vertices of cluster i_c: a translation along axis i_d_cluster for the first
+                # three, else a rotation about axis i_d_cluster - 3.
                 offsets = qd.Matrix.zero(gs.qd_float, 3, 4)
                 x = qd.Matrix.zero(gs.qd_float, 3, 4)
                 is_free = qd.Vector.zero(gs.qd_int, 4)
-                for k in qd.static(range(4)):
-                    i_v = i_vs[k]
+                for i_v_ in qd.static(range(4)):
+                    i_v = el2v[i_v_]
                     j_c = fem_info.vertices_cluster_idx[i_v]
                     i_v_start = fem_info.clusters_vertices_start[j_c]
                     i_v_ref = fem_info.clusters_vertices_idx[i_v_start]
-                    offsets[:, k] = fem_state.vertices.pos[i_v, i_b] - fem_state.vertices.pos[i_v_ref, i_b]
-                    is_free[k] = func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
+                    offsets[:, i_v_] = fem_state.vertices.pos[i_v, i_b] - fem_state.vertices.pos[i_v_ref, i_b]
+                    is_free[i_v_] = func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
                     if j_c == i_c:
-                        if is_free[k]:
+                        if is_free[i_v_]:
                             for i in qd.static(range(3)):
-                                if i_a == i:
-                                    x[i, k] = 1.0
-                                if i_a == 3 + i:
-                                    x[:, k] = I[:, i].cross(offsets[:, k])
+                                if i_d_cluster == i:
+                                    x[i, i_v_] = 1.0
+                                if i_d_cluster == 3 + i:
+                                    x[:, i_v_] = I[:, i].cross(offsets[:, i_v_])
                 # Its elastic forces and its inertia from the share of the element in the mass of each of its vertices
                 # (see 'kernel_add_elements'), dropped on the constrained vertices.
                 S = func_element_mapping_matrix(i_el, fem_info)
@@ -1976,29 +1977,29 @@ def func_build_coarse(
                 mass_factor = fem_info.damping_alpha_dt[None] + 1.0
                 forces = forces + corner_mass * fem_info.dt2_inv[None] * mass_factor * x
                 # Their restriction to the rigid motions of the cluster of each vertex
-                for k in qd.static(range(4)):
-                    j_c = fem_info.vertices_cluster_idx[i_vs[k]]
-                    force_k = forces[:, k]
-                    if not is_free[k]:
-                        force_k = qd.Vector.zero(gs.qd_float, 3)
-                    torque_k = offsets[:, k].cross(force_k)
+                for i_v_ in qd.static(range(4)):
+                    j_c = fem_info.vertices_cluster_idx[el2v[i_v_]]
+                    force_corner = forces[:, i_v_]
+                    if not is_free[i_v_]:
+                        force_corner = qd.Vector.zero(gs.qd_float, 3)
+                    torque_corner = offsets[:, i_v_].cross(force_corner)
                     j_c_ = j_c - i_c_start
                     for i in qd.static(range(3)):
-                        column[6 * j_c_ + i] = column[6 * j_c_ + i] + force_k[i]
-                        column[6 * j_c_ + 3 + i] = column[6 * j_c_ + 3 + i] + torque_k[i]
+                        row[6 * j_c_ + i] = row[6 * j_c_ + i] + force_corner[i]
+                        row[6 * j_c_ + 3 + i] = row[6 * j_c_ + 3 + i] + torque_corner[i]
         if qd.static(not is_serial):
             for j_d_ in range(n_dofs):
-                column[j_d_] = su.qd_block_sum(column[j_d_])
+                row[j_d_] = su.qd_block_sum(row[j_d_])
         if i_lane == 0:
-            i_d_ = 6 * (i_c - i_c_start) + i_a
-            diag = column[i_d_]
+            i_d_ = 6 * (i_c - i_c_start) + i_d_cluster
+            diag = row[i_d_]
             scale = gs.qd_float(0.0)
             if diag > 0.0:
                 scale = 1.0 / qd.sqrt(diag)
-            fem_state.coarse_solve.scale[6 * i_c + i_a, i_b] = scale
+            fem_state.coarse_solve.scale[6 * i_c + i_d_cluster, i_b] = scale
             i_entry = fem_info.coarse_entities_entry_start[i_e] + i_d_ * n_dofs
             for j_d_ in range(n_dofs):
-                fem_state.coarse_solve.matrix[i_entry + j_d_, i_b] = qd.cast(scale * column[j_d_], qd.f32)
+                fem_state.coarse_solve.matrix[i_entry + j_d_, i_b] = qd.cast(scale * row[j_d_], qd.f32)
 
     # The elimination of the matrix of each entity in the shared memory of a block on GPU, a local matrix on CPU (see
     # 'func_coarse_eliminate')
@@ -2040,8 +2041,8 @@ def func_coarse_eliminate(
     """
     Invert in place the coarse matrix of an entity of an environment, by the lanes of a block.
 
-    The matrix starts at `i_entry_start` and its rigid motions at `i_d_start`. Each of its columns is stored scaled by
-    its diagonal entry, and scaling the other index too makes the diagonal one (see 'FEMCoarseSolve'). The elimination
+    The matrix starts at `i_entry_start` and its rigid motions at `i_d_start`. Each of its rows is stored scaled by its
+    diagonal entry, and scaling the other index too makes the diagonal one (see 'FEMCoarseSolve'). The elimination
     runs in `work_matrix`, each lane owning the rows of its rank modulo the number of lanes, and barriers order the
     lanes. A pivot below `coarse_pivot_rtol` marks a rigid motion that the others span or that moves no free vertex: the
     elimination drops it, zeroing its rows and columns of the inverse.
@@ -2156,16 +2157,18 @@ def func_precondition_per_env(
                 for j_c in range(i_c_start, i_c_end):
                     rhs = fem_state.coarse_solve.rhs[j_c, i_b]
                     j_d_start = 6 * (j_c - i_c_start)
-                    for j_a in qd.static(range(6)):
-                        rhs_scaled = fem_state.coarse_solve.scale[6 * j_c + j_a, i_b] * rhs[j_a]
-                        for i_a in qd.static(range(6)):
+                    for j_d_cluster in qd.static(range(6)):
+                        rhs_scaled = fem_state.coarse_solve.scale[6 * j_c + j_d_cluster, i_b] * rhs[j_d_cluster]
+                        for i_d_cluster in qd.static(range(6)):
                             entry = qd.cast(
-                                fem_state.coarse_solve.matrix[i_entry + i_a * n_dofs + j_d_start + j_a, i_b],
+                                fem_state.coarse_solve.matrix[
+                                    i_entry + i_d_cluster * n_dofs + j_d_start + j_d_cluster, i_b
+                                ],
                                 gs.qd_float,
                             )
-                            sol[i_a] = sol[i_a] + entry * rhs_scaled
-                for i_a in qd.static(range(6)):
-                    sol[i_a] = fem_state.coarse_solve.scale[6 * i_c + i_a, i_b] * sol[i_a]
+                            sol[i_d_cluster] = sol[i_d_cluster] + entry * rhs_scaled
+                for i_d_cluster in qd.static(range(6)):
+                    sol[i_d_cluster] = fem_state.coarse_solve.scale[6 * i_c + i_d_cluster, i_b] * sol[i_d_cluster]
                 fem_state.coarse_solve.sol[i_c, i_b] = sol
     if qd.static(not is_serial):
         qd.simt.grid.mem_fence()
@@ -2251,14 +2254,16 @@ def func_accumulate_vertex(
                 i_el = i_corner // 4
                 j_v_ = i_corner % 4
                 V = fem_info.elements.V[i_el]
-                i_vs = fem_info.elements.el2v[i_el]
+                el2v = fem_info.elements.el2v[i_el]
                 is_new_element = True
                 if qd.static(is_serial):
                     is_new_element = j_v_ == 0
                 if is_new_element:
                     S = func_element_mapping_matrix(i_el, fem_info)
                     if qd.static(gather_Ap and is_serial):
-                        p = qd.Matrix.cols([fem_state.vertices_solve.p[i_vs[k], i_b] for k in qd.static(range(4))])
+                        p = qd.Matrix.cols(
+                            [fem_state.vertices_solve.p[el2v[k_v_], i_b] for k_v_ in qd.static(range(4))]
+                        )
                         _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                         stress = V * damping_beta_factor * HdF
                 # On GPU, each element computes its stress once for all its corners (see 'FEMElementsEnergy')
@@ -2278,7 +2283,7 @@ def func_accumulate_vertex(
                         mat_corner = mat_corner + (V * damping_beta_factor * HdF @ S_corner).outer_product(I[:, i])
 
                 if qd.static(is_serial):
-                    j_v = i_vs[j_v_]
+                    j_v = el2v[j_v_]
                     if qd.static(gather_Ap):
                         fem_state.vertices_solve.Ap[j_v, i_b] = fem_state.vertices_solve.Ap[j_v, i_b] + vec_corner
                     else:
@@ -2298,14 +2303,14 @@ def func_accumulate_vertex(
 
     if is_active:
         # The inertia terms of the vertices this thread owns add to their elastic sums
-        n_owned = 1 if i_lane == 0 else 0
+        n_vertices_owned = 1 if i_lane == 0 else 0
         if qd.static(is_serial):
-            n_owned = n_vertices
+            n_vertices_owned = n_vertices
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
-        for j_v_ in range(n_owned):
+        for k_v in range(n_vertices_owned):
             j_v = i_v
             if qd.static(is_serial):
-                j_v = j_v_
+                j_v = k_v
                 vec_elastic = fem_state.vertices_energy.force[j_v, i_b]
                 mat_elastic = fem_state.vertices_solve.diag3x3[j_v, i_b]
                 if qd.static(gather_Ap):
@@ -2360,8 +2365,8 @@ def func_accumulate_vertices(
             # The stress along the search direction (see 'FEMElementsEnergy')
             if envs_is_active[i_b]:
                 S = func_element_mapping_matrix(i_el, fem_info)
-                i_vs = fem_info.elements.el2v[i_el]
-                p = qd.Matrix.cols([fem_state.vertices_solve.p[i_vs[k], i_b] for k in qd.static(range(4))])
+                el2v = fem_info.elements.el2v[i_el]
+                p = qd.Matrix.cols([fem_state.vertices_solve.p[el2v[j_v_], i_b] for j_v_ in qd.static(range(4))])
                 _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                 V = fem_info.elements.V[i_el]
                 fem_state.elements_energy.stress[i_el, i_b] = V * fem_info.damping_beta_factor[None] * HdF
@@ -2583,8 +2588,8 @@ def func_pcg_solve_per_env_block(
                 i_el = i_chunk_ * BLOCK_DIM + tid
                 if i_el < fem_info.elements.V.shape[0]:
                     S = func_element_mapping_matrix(i_el, fem_info)
-                    i_vs = fem_info.elements.el2v[i_el]
-                    p = qd.Matrix.cols([fem_state.vertices_solve.p[i_vs[k], i_b] for k in qd.static(range(4))])
+                    el2v = fem_info.elements.el2v[i_el]
+                    p = qd.Matrix.cols([fem_state.vertices_solve.p[el2v[i_v_], i_b] for i_v_ in qd.static(range(4))])
                     _, HdF = func_elastic_product(i_el, i_b, S, p, fem_state, fem_info, fem_config)
                     V = fem_info.elements.V[i_el]
                     fem_state.elements_energy.stress[i_el, i_b] = V * fem_info.damping_beta_factor[None] * HdF
@@ -2913,10 +2918,7 @@ def kernel_solve_adjoint(
 
 @qd.kernel(fastcache=True)
 def kernel_compute_implicit_force(
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    vertex_constraints: FEMVertexConstraints,
-    fem_config: qd.template(),
+    fem_state: FEMState, fem_info: FEMInfo, vertex_constraints: FEMVertexConstraints, fem_config: qd.template()
 ):
     """
     Compute the forces at the end of a substep of the implicit solver, whose autodiff alone runs (see
@@ -2929,14 +2931,14 @@ def kernel_compute_implicit_force(
         *fem_state.elements_energy.energy.shape, axes=qd.static(eoa(fem_state.elements_energy.energy))
     ):
         _, gradient = func_element_energy_gradient_damped(i_el, i_b, fem_state, fem_info, fem_config)
-        i_vs = fem_info.elements.el2v[i_el]
+        el2v = fem_info.elements.el2v[i_el]
         S = func_element_mapping_matrix(i_el, fem_info)
         force = -fem_info.elements.V[i_el] * gradient @ S.transpose()
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
-        for k in qd.static(range(4)):
-            i_v = i_vs[k]
+        for i_v_ in qd.static(range(4)):
+            i_v = el2v[i_v_]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
-                qd.atomic_add(fem_state.vertices_energy.force[i_v, i_b], force[:, k])
+                qd.atomic_add(fem_state.vertices_energy.force[i_v, i_b], force[:, i_v_])
     for i_v, i_b in qd.ndrange(
         *fem_state.vertices_energy.force.shape, axes=qd.static(eoa(fem_state.vertices_energy.force))
     ):
@@ -2949,10 +2951,7 @@ def kernel_compute_implicit_force(
 
 @qd.kernel(fastcache=True)
 def kernel_material_data_grad(
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    vertex_constraints: FEMVertexConstraints,
-    fem_config: qd.template(),
+    fem_state: FEMState, fem_info: FEMInfo, vertex_constraints: FEMVertexConstraints, fem_config: qd.template()
 ):
     """
     Carry the adjoint of the data the materials compute from the start of the substep to the start positions, element
@@ -2961,15 +2960,15 @@ def kernel_material_data_grad(
     The forces seeded with lambda pull on that data (see '_implicit_solve_grad').
     """
     for i_el, i_b in qd.ndrange(*fem_state.elements.actu.shape, axes=qd.static(eoa(fem_state.elements.actu))):
-        i_vs = fem_info.elements.el2v[i_el]
+        el2v = fem_info.elements.el2v[i_el]
         S = func_element_mapping_matrix(i_el, fem_info)
         # The forces -V * gradient @ S^T on the free vertices dotted with lambda give <gradient, -V * lambda @ S>
         vertices_lambda = qd.Matrix.zero(gs.qd_float, 3, 4)
         has_constraints = vertex_constraints.n_constraints[i_b] > 0
-        for k in qd.static(range(4)):
-            i_v = i_vs[k]
+        for i_v_ in qd.static(range(4)):
+            i_v = el2v[i_v_]
             if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
-                vertices_lambda[:, k] = fem_state.vertices_energy.force.grad[i_v, i_b]
+                vertices_lambda[:, i_v_] = fem_state.vertices_energy.force.grad[i_v, i_b]
         gradient_grad = -fem_info.elements.V[i_el] * vertices_lambda @ S
         _, F_start = func_element_J_F(i_el, i_b, fem_state.vertices.pos, fem_info)
         _, F = func_element_J_F(i_el, i_b, fem_state.vertices.pos_next, fem_info)
@@ -2984,10 +2983,10 @@ def kernel_material_data_grad(
         )
         # F_start = pos_rel B, the columns of pos_rel holding the first three vertices relative to the last
         pos_rel_grad = F_start_grad @ fem_info.elements.B[i_el].transpose()
-        for k in qd.static(range(3)):
-            qd.atomic_add(fem_state.vertices.pos.grad[i_vs[k], i_b], pos_rel_grad[:, k])
+        for i_v_ in qd.static(range(3)):
+            qd.atomic_add(fem_state.vertices.pos.grad[el2v[i_v_], i_b], pos_rel_grad[:, i_v_])
         qd.atomic_add(
-            fem_state.vertices.pos.grad[i_vs[3], i_b], -pos_rel_grad[:, 0] - pos_rel_grad[:, 1] - pos_rel_grad[:, 2]
+            fem_state.vertices.pos.grad[el2v[3], i_b], -pos_rel_grad[:, 0] - pos_rel_grad[:, 1] - pos_rel_grad[:, 2]
         )
 
 
@@ -3048,7 +3047,7 @@ def func_add_vertices_and_surfaces(
     for i_s_ in range(tri2v.shape[0]):
         i_s = i_s_ + i_s_start
         fem_info.surfaces.tri2v[i_s] = qd.Vector(
-            [tri2v[i_s_, k] + i_v_start for k in qd.static(range(3))], dt=gs.qd_int
+            [tri2v[i_s_, i] + i_v_start for i in qd.static(range(3))], dt=gs.qd_int
         )
         fem_info.surfaces.tri2el[i_s] = tri2el[i_s_] + i_el_start
 
@@ -3079,9 +3078,9 @@ def kernel_add_elements(
 
     for i_el_ in range(elems.shape[0]):
         i_el = i_el_ + i_el_start
-        i_vs = qd.Vector([elems[i_el_, k] + i_v_start for k in qd.static(range(4))], dt=gs.qd_int)
-        pos_v4 = fem_state.vertices.pos[i_vs[3], 0]
-        pos_rel = qd.Matrix.cols([fem_state.vertices.pos[i_vs[k], 0] - pos_v4 for k in qd.static(range(3))])
+        el2v = qd.Vector([elems[i_el_, i] + i_v_start for i in qd.static(range(4))], dt=gs.qd_int)
+        pos_v4 = fem_state.vertices.pos[el2v[3], 0]
+        pos_rel = qd.Matrix.cols([fem_state.vertices.pos[el2v[j_v_], 0] - pos_v4 for j_v_ in qd.static(range(3))])
         fem_info.elements.B[i_el] = pos_rel.inverse()
         det = pos_rel.determinant()
         # The determinant is negative for vertices in the expected order
@@ -3089,7 +3088,7 @@ def kernel_add_elements(
             fem_info.has_inverted_elements[()] = True
         V = qd.abs(det) / 6.0
         fem_info.elements.V[i_el] = V
-        fem_info.elements.el2v[i_el] = i_vs
+        fem_info.elements.el2v[i_el] = el2v
         fem_info.elements.model[i_el] = model
         fem_info.elements.mu[i_el] = mu
         fem_info.elements.lam[i_el] = lam
@@ -3104,11 +3103,13 @@ def kernel_add_elements(
     qd.loop_config(serialize=True)
     for i_el_ in range(elems.shape[0]):
         i_el = i_el_ + i_el_start
-        mass = 0.25 * rho * fem_info.elements.V[i_el]
-        for k in qd.static(range(4)):
-            i_v = fem_info.elements.el2v[i_el][k]
-            fem_info.vertices.mass[i_v] = fem_info.vertices.mass[i_v] + mass
-            fem_info.vertices.mass_over_dt2[i_v] = fem_info.vertices.mass_over_dt2[i_v] + mass * fem_info.dt2_inv[None]
+        corner_mass = 0.25 * rho * fem_info.elements.V[i_el]
+        for j_v_ in qd.static(range(4)):
+            j_v = fem_info.elements.el2v[i_el][j_v_]
+            fem_info.vertices.mass[j_v] = fem_info.vertices.mass[j_v] + corner_mass
+            fem_info.vertices.mass_over_dt2[j_v] = (
+                fem_info.vertices.mass_over_dt2[j_v] + corner_mass * fem_info.dt2_inv[None]
+            )
 
     for i_v_ in range(verts.shape[0]):
         i_v = i_v_ + i_v_start
@@ -3228,8 +3229,8 @@ def kernel_remove_vertex_constraints(
                 i_con = vertex_constraints.vertices_slot[i_v, i_b]
             if i_con >= 0:
                 i_con_last = vertex_constraints.n_constraints[i_b] - 1
-                i_v_last = vertex_constraints.vertex_idx[i_con_last, i_b]
-                vertex_constraints.vertex_idx[i_con, i_b] = i_v_last
+                i_v_moved = vertex_constraints.vertex_idx[i_con_last, i_b]
+                vertex_constraints.vertex_idx[i_con, i_b] = i_v_moved
                 vertex_constraints.target_pos[i_con, i_b] = vertex_constraints.target_pos[i_con_last, i_b]
                 vertex_constraints.is_soft_constraint[i_con, i_b] = vertex_constraints.is_soft_constraint[
                     i_con_last, i_b
@@ -3238,6 +3239,6 @@ def kernel_remove_vertex_constraints(
                 vertex_constraints.link_idx[i_con, i_b] = vertex_constraints.link_idx[i_con_last, i_b]
                 vertex_constraints.link_offset_pos[i_con, i_b] = vertex_constraints.link_offset_pos[i_con_last, i_b]
                 vertex_constraints.link_init_quat[i_con, i_b] = vertex_constraints.link_init_quat[i_con_last, i_b]
-                vertex_constraints.vertices_slot[i_v_last, i_b] = i_con
+                vertex_constraints.vertices_slot[i_v_moved, i_b] = i_con
                 vertex_constraints.vertices_slot[i_v, i_b] = -1
                 vertex_constraints.n_constraints[i_b] = i_con_last

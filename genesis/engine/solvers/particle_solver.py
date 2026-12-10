@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 # The number of distances between visual vertices and particles computed at once when searching the supports of the
 # visual vertices. Their difference vectors take 24 MiB in double precision, while chunks of this size still amortize
 # the overhead of numpy per chunk.
-VVERTS_DIST2_MAX_SIZE = 2**20
+VVERTS_DIST_SQR_MAX_SIZE = 2**20
 
 # The distance, relative to the particle spacing, by which each support of the simplex of a visual vertex lies off the
 # flat spanned by the previous ones. Supports lying closer to a flat, such as the particles of a single layer of the
@@ -63,7 +63,7 @@ SKINNED_ENTITIES = Size("skinned_entities")
 SKINNED_EDGES = Size("skinned_edges")
 
 # The stretch of an edge of a skinned visual mesh, relative to its rest length, past which the particles no longer
-# follow the topology of the mesh, such as an elastic body torn apart.
+# follow the topology of the mesh, such as an elastic entity torn apart.
 SKINNED_EDGE_STRETCH_MAX = 3.0
 
 
@@ -291,9 +291,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         for entity in self._tearable_entities:
             edges = entity.vmesh.trimesh.edges_unique
             edges_length = entity.vmesh.trimesh.edges_unique_length
-            is_edge_kept = edges_length > gs.EPS
-            edges_vverts_idx.append(edges[is_edge_kept] + self._entities_vvert_start[entity])
-            edges_rest_length.append(edges_length[is_edge_kept])
+            edges_is_kept = edges_length > gs.EPS
+            edges_vverts_idx.append(edges[edges_is_kept] + self._entities_vvert_start[entity])
+            edges_rest_length.append(edges_length[edges_is_kept])
         self._skinned = SkinnedMeshes(
             sizes=dict(
                 vverts=int(entities_n_vverts.sum()),
@@ -331,32 +331,32 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         spread_min = SUPPORTS_SPREAD_MIN * solver.particle_size
         for entity in self._skinned_entities:
             vverts, particles = entity.vmesh.verts.astype(gs.np_float, copy=False), entity.init_particles
-            chunk_size = max(VVERTS_DIST2_MAX_SIZE // len(particles), 1)
+            chunk_size = max(VVERTS_DIST_SQR_MAX_SIZE // len(particles), 1)
             supports_idx = np.empty((len(vverts), n_supports), dtype=gs.np_int)
             supports_offset_pinv = np.empty((len(vverts), n_supports - 1, 3), dtype=gs.np_float)
             for i_vv_start in range(0, len(vverts), chunk_size):
                 chunk = slice(i_vv_start, i_vv_start + chunk_size)
-                dist2 = np.sum(np.square(vverts[chunk, None, :] - particles), axis=-1)
-                vverts_idx = np.arange(len(dist2))
-                simplex_idx = np.empty((len(dist2), 4), dtype=gs.np_int)
-                simplex_dir = np.zeros((len(dist2), 3, 3), dtype=gs.np_float)
-                is_simplex_dir_found = np.empty((len(dist2), 3), dtype=bool)
-                simplex_idx[:, 0] = np.argmin(dist2, axis=1)
+                dist_sqr = np.sum(np.square(vverts[chunk, None, :] - particles), axis=-1)
+                vverts_idx = np.arange(len(dist_sqr))
+                simplex_idx = np.empty((len(dist_sqr), 4), dtype=gs.np_int)
+                simplex_dir = np.zeros((len(dist_sqr), 3, 3), dtype=gs.np_float)
+                is_simplex_dir_found = np.empty((len(dist_sqr), 3), dtype=bool)
+                simplex_idx[:, 0] = np.argmin(dist_sqr, axis=1)
                 # The offsets of the particles off the flat of the supports of the simplex chosen so far, and the
                 # distances of the particles left to choose. When no particle lies off the flat, the next supports of
                 # the simplex are the nearest particles left, and the flat keeps its directions.
                 particles_offset = particles - particles[simplex_idx[:, 0], None]
-                particles_dist2 = dist2.copy()
-                particles_dist2[vverts_idx, simplex_idx[:, 0]] = np.inf
+                particles_dist_sqr = dist_sqr.copy()
+                particles_dist_sqr[vverts_idx, simplex_idx[:, 0]] = np.inf
                 for i_dir in range(3):
-                    particles_dist2_flat = np.sum(np.square(particles_offset), axis=-1)
-                    is_off_flat = particles_dist2_flat >= spread_min**2
+                    particles_dist_sqr_flat = np.sum(np.square(particles_offset), axis=-1)
+                    is_off_flat = particles_dist_sqr_flat >= spread_min**2
                     is_simplex_dir_found[:, i_dir] = is_off_flat.any(axis=1)
                     is_candidate = is_off_flat | ~is_simplex_dir_found[:, i_dir, None]
-                    simplex_idx[:, i_dir + 1] = np.argmin(np.where(is_candidate, particles_dist2, np.inf), axis=1)
-                    particles_dist2[vverts_idx, simplex_idx[:, i_dir + 1]] = np.inf
+                    simplex_idx[:, i_dir + 1] = np.argmin(np.where(is_candidate, particles_dist_sqr, np.inf), axis=1)
+                    particles_dist_sqr[vverts_idx, simplex_idx[:, i_dir + 1]] = np.inf
                     simplex_offset = particles_offset[vverts_idx, simplex_idx[:, i_dir + 1]]
-                    simplex_dist = np.sqrt(particles_dist2_flat[vverts_idx, simplex_idx[:, i_dir + 1]])
+                    simplex_dist = np.sqrt(particles_dist_sqr_flat[vverts_idx, simplex_idx[:, i_dir + 1]])
                     simplex_dir[:, i_dir] = np.divide(
                         simplex_offset,
                         simplex_dist[:, None],
@@ -365,9 +365,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                     )
                     particles_offset -= particles_offset @ simplex_dir[:, i_dir, :, None] * simplex_dir[:, i_dir, None]
                 n_fill = n_supports - 4
-                fill_idx = np.argpartition(particles_dist2, n_fill, axis=1)[:, :n_fill]
-                fill_dist2 = np.take_along_axis(particles_dist2, fill_idx, axis=1)
-                fill_idx = np.take_along_axis(fill_idx, np.lexsort((fill_idx, fill_dist2)), axis=1)
+                fill_idx = np.argpartition(particles_dist_sqr, n_fill, axis=1)[:, :n_fill]
+                fill_dist_sqr = np.take_along_axis(particles_dist_sqr, fill_idx, axis=1)
+                fill_idx = np.take_along_axis(fill_idx, np.lexsort((fill_idx, fill_dist_sqr)), axis=1)
                 supports_idx[chunk] = np.concatenate((fill_idx, simplex_idx), axis=1)
                 supports_pos = particles[supports_idx[chunk]]
                 supports_offset = supports_pos[:, :-1].swapaxes(-2, -1) - supports_pos[:, -1, :, None]
@@ -471,10 +471,10 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             solver = self.owner
             if self._skinned_entities:
                 kernel_update_skinned_vverts(envs_idx, solver._particles_pos, self._skinned)
-            envs_is_intact = None
+            entities_is_intact = None
             if self._tearable_entities:
                 kernel_update_skinned_tear(envs_idx, self._skinned)
-                envs_is_intact = qd_to_torch(self._skinned.entities_is_intact, envs_idx, transpose=True)
+                entities_is_intact = qd_to_torch(self._skinned.entities_is_intact, envs_idx, transpose=True)
             surfaces_points = []
             i_e = 0
             for entity, points, recon_surface in zip(
@@ -486,7 +486,7 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                     continue
                 envs_shown_idx = envs_idx
                 if is_tearable:
-                    envs_shown_idx = envs_idx[torch.logical_not(envs_is_intact[:, i_e])]
+                    envs_shown_idx = envs_idx[torch.logical_not(entities_is_intact[:, i_e])]
                     i_e += 1
                     if len(envs_shown_idx) == 0:
                         continue
@@ -532,13 +532,11 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         # The particles kept in every environment are selected on the device and copied at once, then split per
         # environment on the host, which spares a synchronization and a copy per environment.
         particles_pos = tensor_to_array(points.pos[particles_is_kept])
-        n_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
+        n_particles_kept = tensor_to_array(particles_is_kept.sum(dim=-1))
         meshes = []
-        for i_b_, positions in enumerate(np.split(particles_pos, np.cumsum(n_kept)[:-1])):
+        for i_b_, positions in enumerate(np.split(particles_pos, np.cumsum(n_particles_kept)[:-1])):
             mesh = pu.particles_to_mesh(
-                positions=positions,
-                radius=solver.particle_radius,
-                backend=solver.options.vis.recon_backend,
+                positions=positions, radius=solver.particle_radius, backend=solver.options.vis.recon_backend
             )
             env_idx = points.envs_idx[i_b_ : i_b_ + 1]
             # The surface is reconstructed on the host, where the renderers drawing it read its vertices, so that its
@@ -592,11 +590,11 @@ def kernel_add_vverts(
         offset_pinv = supports_offset_pinv[i_vv_]
         i_p_ = supports_idx[i_vv_, n_supports - 1]
         weights = offset_pinv @ (pos - particles[i_p_])
-        for k in range(n_supports - 1):
-            skinned.support_weights[i_vv][k] = weights[k]
+        for i in range(n_supports - 1):
+            skinned.support_weights[i_vv][i] = weights[i]
         skinned.support_weights[i_vv][n_supports - 1] = 1.0 - weights.sum()
-        for k in range(n_supports):
-            skinned.support_idxs[i_vv][k] = supports_idx[i_vv_, k] + i_p_start
+        for i in range(n_supports):
+            skinned.support_idxs[i_vv][i] = supports_idx[i_vv_, i] + i_p_start
 
 
 @qd.kernel(fastcache=True)
@@ -624,9 +622,9 @@ def kernel_update_skinned_vverts(envs_idx: qd.Tensor, particles_pos: qd.Tensor, 
     for i_vv, i_b_ in qd.ndrange(skinned.support_idxs.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         vvert_pos = qd.Vector.zero(gs.qd_float, 3)
-        for k in qd.static(range(skinned.support_idxs[i_vv].n)):
-            i_p = skinned.support_idxs[i_vv][k]
-            vvert_pos = vvert_pos + particles_pos[i_p, i_b] * skinned.support_weights[i_vv][k]
+        for i_p_ in qd.static(range(skinned.support_idxs[i_vv].n)):
+            i_p = skinned.support_idxs[i_vv][i_p_]
+            vvert_pos = vvert_pos + particles_pos[i_p, i_b] * skinned.support_weights[i_vv][i_p_]
         skinned.pos[i_vv, i_b] = vvert_pos
 
 

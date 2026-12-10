@@ -222,21 +222,21 @@ class ErrnoMixin:
             return
         if not blocking and self._errno_host is not None:
             self._errno_event.synchronize()
-            errno_envs = self._errno_host.numpy()
-            errno = np.bitwise_or.reduce(errno_envs)
+            envs_errno = self._errno_host.numpy()
+            errno = np.bitwise_or.reduce(envs_errno)
             context, self._errno_host_context = self._errno_host_context, context
             # The flags stay raised on the device until a reset, so a copy that raises is cleared rather than renewed,
             # which spares raising it again once a valid state is set. The message reads the flags of the copy, which
             # its clearing overwrites.
             if errno:
-                errno_envs = errno_envs.copy()
+                envs_errno = envs_errno.copy()
                 self._errno_host.zero_()
             else:
                 self._errno_host.copy_(self._errno_latched, non_blocking=True)
                 self._errno_event.record()
         else:
-            errno_envs = tensor_to_array(self._errno_latched)
-            errno = np.bitwise_or.reduce(errno_envs)
+            envs_errno = tensor_to_array(self._errno_latched)
+            errno = np.bitwise_or.reduce(envs_errno)
             if context is None:
                 context = self._errno_host_context
             self._errno_host_context = None
@@ -246,7 +246,7 @@ class ErrnoMixin:
             if errno & code:
                 message = report()
                 if self.n_envs > 0:
-                    envs_idx = np.flatnonzero(errno_envs & code)
+                    envs_idx = np.flatnonzero(envs_errno & code)
                     envs_idx_str = np.array2string(envs_idx, separator=", ", threshold=6, edgeitems=3)
                     if envs_idx.size > 6:
                         envs_idx_str = f"({envs_idx.size}): {envs_idx_str}"
@@ -510,7 +510,7 @@ class GravityMixin(BuildableMixin):
     @mutates
     def set_gravity(self, gravity, envs_idx=None):
         """
-        Set the gravity acting on the bodies of this solver, in m/s^2.
+        Set the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -520,7 +520,7 @@ class GravityMixin(BuildableMixin):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
         # Indices are not checked on purpose: deciding to raise means reading a comparison back from the device, which
         # syncs, and this may run every step.
         if gs.use_zerocopy:
@@ -537,7 +537,7 @@ class GravityMixin(BuildableMixin):
 
     def get_gravity(self, envs_idx=None, *, copy: bool | None = True):
         """
-        Get the gravity acting on the bodies of this solver, in m/s^2.
+        Get the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -550,7 +550,7 @@ class GravityMixin(BuildableMixin):
             The gravity vector of each environment.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
         tensor = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
 
@@ -815,11 +815,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if self.is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
-        raise_if_fancy = copy is False
+        is_view_required = copy is False
         if is_batched:
-            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=raise_if_fancy, pair_rows=True)
+            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=is_view_required, pair_rows=True)
         else:
-            mask = indices_to_mask(idx, raise_if_fancy=raise_if_fancy)
+            mask = indices_to_mask(idx, raise_if_fancy=is_view_required)
         tensors = [tensor[mask] for tensor in tensors]
         return tensors[0] if is_single else tensors
 
@@ -941,8 +941,8 @@ def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(),
     # The qd.Tensor annotation accepts both forms the buffer is allocated in: a field, for a solver whose kernels
     # reach gravity through the solver itself, and an ndarray for every other one (see _build_gravity).
     for i_b_ in range(envs_idx.shape[0]):
-        for j in qd.static(range(3)):
-            gravity[envs_idx[i_b_]][j] = tensor[i_b_, j]
+        for i in qd.static(range(3)):
+            gravity[envs_idx[i_b_]][i] = tensor[i_b_, i]
 
 
 # The accessors of a solver tell a vector from a scalar by 'is_tensor', a compile-time query of the element type of the
@@ -951,10 +951,7 @@ def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(),
 
 @qd.kernel(fastcache=True)
 def kernel_set_values(
-    items_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    values: qd.types.ndarray(),
-    items_values: qd.Tensor,
+    items_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor
 ):
     """Set a 3D vector or a scalar of some items of a solver, such as the velocity of its particles or vertices."""
     for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
@@ -972,18 +969,15 @@ def kernel_set_values(
 
 @qd.kernel(fastcache=True)
 def kernel_get_values(
-    items_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    values: qd.types.ndarray(),
-    items_values: qd.Tensor,
+    items_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor
 ):
     """Get a 3D vector or a scalar of some items of a solver (see 'kernel_set_values')."""
     for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
         i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         if qd.static(items_values[i_item, i_b].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_b_, i_item_, k] = items_values[i_item, i_b][k]
+            for i in qd.static(range(3)):
+                values[i_b_, i_item_, i] = items_values[i_item, i_b][i]
         else:
             values[i_b_, i_item_] = items_values[i_item, i_b]
 
@@ -1025,8 +1019,8 @@ def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), i
     for i_item_ in range(items_idx.shape[0]):
         i_item = items_idx[i_item_]
         if qd.static(items_values[i_item].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_item_, k] = items_values[i_item][k]
+            for i in qd.static(range(3)):
+                values[i_item_, i] = items_values[i_item][i]
         else:
             values[i_item_] = items_values[i_item]
 
