@@ -92,7 +92,7 @@ class BVHMetadata:
 
     One chunk per (sensor, tracked_link) holds a tree of its elements, built once with the trees of every chunk (see
     BVHPackedTrees) and never rebuilt. Subclasses (PointCloudBVH, TriangleMeshBVH) hold the payload tables of their
-    elements, whose rows follow the chunks in order, so that leaf i_a of any chunk tree holds row i_a of those tables.
+    elements, whose rows follow the chunks in order, so that leaf i_leaf of any chunk tree holds row i_leaf of them.
 
     Per-sensor slice into the chunks: ``chunks[sensor_chunk_start[s] : sensor_chunk_start[s] + sensor_chunk_count[s]]``
     """

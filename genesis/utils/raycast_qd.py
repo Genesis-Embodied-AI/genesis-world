@@ -291,14 +291,14 @@ def closest_point_on_triangle(
 
 @qd.func
 def func_sphere_intersects_aabb(
-    center: qd.types.vector(3), radius_sq: float, aabb_min: qd.types.vector(3), aabb_max: qd.types.vector(3)
+    center: qd.types.vector(3), radius_sqr: float, aabb_min: qd.types.vector(3), aabb_max: qd.types.vector(3)
 ) -> bool:
     """Return whether the point of a box closest to the center of a sphere lies within the sphere.
 
-    A closest-point search passes its best squared distance as `radius_sq` to cull the boxes beyond it.
+    A closest-point search passes its best squared distance as `radius_sqr` to cull the boxes beyond it.
     """
     offset = qd.max(aabb_min - center, 0.0) + qd.max(center - aabb_max, 0.0)
-    return offset.norm_sqr() <= radius_sq
+    return offset.norm_sqr() <= radius_sqr
 
 
 @qd.func
@@ -434,23 +434,23 @@ def kernel_fit_mesh_instances(
     An instance without tree, or that the environment does not hold as `instances_is_active` tells with
     `has_is_active`, gets an empty box, which no query reaches.
     """
-    for i_g, i_b in qd.ndrange(instances.leaves.aabbs_min.shape[1], instances.leaves.aabbs_min.shape[0]):
+    for i_inst, i_b in qd.ndrange(instances.leaves.aabbs_min.shape[1], instances.leaves.aabbs_min.shape[0]):
         aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         aabb_max = -aabb_min
-        i_tree = meshes.instances_tree_idx[i_g]
-        is_placed = i_tree >= 0
+        i_t = meshes.instances_tree_idx[i_inst]
+        is_placed = i_t >= 0
         if qd.static(has_is_active):
-            is_placed = is_placed and instances_is_active[i_g, i_b]
+            is_placed = is_placed and instances_is_active[i_inst, i_b]
         if is_placed:
-            i_root = meshes.trees_root[i_tree]
+            i_node_root = meshes.trees_root[i_t]
             aabb_min, aabb_max = gu.qd_transform_aabb(
-                meshes.tree.nodes_min[0, i_root],
-                meshes.tree.nodes_max[0, i_root],
-                trans=instances_pos[i_g, i_b],
-                quat=instances_quat[i_g, i_b],
+                meshes.tree.nodes_min[0, i_node_root],
+                meshes.tree.nodes_max[0, i_node_root],
+                trans=instances_pos[i_inst, i_b],
+                quat=instances_quat[i_inst, i_b],
             )
-        instances.leaves.aabbs_min[i_b, i_g] = aabb_min
-        instances.leaves.aabbs_max[i_b, i_g] = aabb_max
+        instances.leaves.aabbs_min[i_b, i_inst] = aabb_min
+        instances.leaves.aabbs_max[i_b, i_inst] = aabb_max
     func_build_bvh(instances.leaves.aabbs_min.shape[0], instances, bvh_config, eps)
 
 
@@ -473,8 +473,8 @@ def kernel_fit_world_faces(
         aabb_max = -aabb_min
         i_m = faces.faces_mesh_idx[i_f]
         if meshes.is_active[i_m, i_b]:
-            for j in qd.static(range(3)):
-                i_v = faces.faces_verts_idx[i_f][j]
+            for i_v_ in qd.static(range(3)):
+                i_v = faces.faces_verts_idx[i_f][i_v_]
                 aabb_min = qd.min(aabb_min, verts_pos[i_v, i_b])
                 aabb_max = qd.max(aabb_max, verts_pos[i_v, i_b])
         bvh_state.leaves.aabbs_min[i_b, i_f] = aabb_min
@@ -550,19 +550,19 @@ class RayTriangles:
 
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
-        for j in qd.static(range(3)):
-            i_v = self.faces_verts_idx[i_leaf][j]
+        face_verts_pos = qd.Matrix.zero(gs.qd_float, 3, 3)
+        for i_v_ in qd.static(range(3)):
+            i_v = self.faces_verts_idx[i_leaf][i_v_]
             if qd.static(self.is_world_verts):
-                tri_verts[:, j] = self.verts[i_v, i_b]
+                face_verts_pos[:, i_v_] = self.verts[i_v, i_b]
             else:
-                tri_verts[:, j] = self.verts[i_v]
-        v0, v1, v2 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
-        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v0, v1, v2, self.eps[None])
+                face_verts_pos[:, i_v_] = self.verts[i_v]
+        v1, v2, v3 = face_verts_pos[:, 0], face_verts_pos[:, 1], face_verts_pos[:, 2]
+        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.eps[None])
         if distance >= 0.0 and distance < bound:
             bound = distance
             if qd.static(self.is_recording_hits):
-                normal = triangle_face_normal(v0, v1, v2, self.eps[None])
+                normal = triangle_face_normal(v1, v2, v3, self.eps[None])
                 if qd.static(self.is_world_verts):
                     self.hits.geom_idx[i_query] = self.faces_mesh_idx[i_leaf]
                 else:
@@ -629,16 +629,16 @@ class ClosestTriangles:
 
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        i_vs = self.faces_verts_idx[i_leaf]
-        v0 = self.verts_init_pos[i_vs[0]]
-        v1 = self.verts_init_pos[i_vs[1]]
-        v2 = self.verts_init_pos[i_vs[2]]
-        diff = query.point - closest_point_on_triangle(query.point, v0, v1, v2)
-        dist_sq = diff.norm_sqr()
-        if dist_sq < bound:
-            bound = dist_sq
-            normal = triangle_face_normal(v0, v1, v2, self.eps[None])
-            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
+        verts_idx = self.faces_verts_idx[i_leaf]
+        v1 = self.verts_init_pos[verts_idx[0]]
+        v2 = self.verts_init_pos[verts_idx[1]]
+        v3 = self.verts_init_pos[verts_idx[2]]
+        diff = query.point - closest_point_on_triangle(query.point, v1, v2, v3)
+        dist_sqr = diff.norm_sqr()
+        if dist_sqr < bound:
+            bound = dist_sqr
+            normal = triangle_face_normal(v1, v2, v3, self.eps[None])
+            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sqr)
             self.hits.geom_idx[i_query, i_b] = i_inst
             self.hits.normal[i_query, i_b] = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
         return bound
@@ -666,7 +666,7 @@ class ClosestQuery:
         func_bvh_traverse(
             i_b,
             i_query,
-            i_root=0,
+            i_node_root=0,
             leaf_offset=self.instances.tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
             query=self.instances_query.Query(point=point),
@@ -731,14 +731,16 @@ class RaycastTarget:
         geometry = next(geometry for geometry in geometries if geometry is not None)
         self.verts_init_pos = geometry.verts_ref.array
         self.faces_verts_idx = geometry.faces_ref.array
-        faces_range = tuple(
+        meshes_face_range = tuple(
             (0, 0) if geometry is None else (geometry.faces_ref.cols.start, geometry.faces_ref.cols.stop)
             for geometry in geometries
         )
-        self.meshes = get_meshes_trees(scoped_context.owner, self.verts_init_pos, self.faces_verts_idx, faces_range)
+        self.meshes = get_meshes_trees(
+            scoped_context.owner, self.verts_init_pos, self.faces_verts_idx, meshes_face_range
+        )
         bvh = get_bvh_data(len(batch.envs), len(geometries))
-        self.tree_state = bvh.state
-        self.tree_config = bvh.config
+        self.bvh_state = bvh.state
+        self.bvh_config = bvh.config
         self.ray_query = InstancesQuery(
             RayTriangles(
                 self.verts_init_pos, self.faces_verts_idx, self.poses, self.eps, faces_mesh_idx=None, hits=hits
@@ -759,9 +761,9 @@ class RaycastTarget:
                 i_inst_excluded=-1,
                 instances_aabb_min=self.meshes_aabb[0],
                 instances_aabb_max=self.meshes_aabb[1],
-                bvh_state=self.tree_state,
+                bvh_state=self.bvh_state,
                 packed_instances=self.meshes,
-                bvh_config=self.tree_config,
+                bvh_config=self.bvh_config,
                 eps=gs.EPS,
             )
             return
@@ -769,9 +771,9 @@ class RaycastTarget:
             self.meshes_is_active,
             self.poses.pos,
             self.poses.quat,
-            self.tree_state,
+            self.bvh_state,
             self.meshes,
-            self.tree_config,
+            self.bvh_config,
             eps=gs.EPS,
             has_is_active=self.has_is_active,
         )
@@ -785,7 +787,7 @@ class RaycastTarget:
         closest_triangles = ClosestTriangles(
             self.verts_init_pos, self.faces_verts_idx, self.poses, self.eps, queries, candidate_geoms, hits
         )
-        return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.tree_state)
+        return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.bvh_state)
 
     @qd.func
     def cast(
@@ -799,12 +801,12 @@ class RaycastTarget:
             distance = func_bvh_traverse(
                 i_b,
                 i_query,
-                i_root=0,
-                leaf_offset=self.tree_state.tree.leaves_idx.shape[1] - 1,
+                i_node_root=0,
+                leaf_offset=self.bvh_state.tree.leaves_idx.shape[1] - 1,
                 leaf_base=0,
                 query=self.ray_query.Query(start=ray_start, dir=ray_dir, shear=shear, axes=axes),
                 bound=max_range,
-                tree=self.tree_state.tree,
+                tree=self.bvh_state.tree,
                 visitor=self.ray_query,
             )
         return distance
@@ -847,8 +849,8 @@ class RaycastWorldTarget(RaycastTarget):
         self.meshes = WorldMeshes(sizes=dict(world_meshes=len(dynamic_meshes), envs=n_envs))
         self.meshes.is_active.from_numpy(meshes_is_active)
         bvh = get_bvh_data(n_envs, len(faces_verts_idx))
-        self.tree_state = bvh.state
-        self.tree_config = bvh.config
+        self.bvh_state = bvh.state
+        self.bvh_config = bvh.config
         self.ray_query = RayTriangles(
             self.verts_pos,
             self.faces.faces_verts_idx,
@@ -864,7 +866,7 @@ class RaycastWorldTarget(RaycastTarget):
         self.scoped_context.get_shapes()
         if self.geometry_tracker.pull() is None:
             return
-        kernel_fit_world_faces(self.verts_pos, self.tree_state, self.faces, self.meshes, self.tree_config, eps=gs.EPS)
+        kernel_fit_world_faces(self.verts_pos, self.bvh_state, self.faces, self.meshes, self.bvh_config, eps=gs.EPS)
 
 
 def get_raycast_targets(

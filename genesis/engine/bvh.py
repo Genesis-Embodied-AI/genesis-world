@@ -1,6 +1,6 @@
 """Linear bounding volume hierarchies (LBVH) over sets of axis-aligned boxes: build and box queries.
 
-A set holds one tree per batch over the same number of leaves. The caller writes the box of each leaf into the state,
+A set holds trees over the same number of leaves. The caller writes the box of each leaf into the state,
 builds the set, and traverses the trees it gets back (see BVHTreeState). The build follows
 Karras (2012, "Maximizing Parallelism in the Construction of BVHs, Octrees, and k-d Trees").
 
@@ -90,8 +90,8 @@ BLOCK_SWEEP_FIT = "block_sweep_fit"
 class BVHTreeState(Data, kind=DataKind.SCRATCH, shape=(BVH_TREES, BVH_NODES)):
     """What a traversal reads of a set of linear bounding volume hierarchies (LBVH).
 
-    A tree of row i_t spans the nodes from its root, its internal nodes first and then its leaves, the leaf node i_n
-    holding the leaf leaves_idx[i_t, i_n - leaf_offset]. A tree of a set roots at node 0 with a leaf offset of
+    A tree of row i_t spans the nodes from its root, its internal nodes first and then its leaves, the leaf node i_node
+    holding the leaf leaves_idx[i_t, i_node - leaf_offset]. A tree of a set roots at node 0 with a leaf offset of
     n_leaves - 1, and a packed tree at its own root and offset (see BVHPackedTrees). A leaf node holds -1 in nodes_left.
     """
 
@@ -245,7 +245,7 @@ def get_bvh_config(n_trees: int, n_leaves: int, n_trees_built: int | None = None
 
 
 def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData:
-    """Return a set of trees, one per batch, over the same number of leaves each, and the config building all of them.
+    """Return a set of trees over the same number of leaves each, and the config building all of them.
 
     A set switched off holds placeholders alone (see 'unused' in Data), for the tree a kernel argument carries but a
     static configuration skips. The state serves a build of any number of its first trees, each build taking the config
@@ -257,15 +257,15 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
 
     # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
     # hold the chunks of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
-    n_sort_scratch = 0
+    n_sort_slots = 0
     if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
-        n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
+        n_sort_slots = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
     bvh_state = BVHState(
         sizes=dict(
             bvh_trees=n_trees,
             bvh_leaves=n_leaves,
             bvh_nodes=2 * n_leaves - 1,
-            sort_slots=n_sort_scratch,
+            sort_slots=n_sort_slots,
             sort_chunks=n_trees * max(1, bvh_config.sort_max_chunks // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
@@ -283,13 +283,13 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
 
 
 @qd.func
-def _func_expand_bits(v: qd.u32) -> qd.u32:
+def _func_expand_bits(bits: qd.u32) -> qd.u32:
     """Spread the low 10 bits of a value two bits apart."""
-    v = (v * qd.u32(0x00010001)) & qd.u32(0xFF0000FF)
-    v = (v | ((v & qd.u32(0x00FFFFFF)) << 8)) & qd.u32(0x0F00F00F)
-    v = (v * qd.u32(0x00000011)) & qd.u32(0xC30C30C3)
-    v = (v * qd.u32(0x00000005)) & qd.u32(0x49249249)
-    return v
+    bits = (bits * qd.u32(0x00010001)) & qd.u32(0xFF0000FF)
+    bits = (bits | ((bits & qd.u32(0x00FFFFFF)) << 8)) & qd.u32(0x0F00F00F)
+    bits = (bits * qd.u32(0x00000011)) & qd.u32(0xC30C30C3)
+    bits = (bits * qd.u32(0x00000005)) & qd.u32(0x49249249)
+    return bits
 
 
 @qd.func
@@ -315,55 +315,57 @@ def _func_fit_ancestors(
     so every node is fitted once after both children.
     """
     n_leaves = bvh_state.leaves.aabbs_min.shape[1]
-    i_n = n_leaves - 1 + i_leaf_
+    i_node = n_leaves - 1 + i_leaf_
     i_leaf = bvh_state.tree.leaves_idx[i_t, i_leaf_]
-    bvh_state.tree.nodes_min[i_t, i_n] = bvh_state.leaves.aabbs_min[i_t, i_leaf]
-    bvh_state.tree.nodes_max[i_t, i_n] = bvh_state.leaves.aabbs_max[i_t, i_leaf]
+    bvh_state.tree.nodes_min[i_t, i_node] = bvh_state.leaves.aabbs_min[i_t, i_leaf]
+    bvh_state.tree.nodes_max[i_t, i_node] = bvh_state.leaves.aabbs_max[i_t, i_leaf]
     if qd.static(bool(node_fit)):
-        node_fit.func_fit_leaf(i_t, i_n, i_leaf)
+        node_fit.func_fit_leaf(i_t, i_node, i_leaf)
     for _ in range(n_leaves):
-        i_parent = bvh_state.nodes_parent[i_t, i_n]
-        if i_parent < 0:
+        i_node_parent = bvh_state.nodes_parent[i_t, i_node]
+        if i_node_parent < 0:
             break
         # The box of this node must be visible to the sibling's thread before the arrival it may win: a device fence
         # on each side of the relaxed atomic of the GPU, the sequentially consistent atomic alone on the CPU
         if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
             qd.simt.grid.mem_fence()
-        n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, i_parent], 1)
+        n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, i_node_parent], 1)
         if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
             qd.simt.grid.mem_fence()
         if n_arrived == 0:
             break
-        i_left = bvh_state.tree.nodes_left[i_t, i_parent]
-        i_right = bvh_state.tree.nodes_right[i_t, i_parent]
-        bvh_state.tree.nodes_min[i_t, i_parent] = qd.min(
-            bvh_state.tree.nodes_min[i_t, i_left], bvh_state.tree.nodes_min[i_t, i_right]
+        i_node_left = bvh_state.tree.nodes_left[i_t, i_node_parent]
+        i_node_right = bvh_state.tree.nodes_right[i_t, i_node_parent]
+        bvh_state.tree.nodes_min[i_t, i_node_parent] = qd.min(
+            bvh_state.tree.nodes_min[i_t, i_node_left], bvh_state.tree.nodes_min[i_t, i_node_right]
         )
-        bvh_state.tree.nodes_max[i_t, i_parent] = qd.max(
-            bvh_state.tree.nodes_max[i_t, i_left], bvh_state.tree.nodes_max[i_t, i_right]
+        bvh_state.tree.nodes_max[i_t, i_node_parent] = qd.max(
+            bvh_state.tree.nodes_max[i_t, i_node_left], bvh_state.tree.nodes_max[i_t, i_node_right]
         )
         if qd.static(bool(node_fit)):
-            node_fit.func_fit_node(i_t, i_parent, i_left, i_right)
-        i_n = i_parent
+            node_fit.func_fit_node(i_t, i_node_parent, i_node_left, i_node_right)
+        i_node = i_node_parent
 
 
 @qd.func
-def _func_push_fit_parent(i_t: int, i_n: int, i_next: int, is_active: bool, sh_frontier_count, bvh_state: BVHState):
+def _func_push_fit_parent(
+    i_t: int, i_node: int, i_frontier: int, is_active: bool, sh_frontiers_n_nodes, bvh_state: BVHState
+):
     """Count the arrival of a node at its parent, and push the parent into the next frontier on the second arrival.
 
     An inactive lane takes part with a zero increment, so that every lane of the block runs the same atomics.
     """
     # FIXME: quadrants#925 - an atomic carries a memory barrier that Metal lowers to a control barrier, so the atomics
     # stay in uniform control flow: an inactive lane adds 0 to a valid slot instead of skipping the call.
-    i_parent = -1
+    i_node_parent = -1
     if is_active:
-        i_parent = bvh_state.nodes_parent[i_t, i_n]
-    n_arrival = qd.i32(i_parent >= 0)
-    n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_parent, 0)], n_arrival)
+        i_node_parent = bvh_state.nodes_parent[i_t, i_node]
+    n_arrival = qd.i32(i_node_parent >= 0)
+    n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_node_parent, 0)], n_arrival)
     n_push = qd.i32(n_arrival == 1 and n_arrived == 1)
-    i_parent_ = qd.atomic_add(sh_frontier_count[i_next], n_push)
+    i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_push)
     if n_push == 1:
-        bvh_state.fit_frontier[i_t, i_next, i_parent_] = i_parent
+        bvh_state.fit_frontier[i_t, i_frontier, i_node_parent_] = i_node_parent
 
 
 @qd.func
@@ -377,50 +379,50 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
     # The block barrier of the SPIR-V backends orders shared memory alone, so a device-scope fence precedes each one
     # to publish the boxes, the arrival counters and the frontier, which live in device memory
     n_leaves = bvh_state.leaves.aabbs_min.shape[1]
-    sh_frontier_count = qd.simt.block.SharedArray((2,), gs.qd_int)
+    sh_frontiers_n_nodes = qd.simt.block.SharedArray((2,), gs.qd_int)
     if i_lane == 0:
-        sh_frontier_count[0] = 0
-        sh_frontier_count[1] = 0
+        sh_frontiers_n_nodes[0] = 0
+        sh_frontiers_n_nodes[1] = 0
     qd.simt.block.sync()
     for i_chunk_ in range((n_leaves + block_dim - 1) // block_dim):
         i_leaf_ = i_chunk_ * block_dim + i_lane
         is_active = i_leaf_ < n_leaves
-        i_n = n_leaves - 1 + i_leaf_
+        i_node = n_leaves - 1 + i_leaf_
         if is_active:
             i_leaf = bvh_state.tree.leaves_idx[i_t, i_leaf_]
-            bvh_state.tree.nodes_min[i_t, i_n] = bvh_state.leaves.aabbs_min[i_t, i_leaf]
-            bvh_state.tree.nodes_max[i_t, i_n] = bvh_state.leaves.aabbs_max[i_t, i_leaf]
+            bvh_state.tree.nodes_min[i_t, i_node] = bvh_state.leaves.aabbs_min[i_t, i_leaf]
+            bvh_state.tree.nodes_max[i_t, i_node] = bvh_state.leaves.aabbs_max[i_t, i_leaf]
             if qd.static(bool(node_fit)):
-                node_fit.func_fit_leaf(i_t, i_n, i_leaf)
-        _func_push_fit_parent(i_t, i_n, 0, is_active, sh_frontier_count, bvh_state)
+                node_fit.func_fit_leaf(i_t, i_node, i_leaf)
+        _func_push_fit_parent(i_t, i_node, 0, is_active, sh_frontiers_n_nodes, bvh_state)
     qd.simt.grid.mem_fence()
     qd.simt.block.sync()
     for i_round in range(n_leaves):
-        i_cur = i_round % 2
-        n_frontier = sh_frontier_count[i_cur]
-        if n_frontier == 0:
+        i_frontier = i_round % 2
+        n_nodes_frontier = sh_frontiers_n_nodes[i_frontier]
+        if n_nodes_frontier == 0:
             break
-        for i_chunk_ in range((n_frontier + block_dim - 1) // block_dim):
-            i_n_ = i_chunk_ * block_dim + i_lane
-            is_active = i_n_ < n_frontier
-            i_n = bvh_state.fit_frontier[i_t, i_cur, qd.min(i_n_, n_frontier - 1)]
+        for i_chunk_ in range((n_nodes_frontier + block_dim - 1) // block_dim):
+            i_node_ = i_chunk_ * block_dim + i_lane
+            is_active = i_node_ < n_nodes_frontier
+            i_node = bvh_state.fit_frontier[i_t, i_frontier, qd.min(i_node_, n_nodes_frontier - 1)]
             if is_active:
-                i_left = bvh_state.tree.nodes_left[i_t, i_n]
-                i_right = bvh_state.tree.nodes_right[i_t, i_n]
-                bvh_state.tree.nodes_min[i_t, i_n] = qd.min(
-                    bvh_state.tree.nodes_min[i_t, i_left], bvh_state.tree.nodes_min[i_t, i_right]
+                i_node_left = bvh_state.tree.nodes_left[i_t, i_node]
+                i_node_right = bvh_state.tree.nodes_right[i_t, i_node]
+                bvh_state.tree.nodes_min[i_t, i_node] = qd.min(
+                    bvh_state.tree.nodes_min[i_t, i_node_left], bvh_state.tree.nodes_min[i_t, i_node_right]
                 )
-                bvh_state.tree.nodes_max[i_t, i_n] = qd.max(
-                    bvh_state.tree.nodes_max[i_t, i_left], bvh_state.tree.nodes_max[i_t, i_right]
+                bvh_state.tree.nodes_max[i_t, i_node] = qd.max(
+                    bvh_state.tree.nodes_max[i_t, i_node_left], bvh_state.tree.nodes_max[i_t, i_node_right]
                 )
                 if qd.static(bool(node_fit)):
-                    node_fit.func_fit_node(i_t, i_n, i_left, i_right)
-            _func_push_fit_parent(i_t, i_n, 1 - i_cur, is_active, sh_frontier_count, bvh_state)
+                    node_fit.func_fit_node(i_t, i_node, i_node_left, i_node_right)
+            _func_push_fit_parent(i_t, i_node, 1 - i_frontier, is_active, sh_frontiers_n_nodes, bvh_state)
         qd.simt.grid.mem_fence()
         qd.simt.block.sync()
         # The list swept this round takes the pushes of the next one, so its count is cleared behind a barrier
         if i_lane == 0:
-            sh_frontier_count[i_cur] = 0
+            sh_frontiers_n_nodes[i_frontier] = 0
         qd.simt.block.sync()
 
 
@@ -471,14 +473,14 @@ def func_build_bvh(
     for i_t, i_leaf in qd.ndrange(n_trees, n_leaves):
         extent = bvh_state.trees_max[i_t] - bvh_state.trees_min[i_t]
         tree_scale = qd.Vector.zero(gs.qd_float, 3)
-        for j in qd.static(range(3)):
-            if extent[j] > eps:
-                tree_scale[j] = 1.0 / extent[j]
+        for i in qd.static(range(3)):
+            if extent[i] > eps:
+                tree_scale[i] = 1.0 / extent[i]
         center = (bvh_state.leaves.aabbs_min[i_t, i_leaf] + bvh_state.leaves.aabbs_max[i_t, i_leaf]) * 0.5
-        scaled = (center - bvh_state.trees_min[i_t]) * tree_scale
-        code_x = _func_expand_bits(qd.u32(qd.floor(scaled[0] * 1023.0)))
-        code_y = _func_expand_bits(qd.u32(qd.floor(scaled[1] * 1023.0)))
-        code_z = _func_expand_bits(qd.u32(qd.floor(scaled[2] * 1023.0)))
+        center_unit = (center - bvh_state.trees_min[i_t]) * tree_scale
+        code_x = _func_expand_bits(qd.u32(qd.floor(center_unit[0] * 1023.0)))
+        code_y = _func_expand_bits(qd.u32(qd.floor(center_unit[1] * 1023.0)))
+        code_z = _func_expand_bits(qd.u32(qd.floor(center_unit[2] * 1023.0)))
         code = (code_x << 2) | (code_y << 1) | code_z
         # The bits a leaf index takes, at least one
         leaf_bits = qd.max(1, 32 - qd.math.clz(qd.u32(n_leaves - 1)))
@@ -528,37 +530,37 @@ def func_build_bvh(
                 i_h = i_t * n_sort_chunks + i_c
                 for i_digit in range(256):
                     bvh_state.sort_hist[i_h, i_digit] = 0
-                for i_leaf_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
+                for i_leaf_src_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
                     key = qd.u64(0)
                     if qd.static(i_pass % 2 == 0):
-                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_]
+                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
                     else:
-                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_]
+                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_src_]
                     i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
                     bvh_state.sort_hist[i_h, i_digit] = bvh_state.sort_hist[i_h, i_digit] + 1
             for i_t in range(n_trees):
-                total = 0
+                i_leaf_dst_start = 0
                 for i_digit in range(256):
                     for i_c in range(n_sort_chunks):
                         i_h = i_t * n_sort_chunks + i_c
-                        count = bvh_state.sort_hist[i_h, i_digit]
-                        bvh_state.sort_hist[i_h, i_digit] = total
-                        total += count
+                        n_keys_digit = bvh_state.sort_hist[i_h, i_digit]
+                        bvh_state.sort_hist[i_h, i_digit] = i_leaf_dst_start
+                        i_leaf_dst_start += n_keys_digit
             for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
                 i_h = i_t * n_sort_chunks + i_c
-                for i_leaf_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
+                for i_leaf_src_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
                     key = qd.u64(0)
                     if qd.static(i_pass % 2 == 0):
-                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_]
+                        key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
                     else:
-                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_]
+                        key = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_src_]
                     i_digit = qd.i32((key >> shift) & qd.u64(0xFF))
-                    slot = bvh_state.sort_hist[i_h, i_digit]
-                    bvh_state.sort_hist[i_h, i_digit] = slot + 1
+                    i_leaf_dst_ = bvh_state.sort_hist[i_h, i_digit]
+                    bvh_state.sort_hist[i_h, i_digit] = i_leaf_dst_ + 1
                     if qd.static(i_pass % 2 == 0):
-                        bvh_state.keys_scratch[i_t * n_leaves + slot] = key
+                        bvh_state.keys_scratch[i_t * n_leaves + i_leaf_dst_] = key
                     else:
-                        bvh_state.leaves_keys[i_t * n_leaves + slot] = key
+                        bvh_state.leaves_keys[i_t * n_leaves + i_leaf_dst_] = key
 
     # Leaf of each sorted slot, the links of the leaf nodes and the root, and the arrival counters of the fit
     for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):
@@ -567,51 +569,51 @@ def func_build_bvh(
         bvh_state.tree.leaves_idx[i_t, i_leaf_] = qd.i32(bvh_state.leaves_keys[i_t * n_leaves + i_leaf_] & leaf_mask)
         bvh_state.tree.nodes_left[i_t, n_leaves - 1 + i_leaf_] = -1
         bvh_state.tree.nodes_right[i_t, n_leaves - 1 + i_leaf_] = -1
-    for i_t, i_n in qd.ndrange(n_trees, bvh_state.nodes_fitted.shape[1]):
-        bvh_state.nodes_fitted[i_t, i_n] = 0
+    for i_t, i_node in qd.ndrange(n_trees, bvh_state.nodes_fitted.shape[1]):
+        bvh_state.nodes_fitted[i_t, i_node] = 0
     for i_t in range(n_trees):
         bvh_state.nodes_parent[i_t, 0] = -1
 
     # Radix tree: internal node i covers the sorted leaves sharing the longest key prefix around split i (Karras 2012)
-    # Internal node i_n owns a range of sorted leaves that starts at leaf i_n and extends toward the longer prefix
-    for i_t, i_n in qd.ndrange(n_trees, n_leaves - 1):
-        delta_next = _func_delta(i_t, i_n, i_n + 1, bvh_state)
-        delta_prev = _func_delta(i_t, i_n, i_n - 1, bvh_state)
+    # Internal node i_node owns a range of sorted leaves that starts at leaf i_node and extends toward the longer prefix
+    for i_t, i_node in qd.ndrange(n_trees, n_leaves - 1):
+        delta_next = _func_delta(i_t, i_node, i_node + 1, bvh_state)
+        delta_prev = _func_delta(i_t, i_node, i_node - 1, bvh_state)
         direction = 1 if delta_next > delta_prev else -1
-        delta_min = _func_delta(i_t, i_n, i_n - direction, bvh_state)
+        delta_min = _func_delta(i_t, i_node, i_node - direction, bvh_state)
         # The range of the node, by a doubling then a binary search over the leaves sharing more than delta_min,
         # each bounded by the 64 bits of a key
-        length_max = 2
+        length_hi = 2
         for _ in range(64):
-            if _func_delta(i_t, i_n, i_n + length_max * direction, bvh_state) <= delta_min:
+            if _func_delta(i_t, i_node, i_node + length_hi * direction, bvh_state) <= delta_min:
                 break
-            length_max *= 2
+            length_hi *= 2
         length = 0
-        step = length_max // 2
+        step = length_hi // 2
         for _ in range(64):
             if step == 0:
                 break
-            if _func_delta(i_t, i_n, i_n + (length + step) * direction, bvh_state) > delta_min:
+            if _func_delta(i_t, i_node, i_node + (length + step) * direction, bvh_state) > delta_min:
                 length += step
             step //= 2
-        j_leaf_ = i_n + length * direction
+        j_leaf_ = i_node + length * direction
         # The split of the range, where the prefix shared by the whole node stops
-        delta_node = _func_delta(i_t, i_n, j_leaf_, bvh_state)
+        delta_node = _func_delta(i_t, i_node, j_leaf_, bvh_state)
         split = 0
         step = (length + 1) // 2
         for _ in range(64):
             if step == 0:
                 break
-            if _func_delta(i_t, i_n, i_n + (split + step) * direction, bvh_state) > delta_node:
+            if _func_delta(i_t, i_node, i_node + (split + step) * direction, bvh_state) > delta_node:
                 split += step
             step = (step + 1) // 2 if step > 1 else 0
-        gamma = i_n + split * direction + qd.min(direction, 0)
-        i_left = gamma + n_leaves - 1 if qd.min(i_n, j_leaf_) == gamma else gamma
-        i_right = gamma + n_leaves if qd.max(i_n, j_leaf_) == gamma + 1 else gamma + 1
-        bvh_state.tree.nodes_left[i_t, i_n] = i_left
-        bvh_state.tree.nodes_right[i_t, i_n] = i_right
-        bvh_state.nodes_parent[i_t, i_left] = i_n
-        bvh_state.nodes_parent[i_t, i_right] = i_n
+        i_leaf_split_ = i_node + split * direction + qd.min(direction, 0)
+        i_node_left = i_leaf_split_ + n_leaves - 1 if qd.min(i_node, j_leaf_) == i_leaf_split_ else i_leaf_split_
+        i_node_right = i_leaf_split_ + n_leaves if qd.max(i_node, j_leaf_) == i_leaf_split_ + 1 else i_leaf_split_ + 1
+        bvh_state.tree.nodes_left[i_t, i_node] = i_node_left
+        bvh_state.tree.nodes_right[i_t, i_node] = i_node_right
+        bvh_state.nodes_parent[i_t, i_node_left] = i_node
+        bvh_state.nodes_parent[i_t, i_node_right] = i_node
 
     # Node boxes, bottom-up from the leaves (see BVH_FIT_KIND for the regimes)
     if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.BLOCK_SWEEP):
@@ -661,26 +663,26 @@ def build_packed_bvh(
     nodes_min = np.empty((len(nodes_left), 3), dtype=gs.np_float)
     nodes_max = np.empty_like(nodes_min)
     leaves_idx = np.empty(n_leaves, dtype=gs.np_int)
-    for n_tree_leaves in np.unique(trees_n_leaves).tolist():
-        trees_idx = np.flatnonzero(trees_n_leaves == n_tree_leaves)
-        bvh_state, bvh_config = get_bvh_data(len(trees_idx), n_tree_leaves)
+    for n_leaves_tree in np.unique(trees_n_leaves).tolist():
+        trees_idx = np.flatnonzero(trees_n_leaves == n_leaves_tree)
+        bvh_state, bvh_config = get_bvh_data(len(trees_idx), n_leaves_tree)
         # The boxes come in the dtype of their source, which a device without double precision cannot copy from
         bvh_state.leaves.aabbs_min.from_numpy(np.stack([trees_aabb_min[i_t] for i_t in trees_idx], dtype=gs.np_float))
         bvh_state.leaves.aabbs_max.from_numpy(np.stack([trees_aabb_max[i_t] for i_t in trees_idx], dtype=gs.np_float))
         kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
         # The nodes and the leaves of each tree, its rows first, the children of a packed node being absolute
-        tree_left = qd_to_numpy(bvh_state.tree.nodes_left, transpose=True).T
-        tree_right = qd_to_numpy(bvh_state.tree.nodes_right, transpose=True).T
-        tree_min = qd_to_numpy(bvh_state.tree.nodes_min, transpose=True).swapaxes(0, 1)
-        tree_max = qd_to_numpy(bvh_state.tree.nodes_max, transpose=True).swapaxes(0, 1)
-        tree_leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx, transpose=True).T
-        nodes_idx = trees_root[trees_idx, None] + np.arange(2 * n_tree_leaves - 1)
-        nodes_left[nodes_idx] = np.where(tree_left >= 0, tree_left + trees_root[trees_idx, None], -1)
-        nodes_right[nodes_idx] = np.where(tree_right >= 0, tree_right + trees_root[trees_idx, None], -1)
-        nodes_min[nodes_idx] = tree_min
-        nodes_max[nodes_idx] = tree_max
-        leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_tree_leaves)] = (
-            tree_leaves_idx + trees_leaf_start[trees_idx, None]
+        trees_nodes_left = qd_to_numpy(bvh_state.tree.nodes_left, transpose=True).T
+        trees_nodes_right = qd_to_numpy(bvh_state.tree.nodes_right, transpose=True).T
+        trees_nodes_min = qd_to_numpy(bvh_state.tree.nodes_min, transpose=True).swapaxes(0, 1)
+        trees_nodes_max = qd_to_numpy(bvh_state.tree.nodes_max, transpose=True).swapaxes(0, 1)
+        trees_leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx, transpose=True).T
+        nodes_idx = trees_root[trees_idx, None] + np.arange(2 * n_leaves_tree - 1)
+        nodes_left[nodes_idx] = np.where(trees_nodes_left >= 0, trees_nodes_left + trees_root[trees_idx, None], -1)
+        nodes_right[nodes_idx] = np.where(trees_nodes_right >= 0, trees_nodes_right + trees_root[trees_idx, None], -1)
+        nodes_min[nodes_idx] = trees_nodes_min
+        nodes_max[nodes_idx] = trees_nodes_max
+        leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_leaves_tree)] = (
+            trees_leaves_idx + trees_leaf_start[trees_idx, None]
         )
     packed_trees = packed_cls(
         sizes=dict(bvh_trees=1, bvh_nodes=len(nodes_left), bvh_leaves=n_leaves, bvh_packed_trees=n_trees, **sizes)
@@ -704,7 +706,7 @@ def build_packed_instances(
     [instances_aabb_min[i_inst], instances_aabb_max[i_inst]] in the frame of the instance, an instance without element
     getting no tree.
     """
-    trees_key, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
+    trees_idx_map, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
     instances_tree_idx, instances_leaf_base = [], []
     for elem_start, aabb_min, aabb_max in zip(instances_elem_start, instances_aabb_min, instances_aabb_max):
         if len(aabb_min) == 0:
@@ -712,13 +714,13 @@ def build_packed_instances(
             instances_leaf_base.append(0)
             continue
         key = aabb_min.tobytes() + aabb_max.tobytes()
-        if key not in trees_key:
-            trees_key[key] = len(trees_aabb_min)
+        if key not in trees_idx_map:
+            trees_idx_map[key] = len(trees_aabb_min)
             trees_aabb_min.append(aabb_min)
             trees_aabb_max.append(aabb_max)
             trees_leaf_start.append(trees_leaf_start[-1] + len(aabb_min))
-        instances_tree_idx.append(trees_key[key])
-        instances_leaf_base.append(elem_start - trees_leaf_start[trees_key[key]])
+        instances_tree_idx.append(trees_idx_map[key])
+        instances_leaf_base.append(elem_start - trees_leaf_start[trees_idx_map[key]])
     packed_instances = build_packed_bvh(
         trees_aabb_min, trees_aabb_max, PackedInstances, bvh_instances=len(instances_tree_idx)
     )
@@ -731,10 +733,9 @@ _MESHES_TREES_CACHE = OwnedCache()
 
 
 def get_meshes_trees(
-    owner: object, verts: qd.Tensor, faces: qd.Tensor, faces_range: tuple[tuple[int, int], ...]
+    owner: object, verts: qd.Tensor, faces: qd.Tensor, meshes_face_range: tuple[tuple[int, int], ...]
 ) -> PackedInstances:
-    """Return the trees of the faces of meshes, in the frame of each, built once and shared by every user of the same
-    meshes of an owner.
+    """Return the trees of the faces of meshes in their frame, built once for every user of the same meshes of an owner.
 
     The meshes of identical faces share one tree.
 
@@ -746,7 +747,7 @@ def get_meshes_trees(
         The vertices of the meshes.
     faces : qd.Tensor
         The triangles of the meshes, as indices of `verts`.
-    faces_range : tuple[tuple[int, int], ...]
+    meshes_face_range : tuple[tuple[int, int], ...]
         The range of `faces` holding the triangles of each mesh, empty for a mesh without face.
     """
 
@@ -754,13 +755,15 @@ def get_meshes_trees(
         verts_pos = qd_to_numpy(verts, transpose=True)
         faces_verts_idx = qd_to_numpy(faces, transpose=True)
         meshes_aabb_min, meshes_aabb_max = [], []
-        for i_f_start, i_f_end in faces_range:
-            tris = verts_pos[faces_verts_idx[i_f_start:i_f_end]]
-            meshes_aabb_min.append(tris.min(axis=1))
-            meshes_aabb_max.append(tris.max(axis=1))
-        return build_packed_instances([i_f_start for i_f_start, _ in faces_range], meshes_aabb_min, meshes_aabb_max)
+        for i_f_start, i_f_end in meshes_face_range:
+            faces_verts_pos = verts_pos[faces_verts_idx[i_f_start:i_f_end]]
+            meshes_aabb_min.append(faces_verts_pos.min(axis=1))
+            meshes_aabb_max.append(faces_verts_pos.max(axis=1))
+        return build_packed_instances(
+            [i_f_start for i_f_start, _ in meshes_face_range], meshes_aabb_min, meshes_aabb_max
+        )
 
-    return _MESHES_TREES_CACHE.get(owner, (faces, faces_range), compute)
+    return _MESHES_TREES_CACHE.get(owner, (faces, meshes_face_range), compute)
 
 
 @qd.kernel(fastcache=True)
@@ -790,7 +793,7 @@ def kernel_build_instances_tree(
 def func_bvh_traverse(
     i_b: int,
     i_query: int,
-    i_root: int,
+    i_node_root: int,
     leaf_offset: int,
     leaf_base: int,
     query,
@@ -801,9 +804,9 @@ def func_bvh_traverse(
     """Visit the elements of a tree that a query of environment i_b reaches, depth first, and return the bound the
     visits leave.
 
-    The tree is row i_b of a tree set, or the single row of a set of one row, from node i_root, the leaf node i_n
-    holding the leaf leaves_idx[row, i_n - leaf_offset], visited as the element leaf_base + leaf (see BVHTreeState). The
-    visitor is a closure over the arrays it reads and writes, its funcs handed the environment i_b, the query index
+    The tree is row i_b_ of a tree set (i_b, or 0 for a set of one row) from node i_node_root, the leaf node i_node
+    holding the leaf i_leaf = leaves_idx[i_b_, i_node - leaf_offset] of element leaf_base + i_leaf (see BVHTreeState).
+    The visitor is a closure over the arrays it reads and writes, its funcs handed the environment i_b, the query index
     i_query, the query, a value of the struct type `visitor.Query`, and the bound: `func_is_node_hit(i_b, i_query,
     i_node, node_min, node_max, query, bound)` accepts the nodes to descend into, i_node indexing the node in its tree,
     and `func_visit_leaf(i_b, i_query, i_inst, i_leaf, query, bound)` visits element i_leaf and returns the bound, which
@@ -819,7 +822,7 @@ def func_bvh_traverse(
     STACK_SIZE = qd.static(128 if visitor.is_instance_level else 64)
     i_b_ = i_b if tree.nodes_left.shape[0] > 1 else 0
     stack = qd.Vector.zero(gs.qd_int, STACK_SIZE)
-    stack[0] = i_root
+    stack[0] = i_node_root
     n_stack = 1
     # The walk of an instance ends before the next node of the top-level tree is popped, so the instance, its query and
     # the offsets that entering it sets hold over its whole walk.
@@ -829,70 +832,70 @@ def func_bvh_traverse(
     inner_leaf_base = 0
     while n_stack > 0:
         n_stack -= 1
-        i_n = stack[n_stack]
-        # A node of a bottom-level tree is stacked as -2 - i_n
-        is_top = i_n >= 0
-        i_n_node, query_node = i_n, query
+        i_node_ = stack[n_stack]
+        # A node of a bottom-level tree is stacked as -2 - i_node
+        is_top = i_node_ >= 0
+        i_node, query_node = i_node_, query
         node_min, node_max = qd.Vector.zero(gs.qd_float, 3), qd.Vector.zero(gs.qd_float, 3)
         if is_top:
-            node_min, node_max = tree.nodes_min[i_b_, i_n], tree.nodes_max[i_b_, i_n]
+            node_min, node_max = tree.nodes_min[i_b_, i_node], tree.nodes_max[i_b_, i_node]
         if qd.static(visitor.is_instance_level):
             if not is_top:
-                i_n_node = -2 - i_n
-                node_min = visitor.instances.tree.nodes_min[0, i_n_node]
-                node_max = visitor.instances.tree.nodes_max[0, i_n_node]
+                i_node = -2 - i_node_
+                node_min = visitor.instances.tree.nodes_min[0, i_node]
+                node_max = visitor.instances.tree.nodes_max[0, i_node]
                 query_node = query_inner
         # The inner visitor of an instance-level one tests the nodes of both levels
         is_node_hit = False
         if qd.static(visitor.is_instance_level):
-            is_node_hit = visitor.inner.func_is_node_hit(i_b, i_query, i_n_node, node_min, node_max, query_node, bound)
+            is_node_hit = visitor.inner.func_is_node_hit(i_b, i_query, i_node, node_min, node_max, query_node, bound)
         else:
-            is_node_hit = visitor.func_is_node_hit(i_b, i_query, i_n_node, node_min, node_max, query_node, bound)
+            is_node_hit = visitor.func_is_node_hit(i_b, i_query, i_node, node_min, node_max, query_node, bound)
         if is_node_hit:
             if is_top:
-                i_left = tree.nodes_left[i_b_, i_n]
-                if i_left < 0:
-                    i_leaf = tree.leaves_idx[i_b_, i_n - leaf_offset]
+                i_node_left = tree.nodes_left[i_b_, i_node]
+                if i_node_left < 0:
+                    i_leaf = tree.leaves_idx[i_b_, i_node - leaf_offset]
                     if qd.static(not visitor.is_instance_level):
                         bound = visitor.func_visit_leaf(i_b, i_query, -1, leaf_base + i_leaf, query, bound)
                     else:
-                        i_tree, query_entered, leaf_base_entered = visitor.func_enter_instance(
+                        i_t, query_entered, leaf_base_entered = visitor.func_enter_instance(
                             i_b, i_query, i_leaf, query, bound
                         )
-                        if i_tree >= 0:
+                        if i_t >= 0:
                             i_inst = i_leaf
                             query_inner = query_entered
                             inner_leaf_base = leaf_base_entered
-                            inner_leaf_offset = visitor.instances.trees_leaf_offset[i_tree]
-                            stack[n_stack] = -2 - visitor.instances.trees_root[i_tree]
+                            inner_leaf_offset = visitor.instances.trees_leaf_offset[i_t]
+                            stack[n_stack] = -2 - visitor.instances.trees_root[i_t]
                             n_stack += 1
                 else:
-                    stack[n_stack] = tree.nodes_right[i_b_, i_n]
-                    stack[n_stack + 1] = i_left
+                    stack[n_stack] = tree.nodes_right[i_b_, i_node]
+                    stack[n_stack + 1] = i_node_left
                     n_stack += 2
             if qd.static(visitor.is_instance_level):
                 if not is_top:
-                    i_left = visitor.instances.tree.nodes_left[0, i_n_node]
-                    if i_left < 0:
-                        i_leaf = visitor.instances.tree.leaves_idx[0, i_n_node - inner_leaf_offset]
+                    i_node_left = visitor.instances.tree.nodes_left[0, i_node]
+                    if i_node_left < 0:
+                        i_leaf = visitor.instances.tree.leaves_idx[0, i_node - inner_leaf_offset]
                         bound = visitor.inner.func_visit_leaf(
                             i_b, i_query, i_inst, inner_leaf_base + i_leaf, query_inner, bound
                         )
                     else:
-                        stack[n_stack] = -2 - visitor.instances.tree.nodes_right[0, i_n_node]
-                        stack[n_stack + 1] = -2 - i_left
+                        stack[n_stack] = -2 - visitor.instances.tree.nodes_right[0, i_node]
+                        stack[n_stack + 1] = -2 - i_node_left
                         n_stack += 2
     return bound
 
 
 @qd.func
 def func_aabb_intersects_aabb(
-    a_min: qd.types.vector(3), a_max: qd.types.vector(3), b_min: qd.types.vector(3), b_max: qd.types.vector(3)
+    min_1: qd.types.vector(3), max_1: qd.types.vector(3), min_2: qd.types.vector(3), max_2: qd.types.vector(3)
 ) -> bool:
-    """Return whether two boxes overlap, touching ones included."""
+    """Return whether the boxes [min_1, max_1] and [min_2, max_2] overlap, touching ones included."""
     is_hit = True
-    for j in qd.static(range(3)):
-        if a_min[j] > b_max[j] or a_max[j] < b_min[j]:
+    for i in qd.static(range(3)):
+        if min_1[i] > max_2[i] or max_1[i] < min_2[i]:
             is_hit = False
     return is_hit
 
@@ -945,8 +948,8 @@ class BoxQuery:
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
         if self.func_is_kept(i_b, i_query, i_inst, i_leaf):
-            n_tree_results = qd.atomic_add(self.results.trees_count[i_b], 1)
-            if n_tree_results < self.results.triplets.shape[0] // self.results.trees_count.shape[0]:
+            n_results_tree = qd.atomic_add(self.results.trees_count[i_b], 1)
+            if n_results_tree < self.results.triplets.shape[0] // self.results.trees_count.shape[0]:
                 i_r = qd.atomic_add(self.results.count[0], 1)
                 self.results.triplets[i_r] = gs.qd_ivec3(i_b, i_leaf, i_query)
         return bound
@@ -973,14 +976,14 @@ class InstancesQuery:
 
     @qd.func
     def func_enter_instance(self, i_b: int, i_query: int, i_inst: int, query, bound: float):
-        i_tree = -1
+        i_t = -1
         query_local = query
         if self.inner.func_is_instance_kept(i_b, i_query, i_inst):
-            i_tree = self.instances.instances_tree_idx[i_inst]
+            i_t = self.instances.instances_tree_idx[i_inst]
             query_local = self.inner.func_to_frame(
                 query, self.instances_state.pos[i_inst, i_b], self.instances_state.quat[i_inst, i_b]
             )
-        return i_tree, query_local, self.instances.instances_leaf_base[i_inst]
+        return i_t, query_local, self.instances.instances_leaf_base[i_inst]
 
 
 @qd.func
@@ -990,7 +993,7 @@ def func_bvh_query_leaves(leaves: BVHLeaves, tree: BVHTreeState, visitor: qd.tem
         func_bvh_traverse(
             i_b,
             i_query,
-            i_root=0,
+            i_node_root=0,
             leaf_offset=tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
             query=visitor.Query(aabb_min=leaves.aabbs_min[i_b, i_query], aabb_max=leaves.aabbs_max[i_b, i_query]),

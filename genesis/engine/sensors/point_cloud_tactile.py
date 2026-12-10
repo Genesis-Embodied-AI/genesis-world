@@ -234,7 +234,7 @@ class PointCloudBVH(BVHMetadata):
     """
     BVH over the tracked point clouds of one sensor class.
 
-    A chunk spans a run of the points of one tracked link, so that leaf i_a holds the row i_a of the points (see
+    A chunk spans a run of the points of one tracked link, so that leaf i_leaf holds the row i_leaf of the points (see
     PointCloudPoints). See ``BVHMetadata`` for the shared scaffolding semantics.
     """
 
@@ -354,8 +354,8 @@ class ProximityPoints:
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
         if self.points.is_active[i_leaf, i_b]:
             radii = query.radii
-            d_link = self.points.pos_link[i_leaf] - query.probe
-            dist = d_link.norm()
+            offset_link = self.points.pos_link[i_leaf] - query.probe
+            dist = offset_link.norm()
             if dist < qd.max(radii[0], radii[1]) and dist > self.eps[None]:
                 pressure = self.sums.pressure[i_query, i_b]
                 moment = self.sums.moment[i_query, i_b]
@@ -363,8 +363,8 @@ class ProximityPoints:
                     point_pressure = radii[i_r] - dist
                     if point_pressure > 0.0:
                         pressure[i_r] = pressure[i_r] + point_pressure
-                        for j in qd.static(range(3)):
-                            moment[i_r, j] = moment[i_r, j] + point_pressure * d_link[j]
+                        for i in qd.static(range(3)):
+                            moment[i_r, i] = moment[i_r, i] + point_pressure * offset_link[i]
                 self.sums.pressure[i_query, i_b] = pressure
                 self.sums.moment[i_query, i_b] = moment
         return bound
@@ -442,12 +442,12 @@ def _kernel_point_cloud_proximity_taxel_bvh(
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             proximity_query.sums.pressure[i_p, i_b] = qd.Vector.zero(gs.qd_float, 2)
             proximity_query.sums.moment[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 2, 3)
-            i_root = bvh.trees.trees_root[i_c]
+            i_node_root = bvh.trees.trees_root[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
                 i_b,
                 i_p,
-                i_root,
+                i_node_root,
                 leaf_offset,
                 leaf_base=0,
                 query=proximity_query.Query(probe=probe, radii=qd.Vector([R_gt, R_m])),
@@ -1323,10 +1323,10 @@ def _kernel_elastomer_surface_state(
         world_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         world_max = -world_min
         is_any_active = False
-        i_gm_start = surface_query.elastomer_geoms.sensors_geom_start[i_s]
-        for i_gm in range(i_gm_start, i_gm_start + surface_query.elastomer_geoms.sensors_geom_n[i_s]):
-            if surface_query.elastomer_geoms.geoms_is_active[i_gm, i_b]:
-                i_g = surface_query.elastomer_geoms.geoms_idx[i_gm]
+        i_g_start = surface_query.elastomer_geoms.sensors_geom_start[i_s]
+        for i_g_ in range(i_g_start, i_g_start + surface_query.elastomer_geoms.sensors_geom_n[i_s]):
+            if surface_query.elastomer_geoms.geoms_is_active[i_g_, i_b]:
+                i_g = surface_query.elastomer_geoms.geoms_idx[i_g_]
                 world_min = qd.min(world_min, dyn_state.geoms.aabb_min[i_g, i_b])
                 world_max = qd.max(world_max, dyn_state.geoms.aabb_max[i_g, i_b])
                 is_any_active = True
@@ -1343,12 +1343,12 @@ def _kernel_elastomer_surface_state(
                 quat=track_quat_inv,
             )
             i_l_sensor = links_idx[i_s]
-            i_root = bvh.trees.trees_root[i_c]
+            i_node_root = bvh.trees.trees_root[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
             func_bvh_traverse(
                 i_b,
                 i_s,
-                i_root,
+                i_node_root,
                 leaf_offset,
                 leaf_base=0,
                 query=surface_query.Query(
