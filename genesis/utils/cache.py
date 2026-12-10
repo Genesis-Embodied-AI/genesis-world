@@ -61,10 +61,6 @@ def get_tet_cache_dir():
     return os.path.join(get_cache_dir(), "tet")
 
 
-def get_gel_cache_dir():
-    return os.path.join(get_cache_dir(), "gel")
-
-
 def get_remesh_cache_dir():
     return os.path.join(get_cache_dir(), "rm")
 

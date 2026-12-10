@@ -895,6 +895,10 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         """Preprocessing step before coupling"""
         pass
 
+    def postprocess(self):
+        """Postprocessing step once the solvers stepped"""
+        pass
+
     def couple(self):
         """
         Execute IPC coupling step with per-entity coupling types.

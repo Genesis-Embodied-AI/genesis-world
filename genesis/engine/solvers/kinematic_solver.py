@@ -5,11 +5,13 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 import torch
 
+import igl
+
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import DroneEntity, KinematicEntity, RigidGeom, RigidJoint, RigidVisGeom
 from genesis.engine.entities.rigid_entity.description import KinematicEntityDescription, _balanced_variant_mapping
-from genesis.engine.entities.rigid_entity.rigid_entity import get_variants_kinematics
+from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics, get_variants_kinematics
 from genesis.engine.entities.rigid_entity.rigid_equality import RigidEquality
 from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
 from genesis.engine.render_context import (
@@ -978,6 +980,73 @@ class KinematicSolver(Solver):
         if is_single_position:
             heights = heights[..., 0]
         return heights
+
+    def get_links_neutral_geometry(self, links: Sequence[KinematicLink]) -> list[list[tuple[np.ndarray, np.ndarray]]]:
+        """Return the collision geoms of links at the neutral configuration of their entities.
+
+        It reads the entities as they are added, so it works before the scene builds.
+
+        Parameters
+        ----------
+        links : Sequence[KinematicLink]
+            The links, of the entities of this solver.
+
+        Returns
+        -------
+        links_geoms_mesh : list[list[tuple[np.ndarray, np.ndarray]]]
+            The world vertices and the faces of each collision geom of each link.
+        """
+        if not links or any(link.entity.solver is not self for link in links):
+            gs.raise_exception("Expecting a non-empty sequence of links of the entities of this solver.")
+        for link in links:
+            if link.entity.desc.variants:
+                gs.raise_exception(
+                    f"Link '{link.name}' belongs to a heterogeneous entity, which has no single geometry."
+                )
+
+        # The kinematics run over every entity of the solver in order, which holds the parent of an attached entity
+        _, _, geoms_pos, geoms_quat, *_ = compute_forward_kinematics(self.entities, n_envs=1)
+        geoms_row = {geom: i for i, geom in enumerate(geom for entity in self.entities for geom in entity.geoms)}
+        links_geoms_mesh = [
+            [
+                (
+                    gu.transform_by_trans_quat(
+                        geom.init_verts, geoms_pos[0, geoms_row[geom]], geoms_quat[0, geoms_row[geom]]
+                    ),
+                    geom.init_faces,
+                )
+                for geom in link.geoms
+            ]
+            for link in links
+        ]
+        return links_geoms_mesh
+
+    def get_links_neutral_signed_distance(self, links: Sequence[KinematicLink], points: np.ndarray) -> np.ndarray:
+        """Return the signed distance of points to the collision geoms of links at the neutral configuration.
+
+        The distance to a link is the one to its nearest collision geom, negative inside the geom (see
+        ``get_links_neutral_geometry``). It reads the entities as they are added, so it works before the scene builds.
+
+        Parameters
+        ----------
+        links : Sequence[KinematicLink]
+            The links, of the entities of this solver.
+        points : np.ndarray
+            The points, in world coordinates, one row per point.
+
+        Returns
+        -------
+        links_dist : np.ndarray
+            The distance of each point to each link, one row per link, infinite to a link holding no collision geom.
+        """
+        return np.stack(
+            [
+                np.min([igl.signed_distance(points, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+                if geoms_mesh
+                else np.full(len(points), np.inf)
+                for geoms_mesh in self.get_links_neutral_geometry(links)
+            ]
+        )
 
     def get_links_pos(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
         idx = links_idx if isinstance(links_idx, int) else slice(None)

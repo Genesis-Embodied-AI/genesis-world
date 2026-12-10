@@ -1887,6 +1887,9 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             self.sap_state, fem_solver.fem_info, rigid_solver.rigid_info, self.sap_info, self.sap_config, *self.handlers
         )
 
+    def postprocess(self):
+        pass
+
     def couple(self):
         # The solve runs at every substep, the environments without constraint leaving it at once (see
         # kernel_init_sap_solve), so that whether anything is in contact never goes back to the host.

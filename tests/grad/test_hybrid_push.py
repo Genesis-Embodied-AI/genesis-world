@@ -300,6 +300,18 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
             E=5e4,
         ),
     )
+    # A pad hangs on the box off its center of mass, so that the reaction of its springs turns the box
+    pad_spec = gs.entities.MPM(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.12, 0.0),
+            size=(0.12, 0.12, 0.12),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=5e4,
+        ),
+    )
+    pad_spec.select(gs.indices.Particle.all()).set_attached_link(box.links[0]).set_stiffness(10.0)
+    scene.add_entity(spec=pad_spec)
     scene.build(n_envs=2)
     # The trailing end of the block follows the box through springs, so the gradient also flows from the box pose to it
     block.set_particle_constraints(

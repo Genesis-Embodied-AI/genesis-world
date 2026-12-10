@@ -14,7 +14,7 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity import RigidLink
 from genesis.engine.render_context import DynamicTextureMixin, MeshKey, SegmentationKeys
-from genesis.options.patches import resolve_patch_parts
+from genesis.options.patches import resolve_patch_parts, resolve_patch_positions
 from genesis.options.surfaces import Surface
 from genesis.repr_base import RBC
 from genesis.utils.misc import broadcast_tensor, unique_rows
@@ -204,12 +204,7 @@ class FEMEntityDescription(EntityDescription):
         for patch in spec.patches:
             if not isinstance(patch.options, gs.options.Vertex):
                 continue
-            # Each selector resolves among the vertices the selectors before it hold, an ordinal counting those alone
-            verts_idx = np.arange(len(verts))
-            for vertex_index in patch.selectors:
-                if verts_idx.size == 0:
-                    break
-                verts_idx = verts_idx[vertex_index.match(verts_pos_morph[verts_idx])]
+            verts_idx = resolve_patch_positions(patch, verts_pos_morph)
             if verts_idx.size == 0:
                 gs.raise_exception(f"The selection {patch.selection_repr} holds no vertex of the FEM entity {morph}.")
             if "is_fixed" in patch.options.model_fields_set:

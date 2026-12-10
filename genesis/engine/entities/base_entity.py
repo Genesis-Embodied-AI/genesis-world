@@ -40,7 +40,7 @@ class Entity(BuildableMixin, RBC):
         self,
         idx: int,
         scene: "Scene",
-        solver: "Solver | None",
+        solver: "Solver",
         desc: EntityDescription,
     ) -> None:
         # A description read from a file can carry any class whose fields match
@@ -48,8 +48,7 @@ class Entity(BuildableMixin, RBC):
             gs.raise_exception(f"{type(self).__name__} cannot be described by {type(desc).__name__}.")
         spec = desc.spec
         self._desc = desc
-        # A hybrid entity holds no solver of its own and creates its parts through the scene, which lists every entity
-        entities = solver.sim.entities if solver is not None else scene.entities
+        entities = solver.sim.entities
         uid = gs.UID()
         while any(entity.uid.match(uid, short_only=True) for entity in entities):
             uid = gs.UID()

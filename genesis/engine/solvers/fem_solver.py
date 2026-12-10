@@ -422,7 +422,8 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     coarse_entities_entry_start: qd.Tensor = field(int, shape=(COARSE_ENTITIES + 1,), labels=IMPLICIT)
 
 
-# TODO: constraints set after a saved state survive 'scene.reset' (see MPMParticleConstraints in mpm_solver.py)
+# TODO: 'scene.reset' restores the state alone, so constraints set after a saved state survive its restore. To revisit,
+# as state carried by the checkpoints or as an explicit reset of the parameters the setters configure.
 class FEMVertexConstraints(Data, kind=DataKind.INFO, shape=(CONSTRAINT_SLOTS, ENVS)):
     """
     The constraints of the FEM vertices of each environment, in its first slots.

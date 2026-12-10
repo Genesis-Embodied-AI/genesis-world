@@ -445,9 +445,9 @@ class Scene(BuildableMixin, RBC):
             surface.double_sided = isinstance(material, (gs.materials.PBD.Cloth, gs.materials.FEM.Cloth))
 
         # The material decides how the entity is drawn (see 'Material.structure'). How the debug view draws the entity
-        # resolves here on a copy of its vis options (see 'Spec._check_vis'), the parts of a hybrid entity resolving
-        # their own. A deprecated 'vis_mode' naming a debug representation stays on the surface, the scoped contexts
-        # showing the entity in that representation in the scene as it looks too, and is cleared otherwise.
+        # resolves here on a copy of its vis options (see 'Spec._check_vis'). A deprecated 'vis_mode' naming a debug
+        # representation stays on the surface, the scoped contexts showing the entity in that representation in the
+        # scene as it looks too, and is cleared otherwise.
         vis = gs.options.EntityVisOptions() if spec.vis is None else spec.vis.model_copy()
         if surface.vis_mode is not None:
             if surface.vis_mode in spec._debug_vis_modes:
@@ -469,11 +469,13 @@ class Scene(BuildableMixin, RBC):
                     "an entity is drawn.",
                 )
                 surface.vis_mode = None
-        if not isinstance(spec, gs.entities.Hybrid) and vis.debug_vis_mode is None and spec._debug_vis_modes:
+        if vis.debug_vis_mode is None and spec._debug_vis_modes:
             vis.debug_vis_mode = spec._debug_vis_modes[0]
         spec = spec._held_copy(update={"vis": vis})
 
-        return self._sim.add_entity(surface, spec)
+        # The selections of the spec resolve among the entities added before it
+        with gs.indices.scope(self):
+            return self._sim.add_entity(surface, spec)
 
     @overload
     def add_stage(self, *, spec: gs.entities.Kinematic) -> list[KinematicEntity]: ...
