@@ -84,7 +84,7 @@ class SkinnedMeshes(Data):
     """The visual meshes skinned on the particles of a solver, each vertex the weighted sum of the positions of its
     support particles."""
 
-    support_idxs: qd.Tensor = field((int, VVERT_SUPPORTS), shape=(VVERTS,), kind=DataKind.CONSTANT)
+    support_idx: qd.Tensor = field((int, VVERT_SUPPORTS), shape=(VVERTS,), kind=DataKind.CONSTANT)
     support_weights: qd.Tensor = field((float, VVERT_SUPPORTS), shape=(VVERTS,), kind=DataKind.CONSTANT)
     pos: qd.Tensor = field((float, 3), shape=(VVERTS, ENVS), kind=DataKind.DERIVED)
     STRETCH_MAX: qd.Tensor = field(float, shape=(), kind=DataKind.INFO)
@@ -592,7 +592,7 @@ def kernel_add_vverts(
             skinned.support_weights[i_vv][i] = weights[i]
         skinned.support_weights[i_vv][n_supports - 1] = 1.0 - weights.sum()
         for i in range(n_supports):
-            skinned.support_idxs[i_vv][i] = supports_idx[i_vv_, i] + i_p_start
+            skinned.support_idx[i_vv][i] = supports_idx[i_vv_, i] + i_p_start
 
 
 @qd.kernel(fastcache=True)
@@ -617,11 +617,11 @@ def kernel_set_particles_pos(
 def kernel_update_skinned_vverts(envs_idx: qd.Tensor, particles_pos: qd.Tensor, skinned: SkinnedMeshes):
     """Write each visual vertex skinned on the particles, the weighted sum of the positions of its support particles, in
     the environments `envs_idx`."""
-    for i_vv, i_b_ in qd.ndrange(skinned.support_idxs.shape[0], envs_idx.shape[0]):
+    for i_vv, i_b_ in qd.ndrange(skinned.support_idx.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         vvert_pos = qd.Vector.zero(gs.qd_float, 3)
-        for i_p_ in qd.static(range(skinned.support_idxs[i_vv].n)):
-            i_p = skinned.support_idxs[i_vv][i_p_]
+        for i_p_ in qd.static(range(skinned.support_idx[i_vv].n)):
+            i_p = skinned.support_idx[i_vv][i_p_]
             vvert_pos = vvert_pos + particles_pos[i_p, i_b] * skinned.support_weights[i_vv][i_p_]
         skinned.pos[i_vv, i_b] = vvert_pos
 

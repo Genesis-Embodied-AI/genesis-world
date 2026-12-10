@@ -135,16 +135,16 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
 
     `vel_in` holds the momentum the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
     Without gradient, the cells touched by a substep are zeroed right after it, listed once across the environments:
-    `dirty_flag` marks a listed cell, and `dirty_list` holds the flat indices of the `dirty_count` listed cells. With
-    gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
+    `dirty_flag` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
+    With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
     """
 
     mass: qd.Tensor = field(float, grad=True)
     vel_in: qd.Tensor = field((float, 3), grad=True)
     vel_out: qd.Tensor = field((float, 3), grad=True)
     dirty_flag: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
-    dirty_list: qd.Tensor = field(int, shape=(GRID_X * GRID_Y * GRID_Z,), labels=SPARSE_GRID_RESET)
-    dirty_count: qd.Tensor = field(int, shape=(1,), labels=SPARSE_GRID_RESET)
+    dirty_cells_idx: qd.Tensor = field(int, shape=(GRID_X * GRID_Y * GRID_Z,), labels=SPARSE_GRID_RESET)
+    n_dirty_cells: qd.Tensor = field(int, shape=(1,), labels=SPARSE_GRID_RESET)
 
 
 class MPMParticlesCPIC(Data, kind=DataKind.STATE, shape=(PARTICLES, GEOMS, ENVS)):
@@ -166,11 +166,11 @@ class MPMTiles(Data, kind=DataKind.SCRATCH, shape=(TILES * ENVS_GROUPS,)):
 
     # Whether the lowest cell of the stencil of some particle of the group lies in the tile
     is_occupied: qd.Tensor = field(bool, shape=(TILES, ENVS_GROUPS))
-    # The tiles some stencil of the group covers, `active_tile` being the flat index of each of the `n_active` tiles of
-    # group `active_envs_group`, in no particular order
+    # The tiles some stencil of the group covers, `active_tile_idx` being the flat index of each of the `n_active` tiles
+    # of group `active_envs_group_idx`, in no particular order
     n_active: qd.Tensor = field(int, shape=(1,))
-    active_tile: qd.Tensor = field(int)
-    active_envs_group: qd.Tensor = field(int)
+    active_tile_idx: qd.Tensor = field(int)
+    active_envs_group_idx: qd.Tensor = field(int)
 
 
 class MPMState(Data, kind=DataKind.STATE):
@@ -597,13 +597,13 @@ Please decrease the simulation timestep or adjust the material parameters."""
         if not self._requires_grad:
             kernel_reset_dirty_cells(self.mpm_state)
             if gs.use_zerocopy:
-                dirty_count = qd_to_torch(self.mpm_state.grid.dirty_count, copy=False)
-                dirty_count.zero_()
+                n_dirty_cells = qd_to_torch(self.mpm_state.grid.n_dirty_cells, copy=False)
+                n_dirty_cells.zero_()
                 # The next kernel reads the count (see qd_zero_grad in misc.py)
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
             else:
-                kernel_clear_dirty_count(self.mpm_state)
+                kernel_clear_n_dirty_cells(self.mpm_state)
 
         kernel_copy_next_to_curr(self.mpm_state, self._errno)
 
@@ -1041,10 +1041,10 @@ def kernel_transfer_particles_to_grid(
                             if qd.static(not mpm_config.requires_grad):
                                 if mass_prev <= 0.0 and mass_contrib > 0.0:
                                     if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                                        i_cell_next = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                                        i_cell_next = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
                                         grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
                                         i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
-                                        mpm_state.grid.dirty_list[i_cell_next] = i_cell
+                                        mpm_state.grid.dirty_cells_idx[i_cell_next] = i_cell
 
     if qd.static(mpm_config.is_deterministic and not is_backward):
         func_sort_particles(mpm_state, mpm_info, mpm_config)
@@ -1105,8 +1105,8 @@ def func_sort_particles(mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.t
                     is_active = True
         if is_active:
             i_t_next = qd.atomic_add(mpm_state.tiles.n_active[0], 1)
-            mpm_state.tiles.active_tile[i_t_next] = i_t
-            mpm_state.tiles.active_envs_group[i_t_next] = i_group
+            mpm_state.tiles.active_tile_idx[i_t_next] = i_t
+            mpm_state.tiles.active_envs_group_idx[i_t_next] = i_group
 
     for i_t, i_group in qd.ndrange(*mpm_state.tiles.is_occupied.shape):
         mpm_state.tiles.is_occupied[i_t, i_group] = False
@@ -1137,8 +1137,8 @@ def func_gather_particles(
     for i_flat in range(mpm_state.tiles.n_active[0] * N_TILE_CELLS * ENVS_GROUP_SIZE):
         i_t_ = i_flat // (ENVS_GROUP_SIZE * N_TILE_CELLS)
         i_cell_ = i_flat // ENVS_GROUP_SIZE % N_TILE_CELLS
-        i_b = mpm_state.tiles.active_envs_group[i_t_] * ENVS_GROUP_SIZE + i_flat % ENVS_GROUP_SIZE
-        i_t = mpm_state.tiles.active_tile[i_t_]
+        i_b = mpm_state.tiles.active_envs_group_idx[i_t_] * ENVS_GROUP_SIZE + i_flat % ENVS_GROUP_SIZE
+        i_t = mpm_state.tiles.active_tile_idx[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
         cell = tile * TILE_SIZE + qd.Vector(
             [i_cell_ // (TILE_SIZE * TILE_SIZE), i_cell_ // TILE_SIZE % TILE_SIZE, i_cell_ % TILE_SIZE]
@@ -1199,9 +1199,9 @@ def func_gather_particles(
                 if qd.static(not mpm_config.requires_grad):
                     if mass_cell > 0.0:
                         if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                            i_cell_next = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                            i_cell_next = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
                             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
-                            mpm_state.grid.dirty_list[i_cell_next] = i_cell
+                            mpm_state.grid.dirty_cells_idx[i_cell_next] = i_cell
 
 
 @qd.func
@@ -1545,10 +1545,10 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
     """
     grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
     for i_cell_, i_b in qd.ndrange(
-        mpm_state.grid.dirty_list.shape[0], mpm_state.grid.mass.shape[3], axes=qd.static(eoa(mpm_state.grid.mass))
+        mpm_state.grid.dirty_cells_idx.shape[0], mpm_state.grid.mass.shape[3], axes=qd.static(eoa(mpm_state.grid.mass))
     ):
-        if i_cell_ < mpm_state.grid.dirty_count[0]:
-            i_cell = mpm_state.grid.dirty_list[i_cell_]
+        if i_cell_ < mpm_state.grid.n_dirty_cells[0]:
+            i_cell = mpm_state.grid.dirty_cells_idx[i_cell_]
             i_z = i_cell % grid_z
             i_y = i_cell // grid_z % grid_y
             i_x = i_cell // grid_z // grid_y
@@ -1560,8 +1560,8 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
 
 
 @qd.kernel(fastcache=True)
-def kernel_clear_dirty_count(mpm_state: MPMState):
-    mpm_state.grid.dirty_count[0] = 0
+def kernel_clear_n_dirty_cells(mpm_state: MPMState):
+    mpm_state.grid.n_dirty_cells[0] = 0
 
 
 # ------------------------------------------------------------------------------------

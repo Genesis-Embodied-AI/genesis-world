@@ -127,7 +127,7 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     geom_a_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     geom_b_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     pair_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
-    # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
+    # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact_0 kernel stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
     # accepts them in slot order according to their status (see MULTICONTACT_SLOT in collider/constants.py). Under the
     # contact patch an entry holds slot 0 alone and no status.
@@ -135,10 +135,10 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     contact_normal: qd.Tensor = field((float, 3), shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_penetration: qd.Tensor = field(float, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_status: qd.Tensor = field(int, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=PERTURBED)
-    # Where contact 0 of the entry stands (see MULTICONTACT_ENTRY in collider/constants.py). The contact0 kernel leaves
+    # Where contact 0 of the entry stands (see MULTICONTACT_ENTRY in collider/constants.py). The contact_0 kernel leaves
     # it to Gilbert-Johnson-Keerthi (GJK) when the per-pair gate from Minkowski portal refinement (MPR) to GJK fired,
     # and each perturbed contact otherwise falls back from MPR to GJK.
-    contact0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
+    contact_0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
     # The number of pairs queued and claimed so far
     n_pairs_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
     n_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
@@ -412,7 +412,7 @@ class GJKInfo(Data, kind=DataKind.CONSTANT, shape=()):
 # narrowphase, one per thread, which the collider opts in as it runs them
 class GJKScratch(Data, kind=DataKind.SCRATCH):
     main: GJKState = field(opt_in=True)
-    contact0: GJKState = field(opt_in=True)
+    contact_0: GJKState = field(opt_in=True)
     multicontact: GJKState = field(opt_in=True)
 
 

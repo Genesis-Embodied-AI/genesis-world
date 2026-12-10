@@ -433,7 +433,7 @@ class FEMVertexConstraints(Data, kind=DataKind.INFO, shape=(CONSTRAINT_SLOTS, EN
     """
 
     # Slot of the constraint of each vertex, -1 for a free vertex, and slots in use by environment
-    vertices_slot: qd.Tensor = field(int, shape=(VERTICES, ENVS))
+    vertices_constraint_idx: qd.Tensor = field(int, shape=(VERTICES, ENVS))
     n_constraints: qd.Tensor = field(int, shape=(ENVS,))
     vertex_idx: qd.Tensor = field(int)
     target_pos: qd.Tensor = field((float, 3))
@@ -1148,9 +1148,9 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # Checked before any environment is written, so that the vertices are constrained in every selected environment
         # or in none. A vertex given several times takes a single slot, the earlier occurrences being -1 when targets are
         # given (see 'drop_repeated_index') and repeated otherwise.
-        vertices_slot = qd_to_torch(self.vertex_constraints.vertices_slot, transpose=True)
+        vertices_constraint_idx = qd_to_torch(self.vertex_constraints.vertices_constraint_idx, transpose=True)
         envs_verts_idx = envs_idx[:, None].expand_as(verts_idx)
-        is_new = (verts_idx >= 0) & (vertices_slot[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
+        is_new = (verts_idx >= 0) & (vertices_constraint_idx[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
         vertices_is_new = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
         vertices_is_new.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
@@ -1200,16 +1200,16 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         a rigid link, the target of a free vertex being meaningless.
         """
         constraints = self.vertex_constraints
-        vertices_slot = qd_to_torch(constraints.vertices_slot, envs_idx, transpose=True)
+        vertices_constraint_idx = qd_to_torch(constraints.vertices_constraint_idx, envs_idx, transpose=True)
         slots_target_pos = qd_to_torch(constraints.target_pos, envs_idx, transpose=True)
         slots_link_idx = qd_to_torch(constraints.link_idx, envs_idx, transpose=True)
-        rows_idx = torch.arange(len(vertices_slot), device=gs.device)[:, None]
-        vertices_slot_clamped = vertices_slot.clamp(min=0)
-        is_constrained = vertices_slot >= 0
+        rows_idx = torch.arange(len(vertices_constraint_idx), device=gs.device)[:, None]
+        vertices_constraint_idx_clamped = vertices_constraint_idx.clamp(min=0)
+        is_constrained = vertices_constraint_idx >= 0
         return FEMVerticesConstraint(
             is_constrained,
-            slots_target_pos[rows_idx, vertices_slot_clamped],
-            is_link_target=is_constrained & (slots_link_idx[rows_idx, vertices_slot_clamped] >= 0),
+            slots_target_pos[rows_idx, vertices_constraint_idx_clamped],
+            is_link_target=is_constrained & (slots_link_idx[rows_idx, vertices_constraint_idx_clamped] >= 0),
         )
 
     # ------------------------------------------------------------------------------------
@@ -1905,7 +1905,7 @@ def func_is_vertex_free(i_v: int, i_b: int, has_constraints: bool, vertex_constr
     """
     is_free = True
     if has_constraints:
-        is_free = vertex_constraints.vertices_slot[i_v, i_b] < 0
+        is_free = vertex_constraints.vertices_constraint_idx[i_v, i_b] < 0
     return is_free
 
 
@@ -3149,9 +3149,10 @@ def kernel_add_cloth(
 @qd.kernel(fastcache=True)
 def kernel_clear_vertex_constraints(vertex_constraints: FEMVertexConstraints):
     for i_v, i_b in qd.ndrange(
-        *vertex_constraints.vertices_slot.shape, axes=qd.static(eoa(vertex_constraints.vertices_slot))
+        *vertex_constraints.vertices_constraint_idx.shape,
+        axes=qd.static(eoa(vertex_constraints.vertices_constraint_idx)),
     ):
-        vertex_constraints.vertices_slot[i_v, i_b] = -1
+        vertex_constraints.vertices_constraint_idx[i_v, i_b] = -1
     for i_b in range(vertex_constraints.n_constraints.shape[0]):
         vertex_constraints.n_constraints[i_b] = 0
 
@@ -3182,11 +3183,11 @@ def kernel_set_vertex_constraints(
             i_v = verts_idx[i_b_, i_v_]
             # The earlier occurrences of a repeated vertex are -1 (see 'drop_repeated_index')
             if i_v >= 0:
-                i_con = vertex_constraints.vertices_slot[i_v, i_b]
+                i_con = vertex_constraints.vertices_constraint_idx[i_v, i_b]
                 if i_con < 0:
                     i_con = vertex_constraints.n_constraints[i_b]
                     vertex_constraints.n_constraints[i_b] = i_con + 1
-                    vertex_constraints.vertices_slot[i_v, i_b] = i_con
+                    vertex_constraints.vertices_constraint_idx[i_v, i_b] = i_con
                     vertex_constraints.vertex_idx[i_con, i_b] = i_v
                 vertex_constraints.is_soft_constraint[i_con, i_b] = is_soft_constraint
                 vertex_constraints.stiffness[i_con, i_b] = stiffness
@@ -3214,7 +3215,7 @@ def kernel_update_constraint_targets(
         i_b = envs_idx[i_b_]
         i_v = verts_idx[i_b_, i_v_]
         if i_v >= 0:
-            i_con = vertex_constraints.vertices_slot[i_v, i_b]
+            i_con = vertex_constraints.vertices_constraint_idx[i_v, i_b]
             if i_con >= 0:
                 vertex_constraints.target_pos[i_con, i_b] = qd.Vector(
                     [target_poss[i_b_, i_v_, 0], target_poss[i_b_, i_v_, 1], target_poss[i_b_, i_v_, 2]]
@@ -3232,7 +3233,7 @@ def kernel_remove_vertex_constraints(
             i_v = verts_idx[i_b_, i_v_]
             i_con = -1
             if i_v >= 0:
-                i_con = vertex_constraints.vertices_slot[i_v, i_b]
+                i_con = vertex_constraints.vertices_constraint_idx[i_v, i_b]
             if i_con >= 0:
                 i_con_last = vertex_constraints.n_constraints[i_b] - 1
                 i_v_moved = vertex_constraints.vertex_idx[i_con_last, i_b]
@@ -3245,6 +3246,6 @@ def kernel_remove_vertex_constraints(
                 vertex_constraints.link_idx[i_con, i_b] = vertex_constraints.link_idx[i_con_last, i_b]
                 vertex_constraints.link_offset_pos[i_con, i_b] = vertex_constraints.link_offset_pos[i_con_last, i_b]
                 vertex_constraints.link_quat0[i_con, i_b] = vertex_constraints.link_quat0[i_con_last, i_b]
-                vertex_constraints.vertices_slot[i_v_moved, i_b] = i_con
-                vertex_constraints.vertices_slot[i_v, i_b] = -1
+                vertex_constraints.vertices_constraint_idx[i_v_moved, i_b] = i_con
+                vertex_constraints.vertices_constraint_idx[i_v, i_b] = -1
                 vertex_constraints.n_constraints[i_b] = i_con_last

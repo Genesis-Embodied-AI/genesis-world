@@ -1499,7 +1499,7 @@ class KinematicScopedRenderContext(ScopedRenderContext[KinematicSolver]):
             data.vgeoms.is_active.from_numpy(slots_is_active)
         if dynamic_vgeoms:
             dynamic_vverts = data.dynamic_vverts
-            dynamic_vverts.vgeoms_slot.from_numpy(np.arange(self._n_posed_vgeoms, len(vgeoms), dtype=gs.np_int))
+            dynamic_vverts.vgeoms_slot_idx.from_numpy(np.arange(self._n_posed_vgeoms, len(vgeoms), dtype=gs.np_int))
             dynamic_vgeoms_idx = [vgeom.idx for vgeom in dynamic_vgeoms]
             dynamic_vverts.vgeoms_vvert_start.from_numpy(self._vgeoms_dynamic_vvert_start[dynamic_vgeoms_idx])
             dynamic_vverts.vgeoms_batched_vvert_start.from_numpy(self._vgeoms_batched_vvert_start[dynamic_vgeoms_idx])

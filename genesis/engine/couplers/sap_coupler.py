@@ -1228,7 +1228,7 @@ def func_add_slot(
 @qd.func
 def func_flag_broad_pairs_overflow(broad_pairs: BVHQueryResults, errno: qd.Tensor):
     """Flag the environments whose tree outgrew its share of the broad pairs (see func_bvh_query_leaves)."""
-    max_broad_pairs_tree = broad_pairs.triplets.shape[0] // broad_pairs.trees_count.shape[0]
+    max_broad_pairs_tree = broad_pairs.triplets_idx.shape[0] // broad_pairs.trees_count.shape[0]
     for i_b in range(broad_pairs.trees_count.shape[0]):
         if broad_pairs.trees_count[i_b] > max_broad_pairs_tree:
             errno[i_b] = errno[i_b] | SAPErrorCode.OVERFLOW_BROAD_PAIRS
@@ -1754,7 +1754,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     if not handler.has_query:
                         continue
                     n_items = handler.broad_pairs.trees_count
-                    max_items = handler.broad_pairs.triplets.shape[0] // self.n_envs_
+                    max_items = handler.broad_pairs.triplets_idx.shape[0] // self.n_envs_
                     items_name = "broad pairs in its query"
                 elif code == SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES:
                     if not handler.has_candidates:
@@ -6464,7 +6464,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         # The candidates, the pairs of tets crossing their equal-pressure plane
         self.contact_candidates.n_candidates_batch[None] = 0
         for i_pair in range(self.broad_pairs.count[0]):
-            i_b, i_ela_, i_elb_ = self.broad_pairs.triplets[i_pair]
+            i_b, i_ela_, i_elb_ = self.broad_pairs.triplets_idx[i_pair]
             i_ela = fem_info.surface_elements_idx[i_ela_]
             i_elb = fem_info.surface_elements_idx[i_elb_]
             if not (
@@ -7022,7 +7022,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         # The candidates, the pairs of a rigid triangle and a FEM surface tet crossing its plane
         self.contact_candidates.n_candidates_batch[None] = 0
         for i_pair in range(self.broad_pairs.count[0]):
-            i_b, i_f, i_el_ = self.broad_pairs.triplets[i_pair]
+            i_b, i_f, i_el_ = self.broad_pairs.triplets_idx[i_pair]
             i_el = fem_info.surface_elements_idx[i_el_]
             i_g = faces_info.geom_idx[i_f]
             i_l = geoms_info.link_idx[i_g]
@@ -7378,7 +7378,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         # The candidates, the pairs of tets crossing their equal-pressure plane
         self.contact_candidates.n_candidates_batch[None] = 0
         for i_pair in range(self.broad_pairs.count[0]):
-            i_b, i_ela, i_elb = self.broad_pairs.triplets[i_pair]
+            i_b, i_ela, i_elb = self.broad_pairs.triplets_idx[i_pair]
             i_va = sap_info.rigid_volume_elems_idx[i_ela][0]
             i_vb = sap_info.rigid_volume_elems_idx[i_elb][0]
             is_valid, normal, pos = func_equal_pressure_plane(

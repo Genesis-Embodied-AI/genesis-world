@@ -103,13 +103,13 @@ class GJK:
             env_first=True,
             unused={
                 GJKScratch.main: full,
-                GJKScratch.contact0: dict(epa=True, diff_contacts=True),
+                GJKScratch.contact_0: dict(epa=True, diff_contacts=True),
                 GJKScratch.multicontact: full,
             },
             requires_grad=requires_grad,
         )
         self.gjk_state = scratch.main
-        self.contact0_gjk_state = scratch.contact0
+        self.contact_0_gjk_state = scratch.contact_0
         self.multicontact_gjk_state = scratch.multicontact
 
 
@@ -1090,10 +1090,10 @@ def func_project_origin_to_line(v1: qd.types.vector(3), v2: qd.types.vector(3)):
 def func_simplex_vertex_linear_comb(
     i_wk: int,
     i_side: int,
+    i_s0: int,
     i_s1: int,
     i_s2: int,
     i_s3: int,
-    i_s4: int,
     n_verts: int,
     lambda_: qd.types.vector(4),
     gjk_state: GJKState,
@@ -1110,34 +1110,34 @@ def func_simplex_vertex_linear_comb(
     """
     v = gs.qd_vec3(0, 0, 0)
 
+    v0 = gjk_state.simplex_vertex.pos_a[i_s0, i_wk]
     v1 = gjk_state.simplex_vertex.pos_a[i_s1, i_wk]
     v2 = gjk_state.simplex_vertex.pos_a[i_s2, i_wk]
     v3 = gjk_state.simplex_vertex.pos_a[i_s3, i_wk]
-    v4 = gjk_state.simplex_vertex.pos_a[i_s4, i_wk]
     if i_side == 1:
+        v0 = gjk_state.simplex_vertex.pos_b[i_s0, i_wk]
         v1 = gjk_state.simplex_vertex.pos_b[i_s1, i_wk]
         v2 = gjk_state.simplex_vertex.pos_b[i_s2, i_wk]
         v3 = gjk_state.simplex_vertex.pos_b[i_s3, i_wk]
-        v4 = gjk_state.simplex_vertex.pos_b[i_s4, i_wk]
     elif i_side == 2:
+        v0 = gjk_state.simplex_vertex.mink[i_s0, i_wk]
         v1 = gjk_state.simplex_vertex.mink[i_s1, i_wk]
         v2 = gjk_state.simplex_vertex.mink[i_s2, i_wk]
         v3 = gjk_state.simplex_vertex.mink[i_s3, i_wk]
-        v4 = gjk_state.simplex_vertex.mink[i_s4, i_wk]
 
-    lambda_1 = lambda_[0]
-    lambda_2 = lambda_[1]
-    lambda_3 = lambda_[2]
-    lambda_4 = lambda_[3]
+    lambda_0 = lambda_[0]
+    lambda_1 = lambda_[1]
+    lambda_2 = lambda_[2]
+    lambda_3 = lambda_[3]
 
     if n_verts == 1:
-        v = v1 * lambda_1
+        v = v0 * lambda_0
     elif n_verts == 2:
-        v = v1 * lambda_1 + v2 * lambda_2
+        v = v0 * lambda_0 + v1 * lambda_1
     elif n_verts == 3:
-        v = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3
+        v = v0 * lambda_0 + v1 * lambda_1 + v2 * lambda_2
     else:
-        v = v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3 + v4 * lambda_4
+        v = v0 * lambda_0 + v1 * lambda_1 + v2 * lambda_2 + v3 * lambda_3
     return v
 
 

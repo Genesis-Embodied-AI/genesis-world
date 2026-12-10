@@ -999,7 +999,7 @@ def func_perturb_geom_pair(
     axis_1: qd.types.vector(3),
     axis_2: qd.types.vector(3),
     overlap_axes: qd.types.matrix(4, 3),
-    contact_pos0: qd.types.vector(3),
+    contact_pos_0: qd.types.vector(3),
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
     pos_b: qd.types.vector(3),
@@ -1009,7 +1009,7 @@ def func_perturb_geom_pair(
 ):
     """Rotate both geoms of a pair about contact 0 for one perturbed detection of multi-contact.
 
-    Geom A turns by the rotation 'quat_rot' about the contact 0 position 'contact_pos0', and geom B by its inverse.
+    Geom A turns by the rotation 'quat_rot' about the contact 0 position 'contact_pos_0', and geom B by its inverse.
     Under MuJoCo compatibility, the detections 'i_det' 1 to 4 turn about 'axis_1' then 'axis_2', by a negative then a
     positive angle. Otherwise detection i turns about row i - 1 of 'overlap_axes', which aims at a corner of the contact
     patch (see func_contact_overlap_axes), and a zero row leaves the detection without corner to target.
@@ -1032,8 +1032,8 @@ def func_perturb_geom_pair(
         has_target_corner = axis.norm_sqr() > 0.0
         quat_rot = gu.qd_rotvec_to_quat(collider_info.mc_perturbation[None] * axis)
 
-    pos_a_perturbed, quat_a_perturbed = func_rotate_frame(pos_a, quat_a, contact_pos0, quat_rot)
-    pos_b_perturbed, quat_b_perturbed = func_rotate_frame(pos_b, quat_b, contact_pos0, gu.qd_inv_quat(quat_rot))
+    pos_a_perturbed, quat_a_perturbed = func_rotate_frame(pos_a, quat_a, contact_pos_0, quat_rot)
+    pos_b_perturbed, quat_b_perturbed = func_rotate_frame(pos_b, quat_b, contact_pos_0, gu.qd_inv_quat(quat_rot))
     return quat_rot, has_target_corner, pos_a_perturbed, quat_a_perturbed, pos_b_perturbed, quat_b_perturbed
 
 

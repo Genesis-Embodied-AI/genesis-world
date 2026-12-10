@@ -122,7 +122,7 @@ class BVHState(Data, kind=DataKind.SCRATCH):
     n_keys: qd.Tensor = field(int, shape=())
     nodes_parent_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
     nodes_fitted: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
-    fit_frontier: qd.Tensor = field(int, shape=(BVH_TREES, 2, BVH_LEAVES - 1), labels=BLOCK_SWEEP_FIT)
+    frontier_nodes_idx: qd.Tensor = field(int, shape=(BVH_TREES, 2, BVH_LEAVES - 1), labels=BLOCK_SWEEP_FIT)
     lanes_min: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
     lanes_max: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
     trees_min: qd.Tensor = field((float, 3), shape=(BVH_TREES,))
@@ -135,7 +135,7 @@ class BVHQueryResults(Data, kind=DataKind.SCRATCH):
     Each tree holds an equal share of the triplets, and its count grows above that share on overflow (see BoxQuery).
     """
 
-    triplets: qd.Tensor = field((int, 3), shape=(QUERY_RESULTS,))
+    triplets_idx: qd.Tensor = field((int, 3), shape=(QUERY_RESULTS,))
     count: qd.Tensor = field(int, shape=(1,))
     trees_count: qd.Tensor = field(int, shape=(BVH_TREES,))
 
@@ -366,7 +366,7 @@ def _func_push_fit_parent(
     n_push = qd.i32(n_arrival == 1 and n_arrived == 1)
     i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_push)
     if n_push == 1:
-        bvh_state.fit_frontier[i_t, i_frontier, i_node_parent_] = i_node_parent
+        bvh_state.frontier_nodes_idx[i_t, i_frontier, i_node_parent_] = i_node_parent
 
 
 @qd.func
@@ -406,7 +406,7 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
         for i_chunk_ in range((n_nodes_frontier + block_dim - 1) // block_dim):
             i_node_ = i_chunk_ * block_dim + i_lane
             is_active = i_node_ < n_nodes_frontier
-            i_node = bvh_state.fit_frontier[i_t, i_frontier, qd.min(i_node_, n_nodes_frontier - 1)]
+            i_node = bvh_state.frontier_nodes_idx[i_t, i_frontier, qd.min(i_node_, n_nodes_frontier - 1)]
             if is_active:
                 i_node_left = bvh_state.tree.nodes_left_idx[i_t, i_node]
                 i_node_right = bvh_state.tree.nodes_right_idx[i_t, i_node]
@@ -954,9 +954,9 @@ class BoxQuery:
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
         if self.func_is_kept(i_b, i_query, i_inst, i_leaf):
             n_results_tree = qd.atomic_add(self.results.trees_count[i_b], 1)
-            if n_results_tree < self.results.triplets.shape[0] // self.results.trees_count.shape[0]:
+            if n_results_tree < self.results.triplets_idx.shape[0] // self.results.trees_count.shape[0]:
                 i_r = qd.atomic_add(self.results.count[0], 1)
-                self.results.triplets[i_r] = gs.qd_ivec3(i_b, i_leaf, i_query)
+                self.results.triplets_idx[i_r] = gs.qd_ivec3(i_b, i_leaf, i_query)
         return bound
 
 

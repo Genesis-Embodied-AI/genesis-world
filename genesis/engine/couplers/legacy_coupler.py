@@ -2686,18 +2686,18 @@ def func_project_on_bounds(
     lambdas_best = qd.Vector.zero(gs.qd_float, 3)
     violation_best = gs.qd_float(0.0)
     is_found = False
-    # The sets are taken as (i_bound1 <= i_bound2 <= i_bound3) of distinct indices, a repeated index ending the set
-    for i_bound1 in range(n_bounds):
-        for i_bound2 in range(i_bound1, n_bounds):
-            for i_bound3 in range(i_bound2, n_bounds):
-                n_bounds_set = 1 + qd.select(i_bound2 > i_bound1, 1, 0) + qd.select(i_bound3 > i_bound2, 1, 0)
-                bounds_idx = qd.Vector([i_bound1, i_bound2, i_bound3], dt=gs.qd_int)
-                if i_bound3 > i_bound2 and i_bound2 == i_bound1:
+    # The sets are taken as (i_bound0 <= i_bound1 <= i_bound2) of distinct indices, a repeated index ending the set
+    for i_bound0 in range(n_bounds):
+        for i_bound1 in range(i_bound0, n_bounds):
+            for i_bound2 in range(i_bound1, n_bounds):
+                n_bounds_set = 1 + qd.select(i_bound1 > i_bound0, 1, 0) + qd.select(i_bound2 > i_bound1, 1, 0)
+                bounds_idx = qd.Vector([i_bound0, i_bound1, i_bound2], dt=gs.qd_int)
+                if i_bound2 > i_bound1 and i_bound1 == i_bound0:
                     n_bounds_set = 0
-                elif i_bound2 > i_bound1 and i_bound3 == i_bound2:
-                    bounds_idx = qd.Vector([i_bound1, i_bound2, -1], dt=gs.qd_int)
+                elif i_bound1 > i_bound0 and i_bound2 == i_bound1:
+                    bounds_idx = qd.Vector([i_bound0, i_bound1, -1], dt=gs.qd_int)
                 elif n_bounds_set == 1:
-                    bounds_idx = qd.Vector([i_bound1, -1, -1], dt=gs.qd_int)
+                    bounds_idx = qd.Vector([i_bound0, -1, -1], dt=gs.qd_int)
                 if n_bounds_set > 0 and (not is_found or violation_best > violation_tol):
                     # The bounds of the set as columns, the unused ones left zero with identity equations
                     normals_set = qd.Matrix.zero(gs.qd_float, 3, 3)

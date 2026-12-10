@@ -59,7 +59,7 @@ from .narrowphase import (
     func_narrow_phase_convex_specializations,
     func_narrow_phase_convex_vs_convex,
     func_narrow_phase_nonconvex_vs_nonterrain,
-    func_narrowphase_contact0,
+    func_narrowphase_contact_0,
     func_narrowphase_multicontact,
     kernel_narrow_phase_diff_convex_vs_convex,
 )
@@ -102,15 +102,17 @@ class Collider:
         self._n_terrain_threads = 1
         if self.collider_config.has_terrain and gs.backend != gs.cpu:
             self._n_terrain_threads = 2 * self.collider_config.gpu_cores
-        # The split narrowphase launches one thread per core, its contact0 pass rounding up to whole environments. An
+        # The split narrowphase launches one thread per core, its contact_0 pass rounding up to whole environments. An
         # upper-bound estimate of the core count sizes these launches (Genesis-Embodied-AI/Genesis#2616). The scratch
         # states of the passes run are opted in before the narrowphase sub-components build their scratch.
         if self._is_split_narrowphase:
             gpu_cores = self.collider_config.gpu_cores
-            n_contact0_threads = self._solver.n_envs_ * ((gpu_cores + self._solver.n_envs_ - 1) // self._solver.n_envs_)
-            opt_in(MPRScratch.contact0, workers=n_contact0_threads)
+            n_contact_0_threads = self._solver.n_envs_ * (
+                (gpu_cores + self._solver.n_envs_ - 1) // self._solver.n_envs_
+            )
+            opt_in(MPRScratch.contact_0, workers=n_contact_0_threads)
             opt_in(MPRScratch.multicontact, workers=max(gpu_cores, self._n_terrain_threads))
-            opt_in(GJKScratch.contact0, workers=n_contact0_threads)
+            opt_in(GJKScratch.contact_0, workers=n_contact_0_threads)
             opt_in(GJKScratch.multicontact, workers=gpu_cores)
         else:
             if self.collider_config.has_terrain:
@@ -172,8 +174,8 @@ class Collider:
             (self.support_field, "support_field_info"),
             (self.sdf, "sdf_info"),
             (self, "collider_state"),
-            *[(self.mpr, name) for name in ("mpr_state", "contact0_mpr_state", "multicontact_mpr_state")],
-            *[(self.gjk, name) for name in ("gjk_state", "contact0_gjk_state", "multicontact_gjk_state")],
+            *[(self.mpr, name) for name in ("mpr_state", "contact_0_mpr_state", "multicontact_mpr_state")],
+            *[(self.gjk, name) for name in ("gjk_state", "contact_0_gjk_state", "multicontact_gjk_state")],
         ]
         for owner, name in structs:
             yield from iter_data(owner, name)
@@ -933,8 +935,8 @@ class Collider:
             self.mpr.mpr_state,
             self.gjk.gjk_state,
             self.gjk.gjk_state.diff_contact_input,
-            self.mpr.contact0_mpr_state,
-            self.gjk.contact0_gjk_state,
+            self.mpr.contact_0_mpr_state,
+            self.gjk.contact_0_gjk_state,
             self.mpr.multicontact_mpr_state,
             self.gjk.multicontact_gjk_state,
             self._solver.constraint_solver.constraint_state,
@@ -1240,8 +1242,8 @@ def func_detection(
     mpr_state: MPRState,
     gjk_state: GJKState,
     diff_contact_input: DiffContactInput,
-    contact0_mpr_state: MPRState,
-    contact0_gjk_state: GJKState,
+    contact_0_mpr_state: MPRState,
+    contact_0_gjk_state: GJKState,
     multicontact_mpr_state: MPRState,
     multicontact_gjk_state: GJKState,
     constraint_state: ConstraintState,
@@ -1279,11 +1281,11 @@ def func_detection(
             errno,
         )
         if qd.static(split_narrowphase):
-            func_narrowphase_contact0(
+            func_narrowphase_contact_0(
                 dyn_state,
                 collider_state,
-                contact0_mpr_state,
-                contact0_gjk_state,
+                contact_0_mpr_state,
+                contact_0_gjk_state,
                 dyn_info,
                 rigid_info,
                 collider_info,
@@ -1382,8 +1384,8 @@ def kernel_detection(
     mpr_state: MPRState,
     gjk_state: GJKState,
     diff_contact_input: DiffContactInput,
-    contact0_mpr_state: MPRState,
-    contact0_gjk_state: GJKState,
+    contact_0_mpr_state: MPRState,
+    contact_0_gjk_state: GJKState,
     multicontact_mpr_state: MPRState,
     multicontact_gjk_state: GJKState,
     constraint_state: ConstraintState,
@@ -1409,8 +1411,8 @@ def kernel_detection(
         mpr_state=mpr_state,
         gjk_state=gjk_state,
         diff_contact_input=diff_contact_input,
-        contact0_mpr_state=contact0_mpr_state,
-        contact0_gjk_state=contact0_gjk_state,
+        contact_0_mpr_state=contact_0_mpr_state,
+        contact_0_gjk_state=contact_0_gjk_state,
         multicontact_mpr_state=multicontact_mpr_state,
         multicontact_gjk_state=multicontact_gjk_state,
         constraint_state=constraint_state,

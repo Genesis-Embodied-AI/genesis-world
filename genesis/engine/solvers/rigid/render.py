@@ -73,7 +73,7 @@ class RigidDynamicVVerts(Data):
 
     # The slot of each visual geom, the first of its vertices among the dynamic vertices and among the vertices of the
     # batched variants (-1 for a visual geom without), and the first of its variants.
-    vgeoms_slot: qd.Tensor = field(int, shape=(DYNAMIC_VGEOMS,), kind=DataKind.CONSTANT)
+    vgeoms_slot_idx: qd.Tensor = field(int, shape=(DYNAMIC_VGEOMS,), kind=DataKind.CONSTANT)
     vgeoms_vvert_start: qd.Tensor = field(int, shape=(DYNAMIC_VGEOMS,), kind=DataKind.CONSTANT)
     vgeoms_batched_vvert_start: qd.Tensor = field(int, shape=(DYNAMIC_VGEOMS,), kind=DataKind.CONSTANT)
     vgeoms_variant_start: qd.Tensor = field(int, shape=(DYNAMIC_VGEOMS,), kind=DataKind.CONSTANT)
@@ -134,8 +134,8 @@ def kernel_update_dynamic_vverts(render: RigidRenderData):
     """Place the vertices of the variant each environment shows of the visual geoms showing DynamicVertices, at the pose
     of their visual geom, in every environment."""
     _B = render.dynamic_vverts.pos.shape[1]
-    for i_dg, i_b in qd.ndrange(render.dynamic_vverts.vgeoms_slot.shape[0], _B):
-        i_vg = render.dynamic_vverts.vgeoms_slot[i_dg]
+    for i_dg, i_b in qd.ndrange(render.dynamic_vverts.vgeoms_slot_idx.shape[0], _B):
+        i_vg = render.dynamic_vverts.vgeoms_slot_idx[i_dg]
         i_variant_ = render.dynamic_vverts.vgeoms_variant_idx[i_dg, i_b]
         # The first vertex of the variant among the vertices of the variants, -1 for the mesh of the asset
         i_vv_variant_start = -1
@@ -206,6 +206,6 @@ def kernel_set_batched_vverts(
 
 @qd.kernel(fastcache=True)
 def kernel_reset_vverts_variant(envs_idx: qd.types.ndarray(), dynamic_vverts: RigidDynamicVVerts):
-    for i_dg, i_b_ in qd.ndrange(dynamic_vverts.vgeoms_slot.shape[0], envs_idx.shape[0]):
+    for i_dg, i_b_ in qd.ndrange(dynamic_vverts.vgeoms_slot_idx.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         dynamic_vverts.vgeoms_variant_idx[i_dg, i_b] = 0

@@ -148,7 +148,7 @@ def func_plane_box_contact(
 
         if qd.static(rigid_config.enable_multi_contact):
             n_contacts = 1
-            contact_pos0 = contact_pos
+            contact_pos_0 = contact_pos
             tolerance = collider_info.mc_tolerance[None] * func_compute_geom_pair_scale(
                 i_ga, i_gb, dyn_info, rigid_info
             )
@@ -160,7 +160,7 @@ def func_plane_box_contact(
                     penetration = normal.dot(pos_corner - pos_a)
                     if penetration > 0.0:
                         contact_pos = pos_corner - 0.5 * penetration * normal
-                        if (contact_pos - contact_pos0).norm() > tolerance:
+                        if (contact_pos - contact_pos_0).norm() > tolerance:
                             func_add_contact(
                                 i_ga,
                                 i_gb,

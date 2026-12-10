@@ -94,7 +94,7 @@ def func_collision_clear(
     max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
     # The pairs and links of an env are split over chunks so that the GPU cores are kept busy whatever the env count,
-    # as in func_narrowphase_contact0, the first chunk clearing the contacts of the env
+    # as in func_narrowphase_contact_0, the first chunk clearing the contacts of the env
     n_chunks = qd.max((collider_config.gpu_cores + _B - 1) // _B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_flat in range(_B * n_chunks):
