@@ -353,8 +353,7 @@ def _kernel_contact_heat(
                 T_cell = output[start + i_cell_, i_b]
                 area_base = contact_area[i_c_, i_b] + eps
                 area = qd.max(
-                    area_base,
-                    qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_c, i_b],
+                    area_base, qd.cast(qd.math.pi, gs.qd_float) * dw * collider_state.contact_data.penetration[i_c, i_b]
                 )
                 flux = k_eff * (T_other - T_cell) / (vol / area + eps)
                 Q_vol = flux * area / vol

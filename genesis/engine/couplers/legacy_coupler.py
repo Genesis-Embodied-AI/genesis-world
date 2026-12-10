@@ -2172,9 +2172,7 @@ def func_segment_corners(
             corners_local = sph_boundaries.rigid_segments_corners[i_rs]
             for k in qd.static(range(3)):
                 corner = qd_transform_by_trans_quat(
-                    qd.Vector([corners_local[k, 0], corners_local[k, 1], corners_local[k, 2]]),
-                    geom_pos,
-                    geom_quat,
+                    qd.Vector([corners_local[k, 0], corners_local[k, 1], corners_local[k, 2]]), geom_pos, geom_quat
                 )
                 for i_d in qd.static(range(3)):
                     corners[k, i_d] = corner[i_d]

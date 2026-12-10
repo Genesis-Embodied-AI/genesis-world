@@ -148,26 +148,14 @@ def func_forward_kinematics_scratch(
                 joints_xanchor[i_j - i_j_start, i_b] = base_pos
                 joints_xaxis[i_j - i_j_start, i_b] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
                 base_quat = qd.Vector(
-                    [
-                        qpos[i_q_ + 3, i_b],
-                        qpos[i_q_ + 4, i_b],
-                        qpos[i_q_ + 5, i_b],
-                        qpos[i_q_ + 6, i_b],
-                    ],
-                    dt=gs.qd_float,
+                    [qpos[i_q_ + 3, i_b], qpos[i_q_ + 4, i_b], qpos[i_q_ + 5, i_b], qpos[i_q_ + 6, i_b]], dt=gs.qd_float
                 )
                 pos = base_pos
                 quat = base_quat / base_quat.norm()
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 # Three-DOF ball joint: the configuration carries a local orientation quaternion (4).
                 q_loc_quat = qd.Vector(
-                    [
-                        qpos[i_q_, i_b],
-                        qpos[i_q_ + 1, i_b],
-                        qpos[i_q_ + 2, i_b],
-                        qpos[i_q_ + 3, i_b],
-                    ],
-                    dt=gs.qd_float,
+                    [qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b], qpos[i_q_ + 3, i_b]], dt=gs.qd_float
                 )
                 joints_xanchor[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
                 joints_xaxis[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(
@@ -621,14 +609,7 @@ def func_inverse_kinematics(
                     ik_state.delta_qpos[i_d, i_b] = qd.math.clamp(val, -max_step_size, max_step_size)
 
                 func_integrate_dq_scratch(
-                    i_b,
-                    i_e,
-                    i_q_start,
-                    ik_state.delta_qpos,
-                    fk.qpos,
-                    dyn_info,
-                    rigid_config,
-                    respect_joint_limit,
+                    i_b, i_e, i_q_start, ik_state.delta_qpos, fk.qpos, dyn_info, rigid_config, respect_joint_limit
                 )
 
             if is_solved:

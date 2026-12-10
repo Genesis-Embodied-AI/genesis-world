@@ -1209,12 +1209,7 @@ def func_inverse_psd6(A: qd.types.matrix(6, 6), pivot_rtol: float):
 
 @qd.func
 def func_add_slot(
-    i_b: int,
-    n_items: qd.Tensor,
-    n_items_batch: qd.Tensor,
-    max_slots: int,
-    code: qd.template(),
-    errno: qd.Tensor,
+    i_b: int, n_items: qd.Tensor, n_items_batch: qd.Tensor, max_slots: int, code: qd.template(), errno: qd.Tensor
 ) -> int:
     """
     Return the slot of a new item of an environment in a list of items of all environments, -1 once it is full.
@@ -4307,9 +4302,7 @@ def func_invert_rigid_hessian(
     N_SHARES = qd.static(2 if sap_config.enable_cooperative_kernels else 1)
     # The Hessian, column by column: the entry of the dofs i_d and j_d lies at the start of the column of j_d plus i_d
     for j_d, i_b in qd.ndrange(
-        sap_state.rigid_dofs.v.shape[0],
-        sap_state.envs.is_active.shape[0],
-        axes=qd.static(eoa(sap_state.rigid_dofs.v)),
+        sap_state.rigid_dofs.v.shape[0], sap_state.envs.is_active.shape[0], axes=qd.static(eoa(sap_state.rigid_dofs.v))
     ):
         if sap_state.envs.is_active[i_b]:
             i_n_j = sap_info.dofs_mass_inv_start[j_d]
@@ -4365,9 +4358,7 @@ def func_invert_rigid_hessian(
 
     # The column of the inverse of each dof, its unit vector solved by the substitutions of the factor
     for j_d, i_b in qd.ndrange(
-        sap_state.rigid_dofs.v.shape[0],
-        sap_state.envs.is_active.shape[0],
-        axes=qd.static(eoa(sap_state.rigid_dofs.v)),
+        sap_state.rigid_dofs.v.shape[0], sap_state.envs.is_active.shape[0], axes=qd.static(eoa(sap_state.rigid_dofs.v))
     ):
         if sap_state.envs.is_active[i_b]:
             i_d_start = rigid_info.dofs_mass_block_start[j_d]
@@ -6441,11 +6432,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         surface_tet_nodes = FEMSurfaceTetNodes(
             sizes=dict(bvh_nodes=2 * len(surface_elements) - 1, envs=fem_solver.n_envs_), env_first=True
         )
-        self.query = FEMSurfaceTetsQuery(
-            self.broad_pairs,
-            self.surface_tets,
-            surface_tet_nodes,
-        )
+        self.query = FEMSurfaceTetsQuery(self.broad_pairs, self.surface_tets, surface_tet_nodes)
 
     @qd.func
     def func_detection(

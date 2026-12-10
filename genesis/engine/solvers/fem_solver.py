@@ -1480,12 +1480,7 @@ def func_element_energy(
 
 @qd.func
 def func_element_hessian_product(
-    i_el: int,
-    i_b: int,
-    dF: qd.types.matrix(3, 3),
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    fem_config: qd.template(),
+    i_el: int, i_b: int, dF: qd.types.matrix(3, 3), fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
 ):
     """
     Return the product of the Hessian of the energy density of an element with a change of its deformation.
@@ -1510,12 +1505,7 @@ def func_element_hessian_product(
 
 @qd.func
 def func_element_precompute(
-    i_el: int,
-    i_b: int,
-    F: qd.types.matrix(3, 3),
-    fem_state: FEMState,
-    fem_info: FEMInfo,
-    fem_config: qd.template(),
+    i_el: int, i_b: int, F: qd.types.matrix(3, 3), fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()
 ):
     """Compute the data the material of an element takes from its deformation at the start of a substep."""
     if qd.static(fem_config.has_linear_corotated):

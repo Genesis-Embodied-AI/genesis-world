@@ -760,17 +760,7 @@ def func_mpr_contact(
     collider_config: qd.template(),
 ):
     center_a, center_b = func_guess_geoms_center(
-        i_ga,
-        i_gb,
-        pos_a,
-        quat_a,
-        pos_b,
-        quat_b,
-        normal_ws,
-        dyn_info,
-        rigid_info,
-        mpr_info,
-        rigid_config,
+        i_ga, i_gb, pos_a, quat_a, pos_b, quat_b, normal_ws, dyn_info, rigid_info, mpr_info, rigid_config
     )
     return func_mpr_contact_from_centers(
         i_ga,

@@ -188,10 +188,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     contact_sort_key: qd.Tensor = field(float, shape=(RAW_CONTACTS, ENVS))
     # The order of the contacts follows their points (see 'ContactData')
     contact_sort_idx: qd.Tensor = field(
-        int,
-        shape=(RAW_CONTACTS, ENVS),
-        kind=DataKind.DERIVED,
-        invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL),
+        int, shape=(RAW_CONTACTS, ENVS), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY, StateChange.MODEL)
     )
     contact_proj_v: qd.Tensor = field(float, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
     contact_keep: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)

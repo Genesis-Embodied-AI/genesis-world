@@ -684,9 +684,7 @@ def constraint_solver_kernel_clear(
     # coalesce (see constraint_layout_batch_first)
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b_ in qd.ndrange(
-        max_rows,
-        envs_idx.shape[0],
-        axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None),
+        max_rows, envs_idx.shape[0], axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None)
     ):
         i_b = envs_idx[i_b_]
         for i_d in range(n_dofs):
@@ -710,9 +708,7 @@ def constraint_solver_kernel_masked_clear(
     # See constraint_solver_kernel_clear
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b in qd.ndrange(
-        max_rows,
-        envs_mask.shape[0],
-        axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None),
+        max_rows, envs_mask.shape[0], axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None)
     ):
         if envs_mask[i_b]:
             for i_d in range(n_dofs):
@@ -974,7 +970,7 @@ def _func_add_contact_constraints_per_row(
     rows_per_contact = qd.static(rigid_config.rows_per_contact)
     BLOCK_DIM = qd.static(32)
 
-    qd.loop_config(name="func_add_contact_constraints", block_dim=BLOCK_DIM)
+    qd.loop_config(name="add_contact_constraints", block_dim=BLOCK_DIM)
     for i_b, tid in qd.ndrange(_B, BLOCK_DIM):
         # The live contacts are the ones after the kept contacts of the sleepers (see n_contacts_hibernated in
         # collider/data.py), i_c_ counting them and numbering the row group
@@ -1012,7 +1008,7 @@ def _func_add_contact_constraints_per_contact(
 
     # Iteration order follows the jac layout: batch-outer keeps every write within one env's batch-first block, while
     # the batch-inner order keeps consecutive GPU threads on consecutive envs (coalesced batch-last).
-    qd.loop_config(name="func_add_contact_constraints", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    qd.loop_config(name="add_contact_constraints", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_c_, i_b in qd.ndrange(
         *collider_state.contact_data.link_a.shape,
         axes=qd.static((1, 0) if rigid_config.constraint_layout_batch_first else None),
@@ -2066,7 +2062,7 @@ def func_add_limit_constraints(
     if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.enable_joint_limit):
         BLOCK_DIM = qd.static(32)
         n_joints = dyn_info.joints.type.shape[0]
-        qd.loop_config(name="func_add_limit_constraints", block_dim=BLOCK_DIM)
+        qd.loop_config(name="add_limit_constraints", block_dim=BLOCK_DIM)
         for i_b, tid in qd.ndrange(_B, BLOCK_DIM):
             i_row_limit_next = constraint_state.n_rows[i_b]
             for i_chunk_ in range((n_joints + BLOCK_DIM - 1) // BLOCK_DIM):
@@ -2102,9 +2098,7 @@ def func_add_limit_constraints(
                 constraint_state.n_rows[i_b] = i_row_limit_next
     else:
         # TODO: sparse mode
-        qd.loop_config(
-            name="func_add_limit_constraints", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        )
+        qd.loop_config(name="add_limit_constraints", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
         for i_b in range(_B):
             if qd.static(rigid_config.enable_joint_limit):
                 for i_l in range(n_links):
@@ -2129,14 +2123,7 @@ def func_add_limit_constraints(
                                 rigid_config,
                             )
             constraint_state.n_rows[i_b] = func_add_dynamic_constraint_rows_per_env(
-                0,
-                i_b,
-                constraint_state.n_rows[i_b],
-                dyn_state,
-                constraint_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
+                0, i_b, constraint_state.n_rows[i_b], dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
             )
 
 
@@ -2157,7 +2144,7 @@ def func_add_frictionloss_constraints(
     # FIXME: The condition `if dofs_info.frictionloss[I_d] > EPS:` is not correctly evaluated on Apple Metal
     # if `serialize=True`...
     qd.loop_config(
-        name="func_add_frictionloss_constraints",
+        name="add_frictionloss_constraints",
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL and rigid_config.backend != gs.metal),
     )
     for i_b in range(_B):

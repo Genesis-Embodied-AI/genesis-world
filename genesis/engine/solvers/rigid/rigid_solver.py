@@ -1629,12 +1629,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
                 torch.mps.synchronize()
             kernel_manual_add_contact_constraints_bw(
-                self.dyn_state,
-                collider_state,
-                constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
+                self.dyn_state, collider_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
             self.collider.backward_narrowphase()
 

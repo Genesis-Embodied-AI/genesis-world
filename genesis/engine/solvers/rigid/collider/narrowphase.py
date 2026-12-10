@@ -3312,11 +3312,7 @@ def func_prefer_gjk_refinement(
 
 @qd.func
 def func_max_area_corners(
-    i_v_anchor: int,
-    n_corners: int,
-    corners: qd.types.matrix(17, 2),
-    orientation: float,
-    tol: float,
+    i_v_anchor: int, n_corners: int, corners: qd.types.matrix(17, 2), orientation: float, tol: float
 ):
     """Select the four corners of a convex polygon that span the largest area, with an optional anchor corner.
 

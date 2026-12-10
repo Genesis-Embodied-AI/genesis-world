@@ -850,8 +850,7 @@ def func_reorder_island_dofs(
                         k_t_ = n_ordered
                         while k_t_ > n_frontier_start and (
                             constraint_state.island.rcm_tree_degree[
-                                i_t_start + constraint_state.island.rcm_tree_order[i_t_start + k_t_ - 1, i_b],
-                                i_b,
+                                i_t_start + constraint_state.island.rcm_tree_order[i_t_start + k_t_ - 1, i_b], i_b
                             ]
                             > constraint_state.island.rcm_tree_degree[i_t_start + j_t_, i_b]
                         ):

@@ -743,11 +743,7 @@ def kernel_set_dofs_position(
                     rigid_info.qpos[i_q_start + 3 + j, i_b] = quat[j]
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 xyz = qd.Vector(
-                    [
-                        position[i_b_, i_d_start + 0],
-                        position[i_b_, i_d_start + 1],
-                        position[i_b_, i_d_start + 2],
-                    ],
+                    [position[i_b_, i_d_start + 0], position[i_b_, i_d_start + 1], position[i_b_, i_d_start + 2]],
                     dt=gs.qd_float,
                 )
                 quat = gu.qd_xyz_to_quat(xyz)

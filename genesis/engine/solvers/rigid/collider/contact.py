@@ -275,28 +275,16 @@ def func_collider_clear_per_env(
                         # fmt: off
                         collider_state.contact_data.geom_a[i_c_next, i_b] = collider_state.contact_data.geom_a[i_c, i_b]
                         collider_state.contact_data.geom_b[i_c_next, i_b] = collider_state.contact_data.geom_b[i_c, i_b]
-                        collider_state.contact_data.penetration[i_c_next, i_b] = (
-                            collider_state.contact_data.penetration[i_c, i_b]
-                        )
+                        collider_state.contact_data.penetration[i_c_next, i_b] = collider_state.contact_data.penetration[i_c, i_b]
                         collider_state.contact_data.normal[i_c_next, i_b] = collider_state.contact_data.normal[i_c, i_b]
                         collider_state.contact_data.pos[i_c_next, i_b] = collider_state.contact_data.pos[i_c, i_b]
-                        collider_state.contact_data.friction[i_c_next, i_b] = (
-                            collider_state.contact_data.friction[i_c, i_b]
-                        )
-                        collider_state.contact_data.friction_torsional[i_c_next, i_b] = (
-                            collider_state.contact_data.friction_torsional[i_c, i_b]
-                        )
-                        collider_state.contact_data.friction_rolling[i_c_next, i_b] = (
-                            collider_state.contact_data.friction_rolling[i_c, i_b]
-                        )
-                        collider_state.contact_data.sol_params[i_c_next, i_b] = (
-                            collider_state.contact_data.sol_params[i_c, i_b]
-                        )
+                        collider_state.contact_data.friction[i_c_next, i_b] = collider_state.contact_data.friction[i_c, i_b]
+                        collider_state.contact_data.friction_torsional[i_c_next, i_b] = collider_state.contact_data.friction_torsional[i_c, i_b]
+                        collider_state.contact_data.friction_rolling[i_c_next, i_b] = collider_state.contact_data.friction_rolling[i_c, i_b]
+                        collider_state.contact_data.sol_params[i_c_next, i_b] = collider_state.contact_data.sol_params[i_c, i_b]
                         collider_state.contact_data.force[i_c_next, i_b] = collider_state.contact_data.force[i_c, i_b]
                         if qd.static(rigid_config.enable_torsional_friction):
-                            collider_state.contact_data.torque[i_c_next, i_b] = (
-                                collider_state.contact_data.torque[i_c, i_b]
-                            )
+                            collider_state.contact_data.torque[i_c_next, i_b] = collider_state.contact_data.torque[i_c, i_b]
                         collider_state.contact_data.link_a[i_c_next, i_b] = collider_state.contact_data.link_a[i_c, i_b]
                         collider_state.contact_data.link_b[i_c_next, i_b] = collider_state.contact_data.link_b[i_c, i_b]
                         # fmt: on
