@@ -498,8 +498,12 @@ Please decrease the simulation timestep or adjust the material parameters."""
             for i_g, (link_idx, stiffness) in enumerate(groups):
                 particles_mask = np.zeros(entity.n_particles, dtype=np.bool_)
                 particles_mask[desc.attached_particles_idx[particles_group == i_g]] = True
-                entity.set_particle_constraints(
-                    particles_mask, int(link_idx), float(stiffness), enable_two_way_coupling=True
+                self.set_particle_constraints(
+                    particles_mask,
+                    int(link_idx),
+                    float(stiffness),
+                    particles_start=entity.particle_start,
+                    enable_two_way_coupling=True,
                 )
 
     def reset_grad(self) -> None:
@@ -1754,7 +1758,7 @@ def kernel_apply_particle_constraint_reactions(
     is_backward: qd.template(),
 ):
     """
-    Apply the links the reaction of the springs pulling the particles attached to them, before the springs pull.
+    Apply to the links the reaction of the springs pulling the particles attached to them, before the springs pull.
 
     The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
     reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the value of
