@@ -266,29 +266,40 @@ def func_collider_clear_env(
                 i_lb = collider_state.contact_data.link_b[i_c, i_b]
                 if func_is_link_pair_hibernated(i_la, i_lb, i_b, dyn_state, dyn_info, rigid_config):
                     collider_state.contact_sort_key[i_c, i_b] = 1.0
-            n_contacts_hibernated = 0
+            i_c_next = 0
             for i_c in range(n_raw):
                 if collider_state.contact_sort_key[i_c, i_b] > 0.0:
                     # The key takes the compact slot, read back by the logical walk below
-                    collider_state.contact_sort_key[i_c, i_b] = n_contacts_hibernated + 1.0
-                    if i_c != n_contacts_hibernated:
-                        # fmt: off
-                        collider_state.contact_data.geom_a[n_contacts_hibernated, i_b] = collider_state.contact_data.geom_a[i_c, i_b]
-                        collider_state.contact_data.geom_b[n_contacts_hibernated, i_b] = collider_state.contact_data.geom_b[i_c, i_b]
-                        collider_state.contact_data.penetration[n_contacts_hibernated, i_b] = collider_state.contact_data.penetration[i_c, i_b]
-                        collider_state.contact_data.normal[n_contacts_hibernated, i_b] = collider_state.contact_data.normal[i_c, i_b]
-                        collider_state.contact_data.pos[n_contacts_hibernated, i_b] = collider_state.contact_data.pos[i_c, i_b]
-                        collider_state.contact_data.friction[n_contacts_hibernated, i_b] = collider_state.contact_data.friction[i_c, i_b]
-                        collider_state.contact_data.friction_torsional[n_contacts_hibernated, i_b] = collider_state.contact_data.friction_torsional[i_c, i_b]
-                        collider_state.contact_data.friction_rolling[n_contacts_hibernated, i_b] = collider_state.contact_data.friction_rolling[i_c, i_b]
-                        collider_state.contact_data.sol_params[n_contacts_hibernated, i_b] = collider_state.contact_data.sol_params[i_c, i_b]
-                        collider_state.contact_data.force[n_contacts_hibernated, i_b] = collider_state.contact_data.force[i_c, i_b]
+                    collider_state.contact_sort_key[i_c, i_b] = i_c_next + 1.0
+                    if i_c != i_c_next:
+                        collider_state.contact_data.geom_a[i_c_next, i_b] = collider_state.contact_data.geom_a[i_c, i_b]
+                        collider_state.contact_data.geom_b[i_c_next, i_b] = collider_state.contact_data.geom_b[i_c, i_b]
+                        collider_state.contact_data.penetration[i_c_next, i_b] = (
+                            collider_state.contact_data.penetration[i_c, i_b]
+                        )
+                        collider_state.contact_data.normal[i_c_next, i_b] = collider_state.contact_data.normal[i_c, i_b]
+                        collider_state.contact_data.pos[i_c_next, i_b] = collider_state.contact_data.pos[i_c, i_b]
+                        collider_state.contact_data.friction[i_c_next, i_b] = collider_state.contact_data.friction[
+                            i_c, i_b
+                        ]
+                        collider_state.contact_data.friction_torsional[i_c_next, i_b] = (
+                            collider_state.contact_data.friction_torsional[i_c, i_b]
+                        )
+                        collider_state.contact_data.friction_rolling[i_c_next, i_b] = (
+                            collider_state.contact_data.friction_rolling[i_c, i_b]
+                        )
+                        collider_state.contact_data.sol_params[i_c_next, i_b] = collider_state.contact_data.sol_params[
+                            i_c, i_b
+                        ]
+                        collider_state.contact_data.force[i_c_next, i_b] = collider_state.contact_data.force[i_c, i_b]
                         if qd.static(rigid_config.enable_torsional_friction):
-                            collider_state.contact_data.torque[n_contacts_hibernated, i_b] = collider_state.contact_data.torque[i_c, i_b]
-                        collider_state.contact_data.link_a[n_contacts_hibernated, i_b] = collider_state.contact_data.link_a[i_c, i_b]
-                        collider_state.contact_data.link_b[n_contacts_hibernated, i_b] = collider_state.contact_data.link_b[i_c, i_b]
-                        # fmt: on
-                    n_contacts_hibernated = n_contacts_hibernated + 1
+                            collider_state.contact_data.torque[i_c_next, i_b] = collider_state.contact_data.torque[
+                                i_c, i_b
+                            ]
+                        collider_state.contact_data.link_a[i_c_next, i_b] = collider_state.contact_data.link_a[i_c, i_b]
+                        collider_state.contact_data.link_b[i_c_next, i_b] = collider_state.contact_data.link_b[i_c, i_b]
+                    i_c_next = i_c_next + 1
+            n_contacts_hibernated = i_c_next
             # The append cursor of the kept range never overtakes the logical position it reads, so the walk is in place
             i_c_next = 0
             for i_c_ in range(collider_state.n_contacts[i_b]):
