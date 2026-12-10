@@ -333,6 +333,8 @@ def test_data_accessor(n_envs, batched, tol):
                     if val.ndim > 1 and val.shape[-2] == 3 and val.shape[-1] == 3:
                         factor = torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)
                         val[()] = factor @ factor.transpose(-1, -2) + torch.eye(3, dtype=gs.tc_float, device=gs.device)
+                    elif setter in (gs_s.set_geoms_friction, gs_geom.set_friction):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(1e-2, 5.0)
                     else:
                         val[()] = torch.abs(torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)) + gs.EPS
                         val /= torch.linalg.norm(val, dim=-1, keepdims=True)

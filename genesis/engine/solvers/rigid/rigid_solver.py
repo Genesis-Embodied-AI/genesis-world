@@ -3110,18 +3110,31 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
     @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
+        values = torch.as_tensor(values, dtype=gs.tc_float, device=gs.device)
         if name == "friction":
+            if not ((values >= 1e-2) & (values <= 5.0)).all():
+                gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
             field = self.dyn_info.geoms.friction
         elif name == "friction_torsional":
+            if not ((values >= 0.0) & torch.isfinite(values)).all():
+                gs.raise_exception("`friction_torsional` must be non-negative.")
             field = self.dyn_info.geoms.friction_torsional
         elif name == "friction_rolling":
+            if not ((values >= 0.0) & torch.isfinite(values)).all():
+                gs.raise_exception("`friction_rolling` must be non-negative.")
             field = self.dyn_info.geoms.friction_rolling
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
 
+        if self.n_geoms == 0:
+            return
+
         if gs.use_zerocopy:
             data = qd_to_torch(field, copy=False)
-            assign_indexed_tensor(data, indices_to_mask(geoms_idx), values)
+            mask = indices_to_mask(geoms_idx)
+            if data[mask].numel() == 0:
+                return
+            assign_indexed_tensor(data, mask, values)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3129,6 +3142,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         values, geoms_idx, _ = self._sanitize_io_variables(
             values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
         )
+        if len(geoms_idx) == 0:
+            return
         kernel_set_info(geoms_idx, values, field)
 
     def set_geoms_friction(self, friction, geoms_idx=None):

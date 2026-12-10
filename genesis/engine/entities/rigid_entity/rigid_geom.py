@@ -180,8 +180,6 @@ class RigidGeom(BuildableMixin, RBC):
         friction : float | torch.Tensor
             The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
         """
-        if friction < 1e-2 or friction > 5.0:
-            gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
         self._solver.set_geoms_friction(friction, self._idx)
 
     @gs.assert_built
@@ -232,8 +230,6 @@ class RigidGeom(BuildableMixin, RBC):
         friction_torsional : float | torch.Tensor
             The torsional friction coefficient to set, non-negative.
         """
-        if friction_torsional < 0:
-            gs.raise_exception("`friction_torsional` must be non-negative.")
         self._solver.set_geoms_friction_torsional(friction_torsional, self._idx)
 
     @gs.assert_built
@@ -246,8 +242,6 @@ class RigidGeom(BuildableMixin, RBC):
         friction_rolling : float | torch.Tensor
             The rolling friction coefficient to set, non-negative.
         """
-        if friction_rolling < 0:
-            gs.raise_exception("`friction_rolling` must be non-negative.")
         self._solver.set_geoms_friction_rolling(friction_rolling, self._idx)
 
     # ------------------------------------------------------------------------------------
