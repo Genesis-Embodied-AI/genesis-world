@@ -968,9 +968,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     "m^3."
                 )
         if is_inside.any():
-            particles_is_active = qd_to_numpy(self.sph_solver.sph_state.particles.is_active)
-            particles_is_active[is_inside] = False
-            self.sph_solver.sph_state.particles.is_active.from_numpy(particles_is_active)
+            particles_is_active = tensor_to_array(self.sph_solver.get_particles_active()) & ~is_inside.T
+            self.sph_solver.set_particles_active(particles_is_active if self.n_envs > 0 else particles_is_active[0])
         return has_rigid_sph, has_fixed_rigid_sph
 
     def reset(self, envs_idx=None) -> None:

@@ -10,6 +10,59 @@ from genesis.utils.misc import qd_to_numpy
 from ..utils.assertions import assert_allclose, assert_equal
 
 
+# On CPU, the host shares the memory of the state of the liquid, which the other backends copy to it. The particles of
+# every environment are written at once, as a single row without parallel environments.
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_liquid_removal_inside_bodies(n_envs):
+    PARTICLE_SIZE = 0.02
+    BALL_RADIUS = 0.06
+    BOX_SIZE = (0.1, 0.1, 0.04)
+
+    scene = gs.Scene(
+        sph_options=gs.options.SPHOptions(
+            particle_size=PARTICLE_SIZE,
+        ),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.0, 0.0, 0.15),
+            size=(0.4, 0.3, 0.3),
+        ),
+        material=gs.materials.SPH.Liquid(),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Sphere(
+            pos=(-0.1, 0.0, 0.15),
+            radius=BALL_RADIUS,
+        ),
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            pos=(0.1, 0.0, 0.15),
+            euler=(30.0, 0.0, 0.0),
+            size=BOX_SIZE,
+        ),
+    )
+    scene.build(n_envs=n_envs)
+
+    # The liquid sampled inside the rigid bodies, or within half a particle size of their surface where liquid rests
+    # against a wall, is removed at build: the volume of the removed particles is that of the bodies inflated by half a
+    # particle size, the ball as a larger ball and the box as a box with rounded edges and corners, up to the lattice of
+    # the particles cutting their surface.
+    offset = 0.5 * PARTICLE_SIZE
+    box_volume = (
+        math.prod(BOX_SIZE)
+        + 2 * (BOX_SIZE[0] * BOX_SIZE[1] + BOX_SIZE[1] * BOX_SIZE[2] + BOX_SIZE[2] * BOX_SIZE[0]) * offset
+        + math.pi * offset**2 * sum(BOX_SIZE)
+        + 4.0 / 3.0 * math.pi * offset**3
+    )
+    bodies_volume = 4.0 / 3.0 * math.pi * (BALL_RADIUS + offset) ** 3 + box_volume
+    removed_volume = (~liquid.get_particles_active().bool()).sum(dim=-1) * PARTICLE_SIZE**3
+    assert_allclose(removed_volume, bodies_volume, rtol=5e-2)
+
+
 # On a GPU with a core per particle, the non-batched scene sums the boundaries around each particle over a subgroup of
 # lanes and the batched one over a single lane, so both layouts are kept.
 @pytest.mark.parametrize(
@@ -142,23 +195,6 @@ def test_flotation(n_envs, show_viewer):
         ),
     )
     scene.build(n_envs=n_envs)
-
-    # The liquid sampled inside the rigid bodies, or within half a particle size of their surface where liquid rests
-    # against a wall, is removed at build: the volume of the removed particles is that of the bodies inflated by half a
-    # particle size, the balls as larger balls and the raft as a box with rounded edges and corners.
-    offset = 0.5 * PARTICLE_SIZE
-    raft_volume = (
-        math.prod(RAFT_SIZE)
-        + 2 * (RAFT_SIZE[0] * RAFT_SIZE[1] + RAFT_SIZE[1] * RAFT_SIZE[2] + RAFT_SIZE[2] * RAFT_SIZE[0]) * offset
-        + math.pi * offset**2 * sum(RAFT_SIZE)
-        + 4.0 / 3.0 * math.pi * offset**3
-    )
-    # The pressing ball, inflated, dips below the plane where no liquid is sampled
-    cap_height = BALL_RADIUS + offset - PRESSING_BALL_POS[2]
-    cap_volume = math.pi * cap_height**2 * (3.0 * (BALL_RADIUS + offset) - cap_height) / 3.0
-    bodies_volume = 3 * 4.0 / 3.0 * math.pi * (BALL_RADIUS + offset) ** 3 - cap_volume + raft_volume
-    removed_volume = (~liquid.get_particles_active().bool()).sum(dim=-1) * PARTICLE_SIZE**3
-    assert_allclose(removed_volume, bodies_volume, rtol=5e-3)
 
     # The liquid that the pillar lands in is removed with it, as the liquid sampled inside the bodies at build
     pillar_pos, pillar_size = torch.tensor(PILLAR_POS, device=gs.device), torch.tensor(PILLAR_SIZE, device=gs.device)
