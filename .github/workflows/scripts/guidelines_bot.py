@@ -333,9 +333,14 @@ def review(repo, number, kind):
     return Verdict(kind, violations, has_coding_violations), usage
 
 
-def render(verdict, is_reopened):
+def render(verdict, is_reopened, is_reopen_refused):
     kind = verdict.kind
     noun = "pull request" if kind == "pr" else "issue"
+    if is_reopen_refused:
+        return (
+            f"{MARKER} -->\nThe violations that closed this pull request have been addressed, but GitHub refuses to "
+            "reopen it, since its branch changed while it was closed. Open a new pull request from the branch."
+        )
     reopened = []
     if is_reopened:
         # A minor violation left is listed below, so the line names only the violations that closed the item.
@@ -379,12 +384,13 @@ def bot_comment(repo, number):
 
 
 def apply(repo, number, verdict, is_closed):
-    is_reopened = is_closed and verdict.outcome != Outcome.CLOSE
+    is_reopening = is_closed and verdict.outcome != Outcome.CLOSE
     # GitHub refuses to reopen a pull request whose branch was deleted or force-pushed while it was closed, so the
-    # item is reopened before its comment says so.
-    if is_reopened:
-        gh("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
-    body = render(verdict, is_reopened)
+    # item is reopened before its comment says so, and the comment asks for a new pull request where it cannot be.
+    reopen = ("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
+    is_reopen_refused = is_reopening and gh_unless([422], *reopen) is None
+    is_reopened = is_reopening and not is_reopen_refused
+    body = render(verdict, is_reopened, is_reopen_refused)
     comment = bot_comment(repo, number)
     if comment is not None:
         gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "-F", "body=@-", input=body)
@@ -449,7 +455,7 @@ def review_item(repo, number, include_collaborators, dry_run):
     verdict, usage = review(repo, number, kind)
     print(f"#{number} ({kind}): {verdict}, {usage}")
     if dry_run:
-        print(render(verdict, is_closed and verdict.outcome != Outcome.CLOSE))
+        print(render(verdict, is_closed and verdict.outcome != Outcome.CLOSE, is_reopen_refused=False))
         return
     apply(repo, number, verdict, is_closed)
 
