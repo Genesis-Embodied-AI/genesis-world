@@ -113,7 +113,7 @@ Section 2 of `CODING_GUIDELINES.md` holds the naming rules in full. The bullets 
 - A boolean local, field or private attribute takes `is_`/`has_`. A boolean parameter names what the caller asks for (`write_L`, `is_backward`).
 - A count is `n_X` and a capacity `max_X`, both per environment implicitly. `n_X_batch`/`max_X_batch` sum over the environments, and `n_X_max` is the maximum over them.
 - A container is named parent-type first with specific content (`links_dof_start`, `joints_xanchor`). A registry field keeps `_idx` (`parent_idx`), a record field is named after the object it refers to (`link_a`, beside the kernel index `i_la`), and a field never takes a kernel-index name.
-- A kernel index reads `i_<qualifier><type>_<role>` (`i_d`, `i_rl`, `i_l_sleeper`): `i_X` in global memory, `i_X_` one redirection away, bounds `i_X_start`/`i_X_end`, `j_X` the same role nested, `I_X` a grouped index, a bare `i`, `j` or `k` a component.
+- A kernel index reads `i_<qualifier><type>_<role>` (`i_d`, `i_rl`, `i_l_sleeper`): `i_X` in global memory, `i_X_` one redirection away, bounds `i_X_start`/`i_X_end`, `j_X` the same role nested, `I_X` a grouped index, a bare `i`, `j` or `k` a component. Host code may name its indices the same way, `X_idx` naming public API arguments and registry fields.
 - The members of a pair take `a`/`b` for the sides of a contact and `1`/`2` otherwise, on every index and value derived from them (`i_ga`, `i_la`, `quat_a`).
 - A kernel of a solver or a coupler is `kernel_*`, a func `func_*`, and a func doing the work of one environment ends in `_per_env`.
 - The files of one directory share one naming scheme (`ipc_*.py`).
