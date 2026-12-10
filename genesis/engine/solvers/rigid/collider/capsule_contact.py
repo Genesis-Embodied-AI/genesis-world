@@ -51,15 +51,15 @@ def func_capsule_capsule_contact(
     axis_b_unit = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute segment endpoints in world space
-    P1 = pos_a - halflength_a * axis_a_unit
-    P2 = pos_a + halflength_a * axis_a_unit
-    Q1 = pos_b - halflength_b * axis_b_unit
-    Q2 = pos_b + halflength_b * axis_b_unit
+    seg_a_v1 = pos_a - halflength_a * axis_a_unit
+    seg_a_v2 = pos_a + halflength_a * axis_a_unit
+    seg_b_v1 = pos_b - halflength_b * axis_b_unit
+    seg_b_v2 = pos_b + halflength_b * axis_b_unit
 
-    Pa, Pb = utils.func_closest_points_on_segments(P1, P2, Q1, Q2, EPS)
+    closest_a, closest_b = utils.func_closest_points_on_segments(seg_a_v1, seg_a_v2, seg_b_v1, seg_b_v2, EPS)
 
     # from B to A
-    diff = Pa - Pb
+    diff = closest_a - closest_b
     dist_sq = diff.dot(diff)
     combined_radius = radius_a + radius_b
     combined_radius_sq = combined_radius * combined_radius
@@ -95,7 +95,7 @@ def func_capsule_capsule_contact(
 
         penetration = combined_radius - dist
         # Contact position at midpoint between surfaces
-        contact_pos = Pa - radius_a * normal_unit + gs.qd_float(0.5) * penetration * normal_unit
+        contact_pos = closest_a - radius_a * normal_unit + gs.qd_float(0.5) * penetration * normal_unit
 
     return is_col, normal_unit, contact_pos, penetration
 
@@ -104,8 +104,8 @@ def func_capsule_capsule_contact(
 def func_sphere_sphere_contact(
     i_ga: int,
     i_gb: int,
-    ga_pos: qd.types.vector(3),
-    gb_pos: qd.types.vector(3),
+    pos_a: qd.types.vector(3),
+    pos_b: qd.types.vector(3),
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
 ):
@@ -129,7 +129,7 @@ def func_sphere_sphere_contact(
     radius_b = dyn_info.geoms.data[i_gb][0]
 
     # Vector from sphere B center to sphere A center (normal points into geom A, i.e. B to A).
-    diff = ga_pos - gb_pos
+    diff = pos_a - pos_b
     dist_sq = diff.dot(diff)
     combined_radius = radius_a + radius_b
     combined_radius_sq = combined_radius * combined_radius
@@ -151,7 +151,7 @@ def func_sphere_sphere_contact(
 
         penetration = combined_radius - dist
         # Contact position at midpoint between the two surfaces
-        contact_pos = ga_pos - (radius_a - 0.5 * penetration) * normal_unit
+        contact_pos = pos_a - (radius_a - 0.5 * penetration) * normal_unit
 
     return is_col, normal_unit, contact_pos, penetration
 
@@ -160,16 +160,16 @@ def func_sphere_sphere_contact(
 def func_sphere_capsule_contact(
     i_ga: int,
     i_gb: int,
-    ga_pos: qd.types.vector(3),
-    gb_pos: qd.types.vector(3),
-    gb_quat: qd.types.vector(4),
+    pos_a: qd.types.vector(3),
+    pos_b: qd.types.vector(3),
+    quat_b: qd.types.vector(4),
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
 ):
     """
     Analytical sphere-capsule collision detection.
 
-    The contact derives from the sphere center ga_pos, the capsule pose (gb_pos, gb_quat), and their radii (the
+    The contact derives from the sphere center pos_a, the capsule pose (pos_b, quat_b), and their radii (the
     sphere orientation is unused). The poses are passed in rather than read from the geom state so the multi-contact
     loop can perturb them.
 
@@ -181,9 +181,9 @@ def func_sphere_capsule_contact(
     EPS = rigid_info.EPS[None]
 
     # Caller guarantees sphere is i_ga and capsule is i_gb (geoms are sorted by ascending type).
-    sphere_center = ga_pos
-    capsule_center = gb_pos
-    capsule_quat = gb_quat
+    sphere_center = pos_a
+    capsule_center = pos_b
+    capsule_quat = quat_b
     sphere_radius = dyn_info.geoms.data[i_ga][0]
     capsule_radius = dyn_info.geoms.data[i_gb][0]
     capsule_halflength = 0.5 * dyn_info.geoms.data[i_gb][1]
@@ -193,22 +193,22 @@ def func_sphere_capsule_contact(
     capsule_axis = gu.qd_transform_by_quat_fast(local_z_unit, capsule_quat)
 
     # Compute capsule segment endpoints
-    P1 = capsule_center - capsule_halflength * capsule_axis
-    P2 = capsule_center + capsule_halflength * capsule_axis
+    v1 = capsule_center - capsule_halflength * capsule_axis
+    v2 = capsule_center + capsule_halflength * capsule_axis
 
     # Find closest point on capsule segment to sphere center
-    # Using parametric form: P(t) = P1 + t*(P2-P1), t ∈ [0,1]
-    segment_vec = P2 - P1
+    # Using parametric form: v1 + t * (v2 - v1), t in [0, 1]
+    segment_vec = v2 - v1
     segment_length_sq = segment_vec.dot(segment_vec)
 
     # Project sphere center onto segment
     # Default for degenerate case
     t = gs.qd_float(0.5)
     if segment_length_sq > EPS:
-        t = (sphere_center - P1).dot(segment_vec) / segment_length_sq
+        t = (sphere_center - v1).dot(segment_vec) / segment_length_sq
         t = qd.math.clamp(t, 0.0, 1.0)
 
-    closest_point = P1 + t * segment_vec
+    closest_point = v1 + t * segment_vec
 
     # Compute distance from sphere center to closest point
     diff = sphere_center - closest_point

@@ -119,7 +119,7 @@ class ContactCache(Data, kind=DataKind.STATE, shape=(VALID_GEOM_PAIRS, ENVS), in
 
 
 class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENVS,)):
-    """The queue of geom pairs of the split narrowphase and terrain pass, with their candidate contacts."""
+    """The queue of geom pairs of the split narrowphase and terrain pass, with their raw contacts."""
 
     # The pair of every entry (see collision_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
     # terrain pass, which runs after it
@@ -127,7 +127,7 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     geom_a: qd.Tensor = field(int, labels=QUEUED_PASSES)
     geom_b: qd.Tensor = field(int, labels=QUEUED_PASSES)
     pair_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
-    # Candidate contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
+    # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
     # accepts them in slot order according to their status (see MULTICONTACT_SLOT in collider/constants.py). Under the
     # contact patch an entry holds slot 0 alone and no status.
@@ -175,7 +175,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # Kept contacts of the sleepers, at the front of the contact buffer with the identity permutation: a hibernated
     # link's contacts against fixed links and other sleepers are carried from step to step with the force of the last
     # solve they took part in, for the contact getters and the per-link contact force alone. Every per-step pass
-    # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
+    # (prune, sort, island edges, contact constraints, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
@@ -444,7 +444,7 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     links_init_aabb_max: qd.Tensor = field((float, 3), shape=(LINKS,))
     max_raw_contacts: qd.Tensor = field(int, shape=())
     max_broad_pairs: qd.Tensor = field(int, shape=())
-    # Contacts per environment after pruning, which sizes the contact rows of the constraint solve. Below
+    # Contacts per environment after pruning, which sizes the contact constraints of the constraint solve. Below
     # max_raw_contacts under contact pruning or the option 'max_contacts'.
     max_contacts: qd.Tensor = field(int, shape=())
     # Link pairs holding at least one valid geom pair, the link carrying most geoms first (see func_broad_phase_geoms)

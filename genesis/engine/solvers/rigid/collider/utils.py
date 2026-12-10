@@ -8,10 +8,10 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 
 @qd.func
 def func_closest_points_on_segments(
-    seg_a_p1: qd.types.vector(3),
-    seg_a_p2: qd.types.vector(3),
-    seg_b_p1: qd.types.vector(3),
-    seg_b_p2: qd.types.vector(3),
+    seg_a_v1: qd.types.vector(3),
+    seg_a_v2: qd.types.vector(3),
+    seg_b_v1: qd.types.vector(3),
+    seg_b_v2: qd.types.vector(3),
     eps: float,
 ):
     """
@@ -27,20 +27,20 @@ def func_closest_points_on_segments(
     ----------
     Real-Time Collision Detection by Christer Ericson, Chapter 5.1.9
     """
-    segment_a_dir = seg_a_p2 - seg_a_p1
-    segment_b_dir = seg_b_p2 - seg_b_p1
-    vec_between_segment_origins = seg_a_p1 - seg_b_p1
+    segment_a_dir = seg_a_v2 - seg_a_v1
+    segment_b_dir = seg_b_v2 - seg_b_v1
+    vec_between_segment_origins = seg_a_v1 - seg_b_v1
 
     a_squared_len = segment_a_dir.dot(segment_a_dir)
     dot_product_dir = segment_a_dir.dot(segment_b_dir)
     b_squared_len = segment_b_dir.dot(segment_b_dir)
-    d = segment_a_dir.dot(vec_between_segment_origins)
-    e = segment_b_dir.dot(vec_between_segment_origins)
+    proj_a = segment_a_dir.dot(vec_between_segment_origins)
+    proj_b = segment_b_dir.dot(vec_between_segment_origins)
 
     denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
     eps_sqr = eps * eps
-    is_a_valid = a_squared_len > eps_sqr * (a_squared_len + b_squared_len)
-    is_b_valid = b_squared_len > eps_sqr * (a_squared_len + b_squared_len)
+    is_valid_a = a_squared_len > eps_sqr * (a_squared_len + b_squared_len)
+    is_valid_b = b_squared_len > eps_sqr * (a_squared_len + b_squared_len)
 
     s = gs.qd_float(0.5)
     t = gs.qd_float(0.5)
@@ -49,50 +49,50 @@ def func_closest_points_on_segments(
         # Segments are parallel or one/both are degenerate. Nearly parallel segments within the tolerance of the
         # parallel test still have their closest points at one end of the overlap, which the midpoint can miss by
         # enough to reject a collision.
-        if is_a_valid:
-            s_b_1 = -d / a_squared_len
-            s_b_2 = (dot_product_dir - d) / a_squared_len
-            s_low = qd.math.clamp(qd.min(s_b_1, s_b_2), 0.0, 1.0)
-            s_high = qd.math.clamp(qd.max(s_b_1, s_b_2), 0.0, 1.0)
-            s_ends = qd.Vector([s_low, s_high])
+        if is_valid_a:
+            s_b_1 = -proj_a / a_squared_len
+            s_b_2 = (dot_product_dir - proj_a) / a_squared_len
+            s_lo = qd.math.clamp(qd.min(s_b_1, s_b_2), 0.0, 1.0)
+            s_hi = qd.math.clamp(qd.max(s_b_1, s_b_2), 0.0, 1.0)
+            s_ends = qd.Vector([s_lo, s_hi])
             dist_sqr_ends = qd.Vector.zero(gs.qd_float, 2)
-            for i_end in qd.static(range(2)):
+            for i in qd.static(range(2)):
                 t_end = gs.qd_float(0.5)
-                if is_b_valid:
-                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + e) / b_squared_len, 0.0, 1.0)
-                dist_sqr_ends[i_end] = (
-                    vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
+                if is_valid_b:
+                    t_end = qd.math.clamp((dot_product_dir * s_ends[i] + proj_b) / b_squared_len, 0.0, 1.0)
+                dist_sqr_ends[i] = (
+                    vec_between_segment_origins + s_ends[i] * segment_a_dir - t_end * segment_b_dir
                 ).norm_sqr()
             # Endpoint rounding shifts each separation vector by O(eps * M) for the largest endpoint norm M, shifting
             # its squared norm by O(eps * M * dist + (eps * M)^2). Compare squared to keep segment-reversal symmetry
             # and avoid sqrt singularities at zero distance in reverse-mode autodiff.
             coords_max_sqr = qd.max(
-                qd.max(seg_a_p1.norm_sqr(), seg_a_p2.norm_sqr()),
-                qd.max(seg_b_p1.norm_sqr(), seg_b_p2.norm_sqr()),
+                qd.max(seg_a_v1.norm_sqr(), seg_a_v2.norm_sqr()),
+                qd.max(seg_b_v1.norm_sqr(), seg_b_v2.norm_sqr()),
             )
             dist_max_sqr = qd.max(dist_sqr_ends[0], dist_sqr_ends[1])
             dist_sqr_diff = dist_sqr_ends[0] - dist_sqr_ends[1]
             eps_coords_sqr = eps_sqr * coords_max_sqr
             # Factor 64 allows 4 ulps of endpoint rounding in ||v||^2 (2 * 4 = 8, squared = 64)
             dist_sqr_tol_sqr = 64.0 * eps_coords_sqr * (dist_max_sqr + eps_coords_sqr)
-            s = 0.5 * (s_low + s_high)
+            s = 0.5 * (s_lo + s_hi)
             if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
-                s = s_low if dist_sqr_diff < 0.0 else s_high
-        if is_b_valid:
-            t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
+                s = s_lo if dist_sqr_diff < 0.0 else s_hi
+        if is_valid_b:
+            t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
-        s = (dot_product_dir * e - b_squared_len * d) / denom
+        s = (dot_product_dir * proj_b - b_squared_len * proj_a) / denom
         s = qd.math.clamp(s, 0.0, 1.0)
 
         # Recompute t for clamped s
-        t = qd.math.clamp((dot_product_dir * s + e) / b_squared_len, 0.0, 1.0)
+        t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
 
         # Recompute s for clamped t (ensures we're on segment boundaries)
-        s = qd.math.clamp((dot_product_dir * t - d) / a_squared_len, 0.0, 1.0)
+        s = qd.math.clamp((dot_product_dir * t - proj_a) / a_squared_len, 0.0, 1.0)
 
-    seg_a_closest = seg_a_p1 + s * segment_a_dir
-    seg_b_closest = seg_b_p1 + t * segment_b_dir
+    seg_a_closest = seg_a_v1 + s * segment_a_dir
+    seg_b_closest = seg_b_v1 + t * segment_b_dir
 
     return seg_a_closest, seg_b_closest
 
@@ -169,27 +169,20 @@ def func_is_geom_boxes_overlap(
             qd.abs(R_ab.transpose() @ offset) <= extent_b + margin
         ).all()
 
-        # The axes crossing axis i_axis of box a with axis j_axis of box b, which lie in the plane of the other axes
-        # i_axis_next and i_axis_prev of box a and project box b on its other axes j_axis_next and j_axis_prev. They
-        # stay unnormalized: the margin grows relative to both projections as the edges turn parallel, which only keeps
-        # more pairs.
-        for i_axis in qd.static(range(3)):
-            i_axis_next, i_axis_prev = qd.static((i_axis + 1) % 3, (i_axis + 2) % 3)
-            for j_axis in qd.static(range(3)):
-                j_axis_next, j_axis_prev = qd.static((j_axis + 1) % 3, (j_axis + 2) % 3)
+        # The axes crossing axis i of box a with axis j of box b, which lie in the plane of the other axes i_next and
+        # i_prev of box a and project box b on its other axes j_next and j_prev. They stay unnormalized: the margin
+        # grows relative to both projections as the edges turn parallel, which only keeps more pairs.
+        for i in qd.static(range(3)):
+            i_next, i_prev = qd.static((i + 1) % 3, (i + 2) % 3)
+            for j in qd.static(range(3)):
+                j_next, j_prev = qd.static((j + 1) % 3, (j + 2) % 3)
                 extent = (
-                    half_a[i_axis_next] * R_ab_abs[i_axis_prev, j_axis]
-                    + half_a[i_axis_prev] * R_ab_abs[i_axis_next, j_axis]
-                    + half_b[j_axis_next] * R_ab_abs[i_axis, j_axis_prev]
-                    + half_b[j_axis_prev] * R_ab_abs[i_axis, j_axis_next]
+                    half_a[i_next] * R_ab_abs[i_prev, j]
+                    + half_a[i_prev] * R_ab_abs[i_next, j]
+                    + half_b[j_next] * R_ab_abs[i, j_prev]
+                    + half_b[j_prev] * R_ab_abs[i, j_next]
                 )
-                if (
-                    qd.abs(
-                        offset[i_axis_prev] * R_ab[i_axis_next, j_axis]
-                        - offset[i_axis_next] * R_ab[i_axis_prev, j_axis]
-                    )
-                    > extent + margin
-                ):
+                if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
                     is_overlapping = False
     return is_overlapping
 

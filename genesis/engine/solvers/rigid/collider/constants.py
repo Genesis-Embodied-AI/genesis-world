@@ -126,7 +126,7 @@ class CONTACT_ORDER(IntEnum):
 
 class MULTICONTACT_SLOT(IntEnum):
     """
-    What a candidate slot of the split multi-contact pass holds, which decides how the gather accepts it.
+    What a contact slot of the split multi-contact pass holds, which decides how the gather accepts it.
     """
 
     # No contact, either a detection that found none or one that did not run
