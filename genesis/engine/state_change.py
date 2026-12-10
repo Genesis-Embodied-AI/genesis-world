@@ -2029,6 +2029,20 @@ class scoped_kind:
         return wrapper
 
 
+def has_tracked_tensor(values: Iterable[Any]) -> bool:
+    """Return whether any element, nested lists and tuples included, is a tensor tracking gradients."""
+    items = list(values)
+    seen_ids: set[int] = set()
+    while items:
+        item = items.pop()
+        if isinstance(item, torch.Tensor) and item.requires_grad:
+            return True
+        if isinstance(item, (list, tuple)) and id(item) not in seen_ids:
+            seen_ids.add(id(item))
+            items.extend(item)
+    return False
+
+
 def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = True) -> Callable[..., Any]:
     """Tag a method of a solver or of one of its entities writing its state.
 
@@ -2101,6 +2115,13 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                 method_writes = owners_writes[self] = _method_writes(method, self)
             solver = self._solver if isinstance(self, Entity) else self
             if method_writes.is_model:
+                if solver.is_recording:
+                    if has_tracked_tensor((*args, *kwargs.values())):
+                        gs.raise_exception("Gradients with respect to model parameters are not supported.")
+                    # Model writes invalidate the rollout graph via StateChange.MODEL. Suppress recording inside the
+                    # call so internal refreshes or cleaners do not append nodes that the same call invalidates.
+                    with torch.no_grad():
+                        return run_recording(self, *args, **kwargs)
                 return run_recording(self, *args, **kwargs)
             # A call writing no tracked array has nothing to record, nor to notify where no subscriber listens
             run = run_recording if method_writes.writes or solver.changelog._subscribers else method

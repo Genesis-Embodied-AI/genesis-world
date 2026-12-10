@@ -173,11 +173,14 @@ class RigidGeom(BuildableMixin, RBC):
     @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction coefficient of this geometry.
+        Set the sliding friction coefficient of this geometry.
+
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
         """
-        if friction < 0:
-            gs.raise_exception("`friction` must be non-negative.")
-        self._solver.set_geom_friction(friction, self._idx)
+        self._solver.set_geoms_friction(friction, self._idx)
 
     @gs.assert_built
     def get_friction(self):
@@ -221,19 +224,25 @@ class RigidGeom(BuildableMixin, RBC):
     def set_friction_torsional(self, friction_torsional):
         """
         Set the torsional friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
         """
-        if friction_torsional < 0:
-            gs.raise_exception("`friction_torsional` must be non-negative.")
-        self._solver.set_geom_friction_torsional(friction_torsional, self._idx)
+        self._solver.set_geoms_friction_torsional(friction_torsional, self._idx)
 
     @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
         Set the rolling friction coefficient of this geometry (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        if friction_rolling < 0:
-            gs.raise_exception("`friction_rolling` must be non-negative.")
-        self._solver.set_geom_friction_rolling(friction_rolling, self._idx)
+        self._solver.set_geoms_friction_rolling(friction_rolling, self._idx)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------- real-time state -----------------------------------

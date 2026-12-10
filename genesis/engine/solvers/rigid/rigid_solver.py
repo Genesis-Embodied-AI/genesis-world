@@ -63,7 +63,7 @@ from genesis.utils.misc import (
     tensor_to_array,
 )
 
-from ..base_solver import GravityMixin, TimeBasedMixin
+from ..base_solver import GravityMixin, TimeBasedMixin, kernel_set_info
 from ..kinematic_solver import (
     KinematicScopedRenderContext,
     KinematicSolver,
@@ -91,13 +91,7 @@ from .abd.accessor import (
     kernel_set_dofs_position,
     kernel_set_dofs_stiffness,
     kernel_set_drone_rpm,
-    kernel_set_geom_friction,
-    kernel_set_geom_friction_rolling,
-    kernel_set_geom_friction_torsional,
-    kernel_set_geoms_friction,
     kernel_set_geoms_friction_ratio,
-    kernel_set_geoms_friction_rolling,
-    kernel_set_geoms_friction_torsional,
     kernel_set_global_sol_params,
     kernel_set_links_COM,
     kernel_set_links_inertia,
@@ -137,8 +131,8 @@ from .abd.forward_kinematics import (
 )
 from .abd.manual_bw import kernel_manual_compute_qacc_bw
 from .abd.misc import (
-    MASS_MAT_ASSEMBLY,
     FORWARD_STATUS,
+    MASS_MAT_ASSEMBLY,
     get_mass_mat_assembly,
     kernel_apply_links_external_wrench,
     kernel_apply_links_external_wrench_at_pos,
@@ -3115,37 +3109,46 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return aabb[0] if self.n_envs == 0 else aabb
 
     @mutates
-    def set_geom_friction(self, friction, geoms_idx):
-        kernel_set_geom_friction(geoms_idx, friction, self.dyn_info)
+    def _set_geoms_friction(self, values, geoms_idx, name):
+        values_t = torch.as_tensor(values)
+        if name == "friction":
+            if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
+                gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
+            field = self.dyn_info.geoms.friction
+        elif name == "friction_torsional":
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+                gs.raise_exception("`friction_torsional` must be non-negative.")
+            field = self.dyn_info.geoms.friction_torsional
+        elif name == "friction_rolling":
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+                gs.raise_exception("`friction_rolling` must be non-negative.")
+            field = self.dyn_info.geoms.friction_rolling
+        else:
+            gs.raise_exception(f"Invalid `name` {name}.")
 
-    @mutates
-    def set_geom_friction_torsional(self, friction_torsional, geoms_idx):
-        kernel_set_geom_friction_torsional(geoms_idx, friction_torsional, self.dyn_info)
+        if gs.use_zerocopy:
+            data = qd_to_torch(field, copy=False)
+            assign_indexed_tensor(data, indices_to_mask(geoms_idx), values)
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
+            return
 
-    @mutates
-    def set_geom_friction_rolling(self, friction_rolling, geoms_idx):
-        kernel_set_geom_friction_rolling(geoms_idx, friction_rolling, self.dyn_info)
+        values, geoms_idx, _ = self._sanitize_io_variables(
+            values, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
+        )
+        kernel_set_info(geoms_idx, values, field)
 
-    @mutates
     def set_geoms_friction(self, friction, geoms_idx=None):
-        friction, geoms_idx, _ = self._sanitize_io_variables(
-            friction, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
-        )
-        kernel_set_geoms_friction(geoms_idx, friction, self.dyn_info, self.rigid_config)
+        """Set the sliding friction coefficient of the given geoms."""
+        self._set_geoms_friction(friction, geoms_idx, "friction")
 
-    @mutates
     def set_geoms_friction_torsional(self, friction_torsional, geoms_idx=None):
-        friction_torsional, geoms_idx, _ = self._sanitize_io_variables(
-            friction_torsional, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
-        )
-        kernel_set_geoms_friction_torsional(geoms_idx, friction_torsional, self.dyn_info, self.rigid_config)
+        """Set the torsional friction coefficient of the given geoms."""
+        self._set_geoms_friction(friction_torsional, geoms_idx, "friction_torsional")
 
-    @mutates
     def set_geoms_friction_rolling(self, friction_rolling, geoms_idx=None):
-        friction_rolling, geoms_idx, _ = self._sanitize_io_variables(
-            friction_rolling, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
-        )
-        kernel_set_geoms_friction_rolling(geoms_idx, friction_rolling, self.dyn_info, self.rigid_config)
+        """Set the rolling friction coefficient of the given geoms."""
+        self._set_geoms_friction(friction_rolling, geoms_idx, "friction_rolling")
 
     @mutates
     def add_weld_constraint(self, link1_idx, link2_idx, envs_idx=None):

@@ -707,26 +707,41 @@ class RigidLink(KinematicLink):
         """
         return self._solver.get_links_mass(self._idx, envs_idx)[..., 0]
 
+    @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction of all the link's geoms.
-        """
-        for geom in self._geoms:
-            geom.set_friction(friction)
+        Set the sliding friction coefficient of all the link's geoms.
 
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
+        """
+        self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction of all the link's geoms (see 'gs.materials.Rigid').
-        """
-        for geom in self._geoms:
-            geom.set_friction_torsional(friction_torsional)
+        Set the torsional friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
 
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
+        """
+        self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction of all the link's geoms (see 'gs.materials.Rigid').
+        Set the rolling friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        for geom in self._geoms:
-            geom.set_friction_rolling(friction_rolling)
+        self._solver.set_geoms_friction_rolling(friction_rolling, slice(self.geom_start, self.geom_end))
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
