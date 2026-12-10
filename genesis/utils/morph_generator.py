@@ -18,11 +18,11 @@ if TYPE_CHECKING:
 def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.MeshSet":
     """Return a shell of uniform thickness around links of rigid entities, as the morph of a skin of MPM particles.
 
-    Each member of the mesh set wraps one link: it holds the points whose distance to the nearest collision geom of the
-    link lies between 0 and 'thickness', nearer to the geoms of that link than to those of the other links, so that the
-    members split the shell where links meet, and hollow where the geoms of any link stand. The members stand where the
-    links stand at the neutral configuration of their entities, so add the rigid entities first. Attach the particles of
-    each member to its link with ``gs.indices.Particle.nearest`` and ``gs.options.Particle.attached_link``.
+    Each member of the mesh set wraps one link: it holds the points outside the collision geoms of every link, with a
+    small gap, whose distance to the nearest geom of its link lies below 'thickness', and that lie nearer to the geoms of
+    its link than to those of the other links, so that the members split the shell where links meet. The members stand
+    where the links stand at the neutral configuration of their entities, so add the rigid entities first. Attach the
+    particles of each member to its link with ``gs.indices.Particle.nearest`` and ``gs.options.Particle.attached_link``.
 
     Parameters
     ----------
@@ -45,8 +45,9 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
         if not geoms_mesh:
             gs.raise_exception(f"Link '{link.name}' has no collision geom to wrap.")
 
-    # The outer surface of a member is the level set of the distance to the geoms of its link, cut where the geoms of
-    # another link lie nearer, so that the members split the shell where links meet. It is extracted on a grid fine
+    # A member is the level set of the distance to the geoms of its link offset by the thickness, cut where the geoms
+    # of another link lie nearer, so that the members split the shell where links meet, and cut half a node off the
+    # geoms of every link, since the grid rounds their edges inward by up to that much. It is extracted on a grid fine
     # enough to resolve the thickness, capped for links much larger than it, extending two nodes past the surface.
     N_NODES_MAX = 128
     meshes = []
@@ -59,25 +60,20 @@ def link_shell(links: "Sequence[RigidLink]", thickness: float) -> "gs.morphs.Mes
             np.arange(lower_axis, upper_axis + spacing, spacing) for lower_axis, upper_axis in zip(lower, upper)
         ]
         nodes = np.stack(np.meshgrid(*nodes_axis, indexing="ij"), axis=-1).reshape((-1, 3))
-        links_nodes_dist = [
-            np.min([igl.signed_distance(nodes, verts, faces)[0] for verts, faces in link_geoms_mesh], axis=0)
-            for link_geoms_mesh in links_geoms_mesh
-        ]
-        nodes_level = links_nodes_dist[i_l] - thickness
+        links_nodes_dist = np.stack(
+            [
+                np.min([igl.signed_distance(nodes, verts, faces)[0] for verts, faces in link_geoms_mesh], axis=0)
+                for link_geoms_mesh in links_geoms_mesh
+            ]
+        )
+        nodes_level = np.maximum(links_nodes_dist[i_l] - thickness, 0.5 * spacing - links_nodes_dist.min(axis=0))
         for j_l, nodes_dist in enumerate(links_nodes_dist):
             if j_l != i_l:
                 nodes_level = np.maximum(nodes_level, links_nodes_dist[i_l] - nodes_dist)
-        outer_verts, outer_faces, *_ = marching_cubes(
+        verts, faces, *_ = marching_cubes(
             nodes_level.reshape(tuple(map(len, nodes_axis))), level=0.0, spacing=(spacing,) * 3
         )
-        # The geoms of every link facing inward hollow the shell out: the winding numbers of the outer surface and of
-        # a geom cancel inside the geom, and those of overlapping geoms leave their overlap outside too
-        all_geoms_mesh = [geom_mesh for link_geoms_mesh in links_geoms_mesh for geom_mesh in link_geoms_mesh]
-        verts, faces = trimesh.util.append_faces(
-            [lower + outer_verts, *(verts for verts, _ in all_geoms_mesh)],
-            [outer_faces, *(faces[:, ::-1] for _, faces in all_geoms_mesh)],
-        )
-        meshes.append(trimesh.Trimesh(vertices=verts, faces=faces, process=False))
+        meshes.append(trimesh.Trimesh(vertices=lower + verts, faces=faces, process=False))
     return gs.morphs.MeshSet(
         files=meshes, poss=[(0.0, 0.0, 0.0)] * len(meshes), eulers=[(0.0, 0.0, 0.0)] * len(meshes), scale=1.0
     )
