@@ -382,14 +382,14 @@ def func_forward_velocity_link_bw(
         if joint_type == gs.JOINT_TYPE.FREE:
             # Linear dofs: the forward writes constant-zero cdofd, so the reverse is a no-op, and the grads are consumed
             # so they do not leak into the next substep
-            for i_3 in qd.static(range(3)):
-                i_d = i_d_start + i_3
+            for i_d_ in qd.static(range(3)):
+                i_d = i_d_start + i_d_
                 for k in qd.static(range(3)):
                     dyn_state.dofs.cdofd_ang.grad[i_d, i_b][k] = 0.0
                     dyn_state.dofs.cdofd_vel.grad[i_d, i_b][k] = 0.0
 
         # --- Reverse the FREE linear contraction into cd_*_bw[curr].
-        # Forward (FREE linear pre-motion_cross_motion): for i_3=0..2 at i_d = i_d_start + i_3,
+        # Forward (FREE linear pre-motion_cross_motion): for i_d_=0..2 at i_d = i_d_start + i_d_,
         #   _vel = cdof_vel[i_d] * vel[i_d], atomic_add(cd_vel_bw[curr], _vel)
         #   _ang = cdof_ang[i_d] * vel[i_d], atomic_add(cd_ang_bw[curr], _ang)
         if joint_type == gs.JOINT_TYPE.FREE:

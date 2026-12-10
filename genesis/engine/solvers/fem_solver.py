@@ -2279,14 +2279,16 @@ def func_accumulate_vertex(
                 vec_corner = stress @ S_corner
                 mat_corner = qd.Matrix.zero(gs.qd_float, 3, 3)
                 if qd.static(not gather_Ap):
-                    # Column i_3 of the block is the force that a unit displacement of the vertex along axis i_3
+                    # Column i_axis of the block is the force that a unit displacement of the vertex along axis i_axis
                     # induces on it
                     e_corner = qd.Matrix.identity(gs.qd_float, 4)[j_v_, :]
-                    for i_3 in range(3):
+                    for i_axis in range(3):
                         _, dP = func_elastic_product(
-                            i_el, i_b, S, I_3[:, i_3].outer_product(e_corner), fem_state, fem_info, fem_config
+                            i_el, i_b, S, I_3[:, i_axis].outer_product(e_corner), fem_state, fem_info, fem_config
                         )
-                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_corner).outer_product(I_3[:, i_3])
+                        mat_corner = mat_corner + (V * damping_beta_factor * dP @ S_corner).outer_product(
+                            I_3[:, i_axis]
+                        )
 
                 if qd.static(is_serial):
                     j_v = i_vs[j_v_]

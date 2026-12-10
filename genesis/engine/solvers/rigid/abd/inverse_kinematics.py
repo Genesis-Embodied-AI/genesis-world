@@ -516,22 +516,22 @@ def func_inverse_kinematics(
                     )
 
                     err_pos_i = targets.pos[i_ee, i_b] - ee_pos
-                    for i_3 in range(3):
-                        err_pos_i[i_3] = err_pos_i[i_3] * (targets.pos_mask[i_3] * targets.link_pos_mask[i_ee])
+                    for i_axis in range(3):
+                        err_pos_i[i_axis] = err_pos_i[i_axis] * (targets.pos_mask[i_axis] * targets.link_pos_mask[i_ee])
                     if err_pos_i.norm() > pos_tol:
                         is_solved = False
 
                     err_rot_i = gu.qd_quat_to_rotvec(
                         gu.qd_transform_quat_by_quat(gu.qd_inv_quat(ee_quat), targets.quat[i_ee, i_b])
                     )
-                    for i_3 in range(3):
-                        err_rot_i[i_3] = err_rot_i[i_3] * (targets.rot_mask[i_3] * targets.link_rot_mask[i_ee])
+                    for i_axis in range(3):
+                        err_rot_i[i_axis] = err_rot_i[i_axis] * (targets.rot_mask[i_axis] * targets.link_rot_mask[i_ee])
                     if err_rot_i.norm() > rot_tol:
                         is_solved = False
 
-                    for i_3 in range(3):
-                        ik_state.err_pose[i_ee * 6 + i_3, i_b] = err_pos_i[i_3]
-                        ik_state.err_pose[i_ee * 6 + i_3 + 3, i_b] = err_rot_i[i_3]
+                    for i_axis in range(3):
+                        ik_state.err_pose[i_ee * 6 + i_axis, i_b] = err_pos_i[i_axis]
+                        ik_state.err_pose[i_ee * 6 + i_axis + 3, i_b] = err_rot_i[i_axis]
 
                 if is_solved or i_iter == max_solver_iters:
                     break

@@ -251,23 +251,23 @@ def func_cone_head_kinks(
     roots = qd.Vector([qd.math.inf] * qd.static(1 + 2 * len(friction_blocks)), dt=gs.qd_float)
     if qd.abs(rows_jv[0]) > 0.0:
         roots[0] = -rows_jaref[0] / rows_jv[0]
-    for i_0, width in qd.static(friction_blocks):
+    for i_row_start, width in qd.static(friction_blocks):
         # D^2 T(alpha)^2 = radius^2 with T(alpha)^2 = a alpha^2 + 2 b alpha + c
         a = gs.qd_float(0.0)
         b = gs.qd_float(0.0)
         c = gs.qd_float(0.0)
-        for k in qd.static(range(i_0, i_0 + width)):
+        for k in qd.static(range(i_row_start, i_row_start + width)):
             a = a + rows_jv[k] ** 2
             b = b + rows_jaref[k] * rows_jv[k]
             c = c + rows_jaref[k] ** 2
-        c = c - (rows_friction[i_0] * latch / rows_efc_D[i_0]) ** 2
+        c = c - (rows_friction[i_row_start] * latch / rows_efc_D[i_row_start]) ** 2
         discriminant = b * b - a * c
         if a > 0.0 and discriminant >= 0.0:
             # Roots as q / a and c / q with q = -(b + sign(b) sqrt(disc)): a tangential direction so small that a
             # vanishes to rounding keeps its crossing near -c / (2 b) as the second root instead of losing both
             q = -(b + qd.sqrt(discriminant)) if b >= 0.0 else -(b - qd.sqrt(discriminant))
             if qd.abs(q) > 0.0:
-                i_root = qd.static(1 + 2 * friction_blocks.index((i_0, width)))
+                i_root = qd.static(1 + 2 * friction_blocks.index((i_row_start, width)))
                 roots[i_root] = q / a
                 roots[i_root + 1] = c / q
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)

@@ -320,23 +320,23 @@ def func_potential_box_normals(
 
     c = 0
     xyz = gs.qd_ivec3(0, 0, 0)
-    for i_3 in range(3):
+    for i_axis in range(3):
         # 1 when every vertex has positive xyz coordinate,
         # -1 when every vertex has negative xyz coordinate,
         # 0 when vertices are mixed
-        xyz[i_3] = func_cmp_bit(v1, v2, v3, dim, i_3)
+        xyz[i_axis] = func_cmp_bit(v1, v2, v3, dim, i_axis)
 
-    for i_3 in range(1 if dim == 3 else 3):
+    for i_axis in range(1 if dim == 3 else 3):
         # Determine the normal vector in the local space
         local_n = gs.qd_vec3(xyz[0], xyz[1], xyz[2])
         w = 1
 
         if dim == 2:
-            w = xyz[i_3]
+            w = xyz[i_axis]
 
         if dim == 2 or dim == 1:
             local_n = gs.qd_vec3(0, 0, 0)
-            local_n[i_3] = xyz[i_3]
+            local_n[i_axis] = xyz[i_axis]
 
         global_n = gu.qd_transform_by_quat(local_n, quat)
 
@@ -345,9 +345,9 @@ def func_potential_box_normals(
 
             # Note that only one of [x, y, z] could be non-zero, because the triangle is on the box face.
             sgn = xyz.sum()
-            for j_3 in range(3):
-                if xyz[j_3]:
-                    gjk_state.contact_normals.id[c, i_b] = j_3 * 2
+            for j_axis in range(3):
+                if xyz[j_axis]:
+                    gjk_state.contact_normals.id[c, i_b] = j_axis * 2
                     c += 1
 
             if sgn == -1:
@@ -356,14 +356,14 @@ def func_potential_box_normals(
 
         elif dim == 2:
             if w:
-                if (i_3 == 0) or (i_3 == 1):
+                if (i_axis == 0) or (i_axis == 1):
                     gjk_state.contact_normals.normal[c, i_b] = global_n
                 else:
                     gjk_state.contact_normals.normal[1, i_b] = global_n
 
-                for j_3 in range(3):
-                    if i_3 == j_3:
-                        gjk_state.contact_normals.id[c, i_b] = j_3 * 2 if xyz[j_3] > 0 else j_3 * 2 + 1
+                for j_axis in range(3):
+                    if i_axis == j_axis:
+                        gjk_state.contact_normals.id[c, i_b] = j_axis * 2 if xyz[j_axis] > 0 else j_axis * 2 + 1
                         break
 
                 c += 1
@@ -371,9 +371,9 @@ def func_potential_box_normals(
         elif dim == 1:
             gjk_state.contact_normals.normal[c, i_b] = global_n
 
-            for j_3 in range(3):
-                if i_3 == j_3:
-                    gjk_state.contact_normals.id[c, i_b] = j_3 * 2 if xyz[j_3] > 0 else j_3 * 2 + 1
+            for j_axis in range(3):
+                if i_axis == j_axis:
+                    gjk_state.contact_normals.id[c, i_b] = j_axis * 2 if xyz[j_axis] > 0 else j_axis * 2 + 1
                     break
             c += 1
 

@@ -1282,10 +1282,10 @@ def func_equality_link_rows(
         point2 = gu.qd_transform_by_trans_quat(
             anchor2_pos, dyn_state.links.pos[i_l2, i_b], dyn_state.links.quat[i_l2, i_b]
         )
-        for i_3 in qd.static(range(3)):
-            lin_dirs[i_3, i_3] = 1.0
-            errors[i_3] = point1[i_3] - point2[i_3]
-            rows_invweight[i_3] = invweight[0]
+        for i_axis in qd.static(range(3)):
+            lin_dirs[i_axis, i_axis] = 1.0
+            errors[i_axis] = point1[i_axis] - point2[i_axis]
+            rows_invweight[i_axis] = invweight[0]
     elif eq_type == gs.EQUALITY_TYPE.WELD:
         anchor2_pos = gs.qd_vec3([eq_data[0], eq_data[1], eq_data[2]])
         anchor1_pos = gs.qd_vec3([eq_data[3], eq_data[4], eq_data[5]])
@@ -1302,17 +1302,17 @@ def func_equality_link_rows(
         inv_quat2 = gu.qd_inv_quat(quat2)
         error_quat = gu.qd_quat_mul(inv_quat2, quat_ref)
         n_rows = 6
-        for i_3 in qd.static(range(3)):
-            lin_dirs[i_3, i_3] = 1.0
-            errors[i_3] = point1[i_3] - point2[i_3]
-            errors[i_3 + 3] = error_quat[i_3 + 1] * torquescale
-            rows_invweight[i_3] = invweight[0]
-            rows_invweight[i_3 + 3] = invweight[1]
+        for i_axis in qd.static(range(3)):
+            lin_dirs[i_axis, i_axis] = 1.0
+            errors[i_axis] = point1[i_axis] - point2[i_axis]
+            errors[i_axis + 3] = error_quat[i_axis + 1] * torquescale
+            rows_invweight[i_axis] = invweight[0]
+            rows_invweight[i_axis + 3] = invweight[1]
             basis = qd.Vector.zero(gs.qd_float, 3)
-            basis[i_3] = 1.0
+            basis[i_axis] = 1.0
             column = gu.qd_quat_mul(gu.qd_quat_mul_axis(inv_quat2, basis), quat_ref)
-            for j_3 in qd.static(range(3)):
-                ang_dirs[j_3 + 3, i_3] = 0.5 * torquescale * column[j_3 + 1]
+            for k in qd.static(range(3)):
+                ang_dirs[k + 3, i_axis] = 0.5 * torquescale * column[k + 1]
     else:
         relpose = gs.qd_vec4([eq_data[6], eq_data[7], eq_data[8], eq_data[9]])
         axis_local = gs.qd_vec3([eq_data[10], eq_data[11], eq_data[12]])
@@ -1356,13 +1356,13 @@ def func_equality_link_rows(
 
         # Two rows keep link2 on the axis, two keep it from swinging off it, and the last one couples its travel and turn
         n_rows = 5
-        for i_3 in qd.static(range(3)):
-            lin_dirs[0, i_3] = dir_u[i_3]
-            lin_dirs[1, i_3] = dir_v[i_3]
-            ang_dirs[2, i_3] = dir_u[i_3]
-            ang_dirs[3, i_3] = dir_v[i_3]
-            lin_dirs[4, i_3] = pitch_cos * axis[i_3]
-            ang_dirs[4, i_3] = -pitch_sin * axis[i_3]
+        for i_axis in qd.static(range(3)):
+            lin_dirs[0, i_axis] = dir_u[i_axis]
+            lin_dirs[1, i_axis] = dir_v[i_axis]
+            ang_dirs[2, i_axis] = dir_u[i_axis]
+            ang_dirs[3, i_axis] = dir_v[i_axis]
+            lin_dirs[4, i_axis] = pitch_cos * axis[i_axis]
+            ang_dirs[4, i_axis] = -pitch_sin * axis[i_axis]
         errors[0] = dir_u.dot(point1 - point2)
         errors[1] = dir_v.dot(point1 - point2)
         errors[2] = -dir_u.dot(swing)
@@ -1462,8 +1462,8 @@ def func_equality_links(
         bias_quat1 = gu.qd_quat_mul(
             gu.qd_quat_mul_axis(gu.qd_inv_quat(quat2), omega_rel), gu.qd_quat_mul(qdot1, relpose)
         )
-        for i_3 in qd.static(range(3)):
-            arefs_bias[i_3 + 3] = arefs_bias[i_3 + 3] + 0.5 * (bias_quat2[i_3 + 1] + bias_quat1[i_3 + 1]) * torquescale
+        for k in qd.static(range(3)):
+            arefs_bias[k + 3] = arefs_bias[k + 3] + 0.5 * (bias_quat2[k + 1] + bias_quat1[k + 1]) * torquescale
     elif eq_type == gs.EQUALITY_TYPE.SCREW:
         # The screw rows are attached to link1, so their rotation adds a term (omega1 x dir) . x = dir . (x x omega1)
         # for each relative velocity x.
@@ -2247,11 +2247,11 @@ def kernel_add_dynamic_constraint(
         dyn_info.equalities.eq_type[i_eq, i_b] = eq_type
         dyn_info.equalities.eq_obj1id[i_eq, i_b] = i_l1
         dyn_info.equalities.eq_obj2id[i_eq, i_b] = i_l2
-        for i_3 in qd.static(range(3)):
-            dyn_info.equalities.eq_data[i_eq, i_b][i_3] = pos2[i_3]
-            dyn_info.equalities.eq_data[i_eq, i_b][i_3 + 3] = pos1[i_3]
-        for i_4 in qd.static(range(4)):
-            dyn_info.equalities.eq_data[i_eq, i_b][i_4 + 6] = relpose[i_4]
+        for k in qd.static(range(3)):
+            dyn_info.equalities.eq_data[i_eq, i_b][k] = pos2[k]
+            dyn_info.equalities.eq_data[i_eq, i_b][k + 3] = pos1[k]
+        for k in qd.static(range(4)):
+            dyn_info.equalities.eq_data[i_eq, i_b][k + 6] = relpose[k]
         for i_t in qd.static(range(8)):
             dyn_info.equalities.eq_data[i_eq, i_b][i_t + 10] = eq_data_tail[i_b_, i_t]
 
@@ -4684,28 +4684,28 @@ def _func_disc_middle(rows_jaref, rows_efc_D, rows_friction, latch: float, rigid
         rows_force[0] = -rows_efc_D[0] * rows_jaref[0]
         cone_H[0] = rows_efc_D[0]
         cost = 0.5 * rows_efc_D[0] * rows_jaref[0] ** 2
-    for i_0, width in qd.static(_friction_blocks(rigid_config)):
+    for i_row_start, width in qd.static(_friction_blocks(rigid_config)):
         # The rows of a block share one impedance and one coefficient, both carried on its leading row.
-        D = rows_efc_D[i_0]
-        radius = rows_friction[i_0] * latch
+        D = rows_efc_D[i_row_start]
+        radius = rows_friction[i_row_start] * latch
         T_sq = gs.qd_float(0.0)
-        for k in qd.static(range(i_0, i_0 + width)):
+        for k in qd.static(range(i_row_start, i_row_start + width)):
             T_sq = T_sq + rows_jaref[k] ** 2
         T = qd.sqrt(T_sq)
         if D * T <= radius:
             cost = cost + 0.5 * D * T_sq
-            for k in qd.static(range(i_0, i_0 + width)):
+            for k in qd.static(range(i_row_start, i_row_start + width)):
                 rows_force[k] = -D * rows_jaref[k]
                 cone_H[qd.static(_tri_idx(k, k, rows_per_cone))] = D
         else:
             # T > 0 here: a saturated block has D * T above a radius that is never negative.
             cost = cost + radius * (T - 0.5 * radius / D)
             curvature = radius / T
-            for j in qd.static(range(i_0, i_0 + width)):
+            for j in qd.static(range(i_row_start, i_row_start + width)):
                 u_hat_j = rows_jaref[j] / T
                 rows_force[j] = -radius * u_hat_j
                 cone_H[qd.static(_tri_idx(j, j, rows_per_cone))] = curvature * (1.0 - u_hat_j**2)
-                for k in qd.static(range(j + 1, i_0 + width)):
+                for k in qd.static(range(j + 1, i_row_start + width)):
                     cone_H[qd.static(_tri_idx(j, k, rows_per_cone))] = -curvature * u_hat_j * (rows_jaref[k] / T)
     return rows_force, cost, cone_H
 
@@ -4878,13 +4878,13 @@ def _func_disc_cost_along_alpha(
         cost = 0.5 * rows_efc_D[0] * rows_jaref_alpha[0] ** 2
         grad = rows_efc_D[0] * rows_jaref_alpha[0] * rows_jv[0]
         hess = rows_efc_D[0] * rows_jv[0] ** 2
-    for i_0, width in qd.static(_friction_blocks(rigid_config)):
-        D = rows_efc_D[i_0]
-        radius = rows_friction[i_0] * latch
+    for i_row_start, width in qd.static(_friction_blocks(rigid_config)):
+        D = rows_efc_D[i_row_start]
+        radius = rows_friction[i_row_start] * latch
         T_sq = gs.qd_float(0.0)
         dT_sum = gs.qd_float(0.0)
         d2T_sum = gs.qd_float(0.0)
-        for k in qd.static(range(i_0, i_0 + width)):
+        for k in qd.static(range(i_row_start, i_row_start + width)):
             T_sq = T_sq + rows_jaref_alpha[k] ** 2
             dT_sum = dT_sum + rows_jaref_alpha[k] * rows_jv[k]
             d2T_sum = d2T_sum + rows_jv[k] ** 2
@@ -4895,7 +4895,7 @@ def _func_disc_cost_along_alpha(
             hess = hess + D * d2T_sum
         else:
             dT = gs.qd_float(0.0)
-            for k in qd.static(range(i_0, i_0 + width)):
+            for k in qd.static(range(i_row_start, i_row_start + width)):
                 dT = dT + (rows_jaref_alpha[k] / T) * rows_jv[k]
             cost = cost + radius * (T - 0.5 * radius / D)
             grad = grad + radius * dT
@@ -4979,12 +4979,12 @@ def _func_disc_cost_diff_along_alpha(
         cost_diff = 0.5 * rows_efc_D[0] * rows_jaref_alpha[0] ** 2
     else:
         cost_diff = -0.5 * rows_efc_D[0] * rows_jaref[0] ** 2
-    for i_0, width in qd.static(_friction_blocks(rigid_config)):
-        D = rows_efc_D[i_0]
-        radius = rows_friction[i_0] * latch
+    for i_row_start, width in qd.static(_friction_blocks(rigid_config)):
+        D = rows_efc_D[i_row_start]
+        radius = rows_friction[i_row_start] * latch
         T_sq = gs.qd_float(0.0)
         T0_sq = gs.qd_float(0.0)
-        for k in qd.static(range(i_0, i_0 + width)):
+        for k in qd.static(range(i_row_start, i_row_start + width)):
             T_sq = T_sq + rows_jaref_alpha[k] ** 2
             T0_sq = T0_sq + rows_jaref[k] ** 2
         T = qd.sqrt(T_sq)

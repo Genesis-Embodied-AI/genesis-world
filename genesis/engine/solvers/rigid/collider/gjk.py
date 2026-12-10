@@ -1034,15 +1034,15 @@ def func_gjk_subdistance_1d(i_b: int, i_s1: int, i_s2: int, gjk_state: GJKState)
     p_o = func_project_origin_to_line(s1, s2)
 
     mu_max = 0.0
-    i_3_max = -1
-    for i_3 in range(3):
-        mu = s1[i_3] - s2[i_3]
+    i_axis_max = -1
+    for i_axis in range(3):
+        mu = s1[i_axis] - s2[i_axis]
         if qd.abs(mu) >= qd.abs(mu_max):
             mu_max = mu
-            i_3_max = i_3
+            i_axis_max = i_axis
 
-    C1 = p_o[i_3_max] - s2[i_3_max]
-    C2 = s1[i_3_max] - p_o[i_3_max]
+    C1 = p_o[i_axis_max] - s2[i_axis_max]
+    C2 = s1[i_axis_max] - p_o[i_axis_max]
 
     # Determine if projection of origin lies inside 1-simplex
     if gu.qd_compare_sign(mu_max, C1) and gu.qd_compare_sign(mu_max, C2):

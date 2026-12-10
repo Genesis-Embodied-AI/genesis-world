@@ -737,36 +737,40 @@ def func_forward_velocity_link(
         next_I = (i_l, 0 if qd.static(not BW) else i_j_ + 1, i_b)
 
         if joint_type == gs.JOINT_TYPE.FREE:
-            for i_3 in qd.static(range(3)):
-                _vel = dyn_state.dofs.cdof_vel[i_d_start + i_3, i_b] * dyn_state.dofs.vel[i_d_start + i_3, i_b]
-                _ang = dyn_state.dofs.cdof_ang[i_d_start + i_3, i_b] * dyn_state.dofs.vel[i_d_start + i_3, i_b]
+            for i_d_ in qd.static(range(3)):
+                _vel = dyn_state.dofs.cdof_vel[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
+                _ang = dyn_state.dofs.cdof_ang[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
 
                 cvel_vel = cvel_vel + A(curr_I, _vel, dyn_state.links.cd_vel_bw, BW)
                 cvel_ang = cvel_ang + A(curr_I, _ang, dyn_state.links.cd_ang_bw, BW)
 
-            for i_3 in qd.static(range(3)):
-                dyn_state.dofs.cdofd_ang[i_d_start + i_3, i_b], dyn_state.dofs.cdofd_vel[i_d_start + i_3, i_b] = (
+            for i_d_ in qd.static(range(3)):
+                dyn_state.dofs.cdofd_ang[i_d_start + i_d_, i_b], dyn_state.dofs.cdofd_vel[i_d_start + i_d_, i_b] = (
                     qd.Vector.zero(gs.qd_float, 3),
                     qd.Vector.zero(gs.qd_float, 3),
                 )
 
                 (
-                    dyn_state.dofs.cdofd_ang[i_d_start + i_3 + 3, i_b],
-                    dyn_state.dofs.cdofd_vel[i_d_start + i_3 + 3, i_b],
+                    dyn_state.dofs.cdofd_ang[i_d_start + i_d_ + 3, i_b],
+                    dyn_state.dofs.cdofd_vel[i_d_start + i_d_ + 3, i_b],
                 ) = gu.motion_cross_motion(
                     R(curr_I, cvel_ang, dyn_state.links.cd_ang_bw, BW),
                     R(curr_I, cvel_vel, dyn_state.links.cd_vel_bw, BW),
-                    dyn_state.dofs.cdof_ang[i_d_start + i_3 + 3, i_b],
-                    dyn_state.dofs.cdof_vel[i_d_start + i_3 + 3, i_b],
+                    dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b],
+                    dyn_state.dofs.cdof_vel[i_d_start + i_d_ + 3, i_b],
                 )
 
             if qd.static(BW):
                 dyn_state.links.cd_vel_bw[next_I] = dyn_state.links.cd_vel_bw[curr_I]
                 dyn_state.links.cd_ang_bw[next_I] = dyn_state.links.cd_ang_bw[curr_I]
 
-            for i_3 in qd.static(range(3)):
-                _vel = dyn_state.dofs.cdof_vel[i_d_start + i_3 + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_3 + 3, i_b]
-                _ang = dyn_state.dofs.cdof_ang[i_d_start + i_3 + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_3 + 3, i_b]
+            for i_d_ in qd.static(range(3)):
+                _vel = (
+                    dyn_state.dofs.cdof_vel[i_d_start + i_d_ + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_d_ + 3, i_b]
+                )
+                _ang = (
+                    dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_d_ + 3, i_b]
+                )
                 cvel_vel = cvel_vel + A(next_I, _vel, dyn_state.links.cd_vel_bw, BW)
                 cvel_ang = cvel_ang + A(next_I, _ang, dyn_state.links.cd_ang_bw, BW)
 

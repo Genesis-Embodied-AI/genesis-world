@@ -5678,17 +5678,17 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         self.link_equalities.constraints.G[i_con] = G
         # K = D^T G D, the columns of D being the linear directions then the angular ones
         for i_v, j_v in qd.ndrange(6, 6):
-            i_3 = i_v % 3
-            j_3 = j_v % 3
+            i_axis = i_v % 3
+            j_axis = j_v % 3
             d_i = qd.Vector.zero(gs.qd_float, 6)
             d_j = qd.Vector.zero(gs.qd_float, 6)
             for k in qd.static(range(6)):
-                d_i[k] = self.link_equalities.constraints.lin_dirs[i_con][k, i_3]
-                d_j[k] = self.link_equalities.constraints.lin_dirs[i_con][k, j_3]
+                d_i[k] = self.link_equalities.constraints.lin_dirs[i_con][k, i_axis]
+                d_j[k] = self.link_equalities.constraints.lin_dirs[i_con][k, j_axis]
                 if i_v >= 3:
-                    d_i[k] = self.link_equalities.constraints.ang_dirs[i_con][k, i_3]
+                    d_i[k] = self.link_equalities.constraints.ang_dirs[i_con][k, i_axis]
                 if j_v >= 3:
-                    d_j[k] = self.link_equalities.constraints.ang_dirs[i_con][k, j_3]
+                    d_j[k] = self.link_equalities.constraints.ang_dirs[i_con][k, j_axis]
             self.link_equalities.constraints.K[i_con][i_v, j_v] = d_i.dot(G @ d_j)
 
     @qd.func

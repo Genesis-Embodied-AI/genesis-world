@@ -3575,8 +3575,8 @@ def func_contact_overlap_axes(
                             gap_x, gap_y = corner[0] - polygons[8 * i_g, 0], corner[1] - polygons[8 * i_g, 1]
                             is_distinct = is_distinct and gap_x**2 + gap_y**2 > coincidence_tol**2
                     if is_distinct:
-                        for i_3 in qd.static(range(3)):
-                            polygons[8 * i_g + n_points, i_3] = corner[i_3]
+                        for k in qd.static(range(3)):
+                            polygons[8 * i_g + n_points, k] = corner[k]
                         polygons_size[i_g] = n_points + 1
                 else:
                     i_v0 = 8 * i_g + i_edge
@@ -3598,10 +3598,10 @@ def func_contact_overlap_axes(
                         if is_local:
                             for i_v_ in range(n_points - i_edge - 1):
                                 i_v = 8 * i_g + n_points - i_v_
-                                for i_3 in qd.static(range(3)):
-                                    polygons[i_v, i_3] = polygons[i_v - 1, i_3]
-                            for i_3 in qd.static(range(3)):
-                                polygons[8 * i_g + i_edge + 1, i_3] = corner[i_3]
+                                for k in qd.static(range(3)):
+                                    polygons[i_v, k] = polygons[i_v - 1, k]
+                            for k in qd.static(range(3)):
+                                polygons[8 * i_g + i_edge + 1, k] = corner[k]
                             polygons_size[i_g] = n_points + 1
                             edges_lower = edges_settled[i_g] & ((1 << i_edge) - 1)
                             edges_upper = (edges_settled[i_g] >> (i_edge + 1)) << (i_edge + 2)
@@ -3651,20 +3651,20 @@ def func_contact_overlap_axes(
                                         i_v_ = j_v_
                                         for _ in range(n_points // n_cycles - 1):
                                             i_v_next_ = (i_v_ + i_v_start_) % n_points
-                                            for i_3 in qd.static(range(3)):
-                                                polygons[8 * i_g + i_v_, i_3] = polygons[8 * i_g + i_v_next_, i_3]
+                                            for k in qd.static(range(3)):
+                                                polygons[8 * i_g + i_v_, k] = polygons[8 * i_g + i_v_next_, k]
                                             i_v_ = i_v_next_
-                                        for i_3 in qd.static(range(3)):
-                                            polygons[8 * i_g + i_v_, i_3] = corner_cycle[i_3]
-                                for i_3 in qd.static(range(3)):
-                                    polygons[8 * i_g + n_kept, i_3] = corner[i_3]
+                                        for k in qd.static(range(3)):
+                                            polygons[8 * i_g + i_v_, k] = corner_cycle[k]
+                                for k in qd.static(range(3)):
+                                    polygons[8 * i_g + n_kept, k] = corner[k]
                                 polygons_size[i_g] = n_kept + 1
                                 edges_settled[i_g] = edges_settled_next
                             else:
                                 # Roundoff can split nearly collinear visible edges into several chains. Rebuild the
                                 # hull to restore convex vertex order before clipping.
-                                for i_3 in qd.static(range(3)):
-                                    polygons[8 * i_g + n_points, i_3] = corner[i_3]
+                                for k in qd.static(range(3)):
+                                    polygons[8 * i_g + n_points, k] = corner[k]
                                 n_points += 1
                                 i_v_min_ = 0
                                 for j_v_ in range(1, n_points):
@@ -3676,10 +3676,10 @@ def func_contact_overlap_axes(
                                     )
                                     if is_before:
                                         i_v_min_ = j_v_
-                                for i_3 in qd.static(range(3)):
-                                    coordinate = polygons[8 * i_g, i_3]
-                                    polygons[8 * i_g, i_3] = polygons[8 * i_g + i_v_min_, i_3]
-                                    polygons[8 * i_g + i_v_min_, i_3] = coordinate
+                                for k in qd.static(range(3)):
+                                    coordinate = polygons[8 * i_g, k]
+                                    polygons[8 * i_g, k] = polygons[8 * i_g + i_v_min_, k]
+                                    polygons[8 * i_g + i_v_min_, k] = coordinate
                                 n_hull = 0
                                 is_closed = False
                                 for i_v_ in range(n_points):
@@ -3703,10 +3703,10 @@ def func_contact_overlap_axes(
                                                 i_v_next_ = j_v_
                                         is_closed = i_v_next_ == 0
                                         if not is_closed:
-                                            for i_3 in qd.static(range(3)):
-                                                coordinate = polygons[8 * i_g + n_hull, i_3]
-                                                polygons[8 * i_g + n_hull, i_3] = polygons[8 * i_g + i_v_next_, i_3]
-                                                polygons[8 * i_g + i_v_next_, i_3] = coordinate
+                                            for k in qd.static(range(3)):
+                                                coordinate = polygons[8 * i_g + n_hull, k]
+                                                polygons[8 * i_g + n_hull, k] = polygons[8 * i_g + i_v_next_, k]
+                                                polygons[8 * i_g + i_v_next_, k] = coordinate
                                 polygons_size[i_g] = n_hull
                                 edges_settled[i_g] = 0
                     else:
@@ -3732,8 +3732,8 @@ def func_contact_overlap_axes(
                 plane_normal[0] += (polygons[i_v0, 1] - polygons[i_v1, 1]) * (polygons[i_v0, 2] + polygons[i_v1, 2])
                 plane_normal[1] += (polygons[i_v0, 2] - polygons[i_v1, 2]) * (polygons[i_v0, 0] + polygons[i_v1, 0])
                 plane_normal[2] += (polygons[i_v0, 0] - polygons[i_v1, 0]) * (polygons[i_v0, 1] + polygons[i_v1, 1])
-                for i_3 in qd.static(range(3)):
-                    centroid[i_3] += polygons[i_v0, i_3] / n_points
+                for k in qd.static(range(3)):
+                    centroid[k] += polygons[i_v0, k] / n_points
             gradient = qd.Vector.zero(gs.qd_float, 2)
             if qd.abs(plane_normal[2]) > EPS * plane_normal.norm():
                 gradient = -qd.Vector([plane_normal[0], plane_normal[1]]) / plane_normal[2]
@@ -3913,8 +3913,8 @@ def func_contact_overlap_axes(
                     axis = gu.qd_normalize(
                         normal.cross(deepening_direction[0] * axis_0 + deepening_direction[1] * axis_1), EPS
                     )
-        for i_3 in qd.static(range(3)):
-            axes[i_t, i_3] = axis[i_3]
+        for k in qd.static(range(3)):
+            axes[i_t, k] = axis[k]
     return axes, overlap_merge_tol
 
 
@@ -4857,9 +4857,9 @@ def _func_multicontact_detect(
                             dyn_info,
                             rigid_config,
                         )
-                        for i_3 in qd.static(range(3)):
-                            contact_pos_local[n_contacts, i_3] = manifold_pos[i_3]
-                            normal_local[n_contacts, i_3] = manifold_normal[i_3]
+                        for k in qd.static(range(3)):
+                            contact_pos_local[n_contacts, k] = manifold_pos[k]
+                            normal_local[n_contacts, k] = manifold_normal[k]
                         penetration_local[n_contacts, 0] = manifold_penetration
                         n_contacts = n_contacts + 1
                     contact_pos, penetration = func_apply_smooth_refinement(
@@ -4947,9 +4947,9 @@ def _func_multicontact_detect(
                     EPS,
                 )
                 if is_contact_kept:
-                    for i_3 in qd.static(range(3)):
-                        contact_pos_local[n_contacts, i_3] = slot_pos[i_3]
-                        normal_local[n_contacts, i_3] = slot_normal[i_3]
+                    for k in qd.static(range(3)):
+                        contact_pos_local[n_contacts, k] = slot_pos[k]
+                        normal_local[n_contacts, k] = slot_normal[k]
                     penetration_local[n_contacts, 0] = slot_penetration
                     n_contacts = n_contacts + 1
         elif not is_slot_written:
@@ -5171,9 +5171,9 @@ def _func_multicontact_gather(
                 EPS,
             )
             if is_contact_kept:
-                for i_3 in qd.static(range(3)):
-                    contact_pos_local[n_contacts, i_3] = contact_pos[i_3]
-                    normal_local[n_contacts, i_3] = normal[i_3]
+                for k in qd.static(range(3)):
+                    contact_pos_local[n_contacts, k] = contact_pos[k]
+                    normal_local[n_contacts, k] = normal[k]
                 penetration_local[n_contacts, 0] = penetration
                 n_contacts = n_contacts + 1
 
@@ -5316,13 +5316,13 @@ def func_narrowphase_multicontact(
                             for i_t in range(N_PERTURBATIONS):
                                 axis = qd.Vector([overlap_axes[i_t, 0], overlap_axes[i_t, 1], overlap_axes[i_t, 2]])
                                 if axis.norm_sqr() > 0.0:
-                                    for i_3 in qd.static(range(3)):
-                                        sh_aim_axes[i_lane // n_units, n_aims, i_3] = axis[i_3]
+                                    for k in qd.static(range(3)):
+                                        sh_aim_axes[i_lane // n_units, n_aims, k] = axis[k]
                                     n_aims += 1
                             sh_n_aims[i_lane // n_units] = n_aims
                             for i_t in range(n_aims, N_PERTURBATIONS):
-                                for i_3 in qd.static(range(3)):
-                                    sh_aim_axes[i_lane // n_units, i_t, i_3] = 0.0
+                                for k in qd.static(range(3)):
+                                    sh_aim_axes[i_lane // n_units, i_t, k] = 0.0
                 else:
                     # The first stage stores contact 0, which marks the slot of the MPR seed and detects the contact the
                     # GJK pairs left to it. The last one runs the perturbed detections of the unit, all of them on a
@@ -5358,8 +5358,8 @@ def func_narrowphase_multicontact(
                         ):
                             if i_stage == 2 and is_contact0_known:
                                 for i_t in qd.static(range(4)):
-                                    for i_3 in qd.static(range(3)):
-                                        overlap_axes[i_t, i_3] = sh_aim_axes[i_lane // n_units, i_t, i_3]
+                                    for k in qd.static(range(3)):
+                                        overlap_axes[i_t, k] = sh_aim_axes[i_lane // n_units, i_t, k]
                         _func_multicontact_detect(
                             i_tid,
                             i_work,

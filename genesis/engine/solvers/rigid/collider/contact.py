@@ -1074,7 +1074,7 @@ def func_contact_is_after(i_b: int, i_x: int, i_y: int, collider_state: Collider
     """
     # Sort key of each contact, compared lexicographically, in two stages read one after the other
     keys = qd.Matrix.zero(gs.qd_float, 2, 3)
-    for k, i_c in qd.static(enumerate((i_x, i_y))):
+    for i_side, i_c in qd.static(enumerate((i_x, i_y))):
         key = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(order == CONTACT_ORDER.LINK_PAIR):
             i_la = collider_state.contact_data.link_a[i_c, i_b]
@@ -1090,33 +1090,33 @@ def func_contact_is_after(i_b: int, i_x: int, i_y: int, collider_state: Collider
                 collider_state.contact_proj_v[i_c, i_b],
                 i_c,
             )
-        for i_3 in qd.static(range(3)):
-            keys[k, i_3] = key[i_3]
+        for k in qd.static(range(3)):
+            keys[i_side, k] = key[k]
     is_after = False
     is_tied = True
-    for i_3 in qd.static(range(3)):
+    for k in qd.static(range(3)):
         if is_tied:
-            if keys[0, i_3] > keys[1, i_3]:
+            if keys[0, k] > keys[1, k]:
                 is_after = True
                 is_tied = False
-            elif keys[0, i_3] < keys[1, i_3]:
+            elif keys[0, k] < keys[1, k]:
                 is_tied = False
     if qd.static(order == CONTACT_ORDER.INTRINSIC):
         if is_tied:
             keys_tail = qd.Matrix.zero(gs.qd_float, 2, 7)
-            for k, i_c in qd.static(enumerate((i_x, i_y))):
+            for i_side, i_c in qd.static(enumerate((i_x, i_y))):
                 pos = collider_state.contact_data.pos[i_c, i_b]
                 normal = collider_state.contact_data.normal[i_c, i_b]
-                keys_tail[k, 0] = collider_state.contact_data.penetration[i_c, i_b]
-                for i_3 in qd.static(range(3)):
-                    keys_tail[k, 1 + i_3] = pos[i_3]
-                    keys_tail[k, 4 + i_3] = normal[i_3]
-            for i_7 in qd.static(range(7)):
+                keys_tail[i_side, 0] = collider_state.contact_data.penetration[i_c, i_b]
+                for k in qd.static(range(3)):
+                    keys_tail[i_side, 1 + k] = pos[k]
+                    keys_tail[i_side, 4 + k] = normal[k]
+            for k in qd.static(range(7)):
                 if is_tied:
-                    if keys_tail[0, i_7] > keys_tail[1, i_7]:
+                    if keys_tail[0, k] > keys_tail[1, k]:
                         is_after = True
                         is_tied = False
-                    elif keys_tail[0, i_7] < keys_tail[1, i_7]:
+                    elif keys_tail[0, k] < keys_tail[1, k]:
                         is_tied = False
     return is_after
 
@@ -2057,9 +2057,9 @@ def func_clamp_prune_contacts_coop(
 
                             mean_normal = qd.Vector.zero(gs.qd_float, 3)
                             centroid = qd.Vector.zero(gs.qd_float, 3)
-                            for i_3 in qd.static(range(3)):
-                                mean_normal[i_3] = su.qd_block_sum(mean_normal_l[i_3])
-                                centroid[i_3] = su.qd_block_sum(centroid_l[i_3])
+                            for k in qd.static(range(3)):
+                                mean_normal[k] = su.qd_block_sum(mean_normal_l[k])
+                                centroid[k] = su.qd_block_sum(centroid_l[k])
 
                             # Every lane holds the sums lane 0 does (see qd_block_sum in utils/simt.py), so the
                             # post-reduce math runs on all 32 lanes and agrees bit for bit across them.

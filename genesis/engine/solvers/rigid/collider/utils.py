@@ -169,20 +169,27 @@ def func_is_geom_boxes_overlap(
             qd.abs(R_ab.transpose() @ offset) <= extent_b + margin
         ).all()
 
-        # The axes crossing axis i_3 of box a with axis j_3 of box b, which lie in the plane of the other axes i_31 and
-        # i_32 of box a and project box b on its other axes j_31 and j_32. They stay unnormalized: the margin grows
-        # relative to both projections as the edges turn parallel, which only keeps more pairs.
-        for i_3 in qd.static(range(3)):
-            i_31, i_32 = qd.static((i_3 + 1) % 3, (i_3 + 2) % 3)
-            for j_3 in qd.static(range(3)):
-                j_31, j_32 = qd.static((j_3 + 1) % 3, (j_3 + 2) % 3)
+        # The axes crossing axis i_axis of box a with axis j_axis of box b, which lie in the plane of the other axes
+        # i_axis_next and i_axis_prev of box a and project box b on its other axes j_axis_next and j_axis_prev. They
+        # stay unnormalized: the margin grows relative to both projections as the edges turn parallel, which only keeps
+        # more pairs.
+        for i_axis in qd.static(range(3)):
+            i_axis_next, i_axis_prev = qd.static((i_axis + 1) % 3, (i_axis + 2) % 3)
+            for j_axis in qd.static(range(3)):
+                j_axis_next, j_axis_prev = qd.static((j_axis + 1) % 3, (j_axis + 2) % 3)
                 extent = (
-                    half_a[i_31] * R_ab_abs[i_32, j_3]
-                    + half_a[i_32] * R_ab_abs[i_31, j_3]
-                    + half_b[j_31] * R_ab_abs[i_3, j_32]
-                    + half_b[j_32] * R_ab_abs[i_3, j_31]
+                    half_a[i_axis_next] * R_ab_abs[i_axis_prev, j_axis]
+                    + half_a[i_axis_prev] * R_ab_abs[i_axis_next, j_axis]
+                    + half_b[j_axis_next] * R_ab_abs[i_axis, j_axis_prev]
+                    + half_b[j_axis_prev] * R_ab_abs[i_axis, j_axis_next]
                 )
-                if qd.abs(offset[i_32] * R_ab[i_31, j_3] - offset[i_31] * R_ab[i_32, j_3]) > extent + margin:
+                if (
+                    qd.abs(
+                        offset[i_axis_prev] * R_ab[i_axis_next, j_axis]
+                        - offset[i_axis_next] * R_ab[i_axis_prev, j_axis]
+                    )
+                    > extent + margin
+                ):
                     is_overlapping = False
     return is_overlapping
 

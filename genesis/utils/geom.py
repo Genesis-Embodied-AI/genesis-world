@@ -819,11 +819,11 @@ def joint_equality_residual(pos: float, diff: float, eq_data: qd.types.vector(18
     polynomial at 'diff', the opposite of the Jacobian entry of the second joint.
     """
     deriv = gs.qd_float(0.0)
-    for i_5 in qd.static(range(5)):
-        diff_power = diff**i_5
-        pos = pos - diff_power * eq_data[i_5]
-        if qd.static(i_5 < 4):
-            deriv = deriv + eq_data[i_5 + 1] * diff_power * (i_5 + 1)
+    for k in qd.static(range(5)):
+        diff_power = diff**k
+        pos = pos - diff_power * eq_data[k]
+        if qd.static(k < 4):
+            deriv = deriv + eq_data[k + 1] * diff_power * (k + 1)
     return pos, deriv
 
 

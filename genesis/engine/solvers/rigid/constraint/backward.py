@@ -891,20 +891,20 @@ def kernel_manual_add_equality_constraints_bw(
                 # ----------------------------------------------------------
                 # CONNECT: 3 rows pin global_anchor1 == global_anchor2.
                 #
-                # Forward recap (per row i_3 in {0,1,2}):
+                # Forward recap (per row, along axis i_axis in {0,1,2}):
                 #   ga1 = trans(dyn_state.links.pos[link1], dyn_state.links.quat[link1]) * eq_data[0:3]
                 #   ga2 = trans(dyn_state.links.pos[link2], dyn_state.links.quat[link2]) * eq_data[3:6]
                 #   For each link in (link1, link2) chain, for each dof on that link:
                 #       t_pos = ga_link - root_COM[i_l]
                 #       vel_motion = cdof_vel - t_pos x cdof_ang
-                #       jac_i3 = sign * vel_motion[i_3]   (sign = +1 for link1, -1 for link2)
-                #       jac[i_row, i_d] += jac_i3
-                #       jac_qvel       += jac_i3 * vel[i_d]
+                #       jac_axis = sign * vel_motion[i_axis]   (sign = +1 for link1, -1 for link2)
+                #       jac[i_row, i_d] += jac_axis
+                #       jac_qvel       += jac_axis * vel[i_d]
                 #   pos_diff   = ga1 - ga2
                 #   penetration = ||pos_diff||
-                #   imp, aref = imp_aref(sol_params, -penetration, jac_qvel, pos_diff[i_3])
-                #       aref = -b * jac_qvel - k * imp * pos_diff[i_3]
-                #   stored aref[i_row] = aref - jdotv[i_3], jdotv = jdotv1 - jdotv2 (func_equality_jdotv)
+                #   imp, aref = imp_aref(sol_params, -penetration, jac_qvel, pos_diff[i_axis])
+                #       aref = -b * jac_qvel - k * imp * pos_diff[i_axis]
+                #   stored aref[i_row] = aref - jdotv[i_axis], jdotv = jdotv1 - jdotv2 (func_equality_jdotv)
                 #   diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
                 # ----------------------------------------------------------
                 i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
@@ -942,7 +942,7 @@ def kernel_manual_add_equality_constraints_bw(
                 diag = qd.max(diag_raw, EPS)
 
                 # All 3 rows share imp / penetration / pos_diff. Per-row partials
-                # only differ in which axis pos_diff[i_3] is used as ref_arg.
+                # only differ in which axis pos_diff[i_axis] is used as ref_arg.
                 d_diag_d_imp = gs.qd_float(0.0)
                 if diag_raw > EPS:
                     d_diag_d_imp = -invweight / (imp * imp)
@@ -952,11 +952,11 @@ def kernel_manual_add_equality_constraints_bw(
                 # dyn_state.links.{pos,quat} only once per anchor.
                 g_ga1 = gs.qd_vec3(0.0, 0.0, 0.0)
                 g_ga2 = gs.qd_vec3(0.0, 0.0, 0.0)
-                # The stored rows are aref - jdotv[i_3] (see func_equality_links in solver.py); collect the bias
+                # The stored rows are aref - jdotv[i_axis] (see func_equality_links in solver.py); collect the bias
                 # gradient per row and reverse it through both chains after the row loop.
                 g_jdotv = gs.qd_vec3(0.0, 0.0, 0.0)
 
-                for i_3 in range(3):
+                for i_axis in range(3):
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
 
@@ -964,9 +964,9 @@ def kernel_manual_add_equality_constraints_bw(
                     g_efc_D = constraint_state.dL_defc_D[i_row, i_b]
 
                     d_aref_d_jac_qvel = -b_coef
-                    d_aref_d_pos_diff_i3_direct = -k_coef * imp
-                    d_aref_d_imp = -k_coef * pos_diff[i_3]
-                    g_jdotv[i_3] = -g_aref
+                    d_aref_d_pos_diff_axis_direct = -k_coef * imp
+                    d_aref_d_imp = -k_coef * pos_diff[i_axis]
+                    g_jdotv[i_axis] = -g_aref
 
                     dL_d_imp = g_aref * d_aref_d_imp + g_efc_D * d_efc_D_d_imp
                     dL_d_jac_qvel = g_aref * d_aref_d_jac_qvel
@@ -977,9 +977,9 @@ def kernel_manual_add_equality_constraints_bw(
                         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         dyn_state.dofs.vel.grad[i_d, i_b] += dL_d_jac_qvel * constraint_state.jac[i_row, i_d, i_b]
 
-                    # dL/d_pos_diff: (a) direct axis-i_3 term, (b) via penetration / imp.
+                    # dL/d_pos_diff: (a) direct term along i_axis, (b) via penetration / imp.
                     g_pos_diff = gs.qd_vec3(0.0, 0.0, 0.0)
-                    g_pos_diff[i_3] = g_aref * d_aref_d_pos_diff_i3_direct
+                    g_pos_diff[i_axis] = g_aref * d_aref_d_pos_diff_axis_direct
                     if penetration > EPS:
                         coef_pen = dL_d_imp * d_imp_d_imp_x / (width * penetration)
                         for j in qd.static(range(3)):
@@ -1006,16 +1006,16 @@ def kernel_manual_add_equality_constraints_bw(
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
                                 t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
-                                # jac_i3 = sign * vel_motion[i_3]
+                                # jac_axis = sign * vel_motion[i_axis]
                                 # upstream: dL_djac[i_row, i_d] + dL_d_jac_qvel * vel[i_d]
-                                g_jac_i3 = (
+                                g_jac_axis = (
                                     constraint_state.dL_djac[i_row, i_d, i_b]
                                     + dL_d_jac_qvel * dyn_state.dofs.vel[i_d, i_b]
                                 )
 
-                                # dL/d_vel_motion (only component i_3)
+                                # dL/d_vel_motion (only component i_axis)
                                 g_vm = gs.qd_vec3(0.0, 0.0, 0.0)
-                                g_vm[i_3] = g_jac_i3 * sign
+                                g_vm[i_axis] = g_jac_axis * sign
 
                                 # vel_motion = cdof_vel - t_pos x cdof_ang
                                 dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
@@ -1061,13 +1061,13 @@ def kernel_manual_add_equality_constraints_bw(
                 #   rot_error  = error_quat.xyz * torquescale
                 #   all_error  = (pos_error, rot_error);  pos_imp = ||all_error||
                 #
-                # Position rows (i_3 = 0..2): same chain structure as CONNECT
-                # with invweight[0]; ref_arg = pos_error[i_3].
-                # Orientation rows (i_3 = 0..2): jac_phase1 = sign * cdof_ang[i_d]
+                # Position rows (i_axis = 0..2): same chain structure as CONNECT
+                # with invweight[0]; ref_arg = pos_error[i_axis].
+                # Orientation rows (i_axis = 0..2): jac_phase1 = sign * cdof_ang[i_d]
                 # then quat post-process
                 #   quat2_d = qd_quat_mul_axis(inv_q2, jac_phase1[i_d])
                 #   quat3_d = qd_quat_mul(quat2_d, q)
-                #   jac[i_row+3+i_3, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
+                #   jac[i_row+3+i_axis, i_d] = 0.5 * torquescale * quat3_d[i_axis+1]
                 # ----------------------------------------------------------
                 i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
                 i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
@@ -1149,15 +1149,15 @@ def kernel_manual_add_equality_constraints_bw(
                 dL_d_imp_total = gs.qd_float(0.0)
                 # Per-row jac_qvel grad (for the orientation chain walk below).
                 dL_d_jac_qvel_orient = gs.qd_vec3(0.0, 0.0, 0.0)
-                # The stored position rows are aref - jdotv[i_3] and the rotation rows carry the rotational bias
-                # 0.5 * (t1 + t2 + t3)[i_3 + 1] * torquescale (see func_equality_links in solver.py); collect both
+                # The stored position rows are aref - jdotv[i_axis] and the rotation rows carry the rotational bias
+                # 0.5 * (t1 + t2 + t3)[i_axis + 1] * torquescale (see func_equality_links in solver.py); collect both
                 # bias gradients per row and reverse them after the row loops.
                 g_jdotv = gs.qd_vec3(0.0, 0.0, 0.0)
                 g_t_quat = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
 
                 # ---- Position rows (3) -- mirrors CONNECT structure ----
                 i_row_rotation_start = i_row_next + 3  # rotation rows start here
-                for i_3 in range(3):
+                for i_axis in range(3):
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
 
@@ -1166,12 +1166,12 @@ def kernel_manual_add_equality_constraints_bw(
 
                     d_aref_d_jac_qvel = -b_coef
                     d_aref_d_ref_direct = -k_coef * imp
-                    d_aref_d_imp = -k_coef * pos_error[i_3]
-                    g_jdotv[i_3] = -g_aref
+                    d_aref_d_imp = -k_coef * pos_error[i_axis]
+                    g_jdotv[i_axis] = -g_aref
 
                     dL_d_imp_total = dL_d_imp_total + g_aref * d_aref_d_imp + g_efc_D * d_efc_D_d_imp_pos
                     dL_d_jac_qvel = g_aref * d_aref_d_jac_qvel
-                    # Direct ref-axis contribution (pos_error[i_3]):
+                    # Direct ref-axis contribution (pos_error[i_axis]):
                     g_pos_error_direct = g_aref * d_aref_d_ref_direct
 
                     # d(jac_qvel)/d(vel[i_d]) over the forward-recorded dof support (see the contact reverse
@@ -1200,13 +1200,13 @@ def kernel_manual_add_equality_constraints_bw(
                                 cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
                                 t_pos = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
-                                g_jac_i3 = (
+                                g_jac_axis = (
                                     constraint_state.dL_djac[i_row, i_d, i_b]
                                     + dL_d_jac_qvel * dyn_state.dofs.vel[i_d, i_b]
                                 )
 
                                 g_vm = gs.qd_vec3(0.0, 0.0, 0.0)
-                                g_vm[i_3] = g_jac_i3 * sign
+                                g_vm[i_axis] = g_jac_axis * sign
 
                                 dyn_state.dofs.cdof_vel.grad[i_d, i_b] += g_vm
                                 dyn_state.dofs.cdof_ang.grad[i_d, i_b] += t_pos.cross(g_vm)
@@ -1220,8 +1220,8 @@ def kernel_manual_add_equality_constraints_bw(
                             i_l = dyn_info.links.parent_idx[I_l]
 
                     # pos_error = ga1 - ga2 => direct g splits to g_ga1, g_ga2 oppositely.
-                    g_ga1[i_3] = g_ga1[i_3] + g_pos_error_direct
-                    g_ga2[i_3] = g_ga2[i_3] - g_pos_error_direct
+                    g_ga1[i_axis] = g_ga1[i_axis] + g_pos_error_direct
+                    g_ga2[i_axis] = g_ga2[i_axis] - g_pos_error_direct
                     g_ga1 = g_ga1 + g_anchor1_row
                     g_ga2 = g_ga2 + g_anchor2_row
 
@@ -1230,8 +1230,8 @@ def kernel_manual_add_equality_constraints_bw(
                 g_ga2 = g_ga2 + func_equality_jdotv_bw(i_b, i_l2, ga2, -g_jdotv, dyn_state, dyn_info, rigid_config)
 
                 # ---- Orientation rows (3) ----
-                # Direct contributions: rot_error[i_3] via ref, dL_d_imp via imp.
-                for i_3 in range(3):
+                # Direct contributions: rot_error[i_axis] via ref, dL_d_imp via imp.
+                for i_axis in range(3):
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
                     g_aref = constraint_state.dL_daref[i_row, i_b]
@@ -1239,21 +1239,21 @@ def kernel_manual_add_equality_constraints_bw(
 
                     d_aref_d_jac_qvel = -b_coef
                     d_aref_d_ref_direct = -k_coef * imp
-                    d_aref_d_imp = -k_coef * rot_error[i_3]
-                    # Rotational bias: stored aref = aref - 0.5 * (t1 + t2 + t3)[i_3 + 1] * torquescale, the same
+                    d_aref_d_imp = -k_coef * rot_error[i_axis]
+                    # Rotational bias: stored aref = aref - 0.5 * (t1 + t2 + t3)[i_axis + 1] * torquescale, the same
                     # upstream gradient reaching each of t1 / t2 / t3.
-                    g_t_quat[i_3 + 1] = -0.5 * torquescale * g_aref
+                    g_t_quat[i_axis + 1] = -0.5 * torquescale * g_aref
 
                     dL_d_imp_total = dL_d_imp_total + g_aref * d_aref_d_imp + g_efc_D * d_efc_D_d_imp_rot
-                    dL_d_jac_qvel_orient[i_3] = g_aref * d_aref_d_jac_qvel
-                    g_rot_error[i_3] = g_rot_error[i_3] + g_aref * d_aref_d_ref_direct
+                    dL_d_jac_qvel_orient[i_axis] = g_aref * d_aref_d_jac_qvel
+                    g_rot_error[i_axis] = g_rot_error[i_axis] + g_aref * d_aref_d_ref_direct
 
                     # d(jac_qvel)/d(vel[i_d]) over the forward-recorded dof support (see the contact reverse
                     # above for why the chain walk cannot accumulate this).
                     for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                         i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                         dyn_state.dofs.vel.grad[i_d, i_b] += (
-                            dL_d_jac_qvel_orient[i_3] * constraint_state.jac[i_row, i_d, i_b]
+                            dL_d_jac_qvel_orient[i_axis] * constraint_state.jac[i_row, i_d, i_b]
                         )
 
                 # Orientation chain walk: per i_d on chain, build g_quat3_d from
@@ -1274,14 +1274,14 @@ def kernel_manual_add_equality_constraints_bw(
 
                             # Build g_quat3_d (only xyz components feed jac).
                             g_quat3_d = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
-                            for i_3 in qd.static(range(3)):
-                                j_row = i_row_rotation_start + i_3
+                            for j_row_ in qd.static(range(3)):
+                                j_row = i_row_rotation_start + j_row_
                                 gjac = (
                                     constraint_state.dL_djac[j_row, i_d, i_b]
-                                    + dL_d_jac_qvel_orient[i_3] * dyn_state.dofs.vel[i_d, i_b]
+                                    + dL_d_jac_qvel_orient[j_row_] * dyn_state.dofs.vel[i_d, i_b]
                                 )
-                                # jac[j_row, i_d] = 0.5 * torquescale * quat3_d[i_3+1]
-                                g_quat3_d[i_3 + 1] = g_quat3_d[i_3 + 1] + gjac * 0.5 * torquescale
+                                # jac[j_row, i_d] = 0.5 * torquescale * quat3_d[j_row_+1]
+                                g_quat3_d[j_row_ + 1] = g_quat3_d[j_row_ + 1] + gjac * 0.5 * torquescale
 
                             # Replay quat3_d, quat2_d, jac_diff_r_d
                             cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
