@@ -1,0 +1,19 @@
+.github/workflows/guidelines_bot.yml
+  s_51dd9e4cc12473::t_dd5c7d7b79c394 187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "98edf14f4275ae1a80f85231002afb3df27101fc",
+  "prompts": {},
+  "sessions": {
+    "s_51dd9e4cc12473": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "51779bce-9c6a-4832-b375-67a58052e204",
+        "model": "unknown"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
