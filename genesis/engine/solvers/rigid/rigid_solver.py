@@ -3108,33 +3108,42 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         return aabb[0] if self.n_envs == 0 else aabb
 
-    @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
-        values = torch.as_tensor(values, dtype=gs.tc_float, device=gs.device)
+        values_t = torch.as_tensor(values)
         if name == "friction":
-            if not ((values >= 1e-2) & (values <= 5.0)).all():
+            if not ((values_t >= 1e-2) & (values_t <= 5.0)).all():
                 gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
-            field = self.dyn_info.geoms.friction
-        elif name == "friction_torsional":
-            if not ((values >= 0.0) & torch.isfinite(values)).all():
-                gs.raise_exception("`friction_torsional` must be non-negative.")
-            field = self.dyn_info.geoms.friction_torsional
-        elif name == "friction_rolling":
-            if not ((values >= 0.0) & torch.isfinite(values)).all():
-                gs.raise_exception("`friction_rolling` must be non-negative.")
-            field = self.dyn_info.geoms.friction_rolling
+        elif name in ("friction_torsional", "friction_rolling"):
+            if not ((values_t >= 0.0) & torch.isfinite(values_t)).all():
+                gs.raise_exception(f"`{name}` must be non-negative.")
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
 
         if self.n_geoms == 0:
             return
+        if isinstance(geoms_idx, slice) and not range(*geoms_idx.indices(self.n_geoms)):
+            return
+        if isinstance(geoms_idx, (list, tuple, range)) and len(geoms_idx) == 0:
+            return
+        if isinstance(geoms_idx, np.ndarray) and geoms_idx.size == 0:
+            return
+        if isinstance(geoms_idx, torch.Tensor) and geoms_idx.numel() == 0:
+            return
+
+        self._write_geoms_friction(values, geoms_idx, name)
+
+    @mutates
+    def _write_geoms_friction(self, values, geoms_idx, name):
+        if name == "friction":
+            field = self.dyn_info.geoms.friction
+        elif name == "friction_torsional":
+            field = self.dyn_info.geoms.friction_torsional
+        else:
+            field = self.dyn_info.geoms.friction_rolling
 
         if gs.use_zerocopy:
             data = qd_to_torch(field, copy=False)
-            mask = indices_to_mask(geoms_idx)
-            if data[mask].numel() == 0:
-                return
-            assign_indexed_tensor(data, mask, values)
+            assign_indexed_tensor(data, indices_to_mask(geoms_idx), values)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
