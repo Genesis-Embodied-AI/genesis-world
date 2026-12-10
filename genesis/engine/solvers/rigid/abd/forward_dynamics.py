@@ -1208,13 +1208,13 @@ def func_solve_mass_block(
     # Step 1: Solve w st. L^T @ w = y
     for i_d_ in range(n_dofs):
         i_d = i_d_end - i_d_ - 1
-        val = out[i_d, i_b]
+        x_i = out[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            out[j_d, i_b] = out[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * val
+            out[j_d, i_b] = out[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
     # Step 2: z = D^{-1} w
     for i_d in range(i_d_start, i_d_end):
@@ -1222,14 +1222,14 @@ def func_solve_mass_block(
 
     # Step 3: Solve x st. L @ x = z
     for i_d in range(i_d_start, i_d_end):
-        curr_out = out[i_d, i_b]
+        x_i = out[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            curr_out = curr_out - rigid_info.mass_mat_L[i_d, j_d, i_b] * out[j_d, i_b]
-        out[i_d, i_b] = curr_out
+            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * out[j_d, i_b]
+        out[i_d, i_b] = x_i
 
 
 @qd.func
