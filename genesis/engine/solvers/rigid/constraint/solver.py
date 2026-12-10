@@ -184,7 +184,7 @@ class ConstraintSolver:
             links_chain_n_dofs += np.where(has_ancestor, links_n_dofs[links_ancestor_idx], 0)
             links_ancestor_idx = np.where(has_ancestor, links_parent_idx[links_ancestor_idx], -1)
         # One update slot per fused update of the per-island factor, one for the whole-env factor of a single island
-        nt_vec_n_slots = config.hessian_rank_update_batch if self.sparse_solve or not config.is_single_island else 1
+        nt_vec_n_slots = config.hessian_rank_update_k if self.sparse_solve or not config.is_single_island else 1
         n_tile_classes = len(island_tile_caps(config.island_tile_cap_first, config.island_tile_cap_last))
         # A CPU thread, like serialized execution, runs its environments one after the other
         is_env_by_env = config.backend == gs.cpu or config.para_level < gs.PARA_LEVEL.ALL
@@ -3869,7 +3869,7 @@ def func_apply_staged_rank_updates_island(
     """Apply n_u staged rank-1 updates/downdates to the island's Cholesky block of L, in place in nt_H, fused into a
     single column sweep.
 
-    The caller stages each update's working vector into nt_vec (slot-minor [i_d * hessian_rank_update_batch + i_u]) and
+    The caller stages each update's working vector into nt_vec (slot-minor [i_d * hessian_rank_update_k + i_u]) and
     its sign (+1 update, -1 downdate) into signs, with i_d_local_start the smallest island-local support row across the
     staged vectors. This sweep is agnostic to the source: batched per-constraint J^T D J rows (one rank-1 each) or a
     contact's coupled second-order-cone block (staged as its block factor's columns). A rank-1 rotation at column
@@ -3890,16 +3890,16 @@ def func_apply_staged_rank_updates_island(
     is_degenerated = False
     for i_d_local in range(i_d_local_start, n):
         i_d = constraint_state.island.dofs_idx[i_d_start + i_d_local, i_b]
-        i_u_start = i_d * rigid_config.hessian_rank_update_batch
+        i_u_start = i_d * rigid_config.hessian_rank_update_k
         # Diagonal phase: chain each update's rotation parameters through Lkk, in batch order (the same value each
         # update would read had the previous ones fully completed - column-local state only).
-        cs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
-        ss = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
-        cinvs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
-        is_rotated = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_batch)
+        cs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_k)
+        ss = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_k)
+        cinvs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_k)
+        is_rotated = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_k)
         is_any_rotated = False
         Lkk = constraint_state.nt_H[i_b, i_d, i_d]
-        for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
+        for i_u in qd.static(range(rigid_config.hessian_rank_update_k)):
             if i_u < n_u and not is_degenerated:
                 vk = constraint_state.nt_vec[i_u_start + i_u, i_b]
                 if qd.abs(vk) > EPS * Lkk:
@@ -3930,15 +3930,15 @@ def func_apply_staged_rank_updates_island(
                     is_coupled = constraint_state.island.dof_env_start_local[i_d_start + j_d_local, i_b] <= i_d_local
                 if is_coupled:
                     j_d = constraint_state.island.dofs_idx[i_d_start + j_d_local, i_b]
-                    j_u_start = j_d * rigid_config.hessian_rank_update_batch
+                    j_u_start = j_d * rigid_config.hessian_rank_update_k
                     Lj = constraint_state.nt_H[i_b, j_d, i_d]
-                    for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
+                    for i_u in qd.static(range(rigid_config.hessian_rank_update_k)):
                         if is_rotated[i_u] == 1:
                             vj = constraint_state.nt_vec[j_u_start + i_u, i_b]
                             Lj = (Lj + signs[i_u] * ss[i_u] * vj) * cinvs[i_u]
                             constraint_state.nt_vec[j_u_start + i_u, i_b] = cs[i_u] * vj - ss[i_u] * Lj
                     constraint_state.nt_H[i_b, j_d, i_d] = Lj
-        for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
+        for i_u in qd.static(range(rigid_config.hessian_rank_update_k)):
             if is_rotated[i_u] == 1:
                 constraint_state.nt_vec[i_u_start + i_u, i_b] = gs.qd_float(0.0)
     return is_degenerated
@@ -3958,24 +3958,24 @@ def func_rank_k_update_island(
 
     Each update's sign follows the row's active state (+1 turned active, -1 turned inactive), applied through
     func_apply_staged_rank_updates_island. nt_vec holds one working vector per update slot (slot-minor
-    [i_d * hessian_rank_update_batch + i_u]); the caller zeroes the island's entries once per attempt.
+    [i_d * hessian_rank_update_k + i_u]); the caller zeroes the island's entries once per attempt.
     """
     n = constraint_state.island.dof_slices.n[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
         # The env's one island holds every dof, a count the compiler knows and fixes the trip counts below with.
         n = constraint_state.nt_H.shape[1]
-    signs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_batch)
+    signs = qd.Vector.zero(gs.qd_float, rigid_config.hessian_rank_update_k)
     # Rows before the first support DOF of the updates hold an exact zero in every working vector, so the sweep starts
     # there.
     i_d_local_start = n
-    for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
+    for i_u in qd.static(range(rigid_config.hessian_rank_update_k)):
         if i_u < n_u:
             i_row = updates_row_idx[i_u]
             signs[i_u] = 1.0 if constraint_state.is_active[i_row, i_b] else -1.0
             efc_D_sqrt = qd.sqrt(constraint_state.efc_D[i_row, i_b])
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                i_u_start = i_d * rigid_config.hessian_rank_update_batch
+                i_u_start = i_d * rigid_config.hessian_rank_update_k
                 v_stage = constraint_state.jac[i_row, i_d, i_b] * efc_D_sqrt
                 # Scaled coordinates, matching the maintained L; see nt_jacobi in constraint/data.py.
                 if qd.static(rigid_config.enable_jacobi_equilibration):
@@ -3995,7 +3995,7 @@ def func_factor_island_incremental_per_env(
 ) -> bool:
     """Fold the active-set flips of island i_island into its Cholesky factor by fused rank-1 updates.
 
-    The flipped rows are gathered into groups of hessian_rank_update_batch, each applied as one column sweep over the
+    The flipped rows are gathered into groups of hessian_rank_update_k, each applied as one column sweep over the
     island's dof list (see func_rank_k_update_island), whatever global dofs the island holds. Returns True on a
     degenerate downdate, the caller then refactoring the island directly.
     """
@@ -4007,20 +4007,18 @@ def func_factor_island_incremental_per_env(
         # The env's one island holds every dof, a count the compiler knows and fixes the trip counts below with.
         n_isl_dofs = constraint_state.nt_H.shape[1]
     for i_d_local in range(n_isl_dofs):
-        i_u_start = (
-            constraint_state.island.dofs_idx[i_d_start + i_d_local, i_b] * rigid_config.hessian_rank_update_batch
-        )
-        for i_u in qd.static(range(rigid_config.hessian_rank_update_batch)):
+        i_u_start = constraint_state.island.dofs_idx[i_d_start + i_d_local, i_b] * rigid_config.hessian_rank_update_k
+        for i_u in qd.static(range(rigid_config.hessian_rank_update_k)):
             constraint_state.nt_vec[i_u_start + i_u, i_b] = gs.qd_float(0.0)
     is_degenerated = False
-    updates_row_idx = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_batch)
+    updates_row_idx = qd.Vector.zero(gs.qd_int, rigid_config.hessian_rank_update_k)
     n_u = 0
     for i_row_ in range(n_rows):
         i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
         if constraint_state.is_active[i_row, i_b] ^ constraint_state.was_active[i_row, i_b]:
             updates_row_idx[n_u] = i_row
             n_u = n_u + 1
-            if n_u == rigid_config.hessian_rank_update_batch:
+            if n_u == rigid_config.hessian_rank_update_k:
                 if func_rank_k_update_island(
                     i_b, i_island, n_u, updates_row_idx, constraint_state, rigid_info, rigid_config
                 ):
@@ -4048,7 +4046,7 @@ def func_cone_rank_update_island(
     caller refactors the island directly.
     """
     EPS = rigid_info.EPS[None]
-    B = qd.static(rigid_config.hessian_rank_update_batch)
+    B = qd.static(rigid_config.hessian_rank_update_k)
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     qd.static_assert(B >= 2 * CONE_DIM, "the cone downdate + update stages 2 * rows_per_contact nt_vec slots per DOF")
     ne = constraint_state.n_rows_equality[i_b]
@@ -4256,7 +4254,7 @@ def func_factor_island_incremental_or_direct(
             row_span = gs.qd_float(i_d_local - constraint_state.island.dof_env_start_local[i_d_start + i_d_local, i_b])
             sum_span = sum_span + row_span
             sum_span_sq = sum_span_sq + row_span**2
-        n_passes = (n_changed + rigid_config.hessian_rank_update_batch - 1) // rigid_config.hessian_rank_update_batch
+        n_passes = (n_changed + rigid_config.hessian_rank_update_k - 1) // rigid_config.hessian_rank_update_k
         need_rebuild = (
             gs.qd_float(n_changed + n_passes + qd.static(2 * rigid_config.rows_per_contact + 1) * cone_passes)
             * sum_span

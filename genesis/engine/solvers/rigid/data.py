@@ -584,7 +584,7 @@ class RigidConfig(Config):
         return 4 + 2 * n_extra_axes
 
     @property
-    def hessian_rank_update_batch(self) -> int:
+    def hessian_rank_update_k(self) -> int:
         """Rank-1 Cholesky updates the per-island incremental factor fuses into one column sweep.
 
         It sizes the nt_vec slots and the unroll of func_rank_k_update_island, and covers the two slots per cone row
