@@ -876,9 +876,9 @@ def func_quadratic_bspline_stencil(pos: qd.types.vector(3), mpm_info: MPMInfo):
     """
     inv_dx = mpm_info.inv_dx[None]
     base = qd.floor(pos * inv_dx - 0.5).cast(gs.qd_int)
-    fx = pos * inv_dx - base.cast(gs.qd_float)
-    w = qd.Matrix.rows([0.5 * (1.5 - fx) ** 2, 0.75 - (fx - 1.0) ** 2, 0.5 * (fx - 0.5) ** 2])
-    return base, fx, w
+    frac = pos * inv_dx - base.cast(gs.qd_float)
+    w = qd.Matrix.rows([0.5 * (1.5 - frac) ** 2, 0.75 - (frac - 1.0) ** 2, 0.5 * (frac - 0.5) ** 2])
+    return base, frac, w
 
 
 @qd.kernel(fastcache=True)
@@ -1008,7 +1008,7 @@ def kernel_transfer_particles_to_grid(
                 mpm_state.particles.affine[i_p, i_b] = affine
 
             if qd.static(mpm_config.is_cpic or not mpm_config.is_deterministic or is_backward):
-                base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+                base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                 grid_offset = mpm_info.grid_offset[None]
                 for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
                     i_g_sep = -1
@@ -1025,10 +1025,10 @@ def kernel_transfer_particles_to_grid(
                         mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b] = i_g_sep
                     if qd.static(not mpm_config.is_deterministic or is_backward):
                         if i_g_sep == -1:
-                            dpos = (offset.cast(gs.qd_float) - fx) * mpm_info.dx[None]
+                            dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
                             weight = gs.qd_float(1.0)
-                            for d in qd.static(range(3)):
-                                weight *= w[offset[d], d]
+                            for k in qd.static(range(3)):
+                                weight *= w[offset[k], k]
                             cell = base - grid_offset + offset
                             qd.atomic_add(
                                 mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b],
@@ -1041,10 +1041,10 @@ def kernel_transfer_particles_to_grid(
                             if qd.static(not mpm_config.requires_grad):
                                 if mass_prev <= 0.0 and mass_contrib > 0.0:
                                     if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                                        i_cell_ = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                                        i_cell_next = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
                                         grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
                                         i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
-                                        mpm_state.grid.dirty_list[i_cell_] = i_cell
+                                        mpm_state.grid.dirty_list[i_cell_next] = i_cell
 
     if qd.static(mpm_config.is_deterministic and not is_backward):
         func_sort_particles(mpm_state, mpm_info, mpm_config)
@@ -1054,7 +1054,7 @@ def kernel_transfer_particles_to_grid(
         # every particle scattered into them, as the gather does (see func_gather_particles)
         for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.F))):
             if mpm_state.particles.is_active[i_p, i_b] and not mpm_info.particles.is_free[i_p]:
-                base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+                base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                 for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
                     cell = base - mpm_info.grid_offset[None] + offset
                     mpm_state.grid.vel_in[cell[0], cell[1], cell[2], i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -1079,7 +1079,7 @@ def func_sort_particles(mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.t
         i_s = -1
         i_cell = -1
         if mpm_state.particles.is_active[i_p, i_b]:
-            base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+            base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
             cell = base - mpm_info.grid_offset[None]
             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
             i_s = i_cell % mpm_state.hash_grid.slot_size.shape[0]
@@ -1094,22 +1094,22 @@ def func_sort_particles(mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.t
     func_sort_particles_by_slot(mpm_state.hash_grid)
 
     # A tile is active when it or a tile below it along some axes holds the lowest cell of a stencil
-    for i_t, i_g in qd.ndrange(*mpm_state.tiles.is_occupied.shape):
+    for i_t, i_group in qd.ndrange(*mpm_state.tiles.is_occupied.shape):
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
         is_active = False
-        for i_src in range(8):
-            tile_src = tile - qd.Vector([i_src // 4, i_src // 2 % 2, i_src % 2])
+        for i_o in range(8):
+            tile_src = tile - qd.Vector([i_o // 4, i_o // 2 % 2, i_o % 2])
             if (tile_src >= 0).all():
                 i_t_src = (tile_src[0] * tiles_res[1] + tile_src[1]) * tiles_res[2] + tile_src[2]
-                if mpm_state.tiles.is_occupied[i_t_src, i_g]:
+                if mpm_state.tiles.is_occupied[i_t_src, i_group]:
                     is_active = True
         if is_active:
-            i_a = qd.atomic_add(mpm_state.tiles.n_active[0], 1)
-            mpm_state.tiles.active_tile[i_a] = i_t
-            mpm_state.tiles.active_envs_group[i_a] = i_g
+            i_t_ = qd.atomic_add(mpm_state.tiles.n_active[0], 1)
+            mpm_state.tiles.active_tile[i_t_] = i_t
+            mpm_state.tiles.active_envs_group[i_t_] = i_group
 
-    for i_t, i_g in qd.ndrange(*mpm_state.tiles.is_occupied.shape):
-        mpm_state.tiles.is_occupied[i_t, i_g] = False
+    for i_t, i_group in qd.ndrange(*mpm_state.tiles.is_occupied.shape):
+        mpm_state.tiles.is_occupied[i_t, i_group] = False
 
 
 @qd.func
@@ -1135,13 +1135,13 @@ def func_gather_particles(
     grid_res = qd.Vector([mpm_state.grid.mass.shape[0], mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]])
     tiles_res = (grid_res + TILE_SIZE - 1) // TILE_SIZE
     for i_flat in range(mpm_state.tiles.n_active[0] * N_TILE_CELLS * ENVS_GROUP_SIZE):
-        i_a = i_flat // (ENVS_GROUP_SIZE * N_TILE_CELLS)
-        i_c = i_flat // ENVS_GROUP_SIZE % N_TILE_CELLS
-        i_b = mpm_state.tiles.active_envs_group[i_a] * ENVS_GROUP_SIZE + i_flat % ENVS_GROUP_SIZE
-        i_t = mpm_state.tiles.active_tile[i_a]
+        i_t_ = i_flat // (ENVS_GROUP_SIZE * N_TILE_CELLS)
+        i_cell_ = i_flat // ENVS_GROUP_SIZE % N_TILE_CELLS
+        i_b = mpm_state.tiles.active_envs_group[i_t_] * ENVS_GROUP_SIZE + i_flat % ENVS_GROUP_SIZE
+        i_t = mpm_state.tiles.active_tile[i_t_]
         tile = qd.Vector([i_t // (tiles_res[1] * tiles_res[2]), i_t // tiles_res[2] % tiles_res[1], i_t % tiles_res[2]])
         cell = tile * TILE_SIZE + qd.Vector(
-            [i_c // (TILE_SIZE * TILE_SIZE), i_c // TILE_SIZE % TILE_SIZE, i_c % TILE_SIZE]
+            [i_cell_ // (TILE_SIZE * TILE_SIZE), i_cell_ // TILE_SIZE % TILE_SIZE, i_cell_ % TILE_SIZE]
         )
         if i_b < _B and (cell < grid_res).all():
             mass_cell = gs.qd_float(0.0)
@@ -1153,18 +1153,18 @@ def func_gather_particles(
                 if (base >= 0).all():
                     i_cell = (base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]
                     i_s = i_cell % mpm_state.hash_grid.slot_size.shape[0]
-                    i_r_start = mpm_state.hash_grid.slot_start[i_s, i_b]
-                    for i_r in range(i_r_start, i_r_start + mpm_state.hash_grid.slot_size[i_s, i_b]):
-                        i_p = mpm_state.hash_grid.particles_idx[i_r, i_b]
+                    i_p_start = mpm_state.hash_grid.slot_start[i_s, i_b]
+                    for i_p_ in range(i_p_start, i_p_start + mpm_state.hash_grid.slot_size[i_s, i_b]):
+                        i_p = mpm_state.hash_grid.particles_idx[i_p_, i_b]
                         if mpm_state.particles.cell_idx[i_p, i_b] == i_cell:
-                            _, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+                            _, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
                             weight = gs.qd_float(1.0)
-                            for d in qd.static(range(3)):
+                            for k in qd.static(range(3)):
                                 weight *= qd.select(
-                                    offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d])
+                                    offset[k] == 0, w[0, k], qd.select(offset[k] == 1, w[1, k], w[2, k])
                                 )
                             if qd.static(is_g2p_backward):
-                                dpos = offset.cast(gs.qd_float) - fx
+                                dpos = offset.cast(gs.qd_float) - frac
                                 momentum += weight * (
                                     mpm_state.particles.vel_tmp.grad[i_p, i_b]
                                     + 4 * mpm_info.inv_dx[None] * (mpm_state.particles.C_next.grad[i_p, i_b] @ dpos)
@@ -1178,7 +1178,7 @@ def func_gather_particles(
                                     is_separated = i_g_sep != -1
                                 if not is_separated:
                                     mass = mpm_info.particles.mass[i_p]
-                                    dpos = (offset.cast(gs.qd_float) - fx) * mpm_info.dx[None]
+                                    dpos = (offset.cast(gs.qd_float) - frac) * mpm_info.dx[None]
                                     momentum += weight * (
                                         mass * mpm_state.particles.vel[i_p, i_b]
                                         + mpm_state.particles.affine[i_p, i_b] @ dpos
@@ -1199,9 +1199,9 @@ def func_gather_particles(
                 if qd.static(not mpm_config.requires_grad):
                     if mass_cell > 0.0:
                         if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
-                            i_cell_ = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
+                            i_cell_next = qd.atomic_add(mpm_state.grid.dirty_count[0], 1)
                             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
-                            mpm_state.grid.dirty_list[i_cell_] = i_cell
+                            mpm_state.grid.dirty_list[i_cell_next] = i_cell
 
 
 @qd.func
@@ -1300,18 +1300,18 @@ def func_gather_grid_velocity(
     func_add_external_wrench).
     """
     inv_dx = mpm_info.inv_dx[None]
-    base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+    base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
     vel = qd.Vector.zero(gs.qd_float, 3)
-    C = qd.Matrix.zero(gs.qd_float, 3, 3)
+    vel_affine = qd.Matrix.zero(gs.qd_float, 3, 3)
     # A runtime loop over the cells of the stencil keeps a single inlined copy of the collision with the rigid geoms
     for i_o in range(27):
         offset = qd.Vector([i_o // 9, i_o // 3 % 3, i_o % 3])
-        dpos = offset.cast(gs.qd_float) - fx
+        dpos = offset.cast(gs.qd_float) - frac
         cell = base - mpm_info.grid_offset[None] + offset
         grid_vel = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
         weight = gs.qd_float(1.0)
-        for d in qd.static(range(3)):
-            weight *= qd.select(offset[d] == 0, w[0, d], qd.select(offset[d] == 1, w[1, d], w[2, d]))
+        for k in qd.static(range(3)):
+            weight *= qd.select(offset[k] == 0, w[0, k], qd.select(offset[k] == 1, w[1, k], w[2, k]))
 
         if qd.static(mpm_config.is_cpic):
             i_g_sep = mpm_state.particles_cpic.cell_geom_idx[i_p, offset[0], offset[1], offset[2], i_b]
@@ -1341,8 +1341,8 @@ def func_gather_grid_velocity(
                     )
 
         vel += weight * grid_vel
-        C += 4 * inv_dx * weight * grid_vel.outer_product(dpos)
-    return vel, C
+        vel_affine += 4 * inv_dx * weight * grid_vel.outer_product(dpos)
+    return vel, vel_affine
 
 
 @qd.func
@@ -1380,10 +1380,10 @@ def kernel_integrate_particles(
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.is_active))):
         if mpm_state.particles.is_active[i_p, i_b]:
-            vel, C = func_gather_grid_velocity(
+            vel, vel_affine = func_gather_grid_velocity(
                 i_p, i_b, mpm_state, links_state, mpm_info, geoms_info, rigid_info, mpm_config
             )
-            mpm_state.particles.C_next[i_p, i_b] = C
+            mpm_state.particles.C_next[i_p, i_b] = vel_affine
             func_advect_particle(i_p, i_b, vel, mpm_state, mpm_info, errno)
         else:
             mpm_state.particles.vel_next[i_p, i_b] = mpm_state.particles.vel[i_p, i_b]
@@ -1417,18 +1417,18 @@ def kernel_transfer_grid_to_particles_grad(
         if mpm_state.particles.is_active[i_p, i_b]:
             inv_dx = mpm_info.inv_dx[None]
             vel_grad = mpm_state.particles.vel_tmp.grad[i_p, i_b]
-            C_grad = mpm_state.particles.C_next.grad[i_p, i_b]
-            base, fx, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
+            vel_affine_grad = mpm_state.particles.C_next.grad[i_p, i_b]
+            base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
             # The derivatives of the weights of the quadratic B-spline along each axis, one row per cell offset
-            dw = qd.Matrix.rows([fx - 1.5, -2.0 * (fx - 1.0), fx - 0.5])
-            fx_grad = qd.Vector.zero(gs.qd_float, 3)
+            dw = qd.Matrix.rows([frac - 1.5, -2.0 * (frac - 1.0), frac - 0.5])
+            frac_grad = qd.Vector.zero(gs.qd_float, 3)
             for offset in qd.static(qd.grouped(qd.ndrange(3, 3, 3))):
-                dpos = offset.cast(gs.qd_float) - fx
+                dpos = offset.cast(gs.qd_float) - frac
                 cell = base - mpm_info.grid_offset[None] + offset
                 grid_vel = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
                 weight = gs.qd_float(1.0)
-                for d in qd.static(range(3)):
-                    weight *= w[offset[d], d]
+                for k in qd.static(range(3)):
+                    weight *= w[offset[k], k]
                 weight_grad = qd.Vector(
                     [
                         dw[offset[0], 0] * w[offset[1], 1] * w[offset[2], 2],
@@ -1436,15 +1436,15 @@ def kernel_transfer_grid_to_particles_grad(
                         w[offset[0], 0] * w[offset[1], 1] * dw[offset[2], 2],
                     ]
                 )
-                C_grad_dpos = C_grad @ dpos
-                fx_grad += (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(C_grad_dpos)) * weight_grad
-                fx_grad -= 4 * inv_dx * weight * (C_grad.transpose() @ grid_vel)
+                vel_affine_grad_dpos = vel_affine_grad @ dpos
+                frac_grad += (grid_vel.dot(vel_grad) + 4 * inv_dx * grid_vel.dot(vel_affine_grad_dpos)) * weight_grad
+                frac_grad -= 4 * inv_dx * weight * (vel_affine_grad.transpose() @ grid_vel)
                 if qd.static(not mpm_config.is_deterministic):
                     qd.atomic_add(
                         mpm_state.grid.vel_out.grad[cell[0], cell[1], cell[2], i_b],
-                        weight * (vel_grad + 4 * inv_dx * C_grad_dpos),
+                        weight * (vel_grad + 4 * inv_dx * vel_affine_grad_dpos),
                     )
-            mpm_state.particles.pos.grad[i_p, i_b] = mpm_state.particles.pos.grad[i_p, i_b] + inv_dx * fx_grad
+            mpm_state.particles.pos.grad[i_p, i_b] = mpm_state.particles.pos.grad[i_p, i_b] + inv_dx * frac_grad
             mpm_state.particles.vel_tmp.grad[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
         else:
             mpm_state.particles.C.grad[i_p, i_b] = (
@@ -1480,11 +1480,11 @@ def kernel_transfer_grid_to_particles(
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.is_active))):
         if mpm_state.particles.is_active[i_p, i_b]:
-            vel, C = func_gather_grid_velocity(
+            vel, vel_affine = func_gather_grid_velocity(
                 i_p, i_b, mpm_state, links_state, mpm_info, geoms_info, rigid_info, mpm_config
             )
             mpm_state.particles.vel_tmp[i_p, i_b] = vel
-            mpm_state.particles.C_next[i_p, i_b] = C
+            mpm_state.particles.C_next[i_p, i_b] = vel_affine
         else:
             mpm_state.particles.C_next[i_p, i_b] = mpm_state.particles.C[i_p, i_b]
             mpm_state.particles.F_next[i_p, i_b] = mpm_state.particles.F[i_p, i_b]
@@ -1648,15 +1648,15 @@ def kernel_set_particle_constraints(
         if particles_mask[i_b, i_p_]:
             i_p = i_p_ + i_p_start
             pos = mpm_state.particles.pos[i_p, i_b]
-            l_pos = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
-            l_quat = qd.Vector(
+            trans = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
+            quat = qd.Vector(
                 [link_quat[i_b, 0], link_quat[i_b, 1], link_quat[i_b, 2], link_quat[i_b, 3]], dt=gs.qd_float
             )
             particle_constraints.is_constrained[i_p, i_b] = True
             particle_constraints.target_pos[i_p, i_b] = pos
             particle_constraints.stiffness[i_p, i_b] = stiffness
             particle_constraints.link_idx[i_p, i_b] = i_l
-            particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
+            particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, trans, quat)
 
 
 @qd.kernel(fastcache=True)
@@ -1715,10 +1715,10 @@ def kernel_apply_particle_constraints(
 
 
 @qd.func
-def func_signmax(a: float, eps: float):
-    """Return a value of the sign of `a` and the magnitude of `a`, at least `eps`."""
-    sign = qd.select(a >= 0, 1.0, -1.0)
-    return sign * qd.max(qd.abs(a), eps)
+def func_signmax(value: float, eps: float):
+    """Return a number of the sign of `value` and of the magnitude of `value`, at least `eps`."""
+    sign = qd.select(value >= 0, 1.0, -1.0)
+    return sign * qd.max(qd.abs(value), eps)
 
 
 @qd.func
@@ -1732,18 +1732,18 @@ def func_backward_svd(
     eps: float,
 ):
     """Return the adjoint of a matrix from those of the factors U, S, V of its singular value decomposition."""
-    vt = V.transpose()
-    ut = U.transpose()
-    S_term = U @ grad_S @ vt
+    V_transpose = V.transpose()
+    U_transpose = U.transpose()
+    S_term = U @ grad_S @ V_transpose
 
-    s = qd.Vector([S[0, 0], S[1, 1], S[2, 2]]) ** 2
-    F = qd.Matrix.zero(gs.qd_float, 3, 3)
+    S_sqr = qd.Vector([S[0, 0], S[1, 1], S[2, 2]]) ** 2
+    gaps_inv = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i, j in qd.static(qd.ndrange(3, 3)):
         if qd.static(i != j):
-            F[i, j] = 1.0 / func_signmax(s[j] - s[i], eps)
-    u_term = U @ ((F * (ut @ grad_U - grad_U.transpose() @ U)) @ S) @ vt
-    v_term = U @ (S @ ((F * (vt @ grad_V - grad_V.transpose() @ V)) @ vt))
-    return u_term + v_term + S_term
+            gaps_inv[i, j] = 1.0 / func_signmax(S_sqr[j] - S_sqr[i], eps)
+    U_term = U @ ((gaps_inv * (U_transpose @ grad_U - grad_U.transpose() @ U)) @ S) @ V_transpose
+    V_term = U @ (S @ ((gaps_inv * (V_transpose @ grad_V - grad_V.transpose() @ V)) @ V_transpose))
+    return U_term + V_term + S_term
 
 
 class MPMScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[MPMSolver]):
