@@ -261,12 +261,12 @@ def kernel_manual_forward_kinematics_bw(
     for i_r, i_b in qd.ndrange(
         rigid_info.roots_link_idx.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.links.pos))
     ):
-        i_l_root = rigid_info.roots_link_idx[i_r]
-        i_l_end = rigid_info.links_root_end[i_l_root]
-        for i_l_ in range(i_l_end - i_l_root):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l_ in range(i_l_end - i_rl):
             i_l = i_l_end - 1 - i_l_
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            if dyn_info.links.root_idx[I_l] == i_l_root:
+            if dyn_info.links.root_idx[I_l] == i_rl:
                 func_forward_kinematics_link_bw(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
 
 
@@ -425,12 +425,12 @@ def kernel_manual_forward_velocity_bw(
     for i_r, i_b in qd.ndrange(
         rigid_info.roots_link_idx.shape[0], dyn_state.links.pos.shape[1], axes=qd.static(eoa(dyn_state.links.pos))
     ):
-        i_l_root = rigid_info.roots_link_idx[i_r]
-        i_l_end = rigid_info.links_root_end[i_l_root]
-        for i_l_ in range(i_l_end - i_l_root):
+        i_rl = rigid_info.roots_link_idx[i_r]
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l_ in range(i_l_end - i_rl):
             i_l = i_l_end - 1 - i_l_
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            if dyn_info.links.root_idx[I_l] == i_l_root:
+            if dyn_info.links.root_idx[I_l] == i_rl:
                 func_forward_velocity_link_bw(i_l, i_b, dyn_state, dyn_info, rigid_config)
 
 

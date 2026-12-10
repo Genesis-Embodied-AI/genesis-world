@@ -445,9 +445,9 @@ class RRT(PathPlanner):
                         self._solver.qpos[i_q + self._entity._q_start, i_b] = steer_result[i_q]
                     i_l_base = dyn_info.entities.link_start[self._entity._idx_in_solver]
                     I_l_base = [i_l_base, i_b] if qd.static(self._solver.rigid_config.batch_links_info) else i_l_base
-                    i_l_root = dyn_info.links.root_idx[I_l_base]
+                    i_rl = dyn_info.links.root_idx[I_l_base]
                     gs.engine.solvers.rigid.abd.forward_kinematics.func_forward_kinematics_root(
-                        i_l_root,
+                        i_rl,
                         i_b,
                         rigid_info.qpos,
                         dyn_state,
@@ -457,9 +457,9 @@ class RRT(PathPlanner):
                         is_backward=False,
                     )
                     for i_r in range(rigid_info.roots_link_idx.shape[0]):
-                        i_l_root = rigid_info.roots_link_idx[i_r]
+                        i_rl = rigid_info.roots_link_idx[i_r]
                         gs.engine.solvers.rigid.abd.forward_kinematics.func_update_geoms_root(
-                            i_l_root,
+                            i_rl,
                             i_b,
                             dyn_state,
                             dyn_info,
@@ -815,9 +815,9 @@ class RRTConnect(PathPlanner):
                         qpos[i_q + self._entity._q_start, i_b] = steer_result[i_q]
                     i_l_base = dyn_info.entities.link_start[self._entity._idx_in_solver]
                     I_l_base = [i_l_base, i_b] if qd.static(self._solver.rigid_config.batch_links_info) else i_l_base
-                    i_l_root = dyn_info.links.root_idx[I_l_base]
+                    i_rl = dyn_info.links.root_idx[I_l_base]
                     gs.engine.solvers.rigid.abd.forward_kinematics.func_forward_kinematics_root(
-                        i_l_root,
+                        i_rl,
                         i_b,
                         rigid_info.qpos,
                         dyn_state,
@@ -827,9 +827,9 @@ class RRTConnect(PathPlanner):
                         is_backward=False,
                     )
                     for i_r in range(rigid_info.roots_link_idx.shape[0]):
-                        i_l_root = rigid_info.roots_link_idx[i_r]
+                        i_rl = rigid_info.roots_link_idx[i_r]
                         gs.engine.solvers.rigid.abd.forward_kinematics.func_update_geoms_root(
-                            i_l_root,
+                            i_rl,
                             i_b,
                             dyn_state,
                             dyn_info,

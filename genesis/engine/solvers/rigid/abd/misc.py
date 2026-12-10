@@ -216,8 +216,8 @@ def func_is_awake_tree(i_t: int, i_b: int, dyn_state: DynState, rigid_info: Rigi
     """
     is_awake = True
     if qd.static(rigid_config.use_hibernation):
-        i_l_root = rigid_info.trees_root_idx[i_t]
-        is_awake = not dyn_state.links.is_hibernated[i_l_root, i_b]
+        i_rl = rigid_info.trees_root_idx[i_t]
+        is_awake = not dyn_state.links.is_hibernated[i_rl, i_b]
     return is_awake
 
 

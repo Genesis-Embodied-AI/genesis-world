@@ -797,9 +797,9 @@ def kernel_forward_kinematics_query(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         I_l_base = [i_l_base, i_b] if qd.static(rigid_config.batch_links_info) else i_l_base
-        i_l_root = dyn_info.links.root_idx[I_l_base]
+        i_rl = dyn_info.links.root_idx[I_l_base]
         func_forward_kinematics_root(
-            i_l_root, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
+            i_rl, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
         )
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -821,7 +821,7 @@ def kernel_forward_kinematics_query(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         I_l_base = [i_l_base, i_b] if qd.static(rigid_config.batch_links_info) else i_l_base
-        i_l_root = dyn_info.links.root_idx[I_l_base]
+        i_rl = dyn_info.links.root_idx[I_l_base]
         func_forward_kinematics_root(
-            i_l_root, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
+            i_rl, i_b, rigid_info.qpos, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
         )

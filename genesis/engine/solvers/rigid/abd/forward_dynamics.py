@@ -187,17 +187,17 @@ def func_crb_fold(
     func_COM_root. The links of a root sleep as a unit, so the root link tells whether they are awake (see
     func_is_mass_mat_assembled). fold_link_force folds the link forces in the same walk.
     """
-    i_l_root = rigid_info.roots_link_idx[i_r]
-    is_awake = func_is_awake_link(i_l_root, i_b, dyn_state, rigid_config)
+    i_rl = rigid_info.roots_link_idx[i_r]
+    is_awake = func_is_awake_link(i_rl, i_b, dyn_state, rigid_config)
     if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
-        i_l_end = rigid_info.links_root_end[i_l_root]
-        for i_l_ in range(i_l_end - i_l_root):
+        i_l_end = rigid_info.links_root_end[i_rl]
+        for i_l_ in range(i_l_end - i_rl):
             i_l = i_l_end - 1 - i_l_
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             i_pl = dyn_info.links.parent_idx[I_l]
             I_pl = [i_pl, i_b]
 
-            if dyn_info.links.root_idx[I_l] == i_l_root and i_pl != -1:
+            if dyn_info.links.root_idx[I_l] == i_rl and i_pl != -1:
                 func_add_safe_backward(
                     I_pl, dyn_state.links.crb_inertial[i_l, i_b], dyn_state.links.crb_inertial, is_backward
                 )
@@ -1271,9 +1271,9 @@ def func_enter_neutral_configuration(
         rigid_info.roots_link_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.pos))
     ):
         i_b = envs_idx[i_b_]
-        i_l_root = rigid_info.roots_link_idx[i_r]
+        i_rl = rigid_info.roots_link_idx[i_r]
         func_update_cartesian_space_root(
-            i_l_root,
+            i_rl,
             i_b,
             rigid_info.qpos0,
             dyn_state,
@@ -1304,9 +1304,9 @@ def func_exit_neutral_configuration(
         rigid_info.roots_link_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.pos))
     ):
         i_b = envs_idx[i_b_]
-        i_l_root = rigid_info.roots_link_idx[i_r]
+        i_rl = rigid_info.roots_link_idx[i_r]
         func_update_cartesian_space_root(
-            i_l_root,
+            i_rl,
             i_b,
             rigid_info.qpos,
             dyn_state,
@@ -1548,9 +1548,9 @@ def func_refresh_links_invweight_and_meaninertia(
         for i_r, i_b_ in qd.ndrange(
             rigid_info.roots_link_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.pos))
         ):
-            i_l_root = rigid_info.roots_link_idx[i_r]
+            i_rl = rigid_info.roots_link_idx[i_r]
             func_forward_velocity_root(
-                i_l_root, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
+                i_rl, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
             )
 
 
@@ -1667,9 +1667,9 @@ def kernel_refresh_invweight_and_meaninertia(
         for i_r, i_b_ in qd.ndrange(
             rigid_info.roots_link_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.pos))
         ):
-            i_l_root = rigid_info.roots_link_idx[i_r]
+            i_rl = rigid_info.roots_link_idx[i_r]
             func_forward_velocity_root(
-                i_l_root, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
+                i_rl, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False
             )
 
 
@@ -1854,11 +1854,11 @@ def func_update_acc(
             dyn_state.dofs.ctrl_mode.shape[1],
             axes=qd.static(eoa(dyn_state.dofs.ctrl_mode)),
         ):
-            i_l_root = rigid_info.roots_link_idx[i_r]
-            i_l_end = rigid_info.links_root_end[i_l_root]
-            for i_l in range(i_l_root, i_l_end):
+            i_rl = rigid_info.roots_link_idx[i_r]
+            i_l_end = rigid_info.links_root_end[i_rl]
+            for i_l in range(i_rl, i_l_end):
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-                if dyn_info.links.root_idx[I_l] == i_l_root and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
+                if dyn_info.links.root_idx[I_l] == i_rl and func_is_awake_link(i_l, i_b, dyn_state, rigid_config):
                     func_update_acc_link(
                         i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, update_cacc, is_backward
                     )
