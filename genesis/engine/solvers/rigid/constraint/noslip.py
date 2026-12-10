@@ -8,8 +8,8 @@ from .data import ConstraintState
 
 
 @qd.func
-def func_solve_mass_block(i_d_member: int, i_b: int, i_col: int, vec: qd.Tensor, rigid_info: RigidInfo):
-    """LDL^T forward-backward substitution on column i_col of vec, over the mass block containing dof i_d_member.
+def func_solve_mass_block(i_d_member: int, i_b: int, i_slot: int, vec: qd.Tensor, rigid_info: RigidInfo):
+    """LDL^T forward-backward substitution on column i_slot of vec, over the mass block containing dof i_d_member.
 
     The factor is block-diagonal per mass block (see dofs_mass_block_start in rigid/data.py), with constant block bounds
     shared by every member dof, so a block is solvable independently from any member dof. The column is the env for a
@@ -23,28 +23,28 @@ def func_solve_mass_block(i_d_member: int, i_b: int, i_col: int, vec: qd.Tensor,
     # Step 1: Solve w s.t. L^T @ w = y (backward substitution)
     for i_d_ in range(n_dofs_block):
         i_d = i_d_end - i_d_ - 1
-        x_i = vec[i_d, i_col]
+        x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            vec[j_d, i_col] = vec[j_d, i_col] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
+            vec[j_d, i_slot] = vec[j_d, i_slot] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
     # Step 2: z = D^{-1} @ w
     for i_d in range(i_d_start, i_d_end):
-        vec[i_d, i_col] = vec[i_d, i_col] * rigid_info.mass_mat_D_inv[i_d, i_b]
+        vec[i_d, i_slot] = vec[i_d, i_slot] * rigid_info.mass_mat_D_inv[i_d, i_b]
 
     # Step 3: Solve x s.t. L @ x = z (forward substitution)
     for i_d in range(i_d_start, i_d_end):
-        x_i = vec[i_d, i_col]
+        x_i = vec[i_d, i_slot]
         j_d = i_d
         for _ in range(n_dofs_block - 1):
             j_d = rigid_info.dofs_mass_parent[j_d]
             if j_d < 0:
                 break
-            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, i_col]
-        vec[i_d, i_col] = x_i
+            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * vec[j_d, i_slot]
+        vec[i_d, i_slot] = x_i
 
 
 @qd.func
@@ -52,7 +52,7 @@ def func_apply_Minv_rows(
     i_row1: int,
     i_row2: int,
     i_b: int,
-    i_col: int,
+    i_slot: int,
     jac_dofs_idx: qd.Tensor,
     coef_1: float,
     coef_2: float,
@@ -61,7 +61,7 @@ def func_apply_Minv_rows(
     jac_n_dofs: qd.Tensor,
     rigid_info: RigidInfo,
 ):
-    """Compute vec[:, i_col] = M^{-1} (coef_1 * J[i_row1]^T + coef_2 * J[i_row2]^T) over the touched mass blocks.
+    """Compute vec[:, i_slot] = M^{-1} (coef_1 * J[i_row1]^T + coef_2 * J[i_row2]^T) over the touched mass blocks.
 
     Both rows must share the same dof support (e.g. the two edges of a friction-pyramid pair); the walk is driven by
     i_row1. The mass matrix is block-diagonal per kinematic tree, so scattering into fully-zeroed blocks and solving
@@ -75,16 +75,16 @@ def func_apply_Minv_rows(
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
         if i_d_start != i_d_start_prev:
             for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
-                vec[j_d, i_col] = gs.qd_float(0.0)
+                vec[j_d, i_slot] = gs.qd_float(0.0)
             i_d_start_prev = i_d_start
-        vec[i_d, i_col] = coef_1 * jac[i_row1, i_d, i_b] + coef_2 * jac[i_row2, i_d, i_b]
+        vec[i_d, i_slot] = coef_1 * jac[i_row1, i_d, i_b] + coef_2 * jac[i_row2, i_d, i_b]
 
     i_d_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row1, i_b]):
         i_d = jac_dofs_idx[i_row1, i_d_, i_b]
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
         if i_d_start != i_d_start_prev:
-            func_solve_mass_block(i_d, i_b, i_col, vec, rigid_info)
+            func_solve_mass_block(i_d, i_b, i_slot, vec, rigid_info)
             i_d_start_prev = i_d_start
 
 
@@ -92,8 +92,8 @@ def func_apply_Minv_rows(
 def func_accumulate_row_blocks(
     i_row: int,
     i_b: int,
-    i_col1: int,
-    i_col2: int,
+    i_slot1: int,
+    i_slot2: int,
     coef_1: float,
     coef_2: float,
     jac_dofs_idx: qd.Tensor,
@@ -102,7 +102,7 @@ def func_accumulate_row_blocks(
     jac_n_dofs: qd.Tensor,
     rigid_info: RigidInfo,
 ):
-    """Add coef_1 * vec_src[:, i_col1] + coef_2 * vec_src[:, i_col2] to vec_dst[:, i_b] over the mass blocks touched
+    """Add coef_1 * vec_src[:, i_slot1] + coef_2 * vec_src[:, i_slot2] to vec_dst[:, i_b] over the mass blocks touched
     by constraint row i_row."""
     i_d_start_prev = gs.qd_int(-1)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
@@ -110,19 +110,19 @@ def func_accumulate_row_blocks(
         i_d_start = rigid_info.dofs_mass_block_start[i_d]
         if i_d_start != i_d_start_prev:
             for j_d in range(i_d_start, rigid_info.dofs_mass_block_end[i_d]):
-                vec_dst[j_d, i_b] = vec_dst[j_d, i_b] + coef_1 * vec_src[j_d, i_col1] + coef_2 * vec_src[j_d, i_col2]
+                vec_dst[j_d, i_b] = vec_dst[j_d, i_b] + coef_1 * vec_src[j_d, i_slot1] + coef_2 * vec_src[j_d, i_slot2]
             i_d_start_prev = i_d_start
 
 
 @qd.func
 def func_dot_row(
-    i_row: int, i_b: int, i_col: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
+    i_row: int, i_b: int, i_slot: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
 ):
-    """Sparse dot product J[i_row] * vec[:, i_col] over the row dof support."""
+    """Sparse dot product J[i_row] * vec[:, i_slot] over the row dof support."""
     dot = gs.qd_float(0.0)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
-        dot += jac[i_row, i_d, i_b] * vec[i_d, i_col]
+        dot += jac[i_row, i_d, i_b] * vec[i_d, i_slot]
     return dot
 
 
