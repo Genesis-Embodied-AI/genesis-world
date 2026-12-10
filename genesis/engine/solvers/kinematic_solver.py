@@ -142,12 +142,12 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
         else:
             # 'ranges' only cover the heterogeneous base link's variant geoms; geoms on other (child) links carry no
             # offset, so skip them.
-            variant_idx = next((i for i, (start, end) in enumerate(ranges) if start <= geom.idx < end), None)
-            if variant_idx is None:
+            i_variant = next((i for i, (start, end) in enumerate(ranges) if start <= geom.idx < end), None)
+            if i_variant is None:
                 continue
-            link_offset_pos = entity._desc.variants[variant_idx].offset_pos
-            link_offset_quat = entity._desc.variants[variant_idx].offset_quat
-            morph = entity._morph if variant_idx == 0 else entity._morph_heterogeneous[variant_idx - 1]
+            link_offset_pos = entity._desc.variants[i_variant].offset_pos
+            link_offset_quat = entity._desc.variants[i_variant].offset_quat
+            morph = entity._morph if i_variant == 0 else entity._morph_heterogeneous[i_variant - 1]
         frame_pos, frame_quat = gu.transform_pos_quat_by_trans_quat(
             geom.init_pos, geom.init_quat, link_offset_pos, link_offset_quat
         )
@@ -295,10 +295,10 @@ class KinematicSolver(Solver):
             if is_offset_per_env and entity._desc.variants:
                 envs_variant_idx = _balanced_variant_mapping(len(entity._desc.variants), self.n_envs_)
                 links_offset_pos[np.arange(self.n_envs_), entity.base_link_idx] = np.stack(
-                    [entity._desc.variants[variant_idx].offset_pos for variant_idx in envs_variant_idx]
+                    [entity._desc.variants[i_variant].offset_pos for i_variant in envs_variant_idx]
                 )
                 links_offset_quat[np.arange(self.n_envs_), entity.base_link_idx] = np.stack(
-                    [entity._desc.variants[variant_idx].offset_quat for variant_idx in envs_variant_idx]
+                    [entity._desc.variants[i_variant].offset_quat for i_variant in envs_variant_idx]
                 )
                 vgeoms_ranges = entity.base_link._variant_vgeom_ranges
             else:
@@ -772,10 +772,10 @@ class KinematicSolver(Solver):
             envs_variant_idx = _balanced_variant_mapping(n_variants, self.n_envs_)
 
             vgeom_starts = np.array(
-                [link._variant_vgeom_ranges[variant_idx][0] for variant_idx in envs_variant_idx], dtype=gs.np_int
+                [link._variant_vgeom_ranges[i_variant][0] for i_variant in envs_variant_idx], dtype=gs.np_int
             )
             vgeom_ends = np.array(
-                [link._variant_vgeom_ranges[variant_idx][1] for variant_idx in envs_variant_idx], dtype=gs.np_int
+                [link._variant_vgeom_ranges[i_variant][1] for i_variant in envs_variant_idx], dtype=gs.np_int
             )
             for vgeom in link.vgeoms:
                 active_envs_mask = (vgeom_starts <= vgeom.idx) & (vgeom.idx < vgeom_ends)
