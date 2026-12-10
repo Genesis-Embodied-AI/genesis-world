@@ -626,8 +626,8 @@ class Joint(_OrdinalIndex):
             links = entity.links
             links_ancestors: list[set[int]] = []
             for i_l, link in enumerate(links):
-                i_l_parent = link.parent_idx - entity.link_start if link.idx != link.root_idx else -1
-                links_ancestors.append({i_l_parent, *links_ancestors[i_l_parent]} if 0 <= i_l_parent < i_l else set())
+                i_pl = link.parent_idx - entity.link_start if link.idx != link.root_idx else -1
+                links_ancestors.append({i_pl, *links_ancestors[i_pl]} if 0 <= i_pl < i_l else set())
             links_path = Link._get_links_path(entity)
             starts = None if self.between_start is None else set(self.between_start._resolve_keys(links_path).tolist())
             ends = (

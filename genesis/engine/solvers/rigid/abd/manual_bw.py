@@ -24,7 +24,7 @@ def func_forward_kinematics_link_bw(
     kernel_manual_forward_kinematics_bw).
     """
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    i_l_parent = dyn_info.links.parent_idx[I_l]
+    i_pl = dyn_info.links.parent_idx[I_l]
     n_joints = dyn_info.links.joint_end[I_l] - dyn_info.links.joint_start[I_l]
 
     # Grad seeded on the final link pose (= slot n_joints), carried backward through the joint chain: after the loop it
@@ -205,19 +205,17 @@ def func_forward_kinematics_link_bw(
     #   arm_base_pos  = parent_pos + transform(link_offset_pos, parent_quat)
     #   arm_base_quat = quat_mul(parent_quat, link_offset_quat)
     # propagating slot-0 grad (g_pos, g_quat) into the parent's pose grad.
-    if i_l_parent != -1:
-        parent_quat = dyn_state.links.quat[i_l_parent, i_b]
+    if i_pl != -1:
+        parent_quat = dyn_state.links.quat[i_pl, i_b]
         link_off_pos = dyn_info.links.pos[I_l]
         link_off_quat = dyn_info.links.quat[I_l]
         parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_off_pos, parent_quat, g_pos)
         parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_off_quat, g_quat)
         for j in qd.static(range(3)):
-            dyn_state.links.pos.grad[i_l_parent, i_b][j] = dyn_state.links.pos.grad[i_l_parent, i_b][j] + g_pos[j]
+            dyn_state.links.pos.grad[i_pl, i_b][j] = dyn_state.links.pos.grad[i_pl, i_b][j] + g_pos[j]
         for j in qd.static(range(4)):
-            dyn_state.links.quat.grad[i_l_parent, i_b][j] = (
-                dyn_state.links.quat.grad[i_l_parent, i_b][j]
-                + parent_quat_grad_from_pos[j]
-                + parent_quat_grad_from_quat[j]
+            dyn_state.links.quat.grad[i_pl, i_b][j] = (
+                dyn_state.links.quat.grad[i_pl, i_b][j] + parent_quat_grad_from_pos[j] + parent_quat_grad_from_quat[j]
             )
 
     # The forward copies the pose of a fixed root link from its state, normalizing its quaternion as the one of a free
@@ -305,7 +303,7 @@ def func_forward_velocity_link_bw(
     """
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     n_joints = dyn_info.links.joint_end[I_l] - dyn_info.links.joint_start[I_l]
-    i_l_parent = dyn_info.links.parent_idx[I_l]
+    i_pl = dyn_info.links.parent_idx[I_l]
 
     # --- Step 1 reverse: cd_*[i_l].grad -> cd_*_bw[i_l, n_joints].grad
     for k in qd.static(range(3)):
@@ -396,18 +394,14 @@ def func_forward_velocity_link_bw(
             func_cd_contraction_bw(i_b, i_l, i_j_, i_d_start, i_d_start + 3, dyn_state)
 
     # --- Step 1 (initial cvel setup) reverse:
-    # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_l_parent, i_b] (if i_l_parent != -1) else 0
-    # Reverse: parent.cd_*.grad[i_l_parent] += cd_*_bw[i_l, 0].grad, then slot 0 is consumed
+    # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_pl, i_b] (if i_pl != -1) else 0
+    # Reverse: parent.cd_*.grad[i_pl] += cd_*_bw[i_l, 0].grad, then slot 0 is consumed
     g_cd_vel_slot0 = dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b]
     g_cd_ang_slot0 = dyn_state.links.cd_ang_bw.grad[i_l, 0, i_b]
-    if i_l_parent != -1:
+    if i_pl != -1:
         for k in qd.static(range(3)):
-            dyn_state.links.cd_vel.grad[i_l_parent, i_b][k] = (
-                dyn_state.links.cd_vel.grad[i_l_parent, i_b][k] + g_cd_vel_slot0[k]
-            )
-            dyn_state.links.cd_ang.grad[i_l_parent, i_b][k] = (
-                dyn_state.links.cd_ang.grad[i_l_parent, i_b][k] + g_cd_ang_slot0[k]
-            )
+            dyn_state.links.cd_vel.grad[i_pl, i_b][k] = dyn_state.links.cd_vel.grad[i_pl, i_b][k] + g_cd_vel_slot0[k]
+            dyn_state.links.cd_ang.grad[i_pl, i_b][k] = dyn_state.links.cd_ang.grad[i_pl, i_b][k] + g_cd_ang_slot0[k]
     # consume slot 0
     for k in qd.static(range(3)):
         dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b][k] = 0.0

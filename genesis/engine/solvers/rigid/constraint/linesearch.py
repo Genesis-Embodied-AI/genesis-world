@@ -135,6 +135,7 @@ def func_row_alpha_terms(
     of the row beyond each candidate (see func_cone_head_kinks), infinite for every row that is no elliptic cone head
     under 'signorini', whose cost alone has kinks.
     """
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
     terms = qd.Vector.zero(gs.qd_float, 9)
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
     if qd.static(row_kind in (0, 2)):
@@ -170,22 +171,21 @@ def func_row_alpha_terms(
                     terms[3 * k + 1] = ak_qf_1
                     terms[3 * k + 2] = ak_qf_2
     if qd.static(rigid_config.enable_elliptic_friction and row_kind in (0, 3)):
-        rows_per_cone = qd.static(rigid_config.rows_per_contact)
         is_cone_head = True
         if qd.static(row_kind == 0):
-            is_cone_head = nef <= i_row and i_row < ncone and (i_row - nef) % rows_per_cone == 0
+            is_cone_head = nef <= i_row and i_row < ncone and (i_row - nef) % CONE_DIM == 0
         if is_cone_head:
-            rows_efc_D, rows_friction, contact_mu, rows_jaref, latch = constraint_solver._func_cone_head_load(
+            rows_efc_D, rows_friction, mu, rows_jaref, latch = constraint_solver._func_cone_head_load(
                 i_row, i_b, constraint_state, rigid_config
             )
-            rows_jv = qd.Vector.zero(gs.qd_float, rows_per_cone)
-            for k in qd.static(range(rows_per_cone)):
+            rows_jv = qd.Vector.zero(gs.qd_float, CONE_DIM)
+            for k in qd.static(range(CONE_DIM)):
                 rows_jv[k] = constraint_state.jv[i_row + k, i_b]
             for k in qd.static(range(3)):
                 if k < n_alphas:
                     alpha_k = alphas[k]
                     cost_diff_c, grad_c, hess_c = constraint_solver._func_cone_cost_diff_along_alpha(
-                        rows_jaref, rows_jv, alpha_k, rows_efc_D, contact_mu, rows_friction, latch, rigid_config
+                        rows_jaref, rows_jv, alpha_k, rows_efc_D, mu, rows_friction, latch, rigid_config
                     )
                     terms[3 * k] = cost_diff_c - grad_c * alpha_k + 0.5 * hess_c * alpha_k * alpha_k
                     terms[3 * k + 1] = grad_c - hess_c * alpha_k
@@ -696,6 +696,7 @@ def func_row_p0_sums_by_class(
     The terms are those of func_row_p0_terms, summed class by class over the rows read by index, with the nearest of
     their regime changes beyond alpha = 0. The env's one island holds every row in row order.
     """
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
     sums_rows = qd.Vector.zero(gs.qd_float, 5)
     kink_0 = gs.qd_float(qd.math.inf)
     i_row = i_first
@@ -709,11 +710,10 @@ def func_row_p0_sums_by_class(
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     if qd.static(rigid_config.enable_elliptic_friction):
-        rows_per_cone = qd.static(rigid_config.rows_per_contact)
         i_cone = i_first
-        while i_cone < (ncone - nef) // rows_per_cone:
+        while i_cone < (ncone - nef) // CONE_DIM:
             terms, kink = func_row_p0_terms(
-                nef + i_cone * rows_per_cone, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
+                nef + i_cone * CONE_DIM, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
             )
             sums_rows = sums_rows + terms
             kink_0 = qd.min(kink_0, kink)
@@ -745,6 +745,7 @@ def func_row_alpha_sums_by_class(
     The terms are those of func_row_alpha_terms, summed class by class over the rows read by index as in
     func_row_p0_sums_by_class, with the nearest of their regime changes beyond each candidate.
     """
+    CONE_DIM = qd.static(rigid_config.rows_per_contact)
     acc = qd.Vector.zero(gs.qd_float, 9)
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
     i_row = ne + i_first
@@ -755,11 +756,10 @@ def func_row_alpha_sums_by_class(
         acc = acc + terms
         i_row = i_row + stride
     if qd.static(rigid_config.enable_elliptic_friction):
-        rows_per_cone = qd.static(rigid_config.rows_per_contact)
         i_cone = i_first
-        while i_cone < (ncone - nef) // rows_per_cone:
+        while i_cone < (ncone - nef) // CONE_DIM:
             terms, kinks_row = func_row_alpha_terms(
-                nef + i_cone * rows_per_cone,
+                nef + i_cone * CONE_DIM,
                 i_b,
                 n_alphas,
                 ne,

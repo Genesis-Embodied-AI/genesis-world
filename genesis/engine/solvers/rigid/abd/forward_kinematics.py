@@ -417,15 +417,15 @@ def func_forward_kinematics_link(
 
     pos = W(I_l0, dyn_info.links.pos[I_l], dyn_state.links.pos_bw, BW)
     quat = W(I_l0, dyn_info.links.quat[I_l], dyn_state.links.quat_bw, BW)
-    i_l_parent = dyn_info.links.parent_idx[I_l]
-    if i_l_parent != -1:
+    i_pl = dyn_info.links.parent_idx[I_l]
+    if i_pl != -1:
         # A root hangs from the fixed root link of another root, whose pose it reads as the setters wrote it while the
         # thread of that root copies it to the link (see root_idx in rigid/data.py)
-        parent_pos = dyn_state.links.pos[i_l_parent, i_b]
-        parent_quat = dyn_state.links.quat[i_l_parent, i_b]
+        parent_pos = dyn_state.links.pos[i_pl, i_b]
+        parent_quat = dyn_state.links.quat[i_pl, i_b]
         if dyn_info.links.root_idx[I_l] == i_l:
-            I_l_parent = [i_l_parent, i_b] if qd.static(rigid_config.batch_links_info) else i_l_parent
-            i_fr_parent = dyn_info.links.fixed_root_idx[I_l_parent]
+            I_pl = [i_pl, i_b] if qd.static(rigid_config.batch_links_info) else i_pl
+            i_fr_parent = dyn_info.links.fixed_root_idx[I_pl]
             parent_pos = dyn_state.fixed_roots.pos[i_fr_parent, i_b]
             parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
         pos_ = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
@@ -721,10 +721,10 @@ def func_forward_velocity_link(
     cvel_ang = W(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
 
     # A root starts at rest, its parent never moving (see root_idx in rigid/data.py)
-    i_l_parent = dyn_info.links.parent_idx[I_l]
-    if i_l_parent != -1 and dyn_info.links.root_idx[I_l] != i_l:
-        cvel_vel = W(I_j0, dyn_state.links.cd_vel[i_l_parent, i_b], dyn_state.links.cd_vel_bw, BW)
-        cvel_ang = W(I_j0, dyn_state.links.cd_ang[i_l_parent, i_b], dyn_state.links.cd_ang_bw, BW)
+    i_pl = dyn_info.links.parent_idx[I_l]
+    if i_pl != -1 and dyn_info.links.root_idx[I_l] != i_l:
+        cvel_vel = W(I_j0, dyn_state.links.cd_vel[i_pl, i_b], dyn_state.links.cd_vel_bw, BW)
+        cvel_ang = W(I_j0, dyn_state.links.cd_ang[i_pl, i_b], dyn_state.links.cd_ang_bw, BW)
 
     for i_j_ in range(n_joints):
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
@@ -818,10 +818,10 @@ def func_update_acc_link(
     """
     BW = qd.static(is_backward)
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    i_l_parent = dyn_info.links.parent_idx[I_l]
+    i_pl = dyn_info.links.parent_idx[I_l]
 
     # A root accelerates as a link without parent, its parent never moving (see root_idx in rigid/data.py)
-    if i_l_parent == -1 or dyn_info.links.root_idx[I_l] == i_l:
+    if i_pl == -1 or dyn_info.links.root_idx[I_l] == i_l:
         i_e = dyn_info.links.entity_idx[I_l]
         dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
         dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -829,11 +829,11 @@ def func_update_acc_link(
             dyn_state.links.cacc_lin[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
             dyn_state.links.cacc_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     else:
-        dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_l_parent, i_b]
-        dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_l_parent, i_b]
+        dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_pl, i_b]
+        dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_pl, i_b]
         if qd.static(update_cacc):
-            dyn_state.links.cacc_lin[i_l, i_b] = dyn_state.links.cacc_lin[i_l_parent, i_b]
-            dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_l_parent, i_b]
+            dyn_state.links.cacc_lin[i_l, i_b] = dyn_state.links.cacc_lin[i_pl, i_b]
+            dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_pl, i_b]
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         # cacc = cacc_parent + cdofdot * qvel + cdof * qacc

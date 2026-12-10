@@ -196,28 +196,22 @@ def func_crb_fold(
         for i_rev in range(i_l_end - i_l_root):
             i_l = i_l_end - 1 - i_rev
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            i_l_parent = dyn_info.links.parent_idx[I_l]
-            I_l_parent = [i_l_parent, i_b]
+            i_pl = dyn_info.links.parent_idx[I_l]
+            I_pl = [i_pl, i_b]
 
-            if dyn_info.links.root_idx[I_l] == i_l_root and i_l_parent != -1:
+            if dyn_info.links.root_idx[I_l] == i_l_root and i_pl != -1:
                 func_add_safe_backward(
-                    I_l_parent, dyn_state.links.crb_inertial[i_l, i_b], dyn_state.links.crb_inertial, is_backward
+                    I_pl, dyn_state.links.crb_inertial[i_l, i_b], dyn_state.links.crb_inertial, is_backward
                 )
-                func_add_safe_backward(
-                    I_l_parent, dyn_state.links.crb_mass[i_l, i_b], dyn_state.links.crb_mass, is_backward
-                )
-                func_add_safe_backward(
-                    I_l_parent, dyn_state.links.crb_pos[i_l, i_b], dyn_state.links.crb_pos, is_backward
-                )
-                func_add_safe_backward(
-                    I_l_parent, dyn_state.links.crb_quat[i_l, i_b], dyn_state.links.crb_quat, is_backward
-                )
+                func_add_safe_backward(I_pl, dyn_state.links.crb_mass[i_l, i_b], dyn_state.links.crb_mass, is_backward)
+                func_add_safe_backward(I_pl, dyn_state.links.crb_pos[i_l, i_b], dyn_state.links.crb_pos, is_backward)
+                func_add_safe_backward(I_pl, dyn_state.links.crb_quat[i_l, i_b], dyn_state.links.crb_quat, is_backward)
                 if qd.static(fold_link_force):
                     func_add_safe_backward(
-                        I_l_parent, dyn_state.links.cfrc_vel[i_l, i_b], dyn_state.links.cfrc_vel, is_backward
+                        I_pl, dyn_state.links.cfrc_vel[i_l, i_b], dyn_state.links.cfrc_vel, is_backward
                     )
                     func_add_safe_backward(
-                        I_l_parent, dyn_state.links.cfrc_ang[i_l, i_b], dyn_state.links.cfrc_ang, is_backward
+                        I_pl, dyn_state.links.cfrc_ang[i_l, i_b], dyn_state.links.cfrc_ang, is_backward
                     )
 
 

@@ -127,10 +127,10 @@ def func_forward_kinematics_scratch(
 
         pos = dyn_info.links.pos[I_l]
         quat = dyn_info.links.quat[I_l]
-        i_l_parent = dyn_info.links.parent_idx[I_l]
-        if i_l_parent != -1:
-            parent_pos = links_pos[i_l_parent - i_l_start, i_b]
-            parent_quat = links_quat[i_l_parent - i_l_start, i_b]
+        i_pl = dyn_info.links.parent_idx[I_l]
+        if i_pl != -1:
+            parent_pos = links_pos[i_pl - i_l_start, i_b]
+            parent_quat = links_quat[i_pl - i_l_start, i_b]
             pos = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
             quat = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
