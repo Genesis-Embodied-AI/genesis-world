@@ -351,10 +351,10 @@ class ProximityPoints:
         return func_sphere_intersects_aabb(query.probe, bound, node_min, node_max)
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        if self.points.is_active[i_leaf, i_b]:
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        if self.points.is_active[i_elem, i_b]:
             radii = query.radii
-            offset_link = self.points.pos_link[i_leaf] - query.probe
+            offset_link = self.points.pos_link[i_elem] - query.probe
             dist = offset_link.norm()
             if dist < qd.max(radii[0], radii[1]) and dist > self.eps[None]:
                 pressure = self.sums.pressure[i_query, i_b]
@@ -1261,15 +1261,15 @@ class SurfacePoints:
         return func_aabb_intersects_aabb(node_min, node_max, query.aabb_min, query.aabb_max)
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        if self.points.is_active[i_leaf, i_b]:
-            self.surface.is_candidate[i_leaf, i_b] = True
-            point_world = gu.qd_transform_by_trans_quat(self.points.pos_link[i_leaf], query.track_pos, query.track_quat)
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        if self.points.is_active[i_elem, i_b]:
+            self.surface.is_candidate[i_elem, i_b] = True
+            point_world = gu.qd_transform_by_trans_quat(self.points.pos_link[i_elem], query.track_pos, query.track_quat)
             point_sensor = gu.qd_inv_transform_by_trans_quat(point_world, query.sensor_pos, query.sensor_quat)
-            self.surface.pos_sensor[i_leaf, i_b] = point_sensor
+            self.surface.pos_sensor[i_elem, i_b] = point_sensor
             min_sdf = gs.qd_float(0.0)
             if qd.static(self.is_raycast):
-                min_sdf, _geom, _normal = self.closest_query.closest(i_b, i_leaf, point_world, radius=query.radius)
+                min_sdf, _geom, _normal = self.closest_query.closest(i_b, i_elem, point_world, radius=query.radius)
             else:
                 min_sdf = _func_elastomer_min_sdf_over_active_geoms(
                     i_b,
@@ -1282,10 +1282,10 @@ class SurfacePoints:
                     self.dyn_info,
                     self.sdf_info,
                 )
-            self.surface.depth[i_leaf, i_b] = qd.max(0.0, -min_sdf)
+            self.surface.depth[i_elem, i_b] = qd.max(0.0, -min_sdf)
             _func_elastomer_update_surface_anchor(
                 i_b,
-                i_leaf,
+                i_elem,
                 min_sdf,
                 point_sensor,
                 self.elastomer_geoms.sensors_sd_enter[i_query],

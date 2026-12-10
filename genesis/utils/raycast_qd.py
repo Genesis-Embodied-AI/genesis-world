@@ -291,14 +291,14 @@ def closest_point_on_triangle(
 
 @qd.func
 def func_sphere_intersects_aabb(
-    center: qd.types.vector(3), radius_sqr: float, aabb_min: qd.types.vector(3), aabb_max: qd.types.vector(3)
+    center: qd.types.vector(3), radius_sq: float, aabb_min: qd.types.vector(3), aabb_max: qd.types.vector(3)
 ) -> bool:
     """Return whether the point of a box closest to the center of a sphere lies within the sphere.
 
-    A closest-point search passes its best squared distance as `radius_sqr` to cull the boxes beyond it.
+    A closest-point search passes its best squared distance as `radius_sq` to cull the boxes beyond it.
     """
     offset = qd.max(aabb_min - center, 0.0) + qd.max(center - aabb_max, 0.0)
-    return offset.norm_sqr() <= radius_sqr
+    return offset.norm_sqr() <= radius_sq
 
 
 @qd.func
@@ -422,8 +422,8 @@ def kernel_fit_mesh_instances(
     instances_is_active: qd.Tensor,
     instances_pos: qd.Tensor,
     instances_quat: qd.Tensor,
-    instances: BVHState,
-    meshes: PackedInstances,
+    bvh_state: BVHState,
+    packed_instances: PackedInstances,
     bvh_config: qd.template(),
     eps: float,
     has_is_active: qd.template(),
@@ -434,24 +434,24 @@ def kernel_fit_mesh_instances(
     An instance without tree, or that the environment does not hold as `instances_is_active` tells with
     `has_is_active`, gets an empty box, which no query reaches.
     """
-    for i_inst, i_b in qd.ndrange(instances.leaves.aabbs_min.shape[1], instances.leaves.aabbs_min.shape[0]):
+    for i_inst, i_b in qd.ndrange(bvh_state.leaves.aabbs_min.shape[1], bvh_state.leaves.aabbs_min.shape[0]):
         aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         aabb_max = -aabb_min
-        i_t = meshes.instances_tree_idx[i_inst]
+        i_t = packed_instances.instances_tree_idx[i_inst]
         is_placed = i_t >= 0
         if qd.static(has_is_active):
             is_placed = is_placed and instances_is_active[i_inst, i_b]
         if is_placed:
-            i_node_root = meshes.trees_root_idx[i_t]
+            i_node_root = packed_instances.trees_root_idx[i_t]
             aabb_min, aabb_max = gu.qd_transform_aabb(
-                meshes.tree.nodes_min[0, i_node_root],
-                meshes.tree.nodes_max[0, i_node_root],
+                packed_instances.tree.nodes_min[0, i_node_root],
+                packed_instances.tree.nodes_max[0, i_node_root],
                 trans=instances_pos[i_inst, i_b],
                 quat=instances_quat[i_inst, i_b],
             )
-        instances.leaves.aabbs_min[i_b, i_inst] = aabb_min
-        instances.leaves.aabbs_max[i_b, i_inst] = aabb_max
-    func_build_bvh(instances.leaves.aabbs_min.shape[0], instances, bvh_config, eps)
+        bvh_state.leaves.aabbs_min[i_b, i_inst] = aabb_min
+        bvh_state.leaves.aabbs_max[i_b, i_inst] = aabb_max
+    func_build_bvh(bvh_state.leaves.aabbs_min.shape[0], bvh_state, bvh_config, eps)
 
 
 @qd.kernel(fastcache=True)
@@ -549,22 +549,22 @@ class RayTriangles:
         )
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        face_verts_pos = qd.Matrix.zero(gs.qd_float, 3, 3)
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i_v_ in qd.static(range(3)):
-            i_v = self.faces_verts_idx[i_leaf][i_v_]
+            i_v = self.faces_verts_idx[i_elem][i_v_]
             if qd.static(self.is_world_verts):
-                face_verts_pos[:, i_v_] = self.verts[i_v, i_b]
+                tri_verts[:, i_v_] = self.verts[i_v, i_b]
             else:
-                face_verts_pos[:, i_v_] = self.verts[i_v]
-        v1, v2, v3 = face_verts_pos[:, 0], face_verts_pos[:, 1], face_verts_pos[:, 2]
+                tri_verts[:, i_v_] = self.verts[i_v]
+        v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
         distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.eps[None])
         if distance >= 0.0 and distance < bound:
             bound = distance
             if qd.static(self.is_recording_hits):
                 normal = triangle_face_normal(v1, v2, v3, self.eps[None])
                 if qd.static(self.is_world_verts):
-                    self.hits.geom_idx[i_query] = self.faces_mesh_idx[i_leaf]
+                    self.hits.geom_idx[i_query] = self.faces_mesh_idx[i_elem]
                 else:
                     self.hits.geom_idx[i_query] = i_inst
                     normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
@@ -628,17 +628,17 @@ class ClosestTriangles:
         return self.Query(point=gu.qd_inv_transform_by_trans_quat(query.point, pos, quat))
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        verts_idx = self.faces_verts_idx[i_leaf]
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        verts_idx = self.faces_verts_idx[i_elem]
         v1 = self.verts_init_pos[verts_idx[0]]
         v2 = self.verts_init_pos[verts_idx[1]]
         v3 = self.verts_init_pos[verts_idx[2]]
         diff = query.point - closest_point_on_triangle(query.point, v1, v2, v3)
-        dist_sqr = diff.norm_sqr()
-        if dist_sqr < bound:
-            bound = dist_sqr
+        dist_sq = diff.norm_sqr()
+        if dist_sq < bound:
+            bound = dist_sq
             normal = triangle_face_normal(v1, v2, v3, self.eps[None])
-            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sqr)
+            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
             self.hits.geom_idx[i_query, i_b] = i_inst
             self.hits.normal[i_query, i_b] = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
         return bound
@@ -649,9 +649,9 @@ class ClosestQuery:
     """The closest-point query of the triangles of the geoms of a target that the candidate geoms of each sensor
     select, a query per point and environment (see ClosestTriangles)."""
 
-    def __init__(self, instances_query: InstancesQuery, instances: BVHState) -> None:
+    def __init__(self, instances_query: InstancesQuery, bvh_state: BVHState) -> None:
         self.instances_query = instances_query
-        self.instances = instances
+        self.bvh_state = bvh_state
 
     @qd.func
     def closest(self, i_b: int, i_query: int, point: qd.types.vector(3), radius: float):
@@ -667,11 +667,11 @@ class ClosestQuery:
             i_b,
             i_query,
             i_node_root=0,
-            leaf_offset=self.instances.tree.leaves_idx.shape[1] - 1,
+            leaf_offset=self.bvh_state.tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
             query=self.instances_query.Query(point=point),
             bound=radius * radius,
-            tree=self.instances.tree,
+            tree=self.bvh_state.tree,
             visitor=self.instances_query,
         )
         return (

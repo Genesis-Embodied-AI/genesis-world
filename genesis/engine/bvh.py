@@ -258,15 +258,15 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
 
     # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
     # hold the chunks of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
-    n_sort_slots = 0
+    n_sort_scratch = 0
     if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
-        n_sort_slots = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
+        n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
     bvh_state = BVHState(
         sizes=dict(
             bvh_trees=n_trees,
             bvh_leaves=n_leaves,
             bvh_nodes=2 * n_leaves - 1,
-            sort_slots=n_sort_slots,
+            sort_slots=n_sort_scratch,
             sort_chunks=n_trees * max(1, bvh_config.sort_max_chunks // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
@@ -620,8 +620,8 @@ def func_build_bvh(
     if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.BLOCK_SWEEP):
         FIT_BLOCK_DIM = qd.static(128)
         qd.loop_config(block_dim=FIT_BLOCK_DIM)
-        for i_flat in range(n_trees * FIT_BLOCK_DIM):
-            _func_fit_tree_block(i_flat // FIT_BLOCK_DIM, i_flat % FIT_BLOCK_DIM, bvh_state, FIT_BLOCK_DIM, node_fit)
+        for i_t, i_lane in qd.ndrange(n_trees, FIT_BLOCK_DIM):
+            _func_fit_tree_block(i_t, i_lane, bvh_state, FIT_BLOCK_DIM, node_fit)
     else:
         for i_t, i_leaf_ in qd.ndrange(n_trees, n_leaves):
             _func_fit_ancestors(i_t, i_leaf_, bvh_state, bvh_config, node_fit)
@@ -711,7 +711,7 @@ def build_packed_instances(
     [instances_aabb_min[i_inst], instances_aabb_max[i_inst]] in the frame of the instance, an instance without element
     getting no tree.
     """
-    trees_idx_map, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
+    trees_key, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
     instances_tree_idx, instances_leaf_base = [], []
     for elem_start, aabb_min, aabb_max in zip(instances_elem_start, instances_aabb_min, instances_aabb_max):
         if len(aabb_min) == 0:
@@ -719,13 +719,13 @@ def build_packed_instances(
             instances_leaf_base.append(0)
             continue
         key = aabb_min.tobytes() + aabb_max.tobytes()
-        if key not in trees_idx_map:
-            trees_idx_map[key] = len(trees_aabb_min)
+        if key not in trees_key:
+            trees_key[key] = len(trees_aabb_min)
             trees_aabb_min.append(aabb_min)
             trees_aabb_max.append(aabb_max)
             trees_leaf_start.append(trees_leaf_start[-1] + len(aabb_min))
-        instances_tree_idx.append(trees_idx_map[key])
-        instances_leaf_base.append(elem_start - trees_leaf_start[trees_idx_map[key]])
+        instances_tree_idx.append(trees_key[key])
+        instances_leaf_base.append(elem_start - trees_leaf_start[trees_key[key]])
     packed_instances = build_packed_bvh(
         trees_aabb_min, trees_aabb_max, PackedInstances, bvh_instances=len(instances_tree_idx)
     )
@@ -740,7 +740,8 @@ _MESHES_TREES_CACHE = OwnedCache()
 def get_meshes_trees(
     owner: object, verts: qd.Tensor, faces: qd.Tensor, meshes_face_range: tuple[tuple[int, int], ...]
 ) -> PackedInstances:
-    """Return the trees of the faces of meshes in their frame, built once for every user of the same meshes of an owner.
+    """Return the trees of the faces of meshes, in the frame of each, built once and shared by every user of the same
+    meshes of an owner.
 
     The meshes of identical faces share one tree.
 
@@ -761,9 +762,9 @@ def get_meshes_trees(
         faces_verts_idx = qd_to_numpy(faces, transpose=True)
         meshes_aabb_min, meshes_aabb_max = [], []
         for i_f_start, i_f_end in meshes_face_range:
-            faces_verts_pos = verts_pos[faces_verts_idx[i_f_start:i_f_end]]
-            meshes_aabb_min.append(faces_verts_pos.min(axis=1))
-            meshes_aabb_max.append(faces_verts_pos.max(axis=1))
+            tris = verts_pos[faces_verts_idx[i_f_start:i_f_end]]
+            meshes_aabb_min.append(tris.min(axis=1))
+            meshes_aabb_max.append(tris.max(axis=1))
         return build_packed_instances(
             [i_f_start for i_f_start, _ in meshes_face_range], meshes_aabb_min, meshes_aabb_max
         )
@@ -814,7 +815,7 @@ def func_bvh_traverse(
     The visitor is a closure over the arrays it reads and writes, its funcs handed the environment i_b, the query index
     i_query, the query, a value of the struct type `visitor.Query`, and the bound: `func_is_node_hit(i_b, i_query,
     i_node, node_min, node_max, query, bound)` accepts the nodes to descend into, i_node indexing the node in its tree,
-    and `func_visit_leaf(i_b, i_query, i_inst, i_leaf, query, bound)` visits element i_leaf and returns the bound, which
+    and `func_visit_leaf(i_b, i_query, i_inst, i_elem, query, bound)` visits element i_elem and returns the bound, which
     a closest-hit search lowers to prune the nodes beyond its best hit. Other results go to arrays of the visitor.
 
     A visitor whose `is_instance_level` holds walks a top-level tree whose leaves are instances of its packed trees
@@ -897,7 +898,7 @@ def func_bvh_traverse(
 def func_aabb_intersects_aabb(
     min_1: qd.types.vector(3), max_1: qd.types.vector(3), min_2: qd.types.vector(3), max_2: qd.types.vector(3)
 ) -> bool:
-    """Return whether the boxes [min_1, max_1] and [min_2, max_2] overlap, touching ones included."""
+    """Return whether two boxes overlap, touching ones included."""
     is_hit = True
     for i in qd.static(range(3)):
         if min_1[i] > max_2[i] or max_1[i] < min_2[i]:
@@ -909,9 +910,9 @@ def func_aabb_intersects_aabb(
 class BoxQuery:
     """The visitor of a box query, recording the (environment, element, query) triplets of the elements its box meets.
 
-    The query is the box (see Query). Each environment holds an equal share of the results, its count growing past that
-    share, the pairs beyond it dropped, so that a count above the share reports the overflow of that environment while
-    the others keep theirs. The caller zeroes `count` and `trees_count` before every query. A subclass drops some
+    The query is the box (see Query). Each environment holds an equal share of the results, its count growing past
+    that share, the pairs beyond it dropped, so that a count above the share reports the overflow of that environment
+    while the others keep theirs. The caller zeroes `count` and `trees_count` before every query. A subclass drops some
     elements or instances through `func_is_kept` and `func_is_instance_kept`.
     """
 
@@ -935,7 +936,7 @@ class BoxQuery:
         return func_aabb_intersects_aabb(node_min, node_max, query.aabb_min, query.aabb_max)
 
     @qd.func
-    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_leaf: int) -> bool:
+    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_elem: int) -> bool:
         return True
 
     @qd.func
@@ -951,12 +952,12 @@ class BoxQuery:
         return self.Query(aabb_min=aabb_min, aabb_max=aabb_max)
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
-        if self.func_is_kept(i_b, i_query, i_inst, i_leaf):
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        if self.func_is_kept(i_b, i_query, i_inst, i_elem):
             n_results_tree = qd.atomic_add(self.results.trees_count[i_b], 1)
             if n_results_tree < self.results.triplets_idx.shape[0] // self.results.trees_count.shape[0]:
                 i_r = qd.atomic_add(self.results.count[0], 1)
-                self.results.triplets_idx[i_r] = gs.qd_ivec3(i_b, i_leaf, i_query)
+                self.results.triplets_idx[i_r] = gs.qd_ivec3(i_b, i_elem, i_query)
         return bound
 
 

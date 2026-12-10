@@ -83,16 +83,16 @@ class ClosestTriangle:
         return func_sphere_intersects_aabb(query.probe, bound, node_min, node_max)
 
     @qd.func
-    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
         closest_point = closest_point_on_triangle(
             query.probe,
-            self.triangles.verts[i_leaf, 0],
-            self.triangles.verts[i_leaf, 1],
-            self.triangles.verts[i_leaf, 2],
+            self.triangles.verts[i_elem, 0],
+            self.triangles.verts[i_elem, 1],
+            self.triangles.verts[i_elem, 2],
         )
-        dist_sqr = (closest_point - query.probe).norm_sqr()
-        if dist_sqr < bound:
-            bound = dist_sqr
+        dist_sq = (closest_point - query.probe).norm_sqr()
+        if dist_sq < bound:
+            bound = dist_sq
             self.points.point[i_query, i_b] = closest_point
         return bound
 
@@ -176,7 +176,7 @@ def _kernel_surface_distance_probe_bvh(
         radius = qd.max(radius_gt, radius_m)
 
         point = probe_world
-        dist_sqr = radius * radius
+        dist_sq = radius * radius
         for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
             i_l_track = bvh.chunk_link_idx[i_c]
             track_pos = dyn_state.links.pos[i_l_track, i_b]
@@ -185,31 +185,31 @@ def _kernel_surface_distance_probe_bvh(
             probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
             i_node_root = bvh.trees.trees_root_idx[i_c]
             leaf_offset = bvh.trees.trees_leaf_offset[i_c]
-            dist_sqr_chunk = func_bvh_traverse(
+            dist_sq_chunk = func_bvh_traverse(
                 i_b,
                 i_p,
                 i_node_root,
                 leaf_offset,
                 leaf_base=0,
                 query=closest_query.Query(probe=probe),
-                bound=dist_sqr,
+                bound=dist_sq,
                 tree=bvh.trees.tree,
                 visitor=closest_query,
             )
             # The visits record the closest point in the frame of the chunk, a closer one than the chunks before
-            if dist_sqr_chunk < dist_sqr:
-                dist_sqr = dist_sqr_chunk
+            if dist_sq_chunk < dist_sq:
+                dist_sq = dist_sq_chunk
                 point = gu.qd_transform_by_trans_quat(closest_query.points.point[i_p, i_b], track_pos, track_quat)
 
         i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
         point_gt = probe_world
-        if dist_sqr < radius_gt * radius_gt:
+        if dist_sq < radius_gt * radius_gt:
             point_gt = point
         point_m = probe_world
-        if dist_sqr < radius_m * radius_m:
+        if dist_sq < radius_m * radius_m:
             point_m = point
-        output_gt[i_cache, i_b] = qd.sqrt(qd.min(dist_sqr, radius_gt * radius_gt))
-        output_measured[i_cache, i_b] = qd.sqrt(qd.min(dist_sqr, radius_m * radius_m))
+        output_gt[i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
+        output_measured[i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
         for j in qd.static(range(3)):
             positions_gt[i_b, i_p, j] = point_gt[j]
             positions_measured[i_b, i_p, j] = point_m[j]
