@@ -658,7 +658,7 @@ class SAPContactInfo(Data, kind=DataKind.SCRATCH):
     GJp: qd.Tensor = field((float, 3))
     dvc: qd.Tensor = field((float, 3))
     # Total stiffness of the patch of the pair (see kernel_sum_contact_patches)
-    k_patch: qd.Tensor = field(float)
+    patch_k: qd.Tensor = field(float)
 
 
 class SAPContactPairs(Data, kind=DataKind.SCRATCH, shape=(CONTACT_PAIRS,)):
@@ -2553,7 +2553,7 @@ def kernel_sum_contact_patches(
                                 if i_pass == 0:
                                     k_patch = k_patch + handler.contact_pairs.contact_info.k[i_con_]
                                 else:
-                                    handler.contact_pairs.contact_info.k_patch[i_con_] = k_patch
+                                    handler.contact_pairs.contact_info.patch_k[i_con_] = k_patch
 
 
 @qd.kernel(fastcache=True)
@@ -6043,7 +6043,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         # A near-rigid patch is as stiff as one contact, whatever the number of its pairs: each pair takes the
         # regularization of the patch over its share of the stiffness of the patch.
         k = self.contact_pairs.contact_info.k[i_c]
-        w_rms = W.norm() / 3.0 * self.contact_pairs.contact_info.k_patch[i_c] / k
+        w_rms = W.norm() / 3.0 * self.contact_pairs.contact_info.patch_k[i_c] / k
         Rn = qd.max(sap_info.beta_factor[None] * w_rms, 1.0 / (dt * k * (dt + taud)))
         Rt = sap_info.sigma[None] * w_rms
         self.contact_pairs.contact_info.Rn[i_c] = Rn
