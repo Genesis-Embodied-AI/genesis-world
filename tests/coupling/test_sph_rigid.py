@@ -1,5 +1,4 @@
-import math
-
+import numpy as np
 import pytest
 import torch
 
@@ -32,13 +31,13 @@ def test_liquid_removal_inside_bodies(n_envs):
         ),
         material=gs.materials.SPH.Liquid(),
     )
-    scene.add_entity(
+    ball = scene.add_entity(
         morph=gs.morphs.Sphere(
             pos=(-0.1, 0.0, 0.15),
             radius=BALL_RADIUS,
         ),
     )
-    scene.add_entity(
+    box = scene.add_entity(
         morph=gs.morphs.Box(
             pos=(0.1, 0.0, 0.15),
             euler=(30.0, 0.0, 0.0),
@@ -48,19 +47,23 @@ def test_liquid_removal_inside_bodies(n_envs):
     scene.build(n_envs=n_envs)
 
     # The liquid sampled inside the rigid bodies, or within half a particle size of their surface where liquid rests
-    # against a wall, is removed at build: the volume of the removed particles is that of the bodies inflated by half a
-    # particle size, the ball as a larger ball and the box as a box with rounded edges and corners, up to the lattice of
-    # the particles cutting their surface.
+    # against a wall, is removed at build. The ball is a mesh inscribed in its sphere, whose faces lie up to their
+    # sagitta inside it, so a particle that close to the inflated sphere may lie on either side of the inflated mesh.
     offset = 0.5 * PARTICLE_SIZE
-    box_volume = (
-        math.prod(BOX_SIZE)
-        + 2 * (BOX_SIZE[0] * BOX_SIZE[1] + BOX_SIZE[1] * BOX_SIZE[2] + BOX_SIZE[2] * BOX_SIZE[0]) * offset
-        + math.pi * offset**2 * sum(BOX_SIZE)
-        + 4.0 / 3.0 * math.pi * offset**3
+    (ball_geom,) = ball.geoms
+    tris = ball_geom.init_verts[ball_geom.init_faces]
+    normals = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    sagitta = BALL_RADIUS - (np.abs((normals * tris[:, 0]).sum(axis=-1)) / np.linalg.norm(normals, axis=-1)).min()
+    particles_pos = liquid.get_particles_pos()
+    ball_gaps = (particles_pos - ball.get_pos()[..., None, :]).norm(dim=-1) - (BALL_RADIUS + offset)
+    particles_pos_box = gu.inv_transform_by_trans_quat(
+        particles_pos, box.get_pos()[..., None, :], box.get_quat()[..., None, :]
     )
-    bodies_volume = 4.0 / 3.0 * math.pi * (BALL_RADIUS + offset) ** 3 + box_volume
-    removed_volume = (~liquid.get_particles_active().bool()).sum(dim=-1) * PARTICLE_SIZE**3
-    assert_allclose(removed_volume, bodies_volume, rtol=5e-2)
+    box_offsets = particles_pos_box.abs() - 0.5 * torch.tensor(BOX_SIZE, device=gs.device)
+    box_gaps = box_offsets.clamp(min=0.0).norm(dim=-1) + box_offsets.amax(dim=-1).clamp(max=0.0) - offset
+    is_far = ball_gaps.abs() > sagitta
+    is_removed = ~liquid.get_particles_active().bool()
+    assert_equal(is_removed[is_far], ((ball_gaps < 0.0) | (box_gaps < 0.0))[is_far])
 
 
 # On a GPU with a core per particle, the non-batched scene sums the boundaries around each particle over a subgroup of
