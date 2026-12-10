@@ -2306,9 +2306,7 @@ def kernel_order_constraints(
         sap_state.constraint_order.n_units[None] = i_u_next
 
     # The entries of each target of an incidence are counted at the next target
-    for i_flat in range(n_envs * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(n_envs, N_LANES):
         for incidence in qd.static(INCIDENCES):
             for i_chunk_ in range((incidence.starts.shape[0] + N_LANES - 1) // N_LANES):
                 i_target = i_chunk_ * N_LANES + i_lane
@@ -2365,9 +2363,7 @@ def kernel_order_constraints(
 
     # The counts of each environment summed into the start of the list of each target, which the slot of the next target
     # holds, the first slot holding the start of the lists of the environment.
-    for i_flat in range(n_envs * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(n_envs, N_LANES):
         for incidence in qd.static(INCIDENCES):
             n_targets = incidence.starts.shape[0] - 1
             i_entry_start = i_b * incidence.max_env_entries[None]
@@ -2389,9 +2385,7 @@ def kernel_order_constraints(
     # The entries of each environment, placed by tiles in the sorted order of their constraints, each tile moving the
     # start of the list of each target it holds to the next one, so that the lists end at the start of the next target.
     # A lane ranks its entry among the entries of the same target in the tile, the first of them reserving their slots.
-    for i_flat in range(n_envs * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(n_envs, N_LANES):
         i_key_start = sap_state.constraint_order.envs_constraint_start[i_b]
         n_constraints = sap_state.constraint_order.envs_constraint_start[i_b + 1] - i_key_start
         for incidence in qd.static(INCIDENCES):
@@ -2801,11 +2795,9 @@ def kernel_init_sap_solve(
         # vertices that move. The lanes of a chunk take an environment and an entity, striding its vertices.
         dt = sap_info.substep_dt[None]
         inertia_factor = fem_info.dt_sq[None] * (fem_info.damping_alpha_dt[None] + 1.0)
-        for i_flat in range(sap_state.fem_coarse.mass.shape[1] * sap_state.fem_coarse.mass.shape[0] * N_LANES):
-            n_entities = sap_state.fem_coarse.mass.shape[0]
-            i_lane = i_flat % N_LANES
-            i_e = i_flat // N_LANES % n_entities
-            i_b = i_flat // (N_LANES * n_entities)
+        for i_b, i_e, i_lane in qd.ndrange(
+            sap_state.fem_coarse.mass.shape[1], sap_state.fem_coarse.mass.shape[0], N_LANES
+        ):
             i_u_start = sap_info.entities_chunk_start[i_e]
             i_u_end = sap_info.entities_chunk_start[i_e + 1]
             i_v_start = sap_info.chunks_vertex_start[i_u_start]
@@ -3195,9 +3187,7 @@ def func_update_envs_active(
     of its contacts restricted to the rigid motions of each FEM entity, which they stride in their sorted order.
     """
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
-    for i_flat in range(sap_state.envs.is_active.shape[0] * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(sap_state.envs.is_active.shape[0], N_LANES):
         is_active = sap_state.envs.is_active[i_b]
         if qd.static(N_LANES > 1):
             # The first lane overwrites the flag below, which nothing orders after the reads of the other lanes, so they
@@ -3875,20 +3865,17 @@ def func_compute_vertices_dofs(
     CHUNK_DIM = qd.static(32)
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     SUMS_IDX = qd.static(VertexDofSum.of_op(op))
-    for i_flat in range(
-        sap_state.vertices_dofs_partials.shape[2] * sap_state.vertices_dofs_partials.shape[0] * N_LANES
+    for i_b, i_u, i_lane in qd.ndrange(
+        sap_state.vertices_dofs_partials.shape[2], sap_state.vertices_dofs_partials.shape[0], N_LANES
     ):
         n_vertex_chunks = sap_info.n_vertex_chunks[None]
         n_chunks = sap_state.vertices_dofs_partials.shape[0]
-        i_lane = i_flat % N_LANES
-        i_u = i_flat // N_LANES % n_chunks
-        i_b = i_flat // (N_LANES * n_chunks)
         if qd.static(op == VertexDofOp.PCG_SEARCH_DIRECTION):
-            if i_flat == 0:
+            if i_b == 0 and i_u == 0 and i_lane == 0:
                 sap_state.loops.n_pcg_next[()] = sap_state.loops.pcg_counter[()] - 1
                 sap_state.loops.pcg_counter[()] = 0
         if qd.static(op == VertexDofOp.LINESEARCH_VELOCITY):
-            if i_flat == 0:
+            if i_b == 0 and i_u == 0 and i_lane == 0:
                 sap_state.loops.n_linesearch_next[()] = sap_state.loops.linesearch_counter[()] - 1
                 sap_state.loops.linesearch_counter[()] = 0
         alpha = gs.qd_float(0.0)
@@ -4540,9 +4527,7 @@ def func_init_pcg_solve(
         joint_equality_handler,
         op=VertexDofOp.PCG_INIT,
     )
-    for i_flat in range(sap_state.envs.is_active.shape[0] * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(sap_state.envs.is_active.shape[0], N_LANES):
         is_active = sap_state.envs.is_pcg_active[i_b]
         rTz_fem, rTz_rigid = func_pcg_residuals_per_env(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
         if is_active and i_lane == 0:
@@ -4729,9 +4714,7 @@ def func_one_pcg_iter(
         joint_equality_handler,
         op=VertexDofOp.PCG_UPDATE,
     )
-    for i_flat in range(sap_state.envs.is_active.shape[0] * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES
+    for i_b, i_lane in qd.ndrange(sap_state.envs.is_active.shape[0], N_LANES):
         is_active = sap_state.envs.is_pcg_active[i_b]
         rTz_fem, rTz_rigid = func_pcg_residuals_per_env(i_b, i_lane, is_active, sap_state, sap_info, sap_config)
         if is_active and i_lane == 0:
@@ -4852,12 +4835,10 @@ def func_init_exact_linesearch(
     )
     if qd.static(sap_config.has_fem):
         # The elastic energy of the FEM elements of each environment, summed by chunks in a fixed order
-        for i_flat in range(sap_state.elements_partials.shape[1] * sap_state.elements_partials.shape[0] * N_LANES):
-            n_element_chunks = sap_state.elements_partials.shape[0]
+        for i_b, i_u, i_lane in qd.ndrange(
+            sap_state.elements_partials.shape[1], sap_state.elements_partials.shape[0], N_LANES
+        ):
             n_elements = fem_info.elements.V.shape[0]
-            i_lane = i_flat % N_LANES
-            i_u = i_flat // N_LANES % n_element_chunks
-            i_b = i_flat // (N_LANES * n_element_chunks)
             energy = gs.qd_float(0.0)
             if sap_state.envs.is_linesearch_active[i_b]:
                 for i_chunk_ in range(CHUNK_DIM // N_LANES):
