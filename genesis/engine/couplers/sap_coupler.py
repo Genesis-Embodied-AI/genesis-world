@@ -2174,7 +2174,7 @@ def kernel_update_contact(
         )
     for i_h, handler in qd.static(enumerate(constraint_handlers)):
         sap_state.constraint_order.handlers_n_constraints[i_h + 1] = (
-            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.func_n_constraints_batch()
+            sap_state.constraint_order.handlers_n_constraints[i_h] + handler.func_count_constraints()
         )
 
 
@@ -2293,7 +2293,7 @@ def kernel_order_constraints(
             sap_state.constraint_order.envs_unit_start[i_b] = i_u_next
             n_constraints = 0
             for handler in qd.static(constraint_handlers):
-                n_constraints = n_constraints + handler.func_n_constraints_per_env(i_b)
+                n_constraints = n_constraints + handler.func_count_constraints_per_env(i_b)
             for i_u_ in range((n_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
                 sap_state.constraint_order.units_env_idx[i_u_next] = i_b
                 sap_state.constraint_order.units_start[i_u_next] = i_key_start + i_u_ * CHUNK_DIM
@@ -2740,7 +2740,7 @@ def kernel_update_vel(
         # A free-joint link in contact or constrained keeps the update carrying the impulse (see func_midpoint_eligible)
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_rigid_sides > 0):
-                for i_con_ in range(handler.func_n_constraints_batch()):
+                for i_con_ in range(handler.func_count_constraints()):
                     i_b = handler.func_constraint_env(i_con_)
                     for i_side in qd.static(range(handler.n_rigid_sides)):
                         i_l = handler.func_rigid_side_link(i_con_, i_side)
@@ -2754,7 +2754,7 @@ def kernel_update_vel(
         for i_b in range(lagged_friction.n_contacts.shape[0]):
             n_contacts = 0
             for handler in qd.static(contact_handlers):
-                n_contacts = n_contacts + handler.func_n_constraints_per_env(i_b)
+                n_contacts = n_contacts + handler.func_count_constraints_per_env(i_b)
             lagged_friction.n_contacts[i_b] = n_contacts
         for i_key in range(sap_state.constraint_order.n_sorted[None]):
             key = sap_state.constraint_order.key[i_key]
@@ -4515,7 +4515,7 @@ def func_init_pcg_solve(
         is_coupled = False
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_fem_corners > 0 and handler.n_rigid_sides > 0):
-                is_coupled = is_coupled or handler.func_n_constraints_per_env(i_b) > 0
+                is_coupled = is_coupled or handler.func_count_constraints_per_env(i_b) > 0
         sap_state.envs.is_pcg_coupled[i_b] = is_coupled
     func_compute_vertices_dofs(
         sap_state.envs.is_pcg_active,
@@ -5204,7 +5204,7 @@ class DelassusRegularizationMixin:
         N_ROWS = qd.static(self.n_delassus_rows)
         if qd.static(N_LANES > 1):
             qd.loop_config(block_dim=N_LANES)
-        for i_con, i_lane in qd.ndrange(self.func_n_constraints_batch(), N_LANES):
+        for i_con, i_lane in qd.ndrange(self.func_count_constraints(), N_LANES):
             W = qd.Matrix.zero(gs.qd_float, N_ROWS, N_ROWS)
             if qd.static(N_LANES > 1):
                 sh_chains_dof_idx = qd.simt.block.SharedArray((2 * MAX_CHAIN_DOFS,), gs.qd_int)
@@ -5313,12 +5313,12 @@ class JointEqualityHandler(RBC):
         )
 
     @qd.func
-    def func_n_constraints_batch(self):
+    def func_count_constraints(self):
         """Return the number of joint equality constraints over all environments."""
         return self.joint_equalities.constraints.env_idx.shape[0]
 
     @qd.func
-    def func_n_constraints_per_env(self, i_b: int):
+    def func_count_constraints_per_env(self, i_b: int):
         """Return the number of constraints of an environment."""
         return self.joint_equalities.joint_equalities_idx.shape[0]
 
@@ -5340,7 +5340,7 @@ class JointEqualityHandler(RBC):
         # joint positions as the rigid constraint solver does, so its Jacobian is [1, -poly'(q2 - q2_0)]. Without second
         # joint, the constraint is q1 - q1_0 = poly(0).
         dt_inv = 1.0 / sap_info.substep_dt[None]
-        for i_con in range(self.func_n_constraints_batch()):
+        for i_con in range(self.func_count_constraints()):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
             i_eq = self.joint_equalities.constraints.equality_idx[i_con]
             i_q1 = self.joint_equalities.constraints.qpos1_idx[i_con]
@@ -5354,7 +5354,7 @@ class JointEqualityHandler(RBC):
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -residual * dt_inv
 
         # The mass matrix solved against the transposed Jacobian of every constraint, through its factor L D L^T
-        for i_con, i_e in qd.ndrange(self.func_n_constraints_batch(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.func_count_constraints(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
             i_d1 = self.joint_equalities.constraints.dof1_idx[i_con]
             i_d2 = self.joint_equalities.constraints.dof2_idx[i_con]
@@ -5373,12 +5373,12 @@ class JointEqualityHandler(RBC):
                         self.joint_equalities.M_inv_Jt[i_con, i_d]
                         - rigid_info.mass_mat_L[j_d, i_d, i_b] * self.joint_equalities.M_inv_Jt[i_con, j_d]
                     )
-        for i_con, i_d in qd.ndrange(self.func_n_constraints_batch(), self.joint_equalities.M_inv_Jt.shape[1]):
+        for i_con, i_d in qd.ndrange(self.func_count_constraints(), self.joint_equalities.M_inv_Jt.shape[1]):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
             self.joint_equalities.M_inv_Jt[i_con, i_d] = (
                 self.joint_equalities.M_inv_Jt[i_con, i_d] * rigid_info.mass_mat_D_inv[i_d, i_b]
             )
-        for i_con, i_e in qd.ndrange(self.func_n_constraints_batch(), entities_info.dof_start.shape[0]):
+        for i_con, i_e in qd.ndrange(self.func_count_constraints(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
             i_d_start = entities_info.dof_start[i_e]
             i_d_end = entities_info.dof_end[i_e]
@@ -5390,7 +5390,7 @@ class JointEqualityHandler(RBC):
                     )
 
         beta_factor = self.joint_equalities.beta[None] ** 2 / (4.0 * qd.math.pi**2)
-        for i_con in range(self.func_n_constraints_batch()):
+        for i_con in range(self.func_count_constraints()):
             # Delassus operator J @ M^-1 @ J^T
             i_d1 = self.joint_equalities.constraints.dof1_idx[i_con]
             i_d2 = self.joint_equalities.constraints.dof2_idx[i_con]
@@ -5510,12 +5510,12 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         )
 
     @qd.func
-    def func_n_constraints_batch(self):
+    def func_count_constraints(self):
         """Return the number of constraints over all environments."""
         return self.link_equalities.n_constraints_batch[None]
 
     @qd.func
-    def func_n_constraints_per_env(self, i_b: int):
+    def func_count_constraints_per_env(self, i_b: int):
         """Return the number of constraints of an environment."""
         return self.link_equalities.n_constraints[i_b]
 
@@ -5847,7 +5847,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     n_delassus_rows = 3
 
     @qd.func
-    def func_n_constraints_batch(self):
+    def func_count_constraints(self):
         """Return the number of contact pairs, each one constraint of the solve."""
         return self.contact_pairs.n_pairs_batch[None]
 
@@ -5857,7 +5857,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         return self.max_pairs_batch
 
     @qd.func
-    def func_n_constraints_per_env(self, i_b: int):
+    def func_count_constraints_per_env(self, i_b: int):
         """Return the number of contact pairs of an environment, within its share of the capacity."""
         return qd.min(
             self.contact_pairs.n_pairs[i_b], self.contact_pairs.env_idx.shape[0] // self.contact_pairs.n_pairs.shape[0]
