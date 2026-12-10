@@ -122,10 +122,10 @@ def qd_lane_vector_get(v, i, block_dim: qd.template()):
 def qd_lane_local_get(values: qd.template(), i_chunk_: int, block_dim: qd.template()):
     """Read an entry of the share of a buffer spread over the lanes of a block that this lane holds.
 
-    The entry read is i_chunk_, see qd_lane_vector_get for the layout. The entries of a vector are scalars, those of a matrix
-    its rows. With several lanes, the entry is selected among the few entries of the share by a static unroll, which
-    keeps the share in registers where a runtime index would place it in local memory. A single lane holds the whole
-    buffer and indexes it. The buffer is read in place, as the share of a single lane is the whole buffer.
+    The entry read is i_chunk_, see qd_lane_vector_get for the layout. The entries of a vector are scalars, those of a
+    matrix its rows. With several lanes, the entry is selected among the few entries of the share by a static unroll,
+    which keeps the share in registers where a runtime index would place it in local memory. A single lane holds the
+    whole buffer and indexes it. The buffer is read in place, as the share of a single lane is the whole buffer.
     """
     if qd.static(len(values.get_shape()) == 2):
         row = values[0, :]
@@ -284,68 +284,69 @@ def qd_is_lane_slot_seen(values: qd.template(), n_values: int, value: int, tid: 
 @qd.func
 def qd_slot_neighbors(tid, i_slot):
     """Slots of the two neighboring lanes of a 32-lane chunk, the inputs of qd_segment_bounds."""
-    j_slot = qd.simt.subgroup.shuffle_up(i_slot, qd.u32(1))
-    k_slot = qd.simt.subgroup.shuffle_down(i_slot, qd.u32(1))
-    return j_slot, k_slot
+    i_slot_prev = qd.simt.subgroup.shuffle_up(i_slot, qd.u32(1))
+    i_slot_next = qd.simt.subgroup.shuffle_down(i_slot, qd.u32(1))
+    return i_slot_prev, i_slot_next
 
 
 @qd.func
-def qd_segment_bounds(tid, i_slot, j_slot, k_slot):
+def qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next):
     """Whether lane tid of a 32-lane chunk opens and whether it closes the run of lanes sharing slot i_slot.
 
-    j_slot and k_slot are the slots of the previous and next lanes, a lane holding no item carrying slot -1. The
-    chunk boundary closes every run, and the tail lane alone writes a segment out so segments accumulate in chunk order.
+    i_slot_prev and i_slot_next are the slots of the previous and next lanes, a lane holding no item carrying slot -1.
+    The chunk boundary closes every run, and the tail lane alone writes a segment out so segments accumulate in chunk
+    order.
     """
     WARP_SIZE = qd.static(32)
     is_head = 1
-    if tid > 0 and j_slot == i_slot:
+    if tid > 0 and i_slot_prev == i_slot:
         is_head = 0
-    is_tail = i_slot >= 0 and (tid == WARP_SIZE - 1 or k_slot != i_slot)
+    is_tail = i_slot >= 0 and (tid == WARP_SIZE - 1 or i_slot_next != i_slot)
     return is_head, is_tail
 
 
 @qd.func
-def qd_segmented_sum(tid, i_slot, j_slot, k_slot, value):
+def qd_segmented_sum(tid, i_slot, i_slot_prev, i_slot_next, value):
     """Sum value over the lanes of a 32-lane chunk that share slot i_slot.
 
     Returns the total and whether this lane is the segment's tail (see qd_segment_bounds).
     """
-    is_head, is_tail = qd_segment_bounds(tid, i_slot, j_slot, k_slot)
+    is_head, is_tail = qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next)
     total = qd.simt.subgroup.segmented_reduce_add_tiled(value, is_head, 5)
     return total, is_tail
 
 
 @qd.func
-def qd_segmented_min(tid, i_slot, j_slot, k_slot, value):
+def qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value):
     """Minimum of value over the lanes of a 32-lane chunk that share slot i_slot.
 
     Returns the minimum and whether this lane is the segment's tail, as qd_segmented_sum does.
     """
-    is_head, is_tail = qd_segment_bounds(tid, i_slot, j_slot, k_slot)
+    is_head, is_tail = qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next)
     total = qd.simt.subgroup.segmented_reduce_min_tiled(value, is_head, 5)
     return total, is_tail
 
 
 @qd.func
-def qd_segment_add(tid, i_slot, j_slot, k_slot, i_slot_start, value, sh_acc):
+def qd_segment_add(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_acc):
     """Add the segmented sum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of its
     segment.
 
     See qd_segmented_sum for the segments.
     """
-    total, is_tail = qd_segmented_sum(tid, i_slot, j_slot, k_slot, value)
+    total, is_tail = qd_segmented_sum(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
         sh_acc[i_slot_start + i_slot] = sh_acc[i_slot_start + i_slot] + total
 
 
 @qd.func
-def qd_segment_min(tid, i_slot, j_slot, k_slot, i_slot_start, value, sh_min):
+def qd_segment_min(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, sh_min):
     """Fold the segmented minimum of value into entry i_slot_start + i_slot of the shared array, from the tail lane of
     its segment.
 
     See qd_segmented_min for the segments.
     """
-    total, is_tail = qd_segmented_min(tid, i_slot, j_slot, k_slot, value)
+    total, is_tail = qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
         sh_min[i_slot_start + i_slot] = qd.min(sh_min[i_slot_start + i_slot], total)
 

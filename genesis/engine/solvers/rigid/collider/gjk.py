@@ -636,9 +636,9 @@ def func_gjk(
         dist = support_vector_norm
 
         # Compute witness points
-        for i_obj in range(2):
-            witness_point = func_simplex_vertex_linear_comb(i_b, i_obj, 0, 1, 2, 3, nsimplex, _lambda, gjk_state)
-            if i_obj == 0:
+        for i_o in range(2):
+            witness_point = func_simplex_vertex_linear_comb(i_b, i_o, 0, 1, 2, 3, nsimplex, _lambda, gjk_state)
+            if i_o == 0:
                 gjk_state.witness.point_obj1[0, i_b] = witness_point
             else:
                 gjk_state.witness.point_obj2[0, i_b] = witness_point
@@ -976,15 +976,15 @@ def func_gjk_subdistance_2d(i_b: int, i_s1: int, i_s2: int, i_s3: int, gjk_state
                 # Remove row i_3 from the linear system
                 m_max = ms[i_3]
 
-                i_31, i_32 = (i_3 + 1) % 3, (i_3 + 2) % 3
+                j_3, k_3 = (i_3 + 1) % 3, (i_3 + 2) % 3
                 if i_3 == 1:
-                    i_31, i_32 = i_32, i_31
+                    j_3, k_3 = k_3, j_3
 
-                s1_2d[0], s1_2d[1] = s1[i_31], s1[i_32]
-                s2_2d[0], s2_2d[1] = s2[i_31], s2[i_32]
-                s3_2d[0], s3_2d[1] = s3[i_31], s3[i_32]
-                proj_orig_2d[0] = proj_orig[i_31]
-                proj_orig_2d[1] = proj_orig[i_32]
+                s1_2d[0], s1_2d[1] = s1[j_3], s1[k_3]
+                s2_2d[0], s2_2d[1] = s2[j_3], s2[k_3]
+                s3_2d[0], s3_2d[1] = s3[j_3], s3[k_3]
+                proj_orig_2d[0] = proj_orig[j_3]
+                proj_orig_2d[1] = proj_orig[k_3]
                 break
 
         # Now we find the barycentric coordinates of the projected point by solving the linear system:
@@ -1621,16 +1621,16 @@ def func_safe_gjk_support(
         n_dir *= 2.0 - n_dir.dot(dir)
 
         # Use the current direction to find the support points.
-        for i_obj in range(2):
-            d = n_dir if i_obj == 0 else -n_dir
-            i_g = i_ga if i_obj == 0 else i_gb
-            pos = pos_a if i_obj == 0 else pos_b
-            quat = quat_a if i_obj == 0 else quat_b
+        for i_o in range(2):
+            d = n_dir if i_o == 0 else -n_dir
+            i_g = i_ga if i_o == 0 else i_gb
+            pos = pos_a if i_o == 0 else pos_b
+            quat = quat_a if i_o == 0 else quat_b
 
             support_pos, support_localpos, support_id = func_support_driver(
                 i_g,
                 i_b,
-                i_obj,
+                i_o,
                 d,
                 pos,
                 quat,
@@ -1643,7 +1643,7 @@ def func_safe_gjk_support(
                 collider_config,
                 shrink_sphere=False,
             )
-            if i_obj == 0:
+            if i_o == 0:
                 obj1 = support_pos
                 local_obj1 = support_localpos
                 id1 = support_id
@@ -1709,11 +1709,11 @@ def func_count_support(
     in the given direction, using thread-local pos/quat for both geometries.
     """
     count = 1
-    for i_obj in range(2):
+    for i_o in range(2):
         count *= func_count_support_driver(
-            i_ga if i_obj == 0 else i_gb,
-            dir if i_obj == 0 else -dir,
-            quat_a if i_obj == 0 else quat_b,
+            i_ga if i_o == 0 else i_gb,
+            dir if i_o == 0 else -dir,
+            quat_a if i_o == 0 else quat_b,
             dyn_info,
             support_field_info,
         )

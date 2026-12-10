@@ -101,8 +101,8 @@ class IKScratch(Data, kind=DataKind.SCRATCH):
 
 @qd.func
 def func_forward_kinematics_scratch(
-    j_b: int,
-    k_b: int,
+    i_b_out: int,
+    i_b_q: int,
     i_b: int,
     entity_idx: int,
     link_offset: int,
@@ -120,8 +120,8 @@ def func_forward_kinematics_scratch(
 ):
     """Forward kinematics of one entity on caller-owned scratch buffers.
 
-    Reads the configuration from qpos[:, k_b] (entity-local q coordinates keyed by q_offset) and writes link poses
-    and joint frames at column j_b of the given tensors. The live solver state is only read (model info and the
+    Reads the configuration from qpos[:, i_b_q] (entity-local q coordinates keyed by q_offset) and writes link poses
+    and joint frames at column i_b_out of the given tensors. The live solver state is only read (model info and the
     fixed root pose). Handles every joint type, so callers get kinematics without mutating solver state.
     """
     for i_l in range(dyn_info.entities.link_start[entity_idx], dyn_info.entities.link_end[entity_idx]):
@@ -131,8 +131,8 @@ def func_forward_kinematics_scratch(
         quat = dyn_info.links.quat[I_l]
         i_l_parent = dyn_info.links.parent_idx[I_l]
         if i_l_parent != -1:
-            parent_pos = links_pos[i_l_parent - link_offset, j_b]
-            parent_quat = links_quat[i_l_parent - link_offset, j_b]
+            parent_pos = links_pos[i_l_parent - link_offset, i_b_out]
+            parent_quat = links_quat[i_l_parent - link_offset, i_b_out]
             pos = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
             quat = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
@@ -146,15 +146,17 @@ def func_forward_kinematics_scratch(
             q_loc = q_start - q_offset
             if joint_type == gs.JOINT_TYPE.FREE:
                 # Six-DOF root: the configuration carries the base position (3) then orientation quaternion (4).
-                base_pos = qd.Vector([qpos[q_loc, k_b], qpos[q_loc + 1, k_b], qpos[q_loc + 2, k_b]], dt=gs.qd_float)
-                joints_xanchor[i_j - joint_offset, j_b] = base_pos
-                joints_xaxis[i_j - joint_offset, j_b] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
+                base_pos = qd.Vector(
+                    [qpos[q_loc, i_b_q], qpos[q_loc + 1, i_b_q], qpos[q_loc + 2, i_b_q]], dt=gs.qd_float
+                )
+                joints_xanchor[i_j - joint_offset, i_b_out] = base_pos
+                joints_xaxis[i_j - joint_offset, i_b_out] = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
                 base_quat = qd.Vector(
                     [
-                        qpos[q_loc + 3, k_b],
-                        qpos[q_loc + 4, k_b],
-                        qpos[q_loc + 5, k_b],
-                        qpos[q_loc + 6, k_b],
+                        qpos[q_loc + 3, i_b_q],
+                        qpos[q_loc + 4, i_b_q],
+                        qpos[q_loc + 5, i_b_q],
+                        qpos[q_loc + 6, i_b_q],
                     ],
                     dt=gs.qd_float,
                 )
@@ -164,50 +166,56 @@ def func_forward_kinematics_scratch(
                 # Three-DOF ball joint: the configuration carries a local orientation quaternion (4).
                 q_loc_quat = qd.Vector(
                     [
-                        qpos[q_loc, k_b],
-                        qpos[q_loc + 1, k_b],
-                        qpos[q_loc + 2, k_b],
-                        qpos[q_loc + 3, k_b],
+                        qpos[q_loc, i_b_q],
+                        qpos[q_loc + 1, i_b_q],
+                        qpos[q_loc + 2, i_b_q],
+                        qpos[q_loc + 3, i_b_q],
                     ],
                     dt=gs.qd_float,
                 )
-                joints_xanchor[i_j - joint_offset, j_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
-                joints_xaxis[i_j - joint_offset, j_b] = gu.qd_transform_by_quat(
+                joints_xanchor[i_j - joint_offset, i_b_out] = (
+                    gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
+                )
+                joints_xaxis[i_j - joint_offset, i_b_out] = gu.qd_transform_by_quat(
                     qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat
                 )
                 quat = gu.qd_transform_quat_by_quat(q_loc_quat, quat)
-                pos = joints_xanchor[i_j - joint_offset, j_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
+                pos = joints_xanchor[i_j - joint_offset, i_b_out] - gu.qd_transform_by_quat(
+                    dyn_info.joints.pos[I_j], quat
+                )
             elif joint_type != gs.JOINT_TYPE.FIXED:
                 axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
                     axis = dyn_info.dofs.motion_ang[I_d]
                 else:
                     axis = dyn_info.dofs.motion_vel[I_d]
-                joints_xanchor[i_j - joint_offset, j_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
-                joints_xaxis[i_j - joint_offset, j_b] = gu.qd_transform_by_quat(axis, quat)
+                joints_xanchor[i_j - joint_offset, i_b_out] = (
+                    gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
+                )
+                joints_xaxis[i_j - joint_offset, i_b_out] = gu.qd_transform_by_quat(axis, quat)
 
-                q_delta = qpos[q_loc, k_b] - rigid_info.qpos0[q_start, i_b]
+                q_delta = qpos[q_loc, i_b_q] - rigid_info.qpos0[q_start, i_b]
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
                     qloc = gu.qd_rotvec_to_quat(axis * q_delta)
                     quat = gu.qd_transform_quat_by_quat(qloc, quat)
-                    pos = joints_xanchor[i_j - joint_offset, j_b] - gu.qd_transform_by_quat(
+                    pos = joints_xanchor[i_j - joint_offset, i_b_out] - gu.qd_transform_by_quat(
                         dyn_info.joints.pos[I_j], quat
                     )
                 else:
-                    pos = pos + joints_xaxis[i_j - joint_offset, j_b] * q_delta
+                    pos = pos + joints_xaxis[i_j - joint_offset, i_b_out] * q_delta
 
         # See func_forward_kinematics_link
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
             pos = dyn_state.fixed_roots.pos[i_fr, i_b]
             quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr, i_b], rigid_info.EPS[None])
-        links_pos[i_l - link_offset, j_b] = pos
-        links_quat[i_l - link_offset, j_b] = quat
+        links_pos[i_l - link_offset, i_b_out] = pos
+        links_quat[i_l - link_offset, i_b_out] = quat
 
 
 @qd.func
 def func_jacobian_scratch(
-    j_b: int,
+    i_b_out: int,
     i_b: int,
     entity_idx: int,
     joint_offset: int,
@@ -219,7 +227,7 @@ def func_jacobian_scratch(
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
-    """Spatial Jacobian (6 x n_dofs) of the goal point at column j_b.
+    """Spatial Jacobian (6 x n_dofs) of the goal point at column i_b_out.
 
     Reads the joint frames that func_forward_kinematics_scratch placed in the per-column scratch.
 
@@ -229,7 +237,7 @@ def func_jacobian_scratch(
     """
     dof_offset = dyn_info.entities.dof_start[entity_idx]
     for i_error, i_d in qd.ndrange(6, jacobian.shape[1]):
-        jacobian[i_error, i_d, j_b] = 0.0
+        jacobian[i_error, i_d, i_b_out] = 0.0
 
     i_l = i_l_ee
     while i_l != -1:
@@ -238,29 +246,29 @@ def func_jacobian_scratch(
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             i_d_jac = dyn_info.joints.dof_start[I_j] - dof_offset
             if dyn_info.joints.type[I_j] == gs.JOINT_TYPE.REVOLUTE:
-                rotation = joints_xaxis[i_j - joint_offset, j_b]
-                translation = rotation.cross(ee_pos - joints_xanchor[i_j - joint_offset, j_b])
+                rotation = joints_xaxis[i_j - joint_offset, i_b_out]
+                translation = rotation.cross(ee_pos - joints_xanchor[i_j - joint_offset, i_b_out])
                 for i in qd.static(range(3)):
-                    jacobian[i, i_d_jac, j_b] = translation[i]
-                    jacobian[i + 3, i_d_jac, j_b] = rotation[i]
+                    jacobian[i, i_d_jac, i_b_out] = translation[i]
+                    jacobian[i + 3, i_d_jac, i_b_out] = rotation[i]
             elif dyn_info.joints.type[I_j] == gs.JOINT_TYPE.PRISMATIC:
-                translation = joints_xaxis[i_j - joint_offset, j_b]
+                translation = joints_xaxis[i_j - joint_offset, i_b_out]
                 for i in qd.static(range(3)):
-                    jacobian[i, i_d_jac, j_b] = translation[i]
+                    jacobian[i, i_d_jac, i_b_out] = translation[i]
             elif dyn_info.joints.type[I_j] == gs.JOINT_TYPE.FREE:
                 # Base translation moves the goal point directly; base rotation contributes a lever-arm term about
                 # the root position (the FREE joint's scratch anchor, placed by func_forward_kinematics_scratch).
-                base_pos = joints_xanchor[i_j - joint_offset, j_b]
+                base_pos = joints_xanchor[i_j - joint_offset, i_b_out]
                 for i_d_ in qd.static(range(3)):
-                    jacobian[i_d_, dyn_info.joints.dof_start[I_j] + i_d_ - dof_offset, j_b] = 1.0
+                    jacobian[i_d_, dyn_info.joints.dof_start[I_j] + i_d_ - dof_offset, i_b_out] = 1.0
                 for i_d_ in qd.static(range(3)):
                     i_d = dyn_info.joints.dof_start[I_j] + i_d_ + 3
                     I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                     rotation = dyn_info.dofs.motion_ang[I_d]
                     translation = rotation.cross(ee_pos - base_pos)
                     for i in qd.static(range(3)):
-                        jacobian[i, i_d - dof_offset, j_b] = translation[i]
-                        jacobian[i + 3, i_d - dof_offset, j_b] = rotation[i]
+                        jacobian[i, i_d - dof_offset, i_b_out] = translation[i]
+                        jacobian[i + 3, i_d - dof_offset, i_b_out] = rotation[i]
         i_l = dyn_info.links.parent_idx[I_l]
 
 
@@ -372,7 +380,7 @@ def kernel_get_jacobian_zero(
 
 @qd.func
 def func_integrate_dq_scratch(
-    j_b: int,
+    i_b_q: int,
     i_b: int,
     entity_idx: int,
     q_offset: int,
@@ -403,29 +411,31 @@ def func_integrate_dq_scratch(
         dq_start = dof_start - dyn_info.entities.dof_start[entity_idx]
 
         if joint_type == gs.JOINT_TYPE.FREE:
-            pos = qd.Vector([qpos[q_loc, j_b], qpos[q_loc + 1, j_b], qpos[q_loc + 2, j_b]])
-            pos = pos + qd.Vector([dq[dq_start, j_b], dq[dq_start + 1, j_b], dq[dq_start + 2, j_b]])
-            quat = qd.Vector([qpos[q_loc + 3, j_b], qpos[q_loc + 4, j_b], qpos[q_loc + 5, j_b], qpos[q_loc + 6, j_b]])
+            pos = qd.Vector([qpos[q_loc, i_b_q], qpos[q_loc + 1, i_b_q], qpos[q_loc + 2, i_b_q]])
+            pos = pos + qd.Vector([dq[dq_start, i_b_q], dq[dq_start + 1, i_b_q], dq[dq_start + 2, i_b_q]])
+            quat = qd.Vector(
+                [qpos[q_loc + 3, i_b_q], qpos[q_loc + 4, i_b_q], qpos[q_loc + 5, i_b_q], qpos[q_loc + 6, i_b_q]]
+            )
             dquat = gu.qd_rotvec_to_quat(
-                qd.Vector([dq[dq_start + 3, j_b], dq[dq_start + 4, j_b], dq[dq_start + 5, j_b]], dt=gs.qd_float)
+                qd.Vector([dq[dq_start + 3, i_b_q], dq[dq_start + 4, i_b_q], dq[dq_start + 5, i_b_q]], dt=gs.qd_float)
             )
             # The delta rotation is expressed in the world frame, so it composes on the left of the orientation.
             quat = gu.qd_transform_quat_by_quat(quat, dquat)
             for j in qd.static(range(3)):
-                qpos[q_loc + j, j_b] = pos[j]
+                qpos[q_loc + j, i_b_q] = pos[j]
             for j in qd.static(range(4)):
-                qpos[q_loc + j + 3, j_b] = quat[j]
+                qpos[q_loc + j + 3, i_b_q] = quat[j]
 
         elif joint_type == gs.JOINT_TYPE.FIXED:
             pass
 
         else:
             for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                qpos[q_loc + i_d_, j_b] = qpos[q_loc + i_d_, j_b] + dq[dq_start + i_d_, j_b]
+                qpos[q_loc + i_d_, i_b_q] = qpos[q_loc + i_d_, i_b_q] + dq[dq_start + i_d_, i_b_q]
                 if respect_joint_limit:
                     I_d = [dof_start + i_d_, i_b] if qd.static(rigid_config.batch_dofs_info) else dof_start + i_d_
-                    qpos[q_loc + i_d_, j_b] = qd.math.clamp(
-                        qpos[q_loc + i_d_, j_b], dyn_info.dofs.limit[I_d][0], dyn_info.dofs.limit[I_d][1]
+                    qpos[q_loc + i_d_, i_b_q] = qd.math.clamp(
+                        qpos[q_loc + i_d_, i_b_q], dyn_info.dofs.limit[I_d][0], dyn_info.dofs.limit[I_d][1]
                     )
 
 

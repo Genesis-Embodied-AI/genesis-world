@@ -99,15 +99,15 @@ def func_collision_clear(
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_b_chunk in range(_B * n_chunks):
         i_b = i_b_chunk // n_chunks
-        i_chunk = i_b_chunk % n_chunks
-        if i_chunk == 0:
+        i_chunk_ = i_b_chunk % n_chunks
+        if i_chunk_ == 0:
             func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-            for j_pair in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_pairs[j_pair, i_b][0]
-                i_gb = collider_state.broad_pairs[j_pair, i_b][1]
+            for i_pair_ in range(i_chunk_ * n_pairs // n_chunks, (i_chunk_ + 1) * n_pairs // n_chunks):
+                i_ga = collider_state.broad_pairs[i_pair_, i_b][0]
+                i_gb = collider_state.broad_pairs[i_pair_, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
                     i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -115,7 +115,7 @@ def func_collision_clear(
 
         # The box of a link is the box of the link frame moved with the link, which bounds its geoms since their pose
         # in the link is fixed. A link carrying no geom in an environment gets an empty box, which overlaps nothing.
-        for i_l in range(i_chunk * n_links // n_chunks, (i_chunk + 1) * n_links // n_chunks):
+        for i_l in range(i_chunk_ * n_links // n_chunks, (i_chunk_ + 1) * n_links // n_chunks):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             lower = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
             upper = qd.Vector([-qd.math.inf, -qd.math.inf, -qd.math.inf], dt=gs.qd_float)

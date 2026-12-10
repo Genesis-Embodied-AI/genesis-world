@@ -2797,9 +2797,10 @@ def func_hessian_direct_batch(
             if is_block:
                 n_block = rows_per_cone
         is_any_active = False
-        for j_row_ in range(n_block):
-            if constraint_state.active[i_row + j_row_, i_b]:
-                is_any_active = True
+        for k in qd.static(range(rows_per_cone)):
+            if k < n_block:
+                if constraint_state.active[i_row + k, i_b]:
+                    is_any_active = True
         if is_any_active:
             for i_d1_ in range(jac_n):
                 i_d1 = constraint_state.jac_dofs_idx[i_row, i_d1_, i_b]
@@ -3315,9 +3316,9 @@ def func_island_hessian_assemble_block(
                             )
                         constraint_state.nt_H[i_b, i_d, j_d] += h
             else:
-                # Above the cap the rows are staged by dof chunks of the cap width, a pair of chunks (i_blk, j_blk <= i_blk) filling
-                # the two halves of sh_jac, and the lanes accumulate the entries of that pair's block of the lower
-                # triangle, so a Jacobian entry is read from global memory once per chunk pair per row tile.
+                # Above the cap the rows are staged by dof chunks of the cap width, a pair of chunks (i_blk, j_blk <=
+                # i_blk) filling the two halves of sh_jac, and the lanes accumulate the entries of that pair's block of
+                # the lower triangle, so a Jacobian entry is read from global memory once per chunk pair per row tile.
                 CAP = qd.static(rigid_config.island_tile_cap_last)
                 n_chunks = (n + CAP - 1) // CAP
                 for i_blk in range(n_chunks):

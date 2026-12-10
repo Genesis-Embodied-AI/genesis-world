@@ -326,16 +326,16 @@ def func_forward_velocity_link_bw(
         joint_type = dyn_info.joints.type[I_j]
         dof_start = dyn_info.joints.dof_start[I_j]
         dof_end = dyn_info.joints.dof_end[I_j]
-        j_j_ = i_j_ + 1
+        i_j_next_ = i_j_ + 1
 
         # --- Reverse the joint-space contraction into cd_*_bw[next].
         # Forward (FREE contracts only its angular dofs here, the linear ones go through slot curr):
         #   _vel = cdof_vel[d] * vel[d], atomic_add(cd_vel_bw[next], _vel)
         #   _ang = cdof_ang[d] * vel[d], atomic_add(cd_ang_bw[next], _ang)
         dof_lo = dof_start + 3 if joint_type == gs.JOINT_TYPE.FREE else dof_start
-        func_cd_contraction_bw(i_b, i_l, j_j_, dof_lo, dof_end, dyn_state)
-        g_cd_vel_next = dyn_state.links.cd_vel_bw.grad[i_l, j_j_, i_b]
-        g_cd_ang_next = dyn_state.links.cd_ang_bw.grad[i_l, j_j_, i_b]
+        func_cd_contraction_bw(i_b, i_l, i_j_next_, dof_lo, dof_end, dyn_state)
+        g_cd_vel_next = dyn_state.links.cd_vel_bw.grad[i_l, i_j_next_, i_b]
+        g_cd_ang_next = dyn_state.links.cd_ang_bw.grad[i_l, i_j_next_, i_b]
 
         # --- Reverse the slot copy cd_*_bw[next] = cd_*_bw[curr]
         for k in qd.static(range(3)):
@@ -347,8 +347,8 @@ def func_forward_velocity_link_bw(
             )
         # consume next
         for k in qd.static(range(3)):
-            dyn_state.links.cd_vel_bw.grad[i_l, j_j_, i_b][k] = 0.0
-            dyn_state.links.cd_ang_bw.grad[i_l, j_j_, i_b][k] = 0.0
+            dyn_state.links.cd_vel_bw.grad[i_l, i_j_next_, i_b][k] = 0.0
+            dyn_state.links.cd_ang_bw.grad[i_l, i_j_next_, i_b][k] = 0.0
 
         # --- Reverse motion_cross_motion:
         # Forward: (cdofd_ang[i_d], cdofd_vel[i_d]) =

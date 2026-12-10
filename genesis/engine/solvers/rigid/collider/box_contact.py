@@ -495,9 +495,9 @@ def func_box_box_contact(
             m = n
             n = 0
 
-            for i_point in range(m):
-                if collider_state.box_points[i_point, i_b][2] <= margin:
-                    collider_state.box_points[n, i_b] = collider_state.box_points[i_point, i_b]
+            for i_p in range(m):
+                if collider_state.box_points[i_p, i_b][2] <= margin:
+                    collider_state.box_points[n, i_b] = collider_state.box_points[i_p, i_b]
                     collider_state.box_depth[n, i_b] = collider_state.box_points[n, i_b][2]
                     collider_state.box_points[n, i_b][2] = collider_state.box_points[n, i_b][2] * 0.5
                     n = n + 1
@@ -510,11 +510,11 @@ def func_box_box_contact(
 
             n_added = 0
             i_c_start = collider_state.n_contacts[i_b]
-            for i_point in range(n):
+            for i_p in range(n):
                 if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                    dist = collider_state.box_depth[i_point, i_b]
-                    collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + hz
-                    contact_pos = p + r @ collider_state.box_points[i_point, i_b]
+                    dist = collider_state.box_depth[i_p, i_b]
+                    collider_state.box_points[i_p, i_b][2] = collider_state.box_points[i_p, i_b][2] + hz
+                    contact_pos = p + r @ collider_state.box_points[i_p, i_b]
 
                     # Filter out redundant contact points
                     is_valid = True
@@ -791,11 +791,11 @@ def func_box_box_contact(
 
                 n_added = 0
                 i_c_start = collider_state.n_contacts[i_b]
-                for i_point in range(n):
+                for i_p in range(n):
                     if n_added < qd.static(collider_config.n_contacts_per_nonconvex_pair):
-                        dist = collider_state.box_depth[i_point, i_b]
-                        collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + hz
-                        contact_pos = pos1 + (r @ collider_state.box_points[i_point, i_b])
+                        dist = collider_state.box_depth[i_p, i_b]
+                        collider_state.box_points[i_p, i_b][2] = collider_state.box_points[i_p, i_b][2] + hz
+                        contact_pos = pos1 + (r @ collider_state.box_points[i_p, i_b])
 
                         # Filter out redundant contact points
                         is_valid = True

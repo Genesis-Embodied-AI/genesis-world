@@ -83,11 +83,11 @@ def func_gjk_contact(
     num_perturb = 8
 
     # Detect multiple possible contact points and gather the non-differentiable contact data.
-    for i_detection in range(1 + num_perturb):
+    for i_pass in range(1 + num_perturb):
         # First iteration: Detect contact in default configuration.
         # 2,3,4,5: Detect contacts in slightly perturbed configuration.
         # 6,7,8,9: Detect contacts in more perturbed configuration.
-        if i_detection > 0:
+        if i_pass > 0:
             # Reset to the default configuration
             ga_pos_local = ga_pos
             ga_quat_local = ga_quat
@@ -96,8 +96,8 @@ def func_gjk_contact(
 
             # Perturbation axis must not be aligned with the principal axes of inertia the geometry,
             # otherwise it would be more sensitive to ill-conditionning.
-            axis = (2 * (i_detection % 2) - 1) * axis_0 + (1 - 2 * ((i_detection // 2) % 2)) * axis_1
-            rotang = 1e-2 * (100 ** ((i_detection - 1) // 4))
+            axis = (2 * (i_pass % 2) - 1) * axis_0 + (1 - 2 * ((i_pass // 2) % 2)) * axis_1
+            rotang = 1e-2 * (100 ** ((i_pass - 1) // 4))
             qrot = gu.qd_rotvec_to_quat(rotang * axis)
 
             # Apply perturbation to local variables
@@ -136,7 +136,7 @@ def func_gjk_contact(
             # Construct the initial polytope from the GJK simplex
             epa.func_safe_epa_init(i_b, gjk_state, gjk_info)
 
-            if i_detection == 0:
+            if i_pass == 0:
                 # In default configuration, we use the extended EPA algorithm to find multiple contact points.
                 max_epa_iter = gjk_info.epa_max_iterations[None]
                 while max_epa_iter > 0:
@@ -275,7 +275,7 @@ def func_gjk_contact(
                     collider_config,
                 )
 
-        elif i_detection == 0:
+        elif i_pass == 0:
             # If there was no intersection at the default configuration, we do not add any contact point.
             break
 
