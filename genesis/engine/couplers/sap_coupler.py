@@ -1007,53 +1007,53 @@ class FEMSurfaceTetsQuery(BoxQuery):
         self.nodes = nodes
 
     @qd.func
-    def fit_leaf(self, i_t: int, i_n: int, i_a: int):
-        self.nodes.entity_idx[i_n, i_t] = self.surface_tets.entity_idx[i_a]
-        self.nodes.rest_aabb_min_max[i_n, i_t] = self.surface_tets.rest_aabb_min[i_a]
-        self.nodes.rest_aabb_max_min[i_n, i_t] = self.surface_tets.rest_aabb_max[i_a]
-        self.nodes.surface_tet_idx_min[i_n, i_t] = i_a
+    def func_fit_leaf(self, i_b: int, i_node: int, i_leaf: int):
+        self.nodes.entity_idx[i_node, i_b] = self.surface_tets.entity_idx[i_leaf]
+        self.nodes.rest_aabb_min_max[i_node, i_b] = self.surface_tets.rest_aabb_min[i_leaf]
+        self.nodes.rest_aabb_max_min[i_node, i_b] = self.surface_tets.rest_aabb_max[i_leaf]
+        self.nodes.surface_tet_idx_min[i_node, i_b] = i_leaf
 
     @qd.func
-    def fit_node(self, i_t: int, i_n: int, i_left: int, i_right: int):
-        i_e = self.nodes.entity_idx[i_left, i_t]
-        if i_e != self.nodes.entity_idx[i_right, i_t]:
+    def func_fit_node(self, i_b: int, i_node: int, i_node_left: int, i_node_right: int):
+        i_e = self.nodes.entity_idx[i_node_left, i_b]
+        if i_e != self.nodes.entity_idx[i_node_right, i_b]:
             i_e = -1
-        self.nodes.entity_idx[i_n, i_t] = i_e
-        self.nodes.rest_aabb_min_max[i_n, i_t] = qd.max(
-            self.nodes.rest_aabb_min_max[i_left, i_t], self.nodes.rest_aabb_min_max[i_right, i_t]
+        self.nodes.entity_idx[i_node, i_b] = i_e
+        self.nodes.rest_aabb_min_max[i_node, i_b] = qd.max(
+            self.nodes.rest_aabb_min_max[i_node_left, i_b], self.nodes.rest_aabb_min_max[i_node_right, i_b]
         )
-        self.nodes.rest_aabb_max_min[i_n, i_t] = qd.min(
-            self.nodes.rest_aabb_max_min[i_left, i_t], self.nodes.rest_aabb_max_min[i_right, i_t]
+        self.nodes.rest_aabb_max_min[i_node, i_b] = qd.min(
+            self.nodes.rest_aabb_max_min[i_node_left, i_b], self.nodes.rest_aabb_max_min[i_node_right, i_b]
         )
-        self.nodes.surface_tet_idx_min[i_n, i_t] = qd.min(
-            self.nodes.surface_tet_idx_min[i_left, i_t], self.nodes.surface_tet_idx_min[i_right, i_t]
+        self.nodes.surface_tet_idx_min[i_node, i_b] = qd.min(
+            self.nodes.surface_tet_idx_min[i_node_left, i_b], self.nodes.surface_tet_idx_min[i_node_right, i_b]
         )
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
         bound: float,
     ) -> bool:
         # Each unordered pair is kept once, by the tet of higher index
-        is_hit = self.nodes.surface_tet_idx_min[i_n, i_t] < i_q
+        is_hit = self.nodes.surface_tet_idx_min[i_node, i_b] < i_query
         if is_hit:
             is_hit = func_aabb_intersects_aabb(node_min, node_max, query.aabb_min, query.aabb_max)
-        if is_hit and self.nodes.entity_idx[i_n, i_t] == self.surface_tets.entity_idx[i_q]:
+        if is_hit and self.nodes.entity_idx[i_node, i_b] == self.surface_tets.entity_idx[i_query]:
             is_dropped = True
             if self.surface_tets.has_neutral_collision[None]:
                 is_dropped = False
             elif self.surface_tets.has_self_collision[None]:
                 is_dropped = func_aabb_intersects_aabb(
-                    self.nodes.rest_aabb_min_max[i_n, i_t],
-                    self.nodes.rest_aabb_max_min[i_n, i_t],
-                    self.surface_tets.rest_aabb_min[i_q],
-                    self.surface_tets.rest_aabb_max[i_q],
+                    self.nodes.rest_aabb_min_max[i_node, i_b],
+                    self.nodes.rest_aabb_max_min[i_node, i_b],
+                    self.surface_tets.rest_aabb_min[i_query],
+                    self.surface_tets.rest_aabb_max[i_query],
                 )
             if is_dropped:
                 is_hit = False
@@ -1092,19 +1092,19 @@ class RigidTetsQuery(BoxQuery):
         )
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_ga: int) -> bool:
-        i_gb = self.rigid_geoms.tets_geom_idx[i_q]
-        is_kept = i_ga < i_gb and self.rigid_geoms.geoms_is_pair[i_ga, i_gb]
+    def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
+        i_gb = self.rigid_geoms.tets_geom_idx[i_query]
+        is_kept = i_inst < i_gb and self.rigid_geoms.geoms_is_pair[i_inst, i_gb]
         if is_kept:
-            i_la = self.geoms_info.link_idx[i_ga]
+            i_la = self.geoms_info.link_idx[i_inst]
             i_lb = self.geoms_info.link_idx[i_gb]
             is_kept = not func_is_link_pair_bound(
-                i_la, i_lb, i_t, self.constraint_state, self.equalities_info, self.rigid_info
+                i_la, i_lb, i_b, self.constraint_state, self.equalities_info, self.rigid_info
             )
         return is_kept
 
     @qd.func
-    def to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
+    def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         verts = qd.Matrix.zero(gs.qd_float, 4, 3)
         aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         aabb_max = -aabb_min
@@ -1145,23 +1145,23 @@ class RigidFacesQuery(BoxQuery):
         self.faces_info = faces_info
 
     @qd.func
-    def is_kept(self, i_t: int, i_q: int, i_g: int, i_a: int) -> bool:
+    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_leaf: int) -> bool:
         tri_vertices = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i in qd.static(range(3)):
-            i_v = self.faces_info.verts_idx[i_a][i]
+            i_v = self.faces_info.verts_idx[i_leaf][i]
             i_fv = self.verts_info.verts_state_idx[i_v]
             if self.verts_info.is_fixed[i_v]:
                 tri_vertices[:, i] = self.fixed_verts_state.pos[i_fv]
             else:
-                tri_vertices[:, i] = self.free_verts_state.pos[i_fv, i_t]
+                tri_vertices[:, i] = self.free_verts_state.pos[i_fv, i_b]
         pos_v0 = tri_vertices[:, 0]
         # The side of each vertex of the tet, which the length of the normal leaves unchanged
         normal = (tri_vertices[:, 1] - pos_v0).cross(tri_vertices[:, 2] - pos_v0)
-        i_el = self.fem_info.surface_elements[i_q]
+        i_el = self.fem_info.surface_elements[i_query]
         intersection_code = qd.int32(0)
         for i in qd.static(range(4)):
             i_v = self.fem_info.elements.el2v[i_el][i]
-            if (self.fem_state.vertices.pos[i_v, i_t] - pos_v0).dot(normal) > 0.0:
+            if (self.fem_state.vertices.pos[i_v, i_b] - pos_v0).dot(normal) > 0.0:
                 intersection_code |= 1 << i
         return intersection_code != 0 and intersection_code != 15
 

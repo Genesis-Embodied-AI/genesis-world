@@ -488,9 +488,9 @@ class RayTriangles:
 
     The query is the ray in the frame of the tree, with the projection a triangle test needs, computed once per frame
     (see Query and ray_projection). It reads the vertices of each face, `faces_verts_idx`, among `verts`, and the poses
-    of the meshes (`poses`). Without `faces_mesh_idx`, the tree spans a mesh in the frame of its pose, the
-    vertices are those of the meshes, and the mesh is the instance i_g the walk entered (see InstancesQuery). With it,
-    the vertices are those of each environment in the world, each face giving its mesh (see WorldFaces). With `hits`, it
+    of the meshes (`poses`). Without `faces_mesh_idx`, the tree spans a mesh in the frame of its pose, the vertices are
+    those of the meshes, and the mesh is the instance i_inst the walk entered (see InstancesQuery). With it, the
+    vertices are those of each environment in the world, each face giving its mesh (see WorldFaces). With `hits`, it
     records the mesh and the outward normal in the world of the closest crossing of each environment, the query index
     being the environment (see RaycastResult).
     """
@@ -523,11 +523,11 @@ class RayTriangles:
         )
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
@@ -537,11 +537,11 @@ class RayTriangles:
         return aabb_t >= 0.0 and aabb_t < bound
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_g: int) -> bool:
+    def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
         return True
 
     @qd.func
-    def to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
+    def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         ray_dir = gu.qd_inv_transform_by_quat(query.dir, quat)
         axes, shear, _is_valid = ray_projection(ray_dir, self.eps[None])
         return self.Query(
@@ -549,12 +549,12 @@ class RayTriangles:
         )
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_g: int, i_a: int, query, bound: float) -> float:
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
         tri_verts = qd.Matrix.zero(gs.qd_float, 3, 3)
         for j in qd.static(range(3)):
-            i_v = self.faces_verts_idx[i_a][j]
+            i_v = self.faces_verts_idx[i_leaf][j]
             if qd.static(self.is_world_verts):
-                tri_verts[:, j] = self.verts[i_v, i_t]
+                tri_verts[:, j] = self.verts[i_v, i_b]
             else:
                 tri_verts[:, j] = self.verts[i_v]
         v0, v1, v2 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
@@ -564,11 +564,11 @@ class RayTriangles:
             if qd.static(self.is_recording_hits):
                 normal = triangle_face_normal(v0, v1, v2, self.eps[None])
                 if qd.static(self.is_world_verts):
-                    self.hits.geom_idx[i_q] = self.faces_mesh_idx[i_a]
+                    self.hits.geom_idx[i_query] = self.faces_mesh_idx[i_leaf]
                 else:
-                    self.hits.geom_idx[i_q] = i_g
-                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_g, i_t])
-                self.hits.normal[i_q] = normal
+                    self.hits.geom_idx[i_query] = i_inst
+                    normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
+                self.hits.normal[i_query] = normal
         return bound
 
 
@@ -605,11 +605,11 @@ class ClosestTriangles:
         self.Query = qd.types.struct(point=qd.types.vector(3, gs.qd_float))
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
@@ -618,18 +618,18 @@ class ClosestTriangles:
         return func_sphere_intersects_aabb(query.point, bound, node_min, node_max)
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_g: int) -> bool:
-        i_s = self.queries.sensor_idx[i_q]
-        i_b = i_t if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
-        return self.candidate_geoms.is_candidate[i_s, i_g, i_b]
+    def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
+        i_s = self.queries.sensor_idx[i_query]
+        i_b_ = i_b if self.candidate_geoms.is_candidate.shape[2] > 1 else 0
+        return self.candidate_geoms.is_candidate[i_s, i_inst, i_b_]
 
     @qd.func
-    def to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
+    def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         return self.Query(point=gu.qd_inv_transform_by_trans_quat(query.point, pos, quat))
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_g: int, i_a: int, query, bound: float) -> float:
-        i_vs = self.faces_verts_idx[i_a]
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
+        i_vs = self.faces_verts_idx[i_leaf]
         v0 = self.verts_init_pos[i_vs[0]]
         v1 = self.verts_init_pos[i_vs[1]]
         v2 = self.verts_init_pos[i_vs[2]]
@@ -638,9 +638,9 @@ class ClosestTriangles:
         if dist_sq < bound:
             bound = dist_sq
             normal = triangle_face_normal(v0, v1, v2, self.eps[None])
-            self.hits.signed_dist[i_q, i_t] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
-            self.hits.geom_idx[i_q, i_t] = i_g
-            self.hits.normal[i_q, i_t] = gu.qd_transform_by_quat(normal, self.poses.quat[i_g, i_t])
+            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
+            self.hits.geom_idx[i_query, i_b] = i_inst
+            self.hits.normal[i_query, i_b] = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
         return bound
 
 
@@ -654,18 +654,18 @@ class ClosestQuery:
         self.instances = instances
 
     @qd.func
-    def closest(self, i_t: int, i_q: int, point: qd.types.vector(3), radius: float):
-        """Return the triangle closest to the point of query i_q in environment i_t within a radius.
+    def closest(self, i_b: int, i_query: int, point: qd.types.vector(3), radius: float):
+        """Return the triangle closest to the point of query i_query in environment i_b within a radius.
 
         The result is the signed distance (negative when the point lies behind the face of the triangle), the geom and
         the outward normal in the world, `radius`, -1 and zero without triangle within the radius.
         """
-        self.instances_query.inner.hits.signed_dist[i_q, i_t] = radius
-        self.instances_query.inner.hits.geom_idx[i_q, i_t] = -1
-        self.instances_query.inner.hits.normal[i_q, i_t] = qd.Vector.zero(gs.qd_float, 3)
+        self.instances_query.inner.hits.signed_dist[i_query, i_b] = radius
+        self.instances_query.inner.hits.geom_idx[i_query, i_b] = -1
+        self.instances_query.inner.hits.normal[i_query, i_b] = qd.Vector.zero(gs.qd_float, 3)
         func_bvh_traverse(
-            i_t,
-            i_q,
+            i_b,
+            i_query,
             i_root=0,
             leaf_offset=self.instances.tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
@@ -675,9 +675,9 @@ class ClosestQuery:
             visitor=self.instances_query,
         )
         return (
-            self.instances_query.inner.hits.signed_dist[i_q, i_t],
-            self.instances_query.inner.hits.geom_idx[i_q, i_t],
-            self.instances_query.inner.hits.normal[i_q, i_t],
+            self.instances_query.inner.hits.signed_dist[i_query, i_b],
+            self.instances_query.inner.hits.geom_idx[i_query, i_b],
+            self.instances_query.inner.hits.normal[i_query, i_b],
         )
 
 
@@ -789,16 +789,16 @@ class RaycastTarget:
 
     @qd.func
     def cast(
-        self, i_t: int, i_q: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
+        self, i_b: int, i_query: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
     ) -> float:
-        """Cast ray i_q against the meshes of environment i_t, and return the distance of its closest hit, `max_range`
-        without hit or for a direction too short to define a ray."""
+        """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
+        `max_range` without hit or for a direction too short to define a ray."""
         distance = max_range
         axes, shear, is_valid = ray_projection(ray_dir, self.eps[None])
         if is_valid:
             distance = func_bvh_traverse(
-                i_t,
-                i_q,
+                i_b,
+                i_query,
                 i_root=0,
                 leaf_offset=self.tree_state.tree.leaves_idx.shape[1] - 1,
                 leaf_base=0,

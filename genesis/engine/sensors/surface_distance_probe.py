@@ -75,11 +75,11 @@ class ClosestTriangle:
         self.Query = qd.types.struct(probe=qd.types.vector(3, gs.qd_float))
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
@@ -88,14 +88,17 @@ class ClosestTriangle:
         return func_sphere_intersects_aabb(query.probe, bound, node_min, node_max)
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_inst: int, i_a: int, query, bound: float) -> float:
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
         closest = closest_point_on_triangle(
-            query.probe, self.triangles.verts[i_a, 0], self.triangles.verts[i_a, 1], self.triangles.verts[i_a, 2]
+            query.probe,
+            self.triangles.verts[i_leaf, 0],
+            self.triangles.verts[i_leaf, 1],
+            self.triangles.verts[i_leaf, 2],
         )
         dist_sq = (closest - query.probe).norm_sqr()
         if dist_sq < bound:
             bound = dist_sq
-            self.points.point[i_q, i_t] = closest
+            self.points.point[i_query, i_b] = closest
         return bound
 
 

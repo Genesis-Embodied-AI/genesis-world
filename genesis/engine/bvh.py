@@ -318,7 +318,7 @@ def _func_fit_ancestors(i_t: int, i_leaf: int, bvh_state: BVHState, bvh_config: 
     bvh_state.tree.nodes_min[i_t, i_n] = bvh_state.leaves.aabbs_min[i_t, i_a]
     bvh_state.tree.nodes_max[i_t, i_n] = bvh_state.leaves.aabbs_max[i_t, i_a]
     if qd.static(bool(node_fit)):
-        node_fit.fit_leaf(i_t, i_n, i_a)
+        node_fit.func_fit_leaf(i_t, i_n, i_a)
     for _ in range(n_leaves):
         i_parent = bvh_state.nodes_parent[i_t, i_n]
         if i_parent < 0:
@@ -341,7 +341,7 @@ def _func_fit_ancestors(i_t: int, i_leaf: int, bvh_state: BVHState, bvh_config: 
             bvh_state.tree.nodes_max[i_t, i_left], bvh_state.tree.nodes_max[i_t, i_right]
         )
         if qd.static(bool(node_fit)):
-            node_fit.fit_node(i_t, i_parent, i_left, i_right)
+            node_fit.func_fit_node(i_t, i_parent, i_left, i_right)
         i_n = i_parent
 
 
@@ -389,7 +389,7 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
             bvh_state.tree.nodes_min[i_t, i_n] = bvh_state.leaves.aabbs_min[i_t, i_a]
             bvh_state.tree.nodes_max[i_t, i_n] = bvh_state.leaves.aabbs_max[i_t, i_a]
             if qd.static(bool(node_fit)):
-                node_fit.fit_leaf(i_t, i_n, i_a)
+                node_fit.func_fit_leaf(i_t, i_n, i_a)
         _func_push_fit_parent(i_t, i_n, 0, is_active, sh_frontier_count, bvh_state)
     qd.simt.grid.mem_fence()
     qd.simt.block.sync()
@@ -412,7 +412,7 @@ def _func_fit_tree_block(i_t: int, i_lane: int, bvh_state: BVHState, block_dim: 
                     bvh_state.tree.nodes_max[i_t, i_left], bvh_state.tree.nodes_max[i_t, i_right]
                 )
                 if qd.static(bool(node_fit)):
-                    node_fit.fit_node(i_t, i_n, i_left, i_right)
+                    node_fit.func_fit_node(i_t, i_n, i_left, i_right)
             _func_push_fit_parent(i_t, i_n, 1 - i_cur, is_active, sh_frontier_count, bvh_state)
         qd.simt.grid.mem_fence()
         qd.simt.block.sync()
@@ -433,8 +433,9 @@ def func_build_bvh(
     get_bvh_config returns for that number of trees built.
 
     The closure `node_fit`, if any, fits data of its own per node along the node boxes, which a visitor reads to prune
-    the nodes (see func_bvh_traverse): `fit_leaf(i_t, i_n, i_a)` at the leaf node i_n of leaf i_a, and
-    `fit_node(i_t, i_n, i_left, i_right)` at the internal node i_n once both its children are fitted.
+    the nodes (see func_bvh_traverse): `func_fit_leaf(i_b, i_node, i_leaf)` at the leaf node i_node of leaf i_leaf, and
+    `func_fit_node(i_b, i_node, i_node_left, i_node_right)` at the internal node i_node once both its children are
+    fitted. The environment i_b is the tree of the set.
     """
     n_leaves = bvh_state.leaves.aabbs_min.shape[1]
     # The device-wide radix sort reads its key count on the device
@@ -785,8 +786,8 @@ def kernel_build_instances_tree(
 
 @qd.func
 def func_bvh_traverse(
-    i_t: int,
-    i_q: int,
+    i_b: int,
+    i_query: int,
     i_root: int,
     leaf_offset: int,
     leaf_base: int,
@@ -795,26 +796,26 @@ def func_bvh_traverse(
     tree: BVHTreeState,
     visitor: qd.template(),
 ) -> float:
-    """Visit the elements of a tree that a query of environment i_t reaches, depth first, and return the bound the
+    """Visit the elements of a tree that a query of environment i_b reaches, depth first, and return the bound the
     visits leave.
 
-    The tree is row i_t of a tree set, or the single row of a set of one row, from node i_root, the leaf node i_n
-    holding the leaf leaves_idx[row, i_n - leaf_offset], visited as the element leaf_base + leaf (see BVHTreeState).
-    The visitor is a closure over the arrays it reads and writes, its funcs handed the environment i_t, the query
-    index i_q, the query, a value of the struct type `visitor.Query`, and the bound: `is_node_hit(i_t, i_q, i_n,
-    node_min, node_max, query, bound)` accepts the nodes to descend into, i_n indexing the node in its tree, and
-    `visit_leaf(i_t, i_q, i_inst, i_a, query, bound)` visits element i_a and returns the bound, which a closest-hit
-    search lowers to prune the nodes beyond its best hit. A visitor writes its other results into its own arrays.
+    The tree is row i_b of a tree set, or the single row of a set of one row, from node i_root, the leaf node i_n
+    holding the leaf leaves_idx[row, i_n - leaf_offset], visited as the element leaf_base + leaf (see BVHTreeState). The
+    visitor is a closure over the arrays it reads and writes, its funcs handed the environment i_b, the query index
+    i_query, the query, a value of the struct type `visitor.Query`, and the bound: `func_is_node_hit(i_b, i_query,
+    i_node, node_min, node_max, query, bound)` accepts the nodes to descend into, i_node indexing the node in its tree,
+    and `func_visit_leaf(i_b, i_query, i_inst, i_leaf, query, bound)` visits element i_leaf and returns the bound, which
+    a closest-hit search lowers to prune the nodes beyond its best hit. Other results go to arrays of the visitor.
 
     A visitor whose `is_instance_level` holds walks a top-level tree whose leaves are instances of its packed trees
-    `instances`: `enter_instance(i_t, i_q, i_inst, query, bound)` returns the packed tree of instance i_inst, -1 for
-    none, with the query in its frame and the offset of its elements, and its `inner` visitor tests the nodes of both
-    levels and visits the elements, i_inst handed to it. A single-level visitor gets -1 for i_inst.
+    `instances`: `func_enter_instance(i_b, i_query, i_inst, query, bound)` returns the packed tree of instance i_inst,
+    -1 for none, with the query in its frame and the offset of its elements, and its `inner` visitor tests the nodes of
+    both levels and visits the elements, i_inst handed to it. A single-level visitor gets -1 for i_inst.
     """
     # One pending sibling per level of each tree: a tree splits one key bit per level below the bits every key of the
     # set shares, so its depth is at most the morton bits plus the leaf bits, well under 64.
     STACK_SIZE = qd.static(128 if visitor.is_instance_level else 64)
-    i_t_ = i_t if tree.nodes_left.shape[0] > 1 else 0
+    i_b_ = i_b if tree.nodes_left.shape[0] > 1 else 0
     stack = qd.Vector.zero(gs.qd_int, STACK_SIZE)
     stack[0] = i_root
     n_stack = 1
@@ -832,7 +833,7 @@ def func_bvh_traverse(
         i_n_node, query_node = i_n, query
         node_min, node_max = qd.Vector.zero(gs.qd_float, 3), qd.Vector.zero(gs.qd_float, 3)
         if is_top:
-            node_min, node_max = tree.nodes_min[i_t_, i_n], tree.nodes_max[i_t_, i_n]
+            node_min, node_max = tree.nodes_min[i_b_, i_n], tree.nodes_max[i_b_, i_n]
         if qd.static(visitor.is_instance_level):
             if not is_top:
                 i_n_node = -2 - i_n
@@ -842,19 +843,19 @@ def func_bvh_traverse(
         # The inner visitor of an instance-level one tests the nodes of both levels
         is_node_hit = False
         if qd.static(visitor.is_instance_level):
-            is_node_hit = visitor.inner.is_node_hit(i_t, i_q, i_n_node, node_min, node_max, query_node, bound)
+            is_node_hit = visitor.inner.func_is_node_hit(i_b, i_query, i_n_node, node_min, node_max, query_node, bound)
         else:
-            is_node_hit = visitor.is_node_hit(i_t, i_q, i_n_node, node_min, node_max, query_node, bound)
+            is_node_hit = visitor.func_is_node_hit(i_b, i_query, i_n_node, node_min, node_max, query_node, bound)
         if is_node_hit:
             if is_top:
-                i_left = tree.nodes_left[i_t_, i_n]
+                i_left = tree.nodes_left[i_b_, i_n]
                 if i_left < 0:
-                    i_leaf = tree.leaves_idx[i_t_, i_n - leaf_offset]
+                    i_leaf = tree.leaves_idx[i_b_, i_n - leaf_offset]
                     if qd.static(not visitor.is_instance_level):
-                        bound = visitor.visit_leaf(i_t, i_q, -1, leaf_base + i_leaf, query, bound)
+                        bound = visitor.func_visit_leaf(i_b, i_query, -1, leaf_base + i_leaf, query, bound)
                     else:
-                        i_tree, query_entered, leaf_base_entered = visitor.enter_instance(
-                            i_t, i_q, i_leaf, query, bound
+                        i_tree, query_entered, leaf_base_entered = visitor.func_enter_instance(
+                            i_b, i_query, i_leaf, query, bound
                         )
                         if i_tree >= 0:
                             i_inst = i_leaf
@@ -864,7 +865,7 @@ def func_bvh_traverse(
                             stack[n_stack] = -2 - visitor.instances.trees_root[i_tree]
                             n_stack += 1
                 else:
-                    stack[n_stack] = tree.nodes_right[i_t_, i_n]
+                    stack[n_stack] = tree.nodes_right[i_b_, i_n]
                     stack[n_stack + 1] = i_left
                     n_stack += 2
             if qd.static(visitor.is_instance_level):
@@ -872,7 +873,9 @@ def func_bvh_traverse(
                     i_left = visitor.instances.tree.nodes_left[0, i_n_node]
                     if i_left < 0:
                         i_leaf = visitor.instances.tree.leaves_idx[0, i_n_node - inner_leaf_offset]
-                        bound = visitor.inner.visit_leaf(i_t, i_q, i_inst, inner_leaf_base + i_leaf, query_inner, bound)
+                        bound = visitor.inner.func_visit_leaf(
+                            i_b, i_query, i_inst, inner_leaf_base + i_leaf, query_inner, bound
+                        )
                     else:
                         stack[n_stack] = -2 - visitor.instances.tree.nodes_right[0, i_n_node]
                         stack[n_stack + 1] = -2 - i_left
@@ -896,10 +899,10 @@ def func_aabb_intersects_aabb(
 class BoxQuery:
     """The visitor of a box query, recording the (environment, element, query) triplets of the elements its box meets.
 
-    The query is the box (see Query). Each environment holds an equal share of the results, its count growing past
-    that share, the pairs beyond it dropped, so that a count above the share reports the overflow of that environment
-    while the others keep theirs. The caller zeroes `count` and `trees_count` before every query. A subclass drops some
-    elements or instances through `is_kept` and `is_instance_kept`.
+    The query is the box (see Query). Each environment holds an equal share of the results, its count growing past that
+    share, the pairs beyond it dropped, so that a count above the share reports the overflow of that environment while
+    the others keep theirs. The caller zeroes `count` and `trees_count` before every query. A subclass drops some
+    elements or instances through `func_is_kept` and `func_is_instance_kept`.
     """
 
     is_instance_level = False
@@ -909,11 +912,11 @@ class BoxQuery:
         self.Query = qd.types.struct(aabb_min=qd.types.vector(3, gs.qd_float), aabb_max=qd.types.vector(3, gs.qd_float))
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
@@ -922,15 +925,15 @@ class BoxQuery:
         return func_aabb_intersects_aabb(node_min, node_max, query.aabb_min, query.aabb_max)
 
     @qd.func
-    def is_kept(self, i_t: int, i_q: int, i_inst: int, i_a: int) -> bool:
+    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_leaf: int) -> bool:
         return True
 
     @qd.func
-    def is_instance_kept(self, i_t: int, i_q: int, i_inst: int) -> bool:
+    def func_is_instance_kept(self, i_b: int, i_query: int, i_inst: int) -> bool:
         return True
 
     @qd.func
-    def to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
+    def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         quat_inv = gu.qd_inv_quat(quat)
         aabb_min, aabb_max = gu.qd_transform_aabb(
             query.aabb_min, query.aabb_max, trans=-gu.qd_transform_by_quat(pos, quat_inv), quat=quat_inv
@@ -938,12 +941,12 @@ class BoxQuery:
         return self.Query(aabb_min=aabb_min, aabb_max=aabb_max)
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_inst: int, i_a: int, query, bound: float) -> float:
-        if self.is_kept(i_t, i_q, i_inst, i_a):
-            n_tree_results = qd.atomic_add(self.results.trees_count[i_t], 1)
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_leaf: int, query, bound: float) -> float:
+        if self.func_is_kept(i_b, i_query, i_inst, i_leaf):
+            n_tree_results = qd.atomic_add(self.results.trees_count[i_b], 1)
             if n_tree_results < self.results.triplets.shape[0] // self.results.trees_count.shape[0]:
                 i_r = qd.atomic_add(self.results.count[0], 1)
-                self.results.triplets[i_r] = gs.qd_ivec3(i_t, i_a, i_q)
+                self.results.triplets[i_r] = gs.qd_ivec3(i_b, i_leaf, i_query)
         return bound
 
 
@@ -952,10 +955,10 @@ class InstancesQuery:
     """The visitor of the instances of packed trees posed in each environment that a query reaches, walking the tree of
     each with its inner visitor, whose query it takes.
 
-    The inner visitor tests the nodes of both levels, gates the instances through `is_instance_kept(i_t, i_q, i_inst)`,
-    returns the query in the frame of an instance through `to_frame(query, pos, quat)`, and visits the elements. It
-    reads the instances (see PackedInstances) and the state holding their poses, `pos` and `quat` per instance and
-    environment.
+    The inner visitor tests the nodes of both levels, gates the instances through `func_is_instance_kept(i_b, i_query,
+    i_inst)`, returns the query in the frame of an instance through `func_to_frame(query, pos, quat)`, and visits the
+    elements. It reads the instances (see PackedInstances) and the state holding their poses, `pos` and `quat` per
+    instance and environment.
     """
 
     is_instance_level = True
@@ -967,13 +970,13 @@ class InstancesQuery:
         self.Query = inner.Query
 
     @qd.func
-    def enter_instance(self, i_t: int, i_q: int, i_inst: int, query, bound: float):
+    def func_enter_instance(self, i_b: int, i_query: int, i_inst: int, query, bound: float):
         i_tree = -1
         query_local = query
-        if self.inner.is_instance_kept(i_t, i_q, i_inst):
+        if self.inner.func_is_instance_kept(i_b, i_query, i_inst):
             i_tree = self.instances.instances_tree_idx[i_inst]
-            query_local = self.inner.to_frame(
-                query, self.instances_state.pos[i_inst, i_t], self.instances_state.quat[i_inst, i_t]
+            query_local = self.inner.func_to_frame(
+                query, self.instances_state.pos[i_inst, i_b], self.instances_state.quat[i_inst, i_b]
             )
         return i_tree, query_local, self.instances.instances_leaf_base[i_inst]
 
@@ -981,14 +984,14 @@ class InstancesQuery:
 @qd.func
 def func_bvh_query_leaves(leaves: BVHLeaves, tree: BVHTreeState, visitor: qd.template()):
     """Query every leaf box of a set against the tree of the same index in another set (see BoxQuery)."""
-    for i_t, i_q in qd.ndrange(leaves.aabbs_min.shape[0], leaves.aabbs_min.shape[1]):
+    for i_b, i_query in qd.ndrange(leaves.aabbs_min.shape[0], leaves.aabbs_min.shape[1]):
         func_bvh_traverse(
-            i_t,
-            i_q,
+            i_b,
+            i_query,
             i_root=0,
             leaf_offset=tree.leaves_idx.shape[1] - 1,
             leaf_base=0,
-            query=visitor.Query(aabb_min=leaves.aabbs_min[i_t, i_q], aabb_max=leaves.aabbs_max[i_t, i_q]),
+            query=visitor.Query(aabb_min=leaves.aabbs_min[i_b, i_query], aabb_max=leaves.aabbs_max[i_b, i_query]),
             bound=0.0,
             tree=tree,
             visitor=visitor,
