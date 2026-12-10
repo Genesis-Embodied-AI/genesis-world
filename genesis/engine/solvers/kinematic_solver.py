@@ -132,24 +132,24 @@ def _fill_base_link_geom_offsets(offset_pos, offset_quat, entity, geoms, ranges)
     for geom in geoms:
         if ranges is None:
             # An identity link offset leaves the geom frame in place, so the conjugation is skipped
-            link_off_pos = geom.link.desc.offset_pos
-            link_off_quat = geom.link.desc.offset_quat
-            if np.allclose(link_off_pos, 0.0, atol=gs.EPS) and np.allclose(
-                link_off_quat, gu.identity_quat(), atol=gs.EPS
+            link_offset_pos = geom.link.desc.offset_pos
+            link_offset_quat = geom.link.desc.offset_quat
+            if np.allclose(link_offset_pos, 0.0, atol=gs.EPS) and np.allclose(
+                link_offset_quat, gu.identity_quat(), atol=gs.EPS
             ):
                 continue
             morph = entity._morph
         else:
             # 'ranges' only cover the heterogeneous base link's variant geoms; geoms on other (child) links carry no
             # offset, so skip them.
-            i_variant = next((i for i, (start, end) in enumerate(ranges) if start <= geom.idx < end), None)
-            if i_variant is None:
+            variant_idx = next((i for i, (start, end) in enumerate(ranges) if start <= geom.idx < end), None)
+            if variant_idx is None:
                 continue
-            link_off_pos = entity._desc.variants[i_variant].offset_pos
-            link_off_quat = entity._desc.variants[i_variant].offset_quat
-            morph = entity._morph if i_variant == 0 else entity._morph_heterogeneous[i_variant - 1]
+            link_offset_pos = entity._desc.variants[variant_idx].offset_pos
+            link_offset_quat = entity._desc.variants[variant_idx].offset_quat
+            morph = entity._morph if variant_idx == 0 else entity._morph_heterogeneous[variant_idx - 1]
         frame_pos, frame_quat = gu.transform_pos_quat_by_trans_quat(
-            geom.init_pos, geom.init_quat, link_off_pos, link_off_quat
+            geom.init_pos, geom.init_quat, link_offset_pos, link_offset_quat
         )
         offset_frame_pos, offset_frame_quat = gu.transform_pos_quat_by_trans_quat(
             frame_pos,
@@ -278,7 +278,7 @@ class KinematicSolver(Solver):
         # base-link offset per environment (one offset per variant), so the link offset is stored per-env when any such
         # entity has divergent variant offsets, and without an environment axis otherwise. The relative getters
         # recompute the inverse on the fly.
-        links_offset_per_env = any(
+        is_offset_per_env = any(
             not all(
                 np.allclose(variant.offset_pos, entity._desc.variants[0].offset_pos)
                 and np.allclose(variant.offset_quat, entity._desc.variants[0].offset_quat)
@@ -286,19 +286,19 @@ class KinematicSolver(Solver):
             )
             for entity in self._entities
         )
-        offset_shape = (self.n_envs_, self.n_links) if links_offset_per_env else (self.n_links,)
+        offset_shape = (self.n_envs_, self.n_links) if is_offset_per_env else (self.n_links,)
         links_offset_pos = np.zeros((*offset_shape, 3), dtype=gs.np_float)
         links_offset_quat = np.tile(gu.identity_quat(), (*offset_shape, 1))
         vgeoms_offset_pos = np.zeros((self.n_vgeoms, 3), dtype=gs.np_float)
         vgeoms_offset_quat = np.tile(gu.identity_quat(), (self.n_vgeoms, 1))
         for entity in self._entities:
-            if links_offset_per_env and entity._desc.variants:
-                variant_idx = _balanced_variant_mapping(len(entity._desc.variants), self.n_envs_)
+            if is_offset_per_env and entity._desc.variants:
+                envs_variant_idx = _balanced_variant_mapping(len(entity._desc.variants), self.n_envs_)
                 links_offset_pos[np.arange(self.n_envs_), entity.base_link_idx] = np.stack(
-                    [entity._desc.variants[v].offset_pos for v in variant_idx]
+                    [entity._desc.variants[variant_idx].offset_pos for variant_idx in envs_variant_idx]
                 )
                 links_offset_quat[np.arange(self.n_envs_), entity.base_link_idx] = np.stack(
-                    [entity._desc.variants[v].offset_quat for v in variant_idx]
+                    [entity._desc.variants[variant_idx].offset_quat for variant_idx in envs_variant_idx]
                 )
                 vgeoms_ranges = entity.base_link._variant_vgeom_ranges
             else:
@@ -316,7 +316,7 @@ class KinematicSolver(Solver):
             np.isclose(gu.quat_to_xyz(links_offset_quat), 0.0, atol=gs.EPS), axis=-1
         )
         self._links_offset_pos_is_identity = np.all(np.isclose(links_offset_pos, 0.0, atol=gs.EPS), axis=-1)
-        if links_offset_per_env:
+        if is_offset_per_env:
             self._links_offset_quat_is_identity = self._links_offset_quat_is_identity.all(axis=0)
             self._links_offset_pos_is_identity = self._links_offset_pos_is_identity.all(axis=0)
         # The link offset tensors are allocated even when every link is identity, so the getter kernels can take them
@@ -374,8 +374,8 @@ class KinematicSolver(Solver):
         # A root with a parent hangs from a fixed root link (see root_idx in rigid/data.py)
         is_root_with_parent = (self._links_root_idx == np.arange(self.n_links)) & (self._links_parent_idx >= 0)
         assert all(
-            self.links[i_p].parent_idx == -1 and self.links[i_p].is_fixed
-            for i_p in self._links_parent_idx[is_root_with_parent]
+            self.links[i_pl].parent_idx == -1 and self.links[i_pl].is_fixed
+            for i_pl in self._links_parent_idx[is_root_with_parent]
         )
         self._links_root_level = links_depth - links_depth[self._links_root_idx]
         self._links_tree_level = np.where(links_tree_root_idx >= 0, links_depth - links_depth[links_tree_root_idx], -1)
@@ -724,21 +724,19 @@ class KinematicSolver(Solver):
         for entity in entities:
             variants_links, variants_j_descs, _, envs_variant_idx = get_variants_kinematics(entity, n_envs=self.n_envs_)
             links_slice = slice(entity.link_start, entity.link_end)
-            variants_links_pos = np.stack([[l_desc.pos for l_desc in links] for links in variants_links])
-            variants_links_quat = np.stack([[l_desc.quat for l_desc in links] for links in variants_links])
+            variants_links_pos = np.stack([[link.pos for link in links] for links in variants_links])
+            variants_links_quat = np.stack([[link.quat for link in links] for links in variants_links])
             links_pos[links_slice] = variants_links_pos[envs_variant_idx].swapaxes(0, 1)
             links_quat[links_slice] = variants_links_quat[envs_variant_idx].swapaxes(0, 1)
 
             # A file morph drops its joints without degrees of freedom, so a fixed one may leave the entity without any
             if entity.n_joints == 0:
                 continue
-            variants_joints = [[asdict(j_desc) for j_desc in j_descs] for j_descs in variants_j_descs]
+            variants_joints = [[asdict(joint) for joint in joints] for joints in variants_j_descs]
             joints_slice = slice(entity.joint_start, entity.joint_end)
-            variants_joints_pos = np.stack([[j_fields["pos"] for j_fields in joints] for joints in variants_joints])
+            variants_joints_pos = np.stack([[joint["pos"] for joint in joints] for joints in variants_joints])
             joints_pos[joints_slice] = variants_joints_pos[envs_variant_idx].swapaxes(0, 1)
-            variants_sol_params = np.stack(
-                [[j_fields["sol_params"] for j_fields in joints] for joints in variants_joints]
-            )
+            variants_sol_params = np.stack([[joint["sol_params"] for joint in joints] for joints in variants_joints])
             variants_sol_params = self._sanitize_joint_sol_params(variants_sol_params).reshape(
                 variants_sol_params.shape
             )
@@ -746,7 +744,7 @@ class KinematicSolver(Solver):
             dofs_slice = slice(entity.dof_start, entity.dof_end)
             for dofs_value, (_, name) in zip(dofs_values, dofs_fields):
                 variants_value = np.stack(
-                    [np.concatenate([j_fields[name] for j_fields in joints]) for joints in variants_joints]
+                    [np.concatenate([joint[name] for joint in joints]) for joints in variants_joints]
                 )
                 dofs_value[dofs_slice] = variants_value[envs_variant_idx].swapaxes(0, 1)
 
@@ -771,10 +769,14 @@ class KinematicSolver(Solver):
                 continue
 
             n_variants = len(link._variant_vgeom_ranges)
-            variant_idx = _balanced_variant_mapping(n_variants, self.n_envs_)
+            envs_variant_idx = _balanced_variant_mapping(n_variants, self.n_envs_)
 
-            vgeom_starts = np.array([link._variant_vgeom_ranges[v][0] for v in variant_idx], dtype=gs.np_int)
-            vgeom_ends = np.array([link._variant_vgeom_ranges[v][1] for v in variant_idx], dtype=gs.np_int)
+            vgeom_starts = np.array(
+                [link._variant_vgeom_ranges[variant_idx][0] for variant_idx in envs_variant_idx], dtype=gs.np_int
+            )
+            vgeom_ends = np.array(
+                [link._variant_vgeom_ranges[variant_idx][1] for variant_idx in envs_variant_idx], dtype=gs.np_int
+            )
             for vgeom in link.vgeoms:
                 active_envs_mask = (vgeom_starts <= vgeom.idx) & (vgeom.idx < vgeom_ends)
                 vgeom.active_envs_mask = torch.tensor(active_envs_mask, device=gs.device)
@@ -861,7 +863,7 @@ class KinematicSolver(Solver):
             self._links_offset_quat_is_identity[idx].all() and self._links_offset_pos_is_identity[idx].all()
         ):
             relative = False
-        relative_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
+        is_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
         quat, links_idx, envs_idx = self._sanitize_io_variables(
             quat, links_idx, self.n_links, "links_idx", envs_idx, (4,), skip_allocation=True
         )
@@ -870,7 +872,7 @@ class KinematicSolver(Solver):
 
         if relative:
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            if not relative_pos_passthrough:
+            if not is_pos_passthrough:
                 # The offset position rotates with the orientation, so keep the authored-frame position fixed by
                 # rewriting the world position from the current authored position and the new authored orientation.
                 cur_pos, cur_quat = self._read_data(
@@ -1186,9 +1188,9 @@ class KinematicSolver(Solver):
         target it carries. Callers narrow both to the environments and targets they asked for.
         """
         n_links = len(links_idx)
-        n_tgts = self._options.IK_max_targets
-        if n_links > n_tgts:
-            gs.raise_exception(f"Cannot solve for {n_links} targets. Raise 'IK_max_targets' above {n_tgts}.")
+        max_targets = self._options.IK_max_targets
+        if n_links > max_targets:
+            gs.raise_exception(f"Cannot solve for {n_links} targets. Raise 'IK_max_targets' above {max_targets}.")
         # A damping of 1e-5 already gives Gauss-Newton steps to 1e-10 relative, |J| being of order 1 through its
         # rotation rows, so a smaller one converges no faster and only loses stability near singular configurations.
         # See PR genesis-world#3857 for measurements and details.
@@ -1210,8 +1212,8 @@ class KinematicSolver(Solver):
                     entity_dofs=entity_dofs,
                     entity_links=max([entity.n_links for entity in entities], default=0),
                     entity_joints=max([entity.n_joints for entity in entities], default=0),
-                    ik_targets=n_tgts,
-                    ik_normal=min(6 * n_tgts, entity_dofs),
+                    ik_targets=max_targets,
+                    ik_normal=min(6 * max_targets, entity_dofs),
                 ),
                 # The initial configuration of an environment is read as a whole
                 env_first={IKScratch.targets.init_qpos: True},
@@ -1288,7 +1290,7 @@ class KinematicSolver(Solver):
         )
 
         qpos = qd_to_torch(ik_state.qpos_best, transpose=True, copy=True)[..., :n_qs]
-        err_pose = qd_to_torch(ik_state.err_pose_best, transpose=True, copy=True).reshape((-1, n_tgts, 6))
+        err_pose = qd_to_torch(ik_state.err_pose_best, transpose=True, copy=True).reshape((-1, max_targets, 6))
         return qpos, err_pose[:, :n_links]
 
     # ------------------------------------------------------------------------------------

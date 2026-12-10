@@ -629,27 +629,27 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if batched else self._envs_idx[:0]
+        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx) if batched else self._envs_idx[:0]
 
         if batched and batched_idx and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
-            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
+            inputs_idx_t = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_t), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
-            is_valid_negative = (-input_size <= inputs_idx_) & (inputs_idx_ < 0)
-            inputs_idx_ = torch.where(is_valid_negative, inputs_idx_ + input_size, inputs_idx_)
-            tensor_ = None
+            is_valid_negative = (-input_size <= inputs_idx_t) & (inputs_idx_t < 0)
+            inputs_idx_t = torch.where(is_valid_negative, inputs_idx_t + input_size, inputs_idx_t)
+            values = None
             if tensor is not None or not skip_allocation:
-                tensor_shape = (*inputs_idx_.shape, *element_shape)
-                tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
+                tensor_shape = (*inputs_idx_t.shape, *element_shape)
+                values = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
             if is_overwrite:
-                envs_idx_, (tensor_, inputs_idx_) = drop_repeated_index(
-                    envs_idx, envs_idx_, (tensor_, inputs_idx_), axis=0, max_size=n_envs
+                envs_idx_t, (values, inputs_idx_t) = drop_repeated_index(
+                    envs_idx, envs_idx_t, (values, inputs_idx_t), axis=0, max_size=n_envs
                 )
-                inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
-            return tensor_, inputs_idx_, envs_idx_
+                inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), 1, input_size)
+            return values, inputs_idx_t, envs_idx_t
 
         if n_envs == 0 or not batched:
-            tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
+            values, (inputs_idx_t,) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
                 (inputs_idx,),
@@ -659,26 +659,26 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 skip_allocation=skip_allocation,
             )
         else:
-            tensor_, (envs_idx_, inputs_idx_) = sanitize_indexed_tensor(
+            values, (envs_idx_t, inputs_idx_t) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
-                (envs_idx_, inputs_idx),
+                (envs_idx_t, inputs_idx),
                 (-1, -1, *element_shape),
                 (n_envs, input_size, *element_shape),
                 ("envs_idx", idx_name, *["" for _ in element_shape]),
                 skip_allocation=skip_allocation,
             )
             if is_overwrite:
-                envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
+                envs_idx_t, (values,) = drop_repeated_index(envs_idx, envs_idx_t, (values,), axis=0, max_size=n_envs)
         if is_overwrite:
             axis = 1 if n_envs > 0 and batched else 0
-            inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
+            inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), axis, input_size)
 
         if batched_idx:
-            inputs_idx_ = inputs_idx_.expand(len(envs_idx_), -1).contiguous()
-            if tensor_ is not None and n_envs == 0:
-                tensor_ = tensor_[None]
-        return tensor_, inputs_idx_, envs_idx_
+            inputs_idx_t = inputs_idx_t.expand(len(envs_idx_t), -1).contiguous()
+            if values is not None and n_envs == 0:
+                values = values[None]
+        return values, inputs_idx_t, envs_idx_t
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
@@ -956,17 +956,17 @@ def kernel_set_values(
     items_values: qd.Tensor,
 ):
     """Set a 3D vector or a scalar of some items of a solver, such as the velocity of its particles or vertices."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # The earlier occurrences of a repeated item are -1 (see 'drop_repeated_index')
-        if i_i >= 0:
-            if qd.static(items_values[i_i, i_b].is_tensor()):
-                items_values[i_i, i_b] = qd.Vector(
-                    [values[i_b_, i_i_, 0], values[i_b_, i_i_, 1], values[i_b_, i_i_, 2]]
+        if i_item >= 0:
+            if qd.static(items_values[i_item, i_b].is_tensor()):
+                items_values[i_item, i_b] = qd.Vector(
+                    [values[i_b_, i_item_, 0], values[i_b_, i_item_, 1], values[i_b_, i_item_, 2]]
                 )
             else:
-                items_values[i_i, i_b] = values[i_b_, i_i_]
+                items_values[i_item, i_b] = values[i_b_, i_item_]
 
 
 @qd.kernel(fastcache=True)
@@ -977,14 +977,14 @@ def kernel_get_values(
     items_values: qd.Tensor,
 ):
     """Get a 3D vector or a scalar of some items of a solver (see 'kernel_set_values')."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
-        if qd.static(items_values[i_i, i_b].is_tensor()):
+        if qd.static(items_values[i_item, i_b].is_tensor()):
             for k in qd.static(range(3)):
-                values[i_b_, i_i_, k] = items_values[i_i, i_b][k]
+                values[i_b_, i_item_, k] = items_values[i_item, i_b][k]
         else:
-            values[i_b_, i_i_] = items_values[i_i, i_b]
+            values[i_b_, i_item_] = items_values[i_item, i_b]
 
 
 @qd.kernel(fastcache=True)
@@ -996,38 +996,38 @@ def kernel_set_actu(
     items_actu: qd.Tensor,
 ):
     """Set the actuation of some items of a solver between two steps, each one taking that of its muscle group."""
-    for i_i_, i_g, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_group, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if items_muscle_group[i_i] == i_g:
-                items_actu[i_i, i_b] = actus[i_b_, i_i_, i_g]
+        if i_item >= 0:
+            if items_muscle_group[i_item] == i_group:
+                items_actu[i_item, i_b] = actus[i_b_, i_item_, i_group]
 
 
 @qd.kernel(fastcache=True)
 def kernel_set_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Set a 3D vector or a scalar parameter of some items of a solver, shared by every environment."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if qd.static(items_values[i_i].is_tensor()):
-                items_values[i_i] = qd.Vector([values[i_i_, 0], values[i_i_, 1], values[i_i_, 2]])
+        if i_item >= 0:
+            if qd.static(items_values[i_item].is_tensor()):
+                items_values[i_item] = qd.Vector([values[i_item_, 0], values[i_item_, 1], values[i_item_, 2]])
             else:
-                items_values[i_i] = values[i_i_]
+                items_values[i_item] = values[i_item_]
 
 
 @qd.kernel(fastcache=True)
 def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Get a 3D vector or a scalar parameter of some items of a solver (see 'kernel_set_info')."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
-        if qd.static(items_values[i_i].is_tensor()):
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
+        if qd.static(items_values[i_item].is_tensor()):
             for k in qd.static(range(3)):
-                values[i_i_, k] = items_values[i_i][k]
+                values[i_item_, k] = items_values[i_item][k]
         else:
-            values[i_i_] = items_values[i_i]
+            values[i_item_] = items_values[i_item]
 
 
 @no_grad
