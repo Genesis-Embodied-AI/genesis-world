@@ -346,22 +346,22 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                 particles_offset = particles - particles[simplex_idx[:, 0], None]
                 particles_dist_sq = dist_sq.copy()
                 particles_dist_sq[vverts_idx, simplex_idx[:, 0]] = np.inf
-                for i_dir in range(3):
+                for i_d in range(3):
                     particles_dist_sq_flat = np.sum(np.square(particles_offset), axis=-1)
                     is_off_flat = particles_dist_sq_flat >= spread_min**2
-                    is_simplex_dir_found[:, i_dir] = is_off_flat.any(axis=1)
-                    is_candidate = is_off_flat | ~is_simplex_dir_found[:, i_dir, None]
-                    simplex_idx[:, i_dir + 1] = np.argmin(np.where(is_candidate, particles_dist_sq, np.inf), axis=1)
-                    particles_dist_sq[vverts_idx, simplex_idx[:, i_dir + 1]] = np.inf
-                    simplex_offset = particles_offset[vverts_idx, simplex_idx[:, i_dir + 1]]
-                    simplex_dist = np.sqrt(particles_dist_sq_flat[vverts_idx, simplex_idx[:, i_dir + 1]])
-                    simplex_dir[:, i_dir] = np.divide(
+                    is_simplex_dir_found[:, i_d] = is_off_flat.any(axis=1)
+                    is_candidate = is_off_flat | ~is_simplex_dir_found[:, i_d, None]
+                    simplex_idx[:, i_d + 1] = np.argmin(np.where(is_candidate, particles_dist_sq, np.inf), axis=1)
+                    particles_dist_sq[vverts_idx, simplex_idx[:, i_d + 1]] = np.inf
+                    simplex_offset = particles_offset[vverts_idx, simplex_idx[:, i_d + 1]]
+                    simplex_dist = np.sqrt(particles_dist_sq_flat[vverts_idx, simplex_idx[:, i_d + 1]])
+                    simplex_dir[:, i_d] = np.divide(
                         simplex_offset,
                         simplex_dist[:, None],
                         out=np.zeros_like(simplex_offset),
-                        where=is_simplex_dir_found[:, i_dir, None],
+                        where=is_simplex_dir_found[:, i_d, None],
                     )
-                    particles_offset -= particles_offset @ simplex_dir[:, i_dir, :, None] * simplex_dir[:, i_dir, None]
+                    particles_offset -= particles_offset @ simplex_dir[:, i_d, :, None] * simplex_dir[:, i_d, None]
                 n_fill = n_supports - 4
                 fill_idx = np.argpartition(particles_dist_sq, n_fill, axis=1)[:, :n_fill]
                 fill_dist_sq = np.take_along_axis(particles_dist_sq, fill_idx, axis=1)
