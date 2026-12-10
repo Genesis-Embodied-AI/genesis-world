@@ -127,17 +127,24 @@ def test_vector_field_plotter_subplots(mpl_agg_backend, png_snapshot):
 
 
 @pytest.mark.required
-def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
+def test_plotter(tmp_path, monkeypatch, show_viewer, mpl_agg_backend, png_snapshot):
     DT = 0.01
     STEPS = 10
     HISTORY_LENGTH = 5
 
+    line_video = tmp_path / "video.mp4"
+    img_video = tmp_path / "image_plot.mp4"
+    vec_video = tmp_path / "vector_field_plot.mp4"
+
     # FIXME: Hijack video writter to keep track of all the frames that are being recorded
     buffers = []
+    orig_video_process = gs.recorders.file_writers.VideoFileWriter.process
 
     def process(self, data, cur_time):
-        nonlocal buffers
-        buffers.append((data, cur_time))
+        if pathlib.Path(self._options.filename) == line_video:
+            buffers.append((data, cur_time))
+        else:
+            orig_video_process(self, data, cur_time)
 
     monkeypatch.setattr("genesis.recorders.file_writers.VideoFileWriter.process", process)
 
@@ -145,7 +152,11 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
         sim_options=gs.options.SimOptions(
             dt=DT,
         ),
-        show_viewer=False,
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
         show_FPS=False,
     )
     scene.add_entity(
@@ -176,45 +187,8 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
             hz=1.0 / DT / 2,  # half of the simulation frequency, so every other step
             title="Test MPLPlotter",
             window_size=(400, 300),
-            save_to_filename=tmp_path / "video.mp4",
+            save_to_filename=line_video,
             show_window=False,
-        ),
-    )
-
-    scene.build()
-
-    for _ in range(STEPS):
-        scene.step()
-
-    if plotter.run_in_thread:
-        plotter.sync()
-
-    assert call_count == STEPS // 2 + 1  # one additional call during plot setup
-    assert len(plotter.line_plot.x_data) == HISTORY_LENGTH
-    # A recorder reads the state a step starts from, so the last sample is the one before the second to last step
-    assert np.isclose(plotter.line_plot.x_data[-1], (STEPS - 2) * DT, atol=gs.EPS)
-    assert rgb_array_to_png_bytes(plotter.get_image_array()) == png_snapshot
-
-    assert len(buffers) == 5
-    assert_allclose([cur_time for _, cur_time in buffers], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
-    for rgb_diff in np.diff([data for data, _ in buffers], axis=0):
-        assert rgb_diff.max() > 10.0
-
-    # Intentionally do not stop the recording to test the destructor
-    # scene.stop_recording()
-
-
-@pytest.mark.required
-def test_image_and_vector_field_plotter_video_recording(tmp_path, mpl_agg_backend):
-    STEPS = 5
-
-    scene = gs.Scene(
-        show_viewer=False,
-    )
-    scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 1.0),
         ),
     )
 
@@ -238,10 +212,7 @@ def test_image_and_vector_field_plotter_video_recording(tmp_path, mpl_agg_backen
         vec_step += 1
         return (positions - 0.5) * (0.05 * vec_step)
 
-    img_video = tmp_path / "image_plot.mp4"
-    vec_video = tmp_path / "vector_field_plot.mp4"
-
-    scene.add_recorder(
+    img_plotter = scene.add_recorder(
         data_func=image_data,
         rec_options=gs.recorders.MPLImagePlot(
             window_size=(200, 200),
@@ -249,28 +220,45 @@ def test_image_and_vector_field_plotter_video_recording(tmp_path, mpl_agg_backen
             show_window=False,
         ),
     )
-    scene.add_recorder(
+    vec_plotter = scene.add_recorder(
         data_func=vector_data,
         rec_options=gs.recorders.MPLVectorFieldPlot(
-            positions=positions,
-            normal=(0.0, 0.0, 1.0),
             window_size=(200, 200),
             save_to_filename=vec_video,
             show_window=False,
+            positions=positions,
         ),
     )
 
     scene.build()
+
     for _ in range(STEPS):
         scene.step()
-    scene.stop_recording()
 
+    if plotter.run_in_thread:
+        plotter.sync()
+
+    assert call_count == STEPS // 2 + 1  # one additional call during plot setup
+    assert len(plotter.line_plot.x_data) == HISTORY_LENGTH
+    # A recorder reads the state a step starts from, so the last sample is the one before the second to last step
+    assert np.isclose(plotter.line_plot.x_data[-1], (STEPS - 2) * DT, atol=gs.EPS)
+    assert rgb_array_to_png_bytes(plotter.get_image_array()) == png_snapshot
+
+    assert len(buffers) == 5
+    assert_allclose([cur_time for _, cur_time in buffers], np.arange(STEPS)[::2] * DT, tol=gs.EPS)
+    for rgb_diff in np.diff([data for data, _ in buffers], axis=0):
+        assert rgb_diff.max() > 10.0
+
+    for extra_plotter in (img_plotter, vec_plotter):
+        extra_plotter.stop()
     for video_path in (img_video, vec_video):
-        assert video_path.exists()
         with av.open(video_path) as container:
             frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
-        assert len(frames) == STEPS + 1
+        assert len(frames) == STEPS
         assert np.abs(frames[-1].astype(np.int16) - frames[0].astype(np.int16)).max() > 10
+
+    # Intentionally do not stop the recording to test the destructor
+    # scene.stop_recording()
 
 
 @pytest.mark.required
