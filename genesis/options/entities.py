@@ -29,8 +29,8 @@ if TYPE_CHECKING:
         RigidEntity,
         SPHEntity,
     )
-    from genesis.engine.entities.rigid_entity import RigidLink
     from genesis.engine.entities.pbd_entity import PBDBaseEntity
+    from genesis.engine.entities.rigid_entity import RigidLink
 
 
 EntityT = TypeVar("EntityT", bound="Entity")
