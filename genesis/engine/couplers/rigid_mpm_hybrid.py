@@ -42,7 +42,7 @@ class RigidMPMHybridInfo(Data, kind=DataKind.CONSTANT):
 @reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
 def kernel_update_hybrid_soft_part(
-    dt: float,
+    step_dt: float,
     mpm_state: MPMState,
     links_state: LinksState,
     mpm_info: MPMInfo,
@@ -72,24 +72,24 @@ def kernel_update_hybrid_soft_part(
             trans_local_to_global = rigid_mpm_hybrid_info.groups_trans_local_to_global[i_group]
             quat_local_to_global = rigid_mpm_hybrid_info.groups_quat_local_to_global[i_group]
 
-            g_pos_0 = geoms_info.pos[i_g]
-            g_quat_0 = geoms_info.quat[i_g]
+            geom_pos = geoms_info.pos[i_g]
+            geom_quat = geoms_info.quat[i_g]
 
             # The target position follows the link in minimal coordinates
-            x_init_local = gu.qd_inv_transform_by_trans_quat(
+            pos_init_local = gu.qd_inv_transform_by_trans_quat(
                 rigid_mpm_hybrid_info.particles_init_pos[i_p_], trans_local_to_global, quat_local_to_global
             )
-            scaled_pos = gu.qd_transform_by_quat(gu.qd_inv_transform_by_quat(g_pos_0, g_quat_0), g_quat_0)
-            tx_pos, tx_quat = gu.qd_transform_pos_quat_by_trans_quat(
-                scaled_pos, g_quat_0, links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
+            scaled_pos = gu.qd_transform_by_quat(gu.qd_inv_transform_by_quat(geom_pos, geom_quat), geom_quat)
+            geom_pos_world, geom_quat_world = gu.qd_transform_pos_quat_by_trans_quat(
+                scaled_pos, geom_quat, links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
             )
-            new_x_pos = gu.qd_transform_by_trans_quat(x_init_local, trans=tx_pos, quat=tx_quat)
+            pos_target = gu.qd_transform_by_trans_quat(pos_init_local, trans=geom_pos_world, quat=geom_quat_world)
 
             # The velocity closing the gap over the step moves the soft part incrementally over its substeps
-            x_pos = mpm_state.particles.pos[i_p, i_b]
-            xd_vel = (new_x_pos - x_pos) / dt
-            vel_d = (xd_vel - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
-                -dt * rigid_mpm_hybrid_info.groups_damping[i_group]
+            pos = mpm_state.particles.pos[i_p, i_b]
+            vel_target = (pos_target - pos) / step_dt
+            vel_delta = (vel_target - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
+                -step_dt * rigid_mpm_hybrid_info.groups_damping[i_group]
             )
 
             # Soft-to-rigid coupling, the step integrating the force
@@ -98,8 +98,8 @@ def kernel_update_hybrid_soft_part(
             func_add_external_wrench(
                 i_l,
                 i_b,
-                x_pos,
-                force=-mass_real * (vel_d / dt),
+                pos,
+                force=-mass_real * (vel_delta / step_dt),
                 torque=qd.Vector.zero(gs.qd_float, 3),
                 links_state=links_state,
                 is_exact=mpm_config.is_deterministic and not is_backward,
@@ -107,7 +107,7 @@ def kernel_update_hybrid_soft_part(
 
             # Rigid-to-soft coupling, which may feed an unstable loop back
             func_add_particle_vel(
-                i_p, i_b, vel=vel_d * rigid_mpm_hybrid_info.groups_soft_dv_coef[i_group], mpm_state=mpm_state
+                i_p, i_b, vel=vel_delta * rigid_mpm_hybrid_info.groups_soft_dv_coef[i_group], mpm_state=mpm_state
             )
 
 
@@ -132,9 +132,9 @@ class RigidMPMHybrid(BuildableMixin):
             entity._build()
 
         soft_parts = [entity.mpm_hybrid_part for entity in self._entities]
-        groups_count = [len(part.groups_link_idx) for part in soft_parts]
-        particles_count = [len(part.particles_idx) for part in soft_parts]
-        hybrid_info = RigidMPMHybridInfo(sizes=dict(groups=sum(groups_count), particles=sum(particles_count)))
+        parts_n_groups = [len(part.groups_link_idx) for part in soft_parts]
+        parts_n_particles = [len(part.particles_idx) for part in soft_parts]
+        hybrid_info = RigidMPMHybridInfo(sizes=dict(groups=sum(parts_n_groups), particles=sum(parts_n_particles)))
         for array, values in (
             (hybrid_info.groups_link_idx, [part.groups_link_idx for part in soft_parts]),
             (hybrid_info.groups_geom_idx, [part.groups_geom_idx for part in soft_parts]),
@@ -144,7 +144,7 @@ class RigidMPMHybrid(BuildableMixin):
             (hybrid_info.groups_soft_dv_coef, [part.groups_soft_dv_coef for part in soft_parts]),
             (hybrid_info.particles_idx, [part.particles_idx for part in soft_parts]),
             (hybrid_info.particles_init_pos, [part.particles_init_pos for part in soft_parts]),
-            (hybrid_info.particles_group_start, [np.repeat(np.cumsum([0, *groups_count[:-1]]), particles_count)]),
+            (hybrid_info.particles_group_start, [np.repeat(np.cumsum([0, *parts_n_groups[:-1]]), parts_n_particles)]),
         ):
             qd_from_torch(array, torch.from_numpy(np.concatenate(values)))
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:

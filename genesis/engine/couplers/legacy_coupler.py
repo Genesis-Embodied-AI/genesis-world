@@ -164,11 +164,11 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     # The rest density of the densest liquid of the scene (see 'links_added_mass')
     rho_rest: qd.Tensor = field(float, shape=(), kind=DataKind.CONSTANT, labels=RIGID_SPH)
     # The mass of the liquid one particle size thick over the wet segments of each rigid link over the substep. The
-    # liquid pushes a link a substep late, which diverges for a body lighter than the liquid it drags, so this mass moves
-    # to the inertia side of the link while gravity keeps acting on the true mass, and a link at rest takes the full
-    # force of the liquid.
-    # FIXME: The added mass also slows down the transients of a light body. Compensating it with the force of the added
-    # mass at the previous acceleration of the link, which would restore them, makes the light thin bodies diverge again.
+    # liquid pushes a link a substep late, which diverges for a link lighter than the liquid it drags, so this mass
+    # moves to the inertia side of the link while gravity keeps acting on the true mass, and a link at rest takes the
+    # full force of the liquid. FIXME: The added mass also slows down the transients of a light link. Compensating it
+    # with the force of the added mass at the previous acceleration of the link, which would restore them, makes the
+    # light thin links diverge again.
     links_added_mass: qd.Tensor = field(float, shape=(RIGID_LINKS, ENVS), labels=RIGID_SPH)
     # The added mass of each link summed over its segments, the same whatever the order of the segments
     links_added_mass_sums: ExactSums = field(labels=RIGID_SPH)
@@ -183,7 +183,7 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     # The triangles of the fixed rigid geoms other than the planes, in the frame of their geom, which a particle reaches
     # wherever the geom stands through the grid of the frame of the geom, whatever the environment (see
     # func_boundary_source_cells). Each triangle splits into segments along a grid, 65536 times whether it fans out of
-    # its first corner, plus 256 times its number of rows plus its number of parts across them (see
+    # its first corner, plus 256 times its number of parts along the grid plus its number of parts across it (see
     # func_boundary_source_segment), which the kernels compute within the reach of each particle alone.
     fixed_tris_corners: qd.Tensor = field(
         (float, (3, 3)), shape=(FIXED_TRIS,), kind=DataKind.CONSTANT, labels=FIXED_SPH
@@ -303,19 +303,19 @@ def split_triangles(tris_verts_pos: np.ndarray, size: float) -> tuple[np.ndarray
     kept_parts = [(parts_tri_idx[:0], parts_bary[:0])]
     while len(parts_tri_idx) > 0:
         parts_verts_pos = parts_bary @ tris_verts_pos[parts_tri_idx]
-        parts_edges = np.linalg.norm(parts_verts_pos - np.roll(parts_verts_pos, -1, axis=1), axis=-1)
-        is_split = parts_edges.max(axis=-1) > size
+        parts_edges_len = np.linalg.norm(parts_verts_pos - np.roll(parts_verts_pos, -1, axis=1), axis=-1)
+        is_split = parts_edges_len.max(axis=-1) > size
         kept_parts.append((parts_tri_idx[~is_split], parts_bary[~is_split]))
-        # The longest edge runs from the corner i_corner0 to the next one, i_corner1, opposite to the corner i_corner2
-        i_corner0 = parts_edges[is_split].argmax(axis=-1)
-        i_corner1, i_corner2 = (i_corner0 + 1) % 3, (i_corner0 + 2) % 3
+        # The longest edge runs from the corner i_corner1 to the next one, i_corner2, opposite to the corner i_corner3
+        i_corner1 = parts_edges_len[is_split].argmax(axis=-1)
+        i_corner2, i_corner3 = (i_corner1 + 1) % 3, (i_corner1 + 2) % 3
         bary = parts_bary[is_split]
-        idx = np.arange(len(bary))
-        mid = 0.5 * (bary[idx, i_corner0] + bary[idx, i_corner1])
+        parts_idx = np.arange(len(bary))
+        bary_mid = 0.5 * (bary[parts_idx, i_corner1] + bary[parts_idx, i_corner2])
         parts_bary = np.concatenate(
             [
-                np.stack([bary[idx, i_corner0], mid, bary[idx, i_corner2]], 1),
-                np.stack([mid, bary[idx, i_corner1], bary[idx, i_corner2]], 1),
+                np.stack([bary[parts_idx, i_corner1], bary_mid, bary[parts_idx, i_corner3]], 1),
+                np.stack([bary_mid, bary[parts_idx, i_corner2], bary[parts_idx, i_corner3]], 1),
             ]
         )
         parts_tri_idx = np.tile(parts_tri_idx[is_split], 2)
@@ -332,24 +332,27 @@ def clip_triangles(tris_verts_pos: np.ndarray, tris_verts_dist: np.ndarray) -> n
     triangles making up the clipped parts, wound as the triangle they come from.
     """
     is_in = tris_verts_dist < 0.0
-    n_in = np.count_nonzero(is_in, axis=-1)
+    n_verts_in = np.count_nonzero(is_in, axis=-1)
     # The vertices turn so that the first one lies alone on its side of the plane
-    vert_first = np.where(n_in == 1, is_in.argmax(axis=-1), (~is_in).argmax(axis=-1))
+    vert_first = np.where(n_verts_in == 1, is_in.argmax(axis=-1), (~is_in).argmax(axis=-1))
     verts_order = (vert_first[:, None] + np.arange(3)) % 3
     verts_dist = np.take_along_axis(tris_verts_dist, verts_order, axis=-1)
     verts_pos = np.take_along_axis(tris_verts_pos, verts_order[..., None], axis=-2)
     # The points where the edges from the first vertex cross the plane, on the triangles that it cuts
-    is_cut = (n_in == 1) | (n_in == 2)
+    is_cut = (n_verts_in == 1) | (n_verts_in == 2)
     dists_diff = verts_dist[:, :1] - verts_dist[:, 1:]
     edges_param = np.divide(verts_dist[:, :1], dists_diff, out=np.zeros_like(dists_diff), where=is_cut[:, None])
     cross_pos = verts_pos[:, :1] + edges_param[..., None] * (verts_pos[:, 1:] - verts_pos[:, :1])
     # A triangle with two vertices inside keeps a quad, split in two triangles, the second one being empty when its
     # first vertex lies on the plane
     clipped_parts = (
-        (n_in == 3, verts_pos),
-        (n_in == 1, np.stack([verts_pos[:, 0], cross_pos[:, 0], cross_pos[:, 1]], axis=1)),
-        (n_in == 2, np.stack([cross_pos[:, 0], verts_pos[:, 1], verts_pos[:, 2]], axis=1)),
-        ((n_in == 2) & (verts_dist[:, 0] > 0.0), np.stack([cross_pos[:, 0], verts_pos[:, 2], cross_pos[:, 1]], axis=1)),
+        (n_verts_in == 3, verts_pos),
+        (n_verts_in == 1, np.stack([verts_pos[:, 0], cross_pos[:, 0], cross_pos[:, 1]], axis=1)),
+        (n_verts_in == 2, np.stack([cross_pos[:, 0], verts_pos[:, 1], verts_pos[:, 2]], axis=1)),
+        (
+            (n_verts_in == 2) & (verts_dist[:, 0] > 0.0),
+            np.stack([cross_pos[:, 0], verts_pos[:, 2], cross_pos[:, 1]], axis=1),
+        ),
     )
     return np.concatenate([parts_verts_pos[is_kept] for is_kept, parts_verts_pos in clipped_parts])
 
@@ -413,7 +416,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             return []
         # A plane bounds the liquid where the domain extends beyond it by more than the support radius. Otherwise, the
         # walls of the domain already bound the liquid there.
-        domain_corners = np.stack(
+        domain_corners_pos = np.stack(
             np.meshgrid(*zip(self.sph_solver.boundary_lower, self.sph_solver.boundary_upper), indexing="ij"), axis=-1
         ).reshape(-1, 3)
         rigid_sph_geoms = []
@@ -428,7 +431,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     np.asarray(entity.morph.quat),
                 )
                 normal = gu.transform_by_quat(np.asarray(entity.morph.normal), plane_quat)
-                corners_dist = (domain_corners - plane_pos) @ normal
+                corners_dist = (domain_corners_pos - plane_pos) @ normal
                 is_plane_beyond_domain = corners_dist.min() > -self.sph_solver.support_radius
             for link in entity.links:
                 for geom in link.geoms:
@@ -512,7 +515,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     def destroy(self) -> None:
         self._is_built = False
 
-    def _build_sph_boundaries(self, rigid_sph_geoms: list["RigidGeom"]) -> tuple[bool, bool]:
+    def _build_sph_boundaries(self, geoms: list["RigidGeom"]) -> tuple[bool, bool]:
         """
         Build the segments of the moving boundaries of the SPH liquid.
 
@@ -520,7 +523,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         hold any.
         """
         has_fem_sph = self.has_fem_sph
-        if not (has_fem_sph or rigid_sph_geoms):
+        if not (has_fem_sph or geoms):
             self.sph_boundaries = SPHBoundaries(unused=True)
             return False, False
 
@@ -539,7 +542,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             [[0], np.cumsum(np.bincount(fem_segments_tri_idx, minlength=len(fem_tris_verts_pos)))]
         )
 
-        geoms = rigid_sph_geoms
         rigid_tris_verts_pos = np.zeros((0, 3, 3), dtype=gs.np_float)
         if geoms:
             rigid_tris_verts_pos = np.concatenate([geom.init_verts[geom.init_faces] for geom in geoms])
@@ -564,10 +566,10 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             [len(geom.init_faces) for geom in geoms],
         )
         (tris_idx,) = np.nonzero(~rigid_tris_is_fixed & ~rigid_tris_is_plane)
-        tri_idx, corners_bary = split_triangles(rigid_tris_verts_pos[tris_idx], particle_size)
-        segments_tri_idx = tris_idx[tri_idx]
+        parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], particle_size)
+        segments_tri_idx = tris_idx[parts_tri_idx]
         segments_geom_idx_parts = [rigid_tris_geom_idx[segments_tri_idx]]
-        segments_corners_parts = [np.einsum("nci,nij->ncj", corners_bary, rigid_tris_verts_pos[segments_tri_idx])]
+        segments_corners_parts = [np.einsum("nci,nij->ncj", parts_bary, rigid_tris_verts_pos[segments_tri_idx])]
 
         # Each fixed triangle splits into segments along a grid whose edges fit within the particle size, regular or
         # fanning out of the corner opposite its shortest edge, whichever gives fewer segments (see
@@ -576,54 +578,52 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         # half as wide as the largest part, so that a part spans at most 3 cells along each axis.
         max_splits = 16
         (tris_idx,) = np.nonzero(rigid_tris_is_fixed & ~rigid_tris_is_plane)
-        tri_idx, corners_bary = split_triangles(rigid_tris_verts_pos[tris_idx], max_splits * particle_size)
-        fixed_tris_corners = np.einsum("nci,nij->ncj", corners_bary, rigid_tris_verts_pos[tris_idx[tri_idx]])
+        parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], max_splits * particle_size)
+        fixed_tris_corners = np.einsum("nci,nij->ncj", parts_bary, rigid_tris_verts_pos[tris_idx[parts_tri_idx]])
         # The corners turn so that the first one faces the shortest edge, the winding kept
-        fixed_tris_edges = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
-        corners_order = (fixed_tris_edges.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
+        tris_edges_len = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
+        corners_order = (tris_edges_len.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
         fixed_tris_corners = np.take_along_axis(fixed_tris_corners, corners_order[..., None], axis=1)
-        fixed_tris_edges = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
-        n_regular = np.clip(np.ceil(fixed_tris_edges.max(axis=-1) / particle_size), 1, max_splits).astype(gs.np_int)
+        tris_edges_len = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
+        tris_n_splits = np.clip(np.ceil(tris_edges_len.max(axis=-1) / particle_size), 1, max_splits).astype(gs.np_int)
         # The longest edge of the parts of each fan: along the rays, across them, and the diagonals of the cells beyond
-        # the first row, the longest at the extreme cells
-        fan_n_rays, fan_n_across = [
+        # the first part along the rays, the longest at the extreme cells
+        fans_n_along, fans_n_across = [
             n.reshape(-1)
             for n in np.meshgrid(np.arange(1, max_splits + 1), np.arange(1, max_splits + 1), indexing="ij")
         ]
-        fixed_tris_split = 256 * n_regular
-        # A fan holds at least as many parts across as its opposite edge needs, times twice as many rows as its rays
-        # need, so that only the triangles whose regular grid holds more parts look for a fan, the thin ones
-        fan_n_parts_min = np.ceil(fixed_tris_edges[:, 1] / particle_size) * (
-            2 * np.ceil(np.maximum(fixed_tris_edges[:, 0], fixed_tris_edges[:, 2]) / particle_size) - 1
+        fixed_tris_split = 256 * tris_n_splits
+        # A fan holds at least as many parts across as its opposite edge needs, times twice as many parts along as its
+        # rays need, so that only the triangles whose regular grid holds more parts look for a fan, the thin ones
+        tris_n_fan_parts_min = np.ceil(tris_edges_len[:, 1] / particle_size) * (
+            2 * np.ceil(np.maximum(tris_edges_len[:, 0], tris_edges_len[:, 2]) / particle_size) - 1
         )
-        (tris_thin_idx,) = np.nonzero(fan_n_parts_min < n_regular**2)
+        (tris_thin_idx,) = np.nonzero(tris_n_fan_parts_min < tris_n_splits**2)
         for chunk in np.array_split(tris_thin_idx, max(1, len(tris_thin_idx) // 16384)):
             corners = fixed_tris_corners[chunk, None]
-            ray_0, opposite = corners[..., 1, :] - corners[..., 0, :], corners[..., 2, :] - corners[..., 1, :]
+            ray_1, edge_opposite = corners[..., 1, :] - corners[..., 0, :], corners[..., 2, :] - corners[..., 1, :]
             parts_edge_max = np.maximum(
-                np.maximum(fixed_tris_edges[chunk, None, 0], fixed_tris_edges[chunk, None, 2]) / fan_n_rays,
-                fixed_tris_edges[chunk, None, 1] / fan_n_across,
+                np.maximum(tris_edges_len[chunk, None, 0], tris_edges_len[chunk, None, 2]) / fans_n_along,
+                tris_edges_len[chunk, None, 1] / fans_n_across,
             )
-            for s_end in (2.0 / fan_n_rays, np.ones(len(fan_n_rays))):
-                for t_start in (np.zeros(len(fan_n_across)), 1.0 - 1.0 / fan_n_across):
-                    diagonal = (ray_0 + t_start[..., None] * opposite) / fan_n_rays[..., None] + (
-                        s_end[..., None] / fan_n_across[..., None]
-                    ) * opposite
-                    is_beyond_first_row = fan_n_rays > 1
+            for s_end in (2.0 / fans_n_along, np.ones(len(fans_n_along))):
+                for t_start in (np.zeros(len(fans_n_across)), 1.0 - 1.0 / fans_n_across):
+                    diagonal = (ray_1 + t_start[..., None] * edge_opposite) / fans_n_along[..., None] + (
+                        s_end[..., None] / fans_n_across[..., None]
+                    ) * edge_opposite
+                    fans_has_diagonals = fans_n_along > 1
                     parts_edge_max = np.where(
-                        is_beyond_first_row,
+                        fans_has_diagonals,
                         np.maximum(parts_edge_max, np.linalg.norm(diagonal, axis=-1)),
                         parts_edge_max,
                     )
-            fan_n_parts = np.where(
-                parts_edge_max <= particle_size * (1.0 + 1e-6),
-                fan_n_across * (2 * fan_n_rays - 1),
-                np.inf,
+            fans_n_parts = np.where(
+                parts_edge_max <= particle_size * (1.0 + 1e-6), fans_n_across * (2 * fans_n_along - 1), np.inf
             )
-            i_fan = fan_n_parts.argmin(axis=-1)
-            is_fan = fan_n_parts[np.arange(len(chunk)), i_fan] < n_regular[chunk] ** 2
+            i_fan = fans_n_parts.argmin(axis=-1)
+            is_fan = fans_n_parts[np.arange(len(chunk)), i_fan] < tris_n_splits[chunk] ** 2
             fixed_tris_split[chunk] = np.where(
-                is_fan, 65536 + 256 * fan_n_rays[i_fan] + fan_n_across[i_fan], 256 * n_regular[chunk]
+                is_fan, 65536 + 256 * fans_n_along[i_fan] + fans_n_across[i_fan], 256 * tris_n_splits[chunk]
             )
         # The regular grid takes its coordinates along the edges from the corner facing the longest edge instead, at
         # the widest angle, whose grid cells are the least skewed, so that the window of the segments within the reach
@@ -631,11 +631,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         is_regular = fixed_tris_split < 65536
         fixed_tris_corners[is_regular] = np.take_along_axis(
             fixed_tris_corners[is_regular],
-            ((fixed_tris_edges[is_regular].argmax(axis=-1)[:, None] + 2 + np.arange(3)) % 3)[..., None],
+            ((tris_edges_len[is_regular].argmax(axis=-1)[:, None] + 2 + np.arange(3)) % 3)[..., None],
             axis=1,
         )
         fixed_geoms_idx, fixed_tris_fixed_geom_idx = np.unique(
-            rigid_tris_geom_idx[tris_idx[tri_idx]], return_inverse=True
+            rigid_tris_geom_idx[tris_idx[parts_tri_idx]], return_inverse=True
         )
         fixed_tris_fixed_geom_idx = fixed_tris_fixed_geom_idx.reshape(-1)
         fixed_cell_size = 0.5 * max_splits * particle_size
@@ -690,8 +690,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         cells_fixed_geom_idx, cells_grid_idx = regs_geom_idx[cells_reg_start], regs_grid_idx[cells_reg_start]
         # A geom whose grid holds at most 8 cells per cell holding parts keeps every cell of its grid, which a particle
         # finds at once, while the others keep the cells holding parts alone, found by bisection
-        geoms_n_cells = np.bincount(cells_fixed_geom_idx, minlength=len(fixed_geoms_idx))
-        fixed_geoms_is_dense = fixed_geoms_grid_res.prod(axis=-1) <= 8 * geoms_n_cells
+        geoms_n_filled_cells = np.bincount(cells_fixed_geom_idx, minlength=len(fixed_geoms_idx))
+        fixed_geoms_is_dense = fixed_geoms_grid_res.prod(axis=-1) <= 8 * geoms_n_filled_cells
         geoms_cells_n_tris, geoms_sparse_cells_grid_idx = [], []
         for i_fg, is_dense in enumerate(fixed_geoms_is_dense):
             is_geom_cell = cells_fixed_geom_idx == i_fg
@@ -776,43 +776,38 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     )
                 ]
                 plane_tris_verts_pos = np.stack(
-                    [
-                        np.broadcast_to(polygon_pos[0], (len(polygon_pos) - 2, 3)),
-                        polygon_pos[1:-1],
-                        polygon_pos[2:],
-                    ],
+                    [np.broadcast_to(polygon_pos[0], (len(polygon_pos) - 2, 3)), polygon_pos[1:-1], polygon_pos[2:]],
                     axis=1,
                 )
                 faces_tris_verts_pos = clip_triangles(
                     domain_faces_verts_pos, (domain_faces_verts_pos - geom_pos) @ normal
                 )
                 faces_tris_verts_pos = clip_triangles(
-                    faces_tris_verts_pos,
-                    -self.sph_solver.support_radius - (faces_tris_verts_pos - geom_pos) @ normal,
+                    faces_tris_verts_pos, -self.sph_solver.support_radius - (faces_tris_verts_pos - geom_pos) @ normal
                 )
                 tris_verts_pos = np.concatenate([plane_tris_verts_pos, faces_tris_verts_pos])
-                tri_idx, corners_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
+                parts_tri_idx, parts_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
                 segments_corners_parts.append(
-                    gu.inv_transform_by_trans_quat(corners_bary @ tris_verts_pos[tri_idx], geom_pos, geom_quat)
+                    gu.inv_transform_by_trans_quat(parts_bary @ tris_verts_pos[parts_tri_idx], geom_pos, geom_quat)
                 )
-                segments_geom_idx_parts.append(np.full(len(tri_idx), geom.idx, dtype=gs.np_int))
+                segments_geom_idx_parts.append(np.full(len(parts_tri_idx), geom.idx, dtype=gs.np_int))
         rigid_segments_geom_idx = np.concatenate(segments_geom_idx_parts)
         rigid_segments_corners = np.concatenate(segments_corners_parts)
         has_rigid_sph, has_fixed_rigid_sph = len(rigid_segments_geom_idx) > 0, len(fixed_geoms_idx) > 0
 
         # Radon's 7-point rule on the triangle, exact up to degree 5
         sqrt_15 = math.sqrt(15.0)
-        a_1, b_1 = (9.0 - 2.0 * sqrt_15) / 21.0, (6.0 + sqrt_15) / 21.0
-        a_2, b_2 = (9.0 + 2.0 * sqrt_15) / 21.0, (6.0 - sqrt_15) / 21.0
+        alpha_1, beta_1 = (9.0 - 2.0 * sqrt_15) / 21.0, (6.0 + sqrt_15) / 21.0
+        alpha_2, beta_2 = (9.0 + 2.0 * sqrt_15) / 21.0, (6.0 - sqrt_15) / 21.0
         quad_bary = np.array(
             [
                 [1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0],
-                [a_1, b_1, b_1],
-                [b_1, a_1, b_1],
-                [b_1, b_1, a_1],
-                [a_2, b_2, b_2],
-                [b_2, a_2, b_2],
-                [b_2, b_2, a_2],
+                [alpha_1, beta_1, beta_1],
+                [beta_1, alpha_1, beta_1],
+                [beta_1, beta_1, alpha_1],
+                [alpha_2, beta_2, beta_2],
+                [beta_2, alpha_2, beta_2],
+                [beta_2, beta_2, alpha_2],
             ],
             dtype=gs.np_float,
         )
@@ -927,9 +922,9 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if has_rigid_sph or has_fixed_rigid_sph:
             self.sph_boundaries.geoms_is_active.from_numpy(geoms_is_active)
 
-        # The liquid sampled inside a coupled body, or closer to its surface than the half particle size at which liquid
-        # rests against a wall, would start within its boundary, which pushes it out at once at any speed, so it is
-        # removed. The surfaces of the bodies at rest form one triangle soup, signed by its winding number.
+        # The liquid sampled inside a coupled rigid geom or FEM entity, or closer to its surface than the half particle
+        # size at which liquid rests against a wall, would start within its boundary, which pushes it out at once at any
+        # speed, so it is removed. Their surfaces at rest form one triangle soup, signed by its winding number.
         # The open surfaces of the terrains and the planes bound no volume of liquid, the samplers placing the liquid
         # that rests on them at the half particle size of the removal. The environments sharing the same active geoms
         # are handled together.
@@ -938,18 +933,20 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             (gs.GEOM_TYPE.TERRAIN, gs.GEOM_TYPE.PLANE),
         )
         particles_pos = qd_to_numpy(self.sph_solver.sph_state.particles.pos, transpose=True)[0]
-        is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
+        particles_is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
         # The variants of a heterogeneous entity may start at other poses in the environments where they are active, so
         # each group of environments takes the poses of its first one
-        geoms_pos_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
-        geoms_quat_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
-        tris_is_active, envs_tris_group = np.unique(geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True)
-        for i_group, tris_is_active_group in enumerate(tris_is_active):
-            i_env = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
+        envs_geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
+        envs_geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
+        groups_tris_is_active, envs_tris_group = np.unique(
+            geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True
+        )
+        for i_group, tris_is_active_group in enumerate(groups_tris_is_active):
+            i_b = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
             group_tris_verts_pos_world = gu.transform_by_trans_quat(
                 rigid_tris_verts_pos,
-                geoms_pos_envs[i_env, rigid_tris_geom_idx, None],
-                geoms_quat_envs[i_env, rigid_tris_geom_idx, None],
+                envs_geoms_pos[i_b, rigid_tris_geom_idx, None],
+                envs_geoms_quat[i_b, rigid_tris_geom_idx, None],
             )
             tris_verts_pos = np.concatenate(
                 [fem_tris_verts_pos, group_tris_verts_pos_world[tris_is_active_group & rigid_tris_is_closed]]
@@ -962,22 +959,22 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 np.arange(tris_verts_pos.size // 3, dtype=np.int64).reshape((-1, 3)),
                 sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER,
             )
-            is_inside[:, envs_tris_group.reshape(-1) == i_group] = (
+            particles_is_inside[:, envs_tris_group.reshape(-1) == i_group] = (
                 particles_dist < 0.5 * self.sph_solver.particle_size
             )[:, None]
         for entity in self.sph_solver.entities:
-            n_inside = np.count_nonzero(
-                is_inside[entity.particle_start : entity.particle_start + entity.n_particles], axis=0
+            n_particles_inside = np.count_nonzero(
+                particles_is_inside[entity.particle_start : entity.particle_start + entity.n_particles], axis=0
             ).max()
-            if n_inside > 0:
+            if n_particles_inside > 0:
                 gs.logger.warning(
-                    f"{n_inside} particles of the SPH entity {entity.uid} lie inside bodies coupled with the liquid, "
-                    f"which displace them: they are removed, a volume of {n_inside * self.sph_solver.particle_volume:.3g} "
-                    "m^3."
+                    f"{n_particles_inside} particles of the SPH entity {entity.uid} lie inside rigid geoms or FEM "
+                    "entities coupled with the liquid, which displace them: they are removed, a volume of "
+                    f"{n_particles_inside * self.sph_solver.particle_volume:.3g} m^3."
                 )
-        if is_inside.any():
+        if particles_is_inside.any():
             particles_is_active = qd_to_numpy(self.sph_solver.sph_state.particles.is_active)
-            particles_is_active[is_inside] = False
+            particles_is_active[particles_is_inside] = False
             self.sph_solver.sph_state.particles.is_active.from_numpy(particles_is_active)
         return has_rigid_sph, has_fixed_rigid_sph
 
@@ -1049,7 +1046,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
     def couple(self) -> None:
         # MPM <-> all others
         if self.mpm_solver.is_active:
-            kernel_mpm_grid_op(
+            kernel_mpm_grid_update(
                 self.sim.sim_state,
                 self.mpm_solver.mpm_state,
                 self.sph_solver.sph_state,
@@ -1273,9 +1270,9 @@ def func_mpm_cell_vel_after_exchange_with_particles(
     """
     particles_vel_mean, n_particles = func_get_particles_mean_vel(i_b, pos, particles, hash_grid, half_size, n_cells)
     if n_particles > 0:
-        particles_dmv = mass * (vel - particles_vel_mean)
+        delta_mv = mass * (vel - particles_vel_mean)
         func_add_particles_momentum(
-            i_b, pos, particles_dmv, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
+            i_b, pos, delta_mv, particles_is_moved, particles, hash_grid, particles_info, half_size, n_cells
         )
         vel = particles_vel_mean
     return vel
@@ -1283,7 +1280,7 @@ def func_mpm_cell_vel_after_exchange_with_particles(
 
 @reversed_with(is_backward=True)
 @qd.kernel
-def kernel_mpm_grid_op(
+def kernel_mpm_grid_update(
     sim_state: SimulatorState,
     mpm_state: MPMState,
     sph_state: SPHState,
@@ -1312,7 +1309,7 @@ def kernel_mpm_grid_op(
     for i_x, i_y, i_z, i_b in qd.ndrange(*mpm_state.grid.mass.shape):
         mass_cell = mpm_state.grid.mass[i_x, i_y, i_z, i_b]
         if mass_cell > rigid_info.EPS[None]:
-            #################### MPM grid op ####################
+            #################### MPM grid update ####################
             # Momentum to velocity, then gravity
             vel_mpm = (1 / mass_cell) * mpm_state.grid.vel_in[i_x, i_y, i_z, i_b]
             vel_mpm += mpm_info.substep_dt[None] * mpm_info.gravity[i_b]
@@ -1502,8 +1499,8 @@ def kernel_fem_surface_force(
                 )
 
                 # FEM <-> MPM (interact with MPM grid instead of particles)
-                # NOTE: not doing this in mpm_grid_op otherwise we need to search for fem surface for each particles
-                #       however, this function is called after mpm boundary conditions.
+                # NOTE: not doing this in kernel_mpm_grid_update otherwise we need to search for fem surface for each
+                #       particles however, this function is called after mpm boundary conditions.
                 if qd.static(legacy_coupler_config.has_fem_mpm):
                     mass_fem_sv = mass / 4.0  # assume element mass uniformly distributed
 
@@ -1511,7 +1508,7 @@ def kernel_fem_surface_force(
                     vel_mpm = qd.Vector.zero(gs.qd_float, 3)
                     mass_mpm = gs.qd_float(0.0)
                     mpm_base, _, mpm_w = func_quadratic_bspline_stencil(pos, mpm_info)
-                    new_vel_fem_sv = vel_fem_sv
+                    vel_fem_sv_new = vel_fem_sv
                     grid_shape = mpm_state.grid.mass.shape
                     grid_res = qd.Vector([grid_shape[0], grid_shape[1], grid_shape[2]])
                     dx = mpm_info.dx[None]
@@ -1547,11 +1544,11 @@ def kernel_fem_surface_force(
                                 qd.atomic_add(
                                     mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b], delta_mpm_vel_at_cell
                                 )
-                                new_vel_fem_sv -= delta_mpm_vel_at_cell * mass_mpm_at_cell / mass_fem_sv
+                                vel_fem_sv_new -= delta_mpm_vel_at_cell * mass_mpm_at_cell / mass_fem_sv
 
                     # MPM -> FEM
                     if mass_mpm > rigid_info.EPS[None]:
-                        vel_fem_sv = new_vel_fem_sv
+                        vel_fem_sv = vel_fem_sv_new
 
         # FEM <-> SPH, the vertex taking the impulses of the segments of its triangles by the barycentric weight of their
         # centroids
@@ -1602,14 +1599,14 @@ def func_pbd_collide_with_rigid_geom(
     contact_normal = sdf.sdf_func_normal_world(
         i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
     )
-    new_pos = pos_world
-    new_vel = vel
+    pos_new = pos_world
+    vel_new = vel
     particle_radius = pbd_info.particle_size[None] / 2
     if signed_dist < particle_radius:
-        new_pos = pos_world + contact_normal * (particle_radius - signed_dist)
-        new_vel = (new_pos - pbd_state.particles_reordered.ipos[i_p_, i_b]) / pbd_info.substep_dt[None]
+        pos_new = pos_world + contact_normal * (particle_radius - signed_dist)
+        vel_new = (pos_new - pbd_state.particles_reordered.ipos[i_p_, i_b]) / pbd_info.substep_dt[None]
 
-        delta_mv = mass * (new_vel - vel)
+        delta_mv = mass * (vel_new - vel)
         force = -delta_mv / rigid_info.substep_dt[None]
         func_add_external_wrench(
             geoms_info.link_idx[i_g],
@@ -1621,7 +1618,7 @@ def func_pbd_collide_with_rigid_geom(
             is_exact=False,
         )
 
-    return new_pos, new_vel
+    return pos_new, vel_new
 
 
 @qd.kernel(fastcache=True)
@@ -1757,7 +1754,7 @@ def func_boundary_source_cells(
     segments from the cells of the grid.
     """
     pos_src = pos
-    rot = qd.Matrix.identity(gs.qd_float, 3)
+    R = qd.Matrix.identity(gs.qd_float, 3)
     cell_start = qd.Vector.zero(gs.qd_int, 3)
     n_cells = qd.Vector.zero(gs.qd_int, 3)
     cell_origin = qd.Vector.zero(gs.qd_float, 3)
@@ -1783,7 +1780,7 @@ def func_boundary_source_cells(
             if sph_boundaries.geoms_is_active[i_g, i_b]:
                 geom_quat = geoms_state.quat[i_g, i_b]
                 pos_src = qd_inv_transform_by_trans_quat(pos, geoms_state.pos[i_g, i_b], geom_quat)
-                rot = qd_quat_to_R(geom_quat, eps)
+                R = qd_quat_to_R(geom_quat, eps)
                 reach = support_radius + sph_boundaries.fixed_geoms_extent_max[i_fg]
                 cell_size = sph_boundaries.fixed_cell_size[None]
                 grid_lower = sph_boundaries.fixed_geoms_grid_lower[i_fg]
@@ -1795,7 +1792,7 @@ def func_boundary_source_cells(
                 cell_start = cell_lo
                 n_cells = qd.max(cell_hi - cell_lo, 0)
                 cell_origin = grid_lower + cell_lo * cell_size
-    return pos_src, rot, cell_start, n_cells, cell_origin, cell_size, reach
+    return pos_src, R, cell_start, n_cells, cell_origin, cell_size, reach
 
 
 @qd.func
@@ -1816,9 +1813,9 @@ def func_boundary_source_cell(
     i_item_start = 0
     n_items = 0
     if i_src == 0:
-        i_s = func_hash_cell_to_slot(cell, sph_boundaries.hash_grid)
-        i_item_start = sph_boundaries.hash_grid.slot_start[i_s, i_b]
-        n_items = sph_boundaries.hash_grid.slot_size[i_s, i_b]
+        i_slot = func_hash_cell_to_slot(cell, sph_boundaries.hash_grid)
+        i_item_start = sph_boundaries.hash_grid.slot_start[i_slot, i_b]
+        n_items = sph_boundaries.hash_grid.slot_size[i_slot, i_b]
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
             i_fg = sph_boundaries.fixed_envs_geoms[i_src - 1, i_b]
@@ -1864,20 +1861,20 @@ def func_boundary_source_window(
     """
     Return the window of the segments of an item of a source of boundary segments that a point may reach.
 
-    The caller gets the number of rows of the window, the window, the corners of the triangle of the item and the
-    coordinates of the point along its edges. An item of the hash grid of the world frame is a single segment, a window
-    of one row and one column. An item of a fixed geom is a triangle registered in every cell its box overlaps, which
-    only the lowest of the cells reached by the point among them takes. The window holds the item, its first row and
-    number of rows, its first column and number of columns, the split of its grid, negated where
-    func_boundary_window_row narrows the columns of each row, and its fixed geom. The rows and columns of the grid of
-    the triangle are those that the reach of the point overlaps.
+    The caller gets the number of parts of the window along the grid, the window, the corners of the triangle of the
+    item and the coordinates of the point along its edges. An item of the hash grid of the world frame is a single
+    segment, a window of one part along and one across. An item of a fixed geom is a triangle registered in every cell
+    its box overlaps, which only the lowest of the cells reached by the point among them takes. The window holds the
+    item, its first index and number of parts along the grid, then across it, the split of its grid, negated where
+    func_boundary_window_across narrows the parts across at each index along, and its fixed geom. The parts of the
+    grid of the triangle in the window are those that the reach of the point overlaps.
     """
-    n_rows = 0
+    n_along_window = 0
     window = qd.Vector([-1, 0, 1, 0, 1, 0, -1], dt=qd.i32)
     tri_corners = qd.Matrix.zero(gs.qd_float, 3, 3)
     coords = qd.Vector.zero(gs.qd_float, 6)
     if i_src == 0:
-        n_rows = 1
+        n_along_window = 1
         window[0] = i_item
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
@@ -1886,22 +1883,22 @@ def func_boundary_source_window(
             i_t = tri_reg // 32
             offset_code = tri_reg % 32
             tri_cell_lo = cell - qd.Vector([offset_code // 9, offset_code // 3 % 3, offset_code % 3], dt=qd.i32)
-            owner = qd.max(tri_cell_lo, cell_start)
-            if (owner == cell).all():
+            cell_owner = qd.max(tri_cell_lo, cell_start)
+            if (cell_owner == cell).all():
                 tri_corners = sph_boundaries.fixed_tris_corners[i_t]
-                corner_0 = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
-                corner_1 = qd.Vector([tri_corners[1, 0], tri_corners[1, 1], tri_corners[1, 2]])
-                corner_2 = qd.Vector([tri_corners[2, 0], tri_corners[2, 1], tri_corners[2, 2]])
+                corner_1 = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
+                corner_2 = qd.Vector([tri_corners[1, 0], tri_corners[1, 1], tri_corners[1, 2]])
+                corner_3 = qd.Vector([tri_corners[2, 0], tri_corners[2, 1], tri_corners[2, 2]])
                 window[0] = i_t
                 split = sph_boundaries.fixed_tris_split[i_t]
                 window[5] = split
                 window[6] = i_fg
                 is_fan = split >= 65536
-                n_rays = split // 256 % 256
+                n_along = split // 256 % 256
                 n_across = split % 256
                 # The coordinates of the point along the edges from the first corner, and the change of each per unit
                 # displacement in the plane of the triangle
-                edge_1, edge_2, offset = corner_1 - corner_0, corner_2 - corner_0, pos - corner_0
+                edge_1, edge_2, offset = corner_2 - corner_1, corner_3 - corner_1, pos - corner_1
                 g_11, g_12, g_22 = edge_1.dot(edge_1), edge_1.dot(edge_2), edge_2.dot(edge_2)
                 # A triangle too thin for its coordinates to resolve the point takes its whole grid
                 det = g_11 * g_22 - g_12 * g_12
@@ -1913,73 +1910,73 @@ def func_boundary_source_window(
                 du = reach * qd.sqrt(g_22 / det)
                 dv = reach * qd.sqrt(g_11 / det)
                 ds = reach * qd.sqrt(qd.max(g_11 + g_22 - 2.0 * g_12, 0.0) / det)
-                # The rows span the first coordinate of the regular grid and the distance along the rays of the fan,
-                # the columns the second coordinate of the regular grid and every ray of the fan
-                coord_row, d_row = u, du
+                # The grid runs along the first coordinate of the regular grid and the distance along the rays of the
+                # fan, and across along the second coordinate of the regular grid, as finely, and every ray of the fan
+                coord_along, reach_along = u, du
                 if is_fan:
-                    coord_row, d_row = u + v, ds
-                i_ray_lo = qd.max(qd.floor((coord_row - d_row) * n_rays, qd.i32), 0)
-                i_ray_hi = qd.min(qd.floor((coord_row + d_row) * n_rays, qd.i32) + 1, n_rays)
-                j_ray_lo = qd.max(qd.floor((v - dv) * n_rays, qd.i32), 0)
-                j_ray_hi = qd.min(qd.floor((v + dv) * n_rays, qd.i32) + 1, n_rays)
+                    coord_along, reach_along = u + v, ds
+                i_along_lo = qd.max(qd.floor((coord_along - reach_along) * n_along, qd.i32), 0)
+                i_along_hi = qd.min(qd.floor((coord_along + reach_along) * n_along, qd.i32) + 1, n_along)
+                i_across_lo = qd.max(qd.floor((v - dv) * n_along, qd.i32), 0)
+                i_across_hi = qd.min(qd.floor((v + dv) * n_along, qd.i32) + 1, n_along)
                 if is_fan:
-                    j_ray_lo = 0
-                    j_ray_hi = n_across
+                    i_across_lo = 0
+                    i_across_hi = n_across
                 if is_degenerate:
-                    i_ray_lo, i_ray_hi = 0, n_rays
-                    j_ray_lo, j_ray_hi = 0, qd.select(is_fan, n_across, n_rays)
-                if i_ray_lo < i_ray_hi and j_ray_lo < j_ray_hi:
-                    window[1] = i_ray_lo
-                    window[2] = i_ray_hi - i_ray_lo
-                    window[3] = j_ray_lo
-                    window[4] = j_ray_hi - j_ray_lo
-                    n_rows = window[2]
-                    # A regular grid narrows the columns of each row to the reach (see func_boundary_window_row)
+                    i_along_lo, i_along_hi = 0, n_along
+                    i_across_lo, i_across_hi = 0, qd.select(is_fan, n_across, n_along)
+                if i_along_lo < i_along_hi and i_across_lo < i_across_hi:
+                    window[1] = i_along_lo
+                    window[2] = i_along_hi - i_along_lo
+                    window[3] = i_across_lo
+                    window[4] = i_across_hi - i_across_lo
+                    n_along_window = window[2]
+                    # A regular grid narrows the parts across to the reach (see func_boundary_window_across)
                     if not (is_fan or is_degenerate):
                         coords = qd.Vector([u, v, g_11, g_12, g_22, reach * reach])
                         window[5] = -split
-    return n_rows, window, tri_corners, coords
+    return n_along_window, window, tri_corners, coords
 
 
 @qd.func
-def func_boundary_window_row(i_ray: int, window: qd.types.vector(7, qd.i32), coords: qd.types.vector(6)):
+def func_boundary_window_across(i_along: int, window: qd.types.vector(7, qd.i32), coords: qd.types.vector(6)):
     """
-    Return the first column and the number of columns of a row of the window of the grid of a triangle (see
-    func_boundary_source_window).
+    Return the first index and the number of the parts across at an index along of the window of the grid of a
+    triangle (see func_boundary_source_window).
 
-    The columns of a row of a regular grid narrow to those whose cells meet the ellipse of the points of the plane of the
+    The parts across of a regular grid narrow to those whose cells meet the ellipse of the points of the plane of the
     triangle within the reach of the point, in the coordinates along the edges of the triangle from its first corner,
-    and to the triangle. The other windows take every column of every row.
+    and to the triangle. The other windows take every part across at every index along.
     """
-    j_ray_lo = window[3]
-    n_cols = window[4]
+    i_across_lo = window[3]
+    n_across_window = window[4]
     if window[5] < 0:
-        n_rays = -window[5] // 256 % 256
+        n_along = -window[5] // 256 % 256
         u, v, g_11, g_12, g_22, reach_sqr = coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]
         det = g_11 * g_22 - g_12 * g_12
-        # The offsets of the row along the first coordinate, within the extent of the ellipse along it
+        # The offsets of the index along on the first coordinate, within the extent of the ellipse along it
         du_max = qd.sqrt(reach_sqr * g_22 / det)
-        du_lo = qd.math.clamp(i_ray / n_rays - u, -du_max, du_max)
-        du_hi = qd.math.clamp((i_ray + 1) / n_rays - u, -du_max, du_max)
+        du_lo = qd.math.clamp(i_along / n_along - u, -du_max, du_max)
+        du_hi = qd.math.clamp((i_along + 1) / n_along - u, -du_max, du_max)
         # The ellipse spans the second coordinate between (-g_12 du -+ sqrt(g_22 reach^2 - det du^2)) / g_22 at an
-        # offset du along the first, whose extremes over the row lie at its ends or at -+g_12 reach / sqrt(det g_11)
+        # offset du along the first, whose extremes over the index lie at its ends or at -+g_12 reach / sqrt(det g_11)
         du_ext = g_12 * qd.sqrt(reach_sqr / (det * g_11))
         du_top = qd.math.clamp(-du_ext, du_lo, du_hi)
         du_bottom = qd.math.clamp(du_ext, du_lo, du_hi)
         dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sqr - det * du_top * du_top, 0.0))) / g_22
         dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sqr - det * du_bottom * du_bottom, 0.0))) / g_22
-        j_ray_lo = qd.max(qd.floor((v + dv_bottom) * n_rays, qd.i32), 0)
-        j_ray_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32) + 1, n_rays - i_ray)
-        n_cols = qd.max(j_ray_hi - j_ray_lo, 0)
-    return j_ray_lo, n_cols
+        i_across_lo = qd.max(qd.floor((v + dv_bottom) * n_along, qd.i32), 0)
+        i_across_hi = qd.min(qd.floor((v + dv_top) * n_along, qd.i32) + 1, n_along - i_along)
+        n_across_window = qd.max(i_across_hi - i_across_lo, 0)
+    return i_across_lo, n_across_window
 
 
 @qd.func
 def func_boundary_source_segment(
     i_src: int,
     i_b: int,
-    i_ray: int,
-    j_ray: int,
+    i_along: int,
+    i_across: int,
     is_down: bool,
     window: qd.types.vector(7, qd.i32),
     pos: qd.types.vector(3),
@@ -1994,9 +1991,9 @@ def func_boundary_source_segment(
 
     Its corners, normal, area, extent and velocity are in the frame of its source, followed by its boundary and its
     index among the segments of the world frame, -1 for a segment of a fixed geom. The fixed geoms stand still. The
-    regular grid of a triangle splits it into n x n parts along the lines parallel to its edges, two per cell of its
-    rows and columns along its second and third corners. The fan splits it along the lines parallel to the edge opposite
-    its first corner and the rays from that corner, a single part per column next to the corner and two per cell beyond.
+    regular grid of a triangle splits it into n x n parts along the lines parallel to its edges, two per cell of the
+    grid along its second and third corners. The fan splits it along the lines parallel to the edge opposite its first
+    corner and the rays from that corner, a single part between two rays next to the corner and two per cell beyond.
     A segment of a fixed geom whose centroid lies beyond the reach of the point, or which falls outside of its triangle,
     is rejected before its shape is computed (see func_boundary_source_window).
     """
@@ -2015,8 +2012,8 @@ def func_boundary_source_segment(
         extent = sph_boundaries.segments.extent[i_sg_, i_b]
         for i in qd.static(range(3)):
             corners[0, i] = sph_boundaries.segments.corners[i_sg_, 0, i, i_b]
-        corner_0 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-        is_near = (corner_0 - pos).norm() < support_radius + 2.0 * extent
+        corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
+        is_near = (corner_1 - pos).norm() < support_radius + 2.0 * extent
         if is_near:
             for i in qd.static(range(3)):
                 for k in qd.static(range(1, 3)):
@@ -2029,34 +2026,38 @@ def func_boundary_source_segment(
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
             split = qd.abs(window[5])
-            n_rays = split // 256 % 256
+            n_along = split // 256 % 256
             n_across = split % 256
             corners_grid = qd.Matrix.zero(gs.qd_float, 3, 2)
             if split < 65536:
-                # The upward part of the cell of row i_ray and column j_ray of the regular grid, then the downward one
-                is_near = i_ray + j_ray <= n_rays - 1 - qd.select(is_down, 1, 0)
-                corners_grid = qd.Matrix([[i_ray, j_ray], [i_ray + 1, j_ray], [i_ray, j_ray + 1]], dt=gs.qd_float)
+                # The upward part of the cell (i_along, i_across) of the regular grid, then the downward one
+                is_near = i_along + i_across <= n_along - 1 - qd.select(is_down, 1, 0)
+                corners_grid = qd.Matrix(
+                    [[i_along, i_across], [i_along + 1, i_across], [i_along, i_across + 1]], dt=gs.qd_float
+                )
                 if is_down:
                     corners_grid = qd.Matrix(
-                        [[i_ray + 1, j_ray], [i_ray + 1, j_ray + 1], [i_ray, j_ray + 1]], dt=gs.qd_float
+                        [[i_along + 1, i_across], [i_along + 1, i_across + 1], [i_along, i_across + 1]], dt=gs.qd_float
                     )
-                corners_grid = corners_grid / n_rays
+                corners_grid = corners_grid / n_along
             else:
-                # The fan holds a single part per column next to its first corner, then two per cell, taken along the
-                # rays at s and across them at t
-                is_near = i_ray > 0 or not is_down
-                corners_st = qd.Matrix([[0, 0], [1, j_ray], [1, j_ray + 1]], dt=gs.qd_float)
-                if i_ray > 0:
-                    corners_st = qd.Matrix([[i_ray, j_ray], [i_ray + 1, j_ray], [i_ray + 1, j_ray + 1]], dt=gs.qd_float)
+                # The fan holds a single part between two rays next to its first corner, then two per cell, taken
+                # along the rays at s and across them at t
+                is_near = i_along > 0 or not is_down
+                corners_st = qd.Matrix([[0, 0], [1, i_across], [1, i_across + 1]], dt=gs.qd_float)
+                if i_along > 0:
+                    corners_st = qd.Matrix(
+                        [[i_along, i_across], [i_along + 1, i_across], [i_along + 1, i_across + 1]], dt=gs.qd_float
+                    )
                     if is_down:
                         corners_st = qd.Matrix(
-                            [[i_ray, j_ray], [i_ray + 1, j_ray + 1], [i_ray, j_ray + 1]], dt=gs.qd_float
+                            [[i_along, i_across], [i_along + 1, i_across + 1], [i_along, i_across + 1]], dt=gs.qd_float
                         )
                 for k in qd.static(range(3)):
-                    s_c = corners_st[k, 0] / n_rays
-                    t_c = corners_st[k, 1] / n_across
-                    corners_grid[k, 0] = s_c * (1.0 - t_c)
-                    corners_grid[k, 1] = s_c * t_c
+                    s_corner = corners_st[k, 0] / n_along
+                    t_corner = corners_st[k, 1] / n_across
+                    corners_grid[k, 0] = s_corner * (1.0 - t_corner)
+                    corners_grid[k, 1] = s_corner * t_corner
             tri_origin = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
             tri_edges = qd.Matrix.zero(gs.qd_float, 2, 3)
             for i in qd.static(range(3)):
@@ -2078,17 +2079,17 @@ def func_boundary_source_segment(
                 for k in qd.static(range(3)):
                     for i in qd.static(range(3)):
                         corners[k, i] = corners[k, i] + tri_origin[i]
-                corner_0 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-                corner_1 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-                corner_2 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
-                area_normal = 0.5 * (corner_1 - corner_0).cross(corner_2 - corner_0)
+                corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
+                corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
+                corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+                area_normal = 0.5 * (corner_2 - corner_1).cross(corner_3 - corner_1)
                 area = area_normal.norm()
                 normal = area_normal / qd.max(area, eps)
                 extent = qd.sqrt(
                     qd.max(
-                        (corner_0 - centroid).norm_sqr(),
                         (corner_1 - centroid).norm_sqr(),
                         (corner_2 - centroid).norm_sqr(),
+                        (corner_3 - centroid).norm_sqr(),
                     )
                 )
     return is_near, corners, normal, area, extent, vel, i_bd, i_sg
@@ -2104,12 +2105,12 @@ def kernel_select_sph_fixed_geoms(
 
     The box of a geom spans its grid in its own frame, taken to the world frame as the box bounding it.
     """
-    n_fixed_geoms, n_envs = sph_boundaries.fixed_envs_geoms.shape
+    max_fixed_geoms, n_envs = sph_boundaries.fixed_envs_geoms.shape
     cell_size = sph_boundaries.fixed_cell_size[None]
     lower, upper = sph_info.boundary.lower[None], sph_info.boundary.upper[None]
     for i_b in range(n_envs):
         i_fg_next = 0
-        for i_fg in range(n_fixed_geoms):
+        for i_fg in range(max_fixed_geoms):
             i_g = sph_boundaries.fixed_geoms_idx[i_fg]
             if sph_boundaries.geoms_is_active[i_g, i_b]:
                 margin = sph_info.support_radius[None] + sph_boundaries.fixed_geoms_extent_max[i_fg]
@@ -2118,9 +2119,9 @@ def kernel_select_sph_fixed_geoms(
                     sph_boundaries.fixed_geoms_grid_lower[i_fg]
                     + 0.5 * sph_boundaries.fixed_geoms_grid_res[i_fg] * cell_size
                 )
-                rot = qd_quat_to_R(geoms_state.quat[i_g, i_b], legacy_coupler_info.EPS[None])
-                center = rot @ center_local + geoms_state.pos[i_g, i_b]
-                half_size_world = qd.abs(rot) @ half_size
+                R = qd_quat_to_R(geoms_state.quat[i_g, i_b], legacy_coupler_info.EPS[None])
+                center = R @ center_local + geoms_state.pos[i_g, i_b]
+                half_size_world = qd.abs(R) @ half_size
                 if (center + half_size_world - lower).min() > 0.0 and (upper - center + half_size_world).min() > 0.0:
                     sph_boundaries.fixed_envs_geoms[i_fg_next, i_b] = i_fg
                     i_fg_next = i_fg_next + 1
@@ -2254,13 +2255,13 @@ def kernel_place_sph_boundary_segments(
             corners, vel, _ = func_segment_corners(
                 i_sg, i_b, fem_state, geoms_state, sph_boundaries, fem_info, legacy_coupler_config, n_fem_segments
             )
-            corner_0 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
-            corner_1 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
-            corner_2 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
+            corner_1 = qd.Vector([corners[0, 0], corners[0, 1], corners[0, 2]])
+            corner_2 = qd.Vector([corners[1, 0], corners[1, 1], corners[1, 2]])
+            corner_3 = qd.Vector([corners[2, 0], corners[2, 1], corners[2, 2]])
             # The surfaces wind counterclockwise about their outward normal, which points into the liquid
-            area_normal = 0.5 * (corner_1 - corner_0).cross(corner_2 - corner_0)
+            area_normal = 0.5 * (corner_2 - corner_1).cross(corner_3 - corner_1)
             area = area_normal.norm()
-            centroid = (corner_0 + corner_1 + corner_2) / 3.0
+            centroid = (corner_1 + corner_2 + corner_3) / 3.0
             if qd.static(legacy_coupler_config.has_rigid_sph):
                 if i_sg >= n_fem_segments:
                     i_g = sph_boundaries.rigid_segments_geom_idx[i_sg - n_fem_segments]
@@ -2275,7 +2276,7 @@ def kernel_place_sph_boundary_segments(
             sph_boundaries.segments.area[i_sg_, i_b] = area
             sph_boundaries.segments.extent[i_sg_, i_b] = qd.sqrt(
                 qd.max(
-                    (corner_0 - centroid).norm_sqr(), (corner_1 - centroid).norm_sqr(), (corner_2 - centroid).norm_sqr()
+                    (corner_1 - centroid).norm_sqr(), (corner_2 - centroid).norm_sqr(), (corner_3 - centroid).norm_sqr()
                 )
             )
 
@@ -2283,14 +2284,14 @@ def kernel_place_sph_boundary_segments(
     # the gravity, the rate at which the moving segments change it, and the boundaries around the particle (see
     # SPHBoundaryParticles). On GPU, the lanes of a subgroup take a particle together, then sum their shares along a
     # fixed tree.
-    N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
+    N_PARTICLE_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
     N_BOUNDARIES = qd.static(4)
     n_particles, n_envs = sph_state.particles.pos.shape
     # The environments run fastest, as the arrays keep them innermost
-    for i_flat in range(n_envs * n_particles * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_b = i_flat // N_LANES % n_envs
-        i_p = i_flat // (N_LANES * n_envs)
+    for i_flat in range(n_envs * n_particles * N_PARTICLE_LANES):
+        i_lane = i_flat % N_PARTICLE_LANES
+        i_b = i_flat // N_PARTICLE_LANES % n_envs
+        i_p = i_flat // (N_PARTICLE_LANES * n_envs)
         ret = qd.Struct(
             volume=gs.qd_float(0.0),
             volume_grad=qd.Vector.zero(gs.qd_float, 3),
@@ -2314,16 +2315,16 @@ def kernel_place_sph_boundary_segments(
                 legacy_coupler_info,
                 legacy_coupler_config,
                 func_task_sum_boundaries,
-                n_lanes=N_LANES,
+                n_lanes=N_PARTICLE_LANES,
             )
-        if qd.static(N_LANES > 1):
+        if qd.static(N_PARTICLE_LANES > 1):
             ret.volume = qd_block_sum(ret.volume)
             ret.vel_flux = qd_block_sum(ret.vel_flux)
             ret.surface_dist = qd_block_min(ret.surface_dist)
             for i in qd.static(range(3)):
                 ret.volume_grad[i] = qd_block_sum(ret.volume_grad[i])
                 ret.moment_gravity[i] = qd_block_sum(ret.moment_gravity[i])
-        i_bds = func_boundaries_merge(ret, n_lanes=N_LANES)
+        boundaries_idx = func_boundaries_merge(ret, n_lanes=N_PARTICLE_LANES)
         # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that encloses it,
         # which turns it negative
         volume, surface_dist = ret.volume, ret.surface_dist
@@ -2339,7 +2340,7 @@ def kernel_place_sph_boundary_segments(
             sph_state.boundary.surface_dist[i_p, i_b] = surface_dist
             sph_state.boundary.impulse_coef[i_p, i_b] = 0.0
             sph_state.boundary.impulse_gravity_coef[i_p, i_b] = 0.0
-            sph_state.boundary.boundaries_idx[i_p, i_b] = i_bds
+            sph_state.boundary.boundaries_idx[i_p, i_b] = boundaries_idx
             sph_state.boundary.boundaries_impulse_coef[i_p, i_b] = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
 
 
@@ -2369,33 +2370,33 @@ def func_boundary_walk(
     boundaries, in this order, and accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup
     take the point together, each taking its share of the segments, and their shares of `ret` sum up after.
     """
-    support_radius, kernel_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
+    support_radius, w_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
     eps = legacy_coupler_info.EPS[None]
     gravity = sph_info.gravity[i_b]
     n_sources = 1
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         n_sources = 1 + sph_boundaries.n_fixed_geoms[i_b]
     for i_src in range(n_sources):
-        pos_src, rot, cell_start, n_cells, cell_origin, cell_size, reach = func_boundary_source_cells(
+        pos_src, R, cell_start, n_cells, cell_origin, cell_size, reach = func_boundary_source_cells(
             i_src, i_b, pos, geoms_state, sph_boundaries, support_radius, legacy_coupler_config, eps
         )
-        gravity_src = rot.transpose() @ gravity
+        gravity_src = R.transpose() @ gravity
         # Each lane looks up the items of one cell, as many cells at a time as lanes, and the lanes number the items of
         # these cells as one run with a prefix sum over the subgroup, an item finding its cell by bisection over it, so
-        # that the lookups of the cells run in parallel. The lanes stride the segments of the world
-        # frame, and the segments of the window of each triangle of a fixed geom, as a triangle holds many. They take
-        # the window as a whole, its columns left as wide in every row, as a row holds too few segments for them.
+        # that the lookups of the cells run in parallel. The lanes stride the segments of the world frame, and the
+        # segments of the window of each triangle of a fixed geom, as a triangle holds many. They take the window as a
+        # whole, as wide across at every index along, as one index along holds too few segments for them.
         n_cells_yz = n_cells[1] * n_cells[2]
-        n_cells_all = n_cells[0] * n_cells_yz
-        n_item_lanes = qd.select(i_src == 0, n_lanes, 1)
-        n_part_lanes = n_lanes // n_item_lanes
-        for i_chunk_ in range((n_cells_all + n_lanes - 1) // n_lanes):
-            i_cell = i_chunk_ * n_lanes + i_lane
+        n_cells_box = n_cells[0] * n_cells_yz
+        n_lanes_item = qd.select(i_src == 0, n_lanes, 1)
+        n_lanes_part = n_lanes // n_lanes_item
+        for i_chunk_ in range((n_cells_box + n_lanes - 1) // n_lanes):
+            i_cell_ = i_chunk_ * n_lanes + i_lane
             i_item_start = 0
             n_items = 0
-            if i_cell < n_cells_all:
+            if i_cell_ < n_cells_box:
                 offset = qd.Vector(
-                    [i_cell // n_cells_yz, i_cell // n_cells[2] % n_cells[1], i_cell % n_cells[2]], dt=qd.i32
+                    [i_cell_ // n_cells_yz, i_cell_ // n_cells[2] % n_cells[1], i_cell_ % n_cells[2]], dt=qd.i32
                 )
                 # The segments of a cell beyond the reach of the point lie beyond it too, so such cells are skipped. A
                 # fixed triangle is processed in the one cell that owns it among those its box overlaps (see
@@ -2410,24 +2411,24 @@ def func_boundary_walk(
             n_items_chunk = n_items
             if qd.static(n_lanes > 1):
                 n_items_incl, n_items_chunk = qd_block_scan(n_items)
-            for j_chunk_ in range((n_items_chunk + n_item_lanes - 1) // n_item_lanes):
-                i_run = j_chunk_ * n_item_lanes + qd.select(i_src == 0, i_lane, 0)
-                i_item = i_item_start + i_run
-                j_cell = i_cell
+            for j_chunk_ in range((n_items_chunk + n_lanes_item - 1) // n_lanes_item):
+                i_item_ = j_chunk_ * n_lanes_item + qd.select(i_src == 0, i_lane, 0)
+                i_item = i_item_start + i_item_
+                j_cell_ = i_cell_
                 if qd.static(n_lanes > 1):
                     j_lane = 0
                     for i_step in qd.static(range(5)):
-                        if qd_block_shuffle(n_items_incl, j_lane + (16 >> i_step) - 1) <= i_run:
+                        if qd_block_shuffle(n_items_incl, j_lane + (16 >> i_step) - 1) <= i_item_:
                             j_lane = j_lane + (16 >> i_step)
                     n_items_incl_lane = qd_block_shuffle(n_items_incl, j_lane)
                     n_items_lane = qd_block_shuffle(n_items, j_lane)
-                    i_item = qd_block_shuffle(i_item_start, j_lane) + i_run - (n_items_incl_lane - n_items_lane)
-                    j_cell = i_chunk_ * n_lanes + j_lane
-                if i_run < n_items_chunk:
+                    i_item = qd_block_shuffle(i_item_start, j_lane) + i_item_ - (n_items_incl_lane - n_items_lane)
+                    j_cell_ = i_chunk_ * n_lanes + j_lane
+                if i_item_ < n_items_chunk:
                     cell = cell_start + qd.Vector(
-                        [j_cell // n_cells_yz, j_cell // n_cells[2] % n_cells[1], j_cell % n_cells[2]], dt=qd.i32
+                        [j_cell_ // n_cells_yz, j_cell_ // n_cells[2] % n_cells[1], j_cell_ % n_cells[2]], dt=qd.i32
                     )
-                    n_rows, window, tri_corners, coords = func_boundary_source_window(
+                    n_along_window, window, tri_corners, coords = func_boundary_source_window(
                         i_src,
                         i_b,
                         i_item,
@@ -2438,28 +2439,28 @@ def func_boundary_walk(
                         legacy_coupler_config,
                         support_radius,
                     )
-                    n_row_iters = n_rows
+                    n_iters_along = n_along_window
                     if qd.static(n_lanes > 1):
-                        n_row_iters = qd.min(n_rows, 1)
-                    for i_ray_ in range(n_row_iters):
-                        i_ray = window[1] + i_ray_
-                        j_ray_lo, n_cols = window[3], window[4]
-                        n_parts = qd.select(i_src == 0, 1, 2 * n_rows * n_cols)
+                        n_iters_along = qd.min(n_along_window, 1)
+                    for i_along_ in range(n_iters_along):
+                        i_along = window[1] + i_along_
+                        i_across_lo, n_across_window = window[3], window[4]
+                        n_parts = qd.select(i_src == 0, 1, 2 * n_along_window * n_across_window)
                         if qd.static(n_lanes == 1):
-                            j_ray_lo, n_cols = func_boundary_window_row(i_ray, window, coords)
-                            n_parts = qd.select(i_src == 0, 1, 2 * n_cols)
-                        for k_chunk_ in range((n_parts + n_part_lanes - 1) // n_part_lanes):
-                            i_part = k_chunk_ * n_part_lanes + qd.select(i_src == 0, 0, i_lane)
-                            i_part_ray, j_part_ray = i_ray, j_ray_lo + i_part // 2
+                            i_across_lo, n_across_window = func_boundary_window_across(i_along, window, coords)
+                            n_parts = qd.select(i_src == 0, 1, 2 * n_across_window)
+                        for k_chunk_ in range((n_parts + n_lanes_part - 1) // n_lanes_part):
+                            i_part = k_chunk_ * n_lanes_part + qd.select(i_src == 0, 0, i_lane)
+                            i_along_part, i_across_part = i_along, i_across_lo + i_part // 2
                             if qd.static(n_lanes > 1):
-                                i_part_ray = i_ray + i_part // 2 // n_cols
-                                j_part_ray = j_ray_lo + i_part // 2 % n_cols
+                                i_along_part = i_along + i_part // 2 // n_across_window
+                                i_across_part = i_across_lo + i_part // 2 % n_across_window
                             is_down = i_part % 2 == 1
                             is_near, corners, normal, area, extent, vel, i_bd, i_sg = func_boundary_source_segment(
                                 i_src,
                                 i_b,
-                                i_part_ray,
-                                j_part_ray,
+                                i_along_part,
+                                i_across_part,
                                 is_down,
                                 window,
                                 pos_src,
@@ -2470,7 +2471,7 @@ def func_boundary_walk(
                                 eps,
                             )
                             if is_near and i_part < n_parts:
-                                seg_volume, seg_volume_grad, seg_moment_gravity = func_segment_volume(
+                                segment_volume, segment_volume_grad, segment_moment_gravity = func_segment_volume(
                                     pos_src,
                                     gravity_src,
                                     corners,
@@ -2480,22 +2481,22 @@ def func_boundary_walk(
                                     sph_boundaries.quad_bary,
                                     sph_boundaries.quad_weight,
                                     support_radius,
-                                    kernel_norm,
+                                    w_norm,
                                 )
-                                seg_vel_flux = vel.dot(seg_volume_grad)
-                                seg_dist = func_segment_dist(pos_src, corners, eps)
-                                seg_volume_grad_world = rot @ seg_volume_grad
-                                seg_moment_gravity_world = rot @ seg_moment_gravity
+                                segment_vel_flux = vel.dot(segment_volume_grad)
+                                segment_dist = func_segment_dist(pos_src, corners, eps)
+                                segment_volume_grad_world = R @ segment_volume_grad
+                                segment_moment_gravity_world = R @ segment_moment_gravity
                                 task(
                                     i_b,
                                     i_src,
                                     i_sg,
                                     i_bd,
-                                    seg_volume,
-                                    seg_volume_grad_world,
-                                    seg_moment_gravity_world,
-                                    seg_vel_flux,
-                                    seg_dist,
+                                    segment_volume,
+                                    segment_volume_grad_world,
+                                    segment_moment_gravity_world,
+                                    segment_vel_flux,
+                                    segment_dist,
                                     ret,
                                     sph_boundaries,
                                 )
@@ -2554,11 +2555,11 @@ def func_task_sum_each_boundary(
             i_bd_ = N_BOUNDARIES - 1
         for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if i_bd_ == j_bd_:
-                ret.volumes[j_bd_] = ret.volumes[j_bd_] + volume
+                ret.boundaries_volume[j_bd_] = ret.boundaries_volume[j_bd_] + volume
                 for i in qd.static(range(3)):
-                    ret.volume_grads[j_bd_, i] = ret.volume_grads[j_bd_, i] + volume_grad[i]
-                ret.vel_fluxes[j_bd_] = ret.vel_fluxes[j_bd_] + vel_flux
-                ret.surface_dists[j_bd_] = qd.min(ret.surface_dists[j_bd_], surface_dist)
+                    ret.boundaries_volume_grad[j_bd_, i] = ret.boundaries_volume_grad[j_bd_, i] + volume_grad[i]
+                ret.boundaries_vel_flux[j_bd_] = ret.boundaries_vel_flux[j_bd_] + vel_flux
+                ret.boundaries_surface_dist[j_bd_] = qd.min(ret.boundaries_surface_dist[j_bd_], surface_dist)
 
 
 @qd.func
@@ -2570,12 +2571,12 @@ def func_boundaries_add(i_bd: int, ret: qd.template()):
     boundaries left out mark that there are more. The boundaries of lowest index over the segments are then exactly
     those of the slots, whatever the order in which the segments come.
     """
-    N_SLOTS = qd.static(ret.boundaries_idx.n)
+    N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
     is_known = False
     i_bd_free_ = -1
     i_bd_highest_ = 0
     i_bd_highest = ret.boundaries_idx[0]
-    for j_bd_ in qd.static(range(N_SLOTS)):
+    for j_bd_ in qd.static(range(N_BOUNDARIES)):
         if ret.boundaries_idx[j_bd_] == i_bd:
             is_known = True
         if ret.boundaries_idx[j_bd_] < 0 and i_bd_free_ < 0:
@@ -2589,7 +2590,7 @@ def func_boundaries_add(i_bd: int, ret: qd.template()):
             ret.has_more_boundaries = True
             if i_bd < i_bd_highest:
                 i_bd_ = i_bd_highest_
-        for j_bd_ in qd.static(range(N_SLOTS)):
+        for j_bd_ in qd.static(range(N_BOUNDARIES)):
             if i_bd_ == j_bd_:
                 ret.boundaries_idx[j_bd_] = i_bd
 
@@ -2603,28 +2604,28 @@ def func_boundaries_merge(ret: qd.template(), n_lanes: qd.template()):
     on, marked -2, when there are more boundaries than slots. Each lane keeps its own boundaries of lowest index (see
     func_boundaries_add), among which lie those of lowest index over all the lanes.
     """
-    N_SLOTS = qd.static(ret.boundaries_idx.n)
-    i_bds = qd.Vector([-1] * N_SLOTS, dt=gs.qd_int)
+    N_BOUNDARIES = qd.static(ret.boundaries_idx.n)
+    boundaries_idx = qd.Vector([-1] * N_BOUNDARIES, dt=gs.qd_int)
     is_merged = ret.has_more_boundaries
     i_bd_prev = -1
-    for i_bd_ in qd.static(range(N_SLOTS + 1)):
+    for i_bd_ in qd.static(range(N_BOUNDARIES + 1)):
         i_bd_next = 2147483647
-        for k in qd.static(range(N_SLOTS)):
-            if ret.boundaries_idx[k] > i_bd_prev:
-                i_bd_next = qd.min(i_bd_next, ret.boundaries_idx[k])
+        for j_bd_ in qd.static(range(N_BOUNDARIES)):
+            if ret.boundaries_idx[j_bd_] > i_bd_prev:
+                i_bd_next = qd.min(i_bd_next, ret.boundaries_idx[j_bd_])
         if qd.static(n_lanes > 1):
             i_bd_next = qd_block_min(i_bd_next)
         if i_bd_next < 2147483647:
-            if qd.static(i_bd_ < N_SLOTS):
-                i_bds[i_bd_] = i_bd_next
+            if qd.static(i_bd_ < N_BOUNDARIES):
+                boundaries_idx[i_bd_] = i_bd_next
             else:
                 is_merged = True
         i_bd_prev = i_bd_next
     if qd.static(n_lanes > 1):
         is_merged = qd_block_max(qd.select(is_merged, 1, 0)) > 0
     if is_merged:
-        i_bds[N_SLOTS - 1] = -2
-    return i_bds
+        boundaries_idx[N_BOUNDARIES - 1] = -2
+    return boundaries_idx
 
 
 @qd.func
@@ -2654,32 +2655,32 @@ def func_project_on_bounds(
     slack = gs.qd_float(0.0)
     for i_mask in range(16):
         # The subsets of at least 2 of the bounds, as the columns of the normals and a row of ones, unused ones padded
-        mixing = qd.Matrix.zero(gs.qd_float, 4, 4)
-        n_subset = 0
-        for k in qd.static(range(4)):
-            if (i_mask >> k) & 1 and k < n_bounds:
+        normals_aug = qd.Matrix.zero(gs.qd_float, 4, 4)
+        n_bounds_subset = 0
+        for i_bound in qd.static(range(4)):
+            if (i_mask >> i_bound) & 1 and i_bound < n_bounds:
                 for i in qd.static(range(3)):
-                    mixing[i, k] = normals[k, i]
-                mixing[3, k] = 1.0
-                n_subset = n_subset + 1
-        if n_subset >= 2 and i_mask < (1 << n_bounds):
-            gram = mixing.transpose() @ mixing
-            rhs = mixing.transpose() @ qd.Vector([0.0, 0.0, 0.0, 1.0], dt=gs.qd_float)
-            for k in qd.static(range(4)):
-                if not ((i_mask >> k) & 1):
-                    gram[k, k] = 1.0
+                    normals_aug[i, i_bound] = normals[i_bound, i]
+                normals_aug[3, i_bound] = 1.0
+                n_bounds_subset = n_bounds_subset + 1
+        if n_bounds_subset >= 2 and i_mask < (1 << n_bounds):
+            gram = normals_aug.transpose() @ normals_aug
+            rhs = normals_aug.transpose() @ qd.Vector([0.0, 0.0, 0.0, 1.0], dt=gs.qd_float)
+            for i_bound in qd.static(range(4)):
+                if not ((i_mask >> i_bound) & 1):
+                    gram[i_bound, i_bound] = 1.0
             if gram.determinant() > legacy_coupler_info.normals_independence_min[None]:
                 weights = gram.inverse() @ rhs
                 weights_sum = weights.sum()
                 if weights.min() >= 0.0 and weights_sum > 0.0:
                     weights = weights / weights_sum
-                    normals_mean = mixing @ weights
+                    normals_mean = normals_aug @ weights
                     normals_mean_norm = qd.Vector([normals_mean[0], normals_mean[1], normals_mean[2]]).norm()
                     slack = qd.max(slack, weights.dot(bounds) - speed_max * normals_mean_norm)
     bounds_relaxed = bounds - slack * qd.Vector([1.0, 1.0, 1.0, 1.0], dt=gs.qd_float)
 
     vel = vel_free
-    set_best = qd.Vector([-1, -1, -1], dt=gs.qd_int)
+    bounds_idx_best = qd.Vector([-1, -1, -1], dt=gs.qd_int)
     lambdas_best = qd.Vector.zero(gs.qd_float, 3)
     violation_best = gs.qd_float(0.0)
     is_found = False
@@ -2687,28 +2688,28 @@ def func_project_on_bounds(
     for i_bound1 in range(n_bounds):
         for i_bound2 in range(i_bound1, n_bounds):
             for i_bound3 in range(i_bound2, n_bounds):
-                n_set = 1 + qd.select(i_bound2 > i_bound1, 1, 0) + qd.select(i_bound3 > i_bound2, 1, 0)
-                i_bounds = qd.Vector([i_bound1, i_bound2, i_bound3], dt=gs.qd_int)
+                n_bounds_set = 1 + qd.select(i_bound2 > i_bound1, 1, 0) + qd.select(i_bound3 > i_bound2, 1, 0)
+                bounds_idx = qd.Vector([i_bound1, i_bound2, i_bound3], dt=gs.qd_int)
                 if i_bound3 > i_bound2 and i_bound2 == i_bound1:
-                    n_set = 0
+                    n_bounds_set = 0
                 elif i_bound2 > i_bound1 and i_bound3 == i_bound2:
-                    i_bounds = qd.Vector([i_bound1, i_bound2, -1], dt=gs.qd_int)
-                elif n_set == 1:
-                    i_bounds = qd.Vector([i_bound1, -1, -1], dt=gs.qd_int)
-                if n_set > 0 and (not is_found or violation_best > violation_tol):
+                    bounds_idx = qd.Vector([i_bound1, i_bound2, -1], dt=gs.qd_int)
+                elif n_bounds_set == 1:
+                    bounds_idx = qd.Vector([i_bound1, -1, -1], dt=gs.qd_int)
+                if n_bounds_set > 0 and (not is_found or violation_best > violation_tol):
                     # The bounds of the set as columns, the unused ones left zero with identity equations
                     normals_set = qd.Matrix.zero(gs.qd_float, 3, 3)
                     bounds_set = qd.Vector.zero(gs.qd_float, 3)
                     for i_bound_ in qd.static(range(3)):
-                        if i_bound_ < n_set:
-                            i_bound = i_bounds[i_bound_]
+                        if i_bound_ < n_bounds_set:
+                            i_bound = bounds_idx[i_bound_]
                             for i in qd.static(range(3)):
                                 normals_set[i, i_bound_] = normals[i_bound, i]
                             bounds_set[i_bound_] = bounds_relaxed[i_bound]
                     gram = normals_set.transpose() @ normals_set
                     rhs = bounds_set - normals_set.transpose() @ vel_free
                     for i_bound_ in qd.static(range(3)):
-                        if i_bound_ >= n_set:
+                        if i_bound_ >= n_bounds_set:
                             gram[i_bound_, i_bound_] = 1.0
                             rhs[i_bound_] = 0.0
                     # The normals are unit vectors, so the determinant of their Gram matrix measures their independence
@@ -2724,9 +2725,9 @@ def func_project_on_bounds(
                                 is_found = True
                                 violation_best = violation
                                 vel = vel_set
-                                set_best = i_bounds
+                                bounds_idx_best = bounds_idx
                                 lambdas_best = lambdas_set
-    return vel, set_best, lambdas_best
+    return vel, bounds_idx_best, lambdas_best
 
 
 @qd.kernel(fastcache=True)
@@ -2748,18 +2749,17 @@ def kernel_sph_boundaries_impulse(
     liquid and of the boundaries is conserved. The links of the rigid geoms take the impulse of their segments as a
     coupling force, the fixed ones aside, while the FEM vertices take theirs in kernel_fem_surface_force.
     """
-    support_radius, kernel_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
+    support_radius, w_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
     n_fem_segments = 0
     if qd.static(legacy_coupler_config.has_fem_sph):
         n_fem_segments = sph_boundaries.fem_segments_tri_idx.shape[0]
 
-    # A particle reaching the surface of a body loses the velocity that carries it into the body, relative to the
-    # surface, the body taking the opposite impulse. The density solve holds the liquid off the body only where the
-    # particle has enough liquid neighbors, which a particle at the free surface lacks. Each boundary near the particle
-    # bounds the velocity along its own volume gradient, and the bounds are met jointly: a particle pressed between two
-    # boundaries, as under a body resting on another, meets both, where their summed gradient cancels along the
-    # direction between them. A particle inside a boundary is moved out to its surface, since the bound only stops it
-    # from moving further in.
+    # A particle reaching a boundary loses its velocity into the boundary, relative to it, the boundary taking the
+    # opposite impulse. The density solve holds the liquid off the boundary only where the particle has enough liquid
+    # neighbors, which a particle at the free surface lacks. Each boundary near the particle bounds the velocity along
+    # its own volume gradient, and the bounds are met jointly: a particle pressed between two boundaries, as under a
+    # link resting on another, meets both, where their summed gradient cancels along the direction between them. A
+    # particle inside a boundary is moved out to its surface, since the bound only stops it from moving further in.
     # On GPU, the lanes of a subgroup take a particle together, as they do to place the segments
     N_PARTICLE_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_particles else 1)
     N_BOUNDARIES = qd.static(4)
@@ -2781,10 +2781,10 @@ def kernel_sph_boundaries_impulse(
         # the segments around it, the others sum up the segments of each of their boundaries again.
         ret = qd.Struct(
             boundaries_idx=sph_state.boundary.boundaries_idx[i_p, i_b],
-            volumes=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
-            volume_grads=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
-            vel_fluxes=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
-            surface_dists=qd.Vector([1e9] * N_BOUNDARIES, dt=gs.qd_float),
+            boundaries_volume=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+            boundaries_volume_grad=qd.Matrix.zero(gs.qd_float, N_BOUNDARIES, 3),
+            boundaries_vel_flux=qd.Vector.zero(gs.qd_float, N_BOUNDARIES),
+            boundaries_surface_dist=qd.Vector([1e9] * N_BOUNDARIES, dt=gs.qd_float),
         )
         if is_bounded and ret.boundaries_idx[1] != -1:
             func_boundary_walk(
@@ -2802,39 +2802,43 @@ def kernel_sph_boundaries_impulse(
             )
         if qd.static(N_PARTICLE_LANES > 1):
             for i_bd_ in qd.static(range(N_BOUNDARIES)):
-                ret.volumes[i_bd_] = qd_block_sum(ret.volumes[i_bd_])
-                ret.vel_fluxes[i_bd_] = qd_block_sum(ret.vel_fluxes[i_bd_])
-                ret.surface_dists[i_bd_] = qd_block_min(ret.surface_dists[i_bd_])
+                ret.boundaries_volume[i_bd_] = qd_block_sum(ret.boundaries_volume[i_bd_])
+                ret.boundaries_vel_flux[i_bd_] = qd_block_sum(ret.boundaries_vel_flux[i_bd_])
+                ret.boundaries_surface_dist[i_bd_] = qd_block_min(ret.boundaries_surface_dist[i_bd_])
                 for i in qd.static(range(3)):
-                    ret.volume_grads[i_bd_, i] = qd_block_sum(ret.volume_grads[i_bd_, i])
+                    ret.boundaries_volume_grad[i_bd_, i] = qd_block_sum(ret.boundaries_volume_grad[i_bd_, i])
         if is_bounded and i_lane == 0:
             pos = sph_state.particles_reordered.pos[i_p_, i_b]
             vel_free = sph_state.particles_reordered.vel[i_p_, i_b]
             if ret.boundaries_idx[1] == -1:
                 volume_grad = sph_state.boundary.volume_grad[i_p, i_b]
                 for i in qd.static(range(3)):
-                    ret.volume_grads[0, i] = volume_grad[i]
-                ret.vel_fluxes[0] = sph_state.boundary.vel_flux[i_p, i_b]
-                ret.surface_dists[0] = sph_state.boundary.surface_dist[i_p, i_b]
+                    ret.boundaries_volume_grad[0, i] = volume_grad[i]
+                ret.boundaries_vel_flux[0] = sph_state.boundary.vel_flux[i_p, i_b]
+                ret.boundaries_surface_dist[0] = sph_state.boundary.surface_dist[i_p, i_b]
             else:
                 # The divergence theorem counts the kernel at the particle itself out of the volume of a solid that
                 # encloses it, which turns it negative
                 for i_bd_ in qd.static(range(N_BOUNDARIES)):
-                    if ret.volumes[i_bd_] < -1e-3:
-                        ret.surface_dists[i_bd_] = -ret.surface_dists[i_bd_]
+                    if ret.boundaries_volume[i_bd_] < -1e-3:
+                        ret.boundaries_surface_dist[i_bd_] = -ret.boundaries_surface_dist[i_bd_]
             # The approach velocity of the particle toward each boundary close to it, along the volume gradient of the
             # boundary relative to its segments, is bounded from below by zero
             normals = qd.Matrix.zero(gs.qd_float, 4, 3)
             bounds = qd.Vector.zero(gs.qd_float, 4)
-            bounds_boundary = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
+            bounds_bd_idx = qd.Vector([-1, -1, -1, -1], dt=gs.qd_int)
             n_bounds = 0
             pos_shift = qd.Vector.zero(gs.qd_float, 3)
             for i_bd_ in qd.static(range(N_BOUNDARIES)):
                 volume_grad = qd.Vector(
-                    [ret.volume_grads[i_bd_, 0], ret.volume_grads[i_bd_, 1], ret.volume_grads[i_bd_, 2]]
+                    [
+                        ret.boundaries_volume_grad[i_bd_, 0],
+                        ret.boundaries_volume_grad[i_bd_, 1],
+                        ret.boundaries_volume_grad[i_bd_, 2],
+                    ]
                 )
                 boundary_grad_norm = volume_grad.norm()
-                surface_dist = ret.surface_dists[i_bd_]
+                surface_dist = ret.boundaries_surface_dist[i_bd_]
                 if (
                     ret.boundaries_idx[i_bd_] != -1
                     and boundary_grad_norm > 0.0
@@ -2843,41 +2847,47 @@ def kernel_sph_boundaries_impulse(
                     normal = -volume_grad / boundary_grad_norm
                     for i in qd.static(range(3)):
                         normals[n_bounds, i] = normal[i]
-                    bounds[n_bounds] = -ret.vel_fluxes[i_bd_] / boundary_grad_norm
-                    bounds_boundary[n_bounds] = i_bd_
+                    bounds[n_bounds] = -ret.boundaries_vel_flux[i_bd_] / boundary_grad_norm
+                    bounds_bd_idx[n_bounds] = i_bd_
                     n_bounds = n_bounds + 1
                     if surface_dist < 0.0:
                         pos_shift = pos_shift - surface_dist * normal
             violation_tol = legacy_coupler_info.velocity_tol[None] * (1.0 + vel_free.norm())
-            vel, i_bounds, lambdas = func_project_on_bounds(
+            vel, bounds_idx, lambdas = func_project_on_bounds(
                 vel_free, normals, bounds, violation_tol, legacy_coupler_info, n_bounds
             )
             # The multiplier of each bound met as an equality is the velocity the particle takes along its normal
-            impulse_coefs = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
+            boundaries_impulse_coef = qd.Vector.zero(gs.qd_float, N_BOUNDARIES)
             for i_bound_ in qd.static(range(3)):
-                i_bound = i_bounds[i_bound_]
+                i_bound = bounds_idx[i_bound_]
                 if i_bound >= 0:
-                    i_bd_ = bounds_boundary[i_bound]
+                    i_bd_ = bounds_bd_idx[i_bound]
                     volume_grad = qd.Vector(
-                        [ret.volume_grads[i_bd_, 0], ret.volume_grads[i_bd_, 1], ret.volume_grads[i_bd_, 2]]
+                        [
+                            ret.boundaries_volume_grad[i_bd_, 0],
+                            ret.boundaries_volume_grad[i_bd_, 1],
+                            ret.boundaries_volume_grad[i_bd_, 2],
+                        ]
                     )
-                    impulse_coefs[i_bd_] = sph_info.particles.mass[i_p] * lambdas[i_bound_] / volume_grad.norm()
+                    boundaries_impulse_coef[i_bd_] = (
+                        sph_info.particles.mass[i_p] * lambdas[i_bound_] / volume_grad.norm()
+                    )
             sph_state.particles_reordered.vel[i_p_, i_b] = vel
             sph_state.particles_reordered.pos[i_p_, i_b] = pos + pos_shift
-            sph_state.boundary.boundaries_impulse_coef[i_p, i_b] = impulse_coefs
+            sph_state.boundary.boundaries_impulse_coef[i_p, i_b] = boundaries_impulse_coef
 
     # Each segment takes the opposite of the impulse it gives the particles around it. On GPU, the lanes of a subgroup
     # take a segment together, striding the particles of the cells around it as one run, as a cell holds too few
     # particles for them.
-    N_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_segments else 1)
+    N_SEGMENT_LANES = qd.static(32 if legacy_coupler_config.enable_cooperative_segments else 1)
     n_segments, n_envs = sph_boundaries.segments_impulse.shape
     # The segments run fastest, in the order of their hash grid, as their arrays keep them (see SPHSegments)
-    for i_flat in range(n_envs * n_segments * N_LANES):
-        i_lane = i_flat % N_LANES
-        i_sg_ = i_flat // N_LANES % n_segments
-        i_b = i_flat // (N_LANES * n_segments)
+    for i_flat in range(n_envs * n_segments * N_SEGMENT_LANES):
+        i_lane = i_flat % N_SEGMENT_LANES
+        i_sg_ = i_flat // N_SEGMENT_LANES % n_segments
+        i_b = i_flat // (N_SEGMENT_LANES * n_segments)
         impulse = qd.Vector.zero(gs.qd_float, 3)
-        n_wet = 0
+        n_particles_wet = 0
         i_sg = -1
         is_wet = False
         if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
@@ -2907,39 +2917,39 @@ def kernel_sph_boundaries_impulse(
             cell_hi = func_hash_pos_to_grid(centroid + reach, sph_state.hash_grid) + 1
             cell_start = func_hash_wrap_cell(cell_lo, sph_state.hash_grid)
             n_cells = qd.min(cell_hi - cell_lo, sph_state.hash_grid.grid_res[None])
-            n_cells_all = n_cells[0] * n_cells[1] * n_cells[2]
+            n_cells_box = n_cells[0] * n_cells[1] * n_cells[2]
             # Each lane loads the slot of one cell, 32 cells at a time, and the lanes number the particles of these
             # cells as one run with a prefix sum over the subgroup. They take the run in turn, each particle finding its
             # cell by bisection over the prefix sum, so that the lookups of the cells run in parallel.
-            for i_chunk_ in range((n_cells_all + N_LANES - 1) // N_LANES):
-                i_cell = i_chunk_ * N_LANES + i_lane
-                i_p_start = 0
+            for i_chunk_ in range((n_cells_box + N_SEGMENT_LANES - 1) // N_SEGMENT_LANES):
+                i_cell_ = i_chunk_ * N_SEGMENT_LANES + i_lane
+                j_p_start = 0
                 n_particles_cell = 0
-                if i_cell < n_cells_all:
+                if i_cell_ < n_cells_box:
                     n_cells_yz = n_cells[1] * n_cells[2]
                     offset = qd.Vector(
-                        [i_cell // n_cells_yz, i_cell // n_cells[2] % n_cells[1], i_cell % n_cells[2]], dt=gs.qd_int
+                        [i_cell_ // n_cells_yz, i_cell_ // n_cells[2] % n_cells[1], i_cell_ % n_cells[2]], dt=gs.qd_int
                     )
-                    i_s = func_hash_cell_to_slot(cell_start + offset, sph_state.hash_grid)
-                    i_p_start = sph_state.hash_grid.slot_start[i_s, i_b]
-                    n_particles_cell = sph_state.hash_grid.slot_size[i_s, i_b]
+                    i_slot = func_hash_cell_to_slot(cell_start + offset, sph_state.hash_grid)
+                    j_p_start = sph_state.hash_grid.slot_start[i_slot, i_b]
+                    n_particles_cell = sph_state.hash_grid.slot_size[i_slot, i_b]
                 n_particles_incl = n_particles_cell
                 n_particles_chunk = n_particles_cell
-                if qd.static(N_LANES > 1):
+                if qd.static(N_SEGMENT_LANES > 1):
                     n_particles_incl, n_particles_chunk = qd_block_scan(n_particles_cell)
-                for j_chunk_ in range((n_particles_chunk + N_LANES - 1) // N_LANES):
-                    i_run = j_chunk_ * N_LANES + i_lane
-                    i_p_ = i_p_start + i_run
-                    if qd.static(N_LANES > 1):
+                for j_chunk_ in range((n_particles_chunk + N_SEGMENT_LANES - 1) // N_SEGMENT_LANES):
+                    j_p_ = j_chunk_ * N_SEGMENT_LANES + i_lane
+                    i_p_ = j_p_start + j_p_
+                    if qd.static(N_SEGMENT_LANES > 1):
                         j_lane = 0
                         for i_step in qd.static(range(5)):
-                            if qd_block_shuffle(n_particles_incl, j_lane + (16 >> i_step) - 1) <= i_run:
+                            if qd_block_shuffle(n_particles_incl, j_lane + (16 >> i_step) - 1) <= j_p_:
                                 j_lane = j_lane + (16 >> i_step)
                         n_particles_incl_lane = qd_block_shuffle(n_particles_incl, j_lane)
                         n_particles_lane = qd_block_shuffle(n_particles_cell, j_lane)
-                        i_p_ = qd_block_shuffle(i_p_start, j_lane) + i_run - (n_particles_incl_lane - n_particles_lane)
-                    if i_run < n_particles_chunk:
-                        seg_volume, seg_volume_grad, seg_moment_gravity = func_segment_volume(
+                        i_p_ = qd_block_shuffle(j_p_start, j_lane) + j_p_ - (n_particles_incl_lane - n_particles_lane)
+                    if j_p_ < n_particles_chunk:
+                        segment_volume, segment_volume_grad, segment_moment_gravity = func_segment_volume(
                             sph_state.particles_reordered.pos[i_p_, i_b],
                             gravity,
                             corners,
@@ -2949,34 +2959,34 @@ def kernel_sph_boundaries_impulse(
                             sph_boundaries.quad_bary,
                             sph_boundaries.quad_weight,
                             support_radius,
-                            kernel_norm,
+                            w_norm,
                         )
-                        if seg_volume_grad.norm_sqr() > 0.0:
-                            n_wet = n_wet + 1
+                        if segment_volume_grad.norm_sqr() > 0.0:
+                            n_particles_wet = n_particles_wet + 1
                             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
                             # The impulse of the bound of the boundary of the segment, or of the merged boundaries
-                            i_bds = sph_state.boundary.boundaries_idx[i_p, i_b]
+                            boundaries_idx = sph_state.boundary.boundaries_idx[i_p, i_b]
                             boundaries_impulse_coef = sph_state.boundary.boundaries_impulse_coef[i_p, i_b]
                             impulse_coef = sph_state.boundary.impulse_coef[i_p, i_b]
-                            i_bd_ = qd.select(i_bds[3] == -2, 3, -1)
+                            i_bd_ = qd.select(boundaries_idx[3] == -2, 3, -1)
                             for j_bd_ in qd.static(range(4)):
-                                if i_bds[j_bd_] == i_bd:
+                                if boundaries_idx[j_bd_] == i_bd:
                                     i_bd_ = j_bd_
                             if i_bd_ >= 0:
                                 impulse_coef = impulse_coef + boundaries_impulse_coef[i_bd_]
                             impulse = (
                                 impulse
-                                + impulse_coef * seg_volume_grad
-                                + sph_state.boundary.impulse_gravity_coef[i_p, i_b] * seg_moment_gravity
+                                + impulse_coef * segment_volume_grad
+                                + sph_state.boundary.impulse_gravity_coef[i_p, i_b] * segment_moment_gravity
                             )
-        if qd.static(N_LANES > 1):
+        if qd.static(N_SEGMENT_LANES > 1):
             # The lanes sum scalars alone
-            n_wet = qd_block_sum(n_wet)
+            n_particles_wet = qd_block_sum(n_particles_wet)
             for i in qd.static(range(3)):
                 impulse[i] = qd_block_sum(impulse[i])
         if i_lane == 0 and is_wet:
             sph_boundaries.segments_impulse[i_sg, i_b] = impulse
-            sph_boundaries.segments_is_wet[i_sg, i_b] = n_wet > 0
+            sph_boundaries.segments_is_wet[i_sg, i_b] = n_particles_wet > 0
 
     # The links of the rigid geoms take the impulse of their wet segments, and the mass of the liquid one particle size
     # thick over them as added mass (see 'links_added_mass')
@@ -2985,11 +2995,11 @@ def kernel_sph_boundaries_impulse(
         # On GPU, the lanes of a subgroup take consecutive segments of the hash grid, which mostly belong to the same
         # link, and sum their shares over each run of lanes of the same link before a single lane of the run adds them
         # to the link, sparing the atomic operations that every segment would otherwise queue on the same link.
-        n_chunks = (n_segments + N_LANES - 1) // N_LANES
-        for i_flat in range(n_envs * n_chunks * N_LANES):
-            i_lane = i_flat % N_LANES
-            i_sg_ = i_flat // N_LANES % n_chunks * N_LANES + i_lane
-            i_b = i_flat // (N_LANES * n_chunks)
+        n_chunks = (n_segments + N_SEGMENT_LANES - 1) // N_SEGMENT_LANES
+        for i_flat in range(n_envs * n_chunks * N_SEGMENT_LANES):
+            i_lane = i_flat % N_SEGMENT_LANES
+            i_sg_ = i_flat // N_SEGMENT_LANES % n_chunks * N_SEGMENT_LANES + i_lane
+            i_b = i_flat // (N_SEGMENT_LANES * n_chunks)
             i_l = -1
             segment_mass = gs.qd_float(0.0)
             if i_sg_ < sph_boundaries.hash_grid.n_particles[i_b]:
@@ -3001,7 +3011,7 @@ def kernel_sph_boundaries_impulse(
                         sph_boundaries.rho_rest[None] * sph_boundaries.segments.area[i_sg_, i_b] * particle_size
                     )
             is_tail = i_l >= 0
-            if qd.static(N_LANES > 1):
+            if qd.static(N_SEGMENT_LANES > 1):
                 i_l_prev, i_l_next = qd_slot_neighbors(i_lane, i_l)
                 segment_mass, is_tail = qd_segmented_sum(i_lane, i_l, i_l_prev, i_l_next, segment_mass)
             if is_tail:
@@ -3012,10 +3022,10 @@ def kernel_sph_boundaries_impulse(
             sph_boundaries.links_added_mass[i_l, i_b] = func_exact_sum_take(
                 i_l, i_b, sph_boundaries.links_added_mass_sums
             )
-        for i_flat in range(n_envs * n_chunks * N_LANES):
-            i_lane = i_flat % N_LANES
-            i_sg_ = i_flat // N_LANES % n_chunks * N_LANES + i_lane
-            i_b = i_flat // (N_LANES * n_chunks)
+        for i_flat in range(n_envs * n_chunks * N_SEGMENT_LANES):
+            i_lane = i_flat % N_SEGMENT_LANES
+            i_sg_ = i_flat // N_SEGMENT_LANES % n_chunks * N_SEGMENT_LANES + i_lane
+            i_b = i_flat // (N_SEGMENT_LANES * n_chunks)
             i_l = -1
             force = qd.Vector.zero(gs.qd_float, 3)
             moment = qd.Vector.zero(gs.qd_float, 3)
@@ -3040,7 +3050,7 @@ def kernel_sph_boundaries_impulse(
                             force
                         )
             is_tail = i_l >= 0
-            if qd.static(N_LANES > 1):
+            if qd.static(N_SEGMENT_LANES > 1):
                 i_l_prev, i_l_next = qd_slot_neighbors(i_lane, i_l)
                 for i in qd.static(range(3)):
                     force[i], is_tail = qd_segmented_sum(i_lane, i_l, i_l_prev, i_l_next, force[i])
