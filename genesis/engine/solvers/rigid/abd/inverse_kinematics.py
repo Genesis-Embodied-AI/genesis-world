@@ -321,7 +321,7 @@ def func_get_jacobian_per_env(
 def kernel_get_jacobian(
     i_l_target: int,
     i_d_start: int,
-    p_local: qd.types.ndarray(),
+    local_point: qd.types.ndarray(),
     jacobian: qd.Tensor,
     dyn_state: DynState,
     dyn_info: DynInfo,
@@ -329,10 +329,10 @@ def kernel_get_jacobian(
     n_envs: int,
 ):
     """Full spatial Jacobian of a link-local point, for every environment column."""
-    local_point = qd.Vector([p_local[0], p_local[1], p_local[2]], dt=gs.qd_float)
+    point = qd.Vector([local_point[0], local_point[1], local_point[2]], dt=gs.qd_float)
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(n_envs):
-        func_get_jacobian_per_env(i_b, i_l_target, i_d_start, local_point, jacobian, dyn_state, dyn_info, rigid_config)
+        func_get_jacobian_per_env(i_b, i_l_target, i_d_start, point, jacobian, dyn_state, dyn_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -426,8 +426,8 @@ def func_inverse_kinematics(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     n_qs: int,
-    entity_n_dofs: int,
-    n_links: int,
+    n_dofs_entity: int,
+    n_targets: int,
     n_dofs: int,
     n_envs: int,
     max_samples: int,
@@ -449,7 +449,7 @@ def func_inverse_kinematics(
     joint-limited DOFs with a counter-based draw, so the result is deterministic across parallel schedules.
     """
 
-    n_error_dims = 6 * n_links
+    n_error_dims = 6 * n_targets
 
     # The damped normal equations are solved in the smaller of the error and dof spaces, the step
     # J^T (J J^T + damping^2 I)^-1 err being equal to (J^T J + damping^2 I)^-1 J^T err. Both factor the damped Gram
@@ -496,7 +496,7 @@ def func_inverse_kinematics(
                 )
 
                 is_solved = True
-                for i_ee in range(n_links):
+                for i_ee in range(n_targets):
                     i_l_ee = targets.links_idx[i_ee]
                     ee_quat = fk.links_quat[i_l_ee - i_l_start, i_b]
                     ee_pos = fk.links_pos[i_l_ee - i_l_start, i_b] + gu.qd_transform_by_quat(
@@ -524,7 +524,7 @@ def func_inverse_kinematics(
                 if is_solved or i_iter == max_solver_iters:
                     break
 
-                for i_ee in range(n_links):
+                for i_ee in range(n_targets):
                     i_l_ee = targets.links_idx[i_ee]
                     ee_quat = fk.links_quat[i_l_ee - i_l_start, i_b]
                     ee_pos = fk.links_pos[i_l_ee - i_l_start, i_b] + gu.qd_transform_by_quat(
@@ -596,7 +596,7 @@ def func_inverse_kinematics(
                     ik_state.vec[i_x, i_b] = val / ik_state.chol[i_x, i_x, i_b]
 
                 # The joint-space step is the solution in the dof space, and J^T times it in the error space
-                for i_d_ in range(entity_n_dofs):
+                for i_d_ in range(n_dofs_entity):
                     ik_state.delta_qpos[i_d_, i_b] = 0.0
                 for i_d_ in range(n_dofs):
                     i_d = targets.dofs_idx[i_d_]
@@ -620,7 +620,7 @@ def func_inverse_kinematics(
                 break
 
             is_improved = True
-            for i_ee in range(n_links):
+            for i_ee in range(n_targets):
                 err_pos_i = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3)])
                 err_rot_i = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
                 err_pos_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i_error, i_b] for i_error in range(3)])
@@ -682,8 +682,8 @@ def kernel_inverse_kinematics_entity(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     n_qs: int,
-    entity_n_dofs: int,
-    n_links: int,
+    n_dofs_entity: int,
+    n_targets: int,
     n_dofs: int,
     n_envs: int,
     max_samples: int,
@@ -710,8 +710,8 @@ def kernel_inverse_kinematics_entity(
         rigid_info,
         rigid_config,
         n_qs,
-        entity_n_dofs,
-        n_links,
+        n_dofs_entity,
+        n_targets,
         n_dofs,
         n_envs,
         max_samples,
@@ -730,7 +730,7 @@ def kernel_set_ik_targets(
     links_idx: qd.types.ndarray(),
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    poss: qd.types.ndarray(),
+    targets_pos: qd.types.ndarray(),
     quats: qd.types.ndarray(),
     local_points: qd.types.ndarray(),
     init_qpos: qd.types.ndarray(),
@@ -748,7 +748,9 @@ def kernel_set_ik_targets(
         targets.local_point[i_ee] = qd.Vector([local_points[i_ee, 0], local_points[i_ee, 1], local_points[i_ee, 2]])
         for i_b_ in range(envs_idx.shape[0]):
             i_b = envs_idx[i_b_]
-            targets.pos[i_ee, i_b] = qd.Vector([poss[i_ee, i_b_, 0], poss[i_ee, i_b_, 1], poss[i_ee, i_b_, 2]])
+            targets.pos[i_ee, i_b] = qd.Vector(
+                [targets_pos[i_ee, i_b_, 0], targets_pos[i_ee, i_b_, 1], targets_pos[i_ee, i_b_, 2]]
+            )
             targets.quat[i_ee, i_b] = qd.Vector(
                 [quats[i_ee, i_b_, 0], quats[i_ee, i_b_, 1], quats[i_ee, i_b_, 2], quats[i_ee, i_b_, 3]]
             )

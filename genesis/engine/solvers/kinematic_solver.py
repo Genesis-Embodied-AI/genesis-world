@@ -1187,10 +1187,10 @@ class KinematicSolver(Solver):
         Returns the best configuration per environment, spanning the entity, and the stacked pose residual of every
         target it carries. Callers narrow both to the environments and targets they asked for.
         """
-        n_links = len(links_idx)
+        n_targets = len(links_idx)
         max_targets = self._options.IK_max_targets
-        if n_links > max_targets:
-            gs.raise_exception(f"Cannot solve for {n_links} targets. Raise 'IK_max_targets' above {max_targets}.")
+        if n_targets > max_targets:
+            gs.raise_exception(f"Cannot solve for {n_targets} targets. Raise 'IK_max_targets' above {max_targets}.")
         # A damping of 1e-5 already gives Gauss-Newton steps to 1e-10 relative, |J| being of order 1 through its
         # rotation rows, so a smaller one converges no faster and only loses stability near singular configurations.
         # See PR genesis-world#3857 for measurements and details.
@@ -1229,7 +1229,7 @@ class KinematicSolver(Solver):
                 (targets.link_rot_mask, link_rot_mask),
             ):
                 member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links] = data
+                member_t[:n_targets] = data
             dofs_idx_t = qd_to_torch(targets.dofs_idx, copy=False)
             dofs_idx_t[: len(dofs_idx)] = dofs_idx
             envs_idx_t = qd_to_torch(targets.envs_idx, copy=False)
@@ -1240,7 +1240,7 @@ class KinematicSolver(Solver):
             rot_mask_t[:] = rot_mask
             for member, data in ((targets.pos, poss), (targets.quat, quats)):
                 member_t = qd_to_torch(member, copy=False)
-                member_t[:n_links, envs_idx] = data
+                member_t[:n_targets, envs_idx] = data
             init_qpos_t = qd_to_torch(targets.init_qpos, copy=False)
             init_qpos_t[:n_qs, envs_idx] = init_qpos.T
             if gs.backend == gs.metal:
@@ -1276,7 +1276,7 @@ class KinematicSolver(Solver):
             self.rigid_config,
             n_qs,
             n_dofs,
-            n_links,
+            n_targets,
             len(dofs_idx),
             len(envs_idx),
             max_samples,
@@ -1291,7 +1291,7 @@ class KinematicSolver(Solver):
 
         qpos = qd_to_torch(ik_state.qpos_best, transpose=True, copy=True)[..., :n_qs]
         err_pose = qd_to_torch(ik_state.err_pose_best, transpose=True, copy=True).reshape((-1, max_targets, 6))
-        return qpos, err_pose[:, :n_links]
+        return qpos, err_pose[:, :n_targets]
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

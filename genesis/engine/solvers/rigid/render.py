@@ -119,9 +119,9 @@ def kernel_update_render_vgeoms(links_state: LinksState, render: RigidRenderData
             links_state.pos[i_l, i_b],
             links_state.quat[i_l, i_b],
         )
-        i_pp = render.vgeoms_info.propeller_idx[i_vg]
-        if i_pp >= 0:
-            angle = render.propellers.revs[i_pp, i_b] * render.vgeoms_info.propeller_rad_per_rev[i_vg]
+        i_prop = render.vgeoms_info.propeller_idx[i_vg]
+        if i_prop >= 0:
+            angle = render.propellers.revs[i_prop, i_b] * render.vgeoms_info.propeller_rad_per_rev[i_vg]
             vgeom_quat = gu.qd_transform_quat_by_quat(
                 gu.qd_rotvec_to_quat(qd.Vector([0.0, 0.0, angle], dt=gs.qd_float)), vgeom_quat
             )
@@ -159,20 +159,22 @@ def kernel_update_dynamic_vverts(render: RigidRenderData):
 
 @qd.kernel(fastcache=True)
 def kernel_add_propellers_revs(
-    i_pp_start: int, propellers_rpm: qd.types.ndarray(), propellers: RigidRenderPropellers, revs_period: float
+    i_prop_start: int, propellers_rpm: qd.types.ndarray(), propellers: RigidRenderPropellers, revs_period: float
 ):
-    """Add the speed in revolutions per minute of the propellers of a drone, those from `i_pp_start` on, to the
+    """Add the speed in revolutions per minute of the propellers of a drone, those from `i_prop_start` on, to the
     revolutions they accumulated, kept modulo `revs_period`."""
-    for i_b, i_pp_ in qd.ndrange(propellers_rpm.shape[0], propellers_rpm.shape[1]):
-        i_pp = i_pp_start + i_pp_
-        propellers.revs[i_pp, i_b] = qd.math.mod(propellers.revs[i_pp, i_b] + propellers_rpm[i_b, i_pp_], revs_period)
+    for i_b, i_prop_ in qd.ndrange(propellers_rpm.shape[0], propellers_rpm.shape[1]):
+        i_prop = i_prop_start + i_prop_
+        propellers.revs[i_prop, i_b] = qd.math.mod(
+            propellers.revs[i_prop, i_b] + propellers_rpm[i_b, i_prop_], revs_period
+        )
 
 
 @qd.kernel(fastcache=True)
 def kernel_reset_propellers_revs(envs_idx: qd.types.ndarray(), propellers: RigidRenderPropellers):
-    for i_pp, i_b_ in qd.ndrange(propellers.revs.shape[0], envs_idx.shape[0]):
+    for i_prop, i_b_ in qd.ndrange(propellers.revs.shape[0], envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        propellers.revs[i_pp, i_b] = 0.0
+        propellers.revs[i_prop, i_b] = 0.0
 
 
 @qd.kernel(fastcache=True)
