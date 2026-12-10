@@ -602,13 +602,16 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
         # The particle constraints apply once the particles left the grid
         if self._is_constrained:
-            kernel_apply_particle_constraints(
+            kernel_apply_particle_constraint_reactions(
                 self.mpm_state,
                 rigid_solver.dyn_state.links,
                 self.particle_constraints,
                 self.mpm_info,
                 self.mpm_config,
                 is_backward=False,
+            )
+            kernel_apply_particle_constraints(
+                self.mpm_state, rigid_solver.dyn_state.links, self.particle_constraints, self.mpm_info
             )
 
         # The grid is not read after the integration of the particles, so the cells the substep touched are zeroed now,
@@ -1703,9 +1706,46 @@ def kernel_remove_particle_constraints(
             particle_constraints.link_idx[i_p, i_b] = -1
 
 
+@qd.func
+def func_particle_constraint_vel_delta(
+    i_p: int,
+    i_b: int,
+    mpm_state: MPMState,
+    links_state: LinksState,
+    particle_constraints: MPMParticleConstraints,
+    mpm_info: MPMInfo,
+):
+    """Return the velocity change the spring of a constrained particle gives it over the substep, and its mass."""
+    # The target of a particle attached to a link follows the link
+    target_pos = particle_constraints.target_pos[i_p, i_b]
+    target_vel = qd.Vector.zero(gs.qd_float, 3)
+    i_l = particle_constraints.link_idx[i_p, i_b]
+    if i_l >= 0:
+        target_pos = gu.qd_transform_by_trans_quat(
+            particle_constraints.link_local_pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
+        )
+        target_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(
+            target_pos - links_state.root_COM[i_l, i_b]
+        )
+
+    # The spring is integrated by backward Euler on the offset to the target, the offset moving with the relative
+    # velocity it gives, which keeps it stable whatever its stiffness. The rigid solver has already stepped and g2p has
+    # already advected the particle, so both offset and relative velocity are taken at the end of the substep:
+    # m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
+    stiffness = particle_constraints.stiffness[i_p, i_b]
+    mass = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
+    damping = 2.0 * qd.math.sqrt(stiffness * mass)
+    dt = mpm_info.substep_dt[None]
+    dt_damping_stiffness = dt * damping + dt**2 * stiffness
+    vel_error = mpm_state.particles.vel_next[i_p, i_b] - target_vel
+    pos_error = mpm_state.particles.pos_next[i_p, i_b] - target_pos
+    vel_delta = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass + dt_damping_stiffness)
+    return vel_delta, mass
+
+
 @reversed_with(is_backward=True)
 @qd.kernel(fastcache=True)
-def kernel_apply_particle_constraints(
+def kernel_apply_particle_constraint_reactions(
     mpm_state: MPMState,
     links_state: LinksState,
     particle_constraints: MPMParticleConstraints,
@@ -1714,60 +1754,55 @@ def kernel_apply_particle_constraints(
     is_backward: qd.template(),
 ):
     """
-    Pull the constrained particles toward their target with a critically damped spring, in the next state.
+    Apply the links the reaction of the springs pulling the particles attached to them, before the springs pull.
 
-    A link taking the reaction of the springs gets their forces exactly with `is_deterministic` (see
-    func_add_external_wrench), except in the variant autodiff reverses (`is_backward`).
+    The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
+    reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the value of
+    the force. A link gets the forces exactly with `is_deterministic` (see func_add_external_wrench), except in the
+    variant autodiff reverses (`is_backward`).
     """
     for i_p, i_b in qd.ndrange(
         *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
     ):
+        # A particle that its entity holds inactive in the environment weighs on no link
+        i_l = particle_constraints.link_idx[i_p, i_b]
+        if (
+            particle_constraints.is_constrained[i_p, i_b]
+            and i_l >= 0
+            and particle_constraints.is_two_way_coupled[i_p, i_b]
+            and mpm_state.particles.is_active[i_p, i_b]
+        ):
+            vel_delta, mass = func_particle_constraint_vel_delta(
+                i_p, i_b, mpm_state, links_state, particle_constraints, mpm_info
+            )
+            func_add_external_wrench(
+                i_l,
+                i_b,
+                mpm_state.particles.pos_next[i_p, i_b],
+                force=-mass * vel_delta / mpm_info.substep_dt[None],
+                torque=qd.Vector.zero(gs.qd_float, 3),
+                links_state=links_state,
+                is_exact=mpm_config.is_deterministic and not is_backward,
+            )
+
+
+@qd.kernel(fastcache=True)
+def kernel_apply_particle_constraints(
+    mpm_state: MPMState,
+    links_state: LinksState,
+    particle_constraints: MPMParticleConstraints,
+    mpm_info: MPMInfo,
+):
+    """Pull the constrained particles toward their target with a critically damped spring, in the next state."""
+    for i_p, i_b in qd.ndrange(
+        *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
+    ):
         if particle_constraints.is_constrained[i_p, i_b]:
-            # The target of a particle attached to a link follows the link. It stays a local, since autodiff cannot
-            # reverse an array read back after it is overwritten in the same kernel.
-            target_pos = particle_constraints.target_pos[i_p, i_b]
-            target_vel = qd.Vector.zero(gs.qd_float, 3)
-            i_l = particle_constraints.link_idx[i_p, i_b]
-            if i_l >= 0:
-                target_pos = gu.qd_transform_by_trans_quat(
-                    particle_constraints.link_local_pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
-                )
-                target_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(
-                    target_pos - links_state.root_COM[i_l, i_b]
-                )
-
-            # The spring is integrated by backward Euler on the offset to the target, the offset moving with the
-            # relative velocity it gives, which keeps it stable whatever its stiffness. The rigid solver has already
-            # stepped and g2p has already advected the particle, so both offset and relative velocity are taken at the
-            # end of the substep: m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
-            stiffness = particle_constraints.stiffness[i_p, i_b]
-            mass = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
-            damping = 2.0 * qd.math.sqrt(stiffness * mass)
-            dt = mpm_info.substep_dt[None]
-            dt_damping_stiffness = dt * damping + dt**2 * stiffness
-
-            vel_error = mpm_state.particles.vel_next[i_p, i_b] - target_vel
-            pos_error = mpm_state.particles.pos_next[i_p, i_b] - target_pos
-            vel_delta = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass + dt_damping_stiffness)
-            # An accumulation, which autodiff reverses, where an overwrite of the velocity it reads is not
+            vel_delta, _ = func_particle_constraint_vel_delta(
+                i_p, i_b, mpm_state, links_state, particle_constraints, mpm_info
+            )
+            # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
             qd.atomic_add(mpm_state.particles.vel_next[i_p, i_b], vel_delta)
-
-            # The link takes the reaction of the force the spring applies the particle over the substep, a particle that
-            # its entity holds inactive in the environment weighing on no link
-            if (
-                i_l >= 0
-                and particle_constraints.is_two_way_coupled[i_p, i_b]
-                and mpm_state.particles.is_active[i_p, i_b]
-            ):
-                func_add_external_wrench(
-                    i_l,
-                    i_b,
-                    mpm_state.particles.pos_next[i_p, i_b],
-                    force=-mass * vel_delta / dt,
-                    torque=qd.Vector.zero(gs.qd_float, 3),
-                    links_state=links_state,
-                    is_exact=mpm_config.is_deterministic and not is_backward,
-                )
 
 
 @qd.func
