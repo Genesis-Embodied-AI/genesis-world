@@ -24,7 +24,7 @@ def main():
         # attaching it without bound
         mpm_options=gs.options.MPMOptions(
             grid_density=24,
-            lower_bound=(-4.0, -4.0, -0.15),
+            lower_bound=(-4.0, -4.0, -0.2),
             upper_bound=(4.0, 4.0, 2.2),
         ),
         viewer_options=gs.options.ViewerOptions(
