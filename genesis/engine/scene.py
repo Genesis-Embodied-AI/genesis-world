@@ -445,8 +445,9 @@ class Scene(BuildableMixin, RBC):
             surface.double_sided = isinstance(material, (gs.materials.PBD.Cloth, gs.materials.FEM.Cloth))
 
         # The material decides how the entity is drawn (see 'Material.structure'). How the debug view draws the entity
-        # resolves here on a copy of its vis options (see 'Spec._check_vis'). A deprecated 'vis_mode' naming a debug representation stays on the surface, the scoped contexts
-        # showing the entity in that representation in the scene as it looks too, and is cleared otherwise.
+        # resolves here on a copy of its vis options (see 'Spec._check_vis'). A deprecated 'vis_mode' naming a debug
+        # representation stays on the surface, the scoped contexts showing the entity in that representation in the
+        # scene as it looks too, and is cleared otherwise.
         vis = gs.options.EntityVisOptions() if spec.vis is None else spec.vis.model_copy()
         if surface.vis_mode is not None:
             if surface.vis_mode in spec._debug_vis_modes:

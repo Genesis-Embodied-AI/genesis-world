@@ -66,8 +66,24 @@ def test_link_attachment(show_viewer):
     )
     with pytest.raises(gs.GenesisException, match="gs.indices.Particle"):
         skin_spec.select(gs.indices.Vertex.at(0))
+    with pytest.raises(gs.GenesisException, match="together"):
+        gs.indices.Particle(link=arm_links[0])
+    rejected_morph = gs.morphs.Box(pos=(0.8, 0.8, 0.1), size=(0.05, 0.05, 0.05))
+    for match, set_option in (
+        ("selects 2 links", lambda selection: selection.set_attached_link(arm_links)),
+        ("attached to no link", lambda selection: selection.set_stiffness(1e2)),
+    ):
+        rejected_spec = gs.entities.MPM(morph=rejected_morph, material=gs.materials.MPM.Elastic())
+        set_option(rejected_spec.select(gs.indices.Particle.at(0)))
+        with pytest.raises(gs.GenesisException, match=match):
+            scene.add_entity(spec=rejected_spec)
+    rejected_spec = gs.entities.MPM(morph=rejected_morph, material=gs.materials.MPM.Elastic())
+    rejected_spec.select(gs.indices.Particle.nearest(arm_links[1], arm_links[0])).set_attached_link(arm_links[0])
+    with pytest.raises(gs.GenesisException, match="none of the links"):
+        scene.add_entity(spec=rejected_spec)
     for link in arm_links:
         skin_spec.select(gs.indices.Particle.nearest(arm_links, link)).set_attached_link(link)
+    skin_spec.select(gs.indices.Particle.nearest(arm_links, arm_links[1])).set_stiffness(5e2)
     skin = scene.add_entity(spec=skin_spec)
     scene.build(n_envs=2)
     # The skin stays attached in each environment whatever the activeness of the particles of another entity
