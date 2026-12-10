@@ -1484,7 +1484,7 @@ def damped_flap():
     ET.SubElement(flap, "joint", name="hinge", type="hinge", axis="0 1 0", damping="1e-3")
     ET.SubElement(flap, "inertial", pos="0.05 0 0", mass="0.01", diaginertia="1e-6 1e-6 1e-6")
     ET.SubElement(flap, "geom", type="box", pos="0.05 0 0", size="0.04 0.01 0.01", condim="6", friction="1 0.01 0.01")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
 
 
 @pytest.fixture(scope="session")
@@ -1496,7 +1496,7 @@ def resting_light_stick():
     ET.SubElement(stick, "freejoint")
     ET.SubElement(stick, "inertial", pos="0 0 0", mass="0.01", diaginertia="1.4e-6 2.0e-6 1.7e-6")
     ET.SubElement(stick, "geom", type="box", size="0.04 0.0116 0.007", condim="6", friction="1 0.01 0.01")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
 
 
 @pytest.fixture(scope="session")
@@ -1524,4 +1524,51 @@ def damped_pendulum_and_tilted_light_capsule():
         friction="1.0 0.01 0.01",
         solref="0.004 1",
     )
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def stiff_contact_chain():
+    """Generate an MJCF model of a 16-DOF hinge chain carrying a heavy flat tip box over a stiff-contact plane."""
+    N_JOINTS = 16
+    mjcf = ET.Element("mujoco")
+    parent = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(
+        parent,
+        "geom",
+        type="plane",
+        size="6 6 0.1",
+        condim="4",
+        friction="0.4 0.005 0.0001",
+        solref="0.002 1.0",
+        solimp="0.95 0.99 0.001 0.5 2.0",
+    )
+    for i in range(N_JOINTS):
+        axis = ("0 1 0", "1 0 0", "0 0 1")[i % 3]
+        pos = "0 0 0.03" if i == 0 else "0.3 0 0"
+        mass = 10.0 if i == N_JOINTS - 1 else 0.1
+        inertia = mass * 0.0075
+        body = ET.SubElement(parent, "body", name=f"link_{i}", pos=pos)
+        ET.SubElement(body, "joint", name=f"joint_{i}", type="hinge", axis=axis)
+        if i < N_JOINTS - 1:
+            ET.SubElement(
+                body, "inertial", pos="0.15 0 0", mass=f"{mass}", diaginertia=f"{inertia} {inertia} {inertia}"
+            )
+            ET.SubElement(
+                body, "geom", type="capsule", fromto="0 0 0 0.3 0 0", size="0.02", contype="0", conaffinity="0"
+            )
+        else:
+            ET.SubElement(body, "inertial", pos="0 0 0", mass=f"{mass}", diaginertia=f"{inertia} {inertia} {inertia}")
+            ET.SubElement(
+                body,
+                "geom",
+                type="box",
+                pos="0 0 0",
+                size="0.15 0.15 0.032",
+                condim="4",
+                friction="0.4 0.005 0.0001",
+                solref="0.002 1.0",
+                solimp="0.95 0.99 0.001 0.5 2.0",
+            )
+        parent = body
+    return mjcf
