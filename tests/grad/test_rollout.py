@@ -77,6 +77,50 @@ def test_truncated_backprop(model_name, request, tol, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.required
+def test_model_setter_rollout_boundary(show_viewer, tol):
+    dt = 0.01
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(dt=dt, gravity=(0.0, 0.0, 0.0), requires_grad=True),
+        viewer_options=gs.options.ViewerOptions(camera_pos=(0.4, -0.6, 0.35), camera_lookat=(0.0, 0.0, 0.0)),
+        show_viewer=show_viewer,
+    )
+    box = scene.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)))
+    scene.build()
+
+    def rollout():
+        force = torch.tensor((20.0, 0.0, 0.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device, requires_grad=True)
+        box.control_dofs_force(force)
+        scene.step()
+        return box.get_dofs_velocity()[0], force
+
+    # The model can be configured before the first step, including after rewinding the scene.
+    for mass, reset in ((2.0, False), (4.0, True)):
+        if reset:
+            scene.reset()
+        box.set_mass(mass)
+        velocity, force = rollout()
+        assert_allclose(velocity, dt * force[0] / mass, tol=tol)
+        (force_grad,) = torch.autograd.grad(velocity, force)
+        assert_allclose(force_grad, (dt / mass, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
+
+    # A model write that would change the replay of a recorded step still invalidates that step.
+    scene.reset()
+    velocity, force = rollout()
+    box.set_mass(3.0)
+    with pytest.raises(gs.GenesisException, match="changed since this operation"):
+        torch.autograd.grad(velocity, force)
+
+    scene.reset()
+    mass = torch.tensor(5.0, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    with pytest.raises(gs.GenesisException, match="Gradients with respect to model parameters are not supported"):
+        box.set_mass(mass)
+    assert_allclose(box.get_mass(), 3.0, tol=tol)
+    with torch.no_grad():
+        box.set_mass(mass)
+    assert_allclose(box.get_mass(), 5.0, tol=tol)
+
+
 def test_state_query_grad_parity(show_viewer):
     DT = 0.01
 

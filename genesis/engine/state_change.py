@@ -2036,6 +2036,8 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
     their arrays through zero-copy views instead, so that a zero-copy write lives in a tagged method next to the kernel
     it stands for. The argument 'envs_idx' of the method names the environments written, all of them if it has none.
     The outermost tagged call notifies the eager subscribers once (see 'Subscriber').
+    A method that writes model data runs outside rollout recording. During recording it rejects inputs that track
+    gradients.
 
     Parameters
     ----------
@@ -2101,7 +2103,14 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                 method_writes = owners_writes[self] = _method_writes(method, self)
             solver = self._solver if isinstance(self, Entity) else self
             if method_writes.is_model:
-                return run_recording(self, *args, **kwargs)
+                if not solver.is_recording:
+                    return run_recording(self, *args, **kwargs)
+                if any(isinstance(value, torch.Tensor) and value.requires_grad for value in (*args, *kwargs.values())):
+                    gs.raise_exception("Gradients with respect to model parameters are not supported.")
+                # A model edit invalidates the old rollout. Its own refreshes must not append nodes that the same
+                # edit would invalidate before the next step can use them.
+                with torch.no_grad():
+                    return run_recording(self, *args, **kwargs)
             # A call writing no tracked array has nothing to record, nor to notify where no subscriber listens
             run = run_recording if method_writes.writes or solver.changelog._subscribers else method
             # A differentiable rollout records every call writing the state as one operation of its graph, so a

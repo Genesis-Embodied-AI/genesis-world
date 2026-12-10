@@ -1064,7 +1064,9 @@ class Scene(BuildableMixin, RBC):
 
             # visualizer
             gs.logger.info("Building visualizer...")
-            self._visualizer.build()
+            # Building the render context can refresh derived state before the first simulation step.
+            with torch.no_grad():
+                self._visualizer.build()
 
             # recorders, which lay out the phases a step times once (see 'StepTimer.add_phases')
             self._sim.step_timer.add_phases("recorders", "rendering", "video")
@@ -1120,7 +1122,8 @@ class Scene(BuildableMixin, RBC):
         # Clear the entire cache of the visualizer.
         # TODO: Could be optimized to only clear cache associated the the environments being reset.
         if self._visualizer.is_built:
-            self._visualizer.reset(refresh_viewer)
+            with torch.no_grad():
+                self._visualizer.reset(refresh_viewer)
 
         # TODO: sets _next_particle = 0; not sure this is env isolation safe
         for emitter in self._emitters:
