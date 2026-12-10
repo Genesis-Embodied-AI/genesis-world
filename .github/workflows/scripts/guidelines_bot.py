@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 import anthropic
+import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[2]
@@ -67,100 +68,18 @@ class Violation(NamedTuple):
     the script decides from the facts it fetches."""
 
 
+# The rules live in the workflow, beside the rest of the configuration of the bot.
+RULES = yaml.safe_load(yaml.safe_load((HERE.parent / "guidelines_bot.yml").read_text())["env"]["GUIDELINES_BOT_RULES"])
 VIOLATIONS = {
-    "issue": {
-        "issue_template": Violation(
-            f"Issue does not follow the issue template, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "the issue follows no issue template, is empty, or leaves a required field of its template missing or too "
-            "thin to act on (for a bug report, the expected behavior, the OS, backend or version).",
-        ),
-        "issue_no_reproduction": Violation(
-            f"Bug report has no standalone reproduction, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "a bug report has no standalone reproduction that someone else can run, nor a snippet of the application "
-            "code.",
-        ),
-        "issue_no_application": Violation(
-            f"Issue states no practical application, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "the issue states no practical application: a concrete use case of its author, what they run or build with "
-            'Genesis World ("I train locomotion policies with RL", "I simulate my lab\'s gripper for grasp planning"), '
-            "and what fails in it. A reproducer, a scenario built to exhibit the defect, or an analysis of the code is "
-            'not one. Neither is a "use case" that restates the content of the reproducer as something they do ("I '
-            'load models with spring-loaded joints and check Genesis against MuJoCo"), or an impact stated for '
-            'hypothetical users ("any robot whose ...").\n\n'
-            "  Judge the application against the common user. A core physics defect that a basic scene with default "
-            "options hits (a box falling through the ground plane, a resting object gaining energy, a wrong free fall) "
-            "blocks every user, and needs no application. A defect that only a specific kind of asset, option or input "
-            "reaches (an MJCF attribute the parser ignores, the colors of one asset format) needs the author to name "
-            'the asset they use and why: "I am trying to use the MJCF model that X provides, and Genesis World does '
-            'not support its Y yet". An asset written for the report, or a description of the feature in general, is '
-            "no such application.",
-        ),
-        "issue_no_video": Violation(
-            f"Bug report of a physics or rendering defect shows no video or screenshot, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "a bug report of a physics or rendering defect attaches no video or screenshot showing it.",
-        ),
-    },
-    "pr": {
-        "pr_issue_not_planned": Violation(
-            f"The issue this pull request resolves was closed as not planned, violating the {CONTRIBUTING}",
-            Severity.SEVERE,
-            None,
-        ),
-        "pr_not_accepted": Violation(
-            f"Typo, formatting and documentation-only pull requests are not accepted, per the {CONTRIBUTING}",
-            Severity.SEVERE,
-            "it is a typo, formatting or documentation-only change.",
-        ),
-        "pr_no_issue": Violation(
-            f"Pull request resolves no issue, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            None,
-        ),
-        "pr_issue_no_application": Violation(
-            f"The issue this pull request resolves states no practical application, violating the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "the issue it resolves commits `issue_no_application`. When that issue has `opened_by_pr_author` false, "
-            "the author of the pull request must state a concrete use case of their own, in their comments on the "
-            "issue (`pr_author_comments`) or in the description of the pull request: what they run with Genesis World "
-            '("I train locomotion policies with RL on 4096 environments", "I build a grasping benchmark on these '
-            'assets") and how the issue blocks it. Report the violation when they state none, whatever the issue '
-            "itself says: the application of the issue author does not count for them, nor does a restatement of the "
-            "issue.",
-        ),
-        "pr_empty_description": Violation(
-            f"Pull request description violates the {CONTRIBUTING}",
-            Severity.FIXABLE,
-            "the description is empty or the bare template.",
-        ),
-        "pr_template": Violation(
-            f"Pull request title or description does not follow the {PR_TEMPLATE}",
-            Severity.MINOR,
-            "the title lacks its tag or does not state the benefit to users, or a section of the description template "
-            "other than Tests and validation is left empty.",
-        ),
-        "pr_scope": Violation(
-            f"Pull request covers more than one orthogonal objective, violating the {CONTRIBUTING}",
-            Severity.MINOR,
-            "it covers more than one orthogonal objective.",
-        ),
-        "pr_validation": Violation(
-            f"Pull request lacks the validation that the Tests and validation section of the {PR_TEMPLATE} asks for",
-            Severity.FIXABLE,
-            "the pull request lacks the validation that the Tests and validation section of its template asks for (the "
-            "tests run and their environment, a screenshot or video for a physics or rendering change, a performance "
-            "comparison for a physics or rendering change, an accuracy comparison for a physics change).",
-        ),
-        "pr_no_regression_test": Violation(
-            f"Bug fix lacks the regression test that the {CODING} ask for",
-            Severity.MINOR,
-            "the pull request fixes a bug without adding or extending the test that fails without the fix, as "
-            "`CODING_GUIDELINES.md` asks.",
-        ),
-    },
+    kind: {
+        violation_id: Violation(
+            rule["message"].format(contributing=CONTRIBUTING, coding=CODING, pr_template=PR_TEMPLATE),
+            Severity(rule["severity"]),
+            rule.get("criterion"),
+        )
+        for violation_id, rule in rules.items()
+    }
+    for kind, rules in RULES.items()
 }
 
 
@@ -282,8 +201,12 @@ def review(repo, number, kind):
     asked = {
         k: {violation_id: v for violation_id, v in VIOLATIONS[k].items() if v.criterion is not None} for k in VIOLATIONS
     }
+    # A blank line separates the paragraphs of a criterion, each indented under the bullet of its violation.
     criteria = {
-        k: "\n".join(f"- `{violation_id}`: {v.criterion}" for violation_id, v in asked[k].items()) for k in asked
+        k: "\n".join(
+            f"- `{violation_id}`: " + "\n\n  ".join(v.criterion.split("\n")) for violation_id, v in asked[k].items()
+        )
+        for k in asked
     }
     prompt = (
         (HERE / "guidelines_bot_prompt.md")
