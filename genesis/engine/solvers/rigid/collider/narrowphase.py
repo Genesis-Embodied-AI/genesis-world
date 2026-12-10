@@ -2564,14 +2564,14 @@ def func_contact_mpr_terrain(
                     footprint_tol = pruning_tol * (footprint_radius + 2.0 * xy_scale) + depth_rounding
                     i_hf_x_lo = qd.max(gs.qd_int(qd.floor((x_lo - footprint_tol - x_origin) / xy_scale)), i_hf_x_start)
                     i_hf_x_hi = qd.min(
-                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)), i_hf_x_end - 1
+                        gs.qd_int(qd.floor((x_hi + footprint_tol - x_origin) / xy_scale)) + 1, i_hf_x_end
                     )
                     i_hf_y_lo = qd.max(gs.qd_int(qd.floor((y_lo - footprint_tol - y_origin) / xy_scale)), i_hf_y_start)
                     i_hf_y_hi = qd.min(
-                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)), i_hf_y_end - 1
+                        gs.qd_int(qd.floor((y_hi + footprint_tol - y_origin) / xy_scale)) + 1, i_hf_y_end
                     )
-                    n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo + 1, 0)
-                    n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo + 1, 0) * n_patch_cells_y
+                    n_patch_cells_y = qd.max(i_hf_y_hi - i_hf_y_lo, 0)
+                    n_patch_prisms = 1 if is_half_space else 2 * qd.max(i_hf_x_hi - i_hf_x_lo, 0) * n_patch_cells_y
                 for i_prism in range(n_patch_prisms):
                     n_clip = 0
                     triangle_face = qd.Matrix.zero(gs.qd_float, 3, 2)

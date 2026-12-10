@@ -660,13 +660,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         tris_grid_res = fixed_geoms_grid_res[fixed_tris_fixed_geom_idx]
         tris_cell_lo = np.floor((fixed_tris_corners.min(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int)
         tris_cell_hi = np.minimum(
-            np.floor((fixed_tris_corners.max(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int),
-            tris_grid_res - 1,
+            np.floor((fixed_tris_corners.max(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int) + 1,
+            tris_grid_res,
         )
         regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_idx_parts = [], [], []
         for offset in np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), axis=-1).reshape(-1, 3):
             regs_cell = tris_cell_lo + offset
-            (regs_tri_idx,) = np.nonzero((regs_cell <= tris_cell_hi).all(axis=-1))
+            (regs_tri_idx,) = np.nonzero((regs_cell < tris_cell_hi).all(axis=-1))
             regs_cell = regs_cell[regs_tri_idx]
             regs_grid_res = tris_grid_res[regs_tri_idx]
             regs_grid_idx = regs_cell[:, 0] * regs_grid_res[:, 1] + regs_cell[:, 1]
@@ -1767,14 +1767,14 @@ def func_boundary_source_cells(
         # The segments overlapping the support radius of the point have their centroid within it plus their extent
         reach = support_radius + sph_boundaries.segments_extent_max[i_b]
         cell_lo = func_hash_pos_to_grid(pos - reach, sph_boundaries.hash_grid)
-        cell_hi = func_hash_pos_to_grid(pos + reach, sph_boundaries.hash_grid)
+        cell_hi = func_hash_pos_to_grid(pos + reach, sph_boundaries.hash_grid) + 1
         cell_start = func_hash_wrap_cell(cell_lo, sph_boundaries.hash_grid)
-        n_cells = qd.min(cell_hi - cell_lo + 1, sph_boundaries.hash_grid.grid_res[None])
+        n_cells = qd.min(cell_hi - cell_lo, sph_boundaries.hash_grid.grid_res[None])
         cell_size = sph_boundaries.hash_grid.cell_size[None]
         cell_origin = cell_lo * cell_size
         # A grid narrower than the box around the point folds several of its cells onto one, which then stands for all
         # of them and is always visited
-        if (cell_hi - cell_lo + 1 > n_cells).any():
+        if (cell_hi - cell_lo > n_cells).any():
             reach = qd.math.inf
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
@@ -1789,11 +1789,11 @@ def func_boundary_source_cells(
                 grid_lower = sph_boundaries.fixed_geoms_grid_lower[i_fg]
                 cell_lo = qd.max(qd.floor((pos_src - reach - grid_lower) / cell_size, gs.qd_int), 0)
                 cell_hi = qd.min(
-                    qd.floor((pos_src + reach - grid_lower) / cell_size, gs.qd_int),
-                    sph_boundaries.fixed_geoms_grid_res[i_fg] - 1,
+                    qd.floor((pos_src + reach - grid_lower) / cell_size, gs.qd_int) + 1,
+                    sph_boundaries.fixed_geoms_grid_res[i_fg],
                 )
                 cell_start = cell_lo
-                n_cells = qd.max(cell_hi - cell_lo + 1, 0)
+                n_cells = qd.max(cell_hi - cell_lo, 0)
                 cell_origin = grid_lower + cell_lo * cell_size
     return pos_src, rot, cell_start, n_cells, cell_origin, cell_size, reach
 
@@ -1919,20 +1919,20 @@ def func_boundary_source_window(
                 if is_fan:
                     coord_row, d_row = u + v, ds
                 i_ray_lo = qd.max(qd.floor((coord_row - d_row) * n_rays, qd.i32), 0)
-                i_ray_hi = qd.min(qd.floor((coord_row + d_row) * n_rays, qd.i32), n_rays - 1)
+                i_ray_hi = qd.min(qd.floor((coord_row + d_row) * n_rays, qd.i32) + 1, n_rays)
                 j_ray_lo = qd.max(qd.floor((v - dv) * n_rays, qd.i32), 0)
-                j_ray_hi = qd.min(qd.floor((v + dv) * n_rays, qd.i32), n_rays - 1)
+                j_ray_hi = qd.min(qd.floor((v + dv) * n_rays, qd.i32) + 1, n_rays)
                 if is_fan:
                     j_ray_lo = 0
-                    j_ray_hi = n_across - 1
+                    j_ray_hi = n_across
                 if is_degenerate:
-                    i_ray_lo, i_ray_hi = 0, n_rays - 1
-                    j_ray_lo, j_ray_hi = 0, qd.select(is_fan, n_across, n_rays) - 1
-                if i_ray_lo <= i_ray_hi and j_ray_lo <= j_ray_hi:
+                    i_ray_lo, i_ray_hi = 0, n_rays
+                    j_ray_lo, j_ray_hi = 0, qd.select(is_fan, n_across, n_rays)
+                if i_ray_lo < i_ray_hi and j_ray_lo < j_ray_hi:
                     window[1] = i_ray_lo
-                    window[2] = i_ray_hi - i_ray_lo + 1
+                    window[2] = i_ray_hi - i_ray_lo
                     window[3] = j_ray_lo
-                    window[4] = j_ray_hi - j_ray_lo + 1
+                    window[4] = j_ray_hi - j_ray_lo
                     n_rows = window[2]
                     # A regular grid narrows the columns of each row to the reach (see func_boundary_window_row)
                     if not (is_fan or is_degenerate):
@@ -1969,8 +1969,8 @@ def func_boundary_window_row(i_ray: int, window: qd.types.vector(7, qd.i32), coo
         dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sqr - det * du_top * du_top, 0.0))) / g_22
         dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sqr - det * du_bottom * du_bottom, 0.0))) / g_22
         j_ray_lo = qd.max(qd.floor((v + dv_bottom) * n_rays, qd.i32), 0)
-        j_ray_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32), n_rays - 1 - i_ray)
-        n_cols = qd.max(j_ray_hi - j_ray_lo + 1, 0)
+        j_ray_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32) + 1, n_rays - i_ray)
+        n_cols = qd.max(j_ray_hi - j_ray_lo, 0)
     return j_ray_lo, n_cols
 
 
@@ -2904,9 +2904,9 @@ def kernel_sph_boundaries_impulse(
             i_bd = sph_boundaries.segments_boundary_idx[i_sg]
             reach = support_radius + extent
             cell_lo = func_hash_pos_to_grid(centroid - reach, sph_state.hash_grid)
-            cell_hi = func_hash_pos_to_grid(centroid + reach, sph_state.hash_grid)
+            cell_hi = func_hash_pos_to_grid(centroid + reach, sph_state.hash_grid) + 1
             cell_start = func_hash_wrap_cell(cell_lo, sph_state.hash_grid)
-            n_cells = qd.min(cell_hi - cell_lo + 1, sph_state.hash_grid.grid_res[None])
+            n_cells = qd.min(cell_hi - cell_lo, sph_state.hash_grid.grid_res[None])
             n_cells_all = n_cells[0] * n_cells[1] * n_cells[2]
             # Each lane loads the slot of one cell, 32 cells at a time, and the lanes number the particles of these
             # cells as one run with a prefix sum over the subgroup. They take the run in turn, each particle finding its
