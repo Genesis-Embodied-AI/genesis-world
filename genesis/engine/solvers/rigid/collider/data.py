@@ -175,7 +175,7 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # Kept contacts of the sleepers, at the front of the contact buffer with the identity permutation: a hibernated
     # link's contacts against fixed links and other sleepers are carried from step to step with the force of the last
     # solve they took part in, for the contact getters and the per-link contact force alone. Every per-step pass
-    # (prune, sort, island edges, contact constraints, noslip) walks the live contacts after them,
+    # (prune, sort, island edges, constraint rows, noslip) walks the live contacts after them,
     # [n_contacts_hibernated, n_contacts).
     n_contacts_hibernated: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     is_first_time: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))

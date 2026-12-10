@@ -483,11 +483,11 @@ def func_gjk(
         support_vector = gs.qd_vec3(1.0, 0.0, 0.0)
 
     # Epsilon for convergence check.
-    eps = gs.qd_float(0.0)
+    epsilon = gs.qd_float(0.0)
     if not func_is_discrete_geoms(i_ga, i_gb, dyn_info):
         # If the geoms are smooth, finite convergence is not guaranteed, so we need to set some epsilon
         # to determine convergence.
-        eps = 0.5 * (gjk_info.tolerance[None] ** 2)
+        epsilon = 0.5 * (gjk_info.tolerance[None] ** 2)
 
     for i_iter in range(gjk_info.gjk_max_iterations[None]):
         # Compute the current support points
@@ -536,7 +536,7 @@ def func_gjk(
         support_k = support_vector
         mink = gjk_state.simplex_vertex.mink[n_verts, i_wk]
         diff = support_k - mink
-        if diff.dot(support_k) < eps:
+        if diff.dot(support_k) < epsilon:
             # Convergence condition is met, we can stop.
             if i_iter == 0:
                 n_verts = 1
@@ -981,7 +981,7 @@ def func_gjk_subdistance_2d(i_wk: int, i_s1: int, i_s2: int, i_s3: int, gjk_stat
 
         for i in range(3):
             if minors_abs[i] >= minors_abs[(i + 1) % 3] and minors_abs[i] >= minors_abs[(i + 2) % 3]:
-                # Remove row i from the linear system
+                # Remove the i-th row from the linear system
                 minor_max = minors[i]
 
                 j_axis, k_axis = (i + 1) % 3, (i + 2) % 3

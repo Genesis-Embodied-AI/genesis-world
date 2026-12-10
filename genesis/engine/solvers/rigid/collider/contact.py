@@ -423,8 +423,8 @@ def kernel_masked_collider_clear(
 
 @qd.kernel(fastcache=True)
 def kernel_collider_get_contacts(
-    ints: qd.types.ndarray(),
-    floats: qd.types.ndarray(),
+    iout: qd.types.ndarray(),
+    fout: qd.types.ndarray(),
     collider_state: ColliderState,
     rigid_config: qd.template(),
     is_padded: qd.template(),
@@ -451,25 +451,25 @@ def kernel_collider_get_contacts(
         for i_c_ in range(collider_state.n_contacts[i_b]):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
 
-            ints[i_c_start + i_c_, 0] = collider_state.contact_data.link_a_idx[i_c, i_b]
-            ints[i_c_start + i_c_, 1] = collider_state.contact_data.link_b_idx[i_c, i_b]
-            ints[i_c_start + i_c_, 2] = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            ints[i_c_start + i_c_, 3] = collider_state.contact_data.geom_b_idx[i_c, i_b]
-            floats[i_c_start + i_c_, 0] = collider_state.contact_data.penetration[i_c, i_b]
+            iout[i_c_start + i_c_, 0] = collider_state.contact_data.link_a_idx[i_c, i_b]
+            iout[i_c_start + i_c_, 1] = collider_state.contact_data.link_b_idx[i_c, i_b]
+            iout[i_c_start + i_c_, 2] = collider_state.contact_data.geom_a_idx[i_c, i_b]
+            iout[i_c_start + i_c_, 3] = collider_state.contact_data.geom_b_idx[i_c, i_b]
+            fout[i_c_start + i_c_, 0] = collider_state.contact_data.penetration[i_c, i_b]
             for i in qd.static(range(3)):
-                floats[i_c_start + i_c_, 1 + i] = collider_state.contact_data.pos[i_c, i_b][i]
-                floats[i_c_start + i_c_, 4 + i] = collider_state.contact_data.normal[i_c, i_b][i]
-                floats[i_c_start + i_c_, 7 + i] = collider_state.contact_data.force[i_c, i_b][i]
+                fout[i_c_start + i_c_, 1 + i] = collider_state.contact_data.pos[i_c, i_b][i]
+                fout[i_c_start + i_c_, 4 + i] = collider_state.contact_data.normal[i_c, i_b][i]
+                fout[i_c_start + i_c_, 7 + i] = collider_state.contact_data.force[i_c, i_b][i]
                 if qd.static(rigid_config.enable_torsional_friction):
-                    floats[i_c_start + i_c_, 10 + i] = collider_state.contact_data.torque[i_c, i_b][i]
+                    fout[i_c_start + i_c_, 10 + i] = collider_state.contact_data.torque[i_c, i_b][i]
 
 
 @no_grad
 @qd.kernel(fastcache=True)
 def kernel_collider_get_contact_points_padded(
-    ints: qd.types.ndarray(ndim=3),
+    iout: qd.types.ndarray(ndim=3),
     penetration: qd.types.ndarray(ndim=2),
-    vecs: qd.types.ndarray(ndim=4),
+    vout: qd.types.ndarray(ndim=4),
     collider_state: ColliderState,
     rigid_config: qd.template(),
 ):
@@ -478,16 +478,16 @@ def kernel_collider_get_contact_points_padded(
     for i_b in range(collider_state.n_contacts.shape[0]):
         for i_c_ in range(collider_state.n_contacts[i_b]):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            ints[0, i_b, i_c_] = collider_state.contact_data.link_a_idx[i_c, i_b]
-            ints[1, i_b, i_c_] = collider_state.contact_data.link_b_idx[i_c, i_b]
-            ints[2, i_b, i_c_] = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            ints[3, i_b, i_c_] = collider_state.contact_data.geom_b_idx[i_c, i_b]
+            iout[0, i_b, i_c_] = collider_state.contact_data.link_a_idx[i_c, i_b]
+            iout[1, i_b, i_c_] = collider_state.contact_data.link_b_idx[i_c, i_b]
+            iout[2, i_b, i_c_] = collider_state.contact_data.geom_a_idx[i_c, i_b]
+            iout[3, i_b, i_c_] = collider_state.contact_data.geom_b_idx[i_c, i_b]
             penetration[i_b, i_c_] = collider_state.contact_data.penetration[i_c, i_b]
             pos = collider_state.contact_data.pos[i_c, i_b]
             normal = collider_state.contact_data.normal[i_c, i_b]
             for i in qd.static(range(3)):
-                vecs[0, i_b, i_c_, i] = pos[i]
-                vecs[1, i_b, i_c_, i] = normal[i]
+                vout[0, i_b, i_c_, i] = pos[i]
+                vout[1, i_b, i_c_, i] = normal[i]
 
 
 @no_grad
@@ -1513,20 +1513,20 @@ def func_contact_support_hull(
     is_converged = False
     for i_pass in range(n_hull):
         if not is_converged and n_kept > 2:
-            pts = qd.Matrix.zero(gs.qd_float, 5, 2)
+            poss = qd.Matrix.zero(gs.qd_float, 5, 2)
             losses = qd.Vector.zero(gs.qd_float, 3)
             for i in qd.static(range(5)):
                 pos = func_contact_hull_vertex_pos(i_b, i_c_start, i - 2, n_kept, collider_state)
-                pts[i, 0], pts[i, 1] = pos[0], pos[1]
+                poss[i, 0], poss[i, 1] = pos[0], pos[1]
             for i in qd.static(range(3)):
-                dir_in = qd.Vector([pts[i + 1, 0] - pts[i, 0], pts[i + 1, 1] - pts[i, 1]])
-                dir_out = qd.Vector([pts[i + 2, 0] - pts[i + 1, 0], pts[i + 2, 1] - pts[i + 1, 1]])
+                dir_in = qd.Vector([poss[i + 1, 0] - poss[i, 0], poss[i + 1, 1] - poss[i, 1]])
+                dir_out = qd.Vector([poss[i + 2, 0] - poss[i + 1, 0], poss[i + 2, 1] - poss[i + 1, 1]])
                 losses[i] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
             for i in qd.static(range(4)):
-                pts[i, 0], pts[i, 1] = pts[i + 1, 0], pts[i + 1, 1]
+                poss[i, 0], poss[i, 1] = poss[i + 1, 0], poss[i + 1, 1]
             for j_c_ in range(n_kept):
-                dir_in = qd.Vector([pts[1, 0] - pts[0, 0], pts[1, 1] - pts[0, 1]])
-                dir_out = qd.Vector([pts[2, 0] - pts[1, 0], pts[2, 1] - pts[1, 1]])
+                dir_in = qd.Vector([poss[1, 0] - poss[0, 0], poss[1, 1] - poss[0, 1]])
+                dir_out = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
                 is_between = dir_in.dot(dir_out) > 0.0
                 is_vertex_collinear = losses[1] <= rounding * (dir_in.norm() + dir_out.norm())
                 is_least = True
@@ -1534,18 +1534,18 @@ def func_contact_support_hull(
                     # Removal eligibility takes precedence over positional tie-breaking.
                     is_tie = qd.abs(losses[1] - losses[i]) <= area_rounding
                     is_tie = is_tie and ((losses[1] <= area_tol) == (losses[i] <= area_tol))
-                    is_before = pts[1, 0] < pts[i, 0] or (pts[1, 0] <= pts[i, 0] and pts[1, 1] < pts[i, 1])
+                    is_before = poss[1, 0] < poss[i, 0] or (poss[1, 0] <= poss[i, 0] and poss[1, 1] < poss[i, 1])
                     is_least = is_least and ((not is_tie and losses[1] < losses[i]) or (is_tie and is_before))
                 if is_between and is_least and (is_vertex_collinear or losses[1] <= area_tol):
                     i_c_ = collider_state.contact_hull_idx[i_c_start + j_c_, i_b]
                     collider_state.contact_hull_idx[i_c_start + j_c_, i_b] = -1 - i_c_
                 pos_last = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_ + 3, n_kept, collider_state)
                 for i in qd.static(range(3)):
-                    pts[i, 0], pts[i, 1] = pts[i + 1, 0], pts[i + 1, 1]
-                pts[3, 0], pts[3, 1] = pos_last[0], pos_last[1]
+                    poss[i, 0], poss[i, 1] = poss[i + 1, 0], poss[i + 1, 1]
+                poss[3, 0], poss[3, 1] = pos_last[0], pos_last[1]
                 losses[0], losses[1] = losses[1], losses[2]
-                dir_in = qd.Vector([pts[2, 0] - pts[1, 0], pts[2, 1] - pts[1, 1]])
-                dir_out = qd.Vector([pts[3, 0] - pts[2, 0], pts[3, 1] - pts[2, 1]])
+                dir_in = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
+                dir_out = qd.Vector([poss[3, 0] - poss[2, 0], poss[3, 1] - poss[2, 1]])
                 losses[2] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
             n_left = 0
             for j_c_ in range(n_kept):
@@ -1696,11 +1696,11 @@ def func_clamp_prune_contacts(
                         centroid = qd.Vector.zero(gs.qd_float, 3)
                         for j_c_ in range(j_c_start, j_c_end):
                             i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                            normal = collider_state.contact_data.normal[i_c, i_b]
+                            normal_c = collider_state.contact_data.normal[i_c, i_b]
                             sign = gs.qd_float(1.0)
-                            if normal_ref.dot(normal) < 0.0:
+                            if normal_ref.dot(normal_c) < 0.0:
                                 sign = -1.0
-                            mean_normal += sign * normal
+                            mean_normal += sign * normal_c
                             centroid += collider_state.contact_data.pos[i_c, i_b]
                         centroid *= 1.0 / n_contacts_bucket
                         mean_normal_norm = mean_normal.norm()
@@ -1716,7 +1716,8 @@ def func_clamp_prune_contacts(
                             # normal. No per-contact normal check: a contact whose normal is diagonal (e.g. an
                             # edge-vs-edge contact at a corner of the contact patch) still participates in the 2D hull
                             # because its position is a vertex of the patch. Dropping a collinear-edge contact in the
-                            # same bucket is justified by the positional support polygon whatever its normal direction.
+                            # same bucket is justified by the positional support polygon regardless of that contact's
+                            # normal direction.
                             depth_max = gs.qd_float(0.0)
                             for j_c_ in range(j_c_start, j_c_end):
                                 i_c = collider_state.contact_sort_idx[j_c_, i_b]
@@ -1809,8 +1810,7 @@ def func_clamp_prune_contacts(
                 for i_c_ in range(i_c_start, n_contacts):
                     if collider_state.contact_is_kept[i_c_, i_b] != 0:
                         if i_c_next != i_c_:
-                            i_c = collider_state.contact_sort_idx[i_c_, i_b]
-                            collider_state.contact_sort_idx[i_c_next, i_b] = i_c
+                            collider_state.contact_sort_idx[i_c_next, i_b] = collider_state.contact_sort_idx[i_c_, i_b]
                         i_c_next = i_c_next + 1
                 collider_state.n_contacts[i_b] = i_c_next
 
@@ -2061,11 +2061,11 @@ def func_clamp_prune_contacts_coop(
                             j_c_ = j_c_start + tid
                             while j_c_ < j_c_end:
                                 i_c = collider_state.contact_sort_idx[j_c_, i_b]
-                                normal = collider_state.contact_data.normal[i_c, i_b]
+                                normal_c = collider_state.contact_data.normal[i_c, i_b]
                                 sign = gs.qd_float(1.0)
-                                if normal_ref.dot(normal) < 0.0:
+                                if normal_ref.dot(normal_c) < 0.0:
                                     sign = -1.0
-                                mean_normal_lane += sign * normal
+                                mean_normal_lane += sign * normal_c
                                 centroid_lane += collider_state.contact_data.pos[i_c, i_b]
                                 j_c_ += _K
 

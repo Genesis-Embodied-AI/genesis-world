@@ -141,12 +141,12 @@ def func_add_polytope_vertex_contacts_sdf(
         pos_mesh = gu.qd_inv_transform_by_trans_quat(center_a_world, pos_b, quat_b)
         pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_gb])
         is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
-    sdf_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
+    sd_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
 
     # The pairs of an env are detected in parallel, so the contacts of the pair's first scan are found through their
     # slots: the repeated-contact check and the shared pair budget below cover both scans.
     n_added = n_contacts_prev
-    if (not is_sdf_exact) or sdf_center <= rbound_a:
+    if (not is_sdf_exact) or sd_center <= rbound_a:
         # Pass 1: select the MAX_CONTACTS deepest spatially-diverse vertices of A by grid SDF penetration. The buffer
         # keeps verts at least `diversity_radius` apart in world space: a candidate close to an existing entry replaces
         # that entry only when deeper, otherwise it displaces the weakest entry. The radius starts at the default
@@ -294,7 +294,7 @@ def func_add_polytope_vertex_contacts_sdf(
                 if i_v_min >= 0:
                     i_v_seed = i_v_min
                     pos_min = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v_min], pos_a, quat_a)
-                    sdf_min = sdf.sdf_func_world_local(i_gb, pos_min, pos_b, quat_b, dyn_info.geoms, sdf_info)
+                    sd_min = sdf.sdf_func_world_local(i_gb, pos_min, pos_b, quat_b, dyn_info.geoms, sdf_info)
                     i_v_curr = -1
                     while i_v_curr != i_v_min:
                         i_v_curr = i_v_min
@@ -306,25 +306,25 @@ def func_add_polytope_vertex_contacts_sdf(
                         for i_chunk_ in range((n_neighbors + block_dim - 1) // block_dim):
                             i_v_neighbor_ = i_chunk_ * block_dim + tid
                             i_v_neighbor = -1
-                            sdf_neighbor = sdf_min
+                            sd_neighbor = sd_min
                             if i_v_neighbor_ < n_neighbors:
                                 i_v_neighbor = collider_info.verts_neighbors_idx[i_v_neighbor_start + i_v_neighbor_]
                                 pos_neighbor = gu.qd_transform_by_trans_quat(
                                     dyn_info.verts.init_pos[i_v_neighbor], pos_a, quat_a
                                 )
-                                sdf_neighbor = sdf.sdf_func_world_local(
+                                sd_neighbor = sdf.sdf_func_world_local(
                                     i_gb, pos_neighbor, pos_b, quat_b, dyn_info.geoms, sdf_info
                                 )
                             if qd.static(block_dim > 1):
-                                sdf_best = su.qd_block_min(sdf_neighbor)
-                                i_lane = qd.math.ffs(su.qd_block_ballot(sdf_neighbor == sdf_best)) - 1
+                                sd_best = su.qd_block_min(sd_neighbor)
+                                i_lane = qd.math.ffs(su.qd_block_ballot(sd_neighbor == sd_best)) - 1
                                 i_v_neighbor = su.qd_block_shuffle(i_v_neighbor, i_lane)
-                                sdf_neighbor = sdf_best
+                                sd_neighbor = sd_best
                             # Strict decrease guarantees termination: values strictly descend over a finite vertex
                             # set, so no vertex can be revisited even on numerically flat plateaus.
-                            if sdf_neighbor < sdf_min:
+                            if sd_neighbor < sd_min:
                                 i_v_min = i_v_neighbor
-                                sdf_min = sdf_neighbor
+                                sd_min = sd_neighbor
                     # The final minimum is checked against the basins found so far BEFORE this seed's own start is
                     # recorded, so a seed that starts at the minimum still emits.
                     if su.qd_is_lane_slot_seen(seen_verts, n_seen, i_v_min, tid, block_dim):
@@ -387,10 +387,10 @@ def func_add_polytope_vertex_contacts_sdf(
                     if not is_seeded:
                         is_candidate = func_point_in_geom_aabb(i_gb, i_b, vertex_pos, 0.0, dyn_state)
                     if is_candidate:
-                        is_in_band, sdf_v = sdf.sdf_func_world_local_banded(
+                        is_in_band, sd_v = sdf.sdf_func_world_local_banded(
                             i_gb, vertex_pos, pos_b, quat_b, band, dyn_info, sdf_info
                         )
-                        penetration_v = -sdf_v
+                        penetration_v = -sd_v
                         # A vert no deeper than the shallowest kept one (at j_v_weakest_, the first of minimal
                         # penetration, an empty slot being the shallowest) can neither replace a close kept vert nor
                         # displace the weakest, which spares the insertion for most verts of a dense mesh once the
@@ -487,7 +487,7 @@ def func_add_polytope_vertex_contacts_sdf(
         # the FINAL normal rather than letting per-vertex grad override it. The size-ratio gate keeps the existing
         # behavior for one-big-one-small pairs where the SDF grad at A's center is reliable and the closing-direction
         # line is wrong (sphere on a large floor mesh).
-        is_closing_regime = is_vert_kept and qd.abs(sdf_center) < rbound_a and rbound_a_sq > 0.25 * rbound_b_sq
+        is_closing_regime = is_vert_kept and qd.abs(sd_center) < rbound_a and rbound_a_sq > 0.25 * rbound_b_sq
         approach_depth_pair = gs.qd_float(0.0)
         closing_normal = qd.Vector.zero(gs.qd_float, 3)
         # Set when A wraps around B so that B passes through A along the center-to-center axis. There the SDF gradient
@@ -508,7 +508,7 @@ def func_add_polytope_vertex_contacts_sdf(
                 # solid A of the genuine crossed-thin-geom regime.
                 if dyn_info.geoms.is_hollow[i_ga]:
                     is_closing_regime = False
-                    if sdf_center < 0.0:
+                    if sd_center < 0.0:
                         # B's material occupies A's center: B passes through A's cavity (a nut around a bolt shaft).
                         # The grad at A's center is ill-conditioned (deep inside B), so trust each vertex's own grad,
                         # which is radial around B and balances across the contact ring.
@@ -531,10 +531,10 @@ def func_add_polytope_vertex_contacts_sdf(
                     # non-hollow B preserves it while restoring the standard SDF-gradient path for hollow B.
                     if dyn_info.geoms.is_hollow[i_gb]:
                         is_closing_regime = False
-                        sdf_center_b = sdf.sdf_func_world_local(
+                        sd_center_b = sdf.sdf_func_world_local(
                             i_ga, center_b_world, pos_a, quat_a, dyn_info.geoms, sdf_info
                         )
-                        if sdf_center_b < 0.0:
+                        if sd_center_b < 0.0:
                             # A's material occupies B's center: B wraps around A (scanning the bolt of a nut-on-bolt
                             # pair). Mirror of the hollow-A enclosed case: the reference grad at A's center is
                             # ill-conditioned (it sits on B's bore axis where the axisymmetric grad vanishes), so
@@ -919,8 +919,8 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             pos_mesh = gu.qd_inv_transform_by_trans_quat(center_ja_world, pos_jb, quat_jb)
             pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[j_gb])
             is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(j_gb, pos_sdf, sdf_info)
-        sdf_center = sdf.sdf_func_world_local(j_gb, center_ja_world, pos_jb, quat_jb, dyn_info.geoms, sdf_info)
-        if is_phase_active and ((not is_sdf_exact) or sdf_center <= rbound_a):
+        sd_center = sdf.sdf_func_world_local(j_gb, center_ja_world, pos_jb, quat_jb, dyn_info.geoms, sdf_info)
+        if is_phase_active and ((not is_sdf_exact) or sd_center <= rbound_a):
             rbound_b_sq = gs.qd_float(0.0)
             center_jb_local = dyn_info.geoms.center[j_gb]
             for i_corner in qd.static(range(8)):
@@ -936,7 +936,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             normal_center = gu.qd_normalize(grad_center, EPS)
             # Regime detection and per-vertex penetration/normal policy identical to the per-vertex manifold, which
             # documents the rationale of each test.
-            is_closing_regime = qd.abs(sdf_center) < rbound_a and rbound_a_sq > gs.qd_float(0.25) * rbound_b_sq
+            is_closing_regime = qd.abs(sd_center) < rbound_a and rbound_a_sq > gs.qd_float(0.25) * rbound_b_sq
             approach_depth_pair = gs.qd_float(0.0)
             closing_normal = qd.Vector.zero(gs.qd_float, 3)
             is_enclosed_regime = False
@@ -947,17 +947,17 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                     closing_normal = gu.qd_normalize(closing_dir, EPS)
                     if dyn_info.geoms.is_hollow[j_ga]:
                         is_closing_regime = False
-                        if sdf_center < 0.0:
+                        if sd_center < 0.0:
                             is_enclosed_regime = True
                         else:
                             normal_center = closing_normal
                             is_axis_normal_regime = True
                     elif dyn_info.geoms.is_hollow[j_gb]:
                         is_closing_regime = False
-                        sdf_center_b = sdf.sdf_func_world_local(
+                        sd_center_b = sdf.sdf_func_world_local(
                             j_ga, center_jb_world, pos_ja, quat_ja, dyn_info.geoms, sdf_info
                         )
-                        if sdf_center_b < 0.0:
+                        if sd_center_b < 0.0:
                             is_enclosed_regime = True
                     else:
                         normal_center = closing_normal
@@ -980,10 +980,10 @@ def func_add_polytope_vertex_contacts_sdf_shell(
             for i_v in range(dyn_info.geoms.vert_start[j_ga], dyn_info.geoms.vert_end[j_ga]):
                 vertex_pos = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_v], pos_ja, quat_ja)
                 if func_point_in_geom_aabb(j_gb, i_b, vertex_pos, 0.0, dyn_state):
-                    is_in_band, sdf_v = sdf.sdf_func_world_local_banded(
+                    is_in_band, sd_v = sdf.sdf_func_world_local_banded(
                         j_gb, vertex_pos, pos_jb, quat_jb, margin, dyn_info, sdf_info
                     )
-                    penetration_v = -sdf_v
+                    penetration_v = -sd_v
                     if is_in_band:
                         grad_v = sdf.sdf_func_grad_world_local_consistent(
                             j_gb, vertex_pos, pos_jb, quat_jb, dyn_info, rigid_info, sdf_info
@@ -1303,9 +1303,9 @@ def func_contact_nonconvex_convex_sdf(
         pos_mesh = gu.qd_inv_transform_by_trans_quat(center_a_world, pos_b, quat_b)
         pos_sdf = gu.qd_transform_by_T(pos_mesh, sdf_info.geoms_info.T_mesh_to_sdf[i_gb])
         is_sdf_exact = not sdf.sdf_func_is_outside_sdf_grid(i_gb, pos_sdf, sdf_info)
-    sdf_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
+    sd_center = sdf.sdf_func_world_local(i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info)
 
-    if (not is_sdf_exact) or sdf_center <= rbound_a:
+    if (not is_sdf_exact) or sd_center <= rbound_a:
         is_col, normal, penetration, contact_pos = func_contact_vertex_sdf(
             i_ga, i_gb, i_b, pos_a, quat_a, pos_b, quat_b, dyn_state, dyn_info, rigid_info, sdf_info, collider_config
         )
@@ -1347,7 +1347,7 @@ def func_contact_convex_convex_sdf(
         i_va = sdf.sdf_func_find_closest_vert(i_ga, i_b, pos_vb, dyn_state, dyn_info, sdf_info)
     i_va_closest = i_va
     pos_va_closest = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[i_va_closest], pos_a, quat_a)
-    sdf_va_closest = sdf.sdf_func_world(i_gb, i_b, pos_va_closest, dyn_state.geoms, dyn_info.geoms, sdf_info)
+    sd_va_closest = sdf.sdf_func_world(i_gb, i_b, pos_va_closest, dyn_state.geoms, dyn_info.geoms, sdf_info)
 
     while True:
         for j_va_ in range(
@@ -1356,10 +1356,10 @@ def func_contact_convex_convex_sdf(
         ):
             j_va = collider_info.verts_neighbors_idx[j_va_]
             pos_neighbor = gu.qd_transform_by_trans_quat(dyn_info.verts.init_pos[j_va], pos_a, quat_a)
-            sdf_neighbor = sdf.sdf_func_world(i_gb, i_b, pos_neighbor, dyn_state.geoms, dyn_info.geoms, sdf_info)
-            if sdf_neighbor < sdf_va_closest - 1e-5:  # 1e-5 (0.01mm) to avoid endless loop due to numerical instability
+            sd_neighbor = sdf.sdf_func_world(i_gb, i_b, pos_neighbor, dyn_state.geoms, dyn_info.geoms, sdf_info)
+            if sd_neighbor < sd_va_closest - 1e-5:  # 1e-5 (0.01mm) to avoid endless loop due to numerical instability
                 i_va_closest = j_va
-                sdf_va_closest = sdf_neighbor
+                sd_va_closest = sd_neighbor
                 pos_va_closest = pos_neighbor
 
         if i_va_closest == i_va:  # no better neighbor
@@ -1369,12 +1369,12 @@ def func_contact_convex_convex_sdf(
 
     # i_va is the deepest vertex
     pos_va = pos_va_closest
-    if sdf_va_closest < 0.0:
+    if sd_va_closest < 0.0:
         is_col = True
         normal = sdf.sdf_func_normal_world(
             i_gb, i_b, pos_va, dyn_state.geoms, dyn_info.geoms, rigid_info, sdf_info, collider_config
         )
-        penetration = -sdf_va_closest
+        penetration = -sd_va_closest
         contact_pos = pos_va
     elif enable_edge_detection_fallback:  # check edge surrounding it
         for j_va_ in range(
@@ -6148,7 +6148,7 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                             rbound_a_sq = delta_a.dot(delta_a)
                         if delta_b.dot(delta_b) > rbound_b_sq:
                             rbound_b_sq = delta_b.dot(delta_b)
-                    sdf_center_ab = sdf.sdf_func_world_local(
+                    sd_center_ab = sdf.sdf_func_world_local(
                         i_gb, center_a_world, pos_b, quat_b, dyn_info.geoms, sdf_info
                     )
                     # Nested-only: A's center must lie inside B's local AABB. Adjacent shells share every
@@ -6170,9 +6170,9 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
                         is_nested
                         and dyn_info.geoms.is_hollow[i_ga]
                         and dyn_info.geoms.is_hollow[i_gb]
-                        and qd.abs(sdf_center_ab) < qd.sqrt(rbound_a_sq)
+                        and qd.abs(sd_center_ab) < qd.sqrt(rbound_a_sq)
                         and rbound_a_sq > 0.25 * rbound_b_sq
-                        and sdf_center_ab >= 0.0
+                        and sd_center_ab >= 0.0
                     ):
                         is_shell_pair = True
                     if is_shell_pair and tid == 0:

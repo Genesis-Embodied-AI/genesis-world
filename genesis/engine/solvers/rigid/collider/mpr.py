@@ -505,8 +505,8 @@ def func_mpr_contact_from_centers(
     stage = MPR_STAGE.PORTAL_VERTEX_1
     direction = qd.Vector.zero(gs.qd_float, 3)
     i_axis = 0
-    extent_best = gs.qd_float(0.0)
-    dir_best = qd.Vector.zero(gs.qd_float, 3)
+    best_extent = gs.qd_float(0.0)
+    best_dir = qd.Vector.zero(gs.qd_float, 3)
     if (qd.abs(mpr_state.simplex_support.v[0, i_wk]) < ccd_tol).all():
         stage = MPR_STAGE.AXIS_PROBE
     else:
@@ -545,12 +545,12 @@ def func_mpr_contact_from_centers(
 
         if stage == MPR_STAGE.AXIS_PROBE:
             extent = v.dot(direction)
-            if i_axis == 0 or extent > extent_best:
-                extent_best = extent
-                dir_best = direction
+            if i_axis == 0 or extent > best_extent:
+                best_extent = extent
+                best_dir = direction
             i_axis += 1
             if i_axis == 3:
-                mpr_state.simplex_support.v[0, i_wk] = dir_best * (10.0 * ccd_tol)
+                mpr_state.simplex_support.v[0, i_wk] = best_dir * (10.0 * ccd_tol)
                 direction = -mpr_state.simplex_support.v[0, i_wk].normalized()
                 stage = MPR_STAGE.PORTAL_VERTEX_1
         elif stage == MPR_STAGE.PORTAL_VERTEX_1:

@@ -598,9 +598,9 @@ def func_potential_box_edge_normals(
     (geometry size data, vertex start index). It does not access `geoms_state.pos` or
     `geoms_state.quat`.
     """
-    size_x = dyn_info.geoms.data[i_g][0] * 0.5
-    size_y = dyn_info.geoms.data[i_g][1] * 0.5
-    size_z = dyn_info.geoms.data[i_g][2] * 0.5
+    g_size_x = dyn_info.geoms.data[i_g][0] * 0.5
+    g_size_y = dyn_info.geoms.data[i_g][1] * 0.5
+    g_size_z = dyn_info.geoms.data[i_g][2] * 0.5
 
     i_v1 -= dyn_info.geoms.vert_start[i_g]
     i_v2 -= dyn_info.geoms.vert_start[i_g]
@@ -615,9 +615,9 @@ def func_potential_box_edge_normals(
         n_normals = 1
     elif dim == 1:
         # If the nearest face is a point, consider three adjacent edges
-        x = size_x if (i_v1 & 1) else -size_x
-        y = size_y if (i_v1 & 2) else -size_y
-        z = size_z if (i_v1 & 4) else -size_z
+        x = g_size_x if (i_v1 & 1) else -g_size_x
+        y = g_size_y if (i_v1 & 2) else -g_size_y
+        z = g_size_z if (i_v1 & 4) else -g_size_z
 
         for i_n in range(3):
             v_adj_local = gs.qd_vec3(-x, y, z)
@@ -776,9 +776,9 @@ def func_box_face(
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
     (geometry size data). It does not access `geoms_state.pos` or `geoms_state.quat`.
     """
-    size_x = dyn_info.geoms.data[i_g][0]
-    size_y = dyn_info.geoms.data[i_g][1]
-    size_z = dyn_info.geoms.data[i_g][2]
+    g_size_x = dyn_info.geoms.data[i_g][0]
+    g_size_y = dyn_info.geoms.data[i_g][1]
+    g_size_z = dyn_info.geoms.data[i_g][2]
 
     # Axis to fix, 0: x, 1: y, 2: z
     i_axis = i_f // 2
@@ -805,9 +805,9 @@ def func_box_face(
             signs[(i_axis + 1) % 3] = sign0
             signs[(i_axis + 2) % 3] = sign1
 
-            verts[3 * i_v + 0] = signs[0] * size_x
-            verts[3 * i_v + 1] = signs[1] * size_y
-            verts[3 * i_v + 2] = signs[2] * size_z
+            verts[3 * i_v + 0] = signs[0] * g_size_x
+            verts[3 * i_v + 1] = signs[1] * g_size_y
+            verts[3 * i_v + 2] = signs[2] * g_size_z
 
     # Transform the vertices to the global coordinates
     for i_v in range(n_verts):

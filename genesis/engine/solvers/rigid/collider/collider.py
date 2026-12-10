@@ -1031,21 +1031,21 @@ class Collider:
             if is_padded:
                 n_envs_, max_raw_contacts_ = sort_idx_view.shape
                 if keys is _CONTACT_POINT_KEYS:
-                    ints = torch.full((4, n_envs_, max_raw_contacts_), -1, dtype=gs.tc_int, device=gs.device)
+                    iout = torch.full((4, n_envs_, max_raw_contacts_), -1, dtype=gs.tc_int, device=gs.device)
                     penetration = torch.zeros((n_envs_, max_raw_contacts_), dtype=gs.tc_float, device=gs.device)
-                    vecs = torch.zeros((2, n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
+                    vout = torch.zeros((2, n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
                     kernel_collider_get_contact_points_padded(
-                        ints, penetration, vecs, self.collider_state, self._solver.rigid_config
+                        iout, penetration, vout, self.collider_state, self._solver.rigid_config
                     )
-                    fields = (*ints.unbind(0), penetration, *vecs.unbind(0))
+                    fields = (*iout.unbind(0), penetration, *vout.unbind(0))
                 else:
-                    vecs = torch.zeros((len(keys), n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
+                    vout = torch.zeros((len(keys), n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
-                    kernel_collider_get_contact_forces_padded(vecs, self.collider_state, self._solver.rigid_config)
-                    fields = vecs.unbind(0)
+                    kernel_collider_get_contact_forces_padded(vout, self.collider_state, self._solver.rigid_config)
+                    fields = vout.unbind(0)
                 if gs.backend == gs.metal:
                     qd.sync()
             else:
@@ -1108,98 +1108,94 @@ class Collider:
         has_torque = self._solver.rigid_config.enable_torsional_friction
         n_floats = 13 if has_torque else 10
         if to_torch:
-            ints = torch.full((out_size, 4), -1, dtype=gs.tc_int, device=gs.device)
-            floats = torch.zeros((out_size, n_floats), dtype=gs.tc_float, device=gs.device)
+            iout = torch.full((out_size, 4), -1, dtype=gs.tc_int, device=gs.device)
+            fout = torch.zeros((out_size, n_floats), dtype=gs.tc_float, device=gs.device)
         else:
-            ints = np.full((out_size, 4), -1, dtype=gs.np_int)
-            floats = np.zeros((out_size, n_floats), dtype=gs.np_float)
+            iout = np.full((out_size, 4), -1, dtype=gs.np_int)
+            fout = np.zeros((out_size, n_floats), dtype=gs.np_float)
 
         # Copy contact data
         if n_contacts_max > 0:
-            kernel_collider_get_contacts(ints, floats, self.collider_state, self._solver.rigid_config, is_dense)
+            kernel_collider_get_contacts(iout, fout, self.collider_state, self._solver.rigid_config, is_dense)
 
         # Build structured view (no copy)
         if is_dense:
             n_envs_ = max(n_envs, 1)
-            ints = ints.reshape((n_envs_, n_contacts_max, 4))
-            floats = floats.reshape((n_envs_, n_contacts_max, n_floats))
+            iout = iout.reshape((n_envs_, n_contacts_max, 4))
+            fout = fout.reshape((n_envs_, n_contacts_max, n_floats))
             if is_padded:
                 # Widen from the live count to the fixed capacity the zero-copy path returns (contact buffers are
                 # sized max(max_raw_contacts, 1)). New slots keep the sentinel (-1 ints / 0 floats).
                 max_raw_contacts_ = max(self.collider_info.max_raw_contacts[None], 1)
                 if to_torch:
-                    ints_full = torch.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.tc_int, device=gs.device)
-                    floats_full = torch.zeros(
-                        (n_envs_, max_raw_contacts_, n_floats), dtype=gs.tc_float, device=gs.device
-                    )
+                    iout_full = torch.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.tc_int, device=gs.device)
+                    fout_full = torch.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.tc_float, device=gs.device)
                 else:
-                    ints_full = np.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.np_int)
-                    floats_full = np.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.np_float)
-                ints_full[:, :n_contacts_max] = ints
-                floats_full[:, :n_contacts_max] = floats
-                ints, floats = ints_full, floats_full
+                    iout_full = np.full((n_envs_, max_raw_contacts_, 4), -1, dtype=gs.np_int)
+                    fout_full = np.zeros((n_envs_, max_raw_contacts_, n_floats), dtype=gs.np_float)
+                iout_full[:, :n_contacts_max] = iout
+                fout_full[:, :n_contacts_max] = fout
+                iout, fout = iout_full, fout_full
             if n_envs == 0 and not keep_batch_dim:
-                ints, floats = ints[0], floats[0]
+                iout, fout = iout[0], fout[0]
             if as_tensor or n_envs == 0:
-                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
-                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
+                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
                 if has_torque:
-                    floats_chunks = (*floats_chunks, floats[..., 10:13])
-                values = (*ints_chunks, *floats_chunks)
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
+                values = (*iout_chunks, *fout_chunks)
             else:
                 # Ragged + padded, batched: one fixed-capacity slice per env (no host-side trim, no sync).
-                ints_envs = (ints[i_b : i_b + 1] if keep_batch_dim else ints[i_b] for i_b in range(n_envs))
-                floats_envs = (floats[i_b : i_b + 1] if keep_batch_dim else floats[i_b] for i_b in range(n_envs))
-                ints_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in ints_envs)
+                iout_envs = (iout[i_b : i_b + 1] if keep_batch_dim else iout[i_b] for i_b in range(n_envs))
+                fout_envs = (fout[i_b : i_b + 1] if keep_batch_dim else fout[i_b] for i_b in range(n_envs))
+                iout_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in iout_envs)
                 if has_torque:
-                    floats_chunks = (
+                    fout_chunks = (
                         (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
-                        for out in floats_envs
+                        for out in fout_envs
                     )
                 else:
-                    floats_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in floats_envs)
-                values = (*zip(*ints_chunks), *zip(*floats_chunks))
+                    fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in fout_envs)
+                values = (*zip(*iout_chunks), *zip(*fout_chunks))
         else:
             # Split smallest dimension first, then largest dimension
             if n_envs == 0:
-                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
-                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
+                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
                 if has_torque:
-                    floats_chunks = (*floats_chunks, floats[..., 10:13])
-                values = (*ints_chunks, *floats_chunks)
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
+                values = (*iout_chunks, *fout_chunks)
             elif n_contacts_max >= n_envs:
                 if to_torch:
-                    ints_chunks = torch.split(ints, n_contacts)
-                    floats_chunks = torch.split(floats, n_contacts)
+                    iout_chunks = torch.split(iout, n_contacts)
+                    fout_chunks = torch.split(fout, n_contacts)
                 else:
-                    ints_chunks = np.split(ints, n_contacts_starts)
-                    floats_chunks = np.split(floats, n_contacts_starts)
-                ints_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in ints_chunks)
+                    iout_chunks = np.split(iout, n_contacts_starts)
+                    fout_chunks = np.split(fout, n_contacts_starts)
+                iout_chunks = ((out[..., 0], out[..., 1], out[..., 2], out[..., 3]) for out in iout_chunks)
                 if has_torque:
-                    floats_chunks = (
+                    fout_chunks = (
                         (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10], out[..., 10:13])
-                        for out in floats_chunks
+                        for out in fout_chunks
                     )
                 else:
-                    floats_chunks = (
-                        (out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in floats_chunks
-                    )
-                values = (*zip(*ints_chunks), *zip(*floats_chunks))
+                    fout_chunks = ((out[..., 0], out[..., 1:4], out[..., 4:7], out[..., 7:10]) for out in fout_chunks)
+                values = (*zip(*iout_chunks), *zip(*fout_chunks))
             else:
-                ints_chunks = (ints[..., 0], ints[..., 1], ints[..., 2], ints[..., 3])
-                floats_chunks = (floats[..., 0], floats[..., 1:4], floats[..., 4:7], floats[..., 7:10])
+                iout_chunks = (iout[..., 0], iout[..., 1], iout[..., 2], iout[..., 3])
+                fout_chunks = (fout[..., 0], fout[..., 1:4], fout[..., 4:7], fout[..., 7:10])
                 if has_torque:
-                    floats_chunks = (*floats_chunks, floats[..., 10:13])
+                    fout_chunks = (*fout_chunks, fout[..., 10:13])
                 if n_envs == 1:
-                    values = [(value,) for value in (*ints_chunks, *floats_chunks)]
+                    values = [(value,) for value in (*iout_chunks, *fout_chunks)]
                 else:
                     if to_torch:
-                        ints_chunks = (torch.split(out, n_contacts) for out in ints_chunks)
-                        floats_chunks = (torch.split(out, n_contacts) for out in floats_chunks)
+                        iout_chunks = (torch.split(out, n_contacts) for out in iout_chunks)
+                        fout_chunks = (torch.split(out, n_contacts) for out in fout_chunks)
                     else:
-                        ints_chunks = (np.split(out, n_contacts_starts) for out in ints_chunks)
-                        floats_chunks = (np.split(out, n_contacts_starts) for out in floats_chunks)
-                    values = (*ints_chunks, *floats_chunks)
+                        iout_chunks = (np.split(out, n_contacts_starts) for out in iout_chunks)
+                        fout_chunks = (np.split(out, n_contacts_starts) for out in fout_chunks)
+                    values = (*iout_chunks, *fout_chunks)
 
         names = ("link_a", "link_b", "geom_a", "geom_b", "penetration", "position", "normal", "force")
         if has_torque:
