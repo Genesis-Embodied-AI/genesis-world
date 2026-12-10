@@ -112,31 +112,29 @@ class Particle(_FrozenOptions):
     stiffness: PositiveFloat = 2e2
 
 
-def resolve_patch_positions(patch: "Patch", parts_data: np.ndarray, *match_args: Any) -> np.ndarray:
-    """Return the parts of an entity that the selection of a patch holds, for selectors matching on per-part data.
+def resolve_patch_positions(patch: "Patch", parts_pos: np.ndarray) -> np.ndarray:
+    """Return the parts of an entity that the selection of a patch holds, for selectors matching on positions.
 
-    Each selector resolves among the parts the selectors before it hold, through its ``match`` given the rows of
-    'parts_data' of those parts followed by 'match_args', such as ``gs.indices.Vertex`` and ``gs.indices.Particle``.
+    Each selector resolves among the parts the selectors before it hold, through its ``match`` given the positions of
+    those parts, such as ``gs.indices.Vertex`` and ``gs.indices.Particle``.
 
     Parameters
     ----------
     patch : Patch
         The patch.
-    parts_data : np.ndarray
-        The data each selector matches on, one row per part of the entity.
-    match_args : Any
-        The other arguments of ``match``.
+    parts_pos : np.ndarray
+        The position of each part of the entity, one row per part.
 
     Returns
     -------
     parts_idx : np.ndarray
         The indices of the parts the selection holds, in their order.
     """
-    parts_idx = np.arange(len(parts_data))
+    parts_idx = np.arange(len(parts_pos))
     for selector in patch.selectors:
         if parts_idx.size == 0:
             break
-        parts_idx = parts_idx[selector.match(parts_data[parts_idx], *match_args)]
+        parts_idx = parts_idx[selector.match(parts_pos[parts_idx])]
     return parts_idx
 
 

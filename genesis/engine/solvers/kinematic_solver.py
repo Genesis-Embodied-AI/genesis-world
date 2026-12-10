@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, ClassVar
 import numpy as np
 import torch
 
+import igl
+
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.entities.rigid_entity import DroneEntity, KinematicEntity, RigidGeom, RigidJoint, RigidVisGeom
@@ -1018,6 +1020,33 @@ class KinematicSolver(Solver):
             for link in links
         ]
         return links_geoms_mesh
+
+    def get_links_neutral_signed_distance(self, links: Sequence[KinematicLink], points: np.ndarray) -> np.ndarray:
+        """Return the signed distance of points to the collision geoms of links at the neutral configuration.
+
+        The distance to a link is the one to its nearest collision geom, negative inside the geom (see
+        ``get_links_neutral_geometry``). It reads the entities as they are added, so it works before the scene builds.
+
+        Parameters
+        ----------
+        links : Sequence[KinematicLink]
+            The links, of the entities of this solver.
+        points : np.ndarray
+            The points, in world coordinates, one row per point.
+
+        Returns
+        -------
+        links_dist : np.ndarray
+            The distance of each point to each link, one row per link, infinite to a link holding no collision geom.
+        """
+        return np.stack(
+            [
+                np.min([igl.signed_distance(points, verts, faces)[0] for verts, faces in geoms_mesh], axis=0)
+                if geoms_mesh
+                else np.full(len(points), np.inf)
+                for geoms_mesh in self.get_links_neutral_geometry(links)
+            ]
+        )
 
     def get_links_pos(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
