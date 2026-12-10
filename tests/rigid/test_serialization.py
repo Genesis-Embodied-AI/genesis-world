@@ -524,8 +524,8 @@ def test_export_and_load(
         "visual vertices" not in left_out and "dynamic textures" not in left_out and "light(s) changed" not in left_out
     )
 
-    # Particle and finite element entities, and the rigid entities they attach to, need substeps far below the time step of the rigid scene, so they
-    # stand in a scene of their own
+    # Particle and finite element entities, and the rigid entities they attach to, need substeps far below the time
+    # step of the rigid scene, so they stand in a scene of their own
     deformable_scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=2e-3,
