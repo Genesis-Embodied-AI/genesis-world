@@ -273,7 +273,7 @@ def kernel_accumulate_constraint_solver_grads(
 #   equality     : seed counter at 0
 #   frictionloss : seed counter at ne
 #   contact      : i_row = nef + i_c_ * rows_per_contact + i_row_, with i_c_ the logical (sorted) contact index
-#   joint-limit  : seed counter at nef (+ rows_per_contact * n_contacts if collision on)
+#   joint-limit  : seed counter at nef (+ rows_per_contact * n_contacts when collision is on)
 # ---------------------------------------------------------------------------
 @qd.kernel(fastcache=True)
 def kernel_manual_add_joint_limit_constraints_bw(
