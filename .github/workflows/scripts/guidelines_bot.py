@@ -159,11 +159,21 @@ VIOLATIONS = {
 
 
 class Verdict(NamedTuple):
-    outcome: Outcome
+    kind: str
+    """'issue' or 'pr', the key of VIOLATIONS."""
     violations: list[str]
-    """Ids of the violations found, keys of VIOLATIONS."""
+    """Ids of the violations found, keys of VIOLATIONS[kind]."""
     has_coding_violations: bool
     """Whether the added lines of a pull request break the coding guidelines in more places than go unreported."""
+
+    @property
+    def outcome(self):
+        severities = {VIOLATIONS[self.kind][v].severity for v in self.violations}
+        if Severity.SEVERE in severities or Severity.FIXABLE in severities:
+            return Outcome.CLOSE
+        if self.violations or self.has_coding_violations:
+            return Outcome.NEEDS_CHANGES
+        return Outcome.PASS
 
 
 def gh(*args, input=None):
@@ -171,6 +181,9 @@ def gh(*args, input=None):
 
 
 def gh_json(*args):
+    # Under --paginate, gh prints one JSON array per page, which --slurp wraps into an outer array.
+    if "--paginate" in args:
+        return [entry for page in json.loads(gh(*args, "--slurp")) for entry in page]
     return json.loads(gh(*args))
 
 
@@ -242,6 +255,7 @@ def item_context(repo, number, kind):
                 "opened_by_pr_author": issue["user"]["login"] == author,
                 "state": issue["state"],
                 "state_reason": issue["state_reason"],
+                "is_closed_by_guidelines_bot": (issue["closed_by"] or {}).get("login") == bot_login(),
                 "is_pull_request": "pull_request" in issue,
                 "body": issue["body"],
                 "pr_author_comments": [c["body"] for c in issue_comments if c["user"]["login"] == author],
@@ -305,23 +319,22 @@ def review(repo, number, kind):
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
         if not issues and "pr_no_issue" not in violations:
             violations.append("pr_no_issue")
-        if issues and all(issue["state_reason"] == "not_planned" for issue in issues):
+        # The bot closes as not planned too, for violations its author can fix, which is no decision of a maintainer.
+        if issues and all(i["state_reason"] == "not_planned" and not i["is_closed_by_guidelines_bot"] for i in issues):
             violations.append("pr_issue_not_planned")
     coding_violations = output["high_confidence_coding_guidelines_violations"]
     has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
-    severities = {VIOLATIONS[kind][v].severity for v in violations}
-    if Severity.SEVERE in severities or Severity.FIXABLE in severities:
-        outcome = Outcome.CLOSE
-    elif violations or has_coding_violations:
-        outcome = Outcome.NEEDS_CHANGES
-    else:
-        outcome = Outcome.PASS
-    return Verdict(outcome, violations, has_coding_violations), usage
+    return Verdict(kind, violations, has_coding_violations), usage
 
 
-def render(kind, verdict, is_reopened):
+def render(verdict, is_reopened):
+    kind = verdict.kind
     noun = "pull request" if kind == "pr" else "issue"
-    reopened = [f"Reopened this {noun}, since the violations have been addressed.", ""] if is_reopened else []
+    reopened = []
+    if is_reopened:
+        # A minor violation left is listed below, so the line names only the violations that closed the item.
+        reason = "have" if verdict.outcome == Outcome.PASS else "that closed it have"
+        reopened = [f"Reopened this {noun}, since the violations {reason} been addressed.", ""]
     if verdict.outcome == Outcome.PASS:
         return "\n".join([f"{MARKER} -->", *reopened, "Thank you for your contribution!"])
     # A close lists only the violations that close the item, since a minor one never does.
@@ -359,9 +372,13 @@ def bot_comment(repo, number):
     return next((c for c in comments if c["user"]["login"] == bot_login() and c["body"].startswith(MARKER)), None)
 
 
-def apply(repo, number, kind, verdict, is_closed):
+def apply(repo, number, verdict, is_closed):
     is_reopened = is_closed and verdict.outcome != Outcome.CLOSE
-    body = render(kind, verdict, is_reopened)
+    # GitHub refuses to reopen a pull request whose branch was deleted or force-pushed while it was closed, so the
+    # item is reopened before its comment says so.
+    if is_reopened:
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
+    body = render(verdict, is_reopened)
     comment = bot_comment(repo, number)
     if comment is not None:
         gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{comment['id']}", "-F", "body=@-", input=body)
@@ -384,8 +401,6 @@ def apply(repo, number, kind, verdict, is_closed):
             "-f",
             "state_reason=not_planned",
         )
-    if is_reopened:
-        gh("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=open")
 
 
 def is_overridden(repo, number):
@@ -428,9 +443,9 @@ def review_item(repo, number, include_collaborators, dry_run):
     verdict, usage = review(repo, number, kind)
     print(f"#{number} ({kind}): {verdict}, {usage}")
     if dry_run:
-        print(render(kind, verdict, is_closed and verdict.outcome != Outcome.CLOSE))
+        print(render(verdict, is_closed and verdict.outcome != Outcome.CLOSE))
         return
-    apply(repo, number, kind, verdict, is_closed)
+    apply(repo, number, verdict, is_closed)
 
 
 def main():
