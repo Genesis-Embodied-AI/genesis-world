@@ -24,7 +24,7 @@ Every addition is a cost before it is a benefit: a new algorithm adds maintenanc
 
 ## 2. Naming conventions
 
-Consistent naming is one of the most heavily enforced aspects of Genesis reviews. The scheme below applies everywhere, including throwaway debug and instrumentation code: a cryptic one-off local like `wt` (for `is_watertight`) will be flagged even in a script you plan to delete.
+Consistent naming is one of the most heavily enforced aspects of Genesis reviews. Two principles guide every rule below: be concise whenever no confusion is possible in context (dropping or shortening qualifiers where the scope already supplies them), and always use the same terminology and naming convention for the same concept across different solvers. The scheme applies everywhere, including throwaway debug and instrumentation code: a cryptic one-off local like `wt` (for `is_watertight`) will be flagged even in a script you plan to delete.
 
 ### 2.1 General rules
 
