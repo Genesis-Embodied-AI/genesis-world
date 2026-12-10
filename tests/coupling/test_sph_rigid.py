@@ -10,8 +10,8 @@ from genesis.utils.misc import qd_to_numpy
 from ..utils.assertions import assert_allclose, assert_equal
 
 
-# On CPU, the host shares the memory of the state of the liquid, which the other backends copy to it. The particles of
-# every environment are written at once, as a single row without parallel environments.
+# On CPU the host reads the state of the liquid through shared memory, which the other backends copy. Without parallel
+# environments, the activity of the particles is a single row, which the coupler selects before writing it.
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
