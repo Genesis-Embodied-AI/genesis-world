@@ -1494,9 +1494,9 @@ def func_num_discrete_geom_vertices(i_g: int, dyn_info: DynInfo):
     """
     Count the number of discrete vertices in the geometry.
     """
-    vert_start = dyn_info.geoms.vert_start[i_g]
-    vert_end = dyn_info.geoms.vert_end[i_g]
-    count = vert_end - vert_start
+    i_v_start = dyn_info.geoms.vert_start[i_g]
+    i_v_end = dyn_info.geoms.vert_end[i_g]
+    count = i_v_end - i_v_start
     return count
 
 
@@ -1523,8 +1523,8 @@ def func_get_discrete_geom_vertex(
             dt=gs.qd_float,
         )
     elif geom_type == gs.GEOM_TYPE.MESH:
-        vert_start = dyn_info.geoms.vert_start[i_g]
-        v_ = dyn_info.verts.init_pos[vert_start + i_v]
+        i_v_start = dyn_info.geoms.vert_start[i_g]
+        v_ = dyn_info.verts.init_pos[i_v_start + i_v]
 
     # Transform the vertex position to the world frame using thread-local pos/quat
     v = gu.qd_transform_by_trans_quat(v_, pos, quat)

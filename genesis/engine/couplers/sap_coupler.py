@@ -571,8 +571,8 @@ class SAPInfo(Data, kind=DataKind.CONSTANT):
     handlers_slot_start: qd.Tensor = field(int, shape=(CONSTRAINT_HANDLERS + 1,))
     n_vertex_chunks: qd.Tensor = field(int, shape=())
     n_element_chunks: qd.Tensor = field(int, shape=())
-    n_env_fem_entries: qd.Tensor = field(int, shape=())
-    n_env_link_entries: qd.Tensor = field(int, shape=())
+    max_env_fem_entries: qd.Tensor = field(int, shape=())
+    max_env_link_entries: qd.Tensor = field(int, shape=())
     # Bits where the handler then the environment start in a constraint key (see kernel_order_constraints)
     constraints_key_shift: qd.Tensor = field(int, shape=())
     constraints_env_shift: qd.Tensor = field(int, shape=())
@@ -940,9 +940,9 @@ class ContactIncidence(NamedTuple):
     starts: qd.Tensor
     entries: qd.Tensor
     # Capacity of the lists of an environment
-    n_env_entries: qd.Tensor
+    max_env_entries: qd.Tensor
     # Most entries of a contact, its corners at the FEM vertices or its sides on the rigid links
-    n_entries_max: int
+    max_entries: int
     is_fem: bool
 
 
@@ -1524,14 +1524,14 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # The chunks of the sorted constraints of each environment
         n_units = self.n_envs_ * math.ceil(n_slots // self.n_envs_ / CHUNK_SIZE) if n_slots >= self.n_envs_ else 1
         # The contacts of each FEM vertex and rigid link, each environment owning the capacity of its contacts
-        n_env_fem_entries = sum(
+        max_env_fem_entries = sum(
             [handler.max_constraints // self.n_envs_ * handler.n_fem_corners for handler in self.handlers.constraints]
         )
-        n_env_link_entries = sum(
+        max_env_link_entries = sum(
             [handler.max_constraints // self.n_envs_ * handler.n_rigid_sides for handler in self.handlers.constraints]
         )
         # A contact moves rigid dofs only when the rigid solver holds any, a link without dofs being fixed
-        has_link_constraints = n_env_link_entries > 0 and self.rigid_solver.n_dofs > 0
+        has_link_constraints = max_env_link_entries > 0 and self.rigid_solver.n_dofs > 0
         # The most dofs a link and its ancestors hold, which bounds the kinematic chain of a contact. A CPU thread keeps
         # the chains in a scratch of its own, sized by it. A GPU thread keeps them in registers up to the largest size
         # of CHAIN_DOFS_SIZES, snapped up to a size of it (the largest outside performance mode, whose kernels serve
@@ -1614,8 +1614,8 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             constraint_slots=n_slots,
             constraint_units=n_units,
             constraint_sort_slots=sort_scratch_slots(n_slots, constraints_sort_log256) if is_device_sort else 0,
-            fem_incidence=self.n_envs_ * n_env_fem_entries,
-            link_incidence=self.n_envs_ * n_env_link_entries,
+            fem_incidence=self.n_envs_ * max_env_fem_entries,
+            link_incidence=self.n_envs_ * max_env_link_entries,
             link_wrench_shares=n_links * n_link_wrench_shares,
             sap_env_contacts=sum([handler.max_contact_pairs // self.n_envs_ for handler in self.handlers.contacts]),
             chain_slots=qd.cfg.cpu_max_num_threads * 2 * n_chain_dofs_max,
@@ -1627,8 +1627,8 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 sap_info=dict(
                     n_vertex_chunks=n_vertex_chunks,
                     n_element_chunks=n_element_chunks,
-                    n_env_fem_entries=n_env_fem_entries,
-                    n_env_link_entries=n_env_link_entries,
+                    max_env_fem_entries=max_env_fem_entries,
+                    max_env_link_entries=max_env_link_entries,
                     constraints_key_shift=key_bits,
                     constraints_env_shift=key_bits + handler_bits,
                     n_rigid_trees=n_rigid_trees,
@@ -1729,7 +1729,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             has_rigid=self.rigid_solver.is_active and self.rigid_solver.n_dofs > 0,
             has_link_equalities=self._has_link_equalities,
             has_joint_equalities=self._has_joint_equalities,
-            has_fem_contacts=n_env_fem_entries > 0,
+            has_fem_contacts=max_env_fem_entries > 0,
             has_link_constraints=has_link_constraints,
             enable_lagged_friction=self._enable_lagged_friction,
             batch_links_info=self.rigid_solver.options.batch_links_info,
@@ -2246,8 +2246,8 @@ def kernel_order_constraints(
     # The FEM vertices a contact acts on at most, the corners of its two tets, and the links, its two sides. An entry of
     # the lists of the contacts of each vertex and link packs the slot of the contact with its corner or its side, which
     # spares the gathers a lookup of the slot of each sorted constraint.
-    N_CORNERS_MAX = qd.static(8)
-    N_SIDES_MAX = qd.static(2)
+    MAX_CORNERS = qd.static(8)
+    MAX_SIDES = qd.static(2)
     # The items of a chunk of the sorted constraints (see CHUNK_SIZE)
     CHUNK_DIM = qd.static(32)
     N_HANDLERS = qd.static(len(constraint_handlers))
@@ -2258,8 +2258,8 @@ def kernel_order_constraints(
             ContactIncidence(
                 sap_state.constraint_order.fem_incidence_start,
                 sap_state.constraint_order.fem_incidence,
-                sap_info.n_env_fem_entries,
-                n_entries_max=N_CORNERS_MAX,
+                sap_info.max_env_fem_entries,
+                max_entries=MAX_CORNERS,
                 is_fem=True,
             ),
         )
@@ -2268,8 +2268,8 @@ def kernel_order_constraints(
             ContactIncidence(
                 sap_state.constraint_order.link_incidence_start,
                 sap_state.constraint_order.link_incidence,
-                sap_info.n_env_link_entries,
-                n_entries_max=N_SIDES_MAX,
+                sap_info.max_env_link_entries,
+                max_entries=MAX_SIDES,
                 is_fem=False,
             ),
         )
@@ -2329,7 +2329,7 @@ def kernel_order_constraints(
                 )
                 sap_state.constraint_order.order[i_s] = sap_info.handlers_slot_start[i_h] + i_con
                 for incidence in qd.static(INCIDENCES):
-                    for i_entry_ in range(incidence.n_entries_max):
+                    for i_entry_ in range(incidence.max_entries):
                         i_x = func_contact_target(i_con, i_entry_, fem_info, handler, is_fem=incidence.is_fem)
                         if i_x >= 0:
                             qd.atomic_add(incidence.starts[i_x + 1, i_b], 1)
@@ -2365,7 +2365,7 @@ def kernel_order_constraints(
         i_b = i_t // N_LANES
         for incidence in qd.static(INCIDENCES):
             n_targets = incidence.starts.shape[0] - 1
-            i_n = i_b * incidence.n_env_entries[None]
+            i_n = i_b * incidence.max_env_entries[None]
             if i_lane == 0:
                 incidence.starts[0, i_b] = i_n
             for i_chunk_ in range((n_targets + N_LANES - 1) // N_LANES):
@@ -2390,19 +2390,19 @@ def kernel_order_constraints(
         i_s_start = sap_state.constraint_order.envs_constraint_start[i_b]
         n_env_constraints = sap_state.constraint_order.envs_constraint_start[i_b + 1] - i_s_start
         for incidence in qd.static(INCIDENCES):
-            N_ENTRIES_MAX = qd.static(incidence.n_entries_max)
-            for i_chunk_ in range((n_env_constraints * N_ENTRIES_MAX + N_LANES - 1) // N_LANES):
+            MAX_ENTRIES = qd.static(incidence.max_entries)
+            for i_chunk_ in range((n_env_constraints * MAX_ENTRIES + N_LANES - 1) // N_LANES):
                 i_flat = i_chunk_ * N_LANES + i_lane
-                i_s = i_s_start + i_flat // N_ENTRIES_MAX
+                i_s = i_s_start + i_flat // MAX_ENTRIES
                 i_x = -1
                 i_q = -1
-                if i_flat < n_env_constraints * N_ENTRIES_MAX:
+                if i_flat < n_env_constraints * MAX_ENTRIES:
                     i_q = sap_state.constraint_order.order[i_s]
                     for i_h, handler in qd.static(enumerate(constraint_handlers)):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
                             i_con = i_q - sap_info.handlers_slot_start[i_h]
                             i_x = func_contact_target(
-                                i_con, i_flat % N_ENTRIES_MAX, fem_info, handler, is_fem=incidence.is_fem
+                                i_con, i_flat % MAX_ENTRIES, fem_info, handler, is_fem=incidence.is_fem
                             )
                 i_rank = 0
                 i_lane_first = i_lane
@@ -2422,7 +2422,7 @@ def kernel_order_constraints(
                 if qd.static(N_LANES > 1):
                     i_n = su.qd_block_shuffle(i_n, i_lane_first)
                 if i_x >= 0:
-                    incidence.entries[i_n + i_rank] = i_q * N_ENTRIES_MAX + i_flat % N_ENTRIES_MAX
+                    incidence.entries[i_n + i_rank] = i_q * MAX_ENTRIES + i_flat % MAX_ENTRIES
 
 
 @qd.func
@@ -2996,7 +2996,7 @@ def func_gather_fem_vertex(
     """
     # The corners an entry packs (see kernel_order_constraints), and the lanes of a GPU subgroup tile that gather
     # together the element corners and the contacts of a vertex.
-    N_CORNERS_MAX = qd.static(8)
+    MAX_CORNERS = qd.static(8)
     LOG2_GATHER_LANES = qd.static(3)
     N_LANES = qd.static(2**LOG2_GATHER_LANES if sap_config.enable_cooperative_kernels else 1)
     n_vertices = sap_state.fem_vertices.v.shape[0]
@@ -3024,8 +3024,8 @@ def func_gather_fem_vertex(
                 elastic = elastic + sap_state.fem_corner_forces[i_corner_start + i_item_, i_b]
             elif i_item_ < n_corners + n_contacts:
                 i_entry = sap_state.constraint_order.fem_incidence[i_n_start + i_item_ - n_corners]
-                i_q = i_entry // N_CORNERS_MAX
-                i_corner = i_entry % N_CORNERS_MAX
+                i_q = i_entry // MAX_CORNERS
+                i_corner = i_entry % MAX_CORNERS
                 for i_h, handler in qd.static(enumerate(constraint_handlers)):
                     if qd.static(handler.n_fem_corners > 0):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
@@ -3085,7 +3085,7 @@ def func_compute_link_wrench(
     to the spatial velocity of the link, which precondition the rigid dofs (see func_invert_rigid_hessian).
     """
     # The sides an entry packs (see kernel_order_constraints)
-    N_SIDES_MAX = qd.static(2)
+    MAX_SIDES = qd.static(2)
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     N_SHARES = qd.static(2 if sap_config.enable_cooperative_kernels else 1)
     n_links = sap_state.constraint_order.links_wrench_force.shape[0] // N_SHARES
@@ -3102,8 +3102,8 @@ def func_compute_link_wrench(
             i_n = i_n_start + (i_chunk_ * N_SHARES + i_w) * N_LANES + i_lane
             if i_n < i_n_end:
                 i_entry = sap_state.constraint_order.link_incidence[i_n]
-                i_q = i_entry // N_SIDES_MAX
-                i_side = i_entry % N_SIDES_MAX
+                i_q = i_entry // MAX_SIDES
+                i_side = i_entry % MAX_SIDES
                 for i_h, handler in qd.static(enumerate(constraint_handlers)):
                     if qd.static(handler.n_rigid_sides > 0):
                         if sap_info.handlers_slot_start[i_h] <= i_q and i_q < sap_info.handlers_slot_start[i_h + 1]:
@@ -5340,9 +5340,9 @@ class JointEqualityHandler(RBC):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
             i_dof1 = self.joint_equalities.constraints.i_dof1[i_con]
             i_dof2 = self.joint_equalities.constraints.i_dof2[i_con]
-            entity_dof_end = entities_info.dof_end[i_e]
+            i_d_end = entities_info.dof_end[i_e]
             for i_d_ in range(entities_info.n_dofs[i_e]):
-                i_d = entity_dof_end - i_d_ - 1
+                i_d = i_d_end - i_d_ - 1
                 # The transposed Jacobian of the constraint, 1 at its first dof and jac_dof2 at its second
                 jt = gs.qd_float(0.0)
                 if i_d == i_dof1:
@@ -5350,7 +5350,7 @@ class JointEqualityHandler(RBC):
                 if i_d == i_dof2:
                     jt = self.joint_equalities.constraints.jac_dof2[i_con]
                 self.joint_equalities.M_inv_Jt[i_con, i_d] = jt
-                for j_d in range(i_d + 1, entity_dof_end):
+                for j_d in range(i_d + 1, i_d_end):
                     self.joint_equalities.M_inv_Jt[i_con, i_d] = (
                         self.joint_equalities.M_inv_Jt[i_con, i_d]
                         - rigid_info.mass_mat_L[j_d, i_d, i_b] * self.joint_equalities.M_inv_Jt[i_con, j_d]
@@ -5362,10 +5362,10 @@ class JointEqualityHandler(RBC):
             )
         for i_con, i_e in qd.ndrange(self.func_n_constraints_total(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.batch_idx[i_con]
-            entity_dof_start = entities_info.dof_start[i_e]
-            entity_dof_end = entities_info.dof_end[i_e]
-            for i_d in range(entity_dof_start, entity_dof_end):
-                for j_d in range(entity_dof_start, i_d):
+            i_d_start = entities_info.dof_start[i_e]
+            i_d_end = entities_info.dof_end[i_e]
+            for i_d in range(i_d_start, i_d_end):
+                for j_d in range(i_d_start, i_d):
                     self.joint_equalities.M_inv_Jt[i_con, i_d] = (
                         self.joint_equalities.M_inv_Jt[i_con, i_d]
                         - rigid_info.mass_mat_L[i_d, j_d, i_b] * self.joint_equalities.M_inv_Jt[i_con, j_d]

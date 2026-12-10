@@ -285,24 +285,24 @@ def func_hibernate_island_if_settled(
     thread of its env, after the solve wrote the forces the sleepers keep reporting.
     """
     if constraint_state.island.is_hibernated[i_island, i_b] == 0:
-        link_ref_n = constraint_state.island.link_slices.n[i_island, i_b]
-        link_ref_start = constraint_state.island.link_slices.start[i_island, i_b]
+        n_links = constraint_state.island.link_slices.n[i_island, i_b]
+        i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
         # The walk stops at the first unsettled link: a moving island costs one read per step
-        is_settled = link_ref_n > 0
-        for i_link_ref_offset_ in range(link_ref_n):
-            i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
+        is_settled = n_links > 0
+        for i_l_ in range(n_links):
+            i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
             if dyn_state.links.awake_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
                 is_settled = False
                 break
         if is_settled:
-            i_l_prev = constraint_state.island.link_id[link_ref_start + link_ref_n - 1, i_b]
-            for i_link_ref_offset_ in range(link_ref_n):
-                i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
+            i_l_prev = constraint_state.island.link_id[i_l_start + n_links - 1, i_b]
+            for i_l_ in range(n_links):
+                i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
                 constraint_state.island.hibernated_next_link[i_l_prev, i_b] = i_l
                 i_l_prev = i_l
-            for i_link_ref_offset_ in range(link_ref_n):
-                i_l = constraint_state.island.link_id[link_ref_start + i_link_ref_offset_, i_b]
+            for i_l_ in range(n_links):
+                i_l = constraint_state.island.link_id[i_l_start + i_l_, i_b]
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 i_e = dyn_info.links.entity_idx[I_l]
                 are_all_links_hibernated = True
@@ -1000,7 +1000,7 @@ def kernel_wakeup_coupled_links(
 @qd.func
 def func_apply_link_external_wrench(
     i_l: int,
-    env_idx: int,
+    i_b: int,
     pos: qd.types.vector(3),
     force: qd.types.vector(3),
     torque: qd.types.vector(3),
@@ -1014,31 +1014,31 @@ def func_apply_link_external_wrench(
     arm = qd.Vector.zero(gs.qd_float, 3)
     if qd.static(ref == gs.link_ref_frame.link_COM):
         if qd.static(local):
-            i_quat = dyn_state.links.i_quat[i_l, env_idx]
+            i_quat = dyn_state.links.i_quat[i_l, i_b]
             force = gu.qd_transform_by_quat(force, i_quat)
             torque = gu.qd_transform_by_quat(torque, i_quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, i_quat)
-        arm = dyn_state.links.i_pos[i_l, env_idx]
+        arm = dyn_state.links.i_pos[i_l, i_b]
     if qd.static(ref == gs.link_ref_frame.link_origin):
         if qd.static(local):
-            quat = dyn_state.links.quat[i_l, env_idx]
+            quat = dyn_state.links.quat[i_l, i_b]
             force = gu.qd_transform_by_quat(force, quat)
             torque = gu.qd_transform_by_quat(torque, quat)
             if qd.static(has_pos):
                 pos = gu.qd_transform_by_quat(pos, quat)
-        arm = dyn_state.links.pos[i_l, env_idx] - dyn_state.links.root_COM[i_l, env_idx]
+        arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
     if qd.static(has_pos):
         # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
         # world point already locates the application point and makes the reference frame irrelevant.
         if qd.static(local):
             arm = arm + pos
         else:
-            arm = pos - dyn_state.links.root_COM[i_l, env_idx]
+            arm = pos - dyn_state.links.root_COM[i_l, i_b]
 
     # The same link may come several times in one call, the wrenches then adding up
-    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, env_idx], force)
-    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, env_idx], torque + arm.cross(force))
+    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, i_b], force)
+    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, i_b], torque + arm.cross(force))
 
 
 @qd.func
@@ -1100,27 +1100,27 @@ def kernel_clear_external_force(dyn_state: DynState, rigid_config: qd.template()
 
 
 @qd.func
-def func_list_range_start(ids: qd.Tensor, lo: int, hi: int, i_b: int):
-    """First index of the ascending id list ids[lo:hi] of one env when its indices are consecutive, -1 otherwise (0 for
-    an empty range).
+def func_list_range_start(ids: qd.Tensor, i_pos_lo: int, i_pos_hi: int, i_b: int):
+    """First index of the ascending id list ids[i_pos_lo:i_pos_hi] of one env when its indices are consecutive, -1
+    otherwise (0 for an empty range).
 
     A sweep over a consecutive range indexes its items directly, see func_list_item. The constraint list ascends by
     construction, and the dof list only where dof_range_start (constraint/data.py) says so, since the CPU skyline path
     reorders it.
     """
-    start = 0
-    if hi > lo:
-        start = ids[lo, i_b]
-        if ids[hi - 1, i_b] - start + 1 != hi - lo:
-            start = -1
-    return start
+    i_item_start = 0
+    if i_pos_hi > i_pos_lo:
+        i_item_start = ids[i_pos_lo, i_b]
+        if ids[i_pos_hi - 1, i_b] - i_item_start + 1 != i_pos_hi - i_pos_lo:
+            i_item_start = -1
+    return i_item_start
 
 
 @qd.func
-def func_list_item(ids: qd.Tensor, i_pos: int, lo: int, range_start: int, i_b: int):
-    """Item at position i_pos of the id list ids[lo:...] of one env: an offset from ``range_start`` when the range is
-    consecutive (see func_list_range_start), otherwise the list entry."""
-    i_item = range_start + (i_pos - lo)
-    if range_start < 0:
+def func_list_item(ids: qd.Tensor, i_pos: int, i_pos_lo: int, i_item_start: int, i_b: int):
+    """Item at position i_pos of the id list ids[i_pos_lo:...] of one env: an offset from ``i_item_start`` when the
+    range is consecutive (see func_list_range_start), otherwise the list entry."""
+    i_item = i_item_start + (i_pos - i_pos_lo)
+    if i_item_start < 0:
         i_item = ids[i_pos, i_b]
     return i_item

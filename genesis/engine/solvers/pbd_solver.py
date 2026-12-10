@@ -806,8 +806,8 @@ def kernel_solve_collision(pbd_state: PBDState, pbd_info: PBDInfo):
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
+                    i_slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
+                    for j_p in range(i_slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + i_slot_start):
                         j_o = pbd_state.hash_grid.particles_idx[j_p, i_b]
                         is_liquid_pair = (
                             material_type_i == PBDSolver.MATERIAL.LIQUID
@@ -870,8 +870,8 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
+                    i_slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
+                    for j_p in range(i_slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + i_slot_start):
                         j_o = pbd_state.hash_grid.particles_idx[j_p, i_b]
                         r = pos_i - pbd_state.particles_reordered.pos[j_p, i_b]
                         rho += func_poly6(r.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_o]
@@ -904,8 +904,8 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
+                    i_slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
+                    for j_p in range(i_slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + i_slot_start):
                         if i_p != j_p:
                             r = pos_i - pbd_state.particles_reordered.pos[j_p, i_b]
                             lam_sum = (
@@ -940,8 +940,8 @@ def kernel_solve_viscosity(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: q
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p in range(slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + slot_start):
+                    i_slot_start = pbd_state.hash_grid.slot_start[i_s, i_b]
+                    for j_p in range(i_slot_start, pbd_state.hash_grid.slot_size[i_s, i_b] + i_slot_start):
                         pos_j = pbd_state.particles_reordered.pos[j_p, i_b]
                         v_ij = (pos_j - pbd_state.particles_reordered.ipos[j_p, i_b]) - dpos_i
                         xsph_sum += func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * v_ij
@@ -987,7 +987,7 @@ def kernel_compute_velocity(pbd_state: PBDState, pbd_info: PBDInfo):
 
 @qd.kernel(fastcache=True)
 def kernel_add_particles(
-    particle_start: int,
+    i_p_start: int,
     is_active: bool,
     material_type: int,
     mass: float,
@@ -1002,7 +1002,7 @@ def kernel_add_particles(
     pbd_info: PBDInfo,
 ):
     for i_p_ in range(particles.shape[0]):
-        i_p = i_p_ + particle_start
+        i_p = i_p_ + i_p_start
         pbd_info.particles.pos_rest[i_p] = qd.Vector([particles[i_p_, 0], particles[i_p_, 1], particles[i_p_, 2]])
         pbd_info.particles.material_type[i_p] = material_type
         pbd_info.particles.mass[i_p] = mass
@@ -1016,7 +1016,7 @@ def kernel_add_particles(
     for i_p_, i_b in qd.ndrange(
         particles.shape[0], pbd_state.particles.pos.shape[1], axes=qd.static(eoa(pbd_state.particles.pos))
     ):
-        i_p = i_p_ + particle_start
+        i_p = i_p_ + i_p_start
         pbd_state.particles.pos[i_p, i_b] = qd.Vector([particles[i_p_, 0], particles[i_p_, 1], particles[i_p_, 2]])
         pbd_state.particles.vel[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
         pbd_state.particles.dpos[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -1026,8 +1026,8 @@ def kernel_add_particles(
 
 @qd.kernel(fastcache=True)
 def kernel_add_edges(
-    edge_start: int,
-    particle_start: int,
+    i_e_start: int,
+    i_p_start: int,
     stretch_compliance: float,
     stretch_relaxation: float,
     edges: qd.types.ndarray(),
@@ -1035,17 +1035,17 @@ def kernel_add_edges(
     pbd_info: PBDInfo,
 ):
     for i_e_ in range(edges.shape[0]):
-        i_e = i_e_ + edge_start
+        i_e = i_e_ + i_e_start
         pbd_info.edges.stretch_compliance[i_e] = stretch_compliance
         pbd_info.edges.stretch_relaxation[i_e] = stretch_relaxation
         pbd_info.edges.len_rest[i_e] = edges_len_rest[i_e_]
-        pbd_info.edges.particles_idx[i_e] = qd.Vector([edges[i_e_, 0], edges[i_e_, 1]]) + particle_start
+        pbd_info.edges.particles_idx[i_e] = qd.Vector([edges[i_e_, 0], edges[i_e_, 1]]) + i_p_start
 
 
 @qd.kernel(fastcache=True)
 def kernel_add_inner_edges(
-    inner_edge_start: int,
-    particle_start: int,
+    i_ie_start: int,
+    i_p_start: int,
     bending_compliance: float,
     bending_relaxation: float,
     inner_edges: qd.types.ndarray(),
@@ -1053,19 +1053,19 @@ def kernel_add_inner_edges(
     pbd_info: PBDInfo,
 ):
     for i_ie_ in range(inner_edges.shape[0]):
-        i_ie = i_ie_ + inner_edge_start
+        i_ie = i_ie_ + i_ie_start
         pbd_info.inner_edges.bending_compliance[i_ie] = bending_compliance
         pbd_info.inner_edges.bending_relaxation[i_ie] = bending_relaxation
         pbd_info.inner_edges.len_rest[i_ie] = inner_edges_len_rest[i_ie_]
         pbd_info.inner_edges.particles_idx[i_ie] = (
-            qd.Vector([inner_edges[i_ie_, k] for k in qd.static(range(4))]) + particle_start
+            qd.Vector([inner_edges[i_ie_, k] for k in qd.static(range(4))]) + i_p_start
         )
 
 
 @qd.kernel(fastcache=True)
 def kernel_add_elems(
-    elem_start: int,
-    particle_start: int,
+    i_el_start: int,
+    i_p_start: int,
     volume_compliance: float,
     volume_relaxation: float,
     elems: qd.types.ndarray(),
@@ -1073,11 +1073,11 @@ def kernel_add_elems(
     pbd_info: PBDInfo,
 ):
     for i_el_ in range(elems.shape[0]):
-        i_el = i_el_ + elem_start
+        i_el = i_el_ + i_el_start
         pbd_info.elems.volume_compliance[i_el] = volume_compliance
         pbd_info.elems.volume_relaxation[i_el] = volume_relaxation
         pbd_info.elems.vol_rest[i_el] = elems_vol_rest[i_el_]
-        pbd_info.elems.particles_idx[i_el] = qd.Vector([elems[i_el_, k] for k in qd.static(range(4))]) + particle_start
+        pbd_info.elems.particles_idx[i_el] = qd.Vector([elems[i_el_, k] for k in qd.static(range(4))]) + i_p_start
 
 
 @qd.kernel(fastcache=True)

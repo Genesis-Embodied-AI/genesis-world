@@ -323,16 +323,16 @@ def func_epa_horizon(i_b: int, i_f_nearest: int, i_w: int, gjk_state: GJKState, 
             # The order is important to form a closed loop.
             for j_e_ in range(0 if is_first else 1, 3):
                 j_e = (i_e + j_e_) % 3
-                adj_face_idx = gjk_state.polytope_faces.adj_idx[i_f, i_b][j_e]
-                adj_face_is_deleted = gjk_state.polytope_faces.map_idx[adj_face_idx, i_b] == -2
+                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f, i_b][j_e]
+                adj_face_is_deleted = gjk_state.polytope_faces.map_idx[i_f_adj, i_b] == -2
                 if not adj_face_is_deleted:
                     # Get the related edge id from the adjacent face. Since adjacent faces have different
                     # orientations, we need to use the ending vertex of the edge.
-                    start_vert_idx = gjk_state.polytope_faces.verts_idx[i_f, i_b][(j_e + 1) % 3]
-                    adj_edge_idx = func_get_edge_idx(i_b, adj_face_idx, start_vert_idx, gjk_state)
+                    i_v_start = gjk_state.polytope_faces.verts_idx[i_f, i_b][(j_e + 1) % 3]
+                    i_e_adj = func_get_edge_idx(i_b, i_f_adj, i_v_start, gjk_state)
 
-                    gjk_state.polytope_horizon_stack.face_idx[top, i_b] = adj_face_idx
-                    gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = adj_edge_idx
+                    gjk_state.polytope_horizon_stack.face_idx[top, i_b] = i_f_adj
+                    gjk_state.polytope_horizon_stack.edge_idx[top, i_b] = i_e_adj
                     top += 1
         else:
             # If not visible, add the edge to the horizon.
@@ -381,13 +381,13 @@ def func_delete_face_from_polytope(i_b: int, i_f: int, gjk_state: GJKState):
     """
     Delete the face from the polytope.
     """
-    face_map_idx = gjk_state.polytope_faces.map_idx[i_f, i_b]
-    if face_map_idx >= 0:
-        last_face_idx = gjk_state.polytope_faces_map[gjk_state.polytope.nfaces_map[i_b] - 1, i_b]
+    i_f_map = gjk_state.polytope_faces.map_idx[i_f, i_b]
+    if i_f_map >= 0:
+        i_f_last = gjk_state.polytope_faces_map[gjk_state.polytope.nfaces_map[i_b] - 1, i_b]
         # Make the map to point to the last face
-        gjk_state.polytope_faces_map[face_map_idx, i_b] = last_face_idx
+        gjk_state.polytope_faces_map[i_f_map, i_b] = i_f_last
         # Change map index of the last face
-        gjk_state.polytope_faces.map_idx[last_face_idx, i_b] = face_map_idx
+        gjk_state.polytope_faces.map_idx[i_f_last, i_b] = i_f_map
 
         # Decrease the number of faces in the polytope
         gjk_state.polytope.nfaces_map[i_b] -= 1

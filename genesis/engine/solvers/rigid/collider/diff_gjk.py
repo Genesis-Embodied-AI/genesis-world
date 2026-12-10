@@ -714,15 +714,15 @@ def func_contact_orthogonals(
     # Compute orthogonal basis mixing principal inertia axes of geometry with contact normal
     i_l = dyn_info.geoms.link_idx[i_g]
     rot = gu.qd_quat_to_R(dyn_state.links.i_quat[i_l, i_b], EPS)
-    axis_idx = gs.qd_int(0)
+    i_axis = gs.qd_int(0)
     axis_angle_max = gs.qd_float(0.0)
     for i in qd.static(range(3)):
         axis_angle = qd.abs(rot[:, i].dot(normal))
         if axis_angle > axis_angle_max:
             axis_angle_max = axis_angle
-            axis_idx = i
-    axis_idx = (axis_idx + 1) % 3
-    axis_0 = rot[:, axis_idx]
+            i_axis = i
+    i_axis = (i_axis + 1) % 3
+    axis_0 = rot[:, i_axis]
     axis_0 = (axis_0 - normal.dot(axis_0) * normal).normalized()
     axis_1 = normal.cross(axis_0)
 

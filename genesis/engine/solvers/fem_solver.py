@@ -3025,9 +3025,9 @@ def kernel_copy_next_to_curr(fem_state: FEMState):
 
 @qd.func
 def func_add_vertices_and_surfaces(
-    v_start: int,
-    el_start: int,
-    s_start: int,
+    i_v_start: int,
+    i_e_start: int,
+    i_s_start: int,
     mass: float,
     friction_mu: float,
     verts: qd.types.ndarray(),
@@ -3040,34 +3040,34 @@ def func_add_vertices_and_surfaces(
     Add the vertices of an entity at rest and its surface triangles.
 
     The vertices start with mass `mass` and friction coefficient `friction_mu`, and the triangles reference the elements
-    `tri2el` offset by `el_start`.
+    `tri2el` offset by `i_e_start`.
     """
     for i_v_, i_b in qd.ndrange(
         verts.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
     ):
-        i_v = i_v_ + v_start
+        i_v = i_v_ + i_v_start
         fem_state.vertices.pos[i_v, i_b] = qd.Vector([verts[i_v_, 0], verts[i_v_, 1], verts[i_v_, 2]])
         fem_state.vertices.vel[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
     for i_v_ in range(verts.shape[0]):
-        i_v = i_v_ + v_start
+        i_v = i_v_ + i_v_start
         fem_info.vertices.mass[i_v] = mass
         fem_info.vertices.mass_over_dt2[i_v] = 0.0
         fem_info.vertices.friction_mu[i_v] = friction_mu
 
     for i_s_ in range(tri2v.shape[0]):
-        i_s = i_s_ + s_start
+        i_s = i_s_ + i_s_start
         fem_info.surfaces.tri2v[i_s] = qd.Vector(
-            [tri2v[i_s_, i_k] + v_start for i_k in qd.static(range(3))], dt=gs.qd_int
+            [tri2v[i_s_, i_k] + i_v_start for i_k in qd.static(range(3))], dt=gs.qd_int
         )
-        fem_info.surfaces.tri2el[i_s] = tri2el[i_s_] + el_start
+        fem_info.surfaces.tri2el[i_s] = tri2el[i_s_] + i_e_start
 
 
 @qd.kernel(fastcache=True)
 def kernel_add_elements(
-    v_start: int,
-    el_start: int,
-    s_start: int,
+    i_v_start: int,
+    i_e_start: int,
+    i_s_start: int,
     model: int,
     mu: float,
     lam: float,
@@ -3084,12 +3084,12 @@ def kernel_add_elements(
 ):
     """Add the vertices, elements and surface triangles of an entity at rest, with the parameters of its material."""
     func_add_vertices_and_surfaces(
-        v_start, el_start, s_start, 0.0, friction_mu, verts, tri2v, tri2el, fem_state, fem_info
+        i_v_start, i_e_start, i_s_start, 0.0, friction_mu, verts, tri2v, tri2el, fem_state, fem_info
     )
 
     for i_e_ in range(elems.shape[0]):
-        i_e = i_e_ + el_start
-        i_vs = qd.Vector([elems[i_e_, i_k] + v_start for i_k in qd.static(range(4))], dt=gs.qd_int)
+        i_e = i_e_ + i_e_start
+        i_vs = qd.Vector([elems[i_e_, i_k] + i_v_start for i_k in qd.static(range(4))], dt=gs.qd_int)
         pos_d = fem_state.vertices.pos[i_vs[3], 0]
         B_inv = qd.Matrix.cols([fem_state.vertices.pos[i_vs[i_k], 0] - pos_d for i_k in qd.static(range(3))])
         fem_info.elements.B[i_e] = B_inv.inverse()
@@ -3113,7 +3113,7 @@ def kernel_add_elements(
     # The elements add their mass to their vertices in order, so the vertex masses are reproducible bitwise
     qd.loop_config(serialize=True)
     for i_e_ in range(elems.shape[0]):
-        i_e = i_e_ + el_start
+        i_e = i_e_ + i_e_start
         mass = 0.25 * rho * fem_info.elements.V[i_e]
         for i_k in qd.static(range(4)):
             i_v = fem_info.elements.el2v[i_e][i_k]
@@ -3121,19 +3121,19 @@ def kernel_add_elements(
             fem_info.vertices.mass_over_dt2[i_v] = fem_info.vertices.mass_over_dt2[i_v] + mass * fem_info.dt2_inv[None]
 
     for i_v_ in range(verts.shape[0]):
-        i_v = i_v_ + v_start
+        i_v = i_v_ + i_v_start
         fem_info.vertices.mass_inv[i_v] = 1.0 / fem_info.vertices.mass[i_v]
 
     for i_e_, i_b in qd.ndrange(
         elems.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.elements.actu))
     ):
-        fem_state.elements.actu[i_e_ + el_start, i_b] = 0.0
+        fem_state.elements.actu[i_e_ + i_e_start, i_b] = 0.0
 
 
 @qd.kernel(fastcache=True)
 def kernel_add_cloth(
-    v_start: int,
-    s_start: int,
+    i_v_start: int,
+    i_s_start: int,
     verts: qd.types.ndarray(),
     tri2v: qd.types.ndarray(),
     tri2el: qd.types.ndarray(),
@@ -3141,7 +3141,7 @@ def kernel_add_cloth(
     fem_info: FEMInfo,
 ):
     """Add the vertices and surface triangles of a cloth entity, each triangle being its own element."""
-    func_add_vertices_and_surfaces(v_start, s_start, s_start, 1.0, 0.0, verts, tri2v, tri2el, fem_state, fem_info)
+    func_add_vertices_and_surfaces(i_v_start, i_s_start, i_s_start, 1.0, 0.0, verts, tri2v, tri2el, fem_state, fem_info)
 
 
 # ------------------------------------------------------------------------------------

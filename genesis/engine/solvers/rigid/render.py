@@ -159,12 +159,12 @@ def kernel_update_dynamic_vverts(render: RigidRenderData):
 
 @qd.kernel(fastcache=True)
 def kernel_add_propellers_revs(
-    propeller_start: int, propellers_rpm: qd.types.ndarray(), propellers: RigidRenderPropellers, revs_period: float
+    i_pp_start: int, propellers_rpm: qd.types.ndarray(), propellers: RigidRenderPropellers, revs_period: float
 ):
-    """Add the speed in revolutions per minute of the propellers of a drone, those from `propeller_start` on, to the
+    """Add the speed in revolutions per minute of the propellers of a drone, those from `i_pp_start` on, to the
     revolutions they accumulated, kept modulo `revs_period`."""
     for i_b, i_pp_ in qd.ndrange(propellers_rpm.shape[0], propellers_rpm.shape[1]):
-        i_pp = propeller_start + i_pp_
+        i_pp = i_pp_start + i_pp_
         propellers.revs[i_pp, i_b] = qd.math.mod(propellers.revs[i_pp, i_b] + propellers_rpm[i_b, i_pp_], revs_period)
 
 
@@ -188,16 +188,16 @@ def kernel_set_vverts_variant(
 def kernel_set_batched_vverts(
     envs_idx: qd.types.ndarray(),
     i_dg: int,
-    vvert_start: int,
+    i_vv_start: int,
     vverts: qd.types.ndarray(),
     dynamic_vverts: RigidDynamicVVerts,
 ):
-    """Write the batched variant of the DynamicVertices of a visual geom, whose vertices start at `vvert_start` among
+    """Write the batched variant of the DynamicVertices of a visual geom, whose vertices start at `i_vv_start` among
     those of the batched variant, in some environments, and show it there."""
     for i_b_, i_vv_ in qd.ndrange(envs_idx.shape[0], vverts.shape[1]):
         i_b = envs_idx[i_b_]
         for j in qd.static(range(3)):
-            dynamic_vverts.batched_pos[vvert_start + i_vv_, i_b][j] = vverts[i_b_, i_vv_, j]
+            dynamic_vverts.batched_pos[i_vv_start + i_vv_, i_b][j] = vverts[i_b_, i_vv_, j]
         if i_vv_ == 0:
             dynamic_vverts.vgeoms_variant_idx[i_dg, i_b] = -1
 

@@ -1569,8 +1569,8 @@ def kernel_clear_dirty_count(mpm_state: MPMState):
 
 @qd.kernel(fastcache=True)
 def kernel_add_particles(
-    particle_start: int,
-    material_idx: int,
+    i_p_start: int,
+    i_mat: int,
     is_active: bool,
     default_Jp: float,
     rho: float,
@@ -1580,8 +1580,8 @@ def kernel_add_particles(
 ):
     """Add the particles of an entity at rest, with the parameters of its material."""
     for i_p_ in range(pos.shape[0]):
-        i_p = i_p_ + particle_start
-        mpm_info.particles.material_idx[i_p] = material_idx
+        i_p = i_p_ + i_p_start
+        mpm_info.particles.material_idx[i_p] = i_mat
         mpm_info.particles.default_Jp[i_p] = default_Jp
         mpm_info.particles.mass[i_p] = mpm_info.particle_volume[None] * rho
         mpm_info.particles.is_free[i_p] = True
@@ -1591,7 +1591,7 @@ def kernel_add_particles(
     for i_p_, i_b in qd.ndrange(
         pos.shape[0], mpm_state.particles.pos.shape[1], axes=qd.static(eoa(mpm_state.particles.is_active))
     ):
-        i_p = i_p_ + particle_start
+        i_p = i_p_ + i_p_start
         mpm_state.particles.is_active[i_p, i_b] = is_active
         mpm_state.particles.pos[i_p, i_b] = qd.Vector([pos[i_p_, 0], pos[i_p_, 1], pos[i_p_, 2]])
         mpm_state.particles.vel[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
@@ -1632,7 +1632,7 @@ def kernel_clear_particle_constraints(particle_constraints: MPMParticleConstrain
 
 @qd.kernel(fastcache=True)
 def kernel_set_particle_constraints(
-    particles_start: int,
+    i_p_start: int,
     i_l: int,
     stiffness: float,
     particles_mask: qd.types.ndarray(),
@@ -1646,7 +1646,7 @@ def kernel_set_particle_constraints(
         particles_mask.shape[1], particles_mask.shape[0], axes=qd.static(eoa(particle_constraints.is_constrained))
     ):
         if particles_mask[i_b, i_p_]:
-            i_p = i_p_ + particles_start
+            i_p = i_p_ + i_p_start
             pos = mpm_state.particles.pos[i_p, i_b]
             l_pos = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
             l_quat = qd.Vector(
@@ -1661,13 +1661,13 @@ def kernel_set_particle_constraints(
 
 @qd.kernel(fastcache=True)
 def kernel_remove_particle_constraints(
-    particles_start: int, particles_mask: qd.types.ndarray(), particle_constraints: MPMParticleConstraints
+    i_p_start: int, particles_mask: qd.types.ndarray(), particle_constraints: MPMParticleConstraints
 ):
     for i_p_, i_b in qd.ndrange(
         particles_mask.shape[1], particles_mask.shape[0], axes=qd.static(eoa(particle_constraints.is_constrained))
     ):
         if particles_mask[i_b, i_p_]:
-            i_p = i_p_ + particles_start
+            i_p = i_p_ + i_p_start
             particle_constraints.is_constrained[i_p, i_b] = False
             particle_constraints.link_idx[i_p, i_b] = -1
 

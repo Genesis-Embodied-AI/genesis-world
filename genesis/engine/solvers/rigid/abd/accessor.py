@@ -53,9 +53,9 @@ def kernel_set_links_pos(
             for j in qd.static(range(3)):
                 dyn_state.fixed_roots.pos[i_fr, i_b][j] = pos[i_b_, i_l_, j]
         else:
-            q_start = dyn_info.links.q_start[I_l]
+            i_q_start = dyn_info.links.q_start[I_l]
             for j in qd.static(range(3)):
-                rigid_info.qpos[q_start + j, i_b] = pos[i_b_, i_l_, j]
+                rigid_info.qpos[i_q_start + j, i_b] = pos[i_b_, i_l_, j]
 
 
 @qd.kernel(fastcache=True)
@@ -221,9 +221,9 @@ def kernel_set_links_quat(
             for j in qd.static(range(4)):
                 dyn_state.fixed_roots.quat[i_fr, i_b][j] = quat[i_b_, i_l_, j]
         else:
-            q_start = dyn_info.links.q_start[I_l]
+            i_q_start = dyn_info.links.q_start[I_l]
             for j in qd.static(range(4)):
-                rigid_info.qpos[q_start + j + 3, i_b] = quat[i_b_, i_l_, j]
+                rigid_info.qpos[i_q_start + j + 3, i_b] = quat[i_b_, i_l_, j]
 
 
 @qd.func
@@ -716,48 +716,48 @@ def kernel_set_dofs_position(
     ):
         i_b = envs_idx[i_b_]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        dof_start = dyn_info.links.dof_start[I_l]
-        dof_end = dyn_info.links.dof_end[I_l]
+        i_d_start = dyn_info.links.dof_start[I_l]
+        i_d_end = dyn_info.links.dof_end[I_l]
         has_dof_set = False
-        for i_d in range(dof_start, dof_end):
+        for i_d in range(i_d_start, i_d_end):
             if is_dof_set[i_d]:
                 has_dof_set = True
         if has_dof_set:
-            q_start = dyn_info.links.q_start[I_l]
+            i_q_start = dyn_info.links.q_start[I_l]
             i_j = dyn_info.links.joint_start[I_l]
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             joint_type = dyn_info.joints.type[I_j]
             if joint_type == gs.JOINT_TYPE.FREE:
                 xyz = qd.Vector(
                     [
-                        position[i_b_, dof_start + 3 + 0],
-                        position[i_b_, dof_start + 3 + 1],
-                        position[i_b_, dof_start + 3 + 2],
+                        position[i_b_, i_d_start + 3 + 0],
+                        position[i_b_, i_d_start + 3 + 1],
+                        position[i_b_, i_d_start + 3 + 2],
                     ],
                     dt=gs.qd_float,
                 )
                 quat = gu.qd_xyz_to_quat(xyz)
                 for j in qd.static(range(3)):
-                    rigid_info.qpos[q_start + j, i_b] = position[i_b_, dof_start + j]
+                    rigid_info.qpos[i_q_start + j, i_b] = position[i_b_, i_d_start + j]
                 for j in qd.static(range(4)):
-                    rigid_info.qpos[q_start + 3 + j, i_b] = quat[j]
+                    rigid_info.qpos[i_q_start + 3 + j, i_b] = quat[j]
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 xyz = qd.Vector(
                     [
-                        position[i_b_, dof_start + 0],
-                        position[i_b_, dof_start + 1],
-                        position[i_b_, dof_start + 2],
+                        position[i_b_, i_d_start + 0],
+                        position[i_b_, i_d_start + 1],
+                        position[i_b_, i_d_start + 2],
                     ],
                     dt=gs.qd_float,
                 )
                 quat = gu.qd_xyz_to_quat(xyz)
                 for j in qd.static(range(4)):
-                    rigid_info.qpos[q_start + j, i_b] = quat[j]
+                    rigid_info.qpos[i_q_start + j, i_b] = quat[j]
             else:
                 # (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC)
-                for i_d_ in range(dof_end - dof_start):
-                    i_q = q_start + i_d_
-                    rigid_info.qpos[i_q, i_b] = rigid_info.qpos0[i_q, i_b] + position[i_b_, dof_start + i_d_]
+                for i_d_ in range(i_d_end - i_d_start):
+                    i_q = i_q_start + i_d_
+                    rigid_info.qpos[i_q, i_b] = rigid_info.qpos0[i_q, i_b] + position[i_b_, i_d_start + i_d_]
 
 
 @qd.kernel(fastcache=True)
@@ -1013,18 +1013,18 @@ def kernel_set_drone_rpm(
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_geom_friction(geoms_idx: qd.i32, friction: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction[geoms_idx] = friction
+def kernel_set_geom_friction(i_g: int, friction: float, dyn_info: DynInfo):
+    dyn_info.geoms.friction[i_g] = friction
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_geom_friction_torsional(geoms_idx: qd.i32, friction_torsional: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction_torsional[geoms_idx] = friction_torsional
+def kernel_set_geom_friction_torsional(i_g: int, friction_torsional: float, dyn_info: DynInfo):
+    dyn_info.geoms.friction_torsional[i_g] = friction_torsional
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_geom_friction_rolling(geoms_idx: qd.i32, friction_rolling: float, dyn_info: DynInfo):
-    dyn_info.geoms.friction_rolling[geoms_idx] = friction_rolling
+def kernel_set_geom_friction_rolling(i_g: int, friction_rolling: float, dyn_info: DynInfo):
+    dyn_info.geoms.friction_rolling[i_g] = friction_rolling
 
 
 @qd.kernel(fastcache=True)

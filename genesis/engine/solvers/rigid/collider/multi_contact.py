@@ -108,7 +108,7 @@ def func_multi_contact(
                 nnorms2 = nnorms
 
     # Determine if any two face normals match
-    aligned_faces_idx, aligned_faces_flag = func_find_aligned_faces(i_b, nnorms1, nnorms2, gjk_state, gjk_info)
+    aligned_faces, aligned_faces_flag = func_find_aligned_faces(i_b, nnorms1, nnorms2, gjk_state, gjk_info)
     no_multiple_contacts = False
     edgecon1, edgecon2 = False, False
 
@@ -160,7 +160,7 @@ def func_multi_contact(
             nedges, nfaces = nnorms1, nnorms2
             if not is_edge_face:
                 nedges, nfaces = nfaces, nedges
-            aligned_faces_idx, aligned_edge_face_flag = func_find_aligned_edge_face(
+            aligned_faces, aligned_edge_face_flag = func_find_aligned_edge_face(
                 i_b, nedges, nfaces, gjk_state, gjk_info, is_edge_face
             )
 
@@ -176,7 +176,7 @@ def func_multi_contact(
             no_multiple_contacts = True
 
     if not no_multiple_contacts:
-        i_n, j_n = aligned_faces_idx[0], aligned_faces_idx[1]
+        i_n, j_n = aligned_faces[0], aligned_faces[1]
 
         # Recover matching edge or face from geoms
         for i_side in range(2):
@@ -201,21 +201,21 @@ def func_multi_contact(
 
                 nface = 2
             else:
-                normal_face_idx = gjk_state.contact_faces.id1[i_n, i_b]
+                i_f_normal = gjk_state.contact_faces.id1[i_n, i_b]
                 if i_side == 0 and edgecon2:
                     # Since [i_n] is the edge idx, use [j_n]
-                    normal_face_idx = gjk_state.contact_faces.id1[j_n, i_b]
+                    i_f_normal = gjk_state.contact_faces.id1[j_n, i_b]
                 elif i_side == 1:
-                    normal_face_idx = gjk_state.contact_faces.id2[j_n, i_b]
+                    i_f_normal = gjk_state.contact_faces.id2[j_n, i_b]
 
                 if geom_type == gs.GEOM_TYPE.BOX:
                     pos = pos_a if i_side == 0 else pos_b
                     quat = quat_a if i_side == 0 else quat_b
-                    nface = func_box_face(i_g, i_b, i_side, normal_face_idx, pos, quat, gjk_state, dyn_info)
+                    nface = func_box_face(i_g, i_b, i_side, i_f_normal, pos, quat, gjk_state, dyn_info)
                 elif geom_type == gs.GEOM_TYPE.MESH:
                     pos = pos_a if i_side == 0 else pos_b
                     quat = quat_a if i_side == 0 else quat_b
-                    nface = func_mesh_face(i_b, i_side, normal_face_idx, pos, quat, gjk_state, dyn_info)
+                    nface = func_mesh_face(i_b, i_side, i_f_normal, pos, quat, gjk_state, dyn_info)
 
             if i_side == 0:
                 nface1 = nface
@@ -505,10 +505,10 @@ def func_potential_mesh_normals(
     # Exhaustive search for the face normals
     # @TODO: This would require a lot of cost if the mesh is large. It would be better to precompute adjacency
     # information in the solver and use it here.
-    face_start = dyn_info.geoms.face_start[i_g]
-    face_end = dyn_info.geoms.face_end[i_g]
+    i_f_start = dyn_info.geoms.face_start[i_g]
+    i_f_end = dyn_info.geoms.face_end[i_g]
 
-    for i_f in range(face_start, face_end):
+    for i_f in range(i_f_start, i_f_end):
         face = dyn_info.faces.verts_idx[i_f]
         has_vs = gs.qd_ivec3(0, 0, 0)
         if v1 == face[0] or v1 == face[1] or v1 == face[2]:
@@ -673,23 +673,23 @@ def func_potential_mesh_edge_normals(
     elif dim == 1:
         # If the nearest face is a point, consider every adjacent edge
         # Exhaustive search for the edge normals
-        face_start = dyn_info.geoms.face_start[i_g]
-        face_end = dyn_info.geoms.face_end[i_g]
-        for i_f in range(face_start, face_end):
+        i_f_start = dyn_info.geoms.face_start[i_g]
+        i_f_end = dyn_info.geoms.face_end[i_g]
+        for i_f in range(i_f_start, i_f_end):
             face = dyn_info.faces.verts_idx[i_f]
 
-            v1_idx = -1
+            i_v1_ = -1
             if v1i == face[0]:
-                v1_idx = 0
+                i_v1_ = 0
             elif v1i == face[1]:
-                v1_idx = 1
+                i_v1_ = 1
             elif v1i == face[2]:
-                v1_idx = 2
+                i_v1_ = 2
 
-            if v1_idx != -1:
+            if i_v1_ != -1:
                 # Consider the next vertex of [v1] in the face
-                v2_idx = (v1_idx + 1) % 3
-                t_v2i = face[v2_idx]
+                i_v2_ = (i_v1_ + 1) % 3
+                t_v2i = face[i_v2_]
 
                 # Compute the edge normal
                 v2_pos = dyn_info.verts.init_pos[t_v2i]
@@ -762,7 +762,7 @@ def func_box_face(
     i_g: int,
     i_b: int,
     i_side: int,
-    face_idx: int,
+    i_f: int,
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
     gjk_state: GJKState,
@@ -779,11 +779,11 @@ def func_box_face(
     g_size_z = dyn_info.geoms.data[i_g][2]
 
     # Axis to fix, 0: x, 1: y, 2: z
-    axis = face_idx // 2
+    axis = i_f // 2
     # Side of the fixed axis, 1: positive, -1: negative
-    side = 1 - 2 * (face_idx & 1)
+    side = 1 - 2 * (i_f & 1)
 
-    nface = 4 if face_idx >= 0 and face_idx < 6 else 0
+    nface = 4 if i_f >= 0 and i_f < 6 else 0
 
     vs = qd.Vector([0.0 for _ in range(3 * 4)], dt=gs.qd_float)
     if nface:
@@ -823,7 +823,7 @@ def func_box_face(
 def func_mesh_face(
     i_b: int,
     i_side: int,
-    face_idx: int,
+    i_f: int,
     pos: qd.types.vector(3),
     quat: qd.types.vector(4),
     gjk_state: GJKState,
@@ -838,7 +838,7 @@ def func_mesh_face(
     """
     nvert = 3
     for i_v_ in range(nvert):
-        i_v = dyn_info.faces.verts_idx[face_idx][i_v_]
+        i_v = dyn_info.faces.verts_idx[i_f][i_v_]
         v = dyn_info.verts.init_pos[i_v]
         v = gu.qd_transform_by_trans_quat(v, pos, quat)
         if i_side == 0:
@@ -1074,7 +1074,7 @@ def func_plane_intersect(
 
 
 @qd.func
-def func_approximate_polygon_with_quad(i_b: int, polygon_start: int, nverts: int, gjk_state: GJKState):
+def func_approximate_polygon_with_quad(i_b: int, i_v_start: int, nverts: int, gjk_state: GJKState):
     """
     Find a convex quadrilateral that approximates the given N-gon [polygon], as the four polygon vertices forming
     the maximum-area quadrilateral.
@@ -1084,12 +1084,12 @@ def func_approximate_polygon_with_quad(i_b: int, polygon_start: int, nverts: int
     """
     i_vb, i_vc, i_vd = 1, 2, 3
     best = gs.qd_ivec4(0, 1, 2, 3)
-    m = func_quadrilateral_area(i_b, polygon_start, 0, 1, 2, 3, gjk_state)
+    m = func_quadrilateral_area(i_b, i_v_start, 0, 1, 2, 3, gjk_state)
 
     for i_va in range(nverts):
         is_improving = True
         while is_improving:
-            m_next = func_quadrilateral_area(i_b, polygon_start, i_va, i_vb, i_vc, (i_vd + 1) % nverts, gjk_state)
+            m_next = func_quadrilateral_area(i_b, i_v_start, i_va, i_vb, i_vc, (i_vd + 1) % nverts, gjk_state)
             if m_next <= m:
                 is_improving = False
             else:
@@ -1098,9 +1098,7 @@ def func_approximate_polygon_with_quad(i_b: int, polygon_start: int, nverts: int
                 best = gs.qd_ivec4(i_va, i_vb, i_vc, i_vd)
                 is_improving_c = True
                 while is_improving_c:
-                    m_next = func_quadrilateral_area(
-                        i_b, polygon_start, i_va, i_vb, (i_vc + 1) % nverts, i_vd, gjk_state
-                    )
+                    m_next = func_quadrilateral_area(i_b, i_v_start, i_va, i_vb, (i_vc + 1) % nverts, i_vd, gjk_state)
                     if m_next <= m:
                         is_improving_c = False
                     else:
@@ -1109,9 +1107,7 @@ def func_approximate_polygon_with_quad(i_b: int, polygon_start: int, nverts: int
                         best = gs.qd_ivec4(i_va, i_vb, i_vc, i_vd)
                 is_improving_b = True
                 while is_improving_b:
-                    m_next = func_quadrilateral_area(
-                        i_b, polygon_start, i_va, (i_vb + 1) % nverts, i_vc, i_vd, gjk_state
-                    )
+                    m_next = func_quadrilateral_area(i_b, i_v_start, i_va, (i_vb + 1) % nverts, i_vc, i_vd, gjk_state)
                     if m_next <= m:
                         is_improving_b = False
                     else:
@@ -1130,14 +1126,14 @@ def func_approximate_polygon_with_quad(i_b: int, polygon_start: int, nverts: int
 
 
 @qd.func
-def func_quadrilateral_area(i_b: int, i_0: int, i_v0: int, i_v1: int, i_v2: int, i_v3: int, gjk_state: GJKState):
+def func_quadrilateral_area(i_b: int, i_v_start: int, i_v0: int, i_v1: int, i_v2: int, i_v3: int, gjk_state: GJKState):
     """
     Compute the area of the quadrilateral formed by vertices [i_v0, i_v1, i_v2, i_v3] in the [verts] array.
     """
-    a = gjk_state.contact_clipped_polygons[i_0, i_v0, i_b]
-    b = gjk_state.contact_clipped_polygons[i_0, i_v1, i_b]
-    c = gjk_state.contact_clipped_polygons[i_0, i_v2, i_b]
-    d = gjk_state.contact_clipped_polygons[i_0, i_v3, i_b]
+    a = gjk_state.contact_clipped_polygons[i_v_start, i_v0, i_b]
+    b = gjk_state.contact_clipped_polygons[i_v_start, i_v1, i_b]
+    c = gjk_state.contact_clipped_polygons[i_v_start, i_v2, i_b]
+    d = gjk_state.contact_clipped_polygons[i_v_start, i_v3, i_b]
     e = (d - a).cross(b - d) + (c - b).cross(a - c)
 
     return 0.5 * e.norm()

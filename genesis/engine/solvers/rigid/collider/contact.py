@@ -1001,9 +1001,9 @@ def func_perturb_geom_pair(
     qrot = qd.Vector.zero(gs.qd_float, 4)
     has_target_corner = True
     if qd.static(rigid_config.enable_mujoco_compatibility):
-        axis_idx = (i_detection - 1) // 2
+        i_axis = (i_detection - 1) // 2
         angle_sign = 2 * ((i_detection - 1) % 2) - 1
-        axis = axis_0 if axis_idx == 0 else axis_1
+        axis = axis_0 if i_axis == 0 else axis_1
         qrot = gu.qd_rotvec_to_quat(angle_sign * collider_info.mc_perturbation[None] * axis)
     else:
         axis = qd.Vector.zero(gs.qd_float, 3)

@@ -784,14 +784,14 @@ def func_for_all_neighbors(
             n_cells < 3, 0.0, qd.select(offset == 0, dist_lower, qd.select(offset == 2, dist_upper, 0.0))
         )
         slot_size = 0
-        slot_start = 0
+        i_slot_start = 0
         if dist_cell.norm_sqr() < support_radius_sqr:
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
-            slot_start = sph_state.hash_grid.slot_start[i_s, i_b]
+            i_slot_start = sph_state.hash_grid.slot_start[i_s, i_b]
             slot_size = sph_state.hash_grid.slot_size[i_s, i_b]
         for i_chunk_ in range((slot_size + n_lanes - 1) // n_lanes):
-            j_p = slot_start + i_chunk_ * n_lanes + i_lane
-            if j_p < slot_start + slot_size:
+            j_p = i_slot_start + i_chunk_ * n_lanes + i_lane
+            if j_p < i_slot_start + slot_size:
                 offset_ij = pos_i - sph_state.particles_reordered.pos[j_p, i_b]
                 if i_p != j_p and offset_ij.norm() < sph_info.support_radius[None]:
                     task(i_p, j_p, i_b, ret, sph_state, sph_info)
@@ -1407,7 +1407,7 @@ def kernel_solve_incompressibility(
 
 @qd.kernel(fastcache=True)
 def kernel_add_particles(
-    particle_start: int,
+    i_p_start: int,
     is_active: bool,
     rho: float,
     mu: float,
@@ -1420,14 +1420,14 @@ def kernel_add_particles(
     for i_p_, i_b in qd.ndrange(
         pos.shape[0], sph_state.particles.pos.shape[1], axes=qd.static(eoa(sph_state.particles.is_active))
     ):
-        i_p = i_p_ + particle_start
+        i_p = i_p_ + i_p_start
         sph_state.particles.is_active[i_p, i_b] = is_active
         sph_state.particles.pos[i_p, i_b] = qd.Vector([pos[i_p_, 0], pos[i_p_, 1], pos[i_p_, 2]])
         sph_state.particles.vel[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
         sph_state.particles.p[i_p, i_b] = 0.0
 
     for i_p_ in range(pos.shape[0]):
-        i_p = i_p_ + particle_start
+        i_p = i_p_ + i_p_start
         sph_info.particles.rho[i_p] = rho
         sph_info.particles.mu[i_p] = mu
         sph_info.particles.surface_tension[i_p] = surface_tension

@@ -1805,11 +1805,11 @@ def func_boundary_source_cell(
     its grid of the cells holding triangles otherwise. The items of the hash grid of the world frame are segments,
     those of a fixed geom triangles (see func_boundary_source_window).
     """
-    item_start = 0
+    i_item_start = 0
     n_items = 0
     if i_src == 0:
         i_slot = func_hash_cell_to_slot(cell, sph_boundaries.hash_grid)
-        item_start = sph_boundaries.hash_grid.slot_start[i_slot, i_b]
+        i_item_start = sph_boundaries.hash_grid.slot_start[i_slot, i_b]
         n_items = sph_boundaries.hash_grid.slot_size[i_slot, i_b]
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
@@ -1819,26 +1819,26 @@ def func_boundary_source_cell(
             i_c = sph_boundaries.fixed_geoms_cell_start[i_fg] + i_grid
             is_found = True
             if not sph_boundaries.fixed_geoms_is_dense[i_fg]:
-                i_lo = sph_boundaries.fixed_geoms_cell_start[i_fg]
-                i_end = sph_boundaries.fixed_geoms_cell_start[i_fg + 1]
-                i_hi = i_end
+                i_c_lo = sph_boundaries.fixed_geoms_cell_start[i_fg]
+                i_c_end = sph_boundaries.fixed_geoms_cell_start[i_fg + 1]
+                i_c_hi = i_c_end
                 sparse_offset = sph_boundaries.fixed_geoms_sparse_cell_offset[i_fg]
                 # 31 halvings cover any number of cells an index holds
                 for _ in range(31):
-                    if i_lo < i_hi:
-                        i_mid = (i_lo + i_hi) // 2
+                    if i_c_lo < i_c_hi:
+                        i_mid = (i_c_lo + i_c_hi) // 2
                         if sph_boundaries.fixed_sparse_cells_grid_idx[i_mid + sparse_offset] < i_grid:
-                            i_lo = i_mid + 1
+                            i_c_lo = i_mid + 1
                         else:
-                            i_hi = i_mid
-                i_c = i_lo
+                            i_c_hi = i_mid
+                i_c = i_c_lo
                 is_found = False
-                if i_lo < i_end:
-                    is_found = sph_boundaries.fixed_sparse_cells_grid_idx[i_lo + sparse_offset] == i_grid
+                if i_c_lo < i_c_end:
+                    is_found = sph_boundaries.fixed_sparse_cells_grid_idx[i_c_lo + sparse_offset] == i_grid
             if is_found:
-                item_start = sph_boundaries.fixed_cells_tri_start[i_c]
-                n_items = sph_boundaries.fixed_cells_tri_start[i_c + 1] - item_start
-    return item_start, n_items
+                i_item_start = sph_boundaries.fixed_cells_tri_start[i_c]
+                n_items = sph_boundaries.fixed_cells_tri_start[i_c + 1] - i_item_start
+    return i_item_start, n_items
 
 
 @qd.func
@@ -1910,21 +1910,21 @@ def func_boundary_source_window(
                 coord_row, d_row = u, du
                 if is_fan:
                     coord_row, d_row = u + v, ds
-                row_lo = qd.max(qd.floor((coord_row - d_row) * n_rays, qd.i32), 0)
-                row_hi = qd.min(qd.floor((coord_row + d_row) * n_rays, qd.i32), n_rays - 1)
-                col_lo = qd.max(qd.floor((v - dv) * n_rays, qd.i32), 0)
-                col_hi = qd.min(qd.floor((v + dv) * n_rays, qd.i32), n_rays - 1)
+                i_row_lo = qd.max(qd.floor((coord_row - d_row) * n_rays, qd.i32), 0)
+                i_row_hi = qd.min(qd.floor((coord_row + d_row) * n_rays, qd.i32), n_rays - 1)
+                i_col_lo = qd.max(qd.floor((v - dv) * n_rays, qd.i32), 0)
+                i_col_hi = qd.min(qd.floor((v + dv) * n_rays, qd.i32), n_rays - 1)
                 if is_fan:
-                    col_lo = 0
-                    col_hi = n_across - 1
+                    i_col_lo = 0
+                    i_col_hi = n_across - 1
                 if is_degenerate:
-                    row_lo, row_hi = 0, n_rays - 1
-                    col_lo, col_hi = 0, qd.select(is_fan, n_across, n_rays) - 1
-                if row_lo <= row_hi and col_lo <= col_hi:
-                    window[1] = row_lo
-                    window[2] = row_hi - row_lo + 1
-                    window[3] = col_lo
-                    window[4] = col_hi - col_lo + 1
+                    i_row_lo, i_row_hi = 0, n_rays - 1
+                    i_col_lo, i_col_hi = 0, qd.select(is_fan, n_across, n_rays) - 1
+                if i_row_lo <= i_row_hi and i_col_lo <= i_col_hi:
+                    window[1] = i_row_lo
+                    window[2] = i_row_hi - i_row_lo + 1
+                    window[3] = i_col_lo
+                    window[4] = i_col_hi - i_col_lo + 1
                     n_rows = window[2]
                     # A regular grid narrows the columns of each row to the reach (see func_boundary_window_row)
                     if not (is_fan or is_degenerate):
@@ -1943,7 +1943,7 @@ def func_boundary_window_row(i_ray: int, window: qd.types.vector(7, qd.i32), coo
     triangle within the reach of the point, in the coordinates along the edges of the triangle from its first corner,
     and to the triangle. The other windows take every column of every row.
     """
-    col_lo = window[3]
+    i_col_lo = window[3]
     n_cols = window[4]
     if window[5] < 0:
         n_rays = -window[5] // 256 % 256
@@ -1960,10 +1960,10 @@ def func_boundary_window_row(i_ray: int, window: qd.types.vector(7, qd.i32), coo
         du_bottom = qd.math.clamp(du_ext, du_lo, du_hi)
         dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sqr - det * du_top * du_top, 0.0))) / g_22
         dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sqr - det * du_bottom * du_bottom, 0.0))) / g_22
-        col_lo = qd.max(qd.floor((v + dv_bottom) * n_rays, qd.i32), 0)
-        col_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32), n_rays - 1 - i_ray)
-        n_cols = qd.max(col_hi - col_lo + 1, 0)
-    return col_lo, n_cols
+        i_col_lo = qd.max(qd.floor((v + dv_bottom) * n_rays, qd.i32), 0)
+        i_col_hi = qd.min(qd.floor((v + dv_top) * n_rays, qd.i32), n_rays - 1 - i_ray)
+        n_cols = qd.max(i_col_hi - i_col_lo + 1, 0)
+    return i_col_lo, n_cols
 
 
 @qd.func
@@ -2397,7 +2397,7 @@ def func_boundary_walk(
         n_part_lanes = n_lanes // n_item_lanes
         for i_chunk_ in range((n_cells_all + n_lanes - 1) // n_lanes):
             i_cell = i_chunk_ * n_lanes + i_lane
-            item_start = 0
+            i_item_start = 0
             n_items = 0
             if i_cell < n_cells_all:
                 offset = qd.Vector(
@@ -2409,25 +2409,25 @@ def func_boundary_walk(
                 # it, so the cells of the fixed geoms are all kept.
                 cell_lower = cell_origin + offset * cell_size
                 if i_src > 0 or qd.max(cell_lower - pos_src, pos_src - cell_lower - cell_size, 0.0).norm() < reach:
-                    item_start, n_items = func_boundary_source_cell(
+                    i_item_start, n_items = func_boundary_source_cell(
                         i_src, i_b, cell_base + offset, sph_boundaries, legacy_coupler_config
                     )
-            items_end = n_items
+            i_item_end = n_items
             n_run = n_items
             if qd.static(n_lanes > 1):
-                items_end, n_run = qd_block_scan(n_items)
+                i_item_end, n_run = qd_block_scan(n_items)
             for j_chunk_ in range((n_run + n_item_lanes - 1) // n_item_lanes):
                 i_run = j_chunk_ * n_item_lanes + qd.select(i_src == 0, i_lane, 0)
-                i_item = item_start + i_run
+                i_item = i_item_start + i_run
                 i_cell_item = i_cell
                 if qd.static(n_lanes > 1):
                     i_cell_lane = 0
                     for i_step in qd.static(range(5)):
-                        if qd_block_shuffle(items_end, i_cell_lane + (16 >> i_step) - 1) <= i_run:
+                        if qd_block_shuffle(i_item_end, i_cell_lane + (16 >> i_step) - 1) <= i_run:
                             i_cell_lane = i_cell_lane + (16 >> i_step)
-                    cell_items_end = qd_block_shuffle(items_end, i_cell_lane)
+                    i_cell_item_end = qd_block_shuffle(i_item_end, i_cell_lane)
                     cell_n_items = qd_block_shuffle(n_items, i_cell_lane)
-                    i_item = qd_block_shuffle(item_start, i_cell_lane) + i_run - (cell_items_end - cell_n_items)
+                    i_item = qd_block_shuffle(i_item_start, i_cell_lane) + i_run - (i_cell_item_end - cell_n_items)
                     i_cell_item = i_chunk_ * n_lanes + i_cell_lane
                 if i_run < n_run:
                     cell = cell_base + qd.Vector(
@@ -2450,17 +2450,17 @@ def func_boundary_walk(
                         n_row_iters = qd.min(n_rows, 1)
                     for i_ray_ in range(n_row_iters):
                         i_ray = window[1] + i_ray_
-                        col_lo, n_cols = window[3], window[4]
+                        i_col_lo, n_cols = window[3], window[4]
                         n_parts = qd.select(i_src == 0, 1, 2 * n_rows * n_cols)
                         if qd.static(n_lanes == 1):
-                            col_lo, n_cols = func_boundary_window_row(i_ray, window, coords)
+                            i_col_lo, n_cols = func_boundary_window_row(i_ray, window, coords)
                             n_parts = qd.select(i_src == 0, 1, 2 * n_cols)
                         for k_chunk_ in range((n_parts + n_part_lanes - 1) // n_part_lanes):
                             i_part = k_chunk_ * n_part_lanes + qd.select(i_src == 0, 0, i_lane)
-                            i_part_ray, j_part_ray = i_ray, col_lo + i_part // 2
+                            i_part_ray, j_part_ray = i_ray, i_col_lo + i_part // 2
                             if qd.static(n_lanes > 1):
                                 i_part_ray = i_ray + i_part // 2 // n_cols
-                                j_part_ray = col_lo + i_part // 2 % n_cols
+                                j_part_ray = i_col_lo + i_part // 2 % n_cols
                             is_down = i_part % 2 == 1
                             is_near, corners, normal, area, extent, vel, i_bd, i_sg = func_boundary_source_segment(
                                 i_src,
@@ -2918,7 +2918,7 @@ def kernel_sph_boundaries_impulse(
             # cell by bisection over the prefix sum, so that the lookups of the cells run in parallel.
             for i_chunk_ in range((n_cells_all + N_LANES - 1) // N_LANES):
                 i_cell = i_chunk_ * N_LANES + i_lane
-                slot_start = 0
+                i_slot_start = 0
                 slot_size = 0
                 if i_cell < n_cells_all:
                     n_cells_yz = n_cells[1] * n_cells[2]
@@ -2926,23 +2926,23 @@ def kernel_sph_boundaries_impulse(
                         [i_cell // n_cells_yz, i_cell // n_cells[2] % n_cells[1], i_cell % n_cells[2]], dt=gs.qd_int
                     )
                     i_slot = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
-                    slot_start = sph_state.hash_grid.slot_start[i_slot, i_b]
+                    i_slot_start = sph_state.hash_grid.slot_start[i_slot, i_b]
                     slot_size = sph_state.hash_grid.slot_size[i_slot, i_b]
-                cells_end = slot_size
+                i_run_end = slot_size
                 n_run = slot_size
                 if qd.static(N_LANES > 1):
-                    cells_end, n_run = qd_block_scan(slot_size)
+                    i_run_end, n_run = qd_block_scan(slot_size)
                 for j_chunk_ in range((n_run + N_LANES - 1) // N_LANES):
                     i_run = j_chunk_ * N_LANES + i_lane
-                    i_r = slot_start + i_run
+                    i_r = i_slot_start + i_run
                     if qd.static(N_LANES > 1):
                         i_cell_lane = 0
                         for i_step in qd.static(range(5)):
-                            if qd_block_shuffle(cells_end, i_cell_lane + (16 >> i_step) - 1) <= i_run:
+                            if qd_block_shuffle(i_run_end, i_cell_lane + (16 >> i_step) - 1) <= i_run:
                                 i_cell_lane = i_cell_lane + (16 >> i_step)
-                        cell_end = qd_block_shuffle(cells_end, i_cell_lane)
+                        i_cell_run_end = qd_block_shuffle(i_run_end, i_cell_lane)
                         cell_size = qd_block_shuffle(slot_size, i_cell_lane)
-                        i_r = qd_block_shuffle(slot_start, i_cell_lane) + i_run - (cell_end - cell_size)
+                        i_r = qd_block_shuffle(i_slot_start, i_cell_lane) + i_run - (i_cell_run_end - cell_size)
                     if i_run < n_run:
                         seg_volume, seg_volume_grad, seg_moment_gravity = func_segment_volume(
                             sph_state.particles_reordered.pos[i_r, i_b],

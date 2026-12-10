@@ -571,8 +571,8 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
 
 @qd.kernel(fastcache=True)
 def kernel_add_vverts(
-    vvert_start: int,
-    particle_start: int,
+    i_vv_start: int,
+    i_p_start: int,
     support_idxs_local: qd.types.ndarray(),
     vverts: qd.types.ndarray(element_dim=1),
     particles: qd.types.ndarray(element_dim=1),
@@ -587,7 +587,7 @@ def kernel_add_vverts(
     """
     n_supports = support_idxs_local.shape[1]
     for i_vv_ in range(vverts.shape[0]):
-        i_vv = i_vv_ + vvert_start
+        i_vv = i_vv_ + i_vv_start
         v = vverts[i_vv_]
         P_inv = P_invs[i_vv_]
         i_p_last = support_idxs_local[i_vv_, n_supports - 1]
@@ -596,7 +596,7 @@ def kernel_add_vverts(
             skinned.support_weights[i_vv][i_s] = b[i_s]
         skinned.support_weights[i_vv][n_supports - 1] = 1.0 - b.sum()
         for i_s in range(n_supports):
-            skinned.support_idxs[i_vv][i_s] = support_idxs_local[i_vv_, i_s] + particle_start
+            skinned.support_idxs[i_vv][i_s] = support_idxs_local[i_vv_, i_s] + i_p_start
 
 
 @qd.kernel(fastcache=True)
