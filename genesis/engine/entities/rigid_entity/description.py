@@ -818,11 +818,11 @@ class KinematicEntityDescription(EntityDescription):
         if load_geom_only_for_heterogeneous:
             return g_infos
 
-        link_name_prefix = geom_type.name.lower()
-        self._resolve_geoms_values(morph, [(f"{link_name_prefix}_baselink",)], [g_infos], resolution)
+        link_name = f"{geom_type.name.lower()}_baselink"
+        self._resolve_geoms_values(morph, [(link_name,)], [g_infos], resolution)
         self._resolve_link(
             l_info=dict(
-                name=f"{link_name_prefix}_baselink",
+                name=link_name,
                 parent_idx=-1,
                 root_idx=None,
                 pos=np.array(morph.pos),
@@ -837,7 +837,7 @@ class KinematicEntityDescription(EntityDescription):
             ),
             j_infos=[
                 dict(
-                    name=f"{link_name_prefix}_baselink_joint",
+                    name=f"{link_name}_joint",
                     n_qs=n_qs,
                     n_dofs=n_dofs,
                     type=joint_type,
