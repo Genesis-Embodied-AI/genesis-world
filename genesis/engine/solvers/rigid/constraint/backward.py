@@ -70,7 +70,7 @@ def kernel_solve_adjoint_u(
         n_iters = rigid_info.iterations[None]
         if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
             if is_cholesky:
-                n_iters = qd.max(n_iters, 1) if has_shifted_factor else 1
+                n_iters = qd.max(n_iters, 2) if has_shifted_factor else 1
 
         for i_iter in range(n_iters):
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):

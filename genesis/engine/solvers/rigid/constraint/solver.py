@@ -2872,9 +2872,13 @@ def func_packed_tile_pos(i: int, j: int, tile_size: qd.template(), max_dofs: qd.
 
 @qd.func
 def func_next_cholesky_shift(diag_shift: float, n: int, eps: float) -> float:
-    """Next relative diagonal shift after a Cholesky pivot breakdown (0 -> 4 * n * eps, then x16 per retry)."""
+    """Next relative diagonal shift after a Cholesky pivot breakdown (0 -> 4 * n * eps, then x32 per retry).
+
+    With MAX_RETRIES = 11, even n = 1 in fp64 reaches 4 * EPS_64 * 32^10 ~= 1.0, where any finite PSD Hessian
+    H + diag_shift * diag(H) is guaranteed SPD with equilibrated min eigenvalue >= 0.5.
+    """
     SHIFT_BASE = qd.static(4.0)
-    SHIFT_GROWTH = qd.static(16.0)
+    SHIFT_GROWTH = qd.static(32.0)
     return SHIFT_BASE * gs.qd_float(n) * eps if diag_shift == 0.0 else diag_shift * SHIFT_GROWTH
 
 
@@ -2935,7 +2939,7 @@ def func_island_assemble_factor_solve_tiled(
     # Retry with a growing relative diagonal shift (H + shift * diag(H)) whenever any Cholesky pivot cancels below
     # EPS * max(H_ii, EPS), discarding the partial factor rather than flooring pivots, so every accepted L is an exact
     # SPD Cholesky factor with |L_ij| <= sqrt((1 + shift) * H_ii).
-    MAX_RETRIES = qd.static(6)
+    MAX_RETRIES = qd.static(11)
 
     # The island's gathered DOFs are ascending, so the block is contiguous iff first and last span exactly n indices.
     # Within the class the block is staged into the shared tile, by tile copies when contiguous and gathered through
@@ -3778,9 +3782,11 @@ def func_cholesky_factor_direct_batch(
                     j_dg = constraint_state.island.dof_id[dof_base + j_d, i_b]
                 tmp = tmp - constraint_state.nt_H[i_b, i_dg, j_dg] ** 2
             # Abort without flooring when a pivot cancels below EPS * max(H_ii, EPS); the caller retries with a shift.
+            # Writing 0.0 on the failed diagonal matches GPU's cholesky_(0.0) if all retries ever fail on corrupt input.
             pivot_tol = EPS * qd.max(hess_diag, EPS)
             if not (tmp > pivot_tol):
                 is_indefinite = True
+                constraint_state.nt_H[i_b, i_dg, i_dg] = gs.qd_float(0.0)
             if not is_indefinite:
                 diag_val = qd.sqrt(tmp)
                 constraint_state.nt_H[i_b, i_dg, i_dg] = diag_val
@@ -3820,7 +3826,7 @@ def func_hessian_and_cholesky_factor_direct_island(
     """Assemble and factor one island's Hessian block, retrying with a growing relative diagonal shift on pivot
     cancellation (see func_island_assemble_factor_solve_tiled)."""
     EPS = rigid_info.EPS[None]
-    MAX_RETRIES = qd.static(6)
+    MAX_RETRIES = qd.static(11)
     n = constraint_state.island.dof_slices.n[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
         n = constraint_state.nt_H.shape[1]
