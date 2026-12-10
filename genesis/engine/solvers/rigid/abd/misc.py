@@ -83,7 +83,7 @@ def func_wakeup_island(
     """
     if i_island >= 0:
         i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
-        for i_l_ in range(constraint_state.island.link_slices.n[i_island, i_b]):
+        for i_l_ in range(constraint_state.island.link_slices.n_items[i_island, i_b]):
             i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
             func_wakeup_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
@@ -107,7 +107,7 @@ def func_wakeup_link(
     was_hibernated = qd.atomic_exchange(dyn_state.links.is_hibernated[i_l, i_b], 0)
 
     if was_hibernated:
-        constraint_state.island.hibernated_next_link[i_l, i_b] = -1
+        constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
         dyn_state.links.awake_steps[i_l, i_b] = 0
 
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -285,7 +285,7 @@ def func_hibernate_island_if_settled(
     thread of its env, after the solve wrote the forces the sleepers keep reporting.
     """
     if constraint_state.island.is_hibernated[i_island, i_b] == 0:
-        n_links = constraint_state.island.link_slices.n[i_island, i_b]
+        n_links = constraint_state.island.link_slices.n_items[i_island, i_b]
         i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
         # The walk stops at the first unsettled link: a moving island costs one read per step
         is_settled = n_links > 0
@@ -299,7 +299,7 @@ def func_hibernate_island_if_settled(
             for i_l_ in range(n_links):
                 i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
-                constraint_state.island.hibernated_next_link[i_l_prev, i_b] = i_l
+                constraint_state.island.hibernated_next_link_idx[i_l_prev, i_b] = i_l
                 i_l_prev = i_l
             for i_l_ in range(n_links):
                 i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
@@ -412,7 +412,7 @@ def func_reset_hibernation_per_env(
     for i_l in range(n_links):
         dyn_state.links.is_hibernated[i_l, i_b] = False
         dyn_state.links.awake_steps[i_l, i_b] = 0
-        constraint_state.island.hibernated_next_link[i_l, i_b] = -1
+        constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         i_d_start = dyn_info.links.dof_start[I_l]
         for i_d_ in range(dyn_info.links.n_dofs[I_l]):

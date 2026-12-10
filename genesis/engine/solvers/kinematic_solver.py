@@ -191,7 +191,7 @@ class KinematicSolver(Solver):
         self._enable_mujoco_compatibility = False
         # See 'is_differentiable' above
         self._requires_grad = False
-        self._enable_heterogeneous = False  # Set to True when any entity has heterogeneous morphs
+        self._has_heterogeneous_entities = False
 
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._links: list[KinematicLink] = gs.List()
@@ -237,7 +237,7 @@ class KinematicSolver(Solver):
                     break
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
-        self._enable_heterogeneous |= bool(desc.variants)
+        self._has_heterogeneous_entities |= bool(desc.variants)
         entity = entity_cls(self._sim.scene, self, idx, desc)
         self._entities.append(entity)
         self._links.extend(entity.links)
@@ -381,7 +381,7 @@ class KinematicSolver(Solver):
 
         # Heterogeneous simulation stores the link, joint and dof info per environment, every variant stating its own
         # (see '_dispatch_heterogeneous_kinematics'). We must update options because the getters read from them.
-        if self._enable_heterogeneous:
+        if self._has_heterogeneous_entities:
             self._options.batch_links_info = True
             self._options.batch_joints_info = True
             self._options.batch_dofs_info = True

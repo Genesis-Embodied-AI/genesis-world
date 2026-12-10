@@ -650,7 +650,7 @@ def func_mv_jv_islands_per_env(
     sizes."""
     for i_island in range(constraint_state.island.n_islands[i_b]):
         if constraint_state.island.is_improved[i_island, i_b]:
-            n_dofs_island = constraint_state.island.dof_slices.n[i_island, i_b]
+            n_dofs_island = constraint_state.island.dof_slices.n_items[i_island, i_b]
             i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
             i_d_end = i_d_start + n_dofs_island
             i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
@@ -667,7 +667,7 @@ def func_mv_jv_islands_per_env(
                     mv = mv + rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.search[j_d, i_b]
                 constraint_state.mv[i_d, i_b] = mv
             i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-            i_row_end = i_row_start + constraint_state.island.row_slices.n[i_island, i_b]
+            i_row_end = i_row_start + constraint_state.island.row_slices.n_items[i_island, i_b]
             i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
             for i_row_ in range(i_row_end - i_row_start):
                 i_row = func_list_item(constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b)
@@ -1015,9 +1015,9 @@ def func_linesearch_islands_serial_per_env(
         for i_island in range(n_islands):
             if constraint_state.island.is_improved[i_island, i_b]:
                 i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                i_d_end = i_d_start + constraint_state.island.dof_slices.n[i_island, i_b]
+                i_d_end = i_d_start + constraint_state.island.dof_slices.n_items[i_island, i_b]
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-                i_row_end = i_row_start + constraint_state.island.row_slices.n[i_island, i_b]
+                i_row_end = i_row_start + constraint_state.island.row_slices.n_items[i_island, i_b]
                 i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
                 i_row_range_start = func_list_range_start(constraint_state.island.rows_idx, i_row_start, i_row_end, i_b)
                 sums_dofs = qd.Vector.zero(gs.qd_float, 5)
@@ -1149,7 +1149,7 @@ def func_exit_islands_serial_per_env(
         for i_island in range(n_islands):
             if constraint_state.island.is_improved[i_island, i_b]:
                 i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                i_d_end = i_d_start + constraint_state.island.dof_slices.n[i_island, i_b]
+                i_d_end = i_d_start + constraint_state.island.dof_slices.n_items[i_island, i_b]
                 i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
                 terms = qd.Vector.zero(gs.qd_float, 7)
                 for i_d_ in range(i_d_end - i_d_start):
@@ -1255,12 +1255,12 @@ def func_linesearch_islands_coop_per_env(
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
         i_d_end = (
             constraint_state.island.dof_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.dof_slices.n[i_island_end - 1, i_b]
+            + constraint_state.island.dof_slices.n_items[i_island_end - 1, i_b]
         )
         i_row_start = constraint_state.island.row_slices.start[i_island_start, i_b]
         i_row_end = (
             constraint_state.island.row_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.row_slices.n[i_island_end - 1, i_b]
+            + constraint_state.island.row_slices.n_items[i_island_end - 1, i_b]
         )
         i_d_range_start = func_group_dof_range_start(
             i_b, tid, i_island_start, n_islands_group, i_d_start, i_d_end, constraint_state
@@ -1296,7 +1296,7 @@ def func_linesearch_islands_coop_per_env(
                 if constraint_state.island.is_improved[j_island, i_b]:
                     sums_dofs_island = qd.Vector.zero(gs.qd_float, 5)
                     j_d_start = constraint_state.island.dof_slices.start[j_island, i_b]
-                    j_d_end = j_d_start + constraint_state.island.dof_slices.n[j_island, i_b]
+                    j_d_end = j_d_start + constraint_state.island.dof_slices.n_items[j_island, i_b]
                     j_d_range_start = constraint_state.island.dof_range_start[j_island, i_b]
                     j_d_ = tid
                     while j_d_ < j_d_end - j_d_start:
@@ -1308,7 +1308,7 @@ def func_linesearch_islands_coop_per_env(
                     sums_rows_island = qd.Vector.zero(gs.qd_float, 5)
                     kink_0_island = gs.qd_float(qd.math.inf)
                     j_row_start = constraint_state.island.row_slices.start[j_island, i_b]
-                    j_row_end = j_row_start + constraint_state.island.row_slices.n[j_island, i_b]
+                    j_row_end = j_row_start + constraint_state.island.row_slices.n_items[j_island, i_b]
                     j_row_range_start = func_list_range_start(
                         constraint_state.island.rows_idx, j_row_start, j_row_end, i_b
                     )
@@ -1432,7 +1432,7 @@ def func_linesearch_islands_coop_per_env(
                         )
                         n_alphas_island = sh_n_alphas[j_island_]
                         j_row_start = constraint_state.island.row_slices.start[j_island, i_b]
-                        j_row_end = j_row_start + constraint_state.island.row_slices.n[j_island, i_b]
+                        j_row_end = j_row_start + constraint_state.island.row_slices.n_items[j_island, i_b]
                         j_row_range_start = func_list_range_start(
                             constraint_state.island.rows_idx, j_row_start, j_row_end, i_b
                         )
@@ -1626,7 +1626,7 @@ def func_exit_islands_coop_per_env(
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
         i_d_end = (
             constraint_state.island.dof_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.dof_slices.n[i_island_end - 1, i_b]
+            + constraint_state.island.dof_slices.n_items[i_island_end - 1, i_b]
         )
         i_d_range_start = func_group_dof_range_start(
             i_b, tid, i_island_start, n_islands_group, i_d_start, i_d_end, constraint_state

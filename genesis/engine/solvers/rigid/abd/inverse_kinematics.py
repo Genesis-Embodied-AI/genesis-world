@@ -382,14 +382,17 @@ def func_integrate_dq_scratch(
 
         i_q_ = dyn_info.links.q_start[I_l] - i_q_start
         i_d_start = dyn_info.links.dof_start[I_l]
-        i_d_start_ = i_d_start - dyn_info.entities.dof_start[i_e]
+        i_d_link_start = i_d_start - dyn_info.entities.dof_start[i_e]
 
         if joint_type == gs.JOINT_TYPE.FREE:
             pos = qd.Vector([qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b]])
-            pos = pos + qd.Vector([dq[i_d_start_, i_b], dq[i_d_start_ + 1, i_b], dq[i_d_start_ + 2, i_b]])
+            pos = pos + qd.Vector([dq[i_d_link_start, i_b], dq[i_d_link_start + 1, i_b], dq[i_d_link_start + 2, i_b]])
             quat = qd.Vector([qpos[i_q_ + 3, i_b], qpos[i_q_ + 4, i_b], qpos[i_q_ + 5, i_b], qpos[i_q_ + 6, i_b]])
             dquat = gu.qd_rotvec_to_quat(
-                qd.Vector([dq[i_d_start_ + 3, i_b], dq[i_d_start_ + 4, i_b], dq[i_d_start_ + 5, i_b]], dt=gs.qd_float)
+                qd.Vector(
+                    [dq[i_d_link_start + 3, i_b], dq[i_d_link_start + 4, i_b], dq[i_d_link_start + 5, i_b]],
+                    dt=gs.qd_float,
+                )
             )
             # The delta rotation is expressed in the world frame, so it composes on the left of the orientation.
             quat = gu.qd_transform_quat_by_quat(quat, dquat)
@@ -403,7 +406,7 @@ def func_integrate_dq_scratch(
 
         else:
             for i_d_ in range(dyn_info.links.n_dofs[I_l]):
-                qpos[i_q_ + i_d_, i_b] = qpos[i_q_ + i_d_, i_b] + dq[i_d_start_ + i_d_, i_b]
+                qpos[i_q_ + i_d_, i_b] = qpos[i_q_ + i_d_, i_b] + dq[i_d_link_start + i_d_, i_b]
                 if respect_joint_limit:
                     I_d = [i_d_start + i_d_, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d_start + i_d_
                     qpos[i_q_ + i_d_, i_b] = qd.math.clamp(

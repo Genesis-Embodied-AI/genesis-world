@@ -620,7 +620,7 @@ class RigidData(Data):
         is_dynamic = not kinematic_only
         config, options = solver.rigid_config, solver._options
         entities = solver.entities
-        entity_dofs = max([entity.n_dofs for entity in entities], default=0)
+        max_entity_dofs = max([entity.n_dofs for entity in entities], default=0)
         sizes = dict(
             envs=solver.n_envs_,
             qs=solver.n_qs_,
@@ -635,7 +635,7 @@ class RigidData(Data):
             links_info_envs=solver.n_envs_ if options.batch_links_info else (),
             joints_info_envs=solver.n_envs_ if options.batch_joints_info else (),
             link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
-            entity_dofs=entity_dofs,
+            entity_dofs=max_entity_dofs,
         )
         values = dict(EPS=gs.EPS)
         if is_dynamic:
@@ -679,7 +679,7 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
                 backward=not solver._requires_grad,
-                kinematics=entity_dofs == 0,
+                kinematics=max_entity_dofs == 0,
             ),
             requires_grad=solver._requires_grad,
         )

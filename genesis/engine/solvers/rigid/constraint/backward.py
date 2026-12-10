@@ -59,7 +59,7 @@ def func_solve_adjoint_u_cg_per_env(
     r_sq = gs.qd_float(0.0)
     for i_d in range(n_dofs):
         constraint_state.bw_u[i_d, i_b] = 0.0
-        constraint_state.bw_r[i_d, i_b] = constraint_state.dL_dqacc[i_d, i_b]
+        constraint_state.bw_r[i_d, i_b] = constraint_state.qacc_grad[i_d, i_b]
         constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b]
         r_sq += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
 
@@ -116,12 +116,12 @@ def kernel_solve_adjoint_u(
     _B = constraint_state.bw_u.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.dL_dqacc))):
+    for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.is_active[i_row, i_b] != 0:
             Jaref_grad = -constraint_state.efc_D[i_row, i_b] * constraint_state.efc_force.grad[i_row, i_b]
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-                qd.atomic_add(constraint_state.dL_dqacc[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad)
+                qd.atomic_add(constraint_state.qacc_grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad)
 
     # Initialize u
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
@@ -141,7 +141,7 @@ def kernel_solve_adjoint_u(
                 # island where the per-island factor wrote it (see func_cholesky_solve_per_island).
                 for i_island in range(constraint_state.island.n_islands[i_b]):
                     solver.func_cholesky_solve_per_island(
-                        i_b, i_island, constraint_state.dL_dqacc, constraint_state.bw_u, constraint_state, rigid_config
+                        i_b, i_island, constraint_state.qacc_grad, constraint_state.bw_u, constraint_state, rigid_config
                     )
     else:
         # CG solver for A * u = g (parallelized over the batch dimension).
@@ -157,11 +157,11 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
     adjoint vector [u] computed in [kernel_solve_adjoint_u] to compute these gradients.
 
     Specifically, the gradients are computed as follows:
-    - dL_dM = -u * qacc^T
-    - dL_djac = -[u * y^T + qacc * (D \odot (Ju))^T] (y = D \odot Jaref, Jaref = Jqacc - aref)
-    - dL_daref = Ju \odot D
-    - dL_defc_D = -Ju \odot (Jqacc - aref)
-    - dL_dforce = u
+    - M_grad = -u * qacc^T
+    - jac_grad = -[u * y^T + qacc * (D \odot (Ju))^T] (y = D \odot Jaref, Jaref = Jqacc - aref)
+    - aref_grad = Ju \odot D
+    - efc_D_grad = -Ju \odot (Jqacc - aref)
+    - force_grad = u
     The gradient of the constraint forces efc_force adds to Ju in the terms of aref, efc_D and J (see
     kernel_solve_adjoint_u), and is cleared once consumed, since every substep overwrites efc_force.
     """
@@ -171,11 +171,11 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
     # The adjoint of the mass matrix is read whole (see kernel_accumulate_constraint_solver_grads), so it is cleared
     # whole before the mass blocks are written
     for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, _B):
-        constraint_state.dL_dM[i_d, j_d, i_b] = gs.qd_float(0.0)
+        constraint_state.M_grad[i_d, j_d, i_b] = gs.qd_float(0.0)
 
     # force: u
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.dL_dforce))):
-        constraint_state.dL_dforce[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
+    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.force_grad))):
+        constraint_state.force_grad[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
 
     # One thread per row of every env. The reverses of the row assembly read the rows of the env alone, each over its
     # support (jac_dofs_idx), so the adjoints of a row are written there alone, zero for an inactive row: an entry
@@ -198,36 +198,36 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
             # aref: Ju \odot D, D: -Ju \odot Jaref, the gradient of efc_force adding to Ju
             bw_Ju_force = bw_Ju + constraint_state.efc_force.grad[i_row, i_b]
             aref_grad = constraint_state.efc_D[i_row, i_b] * bw_Ju_force
-            constraint_state.dL_daref[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
-            constraint_state.dL_defc_D[i_row, i_b] = -bw_Ju_force * Jaref if is_active else gs.qd_float(0.0)
+            constraint_state.aref_grad[i_row, i_b] = aref_grad if is_active else gs.qd_float(0.0)
+            constraint_state.efc_D_grad[i_row, i_b] = -bw_Ju_force * Jaref if is_active else gs.qd_float(0.0)
             # J: -[u * y^T + qacc * (D \odot (Ju))^T]
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 jac_grad = -(constraint_state.bw_u[i_d, i_b] * y + constraint_state.qacc[i_d, i_b] * aref_grad)
-                constraint_state.dL_djac[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
+                constraint_state.jac_grad[i_row, i_d, i_b] = jac_grad if is_active else gs.qd_float(0.0)
         constraint_state.efc_force.grad[i_row, i_b] = gs.qd_float(0.0)
 
     # M: -u * qacc^T, over the mass blocks the forward reads (see dofs_mass_block_start in rigid/data.py): an entry
     # outside them is structurally zero and moves nothing, so its gradient is zero.
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.dL_dM))):
+    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.M_grad))):
         for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
             M_grad_ij = -constraint_state.bw_u[i_d, i_b] * constraint_state.qacc[j_d, i_b]
             M_grad_ji = -constraint_state.bw_u[j_d, i_b] * constraint_state.qacc[i_d, i_b]
-            constraint_state.dL_dM[i_d, j_d, i_b] = (M_grad_ij + M_grad_ji) * 0.5  # symmetrize
+            constraint_state.M_grad[i_d, j_d, i_b] = (M_grad_ij + M_grad_ji) * 0.5  # symmetrize
 
 
 @qd.kernel(fastcache=True)
-def kernel_load_dL_dqacc_from_acc_grad(
+def kernel_load_qacc_grad_from_acc_grad(
     dyn_state: DynState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    """Copy the acc grad into constraint_state.dL_dqacc (the input buffer consumed by kernel_solve_adjoint_u) and
+    """Copy the acc grad into constraint_state.qacc_grad (the input buffer consumed by kernel_solve_adjoint_u) and
     zero the source grad so the downstream implicit-function-theorem path does not re-consume it.
     """
     qd.loop_config(
-        name="kernel_load_dL_dqacc_from_acc_grad", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        name="kernel_load_qacc_grad_from_acc_grad", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     )
-    for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc.shape, axes=qd.static(eoa(constraint_state.dL_dqacc))):
-        constraint_state.dL_dqacc[i_d, i_b] = dyn_state.dofs.acc.grad[i_d, i_b]
+    for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
+        constraint_state.qacc_grad[i_d, i_b] = dyn_state.dofs.acc.grad[i_d, i_b]
         dyn_state.dofs.acc.grad[i_d, i_b] = gs.qd_float(0.0)
 
 
@@ -236,8 +236,8 @@ def kernel_accumulate_constraint_solver_grads(
     dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Fold the constraint-solver adjoint outputs into the autodiff grad fields:
-    dyn_state.dofs.qf_smooth.grad += constraint_state.dL_dforce
-    rigid_info.mass_mat.grad      += constraint_state.dL_dM
+    dyn_state.dofs.qf_smooth.grad += constraint_state.force_grad
+    rigid_info.mass_mat.grad      += constraint_state.M_grad
     The solve reads its smooth force from qf_smooth (see kernel_solve_init), so its gradient lands there.
     """
     _B = dyn_state.dofs.qf_smooth.shape[1]
@@ -247,10 +247,10 @@ def kernel_accumulate_constraint_solver_grads(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
     for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
-        dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.dL_dforce[i_d, i_b]
+        dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.force_grad[i_d, i_b]
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, _B):
-        rigid_info.mass_mat.grad[i_d, j_d, i_b] += constraint_state.dL_dM[i_d, j_d, i_b]
+        rigid_info.mass_mat.grad[i_d, j_d, i_b] += constraint_state.M_grad[i_d, j_d, i_b]
 
 
 # ---------------------------------------------------------------------------
@@ -259,10 +259,10 @@ def kernel_accumulate_constraint_solver_grads(
 # These reverses are manual because the forward assigns the row index i_row by atomic_add as it discovers the active
 # rows, a data-dependent count and order outside what autograd can tape.
 #
-# Upstream grads: kernel_compute_gradients populates, per constraint row i_row, constraint_state.dL_daref[i_row] (dL/d
-# aref), dL_defc_D[i_row] (dL/d efc_D), and dL_djac[i_row, i_d] (dL/d jac). The contact and equality reverses use
-# dL_djac, the frictionloss and joint-limit reverses ignore it (their jac entries are the constants 1.0 and piecewise
-# +-1 respectively, so the sub-gradient w.r.t. jac is 0). Each kernel accumulates into its own differentiable inputs.
+# Upstream grads: kernel_compute_gradients populates, per constraint row i_row, constraint_state.aref_grad[i_row],
+# efc_D_grad[i_row] and jac_grad[i_row, i_d]. The contact and equality reverses use jac_grad, the frictionloss and
+# joint-limit reverses ignore it (their jac entries are the constants 1.0 and piecewise +-1 respectively, so the
+# sub-gradient w.r.t. jac is 0). Each kernel accumulates into its own differentiable inputs.
 #
 # i_row row layout: the forward adds rows in the order equality -> frictionloss -> contact -> joint-limit (see
 # add_equality_constraints / add_inequality_constraints in solver.py), and the manual reverses re-walk the same forward
@@ -305,7 +305,6 @@ def kernel_manual_add_joint_limit_constraints_bw(
         d(jac_qvel) / d(vel)   = sign
 
         dL/d(imp) = aref_grad * d(aref)/d(imp) + efc_D_grad * d(efc_D)/d(imp)
-                  aref_grad = dL_daref[i_row],  efc_D_grad = dL_defc_D[i_row]
 
         dL/d(pos_delta) = aref_grad * d(aref)/d(pos_delta)|_direct
                         + dL/d(imp) * d(imp)/d(imp_x) * d(imp_x)/d(pos_delta)
@@ -367,8 +366,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
                         diag = qd.max(diag_raw, EPS)
 
                         # Upstream grads.
-                        aref_grad = constraint_state.dL_daref[i_row, i_b]
-                        efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
+                        aref_grad = constraint_state.aref_grad[i_row, i_b]
+                        efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
                         # --- Partials of forward outputs w.r.t. intermediates ---
                         # aref = -damping * jac_qvel - stiffness * imp * pos_delta
@@ -424,7 +423,7 @@ def kernel_manual_add_contact_constraints_bw(
     """
     EPS = rigid_info.EPS[None]
     _B = dyn_state.dofs.ctrl_mode.shape[1]
-    max_raw_contacts = collider_state.contact_data.link_a.shape[0]
+    max_raw_contacts = collider_state.contact_data.link_a_idx.shape[0]
 
     qd.loop_config(
         name="kernel_manual_add_contact_constraints_bw",
@@ -438,8 +437,8 @@ def kernel_manual_add_contact_constraints_bw(
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
             # maps to physical contact contact_sort_idx[i_c_start + i_c_] (see add_inequality_constraints).
             i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             contact_pos = collider_state.contact_data.pos[i_c, i_b]
             normal = collider_state.contact_data.normal[i_c, i_b]
             friction = collider_state.contact_data.friction[i_c, i_b]
@@ -500,8 +499,8 @@ def kernel_manual_add_contact_constraints_bw(
                 lin_dir = d * friction - normal
                 i_row = nef + i_c_ * qd.static(rigid_config.rows_per_contact) + i_row_
 
-                aref_grad = constraint_state.dL_daref[i_row, i_b]
-                efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
+                aref_grad = constraint_state.aref_grad[i_row, i_b]
+                efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
                 # aref = -damping*jac_qvel + stiffness*imp*penetration  (pos arg = -penetration)
                 d_aref_d_imp = stiffness * penetration
@@ -543,7 +542,8 @@ def kernel_manual_add_contact_constraints_bw(
                             vel_motion = cdof_vel - offset.cross(cdof_ang)
 
                             jac_grad = (
-                                constraint_state.dL_djac[i_row, i_d, i_b] + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
+                                constraint_state.jac_grad[i_row, i_d, i_b]
+                                + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
                             )
 
                             # jac_contrib = (sign * vel_motion) . lin_dir
@@ -619,7 +619,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
     (imp_x = 0 => within_clamp is False => d_imp / d_anything = 0). What survives is the direct term
     `aref = -damping * jac_qvel`, so
 
-        dL/d_vel[i_d] += dL_daref[i_row] * (-damping)
+        dL/d_vel[i_d] += aref_grad[i_row] * (-damping)
     """
     EPS = rigid_info.EPS[None]
     _B = constraint_state.jac.shape[2]
@@ -651,7 +651,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
                         dmax = sol_params[3]
                         damping = 2.0 / (dmax * timeconst)
 
-                        aref_grad = constraint_state.dL_daref[i_row, i_b]
+                        aref_grad = constraint_state.aref_grad[i_row, i_b]
                         # jac = 1.0 constant => dL/d_vel = dL/d_jac_qvel.
                         dyn_state.dofs.vel.grad[i_d, i_b] += aref_grad * (-damping)
 
@@ -775,7 +775,7 @@ def kernel_manual_add_equality_constraints_bw(
         # Equality is the first constraint group; row counter starts at 0.
         i_row_next = gs.qd_int(0)
 
-        for i_eq in range(constraint_state.qd_n_equalities[i_b]):
+        for i_eq in range(constraint_state.n_equalities[i_b]):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
                 i_row = i_row_next
                 i_row_next = i_row_next + 1
@@ -833,12 +833,12 @@ def kernel_manual_add_equality_constraints_bw(
                 diag = qd.max(diag_raw, EPS)
 
                 # ---- Upstream grads ----
-                aref_grad = constraint_state.dL_daref[i_row, i_b]
-                efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
-                # jac[dof1] = 1.0 (constant) => no chain through dL_djac[i_row, i_d1].
+                aref_grad = constraint_state.aref_grad[i_row, i_b]
+                efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
+                # jac[dof1] = 1.0 (constant) => no chain through jac_grad[i_row, i_d1].
                 jac2_grad = gs.qd_float(0.0)
                 if i_j2 >= 0:
-                    jac2_grad = constraint_state.dL_djac[i_row, i_d2, i_b]
+                    jac2_grad = constraint_state.jac_grad[i_row, i_d2, i_b]
 
                 # ---- Partials ----
                 # aref = -damping * jac_qvel - stiffness * imp * pos
@@ -945,8 +945,8 @@ def kernel_manual_add_equality_constraints_bw(
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
 
-                    aref_grad = constraint_state.dL_daref[i_row, i_b]
-                    efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
+                    aref_grad = constraint_state.aref_grad[i_row, i_b]
+                    efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
                     d_aref_d_jac_qvel = -damping
                     d_aref_d_pos_diff_axis_direct = -stiffness * imp
@@ -992,9 +992,9 @@ def kernel_manual_add_equality_constraints_bw(
                                 offset = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
                                 # jac_axis = sign * vel_motion[i_axis]
-                                # upstream: dL_djac[i_row, i_d] + jac_qvel_grad * vel[i_d]
+                                # upstream: jac_grad[i_row, i_d] + jac_qvel_grad * vel[i_d]
                                 jac_axis_grad = (
-                                    constraint_state.dL_djac[i_row, i_d, i_b]
+                                    constraint_state.jac_grad[i_row, i_d, i_b]
                                     + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
                                 )
 
@@ -1150,8 +1150,8 @@ def kernel_manual_add_equality_constraints_bw(
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
 
-                    aref_grad = constraint_state.dL_daref[i_row, i_b]
-                    efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
+                    aref_grad = constraint_state.aref_grad[i_row, i_b]
+                    efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
                     d_aref_d_jac_qvel = -damping
                     d_aref_d_ref_direct = -stiffness * imp
@@ -1190,7 +1190,7 @@ def kernel_manual_add_equality_constraints_bw(
                                 offset = anchor_pos - dyn_state.links.root_COM[i_l, i_b]
 
                                 jac_axis_grad = (
-                                    constraint_state.dL_djac[i_row, i_d, i_b]
+                                    constraint_state.jac_grad[i_row, i_d, i_b]
                                     + jac_qvel_grad * dyn_state.dofs.vel[i_d, i_b]
                                 )
 
@@ -1227,8 +1227,8 @@ def kernel_manual_add_equality_constraints_bw(
                 for i_axis in range(3):
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
-                    aref_grad = constraint_state.dL_daref[i_row, i_b]
-                    efc_D_grad = constraint_state.dL_defc_D[i_row, i_b]
+                    aref_grad = constraint_state.aref_grad[i_row, i_b]
+                    efc_D_grad = constraint_state.efc_D_grad[i_row, i_b]
 
                     d_aref_d_jac_qvel = -damping
                     d_aref_d_ref_direct = -stiffness * imp
@@ -1270,7 +1270,7 @@ def kernel_manual_add_equality_constraints_bw(
                             for i_row_ in qd.static(range(3)):
                                 i_row = i_row_rotation_start + i_row_
                                 jac_grad = (
-                                    constraint_state.dL_djac[i_row, i_d, i_b]
+                                    constraint_state.jac_grad[i_row, i_d, i_b]
                                     + jac_qvel_grad_orient[i_row_] * dyn_state.dofs.vel[i_d, i_b]
                                 )
                                 # jac[i_row, i_d] = 0.5 * torquescale * quat3_d[i_row_+1]

@@ -48,8 +48,8 @@ class ContactData(
 ):
     """The contacts found in each environment: geoms, links, frame, friction, solver parameters and force."""
 
-    geom_a: qd.Tensor = field(int)
-    geom_b: qd.Tensor = field(int)
+    geom_a_idx: qd.Tensor = field(int)
+    geom_b_idx: qd.Tensor = field(int)
     normal: qd.Tensor = field((float, 3), grad=True)
     pos: qd.Tensor = field((float, 3), grad=True)
     penetration: qd.Tensor = field(float, grad=True)
@@ -64,16 +64,16 @@ class ContactData(
         invalidated_by=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL),
         labels=TORSIONAL_FRICTION,
     )
-    link_a: qd.Tensor = field(int)
-    link_b: qd.Tensor = field(int)
+    link_a_idx: qd.Tensor = field(int)
+    link_b_idx: qd.Tensor = field(int)
     pair_idx: qd.Tensor = field(int)
 
 
 class DiffContactInput(Data, kind=DataKind.SCRATCH):
     """The inputs of the differentiable contact detection, from which the backward pass recomputes each contact."""
 
-    geom_a: qd.Tensor = field(int)
-    geom_b: qd.Tensor = field(int)
+    geom_a_idx: qd.Tensor = field(int)
+    geom_b_idx: qd.Tensor = field(int)
     # Local positions of the vertices of the two geoms defining the face of the Minkowski difference
     local_pos_a1: qd.Tensor = field((float, 3))
     local_pos_a2: qd.Tensor = field((float, 3))
@@ -124,8 +124,8 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     # The pair of every entry (see collision_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
     # terrain pass, which runs after it
     env_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
-    geom_a: qd.Tensor = field(int, labels=QUEUED_PASSES)
-    geom_b: qd.Tensor = field(int, labels=QUEUED_PASSES)
+    geom_a_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
+    geom_b_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     pair_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact0 kernel stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
@@ -360,7 +360,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     is_multi_contact: qd.Tensor = field(bool, shape=(WORKERS,))
     # Results
     witness: Witness
-    n_witness: qd.Tensor = field(int, shape=(WORKERS,))
+    n_witnesses: qd.Tensor = field(int, shape=(WORKERS,))
     n_contacts: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
     contact_pos: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
     normal: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
@@ -372,7 +372,7 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     nearest_face_idx: qd.Tensor = field(int, shape=(WORKERS,))
     # Differentiable contact detection
     diff_contact_input: DiffContactInput = field(shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
-    n_diff_contact_input: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
+    n_diff_contact_inputs: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
     diff_penetration: qd.Tensor = field(float, shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
 
 

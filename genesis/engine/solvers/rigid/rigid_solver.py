@@ -157,11 +157,11 @@ from .abd.misc import (
 )
 from .collider.collider import Collider
 
-# Importing the decomposed solve registers it with func_solve_body (see solver_breakdown.py)
+# Importing the decomposed solve registers it with solve_body (see solver_breakdown.py)
 from .constraint import solver_breakdown
 from .constraint.backward import (
     kernel_accumulate_constraint_solver_grads,
-    kernel_load_dL_dqacc_from_acc_grad,
+    kernel_load_qacc_grad_from_acc_grad,
     kernel_manual_add_contact_constraints_bw,
     kernel_manual_add_equality_constraints_bw,
     kernel_manual_add_frictionloss_constraints_bw,
@@ -173,7 +173,7 @@ from .constraint.solver import (
     func_add_inequality_constraints,
     func_clear_links_constrained,
     func_resolve_post,
-    func_solve_body,
+    solve_body,
 )
 from .render import VARIANTS, RigidRenderGeoms
 
@@ -268,7 +268,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._integrator = options.integrator
         self._box_box_detection = options.box_box_detection
         self._requires_grad = self._sim.options.requires_grad
-        self._enable_heterogeneous = False  # Set to True when any entity has heterogeneous morphs
 
         # The differentiable solve keeps every link in its iteration trace, so hibernation stays off there (see the
         # use_hibernation option).
@@ -599,7 +598,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # each entity. ALL_VS_ALL tests the link pairs of every variant in every environment, those of the variants it
         # does not carry failing on their empty axis-aligned bounding box (see func_collision_clear), whereas
         # sweep-and-prune (SAP) sorts those empty boxes out of the sweep.
-        if gs.backend == gs.cpu or self._enable_heterogeneous:
+        if gs.backend == gs.cpu or self._has_heterogeneous_entities:
             return gs.broadphase_traversal.SAP
         return gs.broadphase_traversal.ALL_VS_ALL
 
@@ -1516,7 +1515,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     self.rigid_info,
                     self.rigid_config,
                 )
-                func_solve_body(
+                solve_body(
                     self.dyn_state,
                     constraint_solver.constraint_state,
                     self.dyn_info,
@@ -1543,22 +1542,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         attrgetter("collider.collider_state.contact_data.force"),
         attrgetter("collider.collider_state.contact_data.torque"),
     )
-    def _kernel_detect_collision(self):
+    def _detect_collision(self):
         self.collider.clear()
         self.collider.detection()
 
     def detect_collision(self, env_idx: int = 0) -> np.ndarray:
         # TODO: support batching
-        self._kernel_detect_collision()
+        self._detect_collision()
 
         collider_state = self.collider.collider_state
         n_contacts = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
         collision_pairs = np.empty((n_contacts, 2), dtype=np.int32)
         collision_pairs[:, 0] = qd_to_numpy(
-            collider_state.contact_data.geom_a, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
+            collider_state.contact_data.geom_a_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
         )
         collision_pairs[:, 1] = qd_to_numpy(
-            collider_state.contact_data.geom_b, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
+            collider_state.contact_data.geom_b_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
         )
 
         return collision_pairs
@@ -1578,7 +1577,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
 
-        Without constraints, the acceleration is the smooth one alone. Otherwise, dL_dqacc is seeded from acc.grad, the
+        Without constraints, the acceleration is the smooth one alone. Otherwise, qacc_grad is seeded from acc.grad, the
         adjoint solve runs, its outputs are folded back into the autodiff grad fields, then the constraint-row assembly
         is reversed.
         """
@@ -1593,21 +1592,21 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # compute stream on Metal, so the writes are flushed before the next kernels (see set_base_links_quat).
         if gs.use_zerocopy:
             acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
-            dL_dqacc = qd_to_torch(constraint_state.dL_dqacc, copy=False)
-            dL_dqacc.copy_(acc_grad)
+            qacc_grad = qd_to_torch(constraint_state.qacc_grad, copy=False)
+            qacc_grad.copy_(acc_grad)
             acc_grad.zero_()
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
-            kernel_load_dL_dqacc_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
+            kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
         if gs.use_zerocopy:
-            force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
-            dL_dforce = qd_to_torch(constraint_state.dL_dforce, copy=False)
-            force_grad.add_(dL_dforce)
+            dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
+            force_grad = qd_to_torch(constraint_state.force_grad, copy=False)
+            dofs_force_grad.add_(force_grad)
             mass_mat_grad = qd_to_torch(self.rigid_info.mass_mat.grad, copy=False)
-            dL_dM = qd_to_torch(constraint_state.dL_dM, copy=False)
-            mass_mat_grad.add_(dL_dM)
+            M_grad = qd_to_torch(constraint_state.M_grad, copy=False)
+            mass_mat_grad.add_(M_grad)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
@@ -1822,7 +1821,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 (self.dyn_state.geoms.is_hibernated, 0),
                 (self.dyn_state.entities.is_hibernated, 0),
                 (self.constraint_solver.constraint_state.island.is_hibernated, 0),
-                (self.constraint_solver.constraint_state.island.hibernated_next_link, -1),
+                (self.constraint_solver.constraint_state.island.hibernated_next_link_idx, -1),
             ):
                 view = qd_to_torch(array, transpose=True, copy=False)
                 assign_indexed_tensor(view, envs_mask, value)
@@ -2301,24 +2300,24 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             constraint_type = ConstraintType.EQUALITY
             idx_name = "eqs_idx"
             inputs_idx = eqs_idx
-            inputs_length = self.n_equalities
+            n_items = self.n_equalities
             is_batched = True
         elif joints_idx is not None:
             constraint_type = ConstraintType.JOINT
             idx_name = "joints_idx"
             inputs_idx = joints_idx
-            inputs_length = self.n_joints
+            n_items = self.n_joints
             is_batched = self._options.batch_joints_info
         else:
             constraint_type = ConstraintType.GEOM
             idx_name = "geoms_idx"
             inputs_idx = geoms_idx
-            inputs_length = self.n_geoms
+            n_items = self.n_geoms
             is_batched = False
 
         # Sanitize input arguments
         sol_params, inputs_idx, envs_idx = self._sanitize_io_variables(
-            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), is_batched=is_batched, skip_allocation=True
+            sol_params, inputs_idx, n_items, idx_name, envs_idx, (7,), is_batched=is_batched, skip_allocation=True
         )
         # Geom values resolve an unspecified time constant to the default, then defer the floor to contact
         # assembly, which floors the mixed pair value (see func_set_contact), mirroring the build-time
@@ -3459,17 +3458,17 @@ def kernel_substep_post(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
     enable_constraint: qd.template(),
-    noslip: qd.template(),
+    run_noslip: qd.template(),
     errno: qd.Tensor,
 ):
     """Run the part of a substep that follows the constraint solve, captured as one graph.
 
     It updates the accelerations and the contact forces from the solved constraint forces when enable_constraint is set
-    (see func_resolve_post for noslip), then integrates.
+    (see func_resolve_post for run_noslip), then integrates.
     """
     if qd.static(enable_constraint):
         func_resolve_post(
-            dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, noslip, errno
+            dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, run_noslip, errno
         )
     func_step_2(dyn_state, dyn_info, rigid_info, rigid_config, errno)
 
@@ -3842,12 +3841,12 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
             torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
             torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
-            force_sqr = (force * force).sum(dim=-1, keepdim=True)
-            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
+            force_sq = (force * force).sum(dim=-1, keepdim=True)
+            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sq, min=gs.EPS)
             torque_free = torque - torch.cross(arm, force, dim=-1)
-            torque_sqr = (torque_free * torque_free).sum(dim=-1, keepdim=True)
-            is_force_active = force_sqr[..., 0] > gs.EPS
-            is_torque_active = torque_sqr[..., 0] > gs.EPS
+            torque_sq = (torque_free * torque_free).sum(dim=-1, keepdim=True)
+            is_force_active = force_sq[..., 0] > gs.EPS
+            is_torque_active = torque_sq[..., 0] > gs.EPS
             axis_pos = links_pos + arm
             if self._external_forces_marker is None and is_force_active.any():
                 vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)

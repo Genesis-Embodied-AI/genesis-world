@@ -46,7 +46,7 @@ if TYPE_CHECKING:
 # The number of distances between visual vertices and particles computed at once when searching the supports of the
 # visual vertices. Their difference vectors take 24 MiB in double precision, while chunks of this size still amortize
 # the overhead of numpy per chunk.
-VVERTS_DIST_SQR_MAX_SIZE = 2**20
+VVERTS_DIST_SQ_MAX_SIZE = 2**20
 
 # The distance, relative to the particle spacing, by which each support of the simplex of a visual vertex lies off the
 # flat spanned by the previous ones. Supports lying closer to a flat, such as the particles of a single layer of the
@@ -331,32 +331,32 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
         spread_min = SUPPORTS_SPREAD_MIN * solver.particle_size
         for entity in self._skinned_entities:
             vverts, particles = entity.vmesh.verts.astype(gs.np_float, copy=False), entity.init_particles
-            chunk_size = max(VVERTS_DIST_SQR_MAX_SIZE // len(particles), 1)
+            chunk_size = max(VVERTS_DIST_SQ_MAX_SIZE // len(particles), 1)
             supports_idx = np.empty((len(vverts), n_supports), dtype=gs.np_int)
             supports_offset_pinv = np.empty((len(vverts), n_supports - 1, 3), dtype=gs.np_float)
             for i_vv_start in range(0, len(vverts), chunk_size):
                 chunk = slice(i_vv_start, i_vv_start + chunk_size)
-                dist_sqr = np.sum(np.square(vverts[chunk, None, :] - particles), axis=-1)
-                vverts_idx = np.arange(len(dist_sqr))
-                simplex_idx = np.empty((len(dist_sqr), 4), dtype=gs.np_int)
-                simplex_dir = np.zeros((len(dist_sqr), 3, 3), dtype=gs.np_float)
-                is_simplex_dir_found = np.empty((len(dist_sqr), 3), dtype=bool)
-                simplex_idx[:, 0] = np.argmin(dist_sqr, axis=1)
+                dist_sq = np.sum(np.square(vverts[chunk, None, :] - particles), axis=-1)
+                vverts_idx = np.arange(len(dist_sq))
+                simplex_idx = np.empty((len(dist_sq), 4), dtype=gs.np_int)
+                simplex_dir = np.zeros((len(dist_sq), 3, 3), dtype=gs.np_float)
+                is_simplex_dir_found = np.empty((len(dist_sq), 3), dtype=bool)
+                simplex_idx[:, 0] = np.argmin(dist_sq, axis=1)
                 # The offsets of the particles off the flat of the supports of the simplex chosen so far, and the
                 # distances of the particles left to choose. When no particle lies off the flat, the next supports of
                 # the simplex are the nearest particles left, and the flat keeps its directions.
                 particles_offset = particles - particles[simplex_idx[:, 0], None]
-                particles_dist_sqr = dist_sqr.copy()
-                particles_dist_sqr[vverts_idx, simplex_idx[:, 0]] = np.inf
+                particles_dist_sq = dist_sq.copy()
+                particles_dist_sq[vverts_idx, simplex_idx[:, 0]] = np.inf
                 for i_dir in range(3):
-                    particles_dist_sqr_flat = np.sum(np.square(particles_offset), axis=-1)
-                    is_off_flat = particles_dist_sqr_flat >= spread_min**2
+                    particles_dist_sq_flat = np.sum(np.square(particles_offset), axis=-1)
+                    is_off_flat = particles_dist_sq_flat >= spread_min**2
                     is_simplex_dir_found[:, i_dir] = is_off_flat.any(axis=1)
                     is_candidate = is_off_flat | ~is_simplex_dir_found[:, i_dir, None]
-                    simplex_idx[:, i_dir + 1] = np.argmin(np.where(is_candidate, particles_dist_sqr, np.inf), axis=1)
-                    particles_dist_sqr[vverts_idx, simplex_idx[:, i_dir + 1]] = np.inf
+                    simplex_idx[:, i_dir + 1] = np.argmin(np.where(is_candidate, particles_dist_sq, np.inf), axis=1)
+                    particles_dist_sq[vverts_idx, simplex_idx[:, i_dir + 1]] = np.inf
                     simplex_offset = particles_offset[vverts_idx, simplex_idx[:, i_dir + 1]]
-                    simplex_dist = np.sqrt(particles_dist_sqr_flat[vverts_idx, simplex_idx[:, i_dir + 1]])
+                    simplex_dist = np.sqrt(particles_dist_sq_flat[vverts_idx, simplex_idx[:, i_dir + 1]])
                     simplex_dir[:, i_dir] = np.divide(
                         simplex_offset,
                         simplex_dist[:, None],
@@ -365,9 +365,9 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
                     )
                     particles_offset -= particles_offset @ simplex_dir[:, i_dir, :, None] * simplex_dir[:, i_dir, None]
                 n_fill = n_supports - 4
-                fill_idx = np.argpartition(particles_dist_sqr, n_fill, axis=1)[:, :n_fill]
-                fill_dist_sqr = np.take_along_axis(particles_dist_sqr, fill_idx, axis=1)
-                fill_idx = np.take_along_axis(fill_idx, np.lexsort((fill_idx, fill_dist_sqr)), axis=1)
+                fill_idx = np.argpartition(particles_dist_sq, n_fill, axis=1)[:, :n_fill]
+                fill_dist_sq = np.take_along_axis(particles_dist_sq, fill_idx, axis=1)
+                fill_idx = np.take_along_axis(fill_idx, np.lexsort((fill_idx, fill_dist_sq)), axis=1)
                 supports_idx[chunk] = np.concatenate((fill_idx, simplex_idx), axis=1)
                 supports_pos = particles[supports_idx[chunk]]
                 supports_offset = supports_pos[:, :-1].swapaxes(-2, -1) - supports_pos[:, -1, :, None]

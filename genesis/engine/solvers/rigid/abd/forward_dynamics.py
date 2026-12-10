@@ -2163,9 +2163,9 @@ def func_midpoint_free_link(
                 J = inv_half_dt * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
                 if is_coupled:
                     # d(a_origin)/dw = (M^-1 @ E - Id) @ da_rel/dw, da_rel/dw = -2/dt * skew(com) + d(w x (w x com))/dw
-                    da_rel_dw = -inv_half_dt * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
-                    da_rel_dw = da_rel_dw - 2.0 * com.outer_product(w_mid)
-                    J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ da_rel_dw)
+                    d_a_rel_d_w = -inv_half_dt * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
+                    d_a_rel_d_w = d_a_rel_d_w - 2.0 * com.outer_product(w_mid)
+                    J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ d_a_rel_d_w)
                 delta = J.inverse() @ (-r)
                 step = gs.qd_float(1.0)
                 n_newton += 1

@@ -335,7 +335,7 @@ class FEMVerticesInfo(Data, kind=DataKind.CONSTANT, shape=(VERTICES,)):
 
     mass: qd.Tensor = field(float)
     mass_inv: qd.Tensor = field(float)
-    mass_over_dt2: qd.Tensor = field(float)
+    mass_over_dt_sq: qd.Tensor = field(float)
     friction_mu: qd.Tensor = field(float)
 
 
@@ -358,8 +358,8 @@ class FEMInfo(Data, kind=DataKind.CONSTANT):
     surfaces: FEMSurfacesInfo
     gravity: qd.Tensor = field((float, 3), shape=(ENVS,), kind=DataKind.INFO)
     substep_dt: qd.Tensor = field(float, shape=())
-    dt2: qd.Tensor = field(float, shape=())
-    dt2_inv: qd.Tensor = field(float, shape=())
+    dt_sq: qd.Tensor = field(float, shape=())
+    dt_sq_inv: qd.Tensor = field(float, shape=())
     # The factor by which the explicit solver damps the velocities over a substep
     damping_decay: qd.Tensor = field(float, shape=())
     # The Rayleigh mass damping times the substep and the stiffness damping over it, for the implicit solver
@@ -501,8 +501,8 @@ class FEMData(Data):
             substep_dt = solver.substep_dt
             info_values = dict(
                 substep_dt=substep_dt,
-                dt2=substep_dt**2,
-                dt2_inv=1.0 / (substep_dt**2),
+                dt_sq=substep_dt**2,
+                dt_sq_inv=1.0 / (substep_dt**2),
                 damping_decay=np.exp(-substep_dt * solver._damping),
                 damping_alpha_dt=solver._damping_alpha * substep_dt,
                 damping_beta_over_dt=solver._damping_beta / substep_dt,
@@ -867,7 +867,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         v_start: int,
         el_start: int,
         s_start: int,
-        verts: np.ndarray,
+        vertices: np.ndarray,
         elems: np.ndarray,
         tri2v: np.ndarray,
         tri2el: np.ndarray,
@@ -884,7 +884,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             rho=material.rho,
             friction_mu=material.friction_mu,
             muscle_stiffness=material.stiffness if is_muscle else 0.0,
-            verts=verts,
+            vertices=vertices,
             elems=elems,
             tri2v=tri2v,
             tri2el=tri2el,
@@ -893,14 +893,16 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             is_muscle=is_muscle,
         )
 
-    def add_cloth(self, v_start: int, s_start: int, verts: np.ndarray, tri2v: np.ndarray, tri2el: np.ndarray) -> None:
+    def add_cloth(
+        self, v_start: int, s_start: int, vertices: np.ndarray, tri2v: np.ndarray, tri2el: np.ndarray
+    ) -> None:
         """
         Add cloth vertices and surface triangles to the solver, for position tracking and coupling only.
 
         Cloth elements and mass are owned by the incremental potential contact (IPC) coupler, so the vertex info holds
         placeholder values and each surface triangle references itself as element.
         """
-        kernel_add_cloth(v_start, s_start, verts, tri2v, tri2el, self.fem_state, self.fem_info)
+        kernel_add_cloth(v_start, s_start, vertices, tri2v, tri2el, self.fem_state, self.fem_info)
 
     def substep_pre_coupling(self) -> None:
         if not self.is_active:
@@ -1688,7 +1690,7 @@ def func_vertex_inertia_force(
     A constrained vertex sits at its target, which the damping of its jump would otherwise pull it from.
     """
     pos = fem_state.vertices.pos_next[i_v, i_b]
-    force = -fem_info.vertices.mass_over_dt2[i_v] * (
+    force = -fem_info.vertices.mass_over_dt_sq[i_v] * (
         (pos - fem_state.vertices_energy.inertia[i_v, i_b])
         + (pos - fem_state.vertices.pos[i_v, i_b]) * fem_info.damping_alpha_dt[None]
     )
@@ -1853,7 +1855,7 @@ def kernel_init_pos_and_inertia(
             fem_state.vertices_energy.inertia[i_v, i_b] = (
                 fem_state.vertices.pos[i_v, i_b]
                 + fem_state.vertices.vel[i_v, i_b] * fem_info.substep_dt[None]
-                + fem_info.gravity[i_b] * fem_info.dt2[None]
+                + fem_info.gravity[i_b] * fem_info.dt_sq[None]
             )
             fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices.pos[i_v, i_b]
     for i_con, i_b in qd.ndrange(
@@ -1975,7 +1977,7 @@ def func_build_coarse(
                 corner_mass = 0.25 * fem_info.elements.mass_scaled[i_el] / fem_info.vol_scale[None]
                 forces = V * fem_info.damping_beta_factor[None] * HdF @ S.transpose()
                 mass_factor = fem_info.damping_alpha_dt[None] + 1.0
-                forces = forces + corner_mass * fem_info.dt2_inv[None] * mass_factor * x
+                forces = forces + corner_mass * fem_info.dt_sq_inv[None] * mass_factor * x
                 # Their restriction to the rigid motions of the cluster of each vertex
                 for i_v_ in qd.static(range(4)):
                     j_c = fem_info.vertices_cluster_idx[el2v[i_v_]]
@@ -2319,16 +2321,16 @@ def func_accumulate_vertex(
             if not func_is_vertex_free(j_v, i_b, has_constraints, vertex_constraints):
                 vec_elastic = qd.Vector.zero(gs.qd_float, 3)
                 mat_elastic = qd.Matrix.zero(gs.qd_float, 3, 3)
-            mass_over_dt2 = fem_info.vertices.mass_over_dt2[j_v]
+            mass_over_dt_sq = fem_info.vertices.mass_over_dt_sq[j_v]
             if qd.static(gather_Ap):
                 p = fem_state.vertices_solve.p[j_v, i_b]
-                fem_state.vertices_solve.Ap[j_v, i_b] = mass_over_dt2 * (damping_alpha_dt + 1.0) * p + vec_elastic
+                fem_state.vertices_solve.Ap[j_v, i_b] = mass_over_dt_sq * (damping_alpha_dt + 1.0) * p + vec_elastic
             else:
                 force_inertia = func_vertex_inertia_force(
                     j_v, i_b, has_constraints, fem_state, fem_info, vertex_constraints
                 )
                 fem_state.vertices_energy.force[j_v, i_b] = force_inertia + vec_elastic
-                diag3x3 = mat_elastic + mass_over_dt2 * (damping_alpha_dt + 1.0) * I
+                diag3x3 = mat_elastic + mass_over_dt_sq * (damping_alpha_dt + 1.0) * I
                 fem_state.vertices_solve.diag3x3[j_v, i_b] = diag3x3
                 # 3-by-3 block Jacobi preconditioner
                 fem_state.vertices_solve.prec[j_v, i_b] = diag3x3.inverse()
@@ -2663,13 +2665,13 @@ def func_energy_part_per_env(
     for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
         i_v = i_chunk_ * n_threads + tid
         if i_v < n_vertices:
-            mass_over_dt2 = fem_info.vertices.mass_over_dt2[i_v]
+            mass_over_dt_sq = fem_info.vertices.mass_over_dt_sq[i_v]
             pos = fem_state.vertices.pos_next[i_v, i_b]
             diff = pos - fem_state.vertices_energy.inertia[i_v, i_b]
-            energy = energy + 0.5 * mass_over_dt2 * diff.dot(diff)
+            energy = energy + 0.5 * mass_over_dt_sq * diff.dot(diff)
             if qd.static(add_damping_alpha and fem_config.has_damping_alpha):
                 diff = pos - fem_state.vertices.pos[i_v, i_b]
-                energy = energy + 0.5 * mass_over_dt2 * diff.dot(diff) * fem_info.damping_alpha_dt[None]
+                energy = energy + 0.5 * mass_over_dt_sq * diff.dot(diff) * fem_info.damping_alpha_dt[None]
     for i_chunk_ in range((n_elements + n_threads - 1) // n_threads):
         i_el = i_chunk_ * n_threads + tid
         if i_el < n_elements:
@@ -2816,16 +2818,16 @@ def func_end_newton(newton_counter: qd.Tensor, fem_state: FEMState, fem_info: FE
         i_b = i_flat // N_THREADS
         tid = i_flat % N_THREADS
         is_active = fem_state.envs_solve.is_active[i_b]
-        dx_sqr = gs.qd_float(0.0)
+        dx_sq = gs.qd_float(0.0)
         if is_active:
             step_size = fem_state.envs_solve.step_size[i_b]
             for i_chunk_ in range((n_vertices + N_THREADS - 1) // N_THREADS):
                 i_v = i_chunk_ * N_THREADS + tid
                 if i_v < n_vertices:
-                    dx_sqr = dx_sqr + (step_size * fem_state.vertices_solve.x[i_v, i_b]).norm_sqr()
-        dx_sqr = func_block_sum(tid, values=qd.Vector([dx_sqr]), n_threads=N_THREADS)[0]
+                    dx_sq = dx_sq + (step_size * fem_state.vertices_solve.x[i_v, i_b]).norm_sqr()
+        dx_sq = func_block_sum(tid, values=qd.Vector([dx_sq]), n_threads=N_THREADS)[0]
         if tid == 0 and is_active:
-            if dx_sqr < n_vertices * fem_info.newton_dx_threshold[None] ** 2:
+            if dx_sq < n_vertices * fem_info.newton_dx_threshold[None] ** 2:
                 fem_state.envs_solve.is_active[i_b] = False
             elif fem_state.solve_loops.n_newton_left[()] > 0:
                 newton_counter[()] = 1
@@ -3019,7 +3021,7 @@ def func_add_vertices_and_surfaces(
     i_s_start: int,
     mass: float,
     friction_mu: float,
-    verts: qd.types.ndarray(),
+    vertices: qd.types.ndarray(),
     tri2v: qd.types.ndarray(),
     tri2el: qd.types.ndarray(),
     fem_state: FEMState,
@@ -3032,16 +3034,16 @@ def func_add_vertices_and_surfaces(
     `tri2el` offset by `i_el_start`.
     """
     for i_v_, i_b in qd.ndrange(
-        verts.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
+        vertices.shape[0], fem_state.vertices.pos.shape[1], axes=qd.static(eoa(fem_state.vertices.pos))
     ):
         i_v = i_v_ + i_v_start
-        fem_state.vertices.pos[i_v, i_b] = qd.Vector([verts[i_v_, 0], verts[i_v_, 1], verts[i_v_, 2]])
+        fem_state.vertices.pos[i_v, i_b] = qd.Vector([vertices[i_v_, 0], vertices[i_v_, 1], vertices[i_v_, 2]])
         fem_state.vertices.vel[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
-    for i_v_ in range(verts.shape[0]):
+    for i_v_ in range(vertices.shape[0]):
         i_v = i_v_ + i_v_start
         fem_info.vertices.mass[i_v] = mass
-        fem_info.vertices.mass_over_dt2[i_v] = 0.0
+        fem_info.vertices.mass_over_dt_sq[i_v] = 0.0
         fem_info.vertices.friction_mu[i_v] = friction_mu
 
     for i_s_ in range(tri2v.shape[0]):
@@ -3063,7 +3065,7 @@ def kernel_add_elements(
     rho: float,
     friction_mu: float,
     muscle_stiffness: float,
-    verts: qd.types.ndarray(),
+    vertices: qd.types.ndarray(),
     elems: qd.types.ndarray(),
     tri2v: qd.types.ndarray(),
     tri2el: qd.types.ndarray(),
@@ -3073,7 +3075,7 @@ def kernel_add_elements(
 ):
     """Add the vertices, elements and surface triangles of an entity at rest, with the parameters of its material."""
     func_add_vertices_and_surfaces(
-        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, verts, tri2v, tri2el, fem_state, fem_info
+        i_v_start, i_el_start, i_s_start, 0.0, friction_mu, vertices, tri2v, tri2el, fem_state, fem_info
     )
 
     for i_el_ in range(elems.shape[0]):
@@ -3107,11 +3109,11 @@ def kernel_add_elements(
         for j_v_ in qd.static(range(4)):
             j_v = fem_info.elements.el2v[i_el][j_v_]
             fem_info.vertices.mass[j_v] = fem_info.vertices.mass[j_v] + corner_mass
-            fem_info.vertices.mass_over_dt2[j_v] = (
-                fem_info.vertices.mass_over_dt2[j_v] + corner_mass * fem_info.dt2_inv[None]
+            fem_info.vertices.mass_over_dt_sq[j_v] = (
+                fem_info.vertices.mass_over_dt_sq[j_v] + corner_mass * fem_info.dt_sq_inv[None]
             )
 
-    for i_v_ in range(verts.shape[0]):
+    for i_v_ in range(vertices.shape[0]):
         i_v = i_v_ + i_v_start
         fem_info.vertices.mass_inv[i_v] = 1.0 / fem_info.vertices.mass[i_v]
 
@@ -3125,14 +3127,16 @@ def kernel_add_elements(
 def kernel_add_cloth(
     i_v_start: int,
     i_s_start: int,
-    verts: qd.types.ndarray(),
+    vertices: qd.types.ndarray(),
     tri2v: qd.types.ndarray(),
     tri2el: qd.types.ndarray(),
     fem_state: FEMState,
     fem_info: FEMInfo,
 ):
     """Add the vertices and surface triangles of a cloth entity, each triangle being its own element."""
-    func_add_vertices_and_surfaces(i_v_start, i_s_start, i_s_start, 1.0, 0.0, verts, tri2v, tri2el, fem_state, fem_info)
+    func_add_vertices_and_surfaces(
+        i_v_start, i_s_start, i_s_start, 1.0, 0.0, vertices, tri2v, tri2el, fem_state, fem_info
+    )
 
 
 # ------------------------------------------------------------------------------------

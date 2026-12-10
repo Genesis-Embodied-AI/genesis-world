@@ -343,8 +343,8 @@ class ContactPrefilterMetadataMixin:
     Per-(env, sensor) prefilter buffers shared by tactile sensors whose kernels query the collider's contacts per
     probe (KinematicTaxel, ContactDepthProbe), populated each step in ``kinematic_tactile.py``:
 
-    - ``sensor_contacts_idx`` / ``sensor_n_contacts``: compact list of contact indices whose ``link_a`` or
-      ``link_b`` matches the sensor's tracked link (``_kernel_build_sensor_contact_idx``). Feeds the raycast
+    - ``sensor_contacts_idx`` / ``sensor_n_contacts``: compact list of contact indices whose ``link_a_idx`` or
+      ``link_b_idx`` matches the sensor's tracked link (``_kernel_build_sensor_contact_idx``). Feeds the raycast
       path's BVH-mask builder. Shape ``(B, n_sensors, max_contacts)`` / ``(B, n_sensors)``; the per-sensor cap
       (``_MAX_CONTACTS_PER_SENSOR``) is read off ``sensor_contacts_idx.shape[2]``.
     - ``sensor_geoms_idx`` / ``sensor_n_geoms``: compact *deduplicated* list of the opposing contacting geoms

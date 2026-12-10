@@ -198,7 +198,7 @@ def test_inner_corner_multi_contact(obj_shape, show_viewer, tmp_path):
     n_contacts = int(scene.rigid_solver.collider.collider_state.n_contacts[0])
     normals = qd_to_numpy(contacts.normal, transpose=True)
     positions = qd_to_numpy(contacts.pos, transpose=True)
-    ga = qd_to_numpy(contacts.geom_a, transpose=True)
+    ga = qd_to_numpy(contacts.geom_a_idx, transpose=True)
     obj_idx = obj.geoms[0].idx
     floor_contacts = []
     wall_contacts = []

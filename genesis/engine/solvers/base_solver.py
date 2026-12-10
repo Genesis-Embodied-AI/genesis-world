@@ -600,7 +600,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self,
         tensor,
         inputs_idx,
-        input_size,
+        n_items,
         idx_name,
         envs_idx=None,
         element_shape=(),
@@ -636,8 +636,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
             inputs_idx_t = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_t), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
-            is_valid_negative = (-input_size <= inputs_idx_t) & (inputs_idx_t < 0)
-            inputs_idx_t = torch.where(is_valid_negative, inputs_idx_t + input_size, inputs_idx_t)
+            is_valid_negative = (-n_items <= inputs_idx_t) & (inputs_idx_t < 0)
+            inputs_idx_t = torch.where(is_valid_negative, inputs_idx_t + n_items, inputs_idx_t)
             values = None
             if tensor is not None or not skip_allocation:
                 tensor_shape = (*inputs_idx_t.shape, *element_shape)
@@ -646,7 +646,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 envs_idx_t, (values, inputs_idx_t) = drop_repeated_index(
                     envs_idx, envs_idx_t, (values, inputs_idx_t), axis=0, max_size=n_envs
                 )
-                inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), 1, input_size)
+                inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), 1, n_items)
             return values, inputs_idx_t, envs_idx_t
 
         if n_envs == 0 or not is_batched:
@@ -655,7 +655,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 dtype,
                 (inputs_idx,),
                 (-1, *element_shape),
-                (input_size, *element_shape),
+                (n_items, *element_shape),
                 (idx_name, *["" for _ in element_shape]),
                 skip_allocation=skip_allocation,
             )
@@ -665,7 +665,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 dtype,
                 (envs_idx_t, inputs_idx),
                 (-1, -1, *element_shape),
-                (n_envs, input_size, *element_shape),
+                (n_envs, n_items, *element_shape),
                 ("envs_idx", idx_name, *["" for _ in element_shape]),
                 skip_allocation=skip_allocation,
             )
@@ -673,7 +673,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 envs_idx_t, (values,) = drop_repeated_index(envs_idx, envs_idx_t, (values,), axis=0, max_size=n_envs)
         if is_overwrite:
             axis = 1 if n_envs > 0 and is_batched else 0
-            inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), axis, input_size)
+            inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), axis, n_items)
 
         if is_idx_batched:
             inputs_idx_t = inputs_idx_t.expand(len(envs_idx_t), -1).contiguous()
@@ -1028,11 +1028,11 @@ def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), i
 @no_grad
 @qd.kernel(fastcache=True)
 def kernel_set_time(
-    i_substep: int, steps: qd.types.ndarray(), sim_state: SimulatorState, substeps: int, substep_dt: float
+    i_substep: int, n_steps: qd.types.ndarray(), sim_state: SimulatorState, n_substeps: int, substep_dt: float
 ):
     """Set the time of the given substep of the step being run in each environment, from the steps it counted.
 
-    `substeps` is the number of substeps of a step and `substep_dt` their interval.
+    `n_substeps` is the number of substeps of a step and `substep_dt` their interval.
     """
-    for i_b in range(steps.shape[0]):
-        sim_state.t[i_b] = ((steps[i_b] - 1) * substeps + i_substep) * substep_dt
+    for i_b in range(n_steps.shape[0]):
+        sim_state.t[i_b] = ((n_steps[i_b] - 1) * n_substeps + i_substep) * substep_dt

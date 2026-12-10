@@ -11,7 +11,7 @@ import scipy.sparse.csgraph
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.solvers.rigid.constraint.solver import func_solve_body
+from genesis.engine.solvers.rigid.constraint.solver import solve_body
 from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
@@ -880,11 +880,11 @@ def simulate_and_check_mujoco_consistency(
             aref_rows = qd_to_numpy(constraint_solver.constraint_state.aref)
             aref_rows[gs_sidx, 0] = mj_sim.data.efc_aref[mj_sidx]
             constraint_solver.constraint_state.aref.from_numpy(aref_rows)
-        func_solve_body(*args)
+        solve_body(*args)
 
     with pytest.MonkeyPatch.context() as mp:
         if gs.np_float == np.float32 and not ignore_constraints:
-            mp.setattr("genesis.engine.solvers.rigid.rigid_solver.func_solve_body", solve_on_mujoco_aref)
+            mp.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_on_mujoco_aref)
 
         for i in range(num_steps):
             # Make sure that all "dynamic" quantities are matching before stepping

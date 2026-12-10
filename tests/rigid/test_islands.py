@@ -143,10 +143,10 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     # the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds exactly
     # the lone box's dofs.
     n_islands = qd_to_numpy(island_state.n_islands)
-    island_dof_n = qd_to_numpy(island_state.dof_slices.n)
+    island_dof_n = qd_to_numpy(island_state.dof_slices.n_items)
     island_dof_start = qd_to_numpy(island_state.dof_slices.start)
     dofs_idx = qd_to_numpy(island_state.dofs_idx)
-    island_row_n = qd_to_numpy(island_state.row_slices.n)
+    island_row_n = qd_to_numpy(island_state.row_slices.n_items)
     n_rows = qd_to_numpy(solver.constraint_solver.constraint_state.n_rows)
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
     for i_env in range(island_idx.shape[1]):

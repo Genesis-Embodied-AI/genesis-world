@@ -415,7 +415,7 @@ class AnalyticalVsGJKSceneCreator:
         errno_val = qd_to_numpy(self.scene_gjk.rigid_solver.data_manager.errno)[0]
         if expect_collision:
             # Kernel1 runs GJK on every pair left by the broad phase (analytical paths are disabled).
-            if self.scene_gjk.rigid_solver.collider._use_split_narrowphase:
+            if self.scene_gjk.rigid_solver.collider._is_split_narrowphase:
                 assert (errno_val & ERRNO_CALLED_GJK_K1) != 0, "GJK scene should use GJK in contact0."
             # On GPU: multicontact is reached when contact0 detects a collision and enqueues the pair.
             # On CPU: the monolithic kernel calls gjk.func_gjk_contact directly (skipping gjk.func_gjk).
@@ -1043,7 +1043,7 @@ def test_split_vs_monolithic_narrowphase(
 
     collider = scene.rigid_solver.collider
     assert collider is not None
-    assert collider._use_split_narrowphase, "Expected split narrowphase on GPU backend"
+    assert collider._is_split_narrowphase, "Expected split narrowphase on GPU backend"
 
     test_configs = [
         # (pos_a, euler_a, pos_b, euler_b, pos_box, atol, normal_atol). Analytic capsule-capsule contacts agree
@@ -1075,7 +1075,7 @@ def test_split_vs_monolithic_narrowphase(
         contacts_split = collider.get_contacts(as_tensor=False, to_torch=False)
 
         # Run with monolithic narrowphase
-        monkeypatch.setattr(collider, "_use_split_narrowphase", False)
+        monkeypatch.setattr(collider, "_is_split_narrowphase", False)
         capsule_a.set_qpos((*pos_a, *quat_a))
         capsule_b.set_qpos((*pos_b, *quat_b))
         box.set_pos(pos_box)

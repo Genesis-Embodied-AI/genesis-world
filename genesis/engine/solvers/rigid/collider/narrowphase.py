@@ -101,13 +101,14 @@ def func_add_polytope_vertex_contacts_sdf(
     # gradient is reliable, falling back to A's centre gradient otherwise). The deepest selection is required for
     # fine-tessellated A (spoons, ico-spheres): with O(n_verts) work, the buffer must capture the actual contact
     # patch and not arbitrary geom verts that would starve the solver of normal-force capacity. The margin is sized to
-    # B's smallest SDF cell so verts within one cell of the surface still register a contact even when the kernel pen
-    # reads <= 0; the synthetic pen tapers smoothly across the band to avoid a discontinuity that would drive a settled
-    # geom into a limit-cycle oscillation. The pair's first n_contacts_prev contacts sit at the buffer slots
-    # contacts_slot lists, and the count and slots of its contacts once this scan emitted its own are returned. The
-    # block_dim lanes of a block detect the pair together, lane tid of the block being this thread, every lane returning
-    # the same result. The per-pair buffers (kept verts, visited minima, contact slots) are spread over the lanes (see
-    # su.qd_lane_vector_get), which keeps a block_dim-th of each in every lane instead of a full copy in local memory.
+    # B's smallest SDF cell so verts within one cell of the surface still register a contact even when the kernel
+    # penetration reads <= 0; the synthetic penetration tapers smoothly across the band to avoid a discontinuity that
+    # would drive a settled geom into a limit-cycle oscillation. The pair's first n_contacts_prev contacts sit at the
+    # buffer slots contacts_slot lists, and the count and slots of its contacts once this scan emitted its own are
+    # returned. The block_dim lanes of a block detect the pair together, lane tid of the block being this thread, every
+    # lane returning the same result. The per-pair buffers (kept verts, visited minima, contact slots) are spread over
+    # the lanes (see su.qd_lane_vector_get), which keeps a block_dim-th of each in every lane instead of a full copy in
+    # local memory.
     MAX_CONTACTS = qd.static(
         collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
     )
@@ -146,10 +147,10 @@ def func_add_polytope_vertex_contacts_sdf(
     # slots: the repeated-contact check and the shared pair budget below cover both scans.
     n_added = n_contacts_prev
     if (not is_sdf_exact) or sdf_center <= rbound_a:
-        # Pass 1: select the MAX_CONTACTS deepest spatially-diverse vertices of A by grid SDF pen. The buffer keeps
-        # verts at least `diversity_radius` apart in world space: a candidate close to an existing entry replaces that
-        # entry only when deeper, otherwise it displaces the weakest entry. The radius starts at the default `tolerance`
-        # and is widened by the "needle extent" of A - how much of the long axis sticks out beyond twice the
+        # Pass 1: select the MAX_CONTACTS deepest spatially-diverse vertices of A by grid SDF penetration. The buffer
+        # keeps verts at least `diversity_radius` apart in world space: a candidate close to an existing entry replaces
+        # that entry only when deeper, otherwise it displaces the weakest entry. The radius starts at the default
+        # `tolerance` and is widened by the "needle extent" of A - how much of the long axis sticks out beyond twice the
         # cross-section - divided across MAX_CONTACTS slots. A near-cube/sphere/spoon-bowl has zero (clipped) needle
         # extent and stays at `tolerance`, which lets a small curved patch keep its tight cluster of contacts without
         # picking up rim verts whose grad is tilted relative to the surface and would inject torque; a 1:1:16 rod
@@ -390,11 +391,11 @@ def func_add_polytope_vertex_contacts_sdf(
                             i_gb, vertex_pos, pos_b, quat_b, band, dyn_info, sdf_info
                         )
                         penetration_v = -sdf_v
-                        # A vert no deeper than the shallowest kept one (at j_v_weakest_, the first of minimal pen, an
-                        # empty slot being the shallowest) can neither replace a close kept vert nor displace the
-                        # weakest, which spares the insertion for most verts of a dense mesh once the buffer is full.
-                        # Insertions only ever deepen the buffer, so a vert failing this test at the start of its batch
-                        # fails it at its turn as well.
+                        # A vert no deeper than the shallowest kept one (at j_v_weakest_, the first of minimal
+                        # penetration, an empty slot being the shallowest) can neither replace a close kept vert nor
+                        # displace the weakest, which spares the insertion for most verts of a dense mesh once the
+                        # buffer is full. Insertions only ever deepen the buffer, so a vert failing this test at the
+                        # start of its batch fails it at its turn as well.
                         is_inserted = is_in_band and penetration_v > penetration_weakest
                 # The lanes holding a vert to insert, taken in lane order, which is vert order
                 n_inserted = qd.cast(is_inserted, gs.qd_int)
@@ -438,8 +439,8 @@ def func_add_polytope_vertex_contacts_sdf(
                         if i_v_new_ >= 0:
                             su.qd_lane_slot_write(top_penetration, i_v_new_, penetration_new, tid, block_dim)
                             su.qd_lane_slot_write(top_verts_idx, i_v_new_, i_v_new, tid, block_dim)
-                            # Each lane finds the first slot of minimal pen among the slots it holds, the block keeping
-                            # the lowest slot holding the minimum.
+                            # Each lane finds the first slot of minimal penetration among the slots it holds, the block
+                            # keeping the lowest slot holding the minimum.
                             penetration_min = su.qd_lane_slot_read(top_penetration, j_v_weakest_, block_dim)
                             j_v_weakest_ = MAX_CONTACTS
                             for j_chunk_ in range(N_SLOTS):
@@ -604,8 +605,8 @@ def func_add_polytope_vertex_contacts_sdf(
                     and grad_v.dot(normal_center) > 0.0
                 ):
                     # Trust a per-vertex grad as the contact normal only in the clean band (the same |grad| > 0.9 band
-                    # where the kernel pen is trusted): this is what exposes both face normals for an A wedged at a
-                    # concave L-corner. In the edge/smoothed bands the per-vertex grad is a partially-interpolated
+                    # where the kernel penetration is trusted): this is what exposes both face normals for an A wedged
+                    # at a concave L-corner. In the edge/smoothed bands the per-vertex grad is a partially-interpolated
                     # direction (a box corner straddling a B feature reads a grad tilted tens of degrees off the true
                     # surface normal); there the reference normal sampled at A's center is the more reliable direction.
                     normal_v = gu.qd_normalize(grad_v, EPS)
@@ -627,12 +628,12 @@ def func_add_polytope_vertex_contacts_sdf(
                     if is_smooth and i_g == i_ga:
                         penetration_v = penetration_v + normal_v.dot(vertex_pos - surface_pos)
                 # Per-vertex grad magnitude classifies the local grid SDF regime.
-                # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The pen value is
-                #   unreliable. Emit a tapered synthetic pen for approach detection.
-                # - Edge (0.5 <= |grad| <= 0.9): the vertex sits on a concave seam. The kernel pen is unreliable. Emit
-                #   a bounded synthetic pen so the contact registers without dominating the clean face contacts that
-                #   wedge the geom at the seam.
-                # - Clean (|grad| > 0.9): trust the kernel pen.
+                # - Smoothed (|grad| < 0.5): trilinear interpolation has smoothed across a feature. The penetration
+                #   value is unreliable. Emit a tapered synthetic penetration for approach detection.
+                # - Edge (0.5 <= |grad| <= 0.9): the vertex sits on a concave seam. The kernel penetration is
+                #   unreliable. Emit a bounded synthetic penetration so the contact registers without dominating the
+                #   clean face contacts that wedge the geom at the seam.
+                # - Clean (|grad| > 0.9): trust the kernel penetration.
                 penetration_emit = gs.qd_float(0.0)
                 if grad_norm < 0.5:
                     if penetration_v > 0.0:
@@ -933,7 +934,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 j_gb, center_ja_world, pos_jb, quat_jb, dyn_info, rigid_info, sdf_info
             )
             normal_center = gu.qd_normalize(grad_center, EPS)
-            # Regime detection and per-vertex pen/normal policy identical to the per-vertex manifold, which
+            # Regime detection and per-vertex penetration/normal policy identical to the per-vertex manifold, which
             # documents the rationale of each test.
             is_closing_regime = qd.abs(sdf_center) < rbound_a and rbound_a_sq > gs.qd_float(0.25) * rbound_b_sq
             approach_depth_pair = gs.qd_float(0.0)
@@ -994,8 +995,8 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             if penetration_v > 0.0:
                                 penetration_emit = penetration_v
                             elif qd.static(i_phase == 0):
-                                # Zero-depth support contacts: verts touching within the grid-noise pen scale damp
-                                # the closing velocity without exerting static force. Crossed solids are excluded
+                                # Zero-depth support contacts: verts touching within the grid-noise penetration scale
+                                # damp the closing velocity without exerting static force. Crossed solids are excluded
                                 # (damping the far side of the overlap stalls the escape).
                                 is_support = penetration_v > -synthetic_penetration_max and not is_closing_regime
                         elif is_closing_regime or is_axis_normal_regime or is_enclosed_regime:
@@ -1010,8 +1011,8 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             elif penetration_v > 0.0:
                                 penetration_emit = synthetic_penetration_max
                         else:
-                            # Outside the thin-wall regimes an uncertain (smoothed or seam) pen is not trusted at
-                            # all; the vert still damps the closing velocity as a zero-depth support contact.
+                            # Outside the thin-wall regimes an uncertain (smoothed or seam) penetration is not trusted
+                            # at all; the vert still damps the closing velocity as a zero-depth support contact.
                             if qd.static(i_phase == 0):
                                 is_support = penetration_v > -synthetic_penetration_max
                         normal_v = normal_center
@@ -1038,11 +1039,11 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                             and grad_v.dot(normal_center) > 0.0
                         ):
                             # Trust a per-vertex grad as the contact normal only in the clean band where the kernel
-                            # pen is trusted; in the edge/smoothed bands the reference normal at A's center is more
-                            # reliable.
+                            # penetration is trusted; in the edge/smoothed bands the reference normal at A's center is
+                            # more reliable.
                             normal_v = gu.qd_normalize(grad_v, EPS)
-                        # In the closing regime the per-vertex pen is only the radial gap to B's lateral; floor it
-                        # with the geometric approach depth so the solver sees the actual overlap.
+                        # In the closing regime the per-vertex penetration is only the radial gap to B's lateral; floor
+                        # it with the geometric approach depth so the solver sees the actual overlap.
                         if is_closing_regime and penetration_v > 0.0 and approach_depth_pair > penetration_emit:
                             penetration_emit = approach_depth_pair
                         rel_ref = vertex_pos - frame_origin
@@ -1096,16 +1097,15 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                                         shadow_pos[i_bucket, i] += w_bucket * vertex_pos[i]
                                         shadow_d[i_bucket, i] += phase_sign * w_bucket * normal_v[i]
                             # Depth is a per-violation quantity: one physical violation provisions ONE contact
-                            # constraint's corrective impulse, so a member's pen goes to its primary bucket only
-                            # while the hat split shares its weight. A sector fed purely by secondary spill emits
-                            # with zero depth (direction and damping only): its positional correction already lives
-                            # in the primary contact. The handoff at a boundary crossing is smooth because at the
-                            # swap both buckets hold nearly the same members, so the depth moves between two
-                            # geometrically near-identical contacts. Scaling the pen by the hat share instead would
-                            # under-provision the primary contact (a softened correction destabilizes what it
-                            # supports), and writing it into both buckets would double the corrective capacity
-                            # for as long as the member sits in the overlap, pulsing the emitted forces at entry
-                            # and exit.
+                            # constraint's corrective impulse, so a member's penetration goes to its primary bucket only
+                            # while the hat split shares its weight. A sector fed purely by secondary spill emits with
+                            # zero depth (direction and damping only): its positional correction already lives in the
+                            # primary contact. The handoff at a boundary crossing is smooth because at the swap both
+                            # buckets hold nearly the same members, so the depth moves between two geometrically
+                            # near-identical contacts. Scaling the penetration by the hat share instead would
+                            # under-provision the primary contact (a softened correction destabilizes what it supports),
+                            # and writing it into both buckets would double the corrective capacity for as long as the
+                            # member sits in the overlap, pulsing the emitted forces at entry and exit.
                             if qd.static(i_phase == 0):
                                 if penetration_emit > main_penetration_max[i_bucket1]:
                                     main_penetration_max[i_bucket1] = penetration_emit
@@ -1133,15 +1133,15 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                 [main_pos[i_bucket, 0] * inv_w, main_pos[i_bucket, 1] * inv_w, main_pos[i_bucket, 2] * inv_w],
                 dt=gs.qd_float,
             )
-            # Rescale the pen-weighted sum to the mean member normal BEFORE normalizing: the sum's magnitude is
-            # O(pen), where the eps guard under norm() is no longer negligible and would emit a non-unit normal
+            # Rescale the penetration-weighted sum to the mean member normal BEFORE normalizing: the sum's magnitude is
+            # O(penetration), where the eps guard under norm() is no longer negligible and would emit a non-unit normal
             # (a silently softened contact constraint). The mean is O(1) by the coherence gate, so the guard is inert.
             normal_c = qd.Vector([main_d[i_bucket, 0], main_d[i_bucket, 1], main_d[i_bucket, 2]], dt=gs.qd_float)
             normal_c = normal_c / main_w[i_bucket]
             if normal_c.norm() > 0.1:
-                # The emitted depth is the deepest member pen: the solver consumes pen as a geometric depth (it
-                # drives impedance and error correction, and is reported by get_contacts), so a summed magnitude
-                # would inflate a shallow many-vert ring and saturate a genuinely deep crossing. The direction
+                # The emitted depth is the deepest member penetration: the solver consumes penetration as a geometric
+                # depth (it drives impedance and error correction, and is reported by get_contacts), so a summed
+                # magnitude would inflate a shallow many-vert ring and saturate a genuinely deep crossing. The direction
                 # still composes the member forces via sum(pen_i * n_i).
                 penetration_bucket = main_penetration_max[i_bucket]
                 normal_c = gu.qd_normalize(normal_c, EPS)
@@ -4314,7 +4314,7 @@ def func_convex_convex_contact(
                         )
                         i_c0 = i_c_added
                         if is_multi_contact:
-                            # Perturb geom_a around two orthogonal axes to find multiple contacts
+                            # Perturb geom i_ga around two orthogonal axes to find multiple contacts
                             axis_1, axis_2 = func_contact_orthogonals(
                                 i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
                             )
@@ -4442,8 +4442,8 @@ def func_convex_convex_contact(
                 # contact 0 of the pair, which needs the discrete choices of the forward pass (see
                 # kernel_narrow_phase_diff_convex_vs_convex)
                 if is_analytic and i_c_added >= 0:
-                    collider_state.diff_contact_input.geom_a[i_c_added, i_b] = i_ga
-                    collider_state.diff_contact_input.geom_b[i_c_added, i_b] = i_gb
+                    collider_state.diff_contact_input.geom_a_idx[i_c_added, i_b] = i_ga
+                    collider_state.diff_contact_input.geom_b_idx[i_c_added, i_b] = i_gb
                     collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_det
                     collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
@@ -4622,8 +4622,8 @@ def _func_multicontact_detect(
     EPS = rigid_info.EPS[None]
 
     i_b = collider_state.work_queue.env_idx[i_work]
-    i_ga = collider_state.work_queue.geom_a[i_work]
-    i_gb = collider_state.work_queue.geom_b[i_work]
+    i_ga = collider_state.work_queue.geom_a_idx[i_work]
+    i_gb = collider_state.work_queue.geom_b_idx[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
     status_0 = collider_state.work_queue.contact0_status[i_work]
     is_gjk_preferred_0 = status_0 == MULTICONTACT_ENTRY.GJK
@@ -5093,8 +5093,8 @@ def _func_multicontact_gather(
     _func_multicontact_accept in order, and the contacts kept are written by _func_multicontact_write.
     """
     i_b = collider_state.work_queue.env_idx[i_work]
-    i_ga = collider_state.work_queue.geom_a[i_work]
-    i_gb = collider_state.work_queue.geom_b[i_work]
+    i_ga = collider_state.work_queue.geom_a_idx[i_work]
+    i_gb = collider_state.work_queue.geom_b_idx[i_work]
     i_pair = collider_state.work_queue.pair_idx[i_work]
 
     tol = func_compute_mc_tolerance(i_ga, i_gb, dyn_info, rigid_info, collider_info, rigid_config)
@@ -5236,8 +5236,8 @@ def func_narrowphase_multicontact(
                             # Contact 0 is read from slot 0, where the contact0 kernel stores the Minkowski portal
                             # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
                             i_b = collider_state.work_queue.env_idx[i_work]
-                            i_ga = collider_state.work_queue.geom_a[i_work]
-                            i_gb = collider_state.work_queue.geom_b[i_work]
+                            i_ga = collider_state.work_queue.geom_a_idx[i_work]
+                            i_gb = collider_state.work_queue.geom_b_idx[i_work]
                             normal = collider_state.work_queue.contact_normal[i_work, 0]
                             contact_pos = collider_state.work_queue.contact_pos[i_work, 0]
                             geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
@@ -5377,8 +5377,8 @@ def _func_enqueue_for_multicontact(
 ):
     i_work = qd.atomic_add(collider_state.work_queue.n_pairs_batch[0], 1)
     collider_state.work_queue.env_idx[i_work] = i_b
-    collider_state.work_queue.geom_a[i_work] = i_ga
-    collider_state.work_queue.geom_b[i_work] = i_gb
+    collider_state.work_queue.geom_a_idx[i_work] = i_ga
+    collider_state.work_queue.geom_b_idx[i_work] = i_gb
     collider_state.work_queue.pair_idx[i_work] = i_pair
     collider_state.work_queue.contact_pos[i_work, 0] = contact_pos_0
     collider_state.work_queue.contact_normal[i_work, 0] = normal_0
@@ -5720,8 +5720,8 @@ def kernel_narrow_phase_diff_convex_vs_convex(
             if i_c < collider_state.n_contacts[i_b]:
                 j_c = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == j_c
-                i_ga = collider_state.diff_contact_input.geom_a[i_c, i_b]
-                i_gb = collider_state.diff_contact_input.geom_b[i_c, i_b]
+                i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
+                i_gb = collider_state.diff_contact_input.geom_b_idx[i_c, i_b]
 
                 if is_ref:
                     ref_penetration = -1.0
@@ -5778,8 +5778,8 @@ def kernel_narrow_phase_diff_convex_vs_convex(
             if i_c < collider_state.n_contacts[i_b]:
                 j_c = collider_state.diff_contact_input.ref_idx[i_c, i_b]
                 is_ref = i_c == j_c
-                i_ga = collider_state.diff_contact_input.geom_a[i_c, i_b]
-                i_gb = collider_state.diff_contact_input.geom_b[i_c, i_b]
+                i_ga = collider_state.diff_contact_input.geom_a_idx[i_c, i_b]
+                i_gb = collider_state.diff_contact_input.geom_b_idx[i_c, i_b]
 
                 if not is_ref:
                     contact_pos = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -5894,15 +5894,15 @@ def func_fill_diff_contact_input_plane(
     contact_pos = v - 0.5 * penetration * normal with normal = -normalize(R(quat_plane) @ plane_local_dir), so the
     convex support point is recovered as v = contact_pos + 0.5 * penetration * normal, and its pose-independent "core"
     (box vertex / sphere center / capsule nearest endpoint) as v - radius * normal, stored in the convex geom's local
-    frame. PLANE is the smallest GEOM_TYPE so it is always geom_a after the canonical type-ordered swap.
+    frame. PLANE is the smallest GEOM_TYPE so it is always geom_a_idx after the canonical type-ordered swap.
     """
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_c, i_b in qd.ndrange(
-        *collider_state.contact_data.pos.shape, axes=qd.static(eoa(collider_state.diff_contact_input.geom_a))
+        *collider_state.contact_data.pos.shape, axes=qd.static(eoa(collider_state.diff_contact_input.geom_a_idx))
     ):
         if i_c < collider_state.n_contacts[i_b]:
-            i_ga = collider_state.contact_data.geom_a[i_c, i_b]
-            i_gb = collider_state.contact_data.geom_b[i_c, i_b]
+            i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
+            i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
             if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
                 trans_convex = dyn_state.geoms.pos[i_gb, i_b]
                 quat_convex = dyn_state.geoms.quat[i_gb, i_b]
@@ -5915,8 +5915,8 @@ def func_fill_diff_contact_input_plane(
                 core_world = support_pos - radius * normal
                 core_local = gu.qd_transform_by_quat(core_world - trans_convex, gu.qd_inv_quat(quat_convex))
 
-                collider_state.diff_contact_input.geom_a[i_c, i_b] = i_ga
-                collider_state.diff_contact_input.geom_b[i_c, i_b] = i_gb
+                collider_state.diff_contact_input.geom_a_idx[i_c, i_b] = i_ga
+                collider_state.diff_contact_input.geom_b_idx[i_c, i_b] = i_gb
                 collider_state.diff_contact_input.core_local[i_c, i_b] = core_local
                 collider_state.diff_contact_input.has_zero_penetration[i_c, i_b] = penetration <= 0.0
                 collider_state.diff_contact_input.ref_idx[i_c, i_b] = i_c
@@ -6017,8 +6017,8 @@ def func_narrow_phase_any_vs_terrain(
                     if dyn_info.geoms.is_convex[i_ga]:
                         i_work = qd.atomic_add(collider_state.work_queue.n_pairs_batch[0], 1)
                         collider_state.work_queue.env_idx[i_work] = i_b
-                        collider_state.work_queue.geom_a[i_work] = i_ga
-                        collider_state.work_queue.geom_b[i_work] = i_gb
+                        collider_state.work_queue.geom_a_idx[i_work] = i_ga
+                        collider_state.work_queue.geom_b_idx[i_work] = i_gb
                     else:
                         errno[i_b] = errno[i_b] | RigidErrorCode.UNSUPPORTED_COLLISION_PAIR
 
@@ -6045,8 +6045,8 @@ def func_narrow_phase_any_vs_terrain(
                 if i_work >= n_queue:
                     break
                 func_contact_mpr_terrain(
-                    collider_state.work_queue.geom_a[i_work],
-                    collider_state.work_queue.geom_b[i_work],
+                    collider_state.work_queue.geom_a_idx[i_work],
+                    collider_state.work_queue.geom_b_idx[i_work],
                     i_flat,
                     collider_state.work_queue.env_idx[i_work],
                     tid,

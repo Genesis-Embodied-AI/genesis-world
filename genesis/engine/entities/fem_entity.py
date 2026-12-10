@@ -445,7 +445,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
             self._solver.add_cloth(
                 v_start=self._v_start,
                 s_start=self._s_start,
-                verts=self._desc.init_positions,
+                vertices=self._desc.init_positions,
                 tri2v=self._surface_tri_np,
                 tri2el=self._surface_el_np,
             )
@@ -455,7 +455,7 @@ class FEMEntity(DynamicTextureMixin, Entity):
                 v_start=self._v_start,
                 el_start=self._el_start,
                 s_start=self._s_start,
-                verts=self._desc.init_positions,
+                vertices=self._desc.init_positions,
                 elems=self.elems,
                 tri2v=self._surface_tri_np,
                 tri2el=self._surface_el_np,

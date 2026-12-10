@@ -133,7 +133,7 @@ class PathPlanner(ABC):
                 self._entity.set_qpos(qpos, envs_idx=envs_idx, zero_velocity=False)
             else:
                 self._entity.set_qpos(qpos[0], zero_velocity=False)
-            self._solver._kernel_detect_collision()
+            self._solver._detect_collision()
             scene_contact_info = self._entity.get_contacts()
             geom_a = scene_contact_info["geom_a"]
             geom_b = scene_contact_info["geom_b"]
@@ -199,7 +199,7 @@ class PathPlanner(ABC):
 
             if is_plan_with_obj:
                 self.update_object(ee_link_idx, obj_link_idx, _pos, _quat, envs_idx)
-            self._solver._kernel_detect_collision()
+            self._solver._detect_collision()
             self._kernel_check_collision(
                 envs_idx,
                 obj_geom_start,
@@ -243,8 +243,8 @@ class PathPlanner(ABC):
         is_collision_detected = qd.cast(False, gs.qd_int)
         for i_c in range(collider_state.n_contacts[i_b]):
             if not is_collision_detected:
-                i_ga = collider_state.contact_data.geom_a[i_c, i_b]
-                i_gb = collider_state.contact_data.geom_b[i_c, i_b]
+                i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
+                i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
 
                 is_ignored = False
                 if collider_state.contact_data.penetration[i_c, i_b] < self.PENETRATION_EPS:
@@ -570,7 +570,7 @@ class RRT(PathPlanner):
                 )
                 if is_plan_with_obj:
                     self.update_object(ee_link_idx, obj_link_idx, _pos, _quat, envs_idx)
-                self._solver._kernel_detect_collision()
+                self._solver._detect_collision()
                 self._kernel_rrt_step2(
                     envs_idx,
                     obj_geom_start,
@@ -959,7 +959,7 @@ class RRTConnect(PathPlanner):
             )
             if is_plan_with_obj:
                 self.update_object(ee_link_idx, obj_link_idx, _pos, _quat, envs_idx)
-            self._solver._kernel_detect_collision()
+            self._solver._detect_collision()
             self._kernel_rrt_connect_step2(
                 envs_idx,
                 obj_geom_start,

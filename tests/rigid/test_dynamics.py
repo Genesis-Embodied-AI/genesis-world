@@ -1302,10 +1302,10 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         constraint_state.is_active,
         constraint_state.was_active,
         constraint_state.incr_changed_idx,
-        constraint_state.incr_n_changed,
+        constraint_state.n_incr_changed,
         constraint_state.nt_H,
         constraint_state.nt_jacobi,
-        constraint_state.solver_iter_counter,
+        constraint_state.n_solver_iters,
         constraint_state.is_improved,
         dofs.force,
     )
@@ -1322,10 +1322,10 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         for selected in (1, 0):
             for tensor, value in zip(solve_inputs, inputs):
                 tensor.from_numpy(value)
-            constraint_solver.func_solve_body(*args)
+            constraint_solver.solve_body(*args)
             accelerations.append(qd_to_numpy(constraint_state.qacc, copy=True))
 
-    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.func_solve_body", solve_compared)
+    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_compared)
 
     # Every box is pushed and twisted by a new random wrench each step, a fraction of what tips or slides it, so that no
     # solve starts from a warm start that already resolves it: resting boxes would leave both implementations returning

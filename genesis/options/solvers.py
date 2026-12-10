@@ -399,7 +399,7 @@ class GravityMixin(Options):
     Parameters
     ----------
     gravity : tuple, optional
-        The acceleration applied to the bodies of this solver, in m/s^2. Each solver has its own, so one subsystem
+        The acceleration applied to the entities of this solver, in m/s^2. Each solver has its own, so one subsystem
         can be simulated weightless next to another. If none, the value carried by `SimOptions` is used. Defaults to
         None.
     """

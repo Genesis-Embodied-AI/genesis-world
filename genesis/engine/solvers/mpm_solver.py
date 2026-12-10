@@ -1738,11 +1738,11 @@ def func_backward_svd(
     U_transpose = U.transpose()
     S_term = U @ S_grad @ V_transpose
 
-    S_sqr = qd.Vector([S[0, 0], S[1, 1], S[2, 2]]) ** 2
+    S_sq = qd.Vector([S[0, 0], S[1, 1], S[2, 2]]) ** 2
     gaps_inv = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i, j in qd.static(qd.ndrange(3, 3)):
         if qd.static(i != j):
-            gaps_inv[i, j] = 1.0 / func_signmax(S_sqr[j] - S_sqr[i], eps)
+            gaps_inv[i, j] = 1.0 / func_signmax(S_sq[j] - S_sq[i], eps)
     U_term = U @ ((gaps_inv * (U_transpose @ U_grad - U_grad.transpose() @ U)) @ S) @ V_transpose
     V_term = U @ (S @ ((gaps_inv * (V_transpose @ V_grad - V_grad.transpose() @ V)) @ V_transpose))
     return U_term + V_term + S_term

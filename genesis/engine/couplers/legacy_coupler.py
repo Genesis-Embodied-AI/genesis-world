@@ -223,7 +223,7 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     fixed_cells_tri_start: qd.Tensor = field(int, shape=(FIXED_CELLS + 1,), kind=DataKind.CONSTANT, labels=FIXED_SPH)
     # The fixed geoms whose box, widened by the support radius, overlaps the domain in each environment over the
     # substep, the first n_fixed_geoms[i_b] of them in ascending order (see kernel_select_sph_fixed_geoms)
-    fixed_envs_geoms: qd.Tensor = field(int, shape=(FIXED_GEOMS, ENVS), labels=FIXED_SPH)
+    fixed_envs_geoms_idx: qd.Tensor = field(int, shape=(FIXED_GEOMS, ENVS), labels=FIXED_SPH)
     n_fixed_geoms: qd.Tensor = field(int, shape=(ENVS,), labels=FIXED_SPH)
 
 
@@ -858,7 +858,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     SPHBoundaries.geoms_is_active,
                     SPHBoundaries.segments_is_wet,
                     SPHBoundaries.links_added_mass,
-                    SPHBoundaries.fixed_envs_geoms,
+                    SPHBoundaries.fixed_envs_geoms_idx,
                 ): False,
             },
             unused={
@@ -1748,10 +1748,10 @@ def func_boundary_source_cells(
     axis of the source within the reach of the point, the lower corner of the first cell in the frame of the source,
     the size of the cells and the reach beyond which a cell holds no segment within the reach of the point.
 
-    Source 0 is the hash grid of the segments placed in the world frame every substep, and source 1 + k the grid of
-    the k-th fixed geom near the domain in the environment in its own frame (see 'fixed_tris_corners' and
-    'fixed_envs_geoms'), which a point reaches where it lies within the support radius plus the largest extent of its
-    segments from the cells of the grid.
+    Source 0 is the hash grid of the segments placed in the world frame every substep, and source 1 + k the grid of the
+    k-th fixed geom near the domain in the environment in its own frame (see 'fixed_tris_corners' and
+    'fixed_envs_geoms_idx'), which a point reaches where it lies within the support radius plus the largest extent of
+    its segments from the cells of the grid.
     """
     pos_src = pos
     R = qd.Matrix.identity(gs.qd_float, 3)
@@ -1775,7 +1775,7 @@ def func_boundary_source_cells(
             reach = qd.math.inf
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
-            i_fg = sph_boundaries.fixed_envs_geoms[i_src - 1, i_b]
+            i_fg = sph_boundaries.fixed_envs_geoms_idx[i_src - 1, i_b]
             i_g = sph_boundaries.fixed_geoms_idx[i_fg]
             if sph_boundaries.geoms_is_active[i_g, i_b]:
                 geom_quat = geoms_state.quat[i_g, i_b]
@@ -1818,7 +1818,7 @@ def func_boundary_source_cell(
         n_items = sph_boundaries.hash_grid.slot_size[i_slot, i_b]
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
-            i_fg = sph_boundaries.fixed_envs_geoms[i_src - 1, i_b]
+            i_fg = sph_boundaries.fixed_envs_geoms_idx[i_src - 1, i_b]
             grid_res = sph_boundaries.fixed_geoms_grid_res[i_fg]
             i_cell_ = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
             i_cell = sph_boundaries.fixed_geoms_cell_start[i_fg] + i_cell_
@@ -1878,7 +1878,7 @@ def func_boundary_source_window(
         window[0] = i_item
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
-            i_fg = sph_boundaries.fixed_envs_geoms[i_src - 1, i_b]
+            i_fg = sph_boundaries.fixed_envs_geoms_idx[i_src - 1, i_b]
             tri_reg = sph_boundaries.fixed_cells_tri_idx[i_item]
             i_t = tri_reg // 32
             offset_code = tri_reg % 32
@@ -1952,19 +1952,19 @@ def func_boundary_window_across(i_along: int, window: qd.types.vector(7, qd.i32)
     n_across_window = window[4]
     if window[5] < 0:
         n_along = -window[5] // 256 % 256
-        u, v, g_11, g_12, g_22, reach_sqr = coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]
+        u, v, g_11, g_12, g_22, reach_sq = coords[0], coords[1], coords[2], coords[3], coords[4], coords[5]
         det = g_11 * g_22 - g_12 * g_12
         # The offsets of the index along on the first coordinate, within the extent of the ellipse along it
-        du_max = qd.sqrt(reach_sqr * g_22 / det)
+        du_max = qd.sqrt(reach_sq * g_22 / det)
         du_lo = qd.math.clamp(i_along / n_along - u, -du_max, du_max)
         du_hi = qd.math.clamp((i_along + 1) / n_along - u, -du_max, du_max)
         # The ellipse spans the second coordinate between (-g_12 du -+ sqrt(g_22 reach^2 - det du^2)) / g_22 at an
         # offset du along the first, whose extremes over the index lie at its ends or at -+g_12 reach / sqrt(det g_11)
-        du_ext = g_12 * qd.sqrt(reach_sqr / (det * g_11))
+        du_ext = g_12 * qd.sqrt(reach_sq / (det * g_11))
         du_top = qd.math.clamp(-du_ext, du_lo, du_hi)
         du_bottom = qd.math.clamp(du_ext, du_lo, du_hi)
-        dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sqr - det * du_top * du_top, 0.0))) / g_22
-        dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sqr - det * du_bottom * du_bottom, 0.0))) / g_22
+        dv_top = (-g_12 * du_top + qd.sqrt(qd.max(g_22 * reach_sq - det * du_top * du_top, 0.0))) / g_22
+        dv_bottom = (-g_12 * du_bottom - qd.sqrt(qd.max(g_22 * reach_sq - det * du_bottom * du_bottom, 0.0))) / g_22
         i_across_lo = qd.max(qd.floor((v + dv_bottom) * n_along, qd.i32), 0)
         i_across_hi = qd.min(qd.floor((v + dv_top) * n_along, qd.i32) + 1, n_along - i_along)
         n_across_window = qd.max(i_across_hi - i_across_lo, 0)
@@ -2105,7 +2105,7 @@ def kernel_select_sph_fixed_geoms(
 
     The box of a geom spans its grid in its own frame, taken to the world frame as the box bounding it.
     """
-    max_fixed_geoms, n_envs = sph_boundaries.fixed_envs_geoms.shape
+    max_fixed_geoms, n_envs = sph_boundaries.fixed_envs_geoms_idx.shape
     cell_size = sph_boundaries.fixed_cell_size[None]
     lower, upper = sph_info.boundary.lower[None], sph_info.boundary.upper[None]
     for i_b in range(n_envs):
@@ -2123,7 +2123,7 @@ def kernel_select_sph_fixed_geoms(
                 center = R @ center_local + geoms_state.pos[i_g, i_b]
                 half_size_world = qd.abs(R) @ half_size
                 if (center + half_size_world - lower).min() > 0.0 and (upper - center + half_size_world).min() > 0.0:
-                    sph_boundaries.fixed_envs_geoms[i_fg_next, i_b] = i_fg
+                    sph_boundaries.fixed_envs_geoms_idx[i_fg_next, i_b] = i_fg
                     i_fg_next = i_fg_next + 1
         sph_boundaries.n_fixed_geoms[i_b] = i_fg_next
 

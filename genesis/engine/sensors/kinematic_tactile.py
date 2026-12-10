@@ -123,8 +123,8 @@ def _kernel_build_sensor_contact_idx(
         for i_c in range(n_c):
             if count >= max_per_sensor:
                 break
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             is_on_a = i_la == i_l and not _func_link_is_filtered(i_s, i_lb, filter_links_idx)
             is_on_b = i_lb == i_l and not _func_link_is_filtered(i_s, i_la, filter_links_idx)
             if is_on_a or is_on_b:
@@ -161,17 +161,17 @@ def _kernel_build_sensor_geom_idx(
         count = gs.qd_int(0)
         n_c = collider_state.n_contacts[i_b]
         for i_c in range(n_c):
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             # A self-contact (sensor link on both sides) is deduped naturally below.
             for side in qd.static(range(2)):
                 i_l_side = i_la if side == 0 else i_lb
                 i_l_counterpart = i_lb if side == 0 else i_la
                 if i_l_side == i_l and not _func_link_is_filtered(i_s, i_l_counterpart, filter_links_idx):
                     i_g = (
-                        collider_state.contact_data.geom_b[i_c, i_b]
+                        collider_state.contact_data.geom_b_idx[i_c, i_b]
                         if side == 0
-                        else collider_state.contact_data.geom_a[i_c, i_b]
+                        else collider_state.contact_data.geom_a_idx[i_c, i_b]
                     )
                     already = False
                     for i_seen in range(count):
@@ -531,11 +531,11 @@ def _kernel_build_sensor_candidate_geom_mask(
         n_c = sensor_n_contacts[i_b, i_s]
         for i_c_ in range(n_c):
             i_c = sensor_contacts_idx[i_b, i_s, i_c_]
-            if collider_state.contact_data.link_a[i_c, i_b] == i_l:
-                i_g = collider_state.contact_data.geom_b[i_c, i_b]
+            if collider_state.contact_data.link_a_idx[i_c, i_b] == i_l:
+                i_g = collider_state.contact_data.geom_b_idx[i_c, i_b]
                 candidate_geoms.is_candidate[i_s, i_g, i_b] = True
-            if collider_state.contact_data.link_b[i_c, i_b] == i_l:
-                i_g = collider_state.contact_data.geom_a[i_c, i_b]
+            if collider_state.contact_data.link_b_idx[i_c, i_b] == i_l:
+                i_g = collider_state.contact_data.geom_a_idx[i_c, i_b]
                 candidate_geoms.is_candidate[i_s, i_g, i_b] = True
 
 

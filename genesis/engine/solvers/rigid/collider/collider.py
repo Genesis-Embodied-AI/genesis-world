@@ -96,7 +96,7 @@ class Collider:
         self._prune_max_contacts_floor = 512
 
         self._init_config()
-        self._use_split_narrowphase = gs.backend != gs.cpu and not self._solver._requires_grad
+        self._is_split_narrowphase = gs.backend != gs.cpu and not self._solver._requires_grad
 
         # Two threads per core fill the warp slots the register use of the terrain pass leaves
         self._n_terrain_threads = 1
@@ -105,7 +105,7 @@ class Collider:
         # The split narrowphase launches one thread per core, its contact0 pass rounding up to whole environments. An
         # upper-bound estimate of the core count sizes these launches (Genesis-Embodied-AI/Genesis#2616). The scratch
         # states of the passes run are opted in before the narrowphase sub-components build their scratch.
-        if self._use_split_narrowphase:
+        if self._is_split_narrowphase:
             gpu_cores = self.collider_config.gpu_cores
             n_contact0_threads = self._solver.n_envs_ * ((gpu_cores + self._solver.n_envs_ - 1) // self._solver.n_envs_)
             opt_in(MPRScratch.contact0, workers=n_contact0_threads)
@@ -141,10 +141,10 @@ class Collider:
         contact_points_arrays = (
             n_contacts,
             contact_sort_idx,
-            contact_data.link_a,
-            contact_data.link_b,
-            contact_data.geom_a,
-            contact_data.geom_b,
+            contact_data.link_a_idx,
+            contact_data.link_b_idx,
+            contact_data.geom_a_idx,
+            contact_data.geom_b_idx,
             contact_data.penetration,
             contact_data.pos,
             contact_data.normal,
@@ -240,12 +240,12 @@ class Collider:
             self._large_contact_pair_mask,
         ) = self._compute_collision_pair_idx()
 
-        # The hull prune drops a contact only from a (link_a, link_b) bucket of at least 3 contacts, the middle one of 3
-        # collinear points being the smallest case, so the pass is compiled in whenever some pair of links can emit 3
-        # contacts, and leaves every contact as it is otherwise. Nonconvex geoms and terrain emit many contacts per pair
-        # through their vertex-based narrowphase. A convex pair emits several through multi-contact detection or a box
-        # specialization, unless it holds a sphere or an ellipsoid, which leaves it a single point. Outside performance
-        # mode the pass is always compiled in, being a no-op wherever it would be left out.
+        # The hull prune drops a contact only from a (link_a_idx, link_b_idx) bucket of at least 3 contacts, the middle
+        # one of 3 collinear points being the smallest case, so the pass is compiled in whenever some pair of links can
+        # emit 3 contacts, and leaves every contact as it is otherwise. Nonconvex geoms and terrain emit many contacts
+        # per pair through their vertex-based narrowphase. A convex pair emits several through multi-contact detection
+        # or a box specialization, unless it holds a sphere or an ellipsoid, which leaves it a single point. Outside
+        # performance mode the pass is always compiled in, being a no-op wherever it would be left out.
         self._geoms_link_idx = np.array([geom.link.idx for geom in self._solver.geoms], dtype=gs.np_int)
         self._geoms_type = np.array([geom.type for geom in self._solver.geoms])
         self._links_n_geoms = np.bincount(self._geoms_link_idx, minlength=self._solver.n_links_)
@@ -412,9 +412,9 @@ class Collider:
             unused=dict(
                 box_box=not config.box_box_detection,
                 diff_contacts=not config.requires_grad,
-                queued_passes=not (self._use_split_narrowphase or self.collider_config.has_terrain),
-                split_narrowphase=not self._use_split_narrowphase,
-                perturbed=not (self._use_split_narrowphase and not self._solver._options.enable_contact_patch),
+                queued_passes=not (self._is_split_narrowphase or self.collider_config.has_terrain),
+                split_narrowphase=not self._is_split_narrowphase,
+                perturbed=not (self._is_split_narrowphase and not self._solver._options.enable_contact_patch),
                 pruning=not self.collider_config.has_prunable_contacts,
                 torsional_friction=not config.enable_torsional_friction,
             ),
@@ -949,7 +949,7 @@ class Collider:
             self.collider_config,
             self.gjk.gjk_config,
             self._n_valid_geom_pairs > 0,
-            self._use_split_narrowphase,
+            self._is_split_narrowphase,
             self._is_coop_dedup,
             self._solver._errno,
         )
@@ -1211,8 +1211,8 @@ class Collider:
 
         return contact_data
 
-    def backward(self, dL_dposition, dL_dnormal, dL_dpenetration):
-        kernel_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)
+    def backward(self, pos_grad, normal_grad, penetration_grad):
+        kernel_set_upstream_grad(pos_grad, normal_grad, penetration_grad, self.collider_state)
         self.backward_narrowphase()
 
     def backward_narrowphase(self):

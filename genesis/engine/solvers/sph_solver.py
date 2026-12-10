@@ -470,11 +470,11 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
 
 
 @qd.func
-def func_cubic_kernel(dist: float, support_radius: float, kernel_norm: float):
+def func_cubic_kernel(dist: float, support_radius: float, w_norm: float):
     """
     Return the cubic spline smoothing kernel at a distance.
 
-    `support_radius` is the support radius of the kernel (h in the SPH literature), and `kernel_norm` its normalization.
+    `support_radius` is the support radius of the kernel (h in the SPH literature), and `w_norm` its normalization.
     """
     value = gs.qd_float(0.0)
     dist_rel = dist / support_radius
@@ -482,16 +482,14 @@ def func_cubic_kernel(dist: float, support_radius: float, kernel_norm: float):
         if dist_rel <= 0.5:
             square = dist_rel**2
             cube = square * dist_rel
-            value = kernel_norm * (6.0 * cube - 6.0 * square + 1.0)
+            value = w_norm * (6.0 * cube - 6.0 * square + 1.0)
         else:
-            value = 2 * kernel_norm * (1.0 - dist_rel) ** 3
+            value = 2 * w_norm * (1.0 - dist_rel) ** 3
     return value
 
 
 @qd.func
-def func_cubic_kernel_derivative(
-    offset: qd.types.vector(3), support_radius: float, kernel_norm: float, dist_min: float
-):
+def func_cubic_kernel_derivative(offset: qd.types.vector(3), support_radius: float, w_norm: float, dist_min: float):
     """Return the gradient of the cubic spline smoothing kernel at a vector (see func_cubic_kernel)."""
     value = qd.Vector.zero(gs.qd_float, 3)
     dist = offset.norm()
@@ -499,23 +497,23 @@ def func_cubic_kernel_derivative(
     if dist > dist_min and dist_rel <= 1.0:
         dist_rel_grad = offset / (dist * support_radius)
         if dist_rel <= 0.5:
-            value = 6.0 * kernel_norm * dist_rel * (3.0 * dist_rel - 2.0) * dist_rel_grad
+            value = 6.0 * w_norm * dist_rel * (3.0 * dist_rel - 2.0) * dist_rel_grad
         else:
-            value = -6.0 * kernel_norm * (1.0 - dist_rel) ** 2 * dist_rel_grad
+            value = -6.0 * w_norm * (1.0 - dist_rel) ** 2 * dist_rel_grad
     return value
 
 
 @qd.func
-def func_cubic_kernel_radial_integral(dist: float, support_radius: float, kernel_norm: float):
+def func_cubic_kernel_radial_integral(dist: float, support_radius: float, w_norm: float):
     """Return the integral of the cubic spline smoothing kernel times r^2 from 0 to a distance."""
     dist_rel = qd.min(dist / support_radius, 1.0)
     square = dist_rel * dist_rel
     cube = square * dist_rel
     value = gs.qd_float(0.0)
     if dist_rel <= 0.5:
-        value = kernel_norm * (cube * cube - 1.2 * cube * square + cube / 3.0)
+        value = w_norm * (cube * cube - 1.2 * cube * square + cube / 3.0)
     else:
-        value = kernel_norm * (0.5**6 - 1.2 * 0.5**5 + 0.5**3 / 3.0) + 2.0 * kernel_norm * (
+        value = w_norm * (0.5**6 - 1.2 * 0.5**5 + 0.5**3 / 3.0) + 2.0 * w_norm * (
             (cube / 3.0 - 0.75 * square * square + 0.6 * cube * square - cube * cube / 6.0)
             - (0.5**3 / 3.0 - 0.75 * 0.5**4 + 0.6 * 0.5**5 - 0.5**6 / 6.0)
         )
@@ -533,7 +531,7 @@ def func_segment_volume(
     quad_bary: qd.template(),
     quad_weight: qd.template(),
     support_radius: float,
-    kernel_norm: float,
+    w_norm: float,
 ):
     """
     Return the kernel volume of the solid behind a surface segment around a point, with its gradient and its first
@@ -563,7 +561,7 @@ def func_segment_volume(
         The weights of the quadrature points.
     support_radius : float
         The support radius of the kernel.
-    kernel_norm : float
+    w_norm : float
         The normalization of the kernel.
     """
     volume = gs.qd_float(0.0)
@@ -581,9 +579,9 @@ def func_segment_volume(
             dist = qd.max(offset.norm(), 1e-9)
             weight = quad_weight[i_quad] * area
             volume = volume + weight * func_cubic_kernel_radial_integral(
-                dist, support_radius, kernel_norm
+                dist, support_radius, w_norm
             ) / dist**3 * offset.dot(normal)
-            grad = -weight * func_cubic_kernel(dist, support_radius, kernel_norm) * normal
+            grad = -weight * func_cubic_kernel(dist, support_radius, w_norm) * normal
             volume_grad = volume_grad + grad
             moment_gravity = moment_gravity + offset.dot(gravity) * grad
         offset_1, offset_2, offset_3 = corner_1 - pos, corner_2 - pos, corner_3 - pos
@@ -769,7 +767,7 @@ def func_for_all_neighbors(
     cell_size = sph_state.hash_grid.cell_size[None]
     dist_lower = pos_i - cell_i * cell_size
     dist_upper = cell_size - dist_lower
-    support_radius_sqr = sph_info.support_radius[None] ** 2
+    support_radius_sq = sph_info.support_radius[None] ** 2
     for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
         # The cells beyond the support radius of the particle are skipped. Along an axis whose run of cells wraps into
         # fewer than three slots, every cell counts as touching the particle.
@@ -778,7 +776,7 @@ def func_for_all_neighbors(
         )
         n_particles_slot = 0
         j_p_start = 0
-        if dist_cell.norm_sqr() < support_radius_sqr:
+        if dist_cell.norm_sqr() < support_radius_sq:
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
             j_p_start = sph_state.hash_grid.slot_start[i_s, i_b]
             n_particles_slot = sph_state.hash_grid.slot_size[i_s, i_b]
@@ -950,7 +948,7 @@ def func_task_compute_rho(i_p_: int, j_p_: int, i_b: int, ret: qd.template(), sp
     vel_ij = sph_state.particles_reordered.vel[i_p_, i_b] - sph_state.particles_reordered.vel[j_p_, i_b]
     ret.density = ret.density + particle_volume * func_cubic_kernel(offset_ij.norm(), support_radius, w_norm)
     ret.normal = ret.normal + particle_volume * w_grad
-    ret.grad_sqr_sum = ret.grad_sqr_sum + (particle_volume * w_grad).norm_sqr()
+    ret.grad_sq_sum = ret.grad_sq_sum + (particle_volume * w_grad).norm_sqr()
     ret.drho = ret.drho + particle_volume * vel_ij.dot(w_grad)
     ret.n_neighbors += 1
 
@@ -982,7 +980,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
         ret = qd.Struct(
             density=gs.qd_float(0.0),
             normal=qd.Vector.zero(gs.qd_float, 3),
-            grad_sqr_sum=gs.qd_float(0.0),
+            grad_sq_sum=gs.qd_float(0.0),
             drho=gs.qd_float(0.0),
             n_neighbors=0,
         )
@@ -990,7 +988,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             func_for_all_neighbors(i_p_, i_b, i_lane, ret, sph_state, sph_info, func_task_compute_rho, n_lanes=N_LANES)
         if qd.static(N_LANES > 1):
             ret.density = qd_block_sum(ret.density, sph_config.log2_neighbor_lanes)
-            ret.grad_sqr_sum = qd_block_sum(ret.grad_sqr_sum, sph_config.log2_neighbor_lanes)
+            ret.grad_sq_sum = qd_block_sum(ret.grad_sq_sum, sph_config.log2_neighbor_lanes)
             ret.drho = qd_block_sum(ret.drho, sph_config.log2_neighbor_lanes)
             ret.n_neighbors = qd_block_sum(ret.n_neighbors, sph_config.log2_neighbor_lanes)
             for i in qd.static(range(3)):
@@ -1029,7 +1027,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             # liquid alone includes the particle itself, so it never vanishes.
             self_weight = sph_info.particle_volume[None] * w_self / (rho / rho0 - wall_volume)
             grad_sum = ret.normal + wall_volume_grad
-            factor_denom = ret.grad_sqr_sum + grad_sum.dot(ret.normal + (1.0 + self_weight) * wall_volume_grad)
+            factor_denom = ret.grad_sq_sum + grad_sum.dot(ret.normal + (1.0 + self_weight) * wall_volume_grad)
             factor = gs.qd_float(0.0)
             if factor_denom > sph_info.factor_eps[None]:
                 factor = -1.0 / factor_denom

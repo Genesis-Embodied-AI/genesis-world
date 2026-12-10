@@ -152,7 +152,7 @@ def _func_update_qfrc_constraint_per_dof(
                 i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
                 is_island_moving = constraint_state.island.is_improved[i_island, i_b]
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
-                n_rows = constraint_state.island.row_slices.n[i_island, i_b]
+                n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
             if is_island_moving:
                 qfrc = gs.qd_float(0.0)
                 for i_row_ in range(n_rows):
@@ -211,7 +211,7 @@ def _func_islands_linesearch_and_apply(
     qd.loop_config(name="islands_linesearch", block_dim=_K)
     for i_b, tid in qd.ndrange(_B, _K):
         if i_b == 0 and tid == 0:
-            constraint_state.solver_iter_counter[()] = constraint_state.solver_iter_counter[()] + 1
+            constraint_state.n_solver_iters[()] = constraint_state.n_solver_iters[()] + 1
             constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
             n_iters_left[()] = 0
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
@@ -340,7 +340,7 @@ def _kernel_solve_graph(
         _func_islands_update_search_direction(n_iters_left, constraint_state, rigid_info, rigid_config)
 
 
-@solver.func_solve_body.register(
+@solver.solve_body.register(
     is_compatible=lambda *args, **kwargs: (
         not (rigid_config := solver._get_config(*args, **kwargs)).requires_grad
         and rigid_config.prefer_decomposed_solver != 0

@@ -185,7 +185,7 @@ class KinematicLink(BuildableMixin, RBC):
             gs.raise_exception("Link has no visual geometries.")
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
@@ -521,7 +521,7 @@ class RigidLink(KinematicLink):
         """
         Get the vertices of the link's collision body (concatenation of all `link.geoms`) in the world frame.
         """
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             gs.raise_exception("This method is not supported for heterogeneous entity.")
 
         geoms_idx = slice(self.geom_start, self.geom_end)
@@ -547,7 +547,7 @@ class RigidLink(KinematicLink):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
-        if self.entity._enable_heterogeneous and self._solver.n_envs > 0:
+        if self.entity._is_heterogeneous and self._solver.n_envs > 0:
             aabb_min = torch.full((self._solver.n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((self._solver.n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for geom in self.geoms:

@@ -213,8 +213,8 @@ def _kernel_compute_contact_areas(
         n_c = collider_state.n_contacts[i_b]
         for i_c_ in range(n_c):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             scratch[i_b, i_c_, _ScratchIdx.OTHER_LINK] = gs.qd_float(i_lb)
             scratch[i_b, i_c_, _ScratchIdx.CONTACT_IDX] = gs.qd_float(i_c_)
             scratch[i_b, i_c_, _ScratchIdx.DEPTH] = collider_state.contact_data.penetration[i_c, i_b]
@@ -232,13 +232,13 @@ def _kernel_compute_contact_areas(
 
         for i_c_ in range(n_c):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             is_first = True
             for j_c_ in range(i_c_):
                 j_c = collider_state.contact_sort_idx[j_c_, i_b]
-                j_la = collider_state.contact_data.link_a[j_c, i_b]
-                j_lb = collider_state.contact_data.link_b[j_c, i_b]
+                j_la = collider_state.contact_data.link_a_idx[j_c, i_b]
+                j_lb = collider_state.contact_data.link_b_idx[j_c, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     is_first = False
             if not is_first:
@@ -247,8 +247,8 @@ def _kernel_compute_contact_areas(
             count = 0
             for j_c_ in range(n_c):
                 j_c = collider_state.contact_sort_idx[j_c_, i_b]
-                j_la = collider_state.contact_data.link_a[j_c, i_b]
-                j_lb = collider_state.contact_data.link_b[j_c, i_b]
+                j_la = collider_state.contact_data.link_a_idx[j_c, i_b]
+                j_lb = collider_state.contact_data.link_b_idx[j_c, i_b]
                 if j_la == i_la and j_lb == i_lb:
                     scratch[i_b, count, _ScratchIdx.GROUP_CONTACT_IDX] = scratch[i_b, j_c_, _ScratchIdx.CONTACT_IDX]
                     scratch[i_b, count, _ScratchIdx.GROUP_POS_X] = scratch[i_b, j_c_, _ScratchIdx.POS_X]
@@ -327,8 +327,8 @@ def _kernel_contact_heat(
         n_c = collider_state.n_contacts[i_b]
         for i_c_ in range(n_c):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            i_la = collider_state.contact_data.link_a[i_c, i_b]
-            i_lb = collider_state.contact_data.link_b[i_c, i_b]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
             if i_la != i_l_sensor and i_lb != i_l_sensor:
                 continue
             i_l_other = i_lb if i_la == i_l_sensor else i_la
@@ -366,8 +366,8 @@ def _kernel_contact_heat(
             n_c = collider_state.n_contacts[i_b]
             for i_c_ in range(n_c):
                 i_c = collider_state.contact_sort_idx[i_c_, i_b]
-                i_la = collider_state.contact_data.link_a[i_c, i_b]
-                i_lb = collider_state.contact_data.link_b[i_c, i_b]
+                i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+                i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
                 mat_la = link_to_material_idx[i_la]
                 mat_lb = link_to_material_idx[i_lb]
                 if mat_la < 0 or mat_lb < 0:

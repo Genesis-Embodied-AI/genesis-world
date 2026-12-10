@@ -407,9 +407,9 @@ class SAPEnvs(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
     step_size: qd.Tensor = field(float)
     m: qd.Tensor = field(float)
     # First and second derivatives of the cost along the step, the latter of its free motion alone too
-    dell_dalpha: qd.Tensor = field(float)
-    d2ellA_dalpha2: qd.Tensor = field(float)
-    d2ell_dalpha2: qd.Tensor = field(float)
+    d_ell_d_alpha: qd.Tensor = field(float)
+    d2_ellA_d_alpha2: qd.Tensor = field(float)
+    d2_ell_d_alpha2: qd.Tensor = field(float)
     dell_scale: qd.Tensor = field(float)
     # Bracket of the step size and its tolerance
     alpha_min: qd.Tensor = field(float)
@@ -465,7 +465,7 @@ class SAPConstraintOrder(Data, kind=DataKind.SCRATCH):
     # Start of the sorted constraints of each environment
     envs_constraint_start: qd.Tensor = field(int, shape=(ENVS + 1,))
     # Environment and start of each chunk of CHUNK_SIZE sorted constraints, and those of each environment
-    units_env: qd.Tensor = field(int, shape=(CONSTRAINT_UNITS_BATCH,))
+    units_env_idx: qd.Tensor = field(int, shape=(CONSTRAINT_UNITS_BATCH,))
     units_start: qd.Tensor = field(int, shape=(CONSTRAINT_UNITS_BATCH,))
     n_units: qd.Tensor = field(int, shape=())
     envs_unit_start: qd.Tensor = field(int, shape=(ENVS + 1,))
@@ -530,7 +530,7 @@ class SAPState(Data, kind=DataKind.SCRATCH):
     rigid_hessian: qd.Tensor = field(float, shape=(MASS_BLOCK_ENTRIES, ENVS), labels=RIGID)
     # The dofs of the two kinematic chains of the contact each CPU thread takes, and their rows of L^-T J^T (see
     # func_link_point_delassus)
-    chains_dof: qd.Tensor = field(int, shape=(CHAIN_SLOTS,), labels=SCRATCH_CHAIN_STORAGE)
+    chains_dof_idx: qd.Tensor = field(int, shape=(CHAIN_SLOTS,), labels=SCRATCH_CHAIN_STORAGE)
     chains_w: qd.Tensor = field(float, shape=(3 * CHAIN_SLOTS,), labels=SCRATCH_CHAIN_STORAGE)
 
 
@@ -587,7 +587,7 @@ class SAPInfo(Data, kind=DataKind.CONSTANT):
     # The rigid ground plane, -1 without one (see 'SAPCoupler.build')
     ground_geom_idx: qd.Tensor = field(int, shape=())
     substep_dt: qd.Tensor = field(float, shape=())
-    dt2: qd.Tensor = field(float, shape=())
+    dt_sq: qd.Tensor = field(float, shape=())
     n_newton_iterations: qd.Tensor = field(int, shape=())
     n_pcg_iterations: qd.Tensor = field(int, shape=())
     n_linesearch_iterations: qd.Tensor = field(int, shape=())
@@ -1639,7 +1639,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     n_chain_dofs=n_chain_dofs,
                     ground_geom_idx=ground_geom_idx,
                     substep_dt=self.sim.substep_dt,
-                    dt2=self.sim.substep_dt**2,
+                    dt_sq=self.sim.substep_dt**2,
                     n_newton_iterations=options.n_sap_iterations,
                     n_pcg_iterations=options.n_pcg_iterations,
                     n_linesearch_iterations=options.n_linesearch_iterations,
@@ -2293,7 +2293,7 @@ def kernel_order_constraints(
             for handler in qd.static(constraint_handlers):
                 n_constraints = n_constraints + handler.func_n_constraints_per_env(i_b)
             for i_u_ in range((n_constraints + CHUNK_DIM - 1) // CHUNK_DIM):
-                sap_state.constraint_order.units_env[i_u_next] = i_b
+                sap_state.constraint_order.units_env_idx[i_u_next] = i_b
                 sap_state.constraint_order.units_start[i_u_next] = i_key_start + i_u_ * CHUNK_DIM
                 i_u_next = i_u_next + 1
             i_key_start = i_key_start + n_constraints
@@ -2798,7 +2798,7 @@ def kernel_init_sap_solve(
         # relative to x_ref, whose inertia sums the inertia of each vertex in the cost times offset^T offset over the
         # vertices that move. The lanes of a chunk take an environment and an entity, striding its vertices.
         dt = sap_info.substep_dt[None]
-        inertia_factor = fem_info.dt2[None] * (fem_info.damping_alpha_dt[None] + 1.0)
+        inertia_factor = fem_info.dt_sq[None] * (fem_info.damping_alpha_dt[None] + 1.0)
         for i_flat in range(sap_state.fem_coarse.mass.shape[1] * sap_state.fem_coarse.mass.shape[0] * N_LANES):
             n_entities = sap_state.fem_coarse.mass.shape[0]
             i_lane = i_flat % N_LANES
@@ -2837,7 +2837,7 @@ def kernel_init_sap_solve(
                             v = v + fem_info.gravity[i_b] * dt
                         fem_state.vertices.vel_next[i_v, i_b] = v
                         fem_state.vertices.pos_next[i_v, i_b] = fem_state.vertices.pos[i_v, i_b] + v * dt
-                        inertia = fem_info.vertices.mass_over_dt2[i_v] * inertia_factor
+                        inertia = fem_info.vertices.mass_over_dt_sq[i_v] * inertia_factor
                         offset = fem_state.vertices.pos[i_v, i_b] - x_ref
                         mass = mass + inertia
                         mass_first = mass_first + inertia * offset
@@ -3360,10 +3360,10 @@ def func_compute_fem_matrix_vector_product(
 
     The product of `src` goes to `dst`, and the vertices add the corner forces (see func_gather_fem_vertex).
     """
-    inertia_factor = fem_info.dt2[None] * (fem_info.damping_alpha_dt[None] + 1.0)
+    inertia_factor = fem_info.dt_sq[None] * (fem_info.damping_alpha_dt[None] + 1.0)
     for i_v, i_b in qd.ndrange(*dst.shape, axes=qd.static(eoa(dst))):
         if envs_is_active[i_b]:
-            dst[i_v, i_b] = fem_info.vertices.mass_over_dt2[i_v] * src[i_v, i_b] * inertia_factor
+            dst[i_v, i_b] = fem_info.vertices.mass_over_dt_sq[i_v] * src[i_v, i_b] * inertia_factor
     for i_el, i_b in qd.ndrange(fem_info.elements.V.shape[0], dst.shape[1], axes=qd.static(eoa(dst))):
         if envs_is_active[i_b]:
             func_compute_fem_corner_force(i_el, i_b, src, fem_state, sap_state, fem_info, sap_info, fem_config)
@@ -3390,7 +3390,7 @@ def func_compute_fem_corner_force(
     S = func_element_mapping_matrix(i_el, fem_info)
     x = qd.Matrix.cols([src[el2v[i_v_], i_b] for i_v_ in qd.static(range(4))])
     _, HdF = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
-    forces = fem_info.elements.V[i_el] * fem_info.dt2[None] * fem_info.damping_beta_factor[None] * HdF @ S.transpose()
+    forces = fem_info.elements.V[i_el] * fem_info.dt_sq[None] * fem_info.damping_beta_factor[None] * HdF @ S.transpose()
     for i_v_ in qd.static(range(4)):
         i_corner = sap_info.fem_corners_rank[4 * i_el + i_v_]
         sap_state.fem_corner_forces[i_corner, i_b] = forces[:, i_v_]
@@ -3452,7 +3452,7 @@ def func_link_point_delassus(
     i_lane: int,
     i_d_start: int,
     pos: qd.types.vector(3),
-    chains_dof: qd.Tensor,
+    chains_dof_idx: qd.Tensor,
     chains_w: qd.Tensor,
     dofs_state: DofsState,
     links_state: LinksState,
@@ -3475,10 +3475,10 @@ def func_link_point_delassus(
     order, computing the rows of each chain apart and their cross terms at the dofs both chains share.
 
     The dofs of the chains and their rows of L^-T J^T take the `max_dofs` slots of each chain from i_d_start in
-    `chains_dof` and `chains_w`: registers of the thread, shared memory of its block, or the scratch of its CPU thread
-    (see ChainStorage). The rows are flat, three entries each, as a local matrix of the registers takes no row access.
-    In shared memory, the i_lane-th lane of the block sums its share of each row and of the cross terms, which the block
-    then adds up.
+    `chains_dof_idx` and `chains_w`: registers of the thread, shared memory of its block, or the scratch of its CPU
+    thread (see ChainStorage). The rows are flat, three entries each, as a local matrix of the registers takes no row
+    access. In shared memory, the i_lane-th lane of the block sums its share of each row and of the cross terms, which
+    the block then adds up.
     """
     N_LANES = qd.static(32 if sap_config.chain_storage == ChainStorage.SHARED else 1)
     W = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -3514,7 +3514,7 @@ def func_link_point_delassus(
                 for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
                     i_d_ = i_chunk_ * N_LANES + i_lane
                     if i_d_ < n_dofs:
-                        i_d = chains_dof[i_d_start + i_side * max_dofs + i_d_]
+                        i_d = chains_dof_idx[i_d_start + i_side * max_dofs + i_d_]
                         L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
                         for i in qd.static(range(3)):
                             jac_lane[i] = jac_lane[i] - L_ij * chains_w[3 * (i_d_start + i_side * max_dofs + i_d_) + i]
@@ -3524,7 +3524,7 @@ def func_link_point_delassus(
                         jac[i] = su.qd_block_sum(jac_lane[i])
                     qd.simt.block.sync()
                 if i_lane == 0:
-                    chains_dof[i_d_start + i_side * max_dofs + n_dofs] = j_d
+                    chains_dof_idx[i_d_start + i_side * max_dofs + n_dofs] = j_d
                     for i in qd.static(range(3)):
                         chains_w[3 * (i_d_start + i_side * max_dofs + n_dofs) + i] = jac[i]
                 if qd.static(N_LANES > 1):
@@ -3543,9 +3543,9 @@ def func_link_point_delassus(
     for i_chunk_ in range((n_dofs_a + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + i_lane
         if i_d_ < n_dofs_a:
-            i_d = chains_dof[i_d_start + i_d_]
+            i_d = chains_dof_idx[i_d_start + i_d_]
             for j_d_ in range(n_dofs_b):
-                if i_d == chains_dof[i_d_start + max_dofs + j_d_]:
+                if i_d == chains_dof_idx[i_d_start + max_dofs + j_d_]:
                     jac_a = qd.Vector([chains_w[3 * (i_d_start + i_d_) + i] for i in qd.static(range(3))])
                     jac_b = qd.Vector([chains_w[3 * (i_d_start + max_dofs + j_d_) + i] for i in qd.static(range(3))])
                     W_lane = W_lane - rigid_info.mass_mat_D_inv[i_d, i_b] * (
@@ -3575,7 +3575,7 @@ def func_fem_delassus_vertex(
     W = qd.Matrix.zero(gs.qd_float, 3, 3)
     has_constraints = vertex_constraints.n_constraints[i_b] > 0
     if func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints):
-        W = w**2 * fem_info.dt2_inv[None] * fem_state.vertices_solve.prec[i_v, i_b]
+        W = w**2 * fem_info.dt_sq_inv[None] * fem_state.vertices_solve.prec[i_v, i_b]
     return W
 
 
@@ -3811,7 +3811,7 @@ def func_init_unconstrained_gradient(
                 sap_state.loops.n_newton_next[()] = sap_state.loops.newton_counter[()] - 1
                 sap_state.loops.newton_counter[()] = 0
             # The FEM solver solves for positions and SAP for velocities, so the Hessian scales by dt^2
-            sap_state.fem_vertices.diag3x3[i_v, i_b] = fem_state.vertices_solve.diag3x3[i_v, i_b] * fem_info.dt2[None]
+            sap_state.fem_vertices.diag3x3[i_v, i_b] = fem_state.vertices_solve.diag3x3[i_v, i_b] * fem_info.dt_sq[None]
             sap_state.fem_vertices.v_diff[i_v, i_b] = (
                 sap_state.fem_vertices.v[i_v, i_b] - fem_state.vertices.vel_next[i_v, i_b]
             )
@@ -3993,7 +3993,7 @@ def func_compute_constraint_chunk(
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     i_lane = i_flat % N_LANES
     i_u = i_flat // N_LANES
-    i_b = sap_state.constraint_order.units_env[i_u]
+    i_b = sap_state.constraint_order.units_env_idx[i_u]
     is_active = i_u < sap_state.constraint_order.n_units[None] and envs_is_active[i_b]
     sums = qd.Vector.zero(gs.qd_float, N_SUMS)
     if is_active:
@@ -4060,7 +4060,7 @@ def func_compute_constraints(
     CPU the threads take the chunks in use alone.
     """
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
-    n_units = sap_state.constraint_order.units_env.shape[0]
+    n_units = sap_state.constraint_order.units_env_idx.shape[0]
     if qd.static(gs.backend == gs.cpu):
         n_units = sap_state.constraint_order.n_units[None]
     # A loop bound reassigned under a static condition is read on the device, which launches a full grid, where a bound
@@ -4213,13 +4213,13 @@ def func_compute_fem_vertex(
     i_e = sap_info.fem_vertices_entity_idx[i_v]
     is_free = func_is_vertex_free(i_v, i_b, has_constraints, vertex_constraints)
     offset = fem_state.vertices.pos[i_v, i_b] - sap_state.fem_coarse.x_ref[i_e, i_b]
-    dt2 = fem_info.dt2[None]
-    inertia = fem_info.vertices.mass_over_dt2[i_v] * dt2 * (fem_info.damping_alpha_dt[None] + 1.0)
+    dt_sq = fem_info.dt_sq[None]
+    inertia = fem_info.vertices.mass_over_dt_sq[i_v] * dt_sq * (fem_info.damping_alpha_dt[None] + 1.0)
     if qd.static(op == VertexDofOp.GRADIENT):
         # The norms weigh each vertex by the diagonal block diag3x3 of the Hessian of its free motion, so that the
         # residual left on a stiff entity counts by the velocity error it leaves.
-        diag3x3 = fem_state.vertices_solve.diag3x3[i_v, i_b] * dt2
-        prec = fem_state.vertices_solve.prec[i_v, i_b] / dt2
+        diag3x3 = fem_state.vertices_solve.diag3x3[i_v, i_b] * dt_sq
+        prec = fem_state.vertices_solve.prec[i_v, i_b] / dt_sq
         gradient = sap_state.fem_vertices.gradient[i_v, i_b]
         impulse = sap_state.fem_vertices.impulse[i_v, i_b]
         v = sap_state.fem_vertices.v[i_v, i_b]
@@ -4859,8 +4859,8 @@ def func_init_exact_linesearch(
                             [sap_state.fem_vertices.v_diff[el2v[i_v_], i_b] for i_v_ in qd.static(range(4))]
                         )
                         dF, HdF = func_elastic_product(i_el, i_b, S, x, fem_state, fem_info, fem_config)
-                        V_dt2 = fem_info.elements.V[i_el] * fem_info.dt2[None]
-                        energy = energy + 0.5 * (dF * HdF).sum() * fem_info.damping_beta_factor[None] * V_dt2
+                        V_dt_sq = fem_info.elements.V[i_el] * fem_info.dt_sq[None]
+                        energy = energy + 0.5 * (dF * HdF).sum() * fem_info.damping_beta_factor[None] * V_dt_sq
             if qd.static(N_LANES > 1):
                 energy = su.qd_block_sum(energy)
             if i_lane == 0 and sap_state.envs.is_linesearch_active[i_b]:
@@ -5069,8 +5069,8 @@ def func_one_exact_linesearch_iter(
             sap_state.envs.energy_newton_prev[i_b] = energy
             cost_tol = sap_info.linesearch_cost_atol[None] + sap_info.linesearch_cost_rtol[None] * energy_scale
             is_stagnating = energy_decrease < cost_tol
-            sap_state.envs.d2ellA_dalpha2[i_b] = totals[VertexDofSum.D2ELLA]
-        dell_dalpha = func_chunks_total_per_env(
+            sap_state.envs.d2_ellA_d_alpha2[i_b] = totals[VertexDofSum.D2ELLA]
+        d_ell_d_alpha = func_chunks_total_per_env(
             i_b,
             0,
             sap_state.vertices_dofs_partials.shape[0],
@@ -5080,14 +5080,14 @@ def func_one_exact_linesearch_iter(
             n_lanes=1,
             n_sums=1,
         )[0]
-        sap_state.envs.dell_dalpha[i_b] = dell_dalpha + func_constraints_total_per_env(
+        sap_state.envs.d_ell_d_alpha[i_b] = d_ell_d_alpha + func_constraints_total_per_env(
             i_b, qd.static(ConstraintSum.DELL), sap_state
         )
-        sap_state.envs.d2ell_dalpha2[i_b] = sap_state.envs.d2ellA_dalpha2[i_b] + func_constraints_total_per_env(
+        sap_state.envs.d2_ell_d_alpha2[i_b] = sap_state.envs.d2_ellA_d_alpha2[i_b] + func_constraints_total_per_env(
             i_b, qd.static(ConstraintSum.D2ELL), sap_state
         )
         if is_first_pass:
-            sap_state.envs.is_linesearch_active[i_b] = sap_state.envs.dell_dalpha[i_b] > 0.0
+            sap_state.envs.is_linesearch_active[i_b] = sap_state.envs.d_ell_d_alpha[i_b] > 0.0
             is_slope_roundoff = -sap_state.envs.m[i_b] < cost_tol
             if is_slope_roundoff and is_stagnating:
                 sap_state.envs.is_active[i_b] = False
@@ -5109,12 +5109,12 @@ def func_one_exact_linesearch_iter(
                 max_step_size = sap_info.linesearch_max_step_size[None]
                 sap_state.envs.dell_scale[i_b] = -sap_state.envs.m[i_b]
                 sap_state.envs.step_size[i_b] = qd.min(
-                    -sap_state.envs.m[i_b] / sap_state.envs.d2ell_dalpha2[i_b], max_step_size
+                    -sap_state.envs.m[i_b] / sap_state.envs.d2_ell_d_alpha2[i_b], max_step_size
                 )
                 sap_state.envs.alpha_min[i_b] = 0.0
                 sap_state.envs.alpha_max[i_b] = max_step_size
                 sap_state.envs.f_lower[i_b] = -1.0
-                sap_state.envs.f_upper[i_b] = sap_state.envs.dell_dalpha[i_b] / sap_state.envs.dell_scale[i_b]
+                sap_state.envs.f_upper[i_b] = sap_state.envs.d_ell_d_alpha[i_b] / sap_state.envs.dell_scale[i_b]
                 sap_state.envs.alpha_tol[i_b] = sap_info.linesearch_ftol[None] * sap_state.envs.step_size[i_b]
                 sap_state.envs.minus_dalpha[i_b] = sap_state.envs.alpha_min[i_b] - sap_state.envs.alpha_max[i_b]
                 sap_state.envs.minus_dalpha_prev[i_b] = sap_state.envs.minus_dalpha[i_b]
@@ -5125,8 +5125,8 @@ def func_one_exact_linesearch_iter(
                     sap_state.envs.is_linesearch_active[i_b] = False
                     sap_state.envs.step_size[i_b] = sap_state.envs.alpha_max[i_b]
         else:
-            sap_state.envs.f[i_b] = sap_state.envs.dell_dalpha[i_b] / sap_state.envs.dell_scale[i_b]
-            sap_state.envs.df[i_b] = sap_state.envs.d2ell_dalpha2[i_b] / sap_state.envs.dell_scale[i_b]
+            sap_state.envs.f[i_b] = sap_state.envs.d_ell_d_alpha[i_b] / sap_state.envs.dell_scale[i_b]
+            sap_state.envs.df[i_b] = sap_state.envs.d2_ell_d_alpha2[i_b] / sap_state.envs.dell_scale[i_b]
             if qd.math.sign(sap_state.envs.f[i_b]) != qd.math.sign(sap_state.envs.f_upper[i_b]):
                 sap_state.envs.alpha_min[i_b] = sap_state.envs.step_size[i_b]
                 sap_state.envs.f_lower[i_b] = sap_state.envs.f[i_b]
@@ -5201,13 +5201,13 @@ class DelassusRegularizationMixin:
         for i_con, i_lane in qd.ndrange(self.func_n_constraints_batch(), N_LANES):
             W = qd.Matrix.zero(gs.qd_float, N_ROWS, N_ROWS)
             if qd.static(N_LANES > 1):
-                sh_chains_dof = qd.simt.block.SharedArray((2 * MAX_CHAIN_DOFS,), gs.qd_int)
+                sh_chains_dof_idx = qd.simt.block.SharedArray((2 * MAX_CHAIN_DOFS,), gs.qd_int)
                 sh_chains_w = qd.simt.block.SharedArray((6 * MAX_CHAIN_DOFS,), gs.qd_float)
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
                     i_d_start=0,
-                    chains_dof=sh_chains_dof,
+                    chains_dof_idx=sh_chains_dof_idx,
                     chains_w=sh_chains_w,
                     fem_state=fem_state,
                     dofs_state=dofs_state,
@@ -5229,7 +5229,7 @@ class DelassusRegularizationMixin:
                     i_con,
                     i_lane,
                     i_d_start,
-                    sap_state.chains_dof,
+                    sap_state.chains_dof_idx,
                     sap_state.chains_w,
                     fem_state,
                     dofs_state,
@@ -5242,13 +5242,13 @@ class DelassusRegularizationMixin:
                     n_chain_dofs,
                 )
             else:
-                chains_dof = qd.Vector([0] * (2 * MAX_CHAIN_DOFS), dt=gs.qd_int)
+                chains_dof_idx = qd.Vector([0] * (2 * MAX_CHAIN_DOFS), dt=gs.qd_int)
                 chains_w = qd.Vector.zero(gs.qd_float, 6 * MAX_CHAIN_DOFS)
                 W = self.func_compute_delassus(
                     i_con,
                     i_lane,
                     i_d_start=0,
-                    chains_dof=chains_dof,
+                    chains_dof_idx=chains_dof_idx,
                     chains_w=chains_w,
                     fem_state=fem_state,
                     dofs_state=dofs_state,
@@ -5391,7 +5391,7 @@ class JointEqualityHandler(RBC):
             W = self.joint_equalities.M_inv_Jt[i_con, i_d1]
             if i_d2 >= 0:
                 W = W + self.joint_equalities.constraints.jac_dof2[i_con] * self.joint_equalities.M_inv_Jt[i_con, i_d2]
-            R = qd.max(beta_factor * W, 1.0 / (sap_info.dt2[None] * self.joint_equalities.stiffness[None]))
+            R = qd.max(beta_factor * W, 1.0 / (sap_info.dt_sq[None] * self.joint_equalities.stiffness[None]))
             self.joint_equalities.constraints.constraint_info.R[i_con] = R
             self.joint_equalities.constraints.constraint_info.R_inv[i_con] = 1.0 / R
 
@@ -5549,7 +5549,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             self.link_equalities.n_constraints[i_b] = 0
         for i_b, i_eq in qd.ndrange(n_envs, self.link_equalities.constraints.env_idx.shape[0] // n_envs):
             if (
-                i_eq < constraint_state.qd_n_equalities[i_b]
+                i_eq < constraint_state.n_equalities[i_b]
                 and dyn_info.equalities.eq_type[i_eq, i_b] != gs.EQUALITY_TYPE.JOINT
             ):
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
@@ -5574,7 +5574,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -5606,7 +5606,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
                 i_lane,
                 i_d_start,
                 pos,
-                chains_dof,
+                chains_dof_idx,
                 chains_w,
                 dofs_state,
                 links_state,
@@ -6226,7 +6226,7 @@ class RigidContactHandler(BaseContactHandler):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -6245,7 +6245,7 @@ class RigidContactHandler(BaseContactHandler):
             i_lane,
             i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof,
+            chains_dof_idx,
             chains_w,
             dofs_state,
             links_state,
@@ -6682,7 +6682,7 @@ class FEMSelfContactHandler(BaseContactHandler):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -6826,7 +6826,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -7157,7 +7157,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -7177,7 +7177,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             i_lane,
             i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof,
+            chains_dof_idx,
             chains_w,
             dofs_state,
             links_state,
@@ -7513,7 +7513,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         i_con: int,
         i_lane: int,
         i_d_start: int,
-        chains_dof: qd.Tensor,
+        chains_dof_idx: qd.Tensor,
         chains_w: qd.Tensor,
         fem_state: FEMState,
         dofs_state: DofsState,
@@ -7533,7 +7533,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
             i_lane,
             i_d_start,
             self.contact_pairs.contact_pos[i_con],
-            chains_dof,
+            chains_dof_idx,
             chains_w,
             dofs_state,
             links_state,

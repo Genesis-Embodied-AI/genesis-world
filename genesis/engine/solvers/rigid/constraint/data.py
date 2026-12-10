@@ -49,10 +49,10 @@ class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
     """The slice of a packed index array that each island of each environment owns."""
 
     # Slices of a packed index array per (island, env): the items of island i_island are idx[start[i_island, i_b] :
-    # start[i_island, i_b] + n[i_island, i_b]]. next is the write cursor of the partition build, start + n once built.
-    # An island holds at least one tree, hence one slice per tree.
+    # start[i_island, i_b] + n_items[i_island, i_b]]. next is the write cursor of the partition build, start + n_items
+    # once built. An island holds at least one tree, hence one slice per tree.
     next: qd.Tensor = field(int, labels=COOPERATIVE)
-    n: qd.Tensor = field(int, labels=COOPERATIVE)
+    n_items: qd.Tensor = field(int, labels=COOPERATIVE)
     start: qd.Tensor = field(int, labels=COOPERATIVE)
 
 
@@ -95,11 +95,11 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     rows_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Island of each row, -1 for one touching no island
     rows_island_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
-    # is_hibernated marks an island whose every link is asleep. hibernated_next_link chains the links of a sleeping
+    # is_hibernated marks an island whose every link is asleep. hibernated_next_link_idx chains the links of a sleeping
     # component, which the partition build re-unions before labeling, so the component stays one island across steps
     # although its links generate no live contacts.
     is_hibernated: qd.Tensor = field(int, shape=(TREES, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
-    hibernated_next_link: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
+    hibernated_next_link_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
     # (env, island) work-lists of the cooperative per-island factor+solve, one per island size class (see
     # island_tile_caps): class c holds its factor_worklist_n_islands[c] awake islands in its own region of the two index
     # lists, of n_trees * _B slots each, in the order of the atomic reservation of the partition pass. Read where an env
@@ -127,7 +127,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
 
     # /!\ The declaration order is the allocation order, which changing may reduce runtime speed by >10% /!\
     n_rows: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
-    qd_n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
+    n_equalities: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.STATE)
     n_rows_equality: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     n_rows_frictionloss: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # Elliptic-cone contact rows, rows_per_contact per contact, zero for the pyramidal cone. The rows hold the equality,
@@ -180,7 +180,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     nt_jacobi: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=(COOPERATIVE, NEWTON))
     # The rows whose active state changed, which the incremental Cholesky update iterates over
     incr_changed_idx: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NEWTON))
-    incr_n_changed: qd.Tensor = field(int, shape=(ENVS,))
+    n_incr_changed: qd.Tensor = field(int, shape=(ENVS,))
     is_active: qd.Tensor = field(bool, shape=(ROWS, ENVS), kind=DataKind.DERIVED, labels=COOPERATIVE)
     was_active: qd.Tensor = field(bool, shape=(ROWS, ENVS), labels=(COOPERATIVE, NEWTON))
     diag: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=COOPERATIVE)
@@ -201,12 +201,12 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     jac_dofs_idx: qd.Tensor = field(int, shape=(ROWS, JAC_DOFS, ENVS), labels=JACOBIAN)
     jac_n_dofs: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=COOPERATIVE)
     # Backward gradients
-    dL_dqacc: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
-    dL_dM: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), labels=BACKWARD)
-    dL_djac: qd.Tensor = field(float, shape=(ROWS, DOFS, ENVS), labels=BACKWARD)
-    dL_daref: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
-    dL_defc_D: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
-    dL_dforce: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
+    qacc_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
+    M_grad: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), labels=BACKWARD)
+    jac_grad: qd.Tensor = field(float, shape=(ROWS, DOFS, ENVS), labels=BACKWARD)
+    aref_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
+    efc_D_grad: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
+    force_grad: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     # Scratch of the linear solve of the backward pass
     bw_u: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
     bw_r: qd.Tensor = field(float, shape=(DOFS, ENVS), labels=BACKWARD)
@@ -215,8 +215,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     bw_Ju: qd.Tensor = field(float, shape=(ROWS, ENVS), labels=BACKWARD)
     # Profiling timers, 64-bit where the backend supports it
     timers: qd.Tensor = field(lambda: qd.i32 if gs.backend == gs.metal else qd.i64, shape=(10, ENVS))
-    # Iteration of the solver loop, from 0
-    solver_iter_counter: qd.Tensor = field(qd.i32, shape=())
+    # Iterations of the solver loop run so far
+    n_solver_iters: qd.Tensor = field(qd.i32, shape=())
     # An ndarray on every backend, since graph.do_while takes the same ndarray on every call
     n_iters_left: qd.Tensor = field(qd.i32, shape=(), ndarray=True)
     # Iterations left to the graph loop past the current one, resumed once an env iterates on

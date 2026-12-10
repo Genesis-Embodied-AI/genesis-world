@@ -144,8 +144,8 @@ def func_color_rows_per_island(
     island's dofs beforehand, and the color count is readable by every lane on return.
     """
     _K = qd.static(32)
-    n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
+    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
     i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
@@ -195,8 +195,8 @@ def func_refresh_qacc_per_island(
     color of rows at a time, the rows of a color touching disjoint dofs (see func_color_rows_per_island).
     """
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
-    n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
+    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
     i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
@@ -471,8 +471,8 @@ def func_noslip_per_island(
         collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b]
     )
 
-    n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
-    n_rows = constraint_state.island.row_slices.n[i_island, i_b]
+    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     scale = 1.0 / (rigid_info.meaninertia[i_b] * qd.max(1.0, n_dofs))
@@ -533,7 +533,7 @@ def func_dual_finish_per_island(
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
     func_refresh_qacc_per_island(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
 
-    n_dofs = constraint_state.island.dof_slices.n[i_island, i_b]
+    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
     i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
 
     for i_chunk_ in range((n_dofs + _K - 1) // _K):

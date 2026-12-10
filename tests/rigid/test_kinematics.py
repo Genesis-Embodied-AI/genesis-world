@@ -767,8 +767,8 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
             n_contacts = collider_state.n_contacts.to_numpy()
             for i_b in range(max(scene.n_envs, 1)):
                 for i_c in range(n_contacts[i_b]):
-                    contact_link_a = collider_state.contact_data.link_a[i_c, i_b]
-                    contact_link_b = collider_state.contact_data.link_b[i_c, i_b]
+                    contact_link_a = collider_state.contact_data.link_a_idx[i_c, i_b]
+                    contact_link_b = collider_state.contact_data.link_b_idx[i_c, i_b]
                     penetration = collider_state.contact_data.penetration[i_c, i_b]
                     if any(i_g < len(cubes) for i_g in (contact_link_a, contact_link_b)):
                         max_penetration = max(max_penetration, penetration)

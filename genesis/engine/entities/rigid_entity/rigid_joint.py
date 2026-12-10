@@ -324,9 +324,9 @@ class RigidJoint(BuildableMixin, RBC):
         heterogeneous entity each variant's geoms are active in their own environments, so the radius is per env.
         """
         n_dofs = self.n_dofs
-        enable_heterogeneous = self._solver._enable_heterogeneous
+        has_heterogeneous_entities = self._solver._has_heterogeneous_entities
         n_envs = self._solver.n_envs_
-        shape = (n_dofs, n_envs) if enable_heterogeneous else (n_dofs,)
+        shape = (n_dofs, n_envs) if has_heterogeneous_entities else (n_dofs,)
         lengths = np.ones(shape, dtype=gs.np_float)
         if n_dofs == 0:
             return lengths
@@ -344,7 +344,7 @@ class RigidJoint(BuildableMixin, RBC):
         masks = [None if geom.active_envs_mask is None else tensor_to_array(geom.active_envs_mask) for geom in geoms]
 
         def body_radius(per_geom_radius):
-            if not enable_heterogeneous:
+            if not has_heterogeneous_entities:
                 return max(per_geom_radius)
             radius = np.zeros(n_envs, dtype=gs.np_float)
             for value, mask in zip(per_geom_radius, masks):

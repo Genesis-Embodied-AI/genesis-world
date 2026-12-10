@@ -204,7 +204,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
     def __init__(self, scene: "Scene", solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
         # Set heterogeneous support before super().__init__() because _get_morph_identifier() needs it
         self._morph_heterogeneous = desc.spec.morphs[1:]
-        self._enable_heterogeneous = bool(self._morph_heterogeneous)
+        self._is_heterogeneous = bool(self._morph_heterogeneous)
 
         super().__init__(idx, scene, solver, desc)
 
@@ -431,7 +431,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
 
         # Attaching reshapes the kinematic tree, but the post-build pass that anchors each heterogeneous variant's
         # inertia and frame runs per free root and cannot follow a reparented (or absorbed) base link.
-        if self._enable_heterogeneous or parent_entity._enable_heterogeneous:
+        if self._is_heterogeneous or parent_entity._is_heterogeneous:
             gs.raise_exception("Attaching heterogeneous entities is not supported.")
 
         # Check if base link was fixed but no longer is
@@ -775,7 +775,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             gs.raise_exception("Entity has no visual geometries.")
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
@@ -1048,7 +1048,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
     # ------------------------------------------------------------------------------------
 
     def _get_morph_identifier(self) -> str:
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             return "heterogeneous"
         return self._morph._identifier()
 
@@ -1087,7 +1087,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         Raises an exception for heterogeneous entities, which have multiple morph variants: use morphs for all
         variants, or main_morph for the first one.
         """
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             gs.raise_exception(
                 "Heterogeneous entities have multiple morph variants. Use `.morphs` for all variants, "
                 "or `.main_morph` only when explicitly using the first variant."
@@ -1114,7 +1114,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         return self._desc
 
     def _repr_morph(self):
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             return f"{len(self.morphs)} morph variants"
         return f"{self.main_morph}"
 
@@ -2044,7 +2044,7 @@ class RigidEntity(KinematicEntity):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
-        if self._enable_heterogeneous and self._solver.n_envs > 0:
+        if self._is_heterogeneous and self._solver.n_envs > 0:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
@@ -2380,7 +2380,7 @@ class RigidEntity(KinematicEntity):
         verts : torch.Tensor, shape (n_envs, n_verts, 3)
             The vertices of the entity.
         """
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             gs.raise_exception("This method is not supported by heterogeneous entities.")
 
         self._solver.update_verts_for_geoms(slice(self.geom_start, self.geom_end))
