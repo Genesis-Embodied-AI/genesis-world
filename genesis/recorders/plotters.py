@@ -671,6 +671,7 @@ class MPLImagePlotter(BaseMPLPlotter):
 
         self.image_plot = None
         self.background = None
+        self._img_data = None
 
         self.fig, self.ax = plt.subplots(figsize=self.figsize)
         self.fig.tight_layout(pad=0)
@@ -681,12 +682,18 @@ class MPLImagePlotter(BaseMPLPlotter):
 
     def process(self, data, cur_time):
         """Process new image data and update display."""
-        img_data = np.asarray(data)
+        self._img_data = np.asarray(data)
+        super().process(data, cur_time)
+
+    def _update_plot(self):
+        img_data = self._img_data
+        if img_data is None:
+            return
 
         vmin, vmax = np.min(img_data), np.max(img_data)
 
         current_vmin, current_vmax = self.image_plot.get_clim()
-        if vmin != current_vmin or vmax != current_vmax:
+        if self.background is None or vmin != current_vmin or vmax != current_vmax:
             self.image_plot.set_clim(vmin, vmax)
             self.fig.canvas.draw()
             self.background = self.fig.canvas.copy_from_bbox(self.ax.bbox)
@@ -704,6 +711,7 @@ class MPLImagePlotter(BaseMPLPlotter):
         self.ax = None
         self.image_plot = None
         self.background = None
+        self._img_data = None
 
 
 def _project_to_plane(normal: np.ndarray, *arrays: np.ndarray) -> tuple[np.ndarray, ...]:
@@ -760,6 +768,8 @@ class MPLVectorFieldPlotter(BaseMPLPlotter):
         self._quivers = []
         self._twist_arcs = []
         self._twist_heads = []
+        self._vectors_data = None
+        self._twist_data = None
         n = len(xy)
 
         # Sign that maps positive twist (right-hand rule about normal) to a counter-clockwise sweep in the projected
@@ -841,12 +851,21 @@ class MPLVectorFieldPlotter(BaseMPLPlotter):
             if twist_all.ndim == 2:
                 twist_all = twist_all[None]
 
+        self._vectors_data = vectors_all
+        self._twist_data = twist_all
+        super().process(data, cur_time)
+
+    def _update_plot(self):
+        is_twist = self._twist_scale_factor is not None
+        vectors_all = self._vectors_data
+        twist_all = self._twist_data
+
         n = len(self._positions)
-        if vectors_all.ndim != 3 or vectors_all.shape[1:] != (n, 3):
+        if vectors_all is None or vectors_all.ndim != 3 or vectors_all.shape[1:] != (n, 3):
             return
         if vectors_all.shape[0] != len(self.axes) or self._background is None:
             return
-        if is_twist and twist_all.shape != vectors_all.shape:
+        if is_twist and (twist_all is None or twist_all.shape != vectors_all.shape):
             return
 
         # Blit the whole figure, not per-axes: a stroke clipped at an axes box can bleed a pixel past it, and a
@@ -896,3 +915,5 @@ class MPLVectorFieldPlotter(BaseMPLPlotter):
         self._twist_scale_factor = None
         self._twist_max_magnitude = None
         self._twist_sign = None
+        self._vectors_data = None
+        self._twist_data = None

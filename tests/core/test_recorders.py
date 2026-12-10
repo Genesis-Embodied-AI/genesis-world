@@ -205,6 +205,75 @@ def test_plotter(tmp_path, monkeypatch, mpl_agg_backend, png_snapshot):
 
 
 @pytest.mark.required
+def test_image_and_vector_field_plotter_video_recording(tmp_path, mpl_agg_backend):
+    STEPS = 5
+
+    scene = gs.Scene(
+        show_viewer=False,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 1.0),
+        ),
+    )
+
+    grid = np.stack(np.meshgrid(np.linspace(0, 1, 3), np.linspace(0, 1, 3)), -1).reshape(-1, 2)
+    positions = np.c_[grid, np.zeros(len(grid))]
+
+    img_step = 0
+
+    def image_data():
+        nonlocal img_step
+        frame = np.zeros((4, 4), dtype=np.float32)
+        if img_step > 0:
+            frame[img_step % 4, :] = float(img_step)
+        img_step += 1
+        return frame
+
+    vec_step = 0
+
+    def vector_data():
+        nonlocal vec_step
+        vec_step += 1
+        return (positions - 0.5) * (0.05 * vec_step)
+
+    img_video = tmp_path / "image_plot.mp4"
+    vec_video = tmp_path / "vector_field_plot.mp4"
+
+    scene.add_recorder(
+        data_func=image_data,
+        rec_options=gs.recorders.MPLImagePlot(
+            window_size=(200, 200),
+            save_to_filename=img_video,
+            show_window=False,
+        ),
+    )
+    scene.add_recorder(
+        data_func=vector_data,
+        rec_options=gs.recorders.MPLVectorFieldPlot(
+            positions=positions,
+            normal=(0.0, 0.0, 1.0),
+            window_size=(200, 200),
+            save_to_filename=vec_video,
+            show_window=False,
+        ),
+    )
+
+    scene.build()
+    for _ in range(STEPS):
+        scene.step()
+    scene.stop_recording()
+
+    for video_path in (img_video, vec_video):
+        assert video_path.exists()
+        with av.open(video_path) as container:
+            frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(video=0)]
+        assert len(frames) == STEPS + 1
+        assert np.abs(frames[-1].astype(np.int16) - frames[0].astype(np.int16)).max() > 10
+
+
+@pytest.mark.required
 def test_file_writers(tmp_path):
     STEPS = 10
 
