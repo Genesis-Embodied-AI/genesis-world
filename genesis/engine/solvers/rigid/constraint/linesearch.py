@@ -146,19 +146,17 @@ def func_row_alpha_terms(
             Jaref = constraint_state.Jaref[i_row, i_b]
             jv = constraint_state.jv[i_row, i_b]
             efc_D = constraint_state.efc_D[i_row, i_b]
-            frictionloss = constraint_state.efc_frictionloss[i_row, i_b]
+            f = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
             coef_0 = efc_D * (0.5 * Jaref * Jaref)
             coef_1 = efc_D * (jv * Jaref)
             coef_2 = efc_D * (0.5 * jv * jv)
-            bound = diag * frictionloss
+            bound = diag * f
             is_neg0 = Jaref <= -bound
             is_pos0 = Jaref >= bound
             cost0 = coef_0
             if is_neg0 or is_pos0:
-                cost0 = is_neg0 * frictionloss * (-0.5 * bound - Jaref) + is_pos0 * frictionloss * (
-                    -0.5 * bound + Jaref
-                )
+                cost0 = is_neg0 * f * (-0.5 * bound - Jaref) + is_pos0 * f * (-0.5 * bound + Jaref)
             for i in qd.static(range(3)):
                 if i < n_alphas:
                     Jaref_i = Jaref + alphas[i] * jv
@@ -166,10 +164,8 @@ def func_row_alpha_terms(
                     is_pos = Jaref_i >= bound
                     coef_0_i, coef_1_i, coef_2_i = coef_0, coef_1, coef_2
                     if is_neg or is_pos:
-                        coef_0_i = is_neg * frictionloss * (-0.5 * bound - Jaref) + is_pos * frictionloss * (
-                            -0.5 * bound + Jaref
-                        )
-                        coef_1_i = is_neg * (-frictionloss * jv) + is_pos * (frictionloss * jv)
+                        coef_0_i = is_neg * f * (-0.5 * bound - Jaref) + is_pos * f * (-0.5 * bound + Jaref)
+                        coef_1_i = is_neg * (-f * jv) + is_pos * (f * jv)
                         coef_2_i = 0.0
                     terms[3 * i] = coef_0_i - cost0
                     terms[3 * i + 1] = coef_1_i
@@ -1251,16 +1247,16 @@ def func_linesearch_islands_coop_per_env(
     for i_chunk_ in range((n_islands + _K - 1) // _K):
         i_island_start = i_chunk_ * _K
         n_islands_group = qd.min(n_islands - i_island_start, _K)
-        i_island_end = i_island_start + n_islands_group
+        i_island_last = i_island_start + n_islands_group - 1
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
         i_d_end = (
-            constraint_state.island.dof_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.dof_slices.n_items[i_island_end - 1, i_b]
+            constraint_state.island.dof_slices.start[i_island_last, i_b]
+            + constraint_state.island.dof_slices.n_items[i_island_last, i_b]
         )
         i_row_start = constraint_state.island.row_slices.start[i_island_start, i_b]
         i_row_end = (
-            constraint_state.island.row_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.row_slices.n_items[i_island_end - 1, i_b]
+            constraint_state.island.row_slices.start[i_island_last, i_b]
+            + constraint_state.island.row_slices.n_items[i_island_last, i_b]
         )
         i_d_range_start = func_group_dof_range_start(
             i_b, tid, i_island_start, n_islands_group, i_d_start, i_d_end, constraint_state
@@ -1622,11 +1618,11 @@ def func_exit_islands_coop_per_env(
     for i_chunk_ in range((n_islands + _K - 1) // _K):
         i_island_start = i_chunk_ * _K
         n_islands_group = qd.min(n_islands - i_island_start, _K)
-        i_island_end = i_island_start + n_islands_group
+        i_island_last = i_island_start + n_islands_group - 1
         i_d_start = constraint_state.island.dof_slices.start[i_island_start, i_b]
         i_d_end = (
-            constraint_state.island.dof_slices.start[i_island_end - 1, i_b]
-            + constraint_state.island.dof_slices.n_items[i_island_end - 1, i_b]
+            constraint_state.island.dof_slices.start[i_island_last, i_b]
+            + constraint_state.island.dof_slices.n_items[i_island_last, i_b]
         )
         i_d_range_start = func_group_dof_range_start(
             i_b, tid, i_island_start, n_islands_group, i_d_start, i_d_end, constraint_state

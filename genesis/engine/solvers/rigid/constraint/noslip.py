@@ -269,7 +269,7 @@ def func_noslip_update_row(
     its force, with a zero cost change. M^{-1} J^T of the rows is computed in the columns 2 * i_lane and 2 * i_lane + 1
     of noslip_MinvJT, which the force change then reuses: M^{-1} J^T is linear in the coefficients of the rows.
     """
-    residual = qd.Vector.zero(gs.qd_float, 2)
+    res = qd.Vector.zero(gs.qd_float, 2)
     old_force = qd.Vector.zero(gs.qd_float, 2)
     bias = qd.Vector.zero(gs.qd_float, 2)
     A_block = qd.Vector.zero(gs.qd_float, 4)
@@ -299,7 +299,7 @@ def func_noslip_update_row(
             constraint_state.jac,
             constraint_state.jac_n_dofs,
         )
-        residual[0] = (
+        res[0] = (
             func_dot_row(
                 i_row,
                 i_b,
@@ -313,13 +313,13 @@ def func_noslip_update_row(
         )
 
         old_force[0] = constraint_state.efc_force[i_row, i_b]
-        constraint_state.efc_force[i_row, i_b] -= residual[0] / A_diag
+        constraint_state.efc_force[i_row, i_b] -= res[0] / A_diag
         if constraint_state.efc_force[i_row, i_b] < -constraint_state.efc_frictionloss[i_row, i_b]:
             constraint_state.efc_force[i_row, i_b] = -constraint_state.efc_frictionloss[i_row, i_b]
         elif constraint_state.efc_force[i_row, i_b] > constraint_state.efc_frictionloss[i_row, i_b]:
             constraint_state.efc_force[i_row, i_b] = constraint_state.efc_frictionloss[i_row, i_b]
         delta = constraint_state.efc_force[i_row, i_b] - old_force[0]
-        cost_change = 0.5 * delta**2 * A_diag + delta * residual[0]
+        cost_change = 0.5 * delta**2 * A_diag + delta * res[0]
         if delta != 0.0:
             func_accumulate_row_blocks(
                 i_row,
@@ -374,7 +374,7 @@ def func_noslip_update_row(
             if i_row_ == 1:
                 A_block[2] = A_block[1]
                 for i in qd.static(range(2)):
-                    residual[i] = (
+                    res[i] = (
                         func_dot_row(
                             i_row + i,
                             i_b,
@@ -389,7 +389,7 @@ def func_noslip_update_row(
                     old_force[i] = constraint_state.efc_force[i_row + i, i_b]
 
                 for i in qd.static(range(2)):
-                    bias[i] = residual[i]
+                    bias[i] = res[i]
                     for j in qd.static(range(2)):
                         bias[i] -= A_block[i * 2 + j] * old_force[j]
                 mid = 0.5 * (constraint_state.efc_force[i_row, i_b] + constraint_state.efc_force[i_row + 1, i_b])
@@ -409,9 +409,7 @@ def func_noslip_update_row(
                     else:
                         constraint_state.efc_force[i_row, i_b] = mid + half_diff
                         constraint_state.efc_force[i_row + 1, i_b] = mid - half_diff
-                cost_change = func_cost_change(
-                    i_b, i_row, A_block, old_force, residual, constraint_state.efc_force, eps, 2
-                )
+                cost_change = func_cost_change(i_b, i_row, A_block, old_force, res, constraint_state.efc_force, eps, 2)
 
                 delta_1 = constraint_state.efc_force[i_row, i_b] - old_force[0]
                 delta_2 = constraint_state.efc_force[i_row + 1, i_b] - old_force[1]
@@ -596,7 +594,7 @@ def func_cost_change(
     i_row_start: int,
     A_block: qd.types.vector(4),
     old_force: qd.types.vector(2),
-    residual: qd.types.vector(2),
+    res: qd.types.vector(2),
     force: qd.Tensor,
     eps: float,
     dim: int,
@@ -604,17 +602,17 @@ def func_cost_change(
     change = gs.qd_float(0.0)
     if dim == 1:
         delta = force[i_row_start, i_b] - old_force[0]
-        change = 0.5 * A_block[0] * delta * delta + delta * residual[0]
+        change = 0.5 * A_block[0] * delta * delta + delta * res[0]
     else:
         delta = qd.Vector.zero(gs.qd_float, 2)
-        for i_row_ in range(dim):
-            delta[i_row_] = force[i_row_start + i_row_, i_b] - old_force[i_row_]
-        for i_row_ in range(dim):
-            for j_row_ in range(dim):
-                change += 0.5 * A_block[i_row_ * dim + j_row_] * delta[i_row_] * delta[j_row_]
-            change += delta[i_row_] * residual[i_row_]
+        for i in range(dim):
+            delta[i] = force[i_row_start + i, i_b] - old_force[i]
+        for i in range(dim):
+            for j in range(dim):
+                change += 0.5 * A_block[i * dim + j] * delta[i] * delta[j]
+            change += delta[i] * res[i]
     if change > eps:
-        for i_row_ in range(dim):
-            force[i_row_start + i_row_, i_b] = old_force[i_row_]
+        for i in range(dim):
+            force[i_row_start + i, i_b] = old_force[i]
         change = 0.0
     return change

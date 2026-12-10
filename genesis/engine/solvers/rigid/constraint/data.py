@@ -49,8 +49,8 @@ class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
     """The slice of a packed index array that each island of each environment owns."""
 
     # Slices of a packed index array per (island, env): the items of island i_island are idx[start[i_island, i_b] :
-    # start[i_island, i_b] + n_items[i_island, i_b]]. next is the write cursor of the partition build, start + n_items
-    # once built. An island holds at least one tree, hence one slice per tree.
+    # start[i_island, i_b] + n_items[i_island, i_b]]. next_idx is the write cursor of the partition build, start +
+    # n_items once built. An island holds at least one tree, hence one slice per tree.
     next_idx: qd.Tensor = field(int, labels=COOPERATIVE)
     n_items: qd.Tensor = field(int, labels=COOPERATIVE)
     start: qd.Tensor = field(int, labels=COOPERATIVE)

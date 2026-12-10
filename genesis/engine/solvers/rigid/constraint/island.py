@@ -612,11 +612,13 @@ def func_build_islands_coop_per_env(
         n_links_incl, n_links_chunk = su.qd_block_scan(n_links_island)
         n_dofs_incl, n_dofs_chunk = su.qd_block_scan(n_dofs_island)
         if i_island < n_islands:
+            i_l_island_start = i_l_start + n_links_incl - n_links_island
+            i_d_island_start = i_d_start + n_dofs_incl - n_dofs_island
             if qd.static(rigid_config.use_hibernation):
-                constraint_state.island.link_slices.start[i_island, i_b] = i_l_start + n_links_incl - n_links_island
-                constraint_state.island.link_slices.next_idx[i_island, i_b] = i_l_start + n_links_incl - n_links_island
-            constraint_state.island.dof_slices.start[i_island, i_b] = i_d_start + n_dofs_incl - n_dofs_island
-            constraint_state.island.dof_slices.next_idx[i_island, i_b] = i_d_start + n_dofs_incl - n_dofs_island
+                constraint_state.island.link_slices.start[i_island, i_b] = i_l_island_start
+                constraint_state.island.link_slices.next_idx[i_island, i_b] = i_l_island_start
+            constraint_state.island.dof_slices.start[i_island, i_b] = i_d_island_start
+            constraint_state.island.dof_slices.next_idx[i_island, i_b] = i_d_island_start
             constraint_state.island.inertia[i_island, i_b] = 0.0
             if qd.static(rigid_config.use_hibernation):
                 constraint_state.island.is_hibernated[i_island, i_b] = 1
@@ -652,10 +654,10 @@ def func_build_islands_coop_per_env(
                             i_l_next = i_l_next + 1
             if i_island >= 0:
                 i_d_tree_start = rigid_info.trees_dof_start[i_t]
-                i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
+                i_d_island_start = constraint_state.island.dof_slices.start[i_island, i_b]
                 for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
                     constraint_state.island.dofs_idx[i_d_next, i_b] = i_d
-                    constraint_state.island.dofs_slot_idx[i_d, i_b] = i_d_next - i_d_start
+                    constraint_state.island.dofs_slot_idx[i_d, i_b] = i_d_next - i_d_island_start
                     constraint_state.island.dofs_island_idx[i_d, i_b] = i_island
                     i_d_next = i_d_next + 1
         qd.simt.block.sync()

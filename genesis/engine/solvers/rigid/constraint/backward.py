@@ -254,7 +254,8 @@ def kernel_accumulate_constraint_solver_grads(
 
 
 # ---------------------------------------------------------------------------
-# Manual reverses of the constraint-row assembly (equality, frictionloss, contact, joint-limit) and their conventions.
+# Manual reverses of the constraint-row assembly (equality, frictionloss, contact, joint-limit). Shared
+# conventions for the kernels below.
 #
 # These reverses are manual because the forward assigns the row index i_row by atomic_add as it discovers the active
 # rows, a data-dependent count and order outside what autograd can tape.
@@ -262,7 +263,7 @@ def kernel_accumulate_constraint_solver_grads(
 # Upstream grads: kernel_compute_gradients populates, per constraint row i_row, constraint_state.aref_grad[i_row],
 # efc_D_grad[i_row] and jac_grad[i_row, i_d]. The contact and equality reverses use jac_grad, the frictionloss and
 # joint-limit reverses ignore it (their jac entries are the constants 1.0 and piecewise +-1 respectively, so the
-# sub-gradient w.r.t. jac is 0). Each kernel accumulates into its own differentiable inputs.
+# sub-gradient w.r.t. jac is 0). Each kernel consumes these and accumulates into its own differentiable inputs.
 #
 # i_row row layout: the forward adds rows in the order equality -> frictionloss -> contact -> joint-limit (see
 # add_equality_constraints / add_inequality_constraints in solver.py), and the manual reverses re-walk the same forward
@@ -272,7 +273,7 @@ def kernel_accumulate_constraint_solver_grads(
 #   equality     : seed counter at 0
 #   frictionloss : seed counter at ne
 #   contact      : i_row = nef + i_c_ * rows_per_contact + i_row_, with i_c_ the logical (sorted) contact index
-#   joint-limit  : seed counter at nef (+ rows_per_contact * n_contacts when collision is on)
+#   joint-limit  : seed counter at nef (+ rows_per_contact * n_contacts if collision on)
 # ---------------------------------------------------------------------------
 @qd.kernel(fastcache=True)
 def kernel_manual_add_joint_limit_constraints_bw(
@@ -284,7 +285,8 @@ def kernel_manual_add_joint_limit_constraints_bw(
     rigid_config: qd.template(),
     enable_collision: qd.template(),
 ):
-    """Manual reverse of the joint rows of `func_add_limit_constraints`, with the conventions of the section header.
+    """Manual reverse of the joint rows of `func_add_limit_constraints`. See the section header
+    above for the shared `i_row` layout and upstream-grad conventions.
 
     Accumulates into rigid_info.qpos.grad[i_q] and dyn_state.dofs.vel.grad[i_d].
 
@@ -323,8 +325,9 @@ def kernel_manual_add_joint_limit_constraints_bw(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL),
     )
     for i_b in range(_B):
-        # Forward row layout: equality -> frictionloss -> contact -> joint-limit. Seed the joint-limit counter past
-        # equality + frictionloss (always) and collision (when on).
+        # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
+        # Seed the joint-limit counter past equality + frictionloss (always)
+        # and collision (when on).
         i_row_next = gs.qd_int(constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b])
         if qd.static(enable_collision):
             i_row_next = i_row_next + gs.qd_int(
@@ -404,7 +407,8 @@ def kernel_manual_add_contact_constraints_bw(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Manual reverse of `func_add_contact_constraints`, with the conventions of the section header above.
+    """Manual reverse of `func_add_contact_constraints`. See the section header
+    above for the shared `i_row` layout and upstream-grad conventions.
 
     Produces the gradients w.r.t. the contact constraint's differentiable inputs:
         collider_state.contact_data.{pos, normal, penetration}.grad   (-> collider.backward)
@@ -431,7 +435,9 @@ def kernel_manual_add_contact_constraints_bw(
         # per-contact assembly in solver.py.
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for i_c_, i_b in qd.ndrange(max_raw_contacts, _B):
+    for i_flat in range(max_raw_contacts * _B):
+        i_b = i_flat % _B
+        i_c_ = i_flat // _B
         i_c_start = collider_state.n_contacts_hibernated[i_b]
         if i_c_ < collider_state.n_contacts[i_b] - i_c_start:
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
@@ -604,10 +610,12 @@ def kernel_manual_add_frictionloss_constraints_bw(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Manual reverse of `func_add_frictionloss_constraints`, with the conventions of the section header above.
+    """Manual reverse of `func_add_frictionloss_constraints`. See the section header
+    above for the shared `i_row` layout and upstream-grad conventions.
 
-    Accumulates into dyn_state.dofs.vel.grad[i_d] only (the conservative, kinematic-state-only target). Model parameters
-    (frictionloss, sol_params, invweight) are not differentiated.
+    Accumulates into dyn_state.dofs.vel.grad[i_d] only (the conservative, kinematic-
+    state-only target). Model parameters (frictionloss, sol_params, invweight)
+    are not differentiated.
 
     Forward recap (per dof with `frictionloss[I_d] > EPS`, `pos_delta = 0`):
         jac[i_row, i_d] = 1.0
@@ -615,9 +623,10 @@ def kernel_manual_add_frictionloss_constraints_bw(
         imp, aref = imp_aref(sol_params, 0, jac_qvel, 0)
         diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
 
-    Reverse: pos_delta = 0 kills both the `imp * pos_delta` term in `aref` and the entire `imp` sensitivity to anything
-    (imp_x = 0 => within_clamp is False => d_imp / d_anything = 0). What survives is the direct term
-    `aref = -damping * jac_qvel`, so
+    Reverse: pos_delta = 0 kills both the `imp  *  pos_delta` term in `aref`
+    and the entire `imp` sensitivity to anything (imp_x = 0 => imp_raw = dmin
+    is clamped => d_imp / d_anything = 0). What survives is the direct
+    `aref = -damping  *  jac_qvel` term, so
 
         dL/d_vel[i_d] += aref_grad[i_row] * (-damping)
     """
@@ -631,8 +640,9 @@ def kernel_manual_add_frictionloss_constraints_bw(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL and rigid_config.backend != gs.metal),
     )
     for i_b in range(_B):
-        # Forward row layout: equality -> frictionloss -> contact -> joint-limit. Frictionloss row counter starts past
-        # the equality block (which may be nonzero when JOINT-type equalities are present).
+        # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
+        # Frictionloss row counter starts past the equality block (which may be
+        # nonzero when JOINT-type equalities are present).
         i_row_next = gs.qd_int(constraint_state.n_rows_equality[i_b])
 
         for i_l in range(n_links):
@@ -740,8 +750,9 @@ def kernel_manual_add_equality_constraints_bw(
     """Manual reverse of `add_equality_constraints` (JOINT + CONNECT + WELD).
 
     * JOINT   - constrains one scalar dof, optionally against another via a quartic polynomial (1 row).
-    * CONNECT - 3 rows pinning `global_anchor1` to `global_anchor2` in world.
-    * WELD    - 6 rows: 3 position + 3 orientation, all sharing a single combined `pos_imp = ||all_error||` (6D).
+    * CONNECT - 3 rows pinning `point1` to `point2` in world.
+    * WELD    - 6 rows: 3 position + 3 orientation, all sharing a single
+                combined `pos_imp = ||errors||` (6D).
 
     Accumulates into kinematic-state grads only (conservative):
         JOINT:
@@ -750,7 +761,8 @@ def kernel_manual_add_equality_constraints_bw(
         CONNECT / WELD:
             dyn_state.links.{pos, quat, root_COM, cd_ang, cd_vel}.grad[link1 / link2]
             dyn_state.dofs.{cdof_ang, cdof_vel, cdofd_ang, cdofd_vel, vel}.grad over each link chain
-    Model parameters (`sol_params`, `eq_data`, the dof and link `invweight`) are not differentiated.
+    Model parameters (`sol_params`, `eq_data`, `dyn_info.dofs.invweight`,
+    `dyn_info.links.invweight`) are not differentiated.
 
     Forward recap (per equality of type JOINT):
         diff = qpos[i_q2] - qpos0[i_q2], or 0 when joint2 is omitted
@@ -781,8 +793,11 @@ def kernel_manual_add_equality_constraints_bw(
                 i_row_next = i_row_next + 1
 
                 # ---- Replay forward intermediates ----
-                i_j1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
-                I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
+                I_j1 = (
+                    [dyn_info.equalities.eq_obj1id[i_eq, i_b], i_b]
+                    if qd.static(rigid_config.batch_joints_info)
+                    else dyn_info.equalities.eq_obj1id[i_eq, i_b]
+                )
                 i_q1 = dyn_info.joints.q_start[I_j1]
                 i_d1 = dyn_info.joints.dof_start[I_j1]
                 I_d1 = [i_d1, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d1
@@ -875,7 +890,7 @@ def kernel_manual_add_equality_constraints_bw(
                     rigid_info.qpos.grad[i_q2, i_b] += pos_grad * (-deriv) + deriv_grad * d_deriv_d_diff
             elif dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.CONNECT:
                 # ----------------------------------------------------------
-                # CONNECT: 3 rows pin global_anchor1 == global_anchor2.
+                # CONNECT: 3 rows pin point1 == point2.
                 #
                 # Forward recap (per row, along axis i_axis in {0,1,2}):
                 #   anchor1 = trans(dyn_state.links.pos[link1], dyn_state.links.quat[link1]) * eq_data[0:3]
@@ -1038,7 +1053,7 @@ def kernel_manual_add_equality_constraints_bw(
             else:
                 # ----------------------------------------------------------
                 # WELD: 6 rows - 3 position + 3 orientation, all sharing
-                # a single combined pos_imp = ||all_error|| (6D).
+                # a single combined pos_imp = ||errors|| (6D).
                 #
                 # Forward recap:
                 #   anchor1 = trans(dyn_state.links.pos[link1], dyn_state.links.quat[link1]) * eq_data[3:6]
@@ -1048,7 +1063,7 @@ def kernel_manual_add_equality_constraints_bw(
                 #   quat_ref = quat_mul(dyn_state.links.quat[link1], relpose)
                 #   error_quat = quat_mul(inv_quat2, quat_ref)
                 #   rot_error  = error_quat.xyz * torquescale
-                #   all_error  = (pos_error, rot_error);  pos_imp = ||all_error||
+                #   errors     = (pos_error, rot_error);  pos_imp = ||errors||
                 #
                 # Position rows (i_axis = 0..2): same chain structure as CONNECT
                 # with invweight[0]; ref_arg = pos_error[i_axis].
@@ -1099,7 +1114,7 @@ def kernel_manual_add_equality_constraints_bw(
                 error_quat = gu.qd_quat_mul(inv_quat2, quat_ref)
                 rot_error = gs.qd_vec3(error_quat[1], error_quat[2], error_quat[3]) * torquescale
 
-                # all_error = (pos_error, rot_error) ; pos_imp = ||all_error||
+                # errors = (pos_error, rot_error) ; pos_imp = ||errors||
                 pos_imp = qd.sqrt(
                     pos_error[0] * pos_error[0]
                     + pos_error[1] * pos_error[1]
@@ -1145,7 +1160,7 @@ def kernel_manual_add_equality_constraints_bw(
                 bias_quat_grad = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
 
                 # ---- Position rows (3) -- mirrors CONNECT structure ----
-                i_row_rotation_start = i_row_next + 3  # rotation rows start here
+                i_row_orient_start = i_row_next + 3  # rotation rows start here
                 for i_axis in range(3):
                     i_row = i_row_next
                     i_row_next = i_row_next + 1
@@ -1268,7 +1283,7 @@ def kernel_manual_add_equality_constraints_bw(
                             # Build quat3_d_grad (only xyz components feed jac).
                             quat3_d_grad = qd.Vector([0.0, 0.0, 0.0, 0.0], dt=gs.qd_float)
                             for i_row_ in qd.static(range(3)):
-                                i_row = i_row_rotation_start + i_row_
+                                i_row = i_row_orient_start + i_row_
                                 jac_grad = (
                                     constraint_state.jac_grad[i_row, i_d, i_b]
                                     + jac_qvel_grad_orient[i_row_] * dyn_state.dofs.vel[i_d, i_b]
@@ -1395,7 +1410,7 @@ def kernel_manual_add_equality_constraints_bw(
                 for i in qd.static(range(3)):
                     omega2_grad[i] = omega2_grad[i] + quat_omega2_grad[i + 1]
 
-                # omega_rel = omega1 - omega2, the cd_ang of link1 and link2
+                # omega_rel = omega1 - omega2; omega_c = links.cd_ang[link_c]
                 omega1_grad = omega1_grad + omega_rel_grad
                 omega2_grad = omega2_grad - omega_rel_grad
                 dyn_state.links.cd_ang.grad[i_l1, i_b] += omega1_grad

@@ -40,20 +40,20 @@ def _func_update_constraint_forces_body(
         ):
             constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
         constraint_state.is_active[i_row, i_b] = True
-        frictionloss_force = gs.qd_float(0.0)
+        floss_force = gs.qd_float(0.0)
 
         if ne <= i_row and i_row < nef:
-            frictionloss = constraint_state.efc_frictionloss[i_row, i_b]
+            f = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
-            bound = diag * frictionloss
+            bound = diag * f
             is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
             is_pos = constraint_state.Jaref[i_row, i_b] >= bound
             constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
-            frictionloss_force = is_neg * frictionloss + is_pos * -frictionloss
+            floss_force = is_neg * f + is_pos * -f
         elif nef <= i_row:
             constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
-        constraint_state.efc_force[i_row, i_b] = frictionloss_force + (
+        constraint_state.efc_force[i_row, i_b] = floss_force + (
             -constraint_state.Jaref[i_row, i_b]
             * constraint_state.efc_D[i_row, i_b]
             * constraint_state.is_active[i_row, i_b]
@@ -132,8 +132,10 @@ def _func_update_qfrc_constraint_per_dof(
 
     A DOF only couples to rows in its own island (a row touching the DOF is always in its island), so the sum runs over
     that island's rows (rows_idx) rather than all n_rows - identical result, but O(nnz) instead of O(n_dofs * n_rows).
-    The per-step row order is fixed, so the sum stays deterministic. Under enable_cooperative_constraint_kernels the
-    outer ndrange is swapped so adjacent lanes vary i_d: the qfrc_constraint write coalesces under the flipped layout.
+    The per-step row order is fixed, so the sum stays deterministic.
+
+    Under ``enable_cooperative_constraint_kernels`` the outer ndrange is swapped so adjacent lanes vary i_d: the
+    qfrc_constraint write coalesces under the flipped DOF-vec layout.
     """
     n_dofs = constraint_state.qfrc_constraint.shape[0]
 
