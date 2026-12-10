@@ -121,9 +121,9 @@ def kernel_update_render_vgeoms(links_state: LinksState, render: RigidRenderData
         )
         i_pp = render.vgeoms_info.propeller_idx[i_vg]
         if i_pp >= 0:
-            rad = render.propellers.revs[i_pp, i_b] * render.vgeoms_info.propeller_rad_per_rev[i_vg]
+            angle = render.propellers.revs[i_pp, i_b] * render.vgeoms_info.propeller_rad_per_rev[i_vg]
             vgeom_quat = gu.qd_transform_quat_by_quat(
-                gu.qd_rotvec_to_quat(qd.Vector([0.0, 0.0, rad], dt=gs.qd_float)), vgeom_quat
+                gu.qd_rotvec_to_quat(qd.Vector([0.0, 0.0, angle], dt=gs.qd_float)), vgeom_quat
             )
         render.vgeoms.pos[i_vg, i_b] = vgeom_pos
         render.vgeoms.quat[i_vg, i_b] = vgeom_quat
@@ -136,18 +136,18 @@ def kernel_update_dynamic_vverts(render: RigidRenderData):
     _B = render.dynamic_vverts.pos.shape[1]
     for i_dg, i_b in qd.ndrange(render.dynamic_vverts.vgeoms_slot.shape[0], _B):
         i_vg = render.dynamic_vverts.vgeoms_slot[i_dg]
-        i_variant = render.dynamic_vverts.vgeoms_variant_idx[i_dg, i_b]
+        i_variant_ = render.dynamic_vverts.vgeoms_variant_idx[i_dg, i_b]
         # The first vertex of the variant among the vertices of the variants, -1 for the mesh of the asset
         i_pv_start = -1
-        if i_variant >= 0:
-            i_gv = render.dynamic_vverts.vgeoms_variant_start[i_dg] + i_variant
-            i_pv_start = render.dynamic_vverts.variants_vvert_start[i_gv]
+        if i_variant_ >= 0:
+            i_variant = render.dynamic_vverts.vgeoms_variant_start[i_dg] + i_variant_
+            i_pv_start = render.dynamic_vverts.variants_vvert_start[i_variant]
         i_vv_start = render.vgeoms_info.vvert_start[i_vg]
         i_dv_start = render.dynamic_vverts.vgeoms_vvert_start[i_dg]
         for i_vv in range(i_vv_start, render.vgeoms_info.vvert_end[i_vg]):
             i_dv = i_dv_start + i_vv - i_vv_start
             pos = render.vverts_info.init_pos[i_vv]
-            if i_variant == -1:
+            if i_variant_ == -1:
                 i_bv = render.dynamic_vverts.vgeoms_batched_vvert_start[i_dg] + i_vv - i_vv_start
                 pos = render.dynamic_vverts.batched_pos[i_bv, i_b]
             elif i_pv_start >= 0:

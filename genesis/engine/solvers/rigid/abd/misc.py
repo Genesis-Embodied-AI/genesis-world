@@ -45,11 +45,11 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
     dof range owns its first dof. The linear scan this takes stays cheap, since joint equalities are rare and link
     counts are small.
     """
-    i_l_a = dyn_info.equalities.eq_obj1id[i_eq, i_b]
-    i_l_b = dyn_info.equalities.eq_obj2id[i_eq, i_b]
+    i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+    i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
     if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
         for i_side in qd.static(range(2)):
-            i_j = i_l_a if qd.static(i_side == 0) else i_l_b
+            i_j = i_l1 if qd.static(i_side == 0) else i_l2
             i_l_joint = -1
             if i_j >= 0:
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
@@ -60,10 +60,10 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
                         i_l_joint = i_l
                         break
             if qd.static(i_side == 0):
-                i_l_a = i_l_joint
+                i_l1 = i_l_joint
             else:
-                i_l_b = i_l_joint
-    return i_l_a, i_l_b
+                i_l2 = i_l_joint
+    return i_l1, i_l2
 
 
 @qd.func
@@ -305,12 +305,12 @@ def func_hibernate_island_if_settled(
                 i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 i_e = dyn_info.links.entity_idx[I_l]
-                are_all_links_hibernated = True
+                is_entity_hibernated = True
                 for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
                     J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
                     if not dyn_info.links.is_fixed[J_l] and not dyn_state.links.is_hibernated[j_l, i_b]:
-                        are_all_links_hibernated = False
-                dyn_state.entities.is_hibernated[i_e, i_b] = are_all_links_hibernated
+                        is_entity_hibernated = False
+                dyn_state.entities.is_hibernated[i_e, i_b] = is_entity_hibernated
             constraint_state.island.is_hibernated[i_island, i_b] = 1
 
 
@@ -652,14 +652,14 @@ def kernel_init_vert_fields(
         dyn_info.faces.geom_idx[i_f] = verts_geom_idx[faces[i_f, 0]]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_ed in range(n_edges):
-        dyn_info.edges.v0[i_ed] = edges[i_ed, 0]
-        dyn_info.edges.v1[i_ed] = edges[i_ed, 1]
-        # minus = verts_info.init_pos[edges[i_ed, 0]] - verts_info.init_pos[edges[i_ed, 1]]
-        # edges_info.length[i_ed] = minus.norm()
+    for i_edge in range(n_edges):
+        dyn_info.edges.v0[i_edge] = edges[i_edge, 0]
+        dyn_info.edges.v1[i_edge] = edges[i_edge, 1]
+        # minus = dyn_info.verts.init_pos[edges[i_edge, 0]] - dyn_info.verts.init_pos[edges[i_edge, 1]]
+        # dyn_info.edges.length[i_edge] = minus.norm()
         # FIXME: the line below does not work
-        dyn_info.edges.length[i_ed] = (
-            dyn_info.verts.init_pos[edges[i_ed, 0]] - dyn_info.verts.init_pos[edges[i_ed, 1]]
+        dyn_info.edges.length[i_edge] = (
+            dyn_info.verts.init_pos[edges[i_edge, 0]] - dyn_info.verts.init_pos[edges[i_edge, 1]]
         ).norm()
 
 
@@ -747,41 +747,41 @@ def kernel_init_geom_fields(
         # primitives, use exact analytical AABB bounds rather than tessellated mesh vertices, which are inscribed in
         # the true surface. Using the mesh AABB would shrink the box and cause broadphase to false-negative shallow
         # penetrations.
-        lower = gu.qd_vec3(qd.math.inf)
-        upper = gu.qd_vec3(-qd.math.inf)
+        aabb_min = gu.qd_vec3(qd.math.inf)
+        aabb_max = gu.qd_vec3(-qd.math.inf)
         geom_type = geoms_type[i_g]
         if geom_type == gs.GEOM_TYPE.SPHERE:
             radius = geoms_data[i_g, 0]
-            lower = qd.Vector([-radius, -radius, -radius], dt=gs.qd_float)
-            upper = qd.Vector([radius, radius, radius], dt=gs.qd_float)
+            aabb_min = qd.Vector([-radius, -radius, -radius], dt=gs.qd_float)
+            aabb_max = qd.Vector([radius, radius, radius], dt=gs.qd_float)
         elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-            a = geoms_data[i_g, 0]
-            b = geoms_data[i_g, 1]
-            c = geoms_data[i_g, 2]
-            lower = qd.Vector([-a, -b, -c], dt=gs.qd_float)
-            upper = qd.Vector([a, b, c], dt=gs.qd_float)
+            radius_x = geoms_data[i_g, 0]
+            radius_y = geoms_data[i_g, 1]
+            radius_z = geoms_data[i_g, 2]
+            aabb_min = qd.Vector([-radius_x, -radius_y, -radius_z], dt=gs.qd_float)
+            aabb_max = qd.Vector([radius_x, radius_y, radius_z], dt=gs.qd_float)
         elif geom_type == gs.GEOM_TYPE.CAPSULE:
             radius = geoms_data[i_g, 0]
             half_length = 0.5 * geoms_data[i_g, 1]
-            lower = qd.Vector([-radius, -radius, -(half_length + radius)], dt=gs.qd_float)
-            upper = qd.Vector([radius, radius, half_length + radius], dt=gs.qd_float)
+            aabb_min = qd.Vector([-radius, -radius, -(half_length + radius)], dt=gs.qd_float)
+            aabb_max = qd.Vector([radius, radius, half_length + radius], dt=gs.qd_float)
         elif geom_type == gs.GEOM_TYPE.CYLINDER:
             radius = geoms_data[i_g, 0]
             half_length = 0.5 * geoms_data[i_g, 1]
-            lower = qd.Vector([-radius, -radius, -half_length], dt=gs.qd_float)
-            upper = qd.Vector([radius, radius, half_length], dt=gs.qd_float)
+            aabb_min = qd.Vector([-radius, -radius, -half_length], dt=gs.qd_float)
+            aabb_max = qd.Vector([radius, radius, half_length], dt=gs.qd_float)
         else:
             for i_v in range(geoms_vert_start[i_g], geoms_vert_end[i_g]):
-                lower = qd.min(lower, dyn_info.verts.init_pos[i_v])
-                upper = qd.max(upper, dyn_info.verts.init_pos[i_v])
-        rigid_info.geoms_init_AABB[i_g, 0] = qd.Vector([lower[0], lower[1], lower[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 1] = qd.Vector([lower[0], lower[1], upper[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 2] = qd.Vector([lower[0], upper[1], lower[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 3] = qd.Vector([lower[0], upper[1], upper[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 4] = qd.Vector([upper[0], lower[1], lower[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 5] = qd.Vector([upper[0], lower[1], upper[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 6] = qd.Vector([upper[0], upper[1], lower[2]], dt=gs.qd_float)
-        rigid_info.geoms_init_AABB[i_g, 7] = qd.Vector([upper[0], upper[1], upper[2]], dt=gs.qd_float)
+                aabb_min = qd.min(aabb_min, dyn_info.verts.init_pos[i_v])
+                aabb_max = qd.max(aabb_max, dyn_info.verts.init_pos[i_v])
+        rigid_info.geoms_init_AABB[i_g, 0] = qd.Vector([aabb_min[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 1] = qd.Vector([aabb_min[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 2] = qd.Vector([aabb_min[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 3] = qd.Vector([aabb_min[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 4] = qd.Vector([aabb_max[0], aabb_min[1], aabb_min[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 5] = qd.Vector([aabb_max[0], aabb_min[1], aabb_max[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 6] = qd.Vector([aabb_max[0], aabb_max[1], aabb_min[2]], dt=gs.qd_float)
+        rigid_info.geoms_init_AABB[i_g, 7] = qd.Vector([aabb_max[0], aabb_max[1], aabb_max[2]], dt=gs.qd_float)
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g, i_b in qd.ndrange(
@@ -932,13 +932,13 @@ def func_add_external_wrench(
     moment = torque + (pos - links_state.root_COM[i_l, i_b]).cross(force)
     if qd.static(is_exact):
         # A runtime loop over the components keeps a single inlined copy of the bin updates
-        for i_c in range(6):
+        for i in range(6):
             term = gs.qd_float(0.0)
-            if i_c < 3:
-                term = -moment[i_c % 3]
+            if i < 3:
+                term = -moment[i % 3]
             else:
-                term = -force[i_c % 3]
-            func_exact_sum_add(6 * i_l + i_c, i_b, term, links_state.cfrc_external_sums)
+                term = -force[i % 3]
+            func_exact_sum_add(6 * i_l + i, i_b, term, links_state.cfrc_external_sums)
     else:
         qd.atomic_sub(links_state.cfrc_external_ang[i_l, i_b], moment)
         qd.atomic_sub(links_state.cfrc_external_vel[i_l, i_b], force)
@@ -952,12 +952,12 @@ def kernel_flush_external_wrenches(links_state: LinksState):
         frc_ang = qd.Vector.zero(gs.qd_float, 3)
         frc_vel = qd.Vector.zero(gs.qd_float, 3)
         # A runtime loop over the components keeps a single inlined copy of the bin reads
-        for i_c in range(6):
-            term = func_exact_sum_take(6 * i_l + i_c, i_b, links_state.cfrc_external_sums)
-            if i_c < 3:
-                frc_ang[i_c % 3] = term
+        for i in range(6):
+            term = func_exact_sum_take(6 * i_l + i, i_b, links_state.cfrc_external_sums)
+            if i < 3:
+                frc_ang[i % 3] = term
             else:
-                frc_vel[i_c % 3] = term
+                frc_vel[i % 3] = term
         links_state.cfrc_external_ang[i_l, i_b] = links_state.cfrc_external_ang[i_l, i_b] + frc_ang
         links_state.cfrc_external_vel[i_l, i_b] = links_state.cfrc_external_vel[i_l, i_b] + frc_vel
 
@@ -1058,40 +1058,40 @@ def func_clear_external_force(dyn_state: DynState, rigid_config: qd.template()):
 
 
 @qd.func
-def func_atomic_add_if(I, value, field: qd.Tensor, cond: qd.template()):
+def func_atomic_add_if(I_item, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        qd.atomic_add(field[I], value)
+        qd.atomic_add(field[I_item], value)
     return value
 
 
 @qd.func
-def func_add_safe_backward(I, value, field: qd.Tensor, cond: qd.template()):
+def func_add_safe_backward(I_item, value, field: qd.Tensor, cond: qd.template()):
     # Use (expensive) atomic add in backward for differentiability -- when there is race condition on the field to
     # write, use atomic add directly. For reference, see official Quadrants documentation:
     # https://docs.taichi-lang.org/docs/differentiable_programming#global-data-access-rules
     if qd.static(cond):
-        qd.atomic_add(field[I], value)
+        qd.atomic_add(field[I_item], value)
     else:
-        field[I] = field[I] + value
+        field[I_item] = field[I_item] + value
 
 
 @qd.func
-def func_read_field_if(I, value, field: qd.Tensor, cond: qd.template()):
-    return field[I] if qd.static(cond) else value
+def func_read_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
+    return field[I_item] if qd.static(cond) else value
 
 
 @qd.func
-def func_write_field_if(I, value, field: qd.Tensor, cond: qd.template()):
+def func_write_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        field[I] = value
+        field[I_item] = value
     return value
 
 
 @qd.func
-def func_write_and_read_field_if(I, value, field: qd.Tensor, cond: qd.template()):
+def func_write_and_read_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        field[I] = value
-    return field[I] if qd.static(cond) else value
+        field[I_item] = value
+    return field[I_item] if qd.static(cond) else value
 
 
 @qd.kernel(fastcache=True)

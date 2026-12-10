@@ -62,8 +62,8 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     qpos: qd.Tensor = field(float, shape=(QS, ENVS), kind=DataKind.STATE, grad=True, change=StateChange.GEOMETRY)
     qpos_next: qd.Tensor = field(float, shape=(QS, ENVS), kind=DataKind.SCRATCH, grad=True, labels=DYNAMICS)
     geoms_init_AABB: qd.Tensor = field((float, 3), shape=(GEOMS, 8), labels=DYNAMICS)
-    # Stored reversed under the cooperative constraint kernels (see RigidData), i_d1 innermost, for their readers
-    # striding i_d1 across lanes. The writers striding i_b have cooperative variants under the same flag.
+    # Stored reversed under the cooperative constraint kernels (see RigidData), i_d innermost, for their readers
+    # striding i_d across lanes. The writers striding i_b have cooperative variants under the same flag.
     mass_mat: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), kind=DataKind.SCRATCH, labels=DYNAMICS, grad=True)
     # Stored in declared order whatever the kernels: its main reader, a serial back-substitution with lanes varying
     # i_b, would lose more from the reversed order than the tiled factor gains.
@@ -318,7 +318,7 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
     awake_steps: qd.Tensor = field(int, kind=DataKind.STATE)
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
-    # 6 i_l + i_c holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
+    # 6 i_l + i holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
     # opt it in when the accumulation order must be fixed, and the rigid solver adds it to the external wrench of the
     # links before its next substep reads it (see kernel_flush_external_wrenches).
     cfrc_external_sums: ExactSums = field(opt_in=True, kind=DataKind.STATE, labels=DYNAMICS)
@@ -519,7 +519,7 @@ class RigidConfig(Config):
     # Consecutive steps the dof velocities of a body must stay below the tolerance before it hibernates, so a body
     # momentarily slow (at the apex of a toss) stays awake
     hibernation_min_steps: int = 10
-    # Whether the initialization of the solve runs over (constraint, env) pairs, for envs too few to fill the GPU
+    # Whether the initialization of the solve runs over (row, env) pairs, for envs too few to fill the GPU
     parallel_init: bool = False
     # Whether the walks of the kinematic trees and roots sweep them level by level (see func_sweep_links_by_level)
     enable_level_sweep: bool = False

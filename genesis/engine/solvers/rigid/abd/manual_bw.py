@@ -43,7 +43,7 @@ def func_forward_kinematics_link_bw(
 
         # Input pose to the joint at slot i_j_, cached by the forward replay.
         quat_in = dyn_state.links.quat_bw[i_l, i_j_, i_b]
-        joint_pos_off = dyn_info.joints.pos[I_j]
+        joint_pos = dyn_info.joints.pos[I_j]
         xanchor_grad = dyn_state.joints.xanchor.grad[i_j, i_b]
         xaxis_grad = dyn_state.joints.xaxis.grad[i_j, i_b]
 
@@ -97,11 +97,11 @@ def func_forward_kinematics_link_bw(
             # quat_out = transform_quat_by_quat(qloc, quat_in) = quat_mul(quat_in, qloc)
             quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
 
-            # pos_out = xanchor - transform(joint_pos_off, quat_out)
-            # xanchor = transform(joint_pos_off, quat_in) + pos_in
-            gq_out = g_quat - gu.qd_transform_by_quat_grad_quat(joint_pos_off, quat_out, g_pos)
-            g_qloc = gu.qd_quat_mul_grad_rhs(quat_in, qloc, gq_out)
-            g_quat_in_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, gq_out)
+            # pos_out = xanchor - transform(joint_pos, quat_out)
+            # xanchor = transform(joint_pos, quat_in) + pos_in
+            g_quat_out = g_quat - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, g_pos)
+            g_qloc = gu.qd_quat_mul_grad_rhs(quat_in, qloc, g_quat_out)
+            g_quat_in_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, g_quat_out)
             rotvec_grad = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, g_qloc)
             angle_grad = axis[0] * rotvec_grad[0] + axis[1] * rotvec_grad[1] + axis[2] * rotvec_grad[2]
             # The forward also publishes the angle as dofs.pos[i_d_start] = qpos - qpos0, whose grad (accumulated by the
@@ -115,7 +115,7 @@ def func_forward_kinematics_link_bw(
             g_xanchor = g_pos + xanchor_grad
             g_quat_in = (
                 g_quat_in_apply
-                + gu.qd_transform_by_quat_grad_quat(joint_pos_off, quat_in, g_xanchor)
+                + gu.qd_transform_by_quat_grad_quat(joint_pos, quat_in, g_xanchor)
                 + gu.qd_transform_by_quat_grad_quat(axis, quat_in, xaxis_grad)
             )
             g_pos = g_xanchor
@@ -142,12 +142,12 @@ def func_forward_kinematics_link_bw(
                 dt=gs.qd_float,
             )
             # pos_out never reads xanchor here (pos_out = pos_in + xaxis * displacement), so only the downstream xanchor
-            # consumer's grad flows through xanchor = T(joint_pos_off, quat_in) + pos_in into quat_in, and g_pos itself
+            # consumer's grad flows through xanchor = T(joint_pos, quat_in) + pos_in into quat_in, and g_pos itself
             # reaches pos_in directly.
             g_quat_in = (
                 g_quat
                 + gu.qd_transform_by_quat_grad_quat(axis, quat_in, g_xaxis)
-                + gu.qd_transform_by_quat_grad_quat(joint_pos_off, quat_in, xanchor_grad)
+                + gu.qd_transform_by_quat_grad_quat(joint_pos, quat_in, xanchor_grad)
             )
             g_pos = g_pos + xanchor_grad
             g_quat = g_quat_in
@@ -166,9 +166,9 @@ def func_forward_kinematics_link_bw(
                 dt=gs.qd_float,
             )
             quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
-            gq_out = g_quat - gu.qd_transform_by_quat_grad_quat(joint_pos_off, quat_out, g_pos)
-            g_qloc = gu.qd_quat_mul_grad_rhs(quat_in, qloc, gq_out)
-            g_quat_in_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, gq_out)
+            g_quat_out = g_quat - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, g_pos)
+            g_qloc = gu.qd_quat_mul_grad_rhs(quat_in, qloc, g_quat_out)
+            g_quat_in_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, g_quat_out)
             # The forward also publishes the joint coordinate as dofs.pos = quat_to_xyz(qloc), whose grad (accumulated
             # by the force-stage reverses) folds back through the Euler extraction.
             g_xyz = qd.Vector(
@@ -187,7 +187,7 @@ def func_forward_kinematics_link_bw(
             g_xanchor = g_pos + xanchor_grad
             g_quat_in = (
                 g_quat_in_apply
-                + gu.qd_transform_by_quat_grad_quat(joint_pos_off, quat_in, g_xanchor)
+                + gu.qd_transform_by_quat_grad_quat(joint_pos, quat_in, g_xanchor)
                 + gu.qd_transform_by_quat_grad_quat(axis, quat_in, xaxis_grad)
             )
             g_pos = g_xanchor
@@ -207,10 +207,10 @@ def func_forward_kinematics_link_bw(
     # propagating slot-0 grad (g_pos, g_quat) into the parent's pose grad.
     if i_pl != -1:
         parent_quat = dyn_state.links.quat[i_pl, i_b]
-        link_off_pos = dyn_info.links.pos[I_l]
-        link_off_quat = dyn_info.links.quat[I_l]
-        parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_off_pos, parent_quat, g_pos)
-        parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_off_quat, g_quat)
+        link_offset_pos = dyn_info.links.pos[I_l]
+        link_offset_quat = dyn_info.links.quat[I_l]
+        parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_offset_pos, parent_quat, g_pos)
+        parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_offset_quat, g_quat)
         for j in qd.static(range(3)):
             dyn_state.links.pos.grad[i_pl, i_b][j] = dyn_state.links.pos.grad[i_pl, i_b][j] + g_pos[j]
         for j in qd.static(range(4)):
@@ -271,12 +271,12 @@ def kernel_manual_forward_kinematics_bw(
 
 
 @qd.func
-def func_cd_contraction_bw(i_b: int, i_l: int, i_j_: int, i_d_lo: int, i_d_hi: int, dyn_state: DynState):
+def func_cd_contraction_bw(i_b: int, i_l: int, i_j_: int, i_d_start: int, i_d_end: int, dyn_state: DynState):
     """Reverse of the forward-velocity contraction atomic_add(cd_*_bw[i_l, i_j_], cdof_*[i_d] * vel[i_d]) over
-    dofs [i_d_lo, i_d_hi): accumulates cd_*_bw[i_j_].grad into cdof_{ang,vel}.grad and vel.grad."""
+    dofs [i_d_start, i_d_end): accumulates cd_*_bw[i_j_].grad into cdof_{ang,vel}.grad and vel.grad."""
     g_cd_vel = dyn_state.links.cd_vel_bw.grad[i_l, i_j_, i_b]
     g_cd_ang = dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b]
-    for i_d in range(i_d_lo, i_d_hi):
+    for i_d in range(i_d_start, i_d_end):
         dof_vel = dyn_state.dofs.vel[i_d, i_b]
         cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
         cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
@@ -319,12 +319,12 @@ def func_forward_velocity_link_bw(
         dyn_state.links.cd_ang.grad[i_l, i_b][k] = 0.0
 
     # --- Step 2: iterate joints in reverse
-    for i_j_rev in range(n_joints):
-        i_j_ = n_joints - 1 - i_j_rev
+    for i_j_rev_ in range(n_joints):
+        i_j_ = n_joints - 1 - i_j_rev_
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         joint_type = dyn_info.joints.type[I_j]
-        i_d_start = dyn_info.joints.dof_start[I_j]
+        i_d_joint_start = dyn_info.joints.dof_start[I_j]
         i_d_end = dyn_info.joints.dof_end[I_j]
         i_j_next_ = i_j_ + 1
 
@@ -332,8 +332,8 @@ def func_forward_velocity_link_bw(
         # Forward (FREE contracts only its angular dofs here, the linear ones go through slot curr):
         #   _vel = cdof_vel[d] * vel[d], atomic_add(cd_vel_bw[next], _vel)
         #   _ang = cdof_ang[d] * vel[d], atomic_add(cd_ang_bw[next], _ang)
-        i_d_lo = i_d_start + 3 if joint_type == gs.JOINT_TYPE.FREE else i_d_start
-        func_cd_contraction_bw(i_b, i_l, i_j_next_, i_d_lo, i_d_end, dyn_state)
+        i_d_start = i_d_joint_start + 3 if joint_type == gs.JOINT_TYPE.FREE else i_d_joint_start
+        func_cd_contraction_bw(i_b, i_l, i_j_next_, i_d_start, i_d_end, dyn_state)
         g_cd_vel_next = dyn_state.links.cd_vel_bw.grad[i_l, i_j_next_, i_b]
         g_cd_ang_next = dyn_state.links.cd_ang_bw.grad[i_l, i_j_next_, i_b]
 
@@ -354,15 +354,15 @@ def func_forward_velocity_link_bw(
         # Forward: (cdofd_ang[i_d], cdofd_vel[i_d]) =
         #     motion_cross_motion(cd_ang_bw[curr], cd_vel_bw[curr], cdof_ang[i_d], cdof_vel[i_d])
         # over the same dof range as the contraction above (FREE applies it to its angular dofs only).
-        s_ang_primal = dyn_state.links.cd_ang_bw[i_l, i_j_, i_b]
-        s_vel_primal = dyn_state.links.cd_vel_bw[i_l, i_j_, i_b]
-        for i_d in range(i_d_lo, i_d_end):
+        cvel_ang = dyn_state.links.cd_ang_bw[i_l, i_j_, i_b]
+        cvel_vel = dyn_state.links.cd_vel_bw[i_l, i_j_, i_b]
+        for i_d in range(i_d_start, i_d_end):
             g_cdofd_ang = dyn_state.dofs.cdofd_ang.grad[i_d, i_b]
             g_cdofd_vel = dyn_state.dofs.cdofd_vel.grad[i_d, i_b]
             cdof_ang = dyn_state.dofs.cdof_ang[i_d, i_b]
             cdof_vel = dyn_state.dofs.cdof_vel[i_d, i_b]
             g_cd_ang, g_cd_vel, g_cdof_ang, g_cdof_vel = gu.motion_cross_motion_grad(
-                s_ang_primal, s_vel_primal, cdof_ang, cdof_vel, g_cdofd_ang, g_cdofd_vel
+                cvel_ang, cvel_vel, cdof_ang, cdof_vel, g_cdofd_ang, g_cdofd_vel
             )
             for k in qd.static(range(3)):
                 dyn_state.links.cd_ang_bw.grad[i_l, i_j_, i_b][k] = (
@@ -381,7 +381,7 @@ def func_forward_velocity_link_bw(
             # Linear dofs: the forward writes constant-zero cdofd, so the reverse is a no-op, and the grads are consumed
             # so they do not leak into the next substep
             for i_d_ in qd.static(range(3)):
-                i_d = i_d_start + i_d_
+                i_d = i_d_joint_start + i_d_
                 for k in qd.static(range(3)):
                     dyn_state.dofs.cdofd_ang.grad[i_d, i_b][k] = 0.0
                     dyn_state.dofs.cdofd_vel.grad[i_d, i_b][k] = 0.0
@@ -391,7 +391,7 @@ def func_forward_velocity_link_bw(
         #   _vel = cdof_vel[i_d] * vel[i_d], atomic_add(cd_vel_bw[curr], _vel)
         #   _ang = cdof_ang[i_d] * vel[i_d], atomic_add(cd_ang_bw[curr], _ang)
         if joint_type == gs.JOINT_TYPE.FREE:
-            func_cd_contraction_bw(i_b, i_l, i_j_, i_d_start, i_d_start + 3, dyn_state)
+            func_cd_contraction_bw(i_b, i_l, i_j_, i_d_joint_start, i_d_joint_start + 3, dyn_state)
 
     # --- Step 1 (initial cvel setup) reverse:
     # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_pl, i_b] (if i_pl != -1) else 0
@@ -482,10 +482,10 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
         for i_d_ in range(i_d_tree_end - i_d_tree_start):
             i_d = i_d_tree_end - i_d_ - 1
             i_d_end = rigid_info.dofs_mass_block_end[i_d]
-            curr = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
+            val = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
             for j_d in range(i_d + 1, i_d_end):
-                curr = curr - rigid_info.mass_mat_L[j_d, i_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
-            dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = curr
+                val = val - rigid_info.mass_mat_L[j_d, i_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
+            dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = val
 
         # Step 2: v = D^{-1} . u (output to [0], overwriting input)
         for i_d in range(i_d_tree_start, i_d_tree_end):
@@ -497,10 +497,10 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
         #   delta[i] = v[i] - sum_{j<i} L[i,j] * delta[j]
         for i_d in range(i_d_tree_start, i_d_tree_end):
             i_d_start = rigid_info.dofs_mass_block_start[i_d]
-            curr = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
+            val = dyn_state.dofs.acc_smooth_bw[0, i_d, i_b]
             for j_d in range(i_d_start, i_d):
-                curr = curr - rigid_info.mass_mat_L[i_d, j_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
-            dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = curr
+                val = val - rigid_info.mass_mat_L[i_d, j_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
+            dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = val
 
         # Accumulate into force.grad.
         for i_d in range(i_d_tree_start, i_d_tree_end):

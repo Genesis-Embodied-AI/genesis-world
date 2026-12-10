@@ -1,12 +1,11 @@
 """
 Rigid solver control, getter, and setter kernel functions.
 
-This module contains Quadrants kernel functions for controlling rigid body simulations,
-including state getters/setters, link position/quaternion manipulation, DOF control,
-and drone-specific operations.
+This module contains Quadrants kernel functions for controlling rigid body simulations, including state
+getters/setters, link position/quaternion manipulation, DOF control, and drone-specific operations.
 
-These functions are used by the RigidSolver class to interface with the Quadrants
-data structures for rigid body dynamics simulation.
+These functions are used by the RigidSolver class to interface with the Quadrants data structures for rigid body
+dynamics simulation.
 """
 
 from enum import IntEnum
@@ -123,15 +122,17 @@ def kernel_wake_up_entities_held_by_links(
                 i_la, i_lb = func_equality_links(i_edge - n_contacts_hibernated, i_b, n_links, dyn_info, rigid_config)
             for i_l_ in range(links_idx.shape[0]):
                 i_l = links_idx[i_l_]
-                i_sleeper = -1
+                i_l_sleeper = -1
                 if i_la == i_l:
-                    i_sleeper = i_lb
+                    i_l_sleeper = i_lb
                 elif i_lb == i_l:
-                    i_sleeper = i_la
-                if i_sleeper >= 0:
-                    if dyn_state.links.is_hibernated[i_sleeper, i_b]:
-                        i_is = constraint_state.island.links_island_idx[i_sleeper, i_b]
-                        func_wakeup_island(i_is, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                    i_l_sleeper = i_la
+                if i_l_sleeper >= 0:
+                    if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
+                        i_island = constraint_state.island.links_island_idx[i_l_sleeper, i_b]
+                        func_wakeup_island(
+                            i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
+                        )
 
 
 @qd.kernel(fastcache=True)
@@ -263,8 +264,8 @@ def func_wakeup_links_island(
             i_b = envs_idx[i_b_]
             i_l = links_idx[i_l_]
             if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_is = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wakeup_island(i_is, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                i_island = constraint_state.island.links_island_idx[i_l, i_b]
+                func_wakeup_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -934,21 +935,21 @@ def kernel_get_terrain_height(
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
         hf_x = local_pos[0] / xy_scale
         hf_y = local_pos[1] / xy_scale
-        i_hf_x_end = height_field.shape[0] - 1
-        i_hf_y_end = height_field.shape[1] - 1
+        i_hf_x_last = height_field.shape[0] - 1
+        i_hf_y_last = height_field.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
             and hf_x >= -1.0
-            and hf_x <= i_hf_x_end + 1
+            and hf_x <= i_hf_x_last + 1
             and hf_y >= -1.0
-            and hf_y <= i_hf_y_end + 1
+            and hf_y <= i_hf_y_last + 1
         )
         if is_valid:
-            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_end, gs.qd_float))
-            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_end, gs.qd_float))
-            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_end - 1)
-            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_end - 1)
+            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_last, gs.qd_float))
+            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_last, gs.qd_float))
+            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_last - 1)
+            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_last - 1)
             frac_x = hf_x - i_hf_x
             frac_y = hf_y - i_hf_y
 

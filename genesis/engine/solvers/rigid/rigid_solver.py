@@ -612,7 +612,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         has_multi_island_structure = n_dof_entities >= 2 or n_free_joints >= 2
 
         # sparse_solve=None resolves automatically: the sparse Jacobian makes the per-iteration Jacobian-vector
-        # products, the constraint-to-island lookup and the per-island Hessian assembly cost O(nonzeros) instead of
+        # products, the row-to-island lookup and the per-island Hessian assembly cost O(nonzeros) instead of
         # O(n_rows * n_dofs), which pays off on CPU when the scene has block structure, whereas a single
         # dense-coupled tree gains nothing. An explicit value overrides this on CPU. On GPU the dense tiled path is
         # faster, so the sparse representation is dropped there whatever the option says.
@@ -715,7 +715,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             integrator=self._integrator,
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
-            # Parallelize init over (constraints, envs) when envs alone don't saturate the GPU.
+            # Parallelize init over (rows, envs) when envs alone don't saturate the GPU.
             parallel_init=(gs.backend != gs.cpu and (is_generic or self.n_envs <= get_gpu_core_count())),
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
@@ -1067,8 +1067,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return
 
         # Handling default arguments
-        batched = self._options.batch_dofs_info or self._options.batch_links_info
-        if not batched and envs_idx is not None:
+        is_batched = self._options.batch_dofs_info or self._options.batch_links_info
+        if not is_batched and envs_idx is not None:
             gs.raise_exception(
                 "Links and dofs must be batched to selectively update invweight and meaninertia for some environment."
             )
@@ -1268,7 +1268,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             geoms = self.geoms
             geoms_sol_params = np.array([geom.desc.sol_params for geom in geoms], dtype=gs.np_float)
             # A geom keeps the time constant the model states; the floor lands on the value a contact mixes out of its
-            # two geoms (see func_set_contact_data), the value the solver actually consumes. Flooring per geom would
+            # two geoms (see func_set_contact), the value the solver actually consumes. Flooring per geom would
             # raise the mix of a pair that is already above the floor, distorting the stated stiffness with no
             # stability benefit.
             _sanitize_sol_params(
@@ -1427,7 +1427,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
-        enable_constraint = not self._disable_constraint
+        is_constraint_enabled = not self._disable_constraint
         is_noslip = self._options.noslip_iterations > 0
 
         # The wrenches the other solvers summed exactly over the previous substep join the external wrench of the links
@@ -1501,11 +1501,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_info,
                 self.rigid_config,
                 substep_status,
-                enable_constraint,
+                is_constraint_enabled,
             )
             if self._enable_collision:
                 collider.detection()
-            if enable_constraint:
+            if is_constraint_enabled:
                 kernel_substep_inequality(
                     self.dyn_state,
                     collider.collider_state,
@@ -1529,7 +1529,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_info,
                 self.rigid_info,
                 self.rigid_config,
-                enable_constraint,
+                is_constraint_enabled,
                 is_noslip,
                 self._errno,
             )
@@ -1550,13 +1550,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._kernel_detect_collision()
 
         collider_state = self.collider.collider_state
-        n_collision = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
-        collision_pairs = np.empty((n_collision, 2), dtype=np.int32)
+        n_contacts = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
+        collision_pairs = np.empty((n_contacts, 2), dtype=np.int32)
         collision_pairs[:, 0] = qd_to_numpy(
-            collider_state.contact_data.geom_a, env_idx, slice(0, n_collision), keepdim=False, transpose=True
+            collider_state.contact_data.geom_a, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
         )
         collision_pairs[:, 1] = qd_to_numpy(
-            collider_state.contact_data.geom_b, env_idx, slice(0, n_collision), keepdim=False, transpose=True
+            collider_state.contact_data.geom_b, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
         )
 
         return collision_pairs
@@ -1914,11 +1914,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # Fixed links with at least one geom and non-batched vertices cannot take env-specific positions
             if link.is_fixed and link.geoms and not link.entity._batch_fixed_verts:
                 pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
-                same_pos = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
-                set_all_envs = envs_idx is None or torch.equal(
+                is_pos_uniform = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
+                has_all_envs = envs_idx is None or torch.equal(
                     torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
-                if not (set_all_envs and same_pos):
+                if not (has_all_envs and is_pos_uniform):
                     gs.raise_exception(
                         "Specifying env-specific pos for fixed links with at least one geometry requires "
                         "setting morph option 'batch_fixed_verts=True'."
@@ -1945,12 +1945,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
             # Raise exception for fixed links with at least one geom and non-batched fixed vertices, except if setting
             # same location for all envs at once
-            set_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
+            has_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
             has_fixed_verts = any(
                 link.is_fixed and link.geoms and not link.entity._batch_fixed_verts
                 for link in (self.links[i_l] for i_l in links_idx)
             )
-            if has_fixed_verts and not (set_all_envs and (torch.diff(pos, dim=0).abs() < gs.EPS).all()):
+            if has_fixed_verts and not (has_all_envs and (torch.diff(pos, dim=0).abs() < gs.EPS).all()):
                 gs.raise_exception(
                     "Specifying env-specific pos for fixed links with at least one geometry requires setting morph "
                     "option 'batch_fixed_verts=True'."
@@ -2003,11 +2003,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # Fixed links with at least one geom and non-batched vertices cannot take env-specific orientations
             if link.is_fixed and link.geoms and not link.entity._batch_fixed_verts:
                 quat = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
-                same_quat = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
-                set_all_envs = envs_idx is None or torch.equal(
+                is_quat_uniform = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
+                has_all_envs = envs_idx is None or torch.equal(
                     torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
-                if not (set_all_envs and same_quat):
+                if not (has_all_envs and is_quat_uniform):
                     gs.raise_exception(
                         "Impossible to set env-specific quat for fixed links with at least one geometry."
                     )
@@ -2046,12 +2046,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 quat = gu.transform_quat_by_quat(offset_quat, quat)
                 relative = False
 
-            set_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
+            has_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
             has_fixed_verts = any(
                 link.is_fixed and link.geoms and not link.entity._batch_fixed_verts
                 for link in (self.links[i_l] for i_l in links_idx)
             )
-            if has_fixed_verts and not (set_all_envs and (torch.diff(quat, dim=0).abs() < gs.EPS).all()):
+            if has_fixed_verts and not (has_all_envs and (torch.diff(quat, dim=0).abs() < gs.EPS).all()):
                 gs.raise_exception("Impossible to set env-specific quat for fixed links with at least one geometry.")
 
             kernel_set_links_quat(
@@ -2270,9 +2270,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             array of length 7 in which each element corresponds to
             (timeconst, dampratio, dmin, dmax, width, mid, power)
         """
-        sol_params_ = broadcast_tensor(sol_params, gs.tc_float, (7,), ("",))
-        sol_params_ = _sanitize_sol_params(sol_params_.clone(), self._sol_min_timeconst)
-        kernel_set_global_sol_params(sol_params_, self.dyn_info, self.rigid_config)
+        sol_params = broadcast_tensor(sol_params, gs.tc_float, (7,), ("",))
+        sol_params = _sanitize_sol_params(sol_params.clone(), self._sol_min_timeconst)
+        kernel_set_global_sol_params(sol_params, self.dyn_info, self.rigid_config)
 
     @mutates
     def set_sol_params(self, sol_params, geoms_idx=None, envs_idx=None, *, joints_idx=None, eqs_idx=None):
@@ -2300,37 +2300,37 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             idx_name = "eqs_idx"
             inputs_idx = eqs_idx
             inputs_length = self.n_equalities
-            batched = True
+            is_batched = True
         elif joints_idx is not None:
             constraint_type = ConstraintType.JOINT
             idx_name = "joints_idx"
             inputs_idx = joints_idx
             inputs_length = self.n_joints
-            batched = self._options.batch_joints_info
+            is_batched = self._options.batch_joints_info
         else:
             constraint_type = ConstraintType.GEOM
             idx_name = "geoms_idx"
             inputs_idx = geoms_idx
             inputs_length = self.n_geoms
-            batched = False
+            is_batched = False
 
         # Sanitize input arguments
-        sol_params_, inputs_idx, envs_idx = self._sanitize_io_variables(
-            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), batched=batched, skip_allocation=True
+        sol_params, inputs_idx, envs_idx = self._sanitize_io_variables(
+            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), batched=is_batched, skip_allocation=True
         )
         # Geom values resolve an unspecified time constant to the default, then defer the floor to contact
-        # assembly, which floors the mixed pair value (see func_set_contact_data), mirroring the build-time
+        # assembly, which floors the mixed pair value (see func_set_contact), mirroring the build-time
         # sanitization; joint and equality values are consumed unmixed, so they are floored here.
-        sol_params_ = _sanitize_sol_params(
-            sol_params_.clone(),
+        sol_params = _sanitize_sol_params(
+            sol_params.clone(),
             self._sol_min_timeconst,
             self._sol_default_timeconst if constraint_type == ConstraintType.GEOM else None,
             floor_timeconst=constraint_type != ConstraintType.GEOM,
         )
-        if self.n_envs == 0 and batched:
-            sol_params_ = sol_params_[None]
+        if self.n_envs == 0 and is_batched:
+            sol_params = sol_params[None]
 
-        kernel_set_sol_params(inputs_idx, envs_idx, sol_params_, self.dyn_info, self.rigid_config, int(constraint_type))
+        kernel_set_sol_params(inputs_idx, envs_idx, sol_params, self.dyn_info, self.rigid_config, int(constraint_type))
 
     @mutates
     def _set_dofs_info(self, tensor_list, dofs_idx, name, envs_idx=None):
@@ -2361,8 +2361,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 assign_indexed_tensor(bias, (*mask, ..., 2), -kv)
             else:
                 data = qd_to_torch(getattr(self.dyn_info.dofs, name), transpose=True, copy=False)
-                num_values = len(tensor_list)
-                for j, mask_j in enumerate(((*mask, ..., j) for j in range(num_values)) if num_values > 1 else (mask,)):
+                n_values = len(tensor_list)
+                for j, mask_j in enumerate(((*mask, ..., j) for j in range(n_values)) if n_values > 1 else (mask,)):
                     assign_indexed_tensor(data, mask_j, tensor_list[j])
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -2812,14 +2812,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             for field in (self.dyn_info.dofs.armature, self.dyn_info.dofs.frictionloss)
         ]
 
-        # Frictionloss constraint forces mapped back to DOF space. Frictionloss constraints occupy the contiguous block
-        # [n_rows_equality, n_rows_equality + n_rows_frictionloss) of the constraint list, the DOF
-        # rows first (the rows of screw constraints follow them). A DOF row has an identity Jacobian, so `efc_force` at
-        # that row is exactly the DOF-space frictionloss effort. The assembly loop appends the DOF rows in ascending DOF
-        # order (it iterates links -> joints -> DOFs serially within each env, matching the global DOF numbering), so
-        # the k-th frictionloss row is the k-th DOF with nonzero frictionloss. Its row index is therefore
-        # `n_rows_equality + rank`, with `rank` the running count of frictionloss-enabled DOFs (-1 for DOFs
-        # without frictionloss, which contribute zero).
+        # Frictionloss constraint forces mapped back to DOF space. Frictionloss constraints occupy the contiguous rows
+        # [n_rows_equality, n_rows_equality + n_rows_frictionloss), the DOF rows first (the rows of screw constraints
+        # follow them). A DOF row has an identity Jacobian, so `efc_force` at that row is exactly the DOF-space
+        # frictionloss effort. The assembly loop appends the DOF rows in ascending DOF order (it iterates links ->
+        # joints -> DOFs serially within each env, matching the global DOF numbering), so the k-th frictionloss row is
+        # the k-th DOF with nonzero frictionloss. Its row index is therefore `n_rows_equality + rank`, with `rank` the
+        # running count of frictionloss-enabled DOFs (-1 for DOFs without frictionloss, which contribute zero).
         n_rows_equality = qd_to_torch(self.constraint_solver.n_rows_equality, envs_idx)
         has_frictionloss = frictionloss > gs.EPS
         rank = torch.cumsum(has_frictionloss, dim=-1) - 1
@@ -3046,8 +3045,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # PE_i = m_i * g^T * p_i => PE = sum_i(m_i * (g . p_i))
         # g is (..., 3), links_pos is (..., n_links, 3) -> broadcast g to (..., 1, 3)
-        g_dot_p = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
-        potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
+        gravity_dot_pos = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
+        potential_energy = -torch.sum(links_mass * gravity_dot_pos, dim=-1)
 
         # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
         # energy integrates directly against it whatever the neutral configuration.
@@ -3358,10 +3357,10 @@ def func_step_1(
     substep_status: qd.template(),
     is_backward: qd.template(),
 ):
-    force_update_all_geoms = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
+    is_fixed_pose_stale = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
     assembly = qd.static(get_mass_mat_assembly(rigid_config, substep_status))
     if qd.static(not (substep_status & FORWARD_STATUS.POS_UPDATED)):
-        func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, force_update_all_geoms, is_backward)
+        func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, is_fixed_pose_stale, is_backward)
     if qd.static(not (substep_status & FORWARD_STATUS.VEL_UPDATED)):
         func_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 

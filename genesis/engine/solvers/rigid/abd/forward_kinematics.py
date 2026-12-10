@@ -407,16 +407,16 @@ def func_forward_kinematics_link(
     pose must be current.
     """
     BW = qd.static(is_backward)
-    W = qd.static(func_write_field_if)
-    R = qd.static(func_read_field_if)
-    WR = qd.static(func_write_and_read_field_if)
+    write_if = qd.static(func_write_field_if)
+    read_if = qd.static(func_read_field_if)
+    write_read_if = qd.static(func_write_and_read_field_if)
     i_b = qd.cast(i_b, qd.i32)
 
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    I_l0 = (i_l, 0, i_b)
+    I_j0 = (i_l, 0, i_b)
 
-    pos = W(I_l0, dyn_info.links.pos[I_l], dyn_state.links.pos_bw, BW)
-    quat = W(I_l0, dyn_info.links.quat[I_l], dyn_state.links.quat_bw, BW)
+    pos = write_if(I_j0, dyn_info.links.pos[I_l], dyn_state.links.pos_bw, BW)
+    quat = write_if(I_j0, dyn_info.links.quat[I_l], dyn_state.links.quat_bw, BW)
     i_pl = dyn_info.links.parent_idx[I_l]
     if i_pl != -1:
         # A root hangs from the fixed root link of another root, whose pose it reads as the setters wrote it while the
@@ -428,19 +428,19 @@ def func_forward_kinematics_link(
             i_fr_parent = dyn_info.links.fixed_root_idx[I_pl]
             parent_pos = dyn_state.fixed_roots.pos[i_fr_parent, i_b]
             parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
-        pos_ = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
-        quat_ = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
+        pos_slot = parent_pos + gu.qd_transform_by_quat(dyn_info.links.pos[I_l], parent_quat)
+        quat_slot = gu.qd_transform_quat_by_quat(dyn_info.links.quat[I_l], parent_quat)
 
-        pos = W(I_l0, pos_, dyn_state.links.pos_bw, BW)
-        quat = W(I_l0, quat_, dyn_state.links.quat_bw, BW)
+        pos = write_if(I_j0, pos_slot, dyn_state.links.pos_bw, BW)
+        quat = write_if(I_j0, quat_slot, dyn_state.links.quat_bw, BW)
 
     n_joints = dyn_info.links.joint_end[I_l] - dyn_info.links.joint_start[I_l]
 
     for i_j_ in range(n_joints):
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
 
-        curr_I = (i_l, 0 if qd.static(not BW) else i_j_, i_b)
-        next_I = (i_l, 0 if qd.static(not BW) else i_j_ + 1, i_b)
+        I_j_curr = (i_l, 0 if qd.static(not BW) else i_j_, i_b)
+        I_j_next = (i_l, 0 if qd.static(not BW) else i_j_ + 1, i_b)
 
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         joint_type = dyn_info.joints.type[I_j]
@@ -462,15 +462,17 @@ def func_forward_kinematics_link(
             elif joint_type == gs.JOINT_TYPE.PRISMATIC:
                 axis = dyn_info.dofs.motion_vel[I_d]
 
-            pos_ = R(curr_I, pos, dyn_state.links.pos_bw, BW)
-            quat_ = R(curr_I, quat, dyn_state.links.quat_bw, BW)
+            pos_slot = read_if(I_j_curr, pos, dyn_state.links.pos_bw, BW)
+            quat_slot = read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW)
 
-            dyn_state.joints.xanchor[i_j, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat_) + pos_
-            dyn_state.joints.xaxis[i_j, i_b] = gu.qd_transform_by_quat(axis, quat_)
+            dyn_state.joints.xanchor[i_j, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat_slot) + pos_slot
+            dyn_state.joints.xaxis[i_j, i_b] = gu.qd_transform_by_quat(axis, quat_slot)
 
         if joint_type == gs.JOINT_TYPE.FREE:
-            pos_ = qd.Vector([qpos[i_q_start, i_b], qpos[i_q_start + 1, i_b], qpos[i_q_start + 2, i_b]], dt=gs.qd_float)
-            quat_ = qd.Vector(
+            pos_slot = qd.Vector(
+                [qpos[i_q_start, i_b], qpos[i_q_start + 1, i_b], qpos[i_q_start + 2, i_b]], dt=gs.qd_float
+            )
+            quat_slot = qd.Vector(
                 [
                     qpos[i_q_start + 3, i_b],
                     qpos[i_q_start + 4, i_b],
@@ -479,9 +481,9 @@ def func_forward_kinematics_link(
                 ],
                 dt=gs.qd_float,
             )
-            quat_ = quat_ / quat_.norm()
-            pos = WR(next_I, pos_, dyn_state.links.pos_bw, BW)
-            quat = WR(next_I, quat_, dyn_state.links.quat_bw, BW)
+            quat_slot = quat_slot / quat_slot.norm()
+            pos = write_read_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
+            quat = write_read_if(I_j_next, quat_slot, dyn_state.links.quat_bw, BW)
 
             xyz = gu.qd_quat_to_xyz(quat, rigid_info.EPS[None])
             for j in qd.static(range(3)):
@@ -497,36 +499,36 @@ def func_forward_kinematics_link(
             xyz = gu.qd_quat_to_xyz(qloc, rigid_info.EPS[None])
             for j in qd.static(range(3)):
                 dyn_state.dofs.pos[i_d_start + j, i_b] = xyz[j]
-            quat_ = gu.qd_transform_quat_by_quat(qloc, R(curr_I, quat, dyn_state.links.quat_bw, BW))
-            quat = WR(next_I, quat_, dyn_state.links.quat_bw, BW)
-            pos_ = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
-            pos = W(next_I, pos_, dyn_state.links.pos_bw, BW)
+            quat_slot = gu.qd_transform_quat_by_quat(qloc, read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
+            quat = write_read_if(I_j_next, quat_slot, dyn_state.links.quat_bw, BW)
+            pos_slot = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
+            pos = write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
         elif joint_type == gs.JOINT_TYPE.REVOLUTE:
             axis = dyn_info.dofs.motion_ang[I_d]
             dyn_state.dofs.pos[i_d_start, i_b] = qpos[i_q_start, i_b] - rigid_info.qpos0[i_q_start, i_b]
             qloc = gu.qd_rotvec_to_quat(axis * dyn_state.dofs.pos[i_d_start, i_b])
-            quat_ = gu.qd_transform_quat_by_quat(qloc, R(curr_I, quat, dyn_state.links.quat_bw, BW))
-            quat = WR(next_I, quat_, dyn_state.links.quat_bw, BW)
-            pos_ = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
-            pos = W(next_I, pos_, dyn_state.links.pos_bw, BW)
+            quat_slot = gu.qd_transform_quat_by_quat(qloc, read_if(I_j_curr, quat, dyn_state.links.quat_bw, BW))
+            quat = write_read_if(I_j_next, quat_slot, dyn_state.links.quat_bw, BW)
+            pos_slot = dyn_state.joints.xanchor[i_j, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
+            pos = write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
         else:
             dyn_state.dofs.pos[i_d_start, i_b] = qpos[i_q_start, i_b] - rigid_info.qpos0[i_q_start, i_b]
-            pos_ = (
-                R(curr_I, pos, dyn_state.links.pos_bw, BW)
+            pos_slot = (
+                read_if(I_j_curr, pos, dyn_state.links.pos_bw, BW)
                 + dyn_state.joints.xaxis[i_j, i_b] * dyn_state.dofs.pos[i_d_start, i_b]
             )
-            pos = W(next_I, pos_, dyn_state.links.pos_bw, BW)
+            pos = write_if(I_j_next, pos_slot, dyn_state.links.pos_bw, BW)
             # A prismatic joint leaves the link orientation unchanged, but the backward per-joint cache still needs the
-            # next slot populated: the final R(quat_bw, I_jf, ...) below reads it in backward mode and would get
+            # next slot populated: the final read_if(I_j_end, ...) below reads it in backward mode and would get
             # uninitialized memory (NaN gradients on qpos) otherwise.
-            quat = W(next_I, quat, dyn_state.links.quat_bw, BW)
+            quat = write_if(I_j_next, quat, dyn_state.links.quat_bw, BW)
 
     # The pose of a fixed root link is state, which the setters write (see FixedRootsState in rigid/data.py)
-    I_jf = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
+    I_j_end = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
     i_fr = dyn_info.links.fixed_root_idx[I_l]
     if i_fr == -1:
-        dyn_state.links.pos[i_l, i_b] = R(I_jf, pos, dyn_state.links.pos_bw, BW)
-        dyn_state.links.quat[i_l, i_b] = R(I_jf, quat, dyn_state.links.quat_bw, BW)
+        dyn_state.links.pos[i_l, i_b] = read_if(I_j_end, pos, dyn_state.links.pos_bw, BW)
+        dyn_state.links.quat[i_l, i_b] = read_if(I_j_end, quat, dyn_state.links.quat_bw, BW)
     else:
         dyn_state.links.pos[i_l, i_b] = dyn_state.fixed_roots.pos[i_fr, i_b]
         dyn_state.links.quat[i_l, i_b] = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr, i_b], rigid_info.EPS[None])
@@ -578,18 +580,18 @@ def func_update_geom_aabb(
         # See func_update_geoms
         is_carried = dyn_info.links.geom_start[I_l] <= i_g < dyn_info.links.geom_end[I_l]
 
-    lower = gu.qd_vec3(qd.math.inf)
-    upper = gu.qd_vec3(-qd.math.inf)
+    aabb_min = gu.qd_vec3(qd.math.inf)
+    aabb_max = gu.qd_vec3(-qd.math.inf)
     if is_carried:
-        g_pos = dyn_state.geoms.pos[i_g, i_b]
-        g_quat = dyn_state.geoms.quat[i_g, i_b]
+        geom_pos = dyn_state.geoms.pos[i_g, i_b]
+        geom_quat = dyn_state.geoms.quat[i_g, i_b]
         # The first and last corners are the lower and upper ones (see kernel_init_geom_fields)
-        lower, upper = gu.qd_transform_aabb(
-            rigid_info.geoms_init_AABB[i_g, 0], rigid_info.geoms_init_AABB[i_g, 7], g_pos, g_quat
+        aabb_min, aabb_max = gu.qd_transform_aabb(
+            rigid_info.geoms_init_AABB[i_g, 0], rigid_info.geoms_init_AABB[i_g, 7], geom_pos, geom_quat
         )
 
-    dyn_state.geoms.aabb_min[i_g, i_b] = lower
-    dyn_state.geoms.aabb_max[i_g, i_b] = upper
+    dyn_state.geoms.aabb_min[i_g, i_b] = aabb_min
+    dyn_state.geoms.aabb_max[i_g, i_b] = aabb_max
 
 
 @qd.func
@@ -708,23 +710,23 @@ def func_forward_velocity_link(
     current.
     """
     BW = qd.static(is_backward)
-    W = qd.static(func_write_field_if)
-    R = qd.static(func_read_field_if)
-    A = qd.static(func_atomic_add_if)
+    write_if = qd.static(func_write_field_if)
+    read_if = qd.static(func_read_field_if)
+    atomic_add_if = qd.static(func_atomic_add_if)
     i_b = qd.cast(i_b, qd.i32)
 
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     n_joints = dyn_info.links.joint_end[I_l] - dyn_info.links.joint_start[I_l]
 
     I_j0 = (i_l, 0, i_b)
-    cvel_vel = W(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_vel_bw, BW)
-    cvel_ang = W(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
+    cvel_vel = write_if(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_vel_bw, BW)
+    cvel_ang = write_if(I_j0, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
 
     # A root starts at rest, its parent never moving (see root_idx in rigid/data.py)
     i_pl = dyn_info.links.parent_idx[I_l]
     if i_pl != -1 and dyn_info.links.root_idx[I_l] != i_l:
-        cvel_vel = W(I_j0, dyn_state.links.cd_vel[i_pl, i_b], dyn_state.links.cd_vel_bw, BW)
-        cvel_ang = W(I_j0, dyn_state.links.cd_ang[i_pl, i_b], dyn_state.links.cd_ang_bw, BW)
+        cvel_vel = write_if(I_j0, dyn_state.links.cd_vel[i_pl, i_b], dyn_state.links.cd_vel_bw, BW)
+        cvel_ang = write_if(I_j0, dyn_state.links.cd_ang[i_pl, i_b], dyn_state.links.cd_ang_bw, BW)
 
     for i_j_ in range(n_joints):
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
@@ -733,16 +735,16 @@ def func_forward_velocity_link(
         joint_type = dyn_info.joints.type[I_j]
         i_d_start = dyn_info.joints.dof_start[I_j]
 
-        curr_I = (i_l, 0 if qd.static(not BW) else i_j_, i_b)
-        next_I = (i_l, 0 if qd.static(not BW) else i_j_ + 1, i_b)
+        I_j_curr = (i_l, 0 if qd.static(not BW) else i_j_, i_b)
+        I_j_next = (i_l, 0 if qd.static(not BW) else i_j_ + 1, i_b)
 
         if joint_type == gs.JOINT_TYPE.FREE:
             for i_d_ in qd.static(range(3)):
                 _vel = dyn_state.dofs.cdof_vel[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
                 _ang = dyn_state.dofs.cdof_ang[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
 
-                cvel_vel = cvel_vel + A(curr_I, _vel, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + A(curr_I, _ang, dyn_state.links.cd_ang_bw, BW)
+                cvel_vel = cvel_vel + atomic_add_if(I_j_curr, _vel, dyn_state.links.cd_vel_bw, BW)
+                cvel_ang = cvel_ang + atomic_add_if(I_j_curr, _ang, dyn_state.links.cd_ang_bw, BW)
 
             for i_d_ in qd.static(range(3)):
                 dyn_state.dofs.cdofd_ang[i_d_start + i_d_, i_b], dyn_state.dofs.cdofd_vel[i_d_start + i_d_, i_b] = (
@@ -754,15 +756,15 @@ def func_forward_velocity_link(
                     dyn_state.dofs.cdofd_ang[i_d_start + i_d_ + 3, i_b],
                     dyn_state.dofs.cdofd_vel[i_d_start + i_d_ + 3, i_b],
                 ) = gu.motion_cross_motion(
-                    R(curr_I, cvel_ang, dyn_state.links.cd_ang_bw, BW),
-                    R(curr_I, cvel_vel, dyn_state.links.cd_vel_bw, BW),
+                    read_if(I_j_curr, cvel_ang, dyn_state.links.cd_ang_bw, BW),
+                    read_if(I_j_curr, cvel_vel, dyn_state.links.cd_vel_bw, BW),
                     dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b],
                     dyn_state.dofs.cdof_vel[i_d_start + i_d_ + 3, i_b],
                 )
 
             if qd.static(BW):
-                dyn_state.links.cd_vel_bw[next_I] = dyn_state.links.cd_vel_bw[curr_I]
-                dyn_state.links.cd_ang_bw[next_I] = dyn_state.links.cd_ang_bw[curr_I]
+                dyn_state.links.cd_vel_bw[I_j_next] = dyn_state.links.cd_vel_bw[I_j_curr]
+                dyn_state.links.cd_ang_bw[I_j_next] = dyn_state.links.cd_ang_bw[I_j_curr]
 
             for i_d_ in qd.static(range(3)):
                 _vel = (
@@ -771,31 +773,31 @@ def func_forward_velocity_link(
                 _ang = (
                     dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_d_ + 3, i_b]
                 )
-                cvel_vel = cvel_vel + A(next_I, _vel, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + A(next_I, _ang, dyn_state.links.cd_ang_bw, BW)
+                cvel_vel = cvel_vel + atomic_add_if(I_j_next, _vel, dyn_state.links.cd_vel_bw, BW)
+                cvel_ang = cvel_ang + atomic_add_if(I_j_next, _ang, dyn_state.links.cd_ang_bw, BW)
 
         else:
             for i_d in range(i_d_start, dyn_info.joints.dof_end[I_j]):
                 dyn_state.dofs.cdofd_ang[i_d, i_b], dyn_state.dofs.cdofd_vel[i_d, i_b] = gu.motion_cross_motion(
-                    R(curr_I, cvel_ang, dyn_state.links.cd_ang_bw, BW),
-                    R(curr_I, cvel_vel, dyn_state.links.cd_vel_bw, BW),
+                    read_if(I_j_curr, cvel_ang, dyn_state.links.cd_ang_bw, BW),
+                    read_if(I_j_curr, cvel_vel, dyn_state.links.cd_vel_bw, BW),
                     dyn_state.dofs.cdof_ang[i_d, i_b],
                     dyn_state.dofs.cdof_vel[i_d, i_b],
                 )
 
             if qd.static(BW):
-                dyn_state.links.cd_vel_bw[next_I] = dyn_state.links.cd_vel_bw[curr_I]
-                dyn_state.links.cd_ang_bw[next_I] = dyn_state.links.cd_ang_bw[curr_I]
+                dyn_state.links.cd_vel_bw[I_j_next] = dyn_state.links.cd_vel_bw[I_j_curr]
+                dyn_state.links.cd_ang_bw[I_j_next] = dyn_state.links.cd_ang_bw[I_j_curr]
 
             for i_d in range(i_d_start, dyn_info.joints.dof_end[I_j]):
                 _vel = dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
                 _ang = dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-                cvel_vel = cvel_vel + A(next_I, _vel, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + A(next_I, _ang, dyn_state.links.cd_ang_bw, BW)
+                cvel_vel = cvel_vel + atomic_add_if(I_j_next, _vel, dyn_state.links.cd_vel_bw, BW)
+                cvel_ang = cvel_ang + atomic_add_if(I_j_next, _ang, dyn_state.links.cd_ang_bw, BW)
 
-    I_jf = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
-    dyn_state.links.cd_vel[i_l, i_b] = R(I_jf, cvel_vel, dyn_state.links.cd_vel_bw, BW)
-    dyn_state.links.cd_ang[i_l, i_b] = R(I_jf, cvel_ang, dyn_state.links.cd_ang_bw, BW)
+    I_j_end = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
+    dyn_state.links.cd_vel[i_l, i_b] = read_if(I_j_end, cvel_vel, dyn_state.links.cd_vel_bw, BW)
+    dyn_state.links.cd_ang[i_l, i_b] = read_if(I_j_end, cvel_ang, dyn_state.links.cd_ang_bw, BW)
 
 
 @qd.func
@@ -1121,9 +1123,9 @@ def func_sweep_links_by_level(
                                     is_backward=False,
                                 )
                         else:
-                            i_child_start = rigid_info.links_child_start[i_l]
-                            for j_l_ in range(rigid_info.links_child_start[i_l + 1] - i_child_start):
-                                j_l = rigid_info.links_child_idx[i_child_start + j_l_]
+                            j_l_start = rigid_info.links_child_start[i_l]
+                            for j_l_ in range(rigid_info.links_child_start[i_l + 1] - j_l_start):
+                                j_l = rigid_info.links_child_idx[j_l_start + j_l_]
                                 dyn_state.links.crb_inertial[i_l, i_b] = (
                                     dyn_state.links.crb_inertial[i_l, i_b] + dyn_state.links.crb_inertial[j_l, i_b]
                                 )
