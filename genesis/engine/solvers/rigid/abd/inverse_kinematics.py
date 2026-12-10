@@ -154,14 +154,14 @@ def func_forward_kinematics_scratch(
                 quat = base_quat / base_quat.norm()
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 # Three-DOF ball joint: the configuration carries a local orientation quaternion (4).
-                qloc = qd.Vector(
+                dquat = qd.Vector(
                     [qpos[i_q_, i_b], qpos[i_q_ + 1, i_b], qpos[i_q_ + 2, i_b], qpos[i_q_ + 3, i_b]], dt=gs.qd_float
                 )
                 joints_xanchor[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat) + pos
                 joints_xaxis[i_j - i_j_start, i_b] = gu.qd_transform_by_quat(
                     qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat
                 )
-                quat = gu.qd_transform_quat_by_quat(qloc, quat)
+                quat = gu.qd_transform_quat_by_quat(dquat, quat)
                 pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
             elif joint_type != gs.JOINT_TYPE.FIXED:
                 axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
@@ -174,8 +174,8 @@ def func_forward_kinematics_scratch(
 
                 q_delta = qpos[i_q_, i_b] - rigid_info.qpos0[i_q_joint, i_b]
                 if joint_type == gs.JOINT_TYPE.REVOLUTE:
-                    qloc = gu.qd_rotvec_to_quat(axis * q_delta)
-                    quat = gu.qd_transform_quat_by_quat(qloc, quat)
+                    dquat = gu.qd_rotvec_to_quat(axis * q_delta)
+                    quat = gu.qd_transform_quat_by_quat(dquat, quat)
                     pos = joints_xanchor[i_j - i_j_start, i_b] - gu.qd_transform_by_quat(dyn_info.joints.pos[I_j], quat)
                 else:
                     pos = pos + joints_xaxis[i_j - i_j_start, i_b] * q_delta
@@ -393,10 +393,10 @@ def func_integrate_dq_scratch(
             )
             # The delta rotation is expressed in the world frame, so it composes on the left of the orientation.
             quat = gu.qd_transform_quat_by_quat(quat, dquat)
-            for j in qd.static(range(3)):
-                qpos[i_q_ + j, i_b] = pos[j]
-            for j in qd.static(range(4)):
-                qpos[i_q_ + j + 3, i_b] = quat[j]
+            for i in qd.static(range(3)):
+                qpos[i_q_ + i, i_b] = pos[i]
+            for i in qd.static(range(4)):
+                qpos[i_q_ + i + 3, i_b] = quat[i]
 
         elif joint_type == gs.JOINT_TYPE.FIXED:
             pass
@@ -503,23 +503,23 @@ def func_inverse_kinematics(
                         targets.local_point[i_ee], ee_quat
                     )
 
-                    err_pos_i = targets.pos[i_ee, i_b] - ee_pos
+                    err_pos = targets.pos[i_ee, i_b] - ee_pos
                     for i_axis in range(3):
-                        err_pos_i[i_axis] = err_pos_i[i_axis] * (targets.pos_mask[i_axis] * targets.link_pos_mask[i_ee])
-                    if err_pos_i.norm() > pos_tol:
+                        err_pos[i_axis] = err_pos[i_axis] * (targets.pos_mask[i_axis] * targets.link_pos_mask[i_ee])
+                    if err_pos.norm() > pos_tol:
                         is_solved = False
 
-                    err_rot_i = gu.qd_quat_to_rotvec(
+                    err_rot = gu.qd_quat_to_rotvec(
                         gu.qd_transform_quat_by_quat(gu.qd_inv_quat(ee_quat), targets.quat[i_ee, i_b])
                     )
                     for i_axis in range(3):
-                        err_rot_i[i_axis] = err_rot_i[i_axis] * (targets.rot_mask[i_axis] * targets.link_rot_mask[i_ee])
-                    if err_rot_i.norm() > rot_tol:
+                        err_rot[i_axis] = err_rot[i_axis] * (targets.rot_mask[i_axis] * targets.link_rot_mask[i_ee])
+                    if err_rot.norm() > rot_tol:
                         is_solved = False
 
                     for i_axis in range(3):
-                        ik_state.err_pose[i_ee * 6 + i_axis, i_b] = err_pos_i[i_axis]
-                        ik_state.err_pose[i_ee * 6 + i_axis + 3, i_b] = err_rot_i[i_axis]
+                        ik_state.err_pose[i_ee * 6 + i_axis, i_b] = err_pos[i_axis]
+                        ik_state.err_pose[i_ee * 6 + i_axis + 3, i_b] = err_rot[i_axis]
 
                 if is_solved or i_iter == max_solver_iters:
                     break
@@ -560,53 +560,53 @@ def func_inverse_kinematics(
                 # of the step there. Rounding can push a pivot below damping^2, its exact lower bound, so it is floored.
                 for i_x in range(n_x):
                     for j_x in range(i_x + 1):
-                        val = gs.qd_float(0.0)
+                        L_ij = gs.qd_float(0.0)
                         for i_y in range(n_y):
                             i_error = i_y if is_dof_space else i_x
                             j_error = i_y if is_dof_space else j_x
                             i_d_ = i_x if is_dof_space else i_y
                             j_d_ = j_x if is_dof_space else i_y
-                            val = val + (
+                            L_ij = L_ij + (
                                 ik_state.jacobian_stacked[i_error, i_d_, i_b]
                                 * ik_state.jacobian_stacked[j_error, j_d_, i_b]
                             )
                         for k_x in range(j_x):
-                            val = val - ik_state.chol[i_x, k_x, i_b] * ik_state.chol[j_x, k_x, i_b]
+                            L_ij = L_ij - ik_state.chol[i_x, k_x, i_b] * ik_state.chol[j_x, k_x, i_b]
                         if i_x == j_x:
-                            ik_state.chol[i_x, i_x, i_b] = qd.sqrt(qd.max(val + damping**2, damping**2))
+                            ik_state.chol[i_x, i_x, i_b] = qd.sqrt(qd.max(L_ij + damping**2, damping**2))
                         else:
-                            ik_state.chol[i_x, j_x, i_b] = val / ik_state.chol[j_x, j_x, i_b]
+                            ik_state.chol[i_x, j_x, i_b] = L_ij / ik_state.chol[j_x, j_x, i_b]
 
                 # Forward then backward substitution, of err in the error space and of J^T err in the dof space
                 for i_x in range(n_x):
-                    val = gs.qd_float(0.0)
+                    x_i = gs.qd_float(0.0)
                     if is_dof_space:
                         for i_error in range(n_error_dims):
-                            val = val + ik_state.jacobian_stacked[i_error, i_x, i_b] * ik_state.err_pose[i_error, i_b]
+                            x_i = x_i + ik_state.jacobian_stacked[i_error, i_x, i_b] * ik_state.err_pose[i_error, i_b]
                     else:
-                        val = ik_state.err_pose[i_x, i_b]
+                        x_i = ik_state.err_pose[i_x, i_b]
                     for k_x in range(i_x):
-                        val = val - ik_state.chol[i_x, k_x, i_b] * ik_state.vec[k_x, i_b]
-                    ik_state.vec[i_x, i_b] = val / ik_state.chol[i_x, i_x, i_b]
+                        x_i = x_i - ik_state.chol[i_x, k_x, i_b] * ik_state.vec[k_x, i_b]
+                    ik_state.vec[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
                 for i_x_ in range(n_x):
                     i_x = n_x - 1 - i_x_
-                    val = ik_state.vec[i_x, i_b]
+                    x_i = ik_state.vec[i_x, i_b]
                     for k_x in range(i_x + 1, n_x):
-                        val = val - ik_state.chol[k_x, i_x, i_b] * ik_state.vec[k_x, i_b]
-                    ik_state.vec[i_x, i_b] = val / ik_state.chol[i_x, i_x, i_b]
+                        x_i = x_i - ik_state.chol[k_x, i_x, i_b] * ik_state.vec[k_x, i_b]
+                    ik_state.vec[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
 
                 # The joint-space step is the solution in the dof space, and J^T times it in the error space
                 for i_d_ in range(n_dofs_entity):
                     ik_state.delta_qpos[i_d_, i_b] = 0.0
                 for i_d_ in range(n_dofs):
                     i_d = targets.dofs_idx[i_d_]
-                    val = gs.qd_float(0.0)
+                    dq = gs.qd_float(0.0)
                     if is_dof_space:
-                        val = ik_state.vec[i_d_, i_b]
+                        dq = ik_state.vec[i_d_, i_b]
                     else:
                         for i_error in range(n_error_dims):
-                            val = val + ik_state.jacobian_stacked[i_error, i_d_, i_b] * ik_state.vec[i_error, i_b]
-                    ik_state.delta_qpos[i_d, i_b] = qd.math.clamp(val, -max_step_size, max_step_size)
+                            dq = dq + ik_state.jacobian_stacked[i_error, i_d_, i_b] * ik_state.vec[i_error, i_b]
+                    ik_state.delta_qpos[i_d, i_b] = qd.math.clamp(dq, -max_step_size, max_step_size)
 
                 func_integrate_dq_scratch(
                     i_b, i_e, i_q_start, ik_state.delta_qpos, fk.qpos, dyn_info, rigid_config, respect_joint_limit
@@ -621,11 +621,11 @@ def func_inverse_kinematics(
 
             is_improved = True
             for i_ee in range(n_targets):
-                err_pos_i = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3)])
-                err_rot_i = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
+                err_pos = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3)])
+                err_rot = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
                 err_pos_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i_error, i_b] for i_error in range(3)])
                 err_rot_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
-                if err_pos_i.norm() > err_pos_best.norm() or err_rot_i.norm() > err_rot_best.norm():
+                if err_pos.norm() > err_pos_best.norm() or err_rot.norm() > err_rot_best.norm():
                     is_improved = False
 
             if is_improved:
@@ -761,9 +761,9 @@ def kernel_set_ik_targets(
         targets.envs_idx[i_b_] = i_b
         for i_q in range(init_qpos.shape[1]):
             targets.init_qpos[i_q, i_b] = init_qpos[i_b_, i_q]
-    for k in qd.static(range(3)):
-        targets.pos_mask[k] = pos_mask[k]
-        targets.rot_mask[k] = rot_mask[k]
+    for i in qd.static(range(3)):
+        targets.pos_mask[i] = pos_mask[i]
+        targets.rot_mask[i] = rot_mask[i]
 
 
 @qd.kernel(fastcache=True)

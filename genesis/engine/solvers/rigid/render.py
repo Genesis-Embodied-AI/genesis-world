@@ -138,20 +138,20 @@ def kernel_update_dynamic_vverts(render: RigidRenderData):
         i_vg = render.dynamic_vverts.vgeoms_slot[i_dg]
         i_variant_ = render.dynamic_vverts.vgeoms_variant_idx[i_dg, i_b]
         # The first vertex of the variant among the vertices of the variants, -1 for the mesh of the asset
-        i_pv_start = -1
+        i_vv_variant_start = -1
         if i_variant_ >= 0:
             i_variant = render.dynamic_vverts.vgeoms_variant_start[i_dg] + i_variant_
-            i_pv_start = render.dynamic_vverts.variants_vvert_start[i_variant]
+            i_vv_variant_start = render.dynamic_vverts.variants_vvert_start[i_variant]
         i_vv_start = render.vgeoms_info.vvert_start[i_vg]
         i_dv_start = render.dynamic_vverts.vgeoms_vvert_start[i_dg]
         for i_vv in range(i_vv_start, render.vgeoms_info.vvert_end[i_vg]):
             i_dv = i_dv_start + i_vv - i_vv_start
             pos = render.vverts_info.init_pos[i_vv]
             if i_variant_ == -1:
-                i_bv = render.dynamic_vverts.vgeoms_batched_vvert_start[i_dg] + i_vv - i_vv_start
-                pos = render.dynamic_vverts.batched_pos[i_bv, i_b]
-            elif i_pv_start >= 0:
-                pos = render.dynamic_vverts.variants_pos[i_pv_start + i_vv - i_vv_start]
+                i_vv_batched = render.dynamic_vverts.vgeoms_batched_vvert_start[i_dg] + i_vv - i_vv_start
+                pos = render.dynamic_vverts.batched_pos[i_vv_batched, i_b]
+            elif i_vv_variant_start >= 0:
+                pos = render.dynamic_vverts.variants_pos[i_vv_variant_start + i_vv - i_vv_start]
             render.dynamic_vverts.pos[i_dv, i_b] = gu.qd_transform_by_trans_quat(
                 pos, render.vgeoms.pos[i_vg, i_b], render.vgeoms.quat[i_vg, i_b]
             )
@@ -198,8 +198,8 @@ def kernel_set_batched_vverts(
     those of the batched variant, in some environments, and show it there."""
     for i_b_, i_vv_ in qd.ndrange(envs_idx.shape[0], vverts.shape[1]):
         i_b = envs_idx[i_b_]
-        for j in qd.static(range(3)):
-            dynamic_vverts.batched_pos[i_vv_start + i_vv_, i_b][j] = vverts[i_b_, i_vv_, j]
+        for i in qd.static(range(3)):
+            dynamic_vverts.batched_pos[i_vv_start + i_vv_, i_b][i] = vverts[i_b_, i_vv_, i]
         if i_vv_ == 0:
             dynamic_vverts.vgeoms_variant_idx[i_dg, i_b] = -1
 

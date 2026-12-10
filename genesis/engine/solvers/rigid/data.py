@@ -107,7 +107,7 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     links_child_idx: qd.Tensor = field(int, shape=(CHILD_LINKS,), labels=LEVEL_SWEEP)
     # Bounds of the mass block of each dof: the dofs of its branch rooted where the fixed structure ends, deeper
     # branches staying in the enclosing block, merged across entities and kept contiguous by attach(). The blocks
-    # partition the dof range of a kinematic tree (an aligned free body splits into one block per dof), and the
+    # partition the dof range of a kinematic tree (an aligned free link splits into one block per dof), and the
     # assembly, the factor and the solve of the mass matrix walk them.
     dofs_mass_block_start: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     dofs_mass_block_end: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
@@ -175,7 +175,7 @@ JOINTS_INFO_ENVS = Size("joints_info_envs")
 # The backward slots of a link, one per joint plus the link itself
 LINK_BW_SLOTS = Size("link_bw_slots")
 
-# The arrays the midpoint integration of free bodies reads (see func_midpoint_free_body)
+# The arrays the midpoint integration of free links reads (see func_midpoint_free_link)
 MIDPOINT = "midpoint"
 
 
@@ -234,7 +234,7 @@ class LinksInfo(Data, kind=DataKind.INFO, shape=(LINKS, LINKS_INFO_ENVS)):
     """The model parameters of each link, per environment where batched: tree, ranges, pose and inertia."""
 
     parent_idx: qd.Tensor = field(int, kind=DataKind.CONSTANT)
-    # The roots follow MuJoCo: a body hanging from the world roots its own tree while its parent stays the world link,
+    # The roots follow MuJoCo: a link hanging from the world roots its own tree while its parent stays the world link,
     # so that each branch expresses its spatial quantities about its own center of mass, their lever arms staying at
     # the size of the branch. A root with a parent hangs from a fixed root link, which moves only as the setters write
     # its pose (see FixedRootsState). The kinematics read that pose as written, since the thread of its own root copies
@@ -290,9 +290,9 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # Whether a contact or a connect or weld equality row involves the link this step, written by the constraint
     # assembly from the sorted contacts and read by the midpoint integration
     is_constrained: qd.Tensor = field(bool, labels=DYNAMICS)
-    # Midpoint angular velocity a free body eligible for midpoint integration converged to this substep, in its inertial
+    # Midpoint angular velocity a free link eligible for midpoint integration converged to this substep, in its inertial
     # frame, and the residual of the midpoint equation there. The integration the backward pass reverses resumes from
-    # them, since autodiff cannot reverse the Newton iteration (see func_midpoint_free_body).
+    # them, since autodiff cannot reverse the Newton iteration (see func_midpoint_free_link).
     midpoint_ang: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, labels=MIDPOINT)
     midpoint_res: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, labels=MIDPOINT)
     cd_ang_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
@@ -516,7 +516,7 @@ class RigidConfig(Config):
     # extra opposing pyramid pairs per contact with the pyramidal cone, two extra cone rows with the elliptic cone.
     # It requires enable_torsional_friction, the rolling rows following the spin row.
     enable_rolling_friction: bool = False
-    # Consecutive steps the dof velocities of a body must stay below the tolerance before it hibernates, so a body
+    # Consecutive steps the dof velocities of a link must stay below the tolerance before it hibernates, so a link
     # momentarily slow (at the apex of a toss) stays awake
     hibernation_min_steps: int = 10
     # Whether the initialization of the solve runs over (row, env) pairs, for envs too few to fill the GPU
