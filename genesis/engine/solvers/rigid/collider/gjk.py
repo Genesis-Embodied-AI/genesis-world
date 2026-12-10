@@ -630,7 +630,7 @@ def func_gjk(
             break
 
     if not is_stopped_early:
-        # If [is_dist_needed] was True and there was no numerical error, [return_code] would be SUCCESS.
+        # If [is_dist_needed] was True and there was no numerical error, GJK succeeded.
         n_witness = 1
         n_verts_final = n_verts
         dist = support_vector_norm
@@ -1077,7 +1077,7 @@ def func_project_origin_to_line(v1: qd.types.vector(3), v2: qd.types.vector(3)):
     """
     Project the origin onto the line defined by the simplex vertices.
 
-    point = v2 - ((v1 * diff) / (diff * diff)) * diff
+    point = v2 - ((v2 * diff) / (diff * diff)) * diff
     """
     diff = v2 - v1
     ratio = v2.dot(diff) / diff.dot(diff)
@@ -1165,7 +1165,7 @@ def func_safe_gjk(
 
     Thread-safety note: Geometry indices `i_ga` and `i_gb` are only used for read-only
     metadata access (checking geometry types via `func_is_discrete_geoms`) and passing to
-    support functions. They do not access `geoms_state.pos` or `geoms_state.quat`.
+    support functions. They do not access `dyn_state.geoms.pos` or `dyn_state.geoms.quat`.
 
     This implementation is safer than the one based on the MuJoCo implementation for the following reasons:
     1) It guarantees that the origin is strictly inside the tetrahedron when the intersection is detected.
@@ -1691,7 +1691,7 @@ def func_count_support_driver(
 ):
     """
     Count the number of possible support points in the given direction,
-    using thread-local quat instead of reading from geoms_state.
+    using thread-local quat instead of reading from dyn_state.geoms.
     """
     geom_type = dyn_info.geoms.type[i_g]
     n_supports = 1

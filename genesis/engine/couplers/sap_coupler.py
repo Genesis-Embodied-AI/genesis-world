@@ -1391,9 +1391,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 for geom in self.rigid_solver.geoms
                 if (geom.contype or geom.conaffinity) and geom.idx != ground_geom_idx
             ]
-            collision_pair_idx = qd_to_numpy(
-                self.rigid_solver.collider.collider_info.collision_pair_idx, transpose=True
-            )
+            collision_pair_idx = qd_to_numpy(self.rigid_solver.collider.collider_info.geom_pair_idx, transpose=True)
             # An empty selection keeps its integer type to index the table
             geoms_idx = np.array([geom.idx for geom in volume_geoms], dtype=gs.np_int)
             pairs_idx = collision_pair_idx[np.ix_(geoms_idx, geoms_idx)]

@@ -889,8 +889,7 @@ def func_reduce_contacts_by_wrench(
     changes = qd.Matrix.zero(gs.qd_float, N_ROWS, 6)
     is_reducing = n_contacts > max_contacts_kept
     # The loop runs over the capacity of the buffer rather than over 'n_contacts', which it decrements: Metal reads a
-    # bound set from a local that the loop then changes at its latest value, so that a loop over 'n_contacts' stops
-    # halfway
+    # bound set from a local that the loop then changes at its latest value, so a loop over 'n_contacts' stops halfway
     for _ in range(N_ROWS * block_dim):
         # The rows past the contacts left hold none on any lane, which every lane skips alike
         n_live_rows = (n_contacts + block_dim - 1) // block_dim
@@ -980,7 +979,7 @@ def func_rotate_frame(
     pos: qd.types.vector(3), quat: qd.types.vector(4), contact_pos: qd.types.vector(3), quat_rot: qd.types.vector(4)
 ) -> tuple[qd.types.vector(3), qd.types.vector(4)]:
     """
-    Instead of modifying geoms_state in place, this function takes thread-local
+    Instead of modifying dyn_state.geoms in place, this function takes thread-local
     pos/quat and returns the updated values.
     """
     quat_new = gu.qd_transform_quat_by_quat(quat, quat_rot)
@@ -1685,9 +1684,9 @@ def func_clamp_prune_contacts(
                 j_c_start = i_c_start
                 while j_c_start < n_contacts:
                     j_c_end = func_contact_patch_end(i_b, j_c_start, n_contacts, collider_state, cos_tol)
-                    n_contacts_bucket = j_c_end - j_c_start
+                    n_contacts_patch = j_c_end - j_c_start
 
-                    if n_contacts_bucket >= 3:
+                    if n_contacts_patch >= 3:
                         i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
 
                         # Mean normal (folded to the hemisphere of contact at j_c_start) and centroid.
@@ -1702,7 +1701,7 @@ def func_clamp_prune_contacts(
                                 sign = -1.0
                             mean_normal += sign * normal_c
                             centroid += collider_state.contact_data.pos[i_c, i_b]
-                        centroid *= 1.0 / n_contacts_bucket
+                        centroid *= 1.0 / n_contacts_patch
                         mean_normal_norm = mean_normal.norm()
 
                         # Hoisted out so the hull-build branch below can read it (quadrants scopes per if).
@@ -2047,11 +2046,11 @@ def func_clamp_prune_contacts_coop(
                     if i_patch < n_patches_round:
                         j_c_start = sh_patch_start[i_patch]
                         j_c_end = sh_patch_end[i_patch]
-                        n_contacts_bucket = j_c_end - j_c_start
+                        n_contacts_patch = j_c_end - j_c_start
                         is_hull = False
                         radius_sq_max = gs.qd_float(0.0)
 
-                        if n_contacts_bucket >= 3:
+                        if n_contacts_patch >= 3:
                             i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
                             normal_ref = collider_state.contact_data.normal[i_c_head, i_b]
                             mean_normal_lane = qd.Vector.zero(gs.qd_float, 3)
@@ -2075,7 +2074,7 @@ def func_clamp_prune_contacts_coop(
 
                             # Every lane holds the sums lane 0 does (see qd_block_sum in utils/simt.py), so the
                             # post-reduce math runs on all 32 lanes and agrees bit for bit across them.
-                            centroid *= 1.0 / n_contacts_bucket
+                            centroid *= 1.0 / n_contacts_patch
                             mean_normal_norm = mean_normal.norm()
 
                             is_coplanar = mean_normal_norm > EPS
@@ -2084,7 +2083,7 @@ def func_clamp_prune_contacts_coop(
 
                                 # COOP coplanarity check (stage 3). Each lane strides [j_c_start + tid, j_c_end)
                                 # by _K, locally tracking depth_max / radius_sq_max. Wasted work per warp is at most
-                                # n_contacts_bucket/_K. The upstream algo no longer checks per-contact normals (a
+                                # n_contacts_patch/_K. The upstream algo no longer checks per-contact normals (a
                                 # contact with a diagonal normal at the corner of a patch still participates in the 2D
                                 # hull because its position is a vertex), so we only do the depth coplanarity gate here.
                                 depth_max_lane = gs.qd_float(0.0)

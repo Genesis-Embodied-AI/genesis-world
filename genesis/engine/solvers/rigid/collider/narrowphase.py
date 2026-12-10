@@ -119,11 +119,11 @@ def func_add_polytope_vertex_contacts_sdf(
     synthetic_penetration_max = 1e-4
 
     # Bounding-sphere-vs-SDF coarse reject at A's centre. Every point of A lies within rbound_a of
-    # geoms_info.center[i_ga], so when B's SDF at A's centre exceeds rbound_a no point of A can reach B's surface and
-    # the O(n_verts) scan is skipped. rbound_a is the tight sphere around A's AABB centred at geoms_info.center[i_ga]
-    # (which is not necessarily the AABB midpoint for decomposed convex pieces). The reject is gated on
-    # is_sdf_exact, which holds when B's SDF query is exact - true for SPHERE and PLANE (analytical) and for grid
-    # B with the query point inside the grid; outside the grid the SDF falls back to a proxy that can over-report
+    # dyn_info.geoms.center[i_ga], so when B's SDF at A's centre exceeds rbound_a no point of A can reach B's surface
+    # and the O(n_verts) scan is skipped. rbound_a is the tight sphere around A's AABB centred at
+    # dyn_info.geoms.center[i_ga] (which is not necessarily the AABB midpoint for decomposed convex pieces). The reject
+    # is gated on is_sdf_exact, which holds when B's SDF query is exact - true for SPHERE and PLANE (analytical) and for
+    # grid B with the query point inside the grid; outside the grid the SDF falls back to a proxy that can over-report
     # distance and silently miss a contact. A directional/SAT bound that uses the SDF gradient at A's centre would be
     # tighter but is unsafe on nonconvex B: the centre gradient is a local linearisation, so an A vertex on the
     # opposite side can still reach a different feature of B that the centre points away from.
@@ -150,9 +150,9 @@ def func_add_polytope_vertex_contacts_sdf(
         # Pass 1: select the MAX_CONTACTS deepest spatially-diverse vertices of A by grid SDF penetration. The buffer
         # keeps verts at least `diversity_radius` apart in world space: a candidate close to an existing entry replaces
         # that entry only when deeper, otherwise it displaces the weakest entry. The radius starts at the default
-        # `tolerance` and is widened by the "needle extent" of A - how much of the long axis sticks out beyond twice the
+        # `tol` and is widened by the "needle extent" of A - how much of the long axis sticks out beyond twice the
         # cross-section - divided across MAX_CONTACTS slots. A near-cube/sphere/spoon-bowl has zero (clipped) needle
-        # extent and stays at `tolerance`, which lets a small curved patch keep its tight cluster of contacts without
+        # extent and stays at `tol`, which lets a small curved patch keep its tight cluster of contacts without
         # picking up rim verts whose grad is tilted relative to the surface and would inject torque; a 1:1:16 rod
         # recovers a radius near rbound_a/MAX_CONTACTS so the buffer spreads along the long axis instead of collapsing
         # onto the deepest tip and letting the geom pivot about a single contact patch.
@@ -1228,7 +1228,7 @@ def func_contact_vertex_sdf(
         # by the cell-aligned noise that contaminates the gradient evaluated at the deepest iterated vertex. Without
         # this override the contact normal acquires a tangential component that flips frame to frame as the deepest
         # vertex migrates between neighbouring tessellated points, driving spheres at rest into a ~m/s vertical jitter
-        # and a slow lateral drift. We use `geoms_info.center` - already populated and used by MPR for the same
+        # and a slow lateral drift. We use `dyn_info.geoms.center` - already populated and used by MPR for the same
         # purpose - rather than A's frame origin so the property generalises beyond primitives whose modeller happened
         # to centre the pivot.
         center_a = gu.qd_transform_by_trans_quat(dyn_info.geoms.center[i_ga], pos_a, quat_a)
@@ -1265,18 +1265,18 @@ def func_contact_nonconvex_convex_sdf(
     # the one penetrating the larger - and skipping the other side's O(n_verts) scan kills the cost that dominates
     # when the larger side is a static mesh with many tens of thousands of vertices. A bounding-sphere-vs-SDF coarse
     # reject at A's centre mirrors MPR's "if no support certifies overlap, exit" pattern: every point of A lies within
-    # rbound_a of geoms_info.center[i_ga], so when B's SDF at A's centre exceeds rbound_a no point of A can reach B's
-    # zero level set and the entire vertex scan is skipped.
+    # rbound_a of dyn_info.geoms.center[i_ga], so when B's SDF at A's centre exceeds rbound_a no point of A can reach
+    # B's zero level set and the entire vertex scan is skipped.
     is_col = False
     penetration = gs.qd_float(0.0)
     normal = qd.Vector.zero(gs.qd_float, 3)
     contact_pos = qd.Vector.zero(gs.qd_float, 3)
 
-    # rbound_a is the radius of the smallest sphere centred at geoms_info.center[i_ga] that contains A's AABB.
+    # rbound_a is the radius of the smallest sphere centred at dyn_info.geoms.center[i_ga] that contains A's AABB.
     # func_compute_geom_rbound returns half the AABB diagonal, which is correct only when the geom centre coincides
     # with the AABB midpoint - true for primitives but not for arbitrary decomposed convex mesh pieces, whose centroid
-    # (used as geoms_info.center by MPR) is offset. Iterating the 8 AABB corners gives the tight per-centre bound and
-    # ensures the reject test never discards a pair whose vertices could still be inside B.
+    # (used as dyn_info.geoms.center by MPR) is offset. Iterating the 8 AABB corners gives the tight per-centre bound
+    # and ensures the reject test never discards a pair whose vertices could still be inside B.
     center_a_local = dyn_info.geoms.center[i_ga]
     rbound_a_sq = gs.qd_float(0.0)
     for i_corner in qd.static(range(8)):
@@ -1862,7 +1862,7 @@ def func_contact_mpr_terrain(
     is_return = False
     geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
     tol = collider_info.mc_tolerance[None] * geom_pair_scale
-    i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+    i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
 
     # Transform to terrain's frame (using local variables, not modifying global state)
     pos_a_terrain_frame, quat_a_terrain_frame = gu.qd_transform_pos_quat_by_trans_quat(
@@ -2003,7 +2003,7 @@ def func_contact_mpr_terrain(
         # the contacts of a full scan per search. A lane meets one or two prisms on GPU, where held contacts cost
         # registers, and every prism on CPU.
         N_HELD = qd.static(2 if block_dim > 1 else 8)
-        held_depth = qd.Vector([-qd.math.inf] * N_HELD)
+        held_rank = qd.Vector([-qd.math.inf] * N_HELD)
         held_prism = qd.Vector([n_prisms] * N_HELD)
         held_normal = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
         held_pos = qd.Matrix.zero(gs.qd_float, N_HELD, 3)
@@ -2020,7 +2020,7 @@ def func_contact_mpr_terrain(
         # undefined under the fast math the kernels compile with.
         DEPTH_FAR = qd.static(1e10)
         for i_pass in range(N_PASSES):
-            depth_lane = gs.qd_float(-qd.math.inf)
+            rank_lane = gs.qd_float(-qd.math.inf)
             i_prism_lane = n_prisms
             normal_lane = qd.Vector.zero(gs.qd_float, 3)
             contact_pos_lane = qd.Vector.zero(gs.qd_float, 3)
@@ -2056,7 +2056,7 @@ def func_contact_mpr_terrain(
                                 held_prism[i] = n_prisms
                             if not is_found and held_prism[i] < n_prisms:
                                 is_found = True
-                                depth_lane = held_depth[i]
+                                rank_lane = held_rank[i]
                                 i_prism_lane = held_prism[i]
                                 normal_lane = held_normal[i, :]
                                 contact_pos_lane = held_pos[i, :]
@@ -2070,7 +2070,7 @@ def func_contact_mpr_terrain(
                 n_found = 0
                 if is_scanning:
                     for i in qd.static(range(N_HELD)):
-                        held_depth[i] = -qd.math.inf
+                        held_rank[i] = -qd.math.inf
                         held_prism[i] = n_prisms
                 for i_chunk_ in range((n_prisms_scanned + block_dim - 1) // block_dim):
                     i_prism = i_chunk_ * block_dim + tid
@@ -2271,14 +2271,14 @@ def func_contact_mpr_terrain(
                     if is_col and not is_redundant and is_scanning:
                         n_found = n_found + 1
                         for i in qd.static(range(N_HELD)):
-                            if rank > held_depth[i]:
-                                depth_k, i_prism_k = held_depth[i], held_prism[i]
+                            if rank > held_rank[i]:
+                                rank_k, i_prism_k = held_rank[i], held_prism[i]
                                 normal_k, contact_pos_k = held_normal[i, :], held_pos[i, :]
                                 plane_k, top_k = held_plane[i, :], held_top[i, :]
-                                held_depth[i], held_prism[i] = rank, i_prism
+                                held_rank[i], held_prism[i] = rank, i_prism
                                 held_normal[i, :], held_pos[i, :] = normal, contact_pos
                                 held_plane[i, :], held_top[i, :] = plane_face, top_plane
-                                rank, i_prism = depth_k, i_prism_k
+                                rank, i_prism = rank_k, i_prism_k
                                 normal, contact_pos = normal_k, contact_pos_k
                                 plane_face, top_plane = plane_k, top_k
                 if is_scanning:
@@ -2287,17 +2287,17 @@ def func_contact_mpr_terrain(
             # The deepest contact of the block, a tie going to the lowest prism whatever the number of lanes
             i_prism_best = i_prism_lane
             if qd.static(block_dim > 1):
-                depth_max = su.qd_block_max(depth_lane)
-                i_prism_best = su.qd_block_min(qd.select(depth_lane >= depth_max, i_prism_lane, n_prisms))
+                rank_max = su.qd_block_max(rank_lane)
+                i_prism_best = su.qd_block_min(qd.select(rank_lane >= rank_max, i_prism_lane, n_prisms))
             is_searching = i_prism_best < n_prisms
             if is_searching:
                 i_lane = i_prism_best % block_dim
                 normal_best = normal_lane
                 contact_pos_best = contact_pos_lane
                 plane_best = plane_lane
-                penetration_best = depth_lane
+                penetration_best = rank_lane
                 if qd.static(block_dim > 1):
-                    penetration_best = su.qd_block_shuffle(depth_lane, i_lane)
+                    penetration_best = su.qd_block_shuffle(rank_lane, i_lane)
                     normal_best = qd.Vector([su.qd_block_shuffle(normal_lane[i], i_lane) for i in qd.static(range(3))])
                     contact_pos_best = qd.Vector(
                         [su.qd_block_shuffle(contact_pos_lane[i], i_lane) for i in qd.static(range(3))]
@@ -3726,8 +3726,8 @@ def func_contact_overlap_axes(
             if depth_origin + slope[0] * overlap[i_v, 0] + slope[1] * overlap[i_v, 1] >= 0.0:
                 is_pressed_subject = True
         is_pressed_clip = False
-        for i_edge in range(n_clip):
-            if depth_origin + slope[0] * polygons[8 + i_edge, 0] + slope[1] * polygons[8 + i_edge, 1] >= 0.0:
+        for i_v in range(n_clip):
+            if depth_origin + slope[0] * polygons[8 + i_v, 0] + slope[1] * polygons[8 + i_v, 1] >= 0.0:
                 is_pressed_clip = True
         if not (is_pressed_subject and is_pressed_clip):
             n_verts_overlap = 0
@@ -4032,7 +4032,7 @@ def func_convex_convex_contact(
         # A zero axis skips the detection: see func_contact_overlap_axes
         has_target_corner = True
 
-        i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+        i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
         is_manifold_done = False
         for i_det in range(5):
             is_gjk_preferred = (
@@ -4609,7 +4609,7 @@ def _func_multicontact_detect(
 
     The call runs the detections [i_det_start, i_det_end) of the pair of multicontact queue entry i_work, with the
     Gilbert-Johnson-Keerthi (GJK) and Minkowski portal refinement (MPR) scratch of slot i_wk. Detection 0 takes
-    contact 0 from slot 0 of the entry, or detects it with GJK when the contact_0 kernel left it to GJK (see
+    contact 0 from slot 0 of the entry, or detects it with GJK when the contact 0 pass left it to GJK (see
     MULTICONTACT_ENTRY in constants.py). Detections 1 to 4 are the perturbed contacts, each tried again with GJK when
     its own gate fires, except under the pure GJK algorithm where every contact is detected with GJK. A range starting
     past 0 requires contact 0 in slot 0.
@@ -4681,7 +4681,7 @@ def _func_multicontact_detect(
         slot_penetration = gs.qd_float(0.0)
         is_slot_written = False
         if is_initial_detection and not is_gjk_preferred_0:
-            # Slot 0 holds contact 0, detected, refined and cached by the contact_0 kernel or by GJK in the first stage
+            # Slot 0 holds contact 0, detected, refined and cached by the contact 0 pass or by GJK in the first stage
             if qd.static(gjk_config.enable_contact_patch):
                 slot_status = MULTICONTACT_SLOT.BASE
                 slot_normal = normal_0
@@ -4918,7 +4918,7 @@ def _func_multicontact_detect(
             collider_state.work_queue.contact_penetration[i_work, i_det] = slot_penetration
             collider_state.work_queue.contact_status[i_work, i_det] = slot_status
 
-    # A contact 0 found with Gilbert-Johnson-Keerthi (GJK) is stored in slot 0 as the contact_0 kernel stores the MPR
+    # A contact 0 found with Gilbert-Johnson-Keerthi (GJK) is stored in slot 0 as the contact 0 pass stores the MPR
     # seed, for the stages that aim and perturb around it, unless nothing is left to detect for the pair
     is_detected_for_later = False
     if is_gjk_preferred_0:
@@ -5174,7 +5174,7 @@ def func_narrowphase_multicontact(
 
     The pass runs each queued pair in three stages, the stages of a pair sharing a block whose barrier separates them,
     so that each stage reads every slot the previous one wrote: the first unit of the pair stores contact 0, detecting
-    it with Gilbert-Johnson-Keerthi (GJK) when the contact_0 kernel left it so, then aims the perturbed detections at
+    it with Gilbert-Johnson-Keerthi (GJK) when the contact 0 pass left it so, then aims the perturbed detections at
     the corners of the contact patch around it (see func_contact_overlap_axes), then every unit runs its share of the
     perturbed detections. While the GPU cores outnumber the work units, a pair splits into one unit per perturbed
     detection, which read contact 0 and nothing of one another. A queue long enough to saturate the GPU keeps one unit
@@ -5235,7 +5235,7 @@ def func_narrowphase_multicontact(
                 if i_stage == 1:
                     if qd.static(rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility):
                         if i_unit == 0 and has_contact_0:
-                            # Contact 0 is read from slot 0, where the contact_0 kernel stores the Minkowski portal
+                            # Contact 0 is read from slot 0, where the contact 0 pass stores the Minkowski portal
                             # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
                             i_b = collider_state.work_queue.env_idx[i_work]
                             i_ga = collider_state.work_queue.geom_a_idx[i_work]
@@ -5474,7 +5474,7 @@ def func_narrowphase_contact_0(
                 or collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MJ_GJK
             )
 
-            i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+            i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
 
             is_analytic, is_col, normal, contact_pos, penetration = func_analytic_contact(
                 i_ga, i_gb, pos_a, quat_a, pos_b, quat_b, dyn_info, rigid_info

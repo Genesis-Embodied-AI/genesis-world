@@ -755,7 +755,7 @@ def func_differentiable_contact(
 ):
     """
     Compute the contact normal, penetration, and point for contact [i_c] from the corresponding [diff_contact_input]
-    in a differentiable way. The gradients flow through the position and quaternion stored in the [geoms_state].
+    in a differentiable way. The gradients flow through the position and quaternion stored in the [dyn_state.geoms].
     """
     eps_B = collider_info.diff_contact_eps_boundary[None]
     eps_D = collider_info.diff_contact_eps_distance[None]

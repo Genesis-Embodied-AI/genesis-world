@@ -304,7 +304,7 @@ def func_potential_box_normals(
 
     We identify related face normals to the simplex by checking the vertex indices of the simplex.
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
-    (vertex start index). It does not access `geoms_state.pos` or `geoms_state.quat`.
+    (vertex start index). It does not access `dyn_state.geoms.pos` or `dyn_state.geoms.quat`.
     Note that this function only uses quat (not pos) since face normals are orientation-dependent
     but not position-dependent.
 
@@ -497,7 +497,7 @@ def func_potential_mesh_normals(
     We identify related face normals to the simplex by checking the vertex indices of the simplex.
 
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
-    (face start/end indices). It does not access `geoms_state.pos` or `geoms_state.quat`.
+    (face start/end indices). It does not access `dyn_state.geoms.pos` or `dyn_state.geoms.quat`.
     Note that this function only uses quat (not pos) since face normals are orientation-dependent
     but not position-dependent.
     """
@@ -595,8 +595,8 @@ def func_potential_box_edge_normals(
     We identify related edge normals to the simplex by checking the vertex indices of the simplex.
 
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
-    (geometry size data, vertex start index). It does not access `geoms_state.pos` or
-    `geoms_state.quat`.
+    (geometry size data, vertex start index). It does not access `dyn_state.geoms.pos` or
+    `dyn_state.geoms.quat`.
     """
     g_size_x = dyn_info.geoms.data[i_g][0] * 0.5
     g_size_y = dyn_info.geoms.data[i_g][1] * 0.5
@@ -660,7 +660,7 @@ def func_potential_mesh_edge_normals(
     We identify related edge normals to the simplex by checking the vertex indices of the simplex.
 
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
-    (face start/end indices). It does not access `geoms_state.pos` or `geoms_state.quat`.
+    (face start/end indices). It does not access `dyn_state.geoms.pos` or `dyn_state.geoms.quat`.
     """
     # Number of potential face normals
     n_normals = 0
@@ -774,7 +774,7 @@ def func_box_face(
     Get the face vertices of the box geometry.
 
     Thread-safety note: Geometry index `i_g` is only used for read-only metadata access
-    (geometry size data). It does not access `geoms_state.pos` or `geoms_state.quat`.
+    (geometry size data). It does not access `dyn_state.geoms.pos` or `dyn_state.geoms.quat`.
     """
     g_size_x = dyn_info.geoms.data[i_g][0]
     g_size_y = dyn_info.geoms.data[i_g][1]
@@ -1084,7 +1084,7 @@ def func_plane_intersect(
 @qd.func
 def func_approximate_polygon_with_quad(i_wk: int, i_poly: int, n_verts: int, gjk_state: GJKState):
     """
-    Find a convex quadrilateral that approximates the given N-gon [polygon], as the four polygon vertices forming
+    Find a convex quadrilateral that approximates the given N-gon [i_poly], as the four polygon vertices forming
     the maximum-area quadrilateral.
 
     Vertex [i_v1] sweeps the polygon once; on every gain from advancing [i_v4], vertices [i_v3] then [i_v2] are chased

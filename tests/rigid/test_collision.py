@@ -2431,8 +2431,8 @@ def test_attach_neutral_self_collision_masks(merged_overlapping_models, show_vie
     assert {geom.link.root_idx for geom in arm.geoms} == {geom.link.root_idx for geom in hand.geoms}
 
     # The palm overlaps the non-adjacent a2 link at qpos0, so the neutral-overlap check masks this cross-entity pair.
-    collision_pair_idx = scene.rigid_solver.collider.collider_info.collision_pair_idx.to_numpy()
+    geom_pair_idx = scene.rigid_solver.collider.collider_info.geom_pair_idx.to_numpy()
     a2_geom = arm.get_link("a2").geoms[0].idx
     palm_geom = hand.get_link("palm").geoms[0].idx
-    assert_equal(collision_pair_idx[a2_geom, palm_geom], -1)
-    assert_equal(collision_pair_idx[palm_geom, a2_geom], -1)
+    assert_equal(geom_pair_idx[a2_geom, palm_geom], -1)
+    assert_equal(geom_pair_idx[palm_geom, a2_geom], -1)

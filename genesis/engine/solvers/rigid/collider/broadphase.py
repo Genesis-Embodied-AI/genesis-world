@@ -109,7 +109,7 @@ def func_collision_clear(
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
-                    i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+                    i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
                     collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
 
@@ -312,7 +312,7 @@ def func_broad_phase_geoms(
                     for j_g in range(dyn_info.links.geom_start[J_l], dyn_info.links.geom_end[J_l]):
                         i_ga = qd.min(i_g, j_g)
                         i_gb = qd.max(i_g, j_g)
-                        if collider_info.collision_pair_idx[i_ga, i_gb] != -1:
+                        if collider_info.geom_pair_idx[i_ga, i_gb] != -1:
                             # A pair is stored by increasing geom type, then by index, the order every narrow phase
                             # detection reads it in
                             if dyn_info.geoms.type[i_ga] > dyn_info.geoms.type[i_gb]:

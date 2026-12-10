@@ -273,7 +273,7 @@ def test_collision_delegation_ipc_vs_rigid(coup_type, enable_rigid_ground_contac
     assert scene.sim is not None
     assert scene.sim.rigid_solver.collider is not None
 
-    pair_idx = scene.sim.rigid_solver.collider._collision_pair_idx
+    pair_idx = scene.sim.rigid_solver.collider._geom_pair_idx
 
     # Collect geom indices for entities that should retain rigid solver pairs
     rigid_kept_geoms = {geom.idx for geom in entity.geoms} - ipc_excluded_geoms

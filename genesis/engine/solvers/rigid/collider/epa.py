@@ -742,9 +742,9 @@ def func_epa_init_polytope_4d(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo)
     dist_sq_min = gjk_info.FLOAT_MAX[None]
     i_v1_min, i_v2_min, i_v3_min = verts_idx[0], verts_idx[1], verts_idx[2]
     for i_f in range(4):
-        # Vertex indices for the faces in the hexahedron
+        # Vertex indices for the faces in the tetrahedron
         i_v1, i_v2, i_v3 = verts_idx[0], verts_idx[1], verts_idx[2]
-        # Adjacent face indices for the faces in the hexahedron
+        # Adjacent face indices for the faces in the tetrahedron
         i_f_adj1, i_f_adj2, i_f_adj3 = 1, 3, 2
         if i_f == 1:
             i_v1, i_v2, i_v3 = verts_idx[0], verts_idx[3], verts_idx[1]
@@ -1267,9 +1267,9 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
         )
 
     for i_f in range(4):
-        # Vertex indices for the faces in the hexahedron
+        # Vertex indices for the faces in the tetrahedron
         i_v1, i_v2, i_v3 = verts_idx[0], verts_idx[1], verts_idx[2]
-        # Adjacent face indices for the faces in the hexahedron
+        # Adjacent face indices for the faces in the tetrahedron
         i_f_adj1, i_f_adj2, i_f_adj3 = 1, 3, 2
         if i_f == 1:
             i_v1, i_v2, i_v3 = verts_idx[0], verts_idx[3], verts_idx[1]

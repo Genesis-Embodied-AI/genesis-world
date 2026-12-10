@@ -234,13 +234,13 @@ class Collider:
         # Compute the valid geom pairs and algorithm flags in a single pass
         (
             self._n_valid_geom_pairs,
-            self._collision_pair_idx,
+            self._geom_pair_idx,
             self._valid_geom_pairs,
             has_terrain,
             has_convex_specialization,
             has_nonconvex_nonterrain,
             self._large_contact_pair_mask,
-        ) = self._compute_collision_pair_idx()
+        ) = self._compute_geom_pair_idx()
 
         # The hull prune drops a contact only from a (link_a_idx, link_b_idx) bucket of at least 3 contacts, the middle
         # one of 3 collinear points being the smallest case, so the pass is compiled in whenever some pair of links can
@@ -370,7 +370,7 @@ class Collider:
                 prune_deep_penetration_ratio=self._prune_deep_penetration_ratio,
             ),
         )
-        self._init_collision_pair_idx(self._collision_pair_idx)
+        self._init_geom_pair_idx(self._geom_pair_idx)
         self.collider_info.link_pair_idx.from_numpy(link_pair_idx)
 
         # The box of every link in its own frame, bounding the boxes of its geoms, whose pose in the link is fixed
@@ -433,14 +433,14 @@ class Collider:
             and self._solver.n_envs_ <= 0.5 * self.collider_config.gpu_cores
         )
 
-    def _compute_collision_pair_idx(self):
+    def _compute_geom_pair_idx(self):
         """
         Compute flat indices of all valid geom pairs, plus algorithm flags.
 
         For each pair of geoms, determine if they can collide based on their properties and the solver configuration.
         Pairs that are already colliding at the initial configuration (qpos0) are filtered out with a warning.
 
-        Returns n_valid_geom_pairs, collision_pair_idx, the valid pairs, the flags has_terrain,
+        Returns n_valid_geom_pairs, geom_pair_idx, the valid pairs, the flags has_terrain,
         has_convex_specialization and has_nonconvex_nonterrain, and the mask of the pairs emitting many contacts.
         """
         # Links whose contact is handled by an external solver (e.g. IPC) are excluded from GJK collision.
@@ -663,17 +663,13 @@ class Collider:
                 "This behavior can be disabled by setting Morph option 'enable_neutral_collision=True'."
             )
 
-        # --- Build collision_pair_idx, valid pairs list, and count ---
+        # --- Build geom_pair_idx, valid pairs list, and count ---
         valid_pairs_idx = np.where(is_valid)[0]
         n_valid_geom_pairs = len(valid_pairs_idx)
         # Symmetric, so a pair finds its index in whichever order it comes (see func_broad_phase_geoms)
-        collision_pair_idx = np.full((n_geoms, n_geoms), fill_value=-1, dtype=gs.np_int)
-        collision_pair_idx[geom_a[valid_pairs_idx], geom_b[valid_pairs_idx]] = np.arange(
-            n_valid_geom_pairs, dtype=gs.np_int
-        )
-        collision_pair_idx[geom_b[valid_pairs_idx], geom_a[valid_pairs_idx]] = np.arange(
-            n_valid_geom_pairs, dtype=gs.np_int
-        )
+        geom_pair_idx = np.full((n_geoms, n_geoms), fill_value=-1, dtype=gs.np_int)
+        geom_pair_idx[geom_a[valid_pairs_idx], geom_b[valid_pairs_idx]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
+        geom_pair_idx[geom_b[valid_pairs_idx], geom_a[valid_pairs_idx]] = np.arange(n_valid_geom_pairs, dtype=gs.np_int)
 
         valid_geom_pairs = np.stack([geom_a[valid_pairs_idx], geom_b[valid_pairs_idx]], axis=1).astype(gs.np_int)
 
@@ -742,7 +738,7 @@ class Collider:
 
         return (
             n_valid_geom_pairs,
-            collision_pair_idx,
+            geom_pair_idx,
             valid_geom_pairs,
             has_any_vs_terrain,
             has_convex_specialization,
@@ -819,11 +815,11 @@ class Collider:
         verts_spatial_grid.geoms_origin.from_numpy(geoms_origin)
         verts_spatial_grid.geoms_inv_cell_size.from_numpy(geoms_inv_cell_size)
 
-    def _init_collision_pair_idx(self, collision_pair_idx):
+    def _init_geom_pair_idx(self, geom_pair_idx):
         if self._n_valid_geom_pairs == 0:
-            self.collider_info.collision_pair_idx.fill(-1)
+            self.collider_info.geom_pair_idx.fill(-1)
             return
-        self.collider_info.collision_pair_idx.from_numpy(collision_pair_idx)
+        self.collider_info.geom_pair_idx.from_numpy(geom_pair_idx)
 
     def _init_verts_connectivity(self, verts_neighbors, verts_neighbor_start, verts_n_neighbors):
         if self._solver.n_verts > 0:

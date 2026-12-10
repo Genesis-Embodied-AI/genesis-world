@@ -349,7 +349,7 @@ def _func_support_capsule(
 
     Thread-safety note: Fully migrated to use explicit pos/quat parameters.
     The i_g parameter is only used for read-only metadata access (radius, half_length)
-    from geoms_info, which is thread-safe. Does not access geoms_state.
+    from dyn_info.geoms, which is thread-safe. Does not access dyn_state.geoms.
     """
     v = gs.qd_vec3(0, 0, 0)
     capsule_center = pos

@@ -2131,8 +2131,8 @@ def test_merge_entities(is_fixed, merge_fixed_links, show_viewer, tol, monkeypat
         box.attach(hand, "right_finger")
 
     # Make sure that collision between hand base link and franka attachment point has been filtered out as adjacent
-    collision_pair_idx = scene.rigid_solver.collider.collider_info.collision_pair_idx.to_numpy()
-    assert collision_pair_idx[franka.get_link("attachment").idx, hand.base_link_idx] == -1
+    geom_pair_idx = scene.rigid_solver.collider.collider_info.geom_pair_idx.to_numpy()
+    assert geom_pair_idx[franka.get_link("attachment").idx, hand.base_link_idx] == -1
 
     with pytest.raises(gs.GenesisException):
         hand.set_pos(0.0)

@@ -121,13 +121,13 @@ class ContactCache(Data, kind=DataKind.STATE, shape=(VALID_GEOM_PAIRS, ENVS), in
 class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENVS,)):
     """The queue of geom pairs of the split narrowphase and terrain pass, with their raw contacts."""
 
-    # The pair of every entry (see collision_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
+    # The pair of every entry (see geom_pair_idx in ColliderInfo), queued for the multicontact pass, then for the
     # terrain pass, which runs after it
     env_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     geom_a_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     geom_b_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
     pair_idx: qd.Tensor = field(int, labels=QUEUED_PASSES)
-    # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact_0 kernel stores the
+    # Raw contacts of the multicontact pass, one slot per contact a pair can hold. The contact 0 pass stores the
     # first contact of the pair in slot 0, the detections of the pass store theirs in their own slot, and the gather
     # accepts them in slot order according to their status (see MULTICONTACT_SLOT in collider/constants.py). Under the
     # contact patch an entry holds slot 0 alone and no status.
@@ -135,7 +135,7 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     contact_normal: qd.Tensor = field((float, 3), shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_penetration: qd.Tensor = field(float, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=SPLIT_NARROWPHASE)
     contact_status: qd.Tensor = field(int, shape=(BROAD_PAIRS * ENVS, CONTACT_SLOTS), labels=PERTURBED)
-    # Where contact 0 of the entry stands (see MULTICONTACT_ENTRY in collider/constants.py). The contact_0 kernel leaves
+    # Where contact 0 of the entry stands (see MULTICONTACT_ENTRY in collider/constants.py). The contact 0 pass leaves
     # it to Gilbert-Johnson-Keerthi (GJK) when the per-pair gate from Minkowski portal refinement (MPR) to GJK fired,
     # and each perturbed contact otherwise falls back from MPR to GJK.
     contact_0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
@@ -436,7 +436,7 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     verts_n_neighbors: qd.Tensor = field(int, shape=(VERTS,))
     verts_spatial_grid: VertsSpatialGrid
     # Index of the pair of geoms (i_ga, i_gb) among the valid geom pairs, -1 for an invalid pair
-    collision_pair_idx: qd.Tensor = field(int, shape=(GEOMS, GEOMS))
+    geom_pair_idx: qd.Tensor = field(int, shape=(GEOMS, GEOMS))
     # Index of the pair of links (i_la, i_lb) in valid_link_pairs_idx, -1 for a pair without a valid geom pair
     link_pair_idx: qd.Tensor = field(int, shape=(LINKS, LINKS))
     # Lower and upper corners of the box of every link in its own frame, bounding the boxes of its geoms

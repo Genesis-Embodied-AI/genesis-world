@@ -144,7 +144,7 @@ class MULTICONTACT_ENTRY(IntEnum):
     """
 
     # Stored in slot 0 without Gilbert-Johnson-Keerthi (GJK): the Minkowski portal refinement (MPR) seed of the
-    # contact_0 kernel, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it
+    # contact 0 pass, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it
     # resolves analytically
     SEED = 0
     # Left to the first stage of the pass, which detects it with Gilbert-Johnson-Keerthi (GJK)
