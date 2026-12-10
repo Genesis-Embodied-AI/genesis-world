@@ -283,6 +283,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 if not isinstance(solver, RigidSolver):
                     self._rigid_only = False
 
+        # The legacy coupler alone holds the springs attaching MPM particles to rigid links
+        if not isinstance(self._coupler, LegacyCoupler):
+            for entity in self.mpm_solver.entities:
+                if entity.desc.attached_particles_idx.size > 0:
+                    gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
+
         # A coupler exchanges state once per substep, so it is built once the rate that loop runs at is known.
         # The systems are listed as they are built, so that a scene whose build fails frees those built (see 'destroy')
         self._active_systems.append(self._coupler)
@@ -615,6 +621,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self.substep_pre_coupling()
         self._coupler.couple()
         self.substep_post_coupling()
+        self._coupler.postprocess()
         # The substep wrote the state of every solver and computed every array derived from it, which each solver
         # records at once (see 'ChangeLog.commit'). A solver whose arrays the others read within the substep commits as
         # soon as its own part is over as well (see 'RigidSolver.substep').

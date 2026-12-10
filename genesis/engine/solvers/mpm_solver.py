@@ -205,24 +205,6 @@ class MPMInfo(Data, kind=DataKind.CONSTANT):
     EPS: qd.Tensor = field(float, shape=())
 
 
-# TODO: 'scene.reset' restores the state alone, so constraints set after a saved state survive its restore. To revisit,
-# as state carried by the checkpoints or as an explicit reset of the parameters the setters configure.
-class MPMParticleConstraints(Data, kind=DataKind.INFO, shape=(PARTICLES, ENVS)):
-    """
-    The critically damped springs pulling some particles toward their targets, one per particle and environment.
-
-    A constrained particle is pulled toward `target_pos`, or toward the point `link_local_pos` of the rigid link of
-    index `link_idx` when it is not -1, the link taking the reaction of the pull when `is_two_way_coupled` holds.
-    """
-
-    is_constrained: qd.Tensor = field(bool)
-    target_pos: qd.Tensor = field((float, 3))
-    stiffness: qd.Tensor = field(float)
-    link_idx: qd.Tensor = field(int)
-    link_local_pos: qd.Tensor = field((float, 3))
-    is_two_way_coupled: qd.Tensor = field(bool)
-
-
 class MPMConfig(Config):
     """The compile-time configuration of the kernels of the material point method (MPM) solver."""
 
@@ -240,7 +222,7 @@ class MPMConfig(Config):
 
 class MPMData(Data):
     """
-    Every array of the material point method (MPM) solver but its particle constraints.
+    Every array of the material point method (MPM) solver.
 
     The solver allocates it once its scene is built.
     """
@@ -422,11 +404,8 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.mpm_state: MPMState | None = None
         self.mpm_info: MPMInfo | None = None
         self.mpm_config: MPMConfig | None = None
-        self.particle_constraints: MPMParticleConstraints | None = None
         self.data_manager: MPMData | None = None
         self._mpm_materials: MPMMaterials | None = None
-        # Whether a particle was ever attached, which gates the launch of the constraint kernel
-        self._is_constrained = False
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
@@ -451,11 +430,6 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.data_manager = MPMData(self)
         self.mpm_state = self.data_manager.mpm_state
         self.mpm_info = self.data_manager.mpm_info
-        self.particle_constraints = MPMParticleConstraints(
-            sizes=dict(particles=self._n_particles, envs=self.n_envs_), env_first=False, unused=not self.is_active
-        )
-        if self.is_active:
-            kernel_clear_particle_constraints(self.particle_constraints)
         # The errors of each env, raised at the beginning of the next step (see 'Solver.register_errors')
         self.register_errors(
             self.data_manager.errno,
@@ -488,23 +462,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
         self._is_built = True
         self.changelog.register_arrays(self.data)
-
-        # The particles that the entity spec attaches to rigid links are held by springs whose reaction the links take,
-        # one group of particles per link and stiffness
-        for entity in self._entities:
-            desc = entity.desc
-            links_stiffness = np.stack((desc.attached_links_idx, desc.attached_stiffness), axis=-1)
-            groups, particles_group = np.unique(links_stiffness, axis=0, return_inverse=True)
-            for i_g, (link_idx, stiffness) in enumerate(groups):
-                particles_mask = np.zeros(entity.n_particles, dtype=np.bool_)
-                particles_mask[desc.attached_particles_idx[particles_group == i_g]] = True
-                self.set_particle_constraints(
-                    particles_mask,
-                    int(link_idx),
-                    float(stiffness),
-                    particles_start=entity.particle_start,
-                    enable_two_way_coupling=True,
-                )
 
     def reset_grad(self) -> None:
         if self._requires_grad:
@@ -604,20 +561,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
                 self._errno,
             )
 
-        # The particle constraints apply once the particles left the grid
-        if self._is_constrained:
-            kernel_apply_particle_constraint_reactions(
-                self.mpm_state,
-                rigid_solver.dyn_state.links,
-                self.particle_constraints,
-                self.mpm_info,
-                self.mpm_config,
-                is_backward=False,
-            )
-            kernel_apply_particle_constraints(
-                self.mpm_state, rigid_solver.dyn_state.links, self.particle_constraints, self.mpm_info
-            )
-
         # The grid is not read after the integration of the particles, so the cells the substep touched are zeroed now,
         # across all envs, and the list of them emptied (see MPMGrid).
         if not self._requires_grad:
@@ -645,7 +588,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from iter_data(self, "mpm_config")
         yield from iter_data(self.data_manager, "mpm_info")
-        yield from iter_data(self, "particle_constraints")
         yield from iter_data(self.data_manager, "mpm_state")
         yield from iter_data(self.data_manager, "errno", DataKind.STATE)
 
@@ -746,20 +688,14 @@ Please decrease the simulation timestep or adjust the material parameters."""
     @gs.assert_built
     @mutates
     def set_particle_constraints(
-        self,
-        particles_mask,
-        link_idx: int,
-        stiffness: float,
-        *,
-        particles_start: int = 0,
-        enable_two_way_coupling: bool = False,
+        self, particles_mask, link_idx: int, stiffness: float, *, particles_start: int = 0
     ) -> None:
         """
         Attach some particles to a rigid link with critically damped springs.
 
         Each particle is pulled toward the position it holds now, expressed in the frame of the link. A spring applies the
         force -k (x - x_t) - 2 sqrt(k m) (v - v_t) to a particle of mass m, x_t and v_t being the position and velocity
-        of its target.
+        of its target. The legacy coupler holds the springs (see 'LegacyCoupler.attach_mpm_particles_to_link').
 
         Parameters
         ----------
@@ -771,47 +707,15 @@ Please decrease the simulation timestep or adjust the material parameters."""
             Stiffness of the springs.
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
-        enable_two_way_coupling : bool, optional
-            Whether the link also takes the opposite of the spring forces, so that the particles weigh on it and drag
-            it. Otherwise the link moves the particles alone. Defaults to False.
         """
         if not isinstance(link_idx, int):
             gs.raise_exception("link_idx must be an integer.")
+        if not isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
+            gs.raise_exception("Attaching MPM particles to a rigid link requires the legacy coupler.")
         particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
-        rigid_solver = self._sim.rigid_solver
-        # The attachment is a configuration of the constraint, which carries no gradient
-        with torch.no_grad():
-            link_pos = rigid_solver.get_links_pos(links_idx=link_idx)[..., 0, :]
-            link_quat = rigid_solver.get_links_quat(links_idx=link_idx)[..., 0, :]
-        link_pos = broadcast_tensor(link_pos, gs.tc_float, (self.n_envs_, 3)).contiguous()
-        link_quat = broadcast_tensor(link_quat, gs.tc_float, (self.n_envs_, 4)).contiguous()
-        kernel_set_particle_constraints(
-            particles_start,
-            link_idx,
-            stiffness,
-            particles_mask,
-            link_pos,
-            link_quat,
-            self.mpm_state,
-            self.particle_constraints,
-            enable_two_way_coupling,
+        self._sim.coupler.attach_mpm_particles_to_link(
+            particles_mask, link_idx, stiffness, particles_start=particles_start, is_two_way=False
         )
-        self._is_constrained = True
-
-    def load_checkpoint(
-        self,
-        checkpoint: SolverCheckpoint,
-        *,
-        boundary_only: bool = False,
-        envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None,
-    ) -> list[DataItem]:
-        items = super().load_checkpoint(checkpoint, boundary_only=boundary_only, envs_idx=envs_idx)
-        # A full record made after some particle was attached brings its constraints back (see '_is_constrained'). A
-        # boundary record holds the state alone, which leaves the constraints as they are.
-        if not boundary_only and not self._is_constrained:
-            if qd_to_torch(self.particle_constraints.is_constrained, transpose=True).any():
-                self._is_constrained = True
-        return items
 
     def _broadcast_particles_mask(self, particles_mask, particles_start: int) -> torch.Tensor:
         # A missing mask selects every particle from `particles_start` on
@@ -840,10 +744,9 @@ Please decrease the simulation timestep or adjust the material parameters."""
         particles_start : int, optional
             Global index of the particle the mask starts at. Defaults to 0.
         """
-        if not self._is_constrained:
-            return
-        particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
-        kernel_remove_particle_constraints(particles_start, particles_mask, self.particle_constraints)
+        if isinstance(self._sim.coupler, gs.engine.couplers.LegacyCoupler):
+            particles_mask = self._broadcast_particles_mask(particles_mask, particles_start)
+            self._sim.coupler.detach_mpm_particles(particles_mask, particles_start=particles_start)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
@@ -1650,163 +1553,6 @@ def kernel_reset_particles_deformation(
             mpm_state.particles.F[i_p, i_b] = qd.Matrix.identity(gs.qd_float, 3)
             mpm_state.particles.C[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
             mpm_state.particles.Jp[i_p, i_b] = mpm_info.particles.default_Jp[i_p]
-
-
-# ------------------------------------------------------------------------------------
-# -------------------------------- particle constraints ------------------------------
-# ------------------------------------------------------------------------------------
-
-
-@qd.kernel(fastcache=True)
-def kernel_clear_particle_constraints(particle_constraints: MPMParticleConstraints):
-    for i_p, i_b in qd.ndrange(
-        *particle_constraints.link_idx.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
-    ):
-        particle_constraints.is_constrained[i_p, i_b] = False
-        particle_constraints.link_idx[i_p, i_b] = -1
-
-
-@qd.kernel(fastcache=True)
-def kernel_set_particle_constraints(
-    particles_start: int,
-    i_l: int,
-    stiffness: float,
-    particles_mask: qd.types.ndarray(),
-    link_pos: qd.types.ndarray(),
-    link_quat: qd.types.ndarray(),
-    mpm_state: MPMState,
-    particle_constraints: MPMParticleConstraints,
-    enable_two_way_coupling: bool,
-):
-    """Attach the particles a mask selects to a link, pulled toward where they are now, in the frame of the link."""
-    for i_p_, i_b in qd.ndrange(
-        particles_mask.shape[1], particles_mask.shape[0], axes=qd.static(eoa(particle_constraints.is_constrained))
-    ):
-        if particles_mask[i_b, i_p_]:
-            i_p = i_p_ + particles_start
-            pos = mpm_state.particles.pos[i_p, i_b]
-            l_pos = qd.Vector([link_pos[i_b, 0], link_pos[i_b, 1], link_pos[i_b, 2]], dt=gs.qd_float)
-            l_quat = qd.Vector(
-                [link_quat[i_b, 0], link_quat[i_b, 1], link_quat[i_b, 2], link_quat[i_b, 3]], dt=gs.qd_float
-            )
-            particle_constraints.is_constrained[i_p, i_b] = True
-            particle_constraints.target_pos[i_p, i_b] = pos
-            particle_constraints.stiffness[i_p, i_b] = stiffness
-            particle_constraints.link_idx[i_p, i_b] = i_l
-            particle_constraints.link_local_pos[i_p, i_b] = gu.qd_inv_transform_by_trans_quat(pos, l_pos, l_quat)
-            particle_constraints.is_two_way_coupled[i_p, i_b] = enable_two_way_coupling
-
-
-@qd.kernel(fastcache=True)
-def kernel_remove_particle_constraints(
-    particles_start: int, particles_mask: qd.types.ndarray(), particle_constraints: MPMParticleConstraints
-):
-    for i_p_, i_b in qd.ndrange(
-        particles_mask.shape[1], particles_mask.shape[0], axes=qd.static(eoa(particle_constraints.is_constrained))
-    ):
-        if particles_mask[i_b, i_p_]:
-            i_p = i_p_ + particles_start
-            particle_constraints.is_constrained[i_p, i_b] = False
-            particle_constraints.link_idx[i_p, i_b] = -1
-
-
-@qd.func
-def func_particle_constraint_vel_delta(
-    i_p: int,
-    i_b: int,
-    mpm_state: MPMState,
-    links_state: LinksState,
-    particle_constraints: MPMParticleConstraints,
-    mpm_info: MPMInfo,
-):
-    """Return the velocity change the spring of a constrained particle gives it over the substep, and its mass."""
-    # The target of a particle attached to a link follows the link
-    target_pos = particle_constraints.target_pos[i_p, i_b]
-    target_vel = qd.Vector.zero(gs.qd_float, 3)
-    i_l = particle_constraints.link_idx[i_p, i_b]
-    if i_l >= 0:
-        target_pos = gu.qd_transform_by_trans_quat(
-            particle_constraints.link_local_pos[i_p, i_b], links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
-        )
-        target_vel = links_state.cd_vel[i_l, i_b] + links_state.cd_ang[i_l, i_b].cross(
-            target_pos - links_state.root_COM[i_l, i_b]
-        )
-
-    # The spring is integrated by backward Euler on the offset to the target, the offset moving with the relative
-    # velocity it gives, which keeps it stable whatever its stiffness. The rigid solver has already stepped and g2p has
-    # already advected the particle, so both offset and relative velocity are taken at the end of the substep:
-    # m (v' - v) = -dt (k (x - x_t + dt (v' - v_t)) + c (v' - v_t)).
-    stiffness = particle_constraints.stiffness[i_p, i_b]
-    mass = mpm_info.particles.mass[i_p] / mpm_info.particle_volume_scale[None]
-    damping = 2.0 * qd.math.sqrt(stiffness * mass)
-    dt = mpm_info.substep_dt[None]
-    dt_damping_stiffness = dt * damping + dt**2 * stiffness
-    vel_error = mpm_state.particles.vel_next[i_p, i_b] - target_vel
-    pos_error = mpm_state.particles.pos_next[i_p, i_b] - target_pos
-    vel_delta = -(dt_damping_stiffness * vel_error + dt * stiffness * pos_error) / (mass + dt_damping_stiffness)
-    return vel_delta, mass
-
-
-@reversed_with(is_backward=True)
-@qd.kernel(fastcache=True)
-def kernel_apply_particle_constraint_reactions(
-    mpm_state: MPMState,
-    links_state: LinksState,
-    particle_constraints: MPMParticleConstraints,
-    mpm_info: MPMInfo,
-    mpm_config: qd.template(),
-    is_backward: qd.template(),
-):
-    """
-    Apply to the links the reaction of the springs pulling the particles attached to them, before the springs pull.
-
-    The reaction reads the velocities the springs then change, so it runs as a launch of its own: the backward pass
-    reverses a launch at the values it left (see LaunchRecorder), and the moment of the reaction depends on the value of
-    the force. A link gets the forces exactly with `is_deterministic` (see func_add_external_wrench), except in the
-    variant autodiff reverses (`is_backward`).
-    """
-    for i_p, i_b in qd.ndrange(
-        *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
-    ):
-        # A particle that its entity holds inactive in the environment weighs on no link
-        i_l = particle_constraints.link_idx[i_p, i_b]
-        if (
-            particle_constraints.is_constrained[i_p, i_b]
-            and i_l >= 0
-            and particle_constraints.is_two_way_coupled[i_p, i_b]
-            and mpm_state.particles.is_active[i_p, i_b]
-        ):
-            vel_delta, mass = func_particle_constraint_vel_delta(
-                i_p, i_b, mpm_state, links_state, particle_constraints, mpm_info
-            )
-            func_add_external_wrench(
-                i_l,
-                i_b,
-                mpm_state.particles.pos_next[i_p, i_b],
-                force=-mass * vel_delta / mpm_info.substep_dt[None],
-                torque=qd.Vector.zero(gs.qd_float, 3),
-                links_state=links_state,
-                is_exact=mpm_config.is_deterministic and not is_backward,
-            )
-
-
-@qd.kernel(fastcache=True)
-def kernel_apply_particle_constraints(
-    mpm_state: MPMState,
-    links_state: LinksState,
-    particle_constraints: MPMParticleConstraints,
-    mpm_info: MPMInfo,
-):
-    """Pull the constrained particles toward their target with a critically damped spring, in the next state."""
-    for i_p, i_b in qd.ndrange(
-        *mpm_state.particles.pos.shape, axes=qd.static(eoa(particle_constraints.is_constrained))
-    ):
-        if particle_constraints.is_constrained[i_p, i_b]:
-            vel_delta, _ = func_particle_constraint_vel_delta(
-                i_p, i_b, mpm_state, links_state, particle_constraints, mpm_info
-            )
-            # An accumulation, whose reverse is exact at the velocity it left since the change is linear in it
-            qd.atomic_add(mpm_state.particles.vel_next[i_p, i_b], vel_delta)
 
 
 @qd.func
