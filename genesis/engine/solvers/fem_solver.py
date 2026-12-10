@@ -1046,7 +1046,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             The number of muscle groups. Defaults to 1.
         """
         actus, elements_idx, envs_idx = self._sanitize_io_variables(
-            actus, elements_idx, self.n_elements, "elements_idx", envs_idx, (n_groups,), batched_idx=True
+            actus, elements_idx, self.n_elements, "elements_idx", envs_idx, (n_groups,), is_idx_batched=True
         )
         kernel_set_actu(
             elements_idx, envs_idx, actus, self.fem_info.elements.muscle_group, self.fem_state.elements.actu
@@ -1126,7 +1126,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
         is_target_current = target_poss is None
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(
-            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), batched_idx=True
+            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), is_idx_batched=True
         )
         if is_target_current:
             kernel_get_values(verts_idx, envs_idx, target_poss, self.fem_state.vertices.pos)
@@ -1179,7 +1179,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if target_poss is None:
             gs.raise_exception("The target positions of the constraints must be specified.")
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(
-            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), batched_idx=True
+            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), is_idx_batched=True
         )
         kernel_update_constraint_targets(verts_idx, envs_idx, target_poss, self.vertex_constraints)
 
@@ -1187,7 +1187,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def remove_vertex_constraints(self, verts_idx=None, envs_idx=None):
         """Remove the constraints of some vertices (see 'set_vertex_constraints'), of all of them if None."""
         _, verts_idx, envs_idx = self._sanitize_io_variables(
-            None, verts_idx, self.n_vertices, "verts_idx", envs_idx, batched_idx=True, skip_allocation=True
+            None, verts_idx, self.n_vertices, "verts_idx", envs_idx, is_idx_batched=True, skip_allocation=True
         )
         kernel_remove_vertex_constraints(verts_idx, envs_idx, self.vertex_constraints)
 

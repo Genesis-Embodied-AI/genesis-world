@@ -161,7 +161,7 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
         poss, particles_idx, envs_idx = self._sanitize_io_variables(
-            poss, particles_idx, self.n_particles, "particles_idx", envs_idx, (3,), batched_idx=True
+            poss, particles_idx, self.n_particles, "particles_idx", envs_idx, (3,), is_idx_batched=True
         )
         kernel_set_particles_pos(particles_idx, envs_idx, poss, self._particles_pos, self._particles_vel)
         self._reset_particles(particles_idx, envs_idx, reset_deformation=True)
@@ -193,7 +193,7 @@ class ParticleSolver(GravityMixin, TimeBasedMixin, Solver):
     def set_particles_active(self, actives, particles_idx=None, envs_idx=None) -> None:
         """Set whether some particles take part in the simulation (see 'set_particles_pos')."""
         actives, particles_idx, envs_idx = self._sanitize_io_variables(
-            actives, particles_idx, self.n_particles, "particles_idx", envs_idx, dtype=gs.tc_bool, batched_idx=True
+            actives, particles_idx, self.n_particles, "particles_idx", envs_idx, dtype=gs.tc_bool, is_idx_batched=True
         )
         kernel_set_values(particles_idx, envs_idx, actives, self._particles_is_active)
         self._reset_particles(particles_idx, envs_idx, reset_deformation=False)

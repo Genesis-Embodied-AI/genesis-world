@@ -606,19 +606,20 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         element_shape=(),
         *,
         dtype=None,
-        batched=True,
-        batched_idx=False,
+        is_batched=True,
+        is_idx_batched=False,
         skip_allocation=False,
         accumulate=False,
     ):
         """
         Sanitize the indices of the entries of a state a getter reads or a setter writes, and the values written.
 
-        The values are floating unless `dtype` says otherwise. `inputs_idx` is shared by every env. With `batched_idx`,
-        for kernels indexing them per env, the indices are returned with a leading env dimension, whatever the number
-        of envs: indices shared by every env are repeated for each of them (`[3, 7]` becomes `[[3, 7], [3, 7]]` for two
-        envs, `3` becomes `[[3], [3]]`), while a nested sequence holds one row of indices per env (`[[3, 7], [1, 2]]`
-        selects the entries 3 and 7 in the first env, 1 and 2 in the second). The values are returned the same way.
+        The values are floating unless `dtype` says otherwise. `inputs_idx` is shared by every env. With
+        `is_idx_batched`, for kernels indexing them per env, the indices are returned with a leading env dimension,
+        whatever the number of envs: indices shared by every env are repeated for each of them (`[3, 7]` becomes
+        `[[3, 7], [3, 7]]` for two envs, `3` becomes `[[3], [3]]`), while a nested sequence holds one row of indices per
+        env (`[[3, 7], [1, 2]]` selects the entries 3 and 7 in the first env, 1 and 2 in the second). The values are
+        returned the same way.
 
         A write keeps the last occurrence of an index given several times and its values, which is the state writing
         them in turn leaves (see 'drop_repeated_index'): in a row of indices per env, an earlier occurrence becomes -1,
@@ -629,9 +630,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx) if batched else self._envs_idx[:0]
+        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
-        if batched and batched_idx and np.ndim(inputs_idx) == 2:
+        if is_batched and is_idx_batched and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
             inputs_idx_t = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_t), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
@@ -648,7 +649,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), 1, input_size)
             return values, inputs_idx_t, envs_idx_t
 
-        if n_envs == 0 or not batched:
+        if n_envs == 0 or not is_batched:
             values, (inputs_idx_t,) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
@@ -671,10 +672,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             if is_overwrite:
                 envs_idx_t, (values,) = drop_repeated_index(envs_idx, envs_idx_t, (values,), axis=0, max_size=n_envs)
         if is_overwrite:
-            axis = 1 if n_envs > 0 and batched else 0
+            axis = 1 if n_envs > 0 and is_batched else 0
             inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), axis, input_size)
 
-        if batched_idx:
+        if is_idx_batched:
             inputs_idx_t = inputs_idx_t.expand(len(envs_idx_t), -1).contiguous()
             if values is not None and n_envs == 0:
                 values = values[None]
@@ -868,8 +869,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             envs_idx,
             element_shape,
             dtype=dtype,
-            batched=is_batched,
-            batched_idx=is_batched,
+            is_batched=is_batched,
+            is_idx_batched=is_batched,
         )
         if is_batched:
             kernel_set_values(idx, envs_idx, values, data)

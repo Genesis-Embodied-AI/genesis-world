@@ -2093,7 +2093,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             "links_idx",
             envs_idx,
             element_shape=shape,
-            batched=self._options.batch_links_info,
+            is_batched=self._options.batch_links_info,
             skip_allocation=True,
         )
         if links_idx_ is not None:
@@ -2316,7 +2316,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # Sanitize input arguments
         sol_params, inputs_idx, envs_idx = self._sanitize_io_variables(
-            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), batched=is_batched, skip_allocation=True
+            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), is_batched=is_batched, skip_allocation=True
         )
         # Geom values resolve an unspecified time constant to the default, then defer the floor to contact
         # assembly, which floors the mixed pair value (see func_set_contact), mirroring the build-time
@@ -2376,7 +2376,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.n_dofs,
                 "dofs_idx",
                 envs_idx,
-                batched=self._options.batch_dofs_info,
+                is_batched=self._options.batch_dofs_info,
                 skip_allocation=True,
             )
             if self.n_envs == 0 and self._options.batch_dofs_info:
@@ -3125,21 +3125,21 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     @mutates
     def set_geoms_friction(self, friction, geoms_idx=None):
         friction, geoms_idx, _ = self._sanitize_io_variables(
-            friction, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
+            friction, geoms_idx, self.n_geoms, "geoms_idx", is_batched=False, skip_allocation=True
         )
         kernel_set_geoms_friction(geoms_idx, friction, self.dyn_info, self.rigid_config)
 
     @mutates
     def set_geoms_friction_torsional(self, friction_torsional, geoms_idx=None):
         friction_torsional, geoms_idx, _ = self._sanitize_io_variables(
-            friction_torsional, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
+            friction_torsional, geoms_idx, self.n_geoms, "geoms_idx", is_batched=False, skip_allocation=True
         )
         kernel_set_geoms_friction_torsional(geoms_idx, friction_torsional, self.dyn_info, self.rigid_config)
 
     @mutates
     def set_geoms_friction_rolling(self, friction_rolling, geoms_idx=None):
         friction_rolling, geoms_idx, _ = self._sanitize_io_variables(
-            friction_rolling, geoms_idx, self.n_geoms, "geoms_idx", envs_idx=None, batched=False, skip_allocation=True
+            friction_rolling, geoms_idx, self.n_geoms, "geoms_idx", is_batched=False, skip_allocation=True
         )
         kernel_set_geoms_friction_rolling(geoms_idx, friction_rolling, self.dyn_info, self.rigid_config)
 

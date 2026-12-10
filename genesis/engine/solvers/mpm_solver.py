@@ -649,7 +649,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             The number of muscle groups. Defaults to 1.
         """
         actus, particles_idx, envs_idx = self._sanitize_io_variables(
-            actus, particles_idx, self.n_particles, "particles_idx", envs_idx, (n_groups,), batched_idx=True
+            actus, particles_idx, self.n_particles, "particles_idx", envs_idx, (n_groups,), is_idx_batched=True
         )
         kernel_set_actu(
             particles_idx, envs_idx, actus, self.mpm_info.particles.muscle_group, self.mpm_state.particles.actu

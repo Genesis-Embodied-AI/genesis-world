@@ -466,7 +466,7 @@ class PBDSolver(ParticleSolver):
             The indices of the environments to set. If None, all environments will be considered. Defaults to None.
         """
         _, particles_idx, envs_idx = self._sanitize_io_variables(
-            None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
+            None, particles_idx, self.n_particles, "particles_idx", envs_idx, is_idx_batched=True, skip_allocation=True
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=False, pbd_state=self.pbd_state)
 
@@ -484,7 +484,7 @@ class PBDSolver(ParticleSolver):
         particles_idx, envs_idx : see 'fix_particles'.
         """
         _, particles_idx, envs_idx = self._sanitize_io_variables(
-            None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
+            None, particles_idx, self.n_particles, "particles_idx", envs_idx, is_idx_batched=True, skip_allocation=True
         )
         self._sim.coupler.attach_pbd_particles_to_link(particles_idx, envs_idx, link_idx)
 
@@ -493,7 +493,7 @@ class PBDSolver(ParticleSolver):
     def release_particles(self, particles_idx=None, envs_idx=None):
         """Release some particles fixed in place or to a rigid link, which move freely again (see 'fix_particles')."""
         _, particles_idx, envs_idx = self._sanitize_io_variables(
-            None, particles_idx, self.n_particles, "particles_idx", envs_idx, batched_idx=True, skip_allocation=True
+            None, particles_idx, self.n_particles, "particles_idx", envs_idx, is_idx_batched=True, skip_allocation=True
         )
         kernel_set_particles_free(particles_idx, envs_idx, is_free=True, pbd_state=self.pbd_state)
         self._sim.coupler.detach_pbd_particles(particles_idx, envs_idx)
