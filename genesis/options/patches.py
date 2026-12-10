@@ -105,11 +105,11 @@ class Particle(_FrozenOptions):
         (see ``MPMEntity.set_particle_constraints``). A stiffer spring holds the skin closer to the link, a softer one
         lets it lag and sway behind the link as it moves. A skin much heavier than its links makes a stiff spring
         unstable, since the links then take a reaction larger than they can follow within a substep: lower the stiffness
-        or the substep size if the rigid entity blows up. Default is 1e3.
+        or the substep size if the rigid entity blows up. Default is 2e2.
     """
 
     attached_link: Annotated[indices.Link | None, BeforeValidator(indices._coerce_links)] = None
-    stiffness: PositiveFloat = 1e3
+    stiffness: PositiveFloat = 2e2
 
 
 def resolve_patch_positions(patch: "Patch", parts_data: np.ndarray, *match_args: Any) -> np.ndarray:

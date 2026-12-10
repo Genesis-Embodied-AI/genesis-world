@@ -52,13 +52,10 @@ def main():
         opacity=0.5,
     )
 
-    # A round soft belly around the trunk, each particle attached to the trunk link nearest to it
+    # A thick soft belly, a shell around the trunk, each particle attached to the trunk link nearest to it
     trunk_links = [robot.get_link(name) for name in ("torso", "waist_lower", "pelvis")]
     belly_spec = gs.entities.MPM(
-        morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 1.03),
-            radius=0.33,
-        ),
+        morph=link_shell(trunk_links, thickness=0.12),
         material=skin_material,
         surface=skin_surface,
     )

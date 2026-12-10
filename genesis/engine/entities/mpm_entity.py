@@ -339,7 +339,7 @@ class MPMEntity(ParticleEntity):
         return mask
 
     @gs.assert_built
-    def set_particle_constraints(self, particles_mask, link_idx, stiffness, *, enable_two_way_coupling=False):
+    def set_particle_constraints(self, particles_mask, link_idx, stiffness):
         """
         Attach some particles to a rigid link with critically damped springs.
 
@@ -353,20 +353,11 @@ class MPMEntity(ParticleEntity):
             Global index of the rigid link to attach particles to.
         stiffness : float
             Spring stiffness for the constraint.
-        enable_two_way_coupling : bool, optional
-            Whether the link also takes the opposite of the spring forces, so that the particles weigh on it and drag
-            it. Otherwise the link moves the particles alone. Defaults to False.
         """
         particles_mask = broadcast_tensor(
             particles_mask, gs.tc_bool, (self._solver.n_envs_, self._n_particles), ("envs_idx", "particles_idx")
         )
-        self._solver.set_particle_constraints(
-            particles_mask,
-            link_idx,
-            stiffness,
-            particles_start=self._particle_start,
-            enable_two_way_coupling=enable_two_way_coupling,
-        )
+        self._solver.set_particle_constraints(particles_mask, link_idx, stiffness, particles_start=self._particle_start)
 
     @gs.assert_built
     def remove_particle_constraints(self, particles_mask=None):
