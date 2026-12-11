@@ -115,7 +115,7 @@ def build_ipc_scene_config(options, sim_options, dt):
 
     config["dt"] = dt
     gravity = sim_options.gravity
-    config["gravity"] = [[float(value)] for value in gravity]
+    config["gravity"] = [[float(e)] for e in gravity]
 
     # Newton solver options (only set if specified)
     _set_if_not_none(config, ["newton", "max_iter"], options.newton_max_iterations)
@@ -169,10 +169,10 @@ def _set_if_not_none(config, keys, value):
         value = int(value)
     elif isinstance(value, (float, np.floating)):
         value = float(value)
-    node = config
+    d = config
     for key in keys[:-1]:
-        node = node[key]
-    node[keys[-1]] = value
+        d = d[key]
+    d[keys[-1]] = value
 
 
 def read_ipc_geometry_metadata(geo):
@@ -224,17 +224,17 @@ def update_coupling_forces(
 
     # Relative rotation matrix
     R_rel = np.empty((*batch_shape, 3, 3), dtype=ipc_transforms.dtype)
-    for I_l in np.ndindex(batch_shape):
-        R_rel[I_l] = R_current[I_l] @ R_aim[I_l].T
+    for idx in np.ndindex(batch_shape):
+        R_rel[idx] = R_current[idx] @ R_aim[idx].T
 
     # Relative rotation in angle-axis representation
     rotvec = gu.R_to_rotvec(R_rel)
 
     # Transform inertia to world frame
-    inertia_world = np.empty((*batch_shape, 3, 3), dtype=ipc_transforms.dtype)
-    for I_l in np.ndindex(batch_shape):
-        inertia_world[I_l] = R_current[I_l] @ links_inertia_i[I_l[-1:]] @ R_current[I_l].T
+    I_world = np.empty((*batch_shape, 3, 3), dtype=ipc_transforms.dtype)
+    for idx in np.ndindex(batch_shape):
+        I_world[idx] = R_current[idx] @ links_inertia_i[idx[-1:]] @ R_current[idx].T
 
     # Torque
-    for I_l in np.ndindex(batch_shape):
-        out_torques[I_l] = rotation_strength * (inertia_world[I_l] @ rotvec[I_l])
+    for idx in np.ndindex(batch_shape):
+        out_torques[idx] = rotation_strength * (I_world[idx] @ rotvec[idx])

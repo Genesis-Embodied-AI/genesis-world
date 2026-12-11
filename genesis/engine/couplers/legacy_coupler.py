@@ -310,12 +310,12 @@ def split_triangles(tris_verts_pos: np.ndarray, size: float) -> tuple[np.ndarray
         i_corner1 = parts_edges_len[is_split].argmax(axis=-1)
         i_corner2, i_corner3 = (i_corner1 + 1) % 3, (i_corner1 + 2) % 3
         bary = parts_bary[is_split]
-        parts_idx = np.arange(len(bary))
-        bary_mid = 0.5 * (bary[parts_idx, i_corner1] + bary[parts_idx, i_corner2])
+        idx = np.arange(len(bary))
+        mid = 0.5 * (bary[idx, i_corner1] + bary[idx, i_corner2])
         parts_bary = np.concatenate(
             [
-                np.stack([bary[parts_idx, i_corner1], bary_mid, bary[parts_idx, i_corner3]], 1),
-                np.stack([bary_mid, bary[parts_idx, i_corner2], bary[parts_idx, i_corner3]], 1),
+                np.stack([bary[idx, i_corner1], mid, bary[idx, i_corner3]], 1),
+                np.stack([mid, bary[idx, i_corner2], bary[idx, i_corner3]], 1),
             ]
         )
         parts_tri_idx = np.tile(parts_tri_idx[is_split], 2)
@@ -332,27 +332,24 @@ def clip_triangles(tris_verts_pos: np.ndarray, tris_verts_dist: np.ndarray) -> n
     triangles making up the clipped parts, wound as the triangle they come from.
     """
     is_in = tris_verts_dist < 0.0
-    n_verts_in = np.count_nonzero(is_in, axis=-1)
+    n_in = np.count_nonzero(is_in, axis=-1)
     # The vertices turn so that the first one lies alone on its side of the plane
-    vert_first = np.where(n_verts_in == 1, is_in.argmax(axis=-1), (~is_in).argmax(axis=-1))
+    vert_first = np.where(n_in == 1, is_in.argmax(axis=-1), (~is_in).argmax(axis=-1))
     verts_order = (vert_first[:, None] + np.arange(3)) % 3
     verts_dist = np.take_along_axis(tris_verts_dist, verts_order, axis=-1)
     verts_pos = np.take_along_axis(tris_verts_pos, verts_order[..., None], axis=-2)
     # The points where the edges from the first vertex cross the plane, on the triangles that it cuts
-    is_cut = (n_verts_in == 1) | (n_verts_in == 2)
+    is_cut = (n_in == 1) | (n_in == 2)
     dists_diff = verts_dist[:, :1] - verts_dist[:, 1:]
     edges_param = np.divide(verts_dist[:, :1], dists_diff, out=np.zeros_like(dists_diff), where=is_cut[:, None])
     cross_pos = verts_pos[:, :1] + edges_param[..., None] * (verts_pos[:, 1:] - verts_pos[:, :1])
     # A triangle with two vertices inside keeps a quad, split in two triangles, the second one being empty when its
     # first vertex lies on the plane
     clipped_parts = (
-        (n_verts_in == 3, verts_pos),
-        (n_verts_in == 1, np.stack([verts_pos[:, 0], cross_pos[:, 0], cross_pos[:, 1]], axis=1)),
-        (n_verts_in == 2, np.stack([cross_pos[:, 0], verts_pos[:, 1], verts_pos[:, 2]], axis=1)),
-        (
-            (n_verts_in == 2) & (verts_dist[:, 0] > 0.0),
-            np.stack([cross_pos[:, 0], verts_pos[:, 2], cross_pos[:, 1]], axis=1),
-        ),
+        (n_in == 3, verts_pos),
+        (n_in == 1, np.stack([verts_pos[:, 0], cross_pos[:, 0], cross_pos[:, 1]], axis=1)),
+        (n_in == 2, np.stack([cross_pos[:, 0], verts_pos[:, 1], verts_pos[:, 2]], axis=1)),
+        ((n_in == 2) & (verts_dist[:, 0] > 0.0), np.stack([cross_pos[:, 0], verts_pos[:, 2], cross_pos[:, 1]], axis=1)),
     )
     return np.concatenate([parts_verts_pos[is_kept] for is_kept, parts_verts_pos in clipped_parts])
 
@@ -416,7 +413,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             return []
         # A plane bounds the liquid where the domain extends beyond it by more than the support radius. Otherwise, the
         # walls of the domain already bound the liquid there.
-        domain_corners_pos = np.stack(
+        domain_corners = np.stack(
             np.meshgrid(*zip(self.sph_solver.boundary_lower, self.sph_solver.boundary_upper), indexing="ij"), axis=-1
         ).reshape(-1, 3)
         rigid_sph_geoms = []
@@ -431,7 +428,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     np.asarray(entity.morph.quat),
                 )
                 normal = gu.transform_by_quat(np.asarray(entity.morph.normal), plane_quat)
-                corners_dist = (domain_corners_pos - plane_pos) @ normal
+                corners_dist = (domain_corners - plane_pos) @ normal
                 is_plane_beyond_domain = corners_dist.min() > -self.sph_solver.support_radius
             for link in entity.links:
                 for geom in link.geoms:
@@ -576,54 +573,56 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         # func_boundary_source_segment), the triangles too large for 16 x 16 segments being halved down to it first.
         # Each part of a triangle is registered in every cell of the grid of its geom that its box overlaps, the cells
         # half as wide as the largest part, so that a part spans at most 3 cells along each axis.
-        max_splits = 16
+        n_split_max = 16
         (tris_idx,) = np.nonzero(rigid_tris_is_fixed & ~rigid_tris_is_plane)
-        parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], max_splits * particle_size)
+        parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], n_split_max * particle_size)
         fixed_tris_corners = np.einsum("nci,nij->ncj", parts_bary, rigid_tris_verts_pos[tris_idx[parts_tri_idx]])
         # The corners turn so that the first one faces the shortest edge, the winding kept
         tris_edges_len = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
         corners_order = (tris_edges_len.argmin(axis=-1)[:, None] + 2 + np.arange(3)) % 3
         fixed_tris_corners = np.take_along_axis(fixed_tris_corners, corners_order[..., None], axis=1)
         tris_edges_len = np.linalg.norm(fixed_tris_corners - np.roll(fixed_tris_corners, -1, axis=1), axis=-1)
-        tris_n_splits = np.clip(np.ceil(tris_edges_len.max(axis=-1) / particle_size), 1, max_splits).astype(gs.np_int)
+        n_regular = np.clip(np.ceil(tris_edges_len.max(axis=-1) / particle_size), 1, n_split_max).astype(gs.np_int)
         # The longest edge of the parts of each fan: along the rays, across them, and the diagonals of the cells beyond
-        # the first part along the rays, the longest at the extreme cells
-        fans_n_along, fans_n_across = [
+        # the first row, the longest at the extreme cells
+        fan_n_along, fan_n_across = [
             n.reshape(-1)
-            for n in np.meshgrid(np.arange(1, max_splits + 1), np.arange(1, max_splits + 1), indexing="ij")
+            for n in np.meshgrid(np.arange(1, n_split_max + 1), np.arange(1, n_split_max + 1), indexing="ij")
         ]
-        fixed_tris_split = 256 * tris_n_splits
-        # A fan holds at least as many parts across as its opposite edge needs, times twice as many parts along as its
-        # rays need, so that only the triangles whose regular grid holds more parts look for a fan, the thin ones
-        tris_n_fan_parts_min = np.ceil(tris_edges_len[:, 1] / particle_size) * (
+        fixed_tris_split = 256 * n_regular
+        # A fan holds at least as many parts across as its opposite edge needs, times twice as many rows as its rays
+        # need, so that only the triangles whose regular grid holds more parts look for a fan, the thin ones
+        fan_n_parts_min = np.ceil(tris_edges_len[:, 1] / particle_size) * (
             2 * np.ceil(np.maximum(tris_edges_len[:, 0], tris_edges_len[:, 2]) / particle_size) - 1
         )
-        (tris_thin_idx,) = np.nonzero(tris_n_fan_parts_min < tris_n_splits**2)
+        (tris_thin_idx,) = np.nonzero(fan_n_parts_min < n_regular**2)
         for chunk in np.array_split(tris_thin_idx, max(1, len(tris_thin_idx) // 16384)):
             corners = fixed_tris_corners[chunk, None]
-            ray_1, edge_opposite = corners[..., 1, :] - corners[..., 0, :], corners[..., 2, :] - corners[..., 1, :]
+            ray_0, opposite = corners[..., 1, :] - corners[..., 0, :], corners[..., 2, :] - corners[..., 1, :]
             parts_edge_max = np.maximum(
-                np.maximum(tris_edges_len[chunk, None, 0], tris_edges_len[chunk, None, 2]) / fans_n_along,
-                tris_edges_len[chunk, None, 1] / fans_n_across,
+                np.maximum(tris_edges_len[chunk, None, 0], tris_edges_len[chunk, None, 2]) / fan_n_along,
+                tris_edges_len[chunk, None, 1] / fan_n_across,
             )
-            for s_end in (2.0 / fans_n_along, np.ones(len(fans_n_along))):
-                for t_start in (np.zeros(len(fans_n_across)), 1.0 - 1.0 / fans_n_across):
-                    diagonal = (ray_1 + t_start[..., None] * edge_opposite) / fans_n_along[..., None] + (
-                        s_end[..., None] / fans_n_across[..., None]
-                    ) * edge_opposite
-                    fans_has_diagonals = fans_n_along > 1
+            for s_end in (2.0 / fan_n_along, np.ones(len(fan_n_along))):
+                for t_start in (np.zeros(len(fan_n_across)), 1.0 - 1.0 / fan_n_across):
+                    diagonal = (ray_0 + t_start[..., None] * opposite) / fan_n_along[..., None] + (
+                        s_end[..., None] / fan_n_across[..., None]
+                    ) * opposite
+                    is_beyond_first_row = fan_n_along > 1
                     parts_edge_max = np.where(
-                        fans_has_diagonals,
+                        is_beyond_first_row,
                         np.maximum(parts_edge_max, np.linalg.norm(diagonal, axis=-1)),
                         parts_edge_max,
                     )
-            fans_n_parts = np.where(
-                parts_edge_max <= particle_size * (1.0 + 1e-6), fans_n_across * (2 * fans_n_along - 1), np.inf
+            fan_n_parts = np.where(
+                parts_edge_max <= particle_size * (1.0 + 1e-6),
+                fan_n_across * (2 * fan_n_along - 1),
+                np.inf,
             )
-            i_fan = fans_n_parts.argmin(axis=-1)
-            is_fan = fans_n_parts[np.arange(len(chunk)), i_fan] < tris_n_splits[chunk] ** 2
+            i_fan = fan_n_parts.argmin(axis=-1)
+            is_fan = fan_n_parts[np.arange(len(chunk)), i_fan] < n_regular[chunk] ** 2
             fixed_tris_split[chunk] = np.where(
-                is_fan, 65536 + 256 * fans_n_along[i_fan] + fans_n_across[i_fan], 256 * tris_n_splits[chunk]
+                is_fan, 65536 + 256 * fan_n_along[i_fan] + fan_n_across[i_fan], 256 * n_regular[chunk]
             )
         # The regular grid takes its coordinates along the edges from the corner facing the longest edge instead, at
         # the widest angle, whose grid cells are the least skewed, so that the window of the segments within the reach
@@ -638,7 +637,7 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             rigid_tris_geom_idx[tris_idx[parts_tri_idx]], return_inverse=True
         )
         fixed_tris_fixed_geom_idx = fixed_tris_fixed_geom_idx.reshape(-1)
-        fixed_cell_size = 0.5 * max_splits * particle_size
+        fixed_cell_size = 0.5 * n_split_max * particle_size
         fixed_geoms_grid_lower = np.full((len(fixed_geoms_idx), 3), np.inf)
         fixed_geoms_grid_upper = np.full((len(fixed_geoms_idx), 3), -np.inf)
         np.minimum.at(fixed_geoms_grid_lower, fixed_tris_fixed_geom_idx, fixed_tris_corners.min(axis=1))
@@ -660,13 +659,13 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         tris_grid_res = fixed_geoms_grid_res[fixed_tris_fixed_geom_idx]
         tris_cell_lo = np.floor((fixed_tris_corners.min(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int)
         tris_cell_hi = np.minimum(
-            np.floor((fixed_tris_corners.max(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int) + 1,
-            tris_grid_res,
+            np.floor((fixed_tris_corners.max(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int),
+            tris_grid_res - 1,
         )
         regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_reg_parts = [], [], []
         for offset in np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), axis=-1).reshape(-1, 3):
             regs_cell = tris_cell_lo + offset
-            (regs_tri_idx,) = np.nonzero((regs_cell < tris_cell_hi).all(axis=-1))
+            (regs_tri_idx,) = np.nonzero((regs_cell <= tris_cell_hi).all(axis=-1))
             regs_cell = regs_cell[regs_tri_idx]
             regs_grid_res = tris_grid_res[regs_tri_idx]
             regs_grid_idx_xy = regs_cell[:, 0] * regs_grid_res[:, 1] + regs_cell[:, 1]
@@ -776,20 +775,26 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     )
                 ]
                 plane_tris_verts_pos = np.stack(
-                    [np.broadcast_to(polygon_pos[0], (len(polygon_pos) - 2, 3)), polygon_pos[1:-1], polygon_pos[2:]],
+                    [
+                        np.broadcast_to(polygon_pos[0], (len(polygon_pos) - 2, 3)),
+                        polygon_pos[1:-1],
+                        polygon_pos[2:],
+                    ],
                     axis=1,
                 )
                 faces_tris_verts_pos = clip_triangles(
                     domain_faces_verts_pos, (domain_faces_verts_pos - geom_pos) @ normal
                 )
                 faces_tris_verts_pos = clip_triangles(
-                    faces_tris_verts_pos, -self.sph_solver.support_radius - (faces_tris_verts_pos - geom_pos) @ normal
+                    faces_tris_verts_pos,
+                    -self.sph_solver.support_radius - (faces_tris_verts_pos - geom_pos) @ normal,
                 )
                 tris_verts_pos = np.concatenate([plane_tris_verts_pos, faces_tris_verts_pos])
-                plane_parts_tri_idx, plane_parts_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
-                segments_corners = plane_parts_bary @ tris_verts_pos[plane_parts_tri_idx]
-                segments_corners_parts.append(gu.inv_transform_by_trans_quat(segments_corners, geom_pos, geom_quat))
-                segments_geom_idx_parts.append(np.full(len(plane_parts_tri_idx), geom.idx, dtype=gs.np_int))
+                tri_idx, corners_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
+                segments_corners_parts.append(
+                    gu.inv_transform_by_trans_quat(corners_bary @ tris_verts_pos[tri_idx], geom_pos, geom_quat)
+                )
+                segments_geom_idx_parts.append(np.full(len(tri_idx), geom.idx, dtype=gs.np_int))
         rigid_segments_geom_idx = np.concatenate(segments_geom_idx_parts)
         rigid_segments_corners = np.concatenate(segments_corners_parts)
         has_rigid_sph, has_fixed_rigid_sph = len(rigid_segments_geom_idx) > 0, len(fixed_geoms_idx) > 0
@@ -932,20 +937,18 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             (gs.GEOM_TYPE.TERRAIN, gs.GEOM_TYPE.PLANE),
         )
         particles_pos = qd_to_numpy(self.sph_solver.sph_state.particles.pos, transpose=True)[0]
-        particles_is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
+        is_inside = np.zeros((len(particles_pos), self.n_envs_), dtype=bool)
         # The variants of a heterogeneous entity may start at other poses in the environments where they are active, so
         # each group of environments takes the poses of its first one
-        envs_geoms_pos = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
-        envs_geoms_quat = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
-        groups_tris_is_active, envs_tris_group = np.unique(
-            geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True
-        )
-        for i_group, tris_is_active_group in enumerate(groups_tris_is_active):
-            i_b = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
+        geoms_pos_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.pos, transpose=True)
+        geoms_quat_envs = qd_to_numpy(self.rigid_solver.dyn_state.geoms.quat, transpose=True)
+        tris_is_active, envs_tris_group = np.unique(geoms_is_active[rigid_tris_geom_idx].T, axis=0, return_inverse=True)
+        for i_group, tris_is_active_group in enumerate(tris_is_active):
+            i_env = np.flatnonzero(envs_tris_group.reshape(-1) == i_group)[0]
             group_tris_verts_pos_world = gu.transform_by_trans_quat(
                 rigid_tris_verts_pos,
-                envs_geoms_pos[i_b, rigid_tris_geom_idx, None],
-                envs_geoms_quat[i_b, rigid_tris_geom_idx, None],
+                geoms_pos_envs[i_env, rigid_tris_geom_idx, None],
+                geoms_quat_envs[i_env, rigid_tris_geom_idx, None],
             )
             tris_verts_pos = np.concatenate(
                 [fem_tris_verts_pos, group_tris_verts_pos_world[tris_is_active_group & rigid_tris_is_closed]]
@@ -958,21 +961,21 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                 np.arange(tris_verts_pos.size // 3, dtype=np.int64).reshape((-1, 3)),
                 sign_type=igl.SIGNED_DISTANCE_TYPE_FAST_WINDING_NUMBER,
             )
-            particles_is_inside[:, envs_tris_group.reshape(-1) == i_group] = (
+            is_inside[:, envs_tris_group.reshape(-1) == i_group] = (
                 particles_dist < 0.5 * self.sph_solver.particle_size
             )[:, None]
         for entity in self.sph_solver.entities:
-            n_particles_inside = np.count_nonzero(
-                particles_is_inside[entity.particle_start : entity.particle_start + entity.n_particles], axis=0
+            n_inside = np.count_nonzero(
+                is_inside[entity.particle_start : entity.particle_start + entity.n_particles], axis=0
             ).max()
-            if n_particles_inside > 0:
+            if n_inside > 0:
                 gs.logger.warning(
-                    f"{n_particles_inside} particles of the SPH entity {entity.uid} lie inside rigid geoms or FEM "
+                    f"{n_inside} particles of the SPH entity {entity.uid} lie inside rigid geoms or FEM "
                     "entities coupled with the liquid, which displace them: they are removed, a volume of "
-                    f"{n_particles_inside * self.sph_solver.particle_volume:.3g} m^3."
+                    f"{n_inside * self.sph_solver.particle_volume:.3g} m^3."
                 )
-        if particles_is_inside.any():
-            particles_is_active = tensor_to_array(self.sph_solver.get_particles_active()) & ~particles_is_inside.T
+        if is_inside.any():
+            particles_is_active = tensor_to_array(self.sph_solver.get_particles_active()) & ~is_inside.T
             self.sph_solver.set_particles_active(particles_is_active if self.n_envs > 0 else particles_is_active[0])
         return has_rigid_sph, has_fixed_rigid_sph
 

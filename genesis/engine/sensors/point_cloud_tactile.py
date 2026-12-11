@@ -986,8 +986,8 @@ def _precompute_hydroshear_dilate_kernel_fft(
     vv, uu = torch.meshgrid(
         (iv - fft_n[0] // 2) * grid_spacing[1], (iu - fft_n[1] // 2) * grid_spacing[0], indexing="ij"
     )
-    r_sq = uu * uu + vv * vv
-    g = torch.exp(torch.tensor(-lambda_d, dtype=dtype, device=device) * r_sq)
+    r2 = uu * uu + vv * vv
+    g = torch.exp(torch.tensor(-lambda_d, dtype=dtype, device=device) * r2)
     if compressibility >= 1.0:
         k = torch.stack((uu * g, vv * g, g), dim=0)
         return torch.fft.rfft2(torch.fft.ifftshift(k, dim=(-2, -1)))
@@ -1010,7 +1010,7 @@ def _precompute_hydroshear_dilate_kernel_fft(
         gv_hat = gv_hat.to(cdtype)
     else:
         eps_reg = dilation_reg if dilation_reg > 0.0 else 0.5 * (grid_spacing[0] + grid_spacing[1])
-        inv = 1.0 / (r_sq + eps_reg * eps_reg)
+        inv = 1.0 / (r2 + eps_reg * eps_reg)
         sp = torch.fft.rfft2(torch.fft.ifftshift(torch.stack((uu * inv, vv * inv), dim=0), dim=(-2, -1)))
         gu_hat, gv_hat = sp[0], sp[1]
         norm_i = 1.0 / (2.0 * eps_reg)  # peak of r/(r^2+eps^2) at r=eps_reg

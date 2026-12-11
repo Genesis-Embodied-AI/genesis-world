@@ -39,11 +39,11 @@ if TYPE_CHECKING:
 try:
     import uipc
 
-    IS_UIPC_AVAILABLE = True
+    UIPC_AVAILABLE = True
 except ImportError:
-    IS_UIPC_AVAILABLE = False
+    UIPC_AVAILABLE = False
 
-if TYPE_CHECKING or IS_UIPC_AVAILABLE:
+if TYPE_CHECKING or UIPC_AVAILABLE:
     import polyscope as ps
     from uipc.backend import SceneVisitor
     from uipc.constitution import (
@@ -153,7 +153,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             IPC configuration options
         """
         # Check if uipc is available
-        if not IS_UIPC_AVAILABLE:
+        if not UIPC_AVAILABLE:
             raise ImportError(
                 "Python module 'uipc' is required by IPCCoupler but is not installed. Please install it via "
                 "`pip install pyuipc`."
@@ -233,8 +233,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self.ipc_coupler_state = IPCCouplerState(sizes=dict(envs=self.n_envs_))
         self.build_errno(self.n_envs_)
         self.register_errors(self.ipc_coupler_state.errno, {})
-        # IPC coupler builds a single IPC scene shared across all envs, so it requires identical geometry topology
-        # (links, joints, geoms) across environments. Batched info options allow per-env topology which is incompatible.
+        # IPC coupler builds a single IPC scene shared across all envs, so it requires
+        # identical geometry topology (links, joints, geoms) across environments.
+        # Batched info options allow per-env topology which is incompatible.
         if self.rigid_solver.is_active:
             rigid_options = cast(RigidOptions, self.rigid_solver.options)
             if rigid_options.batch_links_info or rigid_options.batch_dofs_info or rigid_options.batch_joints_info:
@@ -336,11 +337,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 gs.logger.debug(f"Rigid entity {i_e}: IPC collision disabled for all links")
             elif entity.material.coup_collision_links is not None:
                 # Positive filter: only named links get collision, others disabled
-                link_names_allowed = set(entity.material.coup_collision_links)
+                allowed = set(entity.material.coup_collision_links)
                 self._coupling_collision_settings[entity] = {
-                    link: False for link in entity.links if link.name not in link_names_allowed
+                    link: False for link in entity.links if link.name not in allowed
                 }
-                gs.logger.debug(f"Rigid entity {i_e}: IPC collision limited to {link_names_allowed}")
+                gs.logger.debug(f"Rigid entity {i_e}: IPC collision limited to {allowed}")
 
         # Categorize entities by coupling type
         for entity, coup_type in self._coup_type_by_entity.items():
@@ -579,11 +580,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 rigid_link_geo = meshes[0] if len(meshes) == 1 else uipc.geometry.merge(meshes)
                 uipc.geometry.label_surface(rigid_link_geo)
 
-                link_transform = gu.trans_quat_to_T(
-                    links_pos[env_idx, target_link.idx], links_quat[env_idx, target_link.idx]
-                )
+                link_T = gu.trans_quat_to_T(links_pos[env_idx, target_link.idx], links_quat[env_idx, target_link.idx])
                 trans_view = uipc.view(rigid_link_geo.transforms())
-                trans_view[0] = link_transform
+                trans_view[0] = link_T
 
                 # ---- Determine coupling behavior ----
                 is_ipc_only = entity_coup_type == COUPLING_TYPE.IPC_ONLY
@@ -651,7 +650,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 # For external_articulation, store reference DOF for articulation constraint sync
                 if entity_coup_type == COUPLING_TYPE.EXTERNAL_ARTICULATION and self.options.enable_rigid_dofs_sync:
                     ref_dof_prev_attr = rigid_link_geo.instances().create("ref_dof_prev", uipc.Vector12.Zero())
-                    uipc.view(ref_dof_prev_attr)[:] = uipc.geometry.affine_body.transform_to_q(link_transform)
+                    uipc.view(ref_dof_prev_attr)[:] = uipc.geometry.affine_body.transform_to_q(link_T)
 
                 # set metadata attributes
                 meta_attrs = rigid_link_geo.meta()
@@ -698,10 +697,10 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     continue
                 elif joint.type == gs.constants.JOINT_TYPE.REVOLUTE:
                     joint_constitution = AffineBodyRevoluteJoint
-                    is_verts_reversed = True
+                    reverse_verts = True
                 elif joint.type == gs.constants.JOINT_TYPE.PRISMATIC:
                     joint_constitution = AffineBodyPrismaticJoint
-                    is_verts_reversed = False
+                    reverse_verts = False
                 else:
                     gs.raise_exception(f"Unsupported joint type: {joint.type}")
 
@@ -712,19 +711,19 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     gs.raise_exception(
                         "Rigid link has no collision geometry. Coupling type 'external_articulation' is not supported."
                     )
-                joints.append((joint, joint_constitution, is_verts_reversed, parent_link, child_link))
+                joints.append((joint, joint_constitution, reverse_verts, parent_link, child_link))
 
             # ---- Create joint geometries per environment ----
             articulation_geo_slots: list[GeometrySlot] = []
             for env_idx in range(self.n_envs_):
                 joint_geo_slots: list[GeometrySlot] = []
-                for joint, joint_constitution, is_verts_reversed, parent_link, child_link in joints:
+                for joint, joint_constitution, reverse_verts, parent_link, child_link in joints:
                     joint_axis = joints_xaxis[env_idx, joint.idx]
                     joint_pos = joints_xanchor[env_idx, joint.idx]
 
-                    pos_1 = joint_pos - 0.5 * joint_axis
-                    pos_2 = joint_pos + 0.5 * joint_axis
-                    vertices = np.array([pos_2, pos_1] if is_verts_reversed else [pos_1, pos_2], dtype=np.float64)
+                    v1 = joint_pos - 0.5 * joint_axis
+                    v2 = joint_pos + 0.5 * joint_axis
+                    vertices = np.array([v2, v1] if reverse_verts else [v1, v2], dtype=np.float64)
                     edges = np.array([[0, 1]], dtype=np.int32)
                     joint_geo = uipc.geometry.linemesh(vertices, edges)
                     if self.n_envs > 0:
@@ -753,8 +752,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
             # Store articulation data
             self._articulation_data_by_entity[entity] = ArticulatedEntityData(
-                joints_child_link=[joint.link for joint, *_ in joints],
-                joints_q_idx_local=[joint.qs_idx_local[0] for joint, *_ in joints],
+                joints_child_link=[j.link for j, *_ in joints],
+                joints_q_idx_local=[j.qs_idx_local[0] for j, *_ in joints],
                 articulation_slots=articulation_geo_slots,
                 ref_dof_prev=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
                 qpos_stored=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
@@ -774,8 +773,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
     def _register_contact_pairs(self) -> None:
         """Register pairwise contact models for all entity contact elements.
 
-        Friction is combined by geometric mean, resistance by harmonic mean (series spring). When an entity material
-        does not define ``contact_resistance``, ``options.contact_resistance`` is used as the per-entity fallback.
+        Friction is combined by geometric mean, resistance by harmonic mean (series spring).
+        When an entity material does not define
+        ``contact_resistance``, ``options.contact_resistance`` is used as the per-entity fallback.
         Ground pairs combine entity parameters with the plane entity's material friction.
         """
         # Collect (ContactElement, friction_mu, resistance, is_abd) for all entity contact elements
@@ -790,12 +790,12 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             contact_infos.append((elem, friction, resistance, True))
 
         # Register entity-entity pairs (upper triangle including self-pairs)
-        for i, (elem_a, friction_a, resistance_a, is_abd_a) in enumerate(contact_infos):
-            for elem_b, friction_b, resistance_b, is_abd_b in contact_infos[i:]:
-                friction_ab = geometric_mean(friction_a, friction_b)
-                resistance_ab = harmonic_mean(resistance_a, resistance_b)
-                is_enabled = not (is_abd_a and is_abd_b) or self.options.enable_rigid_rigid_contact
-                self._ipc_contact_tabular.insert(elem_a, elem_b, friction_ab, resistance_ab, is_enabled)
+        for i, (elem_i, friction_i, resistance_i, is_abd_i) in enumerate(contact_infos):
+            for elem_j, friction_j, resistance_j, is_abd_j in contact_infos[i:]:
+                friction_ij = geometric_mean(friction_i, friction_j)
+                resistance_ij = harmonic_mean(resistance_i, resistance_j)
+                enabled = not (is_abd_i and is_abd_j) or self.options.enable_rigid_rigid_contact
+                self._ipc_contact_tabular.insert(elem_i, elem_j, friction_ij, resistance_ij, enabled)
 
         # Register per-plane ground contact pairs
         for entity, ground_elem in self._ipc_ground_contacts.items():
@@ -804,8 +804,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             for elem, friction, resistance, is_abd in contact_infos:
                 friction_ground = geometric_mean(friction, plane_friction)
                 resistance_ground = harmonic_mean(resistance, plane_resistance)
-                is_enabled = not is_abd or self.options.enable_rigid_ground_contact
-                self._ipc_contact_tabular.insert(ground_elem, elem, friction_ground, resistance_ground, is_enabled)
+                enabled = not is_abd or self.options.enable_rigid_ground_contact
+                self._ipc_contact_tabular.insert(ground_elem, elem, friction_ground, resistance_ground, enabled)
             self._ipc_contact_tabular.insert(self._ipc_no_collision_contact, ground_elem, 0.0, 0.0, False)
 
         # Register no_collision pairs (always disabled)
@@ -837,11 +837,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self._abd_state_feature = cast(
             AffineBodyStateAccessorFeature, self._ipc_world.features().find(AffineBodyStateAccessorFeature)
         )
-        n_bodies = self._abd_state_feature.body_count()
+        body_count = self._abd_state_feature.body_count()
 
         # Verify the count matches IPC's ABD body count
-        if n_bodies != n_abd_links * self.n_envs_:
-            gs.raise_exception(f"ABD body count mismatch: got {n_bodies}.")
+        if body_count != n_abd_links * self.n_envs_:
+            gs.raise_exception(f"ABD body count mismatch: got {body_count}.")
 
         # Pre-allocate rigid link transform
         for link in abd_links:
@@ -990,7 +990,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             )
 
         self.rigid_solver.set_dofs_velocity(
-            envs_vel if self.n_envs > 0 else envs_vel[0], dofs_idx=slice(entity.dof_start, entity.dof_start + 6)
+            envs_vel if self.n_envs > 0 else envs_vel[0],
+            dofs_idx=slice(entity.dof_start, entity.dof_start + 6),
         )
 
     def _pre_advance_external_articulation(self):
@@ -1060,7 +1061,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             articulation_data.qpos_new[:] = articulation_data.ref_dof_prev
             articulation_data.qpos_new[..., articulation_data.joints_q_idx_local] += articulation_data.delta_theta_ipc
 
-            # Set qpos for all DOFs. For non-fixed base robots, apply base link transform from IPC.
+            # Set qpos for all DOFs.
+            # For non-fixed base robots, apply base link transform from IPC.
             qpos_new = articulation_data.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
             if not entity.base_link.is_fixed:
                 abd_entry = self._abd_data_by_link[entity.base_link]
@@ -1068,7 +1070,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     qpos_new[env_idx, :3], qpos_new[env_idx, 3:7] = gu.T_to_trans_quat(abd_entry[env_idx].transform)
 
             self.rigid_solver.set_qpos(
-                qpos_new if self.n_envs > 0 else qpos_new[0], qs_idx=slice(entity.q_start, entity.q_end)
+                qpos_new if self.n_envs > 0 else qpos_new[0],
+                qs_idx=slice(entity.q_start, entity.q_end),
             )
 
             # Set base link velocities from IPC if available
@@ -1105,7 +1108,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 envs_qpos[env_idx, :3], envs_qpos[env_idx, 3:7] = gu.T_to_trans_quat(abd_entry.transform)
 
             self.rigid_solver.set_qpos(
-                envs_qpos if self.n_envs > 0 else envs_qpos[0], qs_idx=slice(entity.q_start, entity.q_start + 7)
+                envs_qpos if self.n_envs > 0 else envs_qpos[0],
+                qs_idx=slice(entity.q_start, entity.q_start + 7),
             )
 
             # FIXME: It is currently necessary to enforce zero velocity to avoid double time integration by Rigid solver
@@ -1153,7 +1157,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         """
         Retrieve ABD transforms/affine matrices after IPC step using AffineBodyStateAccessorFeature.
 
-        O(n_bodies) instead of O(n_geometries). Also populates data arrays for force computation.
+        O(num_rigid_bodies) instead of O(total_geometries).
+        Also populates data arrays for force computation.
         """
         if self._abd_state_feature is None:
             return
@@ -1164,20 +1169,20 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         # Get all transforms at once (array view)
         trans_attr = self._abd_state_geo.instances().find(uipc.builtin.transform)
-        transforms = trans_attr.view()  # Shape: (n_bodies, 4, 4)
+        transforms = trans_attr.view()  # Shape: (num_bodies, 4, 4)
 
         # Get velocities (4x4 matrix representing transform derivative)
         vel_attr = self._abd_state_geo.instances().find(uipc.builtin.velocity)
-        velocities = vel_attr.view()  # Shape: (n_bodies, 4, 4)
+        velocities = vel_attr.view()  # Shape: (num_bodies, 4, 4)
 
         assert self._coupling_data is not None
-        for i_l_, link in enumerate(self._coupling_data.links):
+        for i_link, link in enumerate(self._coupling_data.links):
             for env_idx, abd_body_idx in enumerate(self._coupling_data.abd_body_idx_by_link[link]):
                 self._abd_data_by_link[link][env_idx].transform[:] = transforms[abd_body_idx]
                 self._abd_data_by_link[link][env_idx].velocity[:] = velocities[abd_body_idx]
 
-                self._coupling_data.ipc_transforms[env_idx, i_l_] = transforms[abd_body_idx]
-                self._coupling_data.aim_transforms[env_idx, i_l_] = self._abd_transforms_by_link[link][env_idx]
+                self._coupling_data.ipc_transforms[env_idx, i_link] = transforms[abd_body_idx]
+                self._coupling_data.aim_transforms[env_idx, i_link] = self._abd_transforms_by_link[link][env_idx]
 
     def _store_gs_rigid_states(self):
         """
@@ -1193,9 +1198,9 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         # Store qpos for all entities. It will be used by 'external_articulation' coupling mode
         assert self.rigid_solver.qpos is not None
-        qpos = qd_to_numpy(self.rigid_solver.qpos, transpose=True)
+        entities_qpos = qd_to_numpy(self.rigid_solver.qpos, transpose=True)
         for entity, articulation_data in self._articulation_data_by_entity.items():
-            articulation_data.qpos_stored[:] = qpos[..., entity.q_start : entity.q_end]
+            articulation_data.qpos_stored[:] = entities_qpos[..., entity.q_start : entity.q_end]
 
         # Store transforms for all rigid links
         links_pos = qd_to_numpy(self.rigid_solver.dyn_state.links.pos, transpose=True)

@@ -729,13 +729,11 @@ class RaycastTarget:
         first_geometry = next(geometry for geometry in geometries if geometry is not None)
         self.verts_init_pos = first_geometry.verts_ref.array
         self.faces_verts_idx = first_geometry.faces_ref.array
-        meshes_face_range = tuple(
+        faces_range = tuple(
             (0, 0) if geometry is None else (geometry.faces_ref.cols.start, geometry.faces_ref.cols.stop)
             for geometry in geometries
         )
-        self.meshes = get_meshes_trees(
-            scoped_context.owner, self.verts_init_pos, self.faces_verts_idx, meshes_face_range
-        )
+        self.meshes = get_meshes_trees(scoped_context.owner, self.verts_init_pos, self.faces_verts_idx, faces_range)
         bvh = get_bvh_data(len(batch.envs), len(geometries))
         self.bvh_state = bvh.state
         self.bvh_config = bvh.config

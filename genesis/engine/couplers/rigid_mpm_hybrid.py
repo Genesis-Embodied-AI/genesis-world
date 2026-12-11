@@ -132,9 +132,9 @@ class RigidMPMHybrid(BuildableMixin):
             entity._build()
 
         soft_parts = [entity.mpm_hybrid_part for entity in self._entities]
-        parts_n_groups = [len(part.groups_link_idx) for part in soft_parts]
-        parts_n_particles = [len(part.particles_idx) for part in soft_parts]
-        hybrid_info = RigidMPMHybridInfo(sizes=dict(groups=sum(parts_n_groups), particles=sum(parts_n_particles)))
+        groups_count = [len(part.groups_link_idx) for part in soft_parts]
+        particles_count = [len(part.particles_idx) for part in soft_parts]
+        hybrid_info = RigidMPMHybridInfo(sizes=dict(groups=sum(groups_count), particles=sum(particles_count)))
         for array, values in (
             (hybrid_info.groups_link_idx, [part.groups_link_idx for part in soft_parts]),
             (hybrid_info.groups_geom_idx, [part.groups_geom_idx for part in soft_parts]),
@@ -144,7 +144,7 @@ class RigidMPMHybrid(BuildableMixin):
             (hybrid_info.groups_soft_dv_coef, [part.groups_soft_dv_coef for part in soft_parts]),
             (hybrid_info.particles_idx, [part.particles_idx for part in soft_parts]),
             (hybrid_info.particles_init_pos, [part.particles_init_pos for part in soft_parts]),
-            (hybrid_info.particles_group_start, [np.repeat(np.cumsum([0, *parts_n_groups[:-1]]), parts_n_particles)]),
+            (hybrid_info.particles_group_start, [np.repeat(np.cumsum([0, *groups_count[:-1]]), particles_count)]),
         ):
             qd_from_torch(array, torch.from_numpy(np.concatenate(values)))
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:

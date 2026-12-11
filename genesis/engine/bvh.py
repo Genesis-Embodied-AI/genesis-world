@@ -258,15 +258,15 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
 
     # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
     # hold the chunks of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
-    n_sort_slots = 0
+    n_sort_scratch = 0
     if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
-        n_sort_slots = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
+        n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
     bvh_state = BVHState(
         sizes=dict(
             bvh_trees=n_trees,
             bvh_leaves=n_leaves,
             bvh_nodes=2 * n_leaves - 1,
-            sort_slots=n_sort_slots,
+            sort_slots=n_sort_scratch,
             sort_chunks=n_trees * max(1, bvh_config.sort_max_chunks // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
@@ -639,7 +639,7 @@ def kernel_build_bvh(bvh_state: BVHState, bvh_config: qd.template(), eps: float,
 def build_packed_bvh(
     trees_aabb_min: list[np.ndarray],
     trees_aabb_max: list[np.ndarray],
-    PackedCls: type[BVHPackedTrees] = BVHPackedTrees,
+    packed_cls: type[BVHPackedTrees] = BVHPackedTrees,
     **sizes: int,
 ) -> BVHPackedTrees:
     """Build one tree over each set of boxes, once, and pack the trees in one row.
@@ -647,12 +647,12 @@ def build_packed_bvh(
     Tree i_t spans the boxes [trees_aabb_min[i_t], trees_aabb_max[i_t]], at least one, and its leaves hold the indices
     of its boxes among the boxes of every tree in order. The trees of one leaf count are built together, each at its
     exact size. Without tree, the trees are placeholders, which no query reaches. The packed set is an instance of
-    `PackedCls`, a subclass whose other sizes `sizes` gives.
+    `packed_cls`, a subclass whose other sizes `sizes` gives.
     """
     trees_n_leaves = np.array([len(aabb_min) for aabb_min in trees_aabb_min], dtype=gs.np_int)
     n_trees, n_leaves = len(trees_n_leaves), trees_n_leaves.sum()
     if n_trees == 0:
-        return PackedCls(
+        return packed_cls(
             sizes=dict(bvh_trees=1, bvh_nodes=0, bvh_leaves=0, bvh_packed_trees=0, **sizes),
             unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root_idx, BVHPackedTrees.trees_leaf_offset): True},
         )
@@ -664,32 +664,28 @@ def build_packed_bvh(
     nodes_min = np.empty((len(nodes_left_idx), 3), dtype=gs.np_float)
     nodes_max = np.empty_like(nodes_min)
     leaves_idx = np.empty(n_leaves, dtype=gs.np_int)
-    for n_leaves_tree in np.unique(trees_n_leaves).tolist():
-        trees_idx = np.flatnonzero(trees_n_leaves == n_leaves_tree)
-        bvh_state, bvh_config = get_bvh_data(len(trees_idx), n_leaves_tree)
+    for n_tree_leaves in np.unique(trees_n_leaves).tolist():
+        trees_idx = np.flatnonzero(trees_n_leaves == n_tree_leaves)
+        bvh_state, bvh_config = get_bvh_data(len(trees_idx), n_tree_leaves)
         # The boxes come in the dtype of their source, which a device without double precision cannot copy from
         bvh_state.leaves.aabbs_min.from_numpy(np.stack([trees_aabb_min[i_t] for i_t in trees_idx], dtype=gs.np_float))
         bvh_state.leaves.aabbs_max.from_numpy(np.stack([trees_aabb_max[i_t] for i_t in trees_idx], dtype=gs.np_float))
         kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
         # The nodes and the leaves of each tree, its rows first, the children of a packed node being absolute
-        trees_nodes_left_idx = qd_to_numpy(bvh_state.tree.nodes_left_idx, transpose=True).T
-        trees_nodes_right_idx = qd_to_numpy(bvh_state.tree.nodes_right_idx, transpose=True).T
-        trees_nodes_min = qd_to_numpy(bvh_state.tree.nodes_min, transpose=True).swapaxes(0, 1)
-        trees_nodes_max = qd_to_numpy(bvh_state.tree.nodes_max, transpose=True).swapaxes(0, 1)
-        trees_leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx, transpose=True).T
-        nodes_idx = trees_root_idx[trees_idx, None] + np.arange(2 * n_leaves_tree - 1)
-        nodes_left_idx[nodes_idx] = np.where(
-            trees_nodes_left_idx >= 0, trees_nodes_left_idx + trees_root_idx[trees_idx, None], -1
+        tree_left = qd_to_numpy(bvh_state.tree.nodes_left_idx, transpose=True).T
+        tree_right = qd_to_numpy(bvh_state.tree.nodes_right_idx, transpose=True).T
+        tree_min = qd_to_numpy(bvh_state.tree.nodes_min, transpose=True).swapaxes(0, 1)
+        tree_max = qd_to_numpy(bvh_state.tree.nodes_max, transpose=True).swapaxes(0, 1)
+        tree_leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx, transpose=True).T
+        nodes_idx = trees_root_idx[trees_idx, None] + np.arange(2 * n_tree_leaves - 1)
+        nodes_left_idx[nodes_idx] = np.where(tree_left >= 0, tree_left + trees_root_idx[trees_idx, None], -1)
+        nodes_right_idx[nodes_idx] = np.where(tree_right >= 0, tree_right + trees_root_idx[trees_idx, None], -1)
+        nodes_min[nodes_idx] = tree_min
+        nodes_max[nodes_idx] = tree_max
+        leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_tree_leaves)] = (
+            tree_leaves_idx + trees_leaf_start[trees_idx, None]
         )
-        nodes_right_idx[nodes_idx] = np.where(
-            trees_nodes_right_idx >= 0, trees_nodes_right_idx + trees_root_idx[trees_idx, None], -1
-        )
-        nodes_min[nodes_idx] = trees_nodes_min
-        nodes_max[nodes_idx] = trees_nodes_max
-        leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_leaves_tree)] = (
-            trees_leaves_idx + trees_leaf_start[trees_idx, None]
-        )
-    packed_trees = PackedCls(
+    packed_trees = packed_cls(
         sizes=dict(bvh_trees=1, bvh_nodes=len(nodes_left_idx), bvh_leaves=n_leaves, bvh_packed_trees=n_trees, **sizes)
     )
     packed_trees.tree.nodes_left_idx.from_numpy(nodes_left_idx[None])
@@ -738,7 +734,7 @@ _MESHES_TREES_CACHE = OwnedCache()
 
 
 def get_meshes_trees(
-    owner: object, verts: qd.Tensor, faces: qd.Tensor, meshes_face_range: tuple[tuple[int, int], ...]
+    owner: object, verts: qd.Tensor, faces: qd.Tensor, faces_range: tuple[tuple[int, int], ...]
 ) -> PackedInstances:
     """Return the trees of the faces of meshes, in the frame of each, built once and shared by every user of the same
     meshes of an owner.
@@ -753,7 +749,7 @@ def get_meshes_trees(
         The vertices of the meshes.
     faces : qd.Tensor
         The triangles of the meshes, as indices of `verts`.
-    meshes_face_range : tuple[tuple[int, int], ...]
+    faces_range : tuple[tuple[int, int], ...]
         The range of `faces` holding the triangles of each mesh, empty for a mesh without face.
     """
 
@@ -761,15 +757,13 @@ def get_meshes_trees(
         verts_pos = qd_to_numpy(verts, transpose=True)
         faces_verts_idx = qd_to_numpy(faces, transpose=True)
         meshes_aabb_min, meshes_aabb_max = [], []
-        for i_f_start, i_f_end in meshes_face_range:
+        for i_f_start, i_f_end in faces_range:
             tris = verts_pos[faces_verts_idx[i_f_start:i_f_end]]
             meshes_aabb_min.append(tris.min(axis=1))
             meshes_aabb_max.append(tris.max(axis=1))
-        return build_packed_instances(
-            [i_f_start for i_f_start, _ in meshes_face_range], meshes_aabb_min, meshes_aabb_max
-        )
+        return build_packed_instances([i_f_start for i_f_start, _ in faces_range], meshes_aabb_min, meshes_aabb_max)
 
-    return _MESHES_TREES_CACHE.get(owner, (faces, meshes_face_range), compute)
+    return _MESHES_TREES_CACHE.get(owner, (faces, faces_range), compute)
 
 
 @qd.kernel(fastcache=True)

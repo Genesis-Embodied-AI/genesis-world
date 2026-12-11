@@ -46,14 +46,19 @@ class ArticulatedEntityData:
     delta_theta_tilde: np.ndarray
     delta_theta_ipc: np.ndarray
 
-    # Previous timestep link transforms for ref_dof_prev computation, per joint then per environment
+    # Previous timestep link transforms for ref_dof_prev computation {(joint, env_idx): transform_matrix_4x4}
     prev_links_transform: list[list[np.ndarray | None]]
 
 
 class IPCCouplingData:
     """Pre-allocated arrays for coupling force computation."""
 
-    def __init__(self, links: list["RigidLink"], abd_body_idx_by_link: dict["RigidLink", list[int]], n_envs: int):
+    def __init__(
+        self,
+        links: list["RigidLink"],
+        abd_body_idx_by_link: dict["RigidLink", list[int]],
+        n_envs: int,
+    ):
         n_links = len(links)
         assert set(abd_body_idx_by_link.keys()) == set(links)
 
