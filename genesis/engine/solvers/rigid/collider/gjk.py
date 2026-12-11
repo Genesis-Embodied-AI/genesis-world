@@ -1077,13 +1077,13 @@ def func_project_origin_to_line(v1: qd.types.vector(3), v2: qd.types.vector(3)):
     """
     Project the origin onto the line defined by the simplex vertices.
 
-    point = v2 - ((v2 * diff) / (diff * diff)) * diff
+    P = v2 - ((v2 * diff) / (diff * diff)) * diff
     """
     diff = v2 - v1
     ratio = v2.dot(diff) / diff.dot(diff)
-    point = v2 - ratio * diff
+    P = v2 - ratio * diff
 
-    return point
+    return P
 
 
 @qd.func

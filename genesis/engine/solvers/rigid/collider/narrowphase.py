@@ -1487,8 +1487,8 @@ def func_convex_hull_insert(
     n_verts_hull: int,
     point: qd.types.vector(4),
     origin: qd.types.vector(3),
+    axis_0: qd.types.vector(3),
     axis_1: qd.types.vector(3),
-    axis_2: qd.types.vector(3),
     hull: qd.template(),
     length_tol: float,
     block_dim: qd.template(),
@@ -1496,7 +1496,7 @@ def func_convex_hull_insert(
 ):
     """Add a point to a convex polygon of a plane in place, returning its number of vertices.
 
-    The polygon runs counterclockwise about 'axis_1 x axis_2' through the first 'n_verts_hull' slots of 'hull', a
+    The polygon runs counterclockwise about 'axis_0 x axis_1' through the first 'n_verts_hull' slots of 'hull', a
     buffer spread over the lanes of a block (see su.qd_lane_vector_get), points in space measured by their coordinates
     along the two axes from 'origin', each row holding the position of a point then a value it carries along. A point
     within 'length_tol' of the polygon leaves it as it is. A polygon of fewer than three vertices is a point or a
@@ -1507,33 +1507,33 @@ def func_convex_hull_insert(
     N_ROWS = qd.static(hull.n)
     n_verts_result = n_verts_hull
     point_offset = qd.Vector([point[0], point[1], point[2]]) - origin
-    point_2d = qd.Vector([axis_1.dot(point_offset), axis_2.dot(point_offset)])
-    row_1 = su.qd_lane_slot_read(hull, 0, block_dim)
-    row_2 = su.qd_lane_slot_read(hull, 1, block_dim)
-    v1 = qd.Vector([row_1[0], row_1[1], row_1[2]]) - origin
-    v2 = qd.Vector([row_2[0], row_2[1], row_2[2]]) - origin
-    v1_2d = qd.Vector([axis_1.dot(v1), axis_2.dot(v1)])
-    v2_2d = qd.Vector([axis_1.dot(v2), axis_2.dot(v2)])
+    point_2d = qd.Vector([axis_0.dot(point_offset), axis_1.dot(point_offset)])
+    row_a = su.qd_lane_slot_read(hull, 0, block_dim)
+    row_b = su.qd_lane_slot_read(hull, 1, block_dim)
+    a = qd.Vector([row_a[0], row_a[1], row_a[2]]) - origin
+    b = qd.Vector([row_b[0], row_b[1], row_b[2]]) - origin
+    a_2d = qd.Vector([axis_0.dot(a), axis_1.dot(a)])
+    b_2d = qd.Vector([axis_0.dot(b), axis_1.dot(b)])
     if n_verts_hull == 0:
         su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
         n_verts_result = 1
     elif n_verts_hull == 1:
-        if (point_2d - v1_2d).norm() > length_tol:
+        if (point_2d - a_2d).norm() > length_tol:
             su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
             n_verts_result = 2
     elif n_verts_hull == 2:
-        edge = v2_2d - v1_2d
-        cross = edge[0] * (point_2d[1] - v1_2d[1]) - edge[1] * (point_2d[0] - v1_2d[0])
+        edge = b_2d - a_2d
+        cross = edge[0] * (point_2d[1] - a_2d[1]) - edge[1] * (point_2d[0] - a_2d[0])
         if qd.abs(cross) <= length_tol * edge.norm():
             # Along the segment, the point replaces the end it lies past
-            dist_along_edge = (point_2d - v1_2d).dot(edge)
+            dist_along_edge = (point_2d - a_2d).dot(edge)
             if dist_along_edge < -length_tol * edge.norm():
                 su.qd_lane_slot_write(hull, 0, point, tid, block_dim)
             elif dist_along_edge > edge.norm_sqr() + length_tol * edge.norm():
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
         else:
             if cross < 0.0:
-                su.qd_lane_slot_write(hull, 2, row_2, tid, block_dim)
+                su.qd_lane_slot_write(hull, 2, row_b, tid, block_dim)
                 su.qd_lane_slot_write(hull, 1, point, tid, block_dim)
             else:
                 su.qd_lane_slot_write(hull, 2, point, tid, block_dim)
@@ -1548,23 +1548,23 @@ def func_convex_hull_insert(
         edges_seen = qd.u32(0)
         i_edge_farthest = max_hull_verts
         dist_farthest = -length_tol
-        for i_chunk_ in range(N_ROWS):
-            i_edge = i_chunk_ * block_dim + tid
-            row_v = su.qd_lane_local_get(hull, i_chunk_, block_dim)
+        for i_row in range(N_ROWS):
+            i_edge = i_row * block_dim + tid
+            row_v = su.qd_lane_local_get(hull, i_row, block_dim)
             row_v_next = su.qd_lane_slot_gather(hull, (i_edge + 1) % n_verts_hull, block_dim)
             is_seen = False
             if i_edge < n_verts_hull:
                 v = qd.Vector([row_v[0], row_v[1], row_v[2]]) - origin
                 v_next = qd.Vector([row_v_next[0], row_v_next[1], row_v_next[2]]) - origin
-                v_2d = qd.Vector([axis_1.dot(v), axis_2.dot(v)])
-                edge = qd.Vector([axis_1.dot(v_next), axis_2.dot(v_next)]) - v_2d
+                v_2d = qd.Vector([axis_0.dot(v), axis_1.dot(v)])
+                edge = qd.Vector([axis_0.dot(v_next), axis_1.dot(v_next)]) - v_2d
                 dist = (edge[0] * (point_2d[1] - v_2d[1]) - edge[1] * (point_2d[0] - v_2d[0])) / edge.norm()
                 is_seen = dist < length_tol
                 if dist < dist_farthest:
                     dist_farthest = dist
                     i_edge_farthest = i_edge
             if qd.static(block_dim > 1):
-                edges_seen = edges_seen | (su.qd_block_ballot(is_seen) << qd.u32(i_chunk_ * block_dim))
+                edges_seen = edges_seen | (su.qd_block_ballot(is_seen) << qd.u32(i_row * block_dim))
             elif is_seen:
                 edges_seen = edges_seen | (qd.u32(1) << qd.u32(i_edge))
         if qd.static(block_dim > 1):
@@ -1591,21 +1591,21 @@ def func_convex_hull_insert(
             # followed by the point
             n_kept = (i_edge_first - i_edge_last - 1 + 2 * n_verts_hull) % n_verts_hull + 1
             vertices = hull
-            for i_chunk_ in range(N_ROWS):
-                i_v = i_chunk_ * block_dim + tid
+            for i_row in range(N_ROWS):
+                i_v = i_row * block_dim + tid
                 row = su.qd_lane_slot_gather(vertices, (i_edge_last + 1 + i_v) % n_verts_hull, block_dim)
                 if i_v < n_kept:
-                    su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
+                    su.qd_lane_local_set(hull, i_row, row, block_dim)
             if n_kept + 1 > max_hull_verts:
                 # Each kept vertex spans an area with the vertices before and after it, the point following the last
                 # kept vertex and preceding the first one
                 i_v_dropped = max_hull_verts
                 area_min = gs.qd_float(1e30)
-                for i_chunk_ in range(N_ROWS):
-                    i_v = i_chunk_ * block_dim + tid
+                for i_row in range(N_ROWS):
+                    i_v = i_row * block_dim + tid
                     row_prev = su.qd_lane_slot_gather(hull, qd.max(i_v - 1, 0), block_dim)
                     row_next = su.qd_lane_slot_gather(hull, qd.min(i_v + 1, max_hull_verts - 1), block_dim)
-                    row_curr = su.qd_lane_local_get(hull, i_chunk_, block_dim)
+                    row_curr = su.qd_lane_local_get(hull, i_row, block_dim)
                     v_prev = point_offset
                     if i_v > 0:
                         v_prev = qd.Vector([row_prev[0], row_prev[1], row_prev[2]]) - origin
@@ -1613,7 +1613,7 @@ def func_convex_hull_insert(
                     if i_v + 1 < n_kept:
                         v_next = qd.Vector([row_next[0], row_next[1], row_next[2]]) - origin
                     v_curr = qd.Vector([row_curr[0], row_curr[1], row_curr[2]]) - origin
-                    area = qd.abs((v_curr - v_prev).cross(v_next - v_prev).dot(axis_1.cross(axis_2)))
+                    area = qd.abs((v_curr - v_prev).cross(v_next - v_prev).dot(axis_0.cross(axis_1)))
                     if i_v < n_kept and area < area_min:
                         area_min = area
                         i_v_dropped = i_v
@@ -1621,11 +1621,11 @@ def func_convex_hull_insert(
                     area_least = su.qd_block_min(area_min)
                     i_v_dropped = su.qd_block_min(qd.select(area_min <= area_least, i_v_dropped, max_hull_verts))
                 vertices = hull
-                for i_chunk_ in range(N_ROWS):
-                    i_v = i_chunk_ * block_dim + tid
+                for i_row in range(N_ROWS):
+                    i_v = i_row * block_dim + tid
                     row = su.qd_lane_slot_gather(vertices, qd.min(i_v + 1, max_hull_verts - 1), block_dim)
                     if i_v >= i_v_dropped and i_v < n_kept - 1:
-                        su.qd_lane_local_set(hull, i_chunk_, row, block_dim)
+                        su.qd_lane_local_set(hull, i_row, row, block_dim)
                 n_kept = n_kept - 1
             su.qd_lane_slot_write(hull, n_kept, point, tid, block_dim)
             n_verts_result = n_kept + 1
@@ -1661,28 +1661,28 @@ def func_convex_polygon_select(
         spread_lane = gs.qd_float(-1.0)
         i_chord_lane = n_chords
         selection_lane = qd.Vector([-1, -1, -1, -1], dt=qd.i32)
-        for i_chunk_ in range((n_chords + block_dim - 1) // block_dim):
-            i_chord = i_chunk_ * block_dim + tid
-            i_v = i_chord // n_points
-            j_v = i_chord % n_points
-            if j_v <= i_v:
-                i_v = n_points - 2 - i_v
-                j_v = n_points - 1 - j_v
+        for i_chord_ in range((n_chords + block_dim - 1) // block_dim):
+            i_chord = i_chord_ * block_dim + tid
+            i = i_chord // n_points
+            j = i_chord % n_points
+            if j <= i:
+                i = n_points - 2 - i
+                j = n_points - 1 - j
             is_chord = i_chord < n_chords
             if not is_chord:
-                i_v = 0
-                j_v = 0
-            point_i = su.qd_lane_slot_gather(points, i_v, block_dim)
-            point_j = su.qd_lane_slot_gather(points, j_v, block_dim)
+                i = 0
+                j = 0
+            point_i = su.qd_lane_slot_gather(points, i, block_dim)
+            point_j = su.qd_lane_slot_gather(points, j, block_dim)
             # For each side, the vertex keeping the center farthest inside its two edges, the farthest from the center
-            # on a tie, the vertices running from i_v to j_v on the left of the chord
+            # on a tie, the vertices running from i to j on the left of the chord
             margins = qd.Vector([-1e30, -1e30], dt=gs.qd_float)
             distances = qd.Vector([-1.0, -1.0], dt=gs.qd_float)
             vertices = qd.Vector([-1, -1], dt=qd.i32)
-            for k_v in range(n_points):
-                point_k = su.qd_lane_slot_read(points, k_v, block_dim)
-                if is_chord and k_v != i_v and k_v != j_v:
-                    is_left = i_v < k_v and k_v < j_v
+            for k in range(n_points):
+                point_k = su.qd_lane_slot_read(points, k, block_dim)
+                if is_chord and k != i and k != j:
+                    is_left = i < k and k < j
                     # The triangle runs counterclockwise from the end of the chord before the vertex
                     corner_0 = point_i if is_left else point_j
                     corner_2 = point_j if is_left else point_i
@@ -1702,7 +1702,7 @@ def func_convex_polygon_select(
                     if is_better or is_tied:
                         margins[i_side] = margin
                         distances[i_side] = distance
-                        vertices[i_side] = k_v
+                        vertices[i_side] = k
             margin = qd.min(margins[0], margins[1])
             is_valid = vertices[0] >= 0 and vertices[1] >= 0
             if i_stage == 0:
@@ -1711,10 +1711,10 @@ def func_convex_polygon_select(
             else:
                 # The spread of the vertices around the center along its least spread direction, the smallest
                 # eigenvalue of their second moment about it
-                candidate = qd.Vector([i_v, j_v, vertices[0], vertices[1]], dt=qd.i32)
+                candidate = qd.Vector([i, j, vertices[0], vertices[1]], dt=qd.i32)
                 moment = qd.Matrix.zero(gs.qd_float, 2, 2)
-                for i in qd.static(range(4)):
-                    arm = su.qd_lane_slot_gather(points, qd.max(candidate[i], 0), block_dim) - center
+                for i_v in qd.static(range(4)):
+                    arm = su.qd_lane_slot_gather(points, qd.max(candidate[i_v], 0), block_dim) - center
                     moment = moment + arm.outer_product(arm)
                 trace = moment[0, 0] + moment[1, 1]
                 determinant = moment[0, 0] * moment[1, 1] - moment[0, 1] * moment[1, 0]
@@ -1734,7 +1734,7 @@ def func_convex_polygon_select(
                 spread_max = su.qd_block_max(spread_lane)
                 i_chord_best = su.qd_block_min(qd.select(spread_lane >= spread_max, i_chord_lane, n_chords))
                 i_lane = i_chord_best % block_dim
-                selection = qd.Vector([su.qd_block_shuffle(selection_lane[i], i_lane) for i in qd.static(range(4))])
+                selection = qd.Vector([su.qd_block_shuffle(selection_lane[k], i_lane) for k in qd.static(range(4))])
     return selection
 
 
@@ -3301,17 +3301,17 @@ def func_max_area_corners(
         # Twice the area of a candidate moves by at most four times the extent of the polygon times the displacement of
         # one of its corners. Equal forces on the corners carry a geom resting on the polygon without tilting it when
         # the mean of the corners lies at the centroid of the polygon, which stands for the center of mass of the geom.
-        extent_sq = gs.qd_float(0.0)
+        extent_sqr = gs.qd_float(0.0)
         area_polygon = gs.qd_float(0.0)
         centroid = qd.Vector.zero(gs.qd_float, 2)
         for i_v in range(n_corners):
             corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
             corner_next = qd.Vector([corners[(i_v + 1) % n_corners, 0], corners[(i_v + 1) % n_corners, 1]])
             cross = corner[0] * corner_next[1] - corner[1] * corner_next[0]
-            extent_sq = qd.max(extent_sq, corner.norm_sqr())
+            extent_sqr = qd.max(extent_sqr, corner.norm_sqr())
             area_polygon = area_polygon + cross
             centroid = centroid + cross * (corner + corner_next)
-        area_tol = 4.0 * qd.sqrt(extent_sq) * tol
+        area_tol = 4.0 * qd.sqrt(extent_sqr) * tol
         if qd.abs(area_polygon) > area_tol:
             centroid = centroid / (3.0 * area_polygon)
         else:
@@ -3326,65 +3326,65 @@ def func_max_area_corners(
         area_max = gs.qd_float(-1.0)
         offset_best = gs.qd_float(-1.0)
         for i_pass in range(2):
-            for i_v1_ in range(n_corners_search - 3):
-                i_v1 = (i_v_start + i_v1_) % n_corners
-                corner_1 = qd.Vector([corners[i_v1, 0], corners[i_v1, 1]])
-                corner_anchor = corner_1
+            for i_v0_ in range(n_corners_search - 3):
+                i_v0 = (i_v_start + i_v0_) % n_corners
+                corner_0 = qd.Vector([corners[i_v0, 0], corners[i_v0, 1]])
+                corner_anchor = corner_0
                 if i_v_anchor >= 0:
                     corner_anchor = qd.Vector([corners[i_v_anchor, 0], corners[i_v_anchor, 1]])
                 # Convexity makes each maximizing endpoint advance as the diagonal rotates. Each endpoint traverses
                 # its corner interval once for a fixed first corner, bounding the total search quadratically.
-                i_v2_best_ = i_v1_ + 1
-                i_v4_best_ = i_v1_ + 3
-                for i_v3_ in range(i_v1_ + 2, n_corners_search - 1):
-                    i_v3 = (i_v_start + i_v3_) % n_corners
-                    corner_3 = qd.Vector([corners[i_v3, 0], corners[i_v3, 1]])
+                i_v1_best_ = i_v0_ + 1
+                i_v3_best_ = i_v0_ + 3
+                for i_v2_ in range(i_v0_ + 2, n_corners_search - 1):
+                    i_v2 = (i_v_start + i_v2_) % n_corners
+                    corner_2 = qd.Vector([corners[i_v2, 0], corners[i_v2, 1]])
                     area_origin = gs.qd_float(0.0)
                     if i_v_anchor >= 0:
-                        edge_1, edge_3 = corner_1 - corner_anchor, corner_3 - corner_anchor
-                        area_origin = orientation * (edge_1[0] * edge_3[1] - edge_1[1] * edge_3[0])
-                    i_v4_best_ = qd.max(i_v4_best_, i_v3_ + 1)
+                        edge_0, edge_2 = corner_0 - corner_anchor, corner_2 - corner_anchor
+                        area_origin = orientation * (edge_0[0] * edge_2[1] - edge_0[1] * edge_2[0])
+                    i_v3_best_ = qd.max(i_v3_best_, i_v2_ + 1)
                     area_mid_best = gs.qd_float(0.0)
                     area_last_best = gs.qd_float(0.0)
                     for i_side in range(2):
-                        i_v_best_ = i_v2_best_
-                        i_v_end = i_v3_
+                        i_v_best_ = i_v1_best_
+                        i_v_end = i_v2_
                         if i_side == 1:
-                            i_v_best_ = i_v4_best_
+                            i_v_best_ = i_v3_best_
                             i_v_end = n_corners_search
                         area_triangle_best = gs.qd_float(-1.0)
                         for i_v_ in range(i_v_best_, i_v_end):
                             i_v = (i_v_start + i_v_) % n_corners
                             corner = qd.Vector([corners[i_v, 0], corners[i_v, 1]])
-                            edge_2, edge_3 = corner - corner_1, corner_3 - corner_1
+                            edge_1, edge_2 = corner - corner_0, corner_2 - corner_0
                             if i_side == 1:
-                                edge_2, edge_3 = corner_3 - corner_anchor, corner - corner_anchor
-                            area = orientation * (edge_2[0] * edge_3[1] - edge_2[1] * edge_3[0])
+                                edge_1, edge_2 = corner_2 - corner_anchor, corner - corner_anchor
+                            area = orientation * (edge_1[0] * edge_2[1] - edge_1[1] * edge_2[0])
                             if area <= area_triangle_best + area_tol:
                                 break
                             area_triangle_best = area
                             i_v_best_ = i_v_
                         if i_side == 0:
-                            i_v2_best_ = i_v_best_
+                            i_v1_best_ = i_v_best_
                             area_mid_best = area_triangle_best
                         else:
-                            i_v4_best_ = i_v_best_
+                            i_v3_best_ = i_v_best_
                             area_last_best = area_triangle_best
                     area = area_origin + area_mid_best + area_last_best
                     if i_pass == 0:
                         area_max = qd.max(area_max, area)
                     elif area >= area_max - area_tol:
-                        i_v2_best = (i_v_start + i_v2_best_) % n_corners
-                        i_v4_best = (i_v_start + i_v4_best_) % n_corners
-                        corner_2 = qd.Vector([corners[i_v2_best, 0], corners[i_v2_best, 1]])
-                        corner_4 = qd.Vector([corners[i_v4_best, 0], corners[i_v4_best, 1]])
-                        corners_mean = 0.25 * (corner_1 + corner_2 + corner_3 + corner_4)
+                        i_v1_best = (i_v_start + i_v1_best_) % n_corners
+                        i_v3_best = (i_v_start + i_v3_best_) % n_corners
+                        corner_1 = qd.Vector([corners[i_v1_best, 0], corners[i_v1_best, 1]])
+                        corner_3 = qd.Vector([corners[i_v3_best, 0], corners[i_v3_best, 1]])
+                        corners_mean = 0.25 * (corner_0 + corner_1 + corner_2 + corner_3)
                         if i_v_anchor >= 0:
-                            corners_mean = 0.2 * (corner_1 + corner_2 + corner_3 + corner_4 + corner_anchor)
+                            corners_mean = 0.2 * (corner_0 + corner_1 + corner_2 + corner_3 + corner_anchor)
                         offset = (corners_mean - centroid).norm()
                         if offset_best < 0.0 or offset < offset_best - tol:
                             offset_best = offset
-                            targets = qd.Vector([i_v1, i_v2_best, i_v3, i_v4_best], dt=gs.qd_int)
+                            targets = qd.Vector([i_v0, i_v1_best, i_v2, i_v3_best], dt=gs.qd_int)
     return targets
 
 
