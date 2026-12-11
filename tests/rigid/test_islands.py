@@ -632,7 +632,8 @@ def test_sparsity(show_viewer, n_envs):
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
 
 
-@pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 2])
 def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
     # body's dofs are skipped by forward dynamics and integration, so the motion checks catch a body that wakes but

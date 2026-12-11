@@ -668,9 +668,8 @@ class ChangeLog:
         to the host does too, while a copy of an array only a mark leaves stale takes it as it stands. The arrays start
         as the function leaves them.
 
-        Cleaners read stored values without resolving dependencies. For example, a cleaner can read the contacts
-        retained from the last step after a link moves. A tracked refresh resolves stale inputs that have a cleaner
-        or refresh.
+        Cleaners read stored values, such as contacts from before a link moved. Tracked refreshes resolve stale inputs
+        through their registered cleaners or refreshes.
 
         Parameters
         ----------
