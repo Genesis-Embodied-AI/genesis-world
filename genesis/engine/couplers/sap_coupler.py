@@ -490,15 +490,15 @@ class SAPConstraintOrder(Data, kind=DataKind.SCRATCH):
 class SAPSolveLoops(Data, kind=DataKind.SCRATCH, shape=()):
     """The iterations left to each loop of the SAP solve, which runs on the device (see kernel_sap_solve)."""
 
-    # Iterations left past the current one, which the counter takes back once an environment iterates on. The first
-    # thread of the first loop of each pass takes them from the counter (see kernel_sap_solve).
-    n_newton_iterations_left: qd.Tensor = field(int)
-    n_pcg_iterations_left: qd.Tensor = field(int)
-    n_linesearch_iterations_left: qd.Tensor = field(int)
+    # Iterations left past the current one, resumed once an environment iterates on. The first thread of the first loop
+    # of each pass saves them here from `n_*_left` (see kernel_sap_solve).
+    n_newton_left_next: qd.Tensor = field(int)
+    n_pcg_left_next: qd.Tensor = field(int)
+    n_linesearch_left_next: qd.Tensor = field(int)
     # Ndarrays on every backend, since graph.do_while takes the same ndarray on every call
-    newton_counter: qd.Tensor = field(qd.i32, ndarray=True)
-    pcg_counter: qd.Tensor = field(qd.i32, ndarray=True)
-    linesearch_counter: qd.Tensor = field(qd.i32, ndarray=True)
+    n_newton_left: qd.Tensor = field(qd.i32, ndarray=True)
+    n_pcg_left: qd.Tensor = field(qd.i32, ndarray=True)
+    n_linesearch_left: qd.Tensor = field(qd.i32, ndarray=True)
 
 
 class SAPState(Data, kind=DataKind.SCRATCH):
@@ -1898,8 +1898,8 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         rigid_info, rigid_config = rigid_solver.rigid_info, rigid_solver.rigid_config
         loops = self.sap_state.loops
         kernel_init_sap_solve(
-            loops.newton_counter,
-            loops.pcg_counter,
+            loops.n_newton_left,
+            loops.n_pcg_left,
             fem_state,
             dofs_state,
             self.sap_state,
@@ -1933,9 +1933,9 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # (see SAPSolveLoops)
         if self.sap_config.has_fem or self.sap_config.has_rigid:
             kernel_sap_solve(
-                loops.newton_counter,
-                loops.pcg_counter,
-                loops.linesearch_counter,
+                loops.n_newton_left,
+                loops.n_pcg_left,
+                loops.n_linesearch_left,
                 fem_state,
                 dofs_state,
                 links_state,
@@ -2761,8 +2761,8 @@ def kernel_update_vel(
 
 @qd.kernel(fastcache=True)
 def kernel_init_sap_solve(
-    newton_counter: qd.types.ndarray(qd.i32, ndim=0),
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
+    n_newton_left: qd.types.ndarray(qd.i32, ndim=0),
+    n_pcg_left: qd.types.ndarray(qd.i32, ndim=0),
     fem_state: FEMState,
     dofs_state: DofsState,
     sap_state: SAPState,
@@ -2781,7 +2781,7 @@ def kernel_init_sap_solve(
     share of the cost exactly, and the FEM entities without contact from their inertia guess.
     """
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
-    newton_counter[()] = sap_info.n_newton_iterations[None]
+    n_newton_left[()] = sap_info.n_newton_iterations[None]
     if qd.static(sap_config.has_fem):
         # The velocities of the FEM vertices of each entity, which are also the reference of its cost, and the inertia
         # of the rigid motions of the entity, which their Hessian starts from at every Newton iteration. A free vertex
@@ -2893,7 +2893,7 @@ def kernel_init_sap_solve(
             fem_state.elements_energy.stress[i_el, i_b] = -fem_info.elements.V[i_el] * grad
         func_accumulate_vertices(
             fem_state.envs_solve.is_active,
-            pcg_counter,
+            n_pcg_left,
             fem_state,
             fem_info,
             vertex_constraints,
@@ -3164,7 +3164,7 @@ def func_gather_rigid_dof(
 
 @qd.func
 def func_update_envs_active(
-    newton_counter: qd.Tensor,
+    n_newton_left: qd.Tensor,
     sap_state: SAPState,
     fem_info: FEMInfo,
     rigid_info: RigidInfo,
@@ -3260,7 +3260,7 @@ def func_update_envs_active(
                 sap_state.envs.is_active[i_b] = is_active
                 sap_state.envs.relative_residual[i_b] = residual_max
                 if is_active:
-                    newton_counter[()] = sap_state.loops.n_newton_iterations_left[()]
+                    n_newton_left[()] = sap_state.loops.n_newton_left_next[()]
         if qd.static(sap_config.has_fem):
             if is_active:
                 i_key_start = sap_state.constraint_order.envs_constraint_start[i_b]
@@ -3580,9 +3580,9 @@ def func_fem_delassus_vertex(
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_sap_solve(
-    newton_counter: qd.types.ndarray(qd.i32, ndim=0),
-    pcg_counter: qd.types.ndarray(qd.i32, ndim=0),
-    linesearch_counter: qd.types.ndarray(qd.i32, ndim=0),
+    n_newton_left: qd.types.ndarray(qd.i32, ndim=0),
+    n_pcg_left: qd.types.ndarray(qd.i32, ndim=0),
+    n_linesearch_left: qd.types.ndarray(qd.i32, ndim=0),
     fem_state: FEMState,
     dofs_state: DofsState,
     links_state: LinksState,
@@ -3607,10 +3607,10 @@ def kernel_sap_solve(
     Run the Newton iterations of the SAP solve, each solving its step by preconditioned conjugate gradient and searching
     the step size along it by an exact line search.
 
-    Each loop stops once no environment iterates on, or after the iterations its counter starts from. Each pass takes
-    the iterations left past the current one into its `n_*_next` member (see SAPSolveLoops), and puts them back into its
-    counter as soon as an environment iterates on. The loops run on the device as a graph, without a round-trip to the
-    host per iteration.
+    Each loop stops once no environment iterates on, or after the iterations its `n_*_left` starts from. Each pass
+    saves the iterations left past the current one into its `n_*_left_next` member (see SAPSolveLoops), and restores
+    them into `n_*_left` as soon as an environment iterates on. The loops run on the device as a graph, without a
+    round-trip to the host per iteration.
     """
     handlers = qd.static(
         SAPHandlers(
@@ -3626,7 +3626,7 @@ def kernel_sap_solve(
     constraint_handlers = qd.static(handlers.constraints)
     # FIXME: quadrants#1083 - statements before a nested graph do_while rerun on every pass when its body opens with bare
     # statements, so the first thread of the first loop of each body takes its counter (see SAPSolveLoops).
-    while qd.graph.do_while(newton_counter):
+    while qd.graph.do_while(n_newton_left):
         # The gradient of the cost, then the convergence check
         func_init_unconstrained_grad(
             fem_state,
@@ -3698,7 +3698,7 @@ def kernel_sap_solve(
             op=VERTEX_DOF_OP.GRADIENT,
         )
         func_update_envs_active(
-            newton_counter, sap_state, fem_info, rigid_info, sap_info, sap_config, constraint_handlers
+            n_newton_left, sap_state, fem_info, rigid_info, sap_info, sap_config, constraint_handlers
         )
         if qd.static(sap_config.has_rigid):
             func_invert_rigid_hessian(dofs_state, sap_state, rigid_info, sap_info, sap_config)
@@ -3720,9 +3720,9 @@ def kernel_sap_solve(
             constraint_handlers,
             joint_equality_handler,
         )
-        while qd.graph.do_while(pcg_counter):
+        while qd.graph.do_while(n_pcg_left):
             func_one_pcg_iter(
-                pcg_counter,
+                n_pcg_left,
                 fem_state,
                 dofs_state,
                 links_state,
@@ -3756,9 +3756,9 @@ def kernel_sap_solve(
             constraint_handlers,
             joint_equality_handler,
         )
-        while qd.graph.do_while(linesearch_counter):
+        while qd.graph.do_while(n_linesearch_left):
             func_one_exact_linesearch_iter(
-                linesearch_counter,
+                n_linesearch_left,
                 fem_state,
                 dofs_state,
                 links_state,
@@ -3800,8 +3800,8 @@ def func_init_unconstrained_grad(
     if qd.static(sap_config.has_fem):
         for i_v, i_b in qd.ndrange(*sap_state.fem_vertices.v.shape, axes=qd.static(eoa(sap_state.fem_vertices.v))):
             if i_v == 0 and i_b == 0:
-                sap_state.loops.n_newton_iterations_left[()] = sap_state.loops.newton_counter[()] - 1
-                sap_state.loops.newton_counter[()] = 0
+                sap_state.loops.n_newton_left_next[()] = sap_state.loops.n_newton_left[()] - 1
+                sap_state.loops.n_newton_left[()] = 0
             # The FEM solver solves for positions and SAP for velocities, so the Hessian scales by dt^2
             sap_state.fem_vertices.diag3x3[i_v, i_b] = fem_state.vertices_solve.diag3x3[i_v, i_b] * fem_info.dt_sq[None]
             sap_state.fem_vertices.v_delta[i_v, i_b] = (
@@ -3825,8 +3825,8 @@ def func_init_unconstrained_grad(
         ):
             if qd.static(not sap_config.has_fem):
                 if i_d == 0 and i_b == 0:
-                    sap_state.loops.n_newton_iterations_left[()] = sap_state.loops.newton_counter[()] - 1
-                    sap_state.loops.newton_counter[()] = 0
+                    sap_state.loops.n_newton_left_next[()] = sap_state.loops.n_newton_left[()] - 1
+                    sap_state.loops.n_newton_left[()] = 0
             sap_state.rigid_dofs.v_delta[i_d, i_b] = sap_state.rigid_dofs.v[i_d, i_b] - dofs_state.vel[i_d, i_b]
         func_compute_rigid_matrix_vector_product(
             sap_state.rigid_dofs.v_delta, sap_state.rigid_dofs.grad, sap_state.envs.is_active, rigid_info
@@ -3872,12 +3872,12 @@ def func_compute_vertices_dofs(
         n_vertex_dof_units = sap_state.vertices_dofs_partials.shape[0]
         if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
             if i_b == 0 and i_u == 0 and i_lane == 0:
-                sap_state.loops.n_pcg_iterations_left[()] = sap_state.loops.pcg_counter[()] - 1
-                sap_state.loops.pcg_counter[()] = 0
+                sap_state.loops.n_pcg_left_next[()] = sap_state.loops.n_pcg_left[()] - 1
+                sap_state.loops.n_pcg_left[()] = 0
         if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
             if i_b == 0 and i_u == 0 and i_lane == 0:
-                sap_state.loops.n_linesearch_iterations_left[()] = sap_state.loops.linesearch_counter[()] - 1
-                sap_state.loops.linesearch_counter[()] = 0
+                sap_state.loops.n_linesearch_left_next[()] = sap_state.loops.n_linesearch_left[()] - 1
+                sap_state.loops.n_linesearch_left[()] = 0
         alpha = gs.qd_float(0.0)
         if qd.static(op == VERTEX_DOF_OP.PCG_UPDATE):
             # p^T A p of the FEM vertices then of the rigid dofs
@@ -4509,7 +4509,7 @@ def func_init_pcg_solve(
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     for i_b in range(sap_state.envs.is_active.shape[0]):
         if i_b == 0:
-            sap_state.loops.pcg_counter[()] = sap_info.n_pcg_iterations[None]
+            sap_state.loops.n_pcg_left[()] = sap_info.n_pcg_iterations[None]
         sap_state.envs.is_pcg_active[i_b] = sap_state.envs.is_active[i_b]
         # The first search direction is the preconditioned residual, which the first iteration sets from p = 0
         sap_state.envs.beta[i_b] = 0.0
@@ -4609,7 +4609,7 @@ def func_pcg_residuals_per_env(
 
 @qd.func
 def func_one_pcg_iter(
-    pcg_counter: qd.Tensor,
+    n_pcg_left: qd.Tensor,
     fem_state: FEMState,
     dofs_state: DofsState,
     links_state: LinksState,
@@ -4754,7 +4754,7 @@ def func_one_pcg_iter(
             sap_state.envs.is_pcg_rigid_active[i_b] = is_rigid_active
             sap_state.envs.is_pcg_active[i_b] = is_active
             if is_active:
-                pcg_counter[()] = sap_state.loops.n_pcg_iterations_left[()]
+                n_pcg_left[()] = sap_state.loops.n_pcg_left_next[()]
                 sap_state.envs.beta[i_b] = beta_fem
                 sap_state.envs.beta_rigid[i_b] = beta_rigid
                 sap_state.envs.rTz[i_b] = rTz_fem
@@ -4789,7 +4789,7 @@ def func_init_exact_linesearch(
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     for i_b in range(sap_state.envs.is_active.shape[0]):
         if i_b == 0:
-            sap_state.loops.linesearch_counter[()] = sap_info.n_linesearch_iterations[None] + 1
+            sap_state.loops.n_linesearch_left[()] = sap_info.n_linesearch_iterations[None] + 1
         sap_state.envs.is_linesearch_active[i_b] = sap_state.envs.is_active[i_b]
         if sap_state.envs.is_linesearch_active[i_b]:
             sap_state.envs.step_size[i_b] = sap_info.linesearch_max_step_size[None]
@@ -4956,7 +4956,7 @@ def func_init_exact_linesearch(
 
 @qd.func
 def func_one_exact_linesearch_iter(
-    linesearch_counter: qd.Tensor,
+    n_linesearch_left: qd.Tensor,
     fem_state: FEMState,
     dofs_state: DofsState,
     links_state: LinksState,
@@ -5023,7 +5023,7 @@ def func_one_exact_linesearch_iter(
         if not sap_state.envs.is_linesearch_active[i_b]:
             continue
         # The first pass evaluates the largest step size, which the kernel counts as an extra iteration
-        is_first_pass = sap_state.loops.n_linesearch_iterations_left[()] == sap_info.n_linesearch_iterations[None]
+        is_first_pass = sap_state.loops.n_linesearch_left_next[()] == sap_info.n_linesearch_iterations[None]
         cost_tol = gs.qd_float(0.0)
         is_stagnating = False
         if is_first_pass:
@@ -5158,7 +5158,7 @@ def func_one_exact_linesearch_iter(
             if qd.abs(sap_state.envs.minus_dalpha[i_b]) < sap_state.envs.alpha_tol[i_b]:
                 sap_state.envs.is_linesearch_active[i_b] = False
         if sap_state.envs.is_linesearch_active[i_b]:
-            linesearch_counter[()] = sap_state.loops.n_linesearch_iterations_left[()]
+            n_linesearch_left[()] = sap_state.loops.n_linesearch_left_next[()]
 
 
 # ------------------------------------------------------------------------------------

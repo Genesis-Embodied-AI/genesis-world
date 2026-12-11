@@ -55,8 +55,8 @@ class PBDParticles(ParticlesState):
     Runtime state of the position-based dynamics (PBD) particles, one value per particle and environment.
 
     `pos_prev` is the position at the start of the substep, `dpos` the correction of the position a constraint
-    projection accumulates, and `lam` the Lagrange multiplier of the density constraint. A particle that is not free takes no
-    correction, and follows what the user or a rigid link imposes.
+    projection accumulates, and `lam` the Lagrange multiplier of the density constraint. A particle that is not free
+    takes no correction, and follows what the user or a rigid link imposes.
     """
 
     # The positions the substep starts from, which it moves afterward

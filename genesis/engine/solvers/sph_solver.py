@@ -1117,11 +1117,11 @@ def func_store_density_error(
     """
     Store what a solve of divergence-free smoothed particle hydrodynamics (DFSPH) cancels for a sorted particle.
 
-    `rhodot_neighbors` is the rate of change of the density that the `n_neighbors` neighbors of the particle give it, and
-    `wall_volume` and `wall_volume_grad` the kernel volume of the boundaries around it and its gradient. The divergence
-    solve cancels the positive rate of change of the density, and the density solve the predicted relative density at
-    the end of the substep. The particle gets the stiffness that the next Jacobi iteration applies to cancel it, and adds
-    its error to that of its environment, summed for func_update_convergence.
+    `rhodot_neighbors` is the rate of change of the density that the `n_neighbors` neighbors of the particle give it,
+    and `wall_volume` and `wall_volume_grad` the kernel volume of the boundaries around it and its gradient. The
+    divergence solve cancels the positive rate of change of the density, and the density solve the predicted relative
+    density at the end of the substep. The particle gets the stiffness that the next Jacobi iteration applies to cancel
+    it, and adds its error to that of its environment, summed for func_update_convergence.
     """
     # The walls are at rest, while the moving boundaries carry their own velocity
     i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
