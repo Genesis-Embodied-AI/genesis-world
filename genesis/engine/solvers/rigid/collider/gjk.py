@@ -1266,7 +1266,7 @@ def func_safe_gjk(
             collider_config,
         )
 
-        is_vertex_valid = func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info)
+        is_vertex_valid = func_is_candidate_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info)
         if stage == GJK_STAGE.ITERATE:
             # A duplicate or degenerate new vertex, or the origin outside of the Minkowski difference, means separation
             if not is_vertex_valid or mink.dot(normal_min) < 0.0:
@@ -1329,7 +1329,7 @@ def func_safe_gjk(
 
 
 @qd.func
-def func_is_new_simplex_vertex_valid(
+def func_is_candidate_vertex_valid(
     i_wk: int, i_va: int, i_vb: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo
 ):
     """
@@ -1339,13 +1339,13 @@ def func_is_new_simplex_vertex_valid(
     1) The vertex should not be already in the simplex.
     2) The simplex should not be degenerate after insertion.
     """
-    return (not func_is_new_simplex_vertex_duplicate(i_wk, i_va, i_vb, gjk_state)) and (
-        not func_is_new_simplex_vertex_degenerate(i_wk, mink, gjk_state, gjk_info)
+    return (not func_is_candidate_vertex_duplicate(i_wk, i_va, i_vb, gjk_state)) and (
+        not func_is_candidate_vertex_degenerate(i_wk, mink, gjk_state, gjk_info)
     )
 
 
 @qd.func
-def func_is_new_simplex_vertex_duplicate(i_wk: int, i_va: int, i_vb: int, gjk_state: GJKState):
+def func_is_candidate_vertex_duplicate(i_wk: int, i_va: int, i_vb: int, gjk_state: GJKState):
     """
     Check if the incoming simplex vertex is already in the simplex.
     """
@@ -1362,7 +1362,7 @@ def func_is_new_simplex_vertex_duplicate(i_wk: int, i_va: int, i_vb: int, gjk_st
 
 
 @qd.func
-def func_is_new_simplex_vertex_degenerate(i_wk: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo):
+def func_is_candidate_vertex_degenerate(i_wk: int, mink: qd.types.vector(3), gjk_state: GJKState, gjk_info: GJKInfo):
     """
     Check if the simplex becomes degenerate after inserting a new vertex, assuming that the current simplex is okay.
     """
@@ -1481,7 +1481,7 @@ def func_search_valid_simplex_vertex(
         mink = v_a - v_b
 
         # Check if the new vertex is valid
-        if func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info):
+        if func_is_candidate_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info):
             status = RETURN_CODE.SUCCESS
             # Update buffer
             gjk_state.last_searched_simplex_vertex_idx[i_wk] = (i_case + 1) % n_cases
@@ -1672,7 +1672,7 @@ def func_safe_gjk_support(
             break
 
         # Check if the updated simplex would be a degenerate simplex.
-        if func_is_new_simplex_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info):
+        if func_is_candidate_vertex_valid(i_wk, i_va, i_vb, mink, gjk_state, gjk_info):
             break
 
     return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink

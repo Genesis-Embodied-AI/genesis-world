@@ -2255,10 +2255,10 @@ def func_accumulate_vertex(
                 j_v_ = i_corner % 4
                 V = fem_info.elements.V[i_el]
                 el2v_idx = fem_info.elements.el2v_idx[i_el]
-                is_new_element = True
+                is_element_start = True
                 if qd.static(is_serial):
-                    is_new_element = j_v_ == 0
-                if is_new_element:
+                    is_element_start = j_v_ == 0
+                if is_element_start:
                     S = func_element_mapping_matrix(i_el, fem_info)
                     if qd.static(gather_Ap and is_serial):
                         p = qd.Matrix.cols(
