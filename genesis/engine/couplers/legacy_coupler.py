@@ -310,12 +310,12 @@ def split_triangles(tris_verts_pos: np.ndarray, size: float) -> tuple[np.ndarray
         i_corner1 = parts_edges_len[is_split].argmax(axis=-1)
         i_corner2, i_corner3 = (i_corner1 + 1) % 3, (i_corner1 + 2) % 3
         bary = parts_bary[is_split]
-        idx = np.arange(len(bary))
-        bary_mid = 0.5 * (bary[idx, i_corner1] + bary[idx, i_corner2])
+        parts_idx = np.arange(len(bary))
+        bary_mid = 0.5 * (bary[parts_idx, i_corner1] + bary[parts_idx, i_corner2])
         parts_bary = np.concatenate(
             [
-                np.stack([bary[idx, i_corner1], bary_mid, bary[idx, i_corner3]], 1),
-                np.stack([bary_mid, bary[idx, i_corner2], bary[idx, i_corner3]], 1),
+                np.stack([bary[parts_idx, i_corner1], bary_mid, bary[parts_idx, i_corner3]], 1),
+                np.stack([bary_mid, bary[parts_idx, i_corner2], bary[parts_idx, i_corner3]], 1),
             ]
         )
         parts_tri_idx = np.tile(parts_tri_idx[is_split], 2)
