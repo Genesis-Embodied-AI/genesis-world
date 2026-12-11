@@ -1938,7 +1938,7 @@ def func_add_dynamic_constraint_rows_per_env(
             )
         n_friction_chunk = qd.cast(has_friction, gs.qd_int)
         if qd.static(BLOCK_DIM > 1):
-            _n_friction_incl, n_friction_chunk = su.qd_block_scan(n_friction_chunk)
+            _n_friction_incl, n_friction_chunk = su.qd_block_scan(qd.cast(has_friction, gs.qd_int))
         n_friction = n_friction + n_friction_chunk
 
     i_row_friction_next = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b] - n_friction
@@ -1962,8 +1962,8 @@ def func_add_dynamic_constraint_rows_per_env(
         n_limit_incl = qd.cast(has_limit, gs.qd_int)
         n_limit_chunk = n_limit_incl
         if qd.static(BLOCK_DIM > 1):
-            n_friction_incl, n_friction_chunk = su.qd_block_scan(n_friction_incl)
-            n_limit_incl, n_limit_chunk = su.qd_block_scan(n_limit_incl)
+            n_friction_incl, n_friction_chunk = su.qd_block_scan(qd.cast(has_friction, gs.qd_int))
+            n_limit_incl, n_limit_chunk = su.qd_block_scan(qd.cast(has_limit, gs.qd_int))
 
         if has_friction or has_limit:
             i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
@@ -3308,9 +3308,10 @@ def func_hessian_assemble_block_per_island(
         i_row = 0
         is_active = 0
         if tid < n_rows_chunk:
-            i_row = i_row_start + i_row_chunk_start + tid
+            i_row_ = i_row_chunk_start + tid
+            i_row = i_row_start + i_row_
             if qd.static(not rigid_config.is_single_island):
-                i_row = constraint_state.island.rows_idx[i_row_start + i_row_chunk_start + tid, i_b]
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
             is_active = constraint_state.is_active[i_row, i_b]
         n_active_incl, n_active_chunk = su.qd_block_scan(is_active)
         if is_active:
