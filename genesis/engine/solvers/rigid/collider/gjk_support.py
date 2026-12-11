@@ -52,13 +52,12 @@ def func_support_mesh(
             dot_max = dot
             i_v_max = i_v
 
-    v = dyn_info.verts.init_pos[i_v_max]
-    i_v = i_v_max
+    v_local = dyn_info.verts.init_pos[i_v_max]
 
-    gjk_state.support_mesh_prev_vertex_idx[i_side, i_wk] = i_v
+    gjk_state.support_mesh_prev_vertex_idx[i_side, i_wk] = i_v_max
 
-    v_world = gu.qd_transform_by_trans_quat(v, pos, quat)
-    return v_world, v, i_v
+    v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
+    return v, v_local, i_v_max
 
 
 @qd.func
@@ -154,7 +153,7 @@ def func_support(
         pos = pos_a if i_side == 0 else pos_b
         quat = quat_a if i_side == 0 else quat_b
 
-        support_pos, support_localpos, i_v = func_support_driver(
+        v, v_local, i_v = func_support_driver(
             i_g,
             i_wk,
             i_side,
@@ -172,14 +171,14 @@ def func_support(
         )
 
         if i_side == 0:
-            v_a = support_pos
+            v_a = v
             i_va = i_v
-            v_a_local = support_localpos
+            v_a_local = v_local
         else:
-            v_b = support_pos
+            v_b = v
             i_vb = i_v
-            v_b_local = support_localpos
+            v_b_local = v_local
 
-    minkowski = v_a - v_b
+    mink = v_a - v_b
 
-    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski
+    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink

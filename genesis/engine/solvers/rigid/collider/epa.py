@@ -398,7 +398,7 @@ def func_epa_insert_vertex_to_polytope(
     v_b: qd.types.vector(3),
     v_a_local: qd.types.vector(3),
     v_b_local: qd.types.vector(3),
-    minkowski_point: qd.types.vector(3),
+    mink: qd.types.vector(3),
     gjk_state: GJKState,
 ):
     """
@@ -411,7 +411,7 @@ def func_epa_insert_vertex_to_polytope(
     gjk_state.polytope_verts.local_pos_b[i_v, i_wk] = v_b_local
     gjk_state.polytope_verts.vert_a_idx[i_v, i_wk] = i_va
     gjk_state.polytope_verts.vert_b_idx[i_v, i_wk] = i_vb
-    gjk_state.polytope_verts.mink[i_v, i_wk] = minkowski_point
+    gjk_state.polytope_verts.mink[i_v, i_wk] = mink
     gjk_state.polytope.n_verts[i_wk] += 1
     return i_v
 
@@ -827,7 +827,7 @@ def func_epa_support(
     if dir_norm > gjk_info.FLOAT_MIN[None]:
         d = dir / dir_norm
 
-    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, minkowski = func_support(
+    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink = func_support(
         i_ga,
         i_gb,
         i_wk,
@@ -847,7 +847,7 @@ def func_epa_support(
     )
 
     # Insert the support points into the polytope
-    i_v = func_epa_insert_vertex_to_polytope(i_wk, i_va, i_vb, v_a, v_b, v_a_local, v_b_local, minkowski, gjk_state)
+    i_v = func_epa_insert_vertex_to_polytope(i_wk, i_va, i_vb, v_a, v_b, v_a_local, v_b_local, mink, gjk_state)
 
     return i_v
 
@@ -1143,8 +1143,8 @@ def func_safe_epa(
             face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
             face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
             face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
-            proj_o, proj_status = func_project_origin_to_plane(face_v1, face_v2, face_v3, gjk_info)
-            lambda_ = func_triangle_affine_coords(proj_o, face_v1, face_v2, face_v3)
+            proj_origin, proj_status = func_project_origin_to_plane(face_v1, face_v2, face_v3, gjk_info)
+            lambda_ = func_triangle_affine_coords(proj_origin, face_v1, face_v2, face_v3)
             i_edge = 1
             lambda_min = lambda_[0]
             if lambda_[1] < lambda_min:
@@ -1158,8 +1158,8 @@ def func_safe_epa(
                 i_f_adj = gjk_state.polytope_faces.adj_idx[i_f_nearest, i_wk][i_edge]
                 if gjk_state.polytope_faces.map_idx[i_f_adj, i_wk] >= 0:
                     normal_adj = gjk_state.polytope_faces.normal[i_f_adj, i_wk]
-                    normal_gap = normal_adj - gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
-                    if normal_gap.norm() <= gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None]:
+                    normal_delta = normal_adj - gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
+                    if normal_delta.norm() <= gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None]:
                         i_f_nearest = i_f_adj
                         is_walking = True
 
@@ -1199,15 +1199,15 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
     face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
 
     # Project origin onto the face plane to get the barycentric coordinates
-    proj_o, _ = func_project_origin_to_plane(face_v1, face_v2, face_v3, gjk_info)
-    lambda_ = func_triangle_affine_coords(proj_o, face_v1, face_v2, face_v3)
+    proj_origin, _ = func_project_origin_to_plane(face_v1, face_v2, face_v3, gjk_info)
+    lambda_ = func_triangle_affine_coords(proj_origin, face_v1, face_v2, face_v3)
 
     # Check validity of affine coordinates through reprojection
-    proj_o_lambda = face_v1 * lambda_[0] + face_v2 * lambda_[1] + face_v3 * lambda_[2]
-    reprojection_error = (proj_o - proj_o_lambda).norm()
+    proj_origin_lambda = face_v1 * lambda_[0] + face_v2 * lambda_[1] + face_v3 * lambda_[2]
+    reprojection_error = (proj_origin - proj_origin_lambda).norm()
 
     # Take into account the face magnitude, as the error is relative to the face size.
-    max_edge_len_inv = qd.rsqrt(
+    edge_len_max_inv = qd.rsqrt(
         max(
             (face_v1 - face_v2).norm_sqr(),
             (face_v2 - face_v3).norm_sqr(),
@@ -1215,7 +1215,7 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
             gjk_info.FLOAT_MIN_SQ[None],
         )
     )
-    rel_reprojection_error = reprojection_error * max_edge_len_inv
+    rel_reprojection_error = reprojection_error * edge_len_max_inv
     # For smooth geometries (e.g. spheres), polytope faces become extremely small near convergence,
     # which amplifies the relative reprojection error even when the absolute error is negligible.
     # To avoid false rejections, we check both relative and absolute reprojection errors.
@@ -1336,8 +1336,8 @@ def func_safe_attach_face_to_polytope(
         ) / 3.0
 
         # Use origin for initialization
-        max_orient = -normal.dot(face_center)
-        max_abs_orient = qd.abs(max_orient)
+        orient_extreme = -normal.dot(face_center)
+        orient_abs_max = qd.abs(orient_extreme)
 
         # Consider other vertices in the polytope to reorient the normal
         n_verts = gjk_state.polytope.n_verts[i_wk]
@@ -1345,11 +1345,11 @@ def func_safe_attach_face_to_polytope(
             if i_v != i_v1 and i_v != i_v2 and i_v != i_v3:
                 diff = gjk_state.polytope_verts.mink[i_v, i_wk] - face_center
                 orient = normal.dot(diff)
-                if qd.abs(orient) > max_abs_orient:
-                    max_abs_orient = qd.abs(orient)
-                    max_orient = orient
+                if qd.abs(orient) > orient_abs_max:
+                    orient_abs_max = qd.abs(orient)
+                    orient_extreme = orient
 
-        if max_orient > 0.0:
+        if orient_extreme > 0.0:
             normal = -normal
 
         gjk_state.polytope_faces.normal[i_f, i_wk] = normal
@@ -1369,8 +1369,7 @@ def func_safe_attach_face_to_polytope(
             dist_sq = normal.dot(v) ** 2
             if dist_sq < dist_sq_min:
                 dist_sq_min = dist_sq
-        dist_sq = dist_sq_min
-        gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq
+        gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq_min
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = -1  # No map index yet
 
     return status

@@ -59,40 +59,38 @@ def func_gjk_contact(
     we store the non-differentiable contact data along with the differentiable contact data for the backward pass.
     """
 
+    # 4 (small) + 4 (large) perturbated configurations
+    N_PERTURBATIONS = qd.static(8)
+
     # Clear the cache to prepare for this GJK-EPA run.
     GJK.func_clear_cache(i_b, gjk_state)
 
     gjk_state.n_diff_contact_inputs[i_b] = 0
 
     # Thread-local copies for perturbation (stored in registers, not global state)
-    pos_a_local = pos_a
-    quat_a_local = quat_a
-    pos_b_local = pos_b
-    quat_b_local = quat_b
+    pos_a_perturbed = pos_a
+    quat_a_perturbed = quat_a
+    pos_b_perturbed = pos_b
+    quat_b_perturbed = quat_b
 
     # Axis to rotate the geometry for perturbation
     axis_1 = qd.Vector.zero(gs.qd_float, 3)
     axis_2 = qd.Vector.zero(gs.qd_float, 3)
 
     # Default contact point and penetration in the original configuration
-    default_contact_pos = gs.qd_vec3(0.0, 0.0, 0.0)
-    default_penetration = gs.qd_float(0.0)
-    has_default_contact = False
-
-    # 4 (small) + 4 (large) perturbated configurations
-    n_perturbations = 8
+    contact_pos_0 = gs.qd_vec3(0.0, 0.0, 0.0)
+    penetration_0 = gs.qd_float(0.0)
+    has_contact_0 = False
 
     # Detect multiple possible contact points and gather the non-differentiable contact data.
-    for i_det in range(1 + n_perturbations):
-        # First iteration: Detect contact in default configuration.
-        # 2,3,4,5: Detect contacts in slightly perturbed configuration.
-        # 6,7,8,9: Detect contacts in more perturbed configuration.
+    for i_det in range(1 + N_PERTURBATIONS):
+        # Detection 0: default configuration. 1 to 4: slightly perturbed configurations. 5 to 8: more perturbed ones.
         if i_det > 0:
             # Reset to the default configuration
-            pos_a_local = pos_a
-            quat_a_local = quat_a
-            pos_b_local = pos_b
-            quat_b_local = quat_b
+            pos_a_perturbed = pos_a
+            quat_a_perturbed = quat_a
+            pos_b_perturbed = pos_b
+            quat_b_perturbed = quat_b
 
             # Perturbation axis must not be aligned with the principal axes of inertia the geometry,
             # otherwise it would be more sensitive to ill-conditionning.
@@ -101,21 +99,21 @@ def func_gjk_contact(
             quat_rot = gu.qd_rotvec_to_quat(rotang * axis)
 
             # Apply perturbation to local variables
-            pos_a_local, quat_a_local = contact.func_rotate_frame(
-                pos_a_local, quat_a_local, default_contact_pos, quat_rot
+            pos_a_perturbed, quat_a_perturbed = contact.func_rotate_frame(
+                pos_a_perturbed, quat_a_perturbed, contact_pos_0, quat_rot
             )
-            pos_b_local, quat_b_local = contact.func_rotate_frame(
-                pos_b_local, quat_b_local, default_contact_pos, gu.qd_inv_quat(quat_rot)
+            pos_b_perturbed, quat_b_perturbed = contact.func_rotate_frame(
+                pos_b_perturbed, quat_b_perturbed, contact_pos_0, gu.qd_inv_quat(quat_rot)
             )
 
         gjk_status = GJK.func_safe_gjk(
             i_ga,
             i_gb,
             i_b,
-            pos_a_local,
-            quat_a_local,
-            pos_b_local,
-            quat_b_local,
+            pos_a_perturbed,
+            quat_a_perturbed,
+            pos_b_perturbed,
+            quat_b_perturbed,
             collider_state,
             gjk_state,
             dyn_info,
@@ -144,10 +142,10 @@ def func_gjk_contact(
                         i_ga,
                         i_gb,
                         i_b,
-                        pos_a_local,
-                        quat_a_local,
-                        pos_b_local,
-                        quat_b_local,
+                        pos_a_perturbed,
+                        quat_a_perturbed,
+                        pos_b_perturbed,
+                        quat_b_perturbed,
                         n_epa_iters_left,
                         collider_state,
                         gjk_state,
@@ -170,14 +168,12 @@ def func_gjk_contact(
                     witness_a = gjk_state.witness.point_a[0, i_b]
                     witness_b = gjk_state.witness.point_b[0, i_b]
 
-                    normal = witness_b - witness_a
-                    penetration = normal.norm()
+                    witness_diff = witness_b - witness_a
+                    penetration = witness_diff.norm()
 
                     # If the penetration depth is larger than the (default EPA depth + eps), we can ignore this contact
                     # because the weight of the contact point would be 0.
-                    if has_default_contact and (
-                        penetration > default_penetration + collider_info.DIFF_CONTACT_EPS_DISTANCE[None]
-                    ):
+                    if has_contact_0 and (penetration > penetration_0 + collider_info.DIFF_CONTACT_EPS_DISTANCE[None]):
                         continue
 
                     # Add input data for differentiable contact detection
@@ -186,10 +182,10 @@ def func_gjk_contact(
                         i_gb,
                         i_b,
                         i_f,
-                        pos_a_local,
-                        quat_a_local,
-                        pos_b_local,
-                        quat_b_local,
+                        pos_a_perturbed,
+                        quat_a_perturbed,
+                        pos_b_perturbed,
+                        quat_b_perturbed,
                         collider_state,
                         gjk_state,
                         dyn_info,
@@ -207,9 +203,9 @@ def func_gjk_contact(
                         gjk_state.n_diff_contact_inputs[i_b] = i_c_added
                         continue
 
-                    if not has_default_contact:
-                        default_contact_pos = 0.5 * (witness_a + witness_b)
-                        default_penetration = penetration
+                    if not has_contact_0:
+                        contact_pos_0 = 0.5 * (witness_a + witness_b)
+                        penetration_0 = penetration
 
                         # The witness points coincide at zero penetration, so the axes follow the face, whose outward
                         # normal points against the contact normal.
@@ -223,26 +219,26 @@ def func_gjk_contact(
                             rigid_info,
                         )
 
-                        has_default_contact = True
+                        has_contact_0 = True
 
                     # Break the loop if we found enough contact points for default configuration. As we can find at most
                     # 8 contact points for perturbed configurations, we can find at most max_contacts_per_pair - 8
                     # contact points for default configuration.
-                    if gjk_state.n_diff_contact_inputs[i_b] >= (gjk_info.max_contacts_per_pair[None] - n_perturbations):
+                    if gjk_state.n_diff_contact_inputs[i_b] >= (gjk_info.max_contacts_per_pair[None] - N_PERTURBATIONS):
                         break
 
                 # If we failed to find the default contact point, we do not add any contact point.
-                if not has_default_contact:
+                if not has_contact_0:
                     break
             else:
                 i_f = epa.func_safe_epa(
                     i_ga,
                     i_gb,
                     i_b,
-                    pos_a_local,
-                    quat_a_local,
-                    pos_b_local,
-                    quat_b_local,
+                    pos_a_perturbed,
+                    quat_a_perturbed,
+                    pos_b_perturbed,
+                    quat_b_perturbed,
                     collider_state,
                     gjk_state,
                     dyn_info,
@@ -289,12 +285,12 @@ def func_gjk_contact(
         # Compute the differentiable contact data.
         penetration_ref = -1.0
         if i_c > 0:
-            penetration_ref = default_penetration
+            penetration_ref = penetration_0
         contact_pos, contact_normal, penetration, weight = func_differentiable_contact(
             i_ga, i_gb, i_b, i_c, penetration_ref, dyn_state, diff_contact_input, collider_info
         )
         if i_c == 0:
-            default_penetration = penetration
+            penetration_0 = penetration
 
         # We ignore the contact point if the weight is 0.
         if weight == 0.0:
@@ -309,12 +305,12 @@ def func_gjk_contact(
         # Check if there is any duplicate contact point.
         j_c_duplicate = -1
         for j_c in range(n_contacts):
-            contact_pos_prev = gjk_state.contact_pos[j_c, i_b]
-            contact_normal_prev = gjk_state.normal[j_c, i_b]
+            contact_pos_j = gjk_state.contact_pos[j_c, i_b]
+            contact_normal_j = gjk_state.normal[j_c, i_b]
 
-            if (contact_pos - contact_pos_prev).norm() > pos_tol:
+            if (contact_pos - contact_pos_j).norm() > pos_tol:
                 continue
-            if contact_normal.dot(contact_normal_prev) < (1.0 - normal_tol):
+            if contact_normal.dot(contact_normal_j) < (1.0 - normal_tol):
                 continue
             j_c_duplicate = j_c
             break
@@ -444,7 +440,7 @@ def func_extended_epa(
         )
         v_new = gjk_state.polytope_verts.mink[i_v_new, i_wk]
 
-        # The upper bound of depth at k-th iteration
+        # The upper bound of depth at this iteration
         depth_hi = v_new.dot(dir)
 
         # If the upper bound and lower bound are close enough, we can stop the algorithm
@@ -633,8 +629,8 @@ def func_add_diff_contact_input(
     # the witness points beyond both geometries.
     is_origin_outside_face = False
     if not is_face_degenerate:
-        proj_orig = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
-        affine_coords = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_orig)
+        proj_origin = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
+        affine_coords = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_origin)
         is_origin_outside_face = affine_coords.min() < -collider_info.DIFF_CONTACT_EPS_AFFINE[None]
 
     # The face is wound so that its normal points outward, as EPA oriented it from the whole polytope, the face plane
@@ -710,11 +706,11 @@ def func_contact_orthogonals(
     i_l = dyn_info.geoms.link_idx[i_g]
     rot = gu.qd_quat_to_R(dyn_state.links.inertial_quat[i_l, i_b], EPS)
     i_axis = gs.qd_int(0)
-    axis_angle_max = gs.qd_float(0.0)
+    axis_cos_max = gs.qd_float(0.0)
     for i in qd.static(range(3)):
-        axis_angle = qd.abs(rot[:, i].dot(normal))
-        if axis_angle > axis_angle_max:
-            axis_angle_max = axis_angle
+        axis_cos = qd.abs(rot[:, i].dot(normal))
+        if axis_cos > axis_cos_max:
+            axis_cos_max = axis_cos
             i_axis = i
     principal_axis = rot[:, (i_axis + 1) % 3]
     axis_1 = (principal_axis - normal.dot(principal_axis) * normal).normalized()
@@ -756,8 +752,8 @@ def func_differentiable_contact(
     Compute the contact normal, penetration, and point for contact [i_c] from the corresponding [diff_contact_input]
     in a differentiable way. The gradients flow through the position and quaternion stored in the [dyn_state.geoms].
     """
-    eps_boundary = collider_info.DIFF_CONTACT_EPS_BOUNDARY[None]
-    eps_distance = collider_info.DIFF_CONTACT_EPS_DISTANCE[None]
+    EPS_BOUNDARY = collider_info.DIFF_CONTACT_EPS_BOUNDARY[None]
+    EPS_DISTANCE = collider_info.DIFF_CONTACT_EPS_DISTANCE[None]
 
     # Result
     contact_pos = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -803,12 +799,12 @@ def func_differentiable_contact(
 
     # Project the origin onto the affine plane of the face: This operation is guaranteed to be numerically stable, as
     # the normal length is guaranteed to be larger than the minimum normal norm in [gjk_info].
-    proj_orig = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
+    proj_origin = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
 
     # Compute the affine coordinates of the origin's projection on the face: This operation is also guaranteed to be
     # numerically stable, as the normal length is guaranteed to be larger than the minimum normal norm in
     # [gjk_info].
-    lambda_ = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_orig)
+    lambda_ = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_origin)
 
     # Point on geom a
     witness_a = v1_a * lambda_[0] + v2_a * lambda_[1] + v3_a * lambda_[2]
@@ -831,12 +827,12 @@ def func_differentiable_contact(
 
     # Boundary weight
     boundary_dist = qd.max(mink.dot(face_normal) - face_center.dot(face_normal), 0.0)
-    boundary_weight = 1.0 - qd.math.clamp(boundary_dist / eps_boundary, 0.0, 1.0)
+    boundary_weight = 1.0 - qd.math.clamp(boundary_dist / EPS_BOUNDARY, 0.0, 1.0)
 
     # Distance weight
     distance_weight = 1.0
     if penetration_ref >= 0.0:
-        distance_weight = 1.0 - qd.math.clamp((penetration - penetration_ref) / eps_distance, 0.0, 1.0)
+        distance_weight = 1.0 - qd.math.clamp((penetration - penetration_ref) / EPS_DISTANCE, 0.0, 1.0)
 
     # A face whose projection of the origin falls outside of it is rejected beforehand (see func_add_diff_contact_input)
     weight = distance_weight * boundary_weight
@@ -933,8 +929,7 @@ def func_project_origin_to_plane(
     minimum normal norm in [gjk_info], but we do not check it here.
     """
     # Since the normal norm is guaranteed to be larger than sqrt(10 * EPS), [normal_sq] is larger than 10 * EPS.
-    v = v1
-    dot = normal.dot(v)
+    dot = normal.dot(v1)
     normal_sq = normal.norm_sqr()
     return normal * (dot / normal_sq)
 
