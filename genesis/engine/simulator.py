@@ -440,7 +440,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Simulator.{type(solver).__name__}.is_modified",
                     DataKind.DERIVED,
                     solver,
-                    lambda solver: solver.changelog.is_modified(),
+                    lambda owner: owner.changelog.is_modified(),
                 )
         # The inputs a step held are part of the state until the next step reads them (see 'ChangeLog.mark_stale')
         if DataKind.STATE in kinds:
@@ -449,7 +449,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     f"Simulator.{type(solver).__name__}.is_input_stale",
                     DataKind.STATE,
                     solver,
-                    lambda solver: solver.changelog.is_stale(StateChange.INPUT),
+                    lambda owner: owner.changelog.is_stale(StateChange.INPUT),
                 )
 
     def __getstate__(self) -> SimulatorCheckpoint:

@@ -1194,10 +1194,10 @@ class KinematicEntityDescription(EntityDescription):
 
         # Check if there is something weird with the options
         non_physical_fieldnames = ("dofs_frictionloss", "dofs_damping", "dofs_armature")
-        for j_info in (
+        for free_j_info in (
             j_info for link_j_infos in links_j_infos for j_info in link_j_infos if j_info["type"] == gs.JOINT_TYPE.FREE
         ):
-            if any((j_info[name] != 0.0).any() for name in non_physical_fieldnames if name in j_info):
+            if any((free_j_info[name] != 0.0).any() for name in non_physical_fieldnames if name in free_j_info):
                 gs.logger.warning(
                     "Some free joint has non-zero frictionloss, damping or armature parameters. Beware it is "
                     "non-physical."

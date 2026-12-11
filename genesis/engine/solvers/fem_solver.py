@@ -2648,11 +2648,11 @@ def func_energy_part_per_env(
         if i_v < n_vertices:
             mass_over_dt_sq = fem_info.vertices.mass_over_dt_sq[i_v]
             pos = fem_state.vertices.pos_next[i_v, i_b]
-            diff = pos - fem_state.vertices_energy.inertia[i_v, i_b]
-            energy = energy + 0.5 * mass_over_dt_sq * diff.dot(diff)
+            pos_delta = pos - fem_state.vertices_energy.inertia[i_v, i_b]
+            energy = energy + 0.5 * mass_over_dt_sq * pos_delta.dot(pos_delta)
             if qd.static(add_damping_alpha and fem_config.has_damping_alpha):
-                diff = pos - fem_state.vertices.pos[i_v, i_b]
-                energy = energy + 0.5 * mass_over_dt_sq * diff.dot(diff) * fem_info.damping_alpha_dt[None]
+                dpos = pos - fem_state.vertices.pos[i_v, i_b]
+                energy = energy + 0.5 * mass_over_dt_sq * dpos.dot(dpos) * fem_info.damping_alpha_dt[None]
     for i_chunk_ in range((n_elements + n_threads - 1) // n_threads):
         i_el = i_chunk_ * n_threads + tid
         if i_el < n_elements:

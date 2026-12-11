@@ -448,8 +448,8 @@ class ParticleScopedRenderContext(ScopedRenderContext[ParticleSolver]):
             # The corner i of the box takes along each axis the upper bound where its bit of i is set, so that the
             # corners of an edge differ by one bit.
             corners = np.array(tuple(itertools.product(*zip(solver.boundary_lower, solver.boundary_upper))))
-            edges = [(i, j) for i, j in itertools.combinations(range(8), 2) if (i ^ j).bit_count() == 1]
-            edges_corners = torch.tensor(corners[np.array(edges)], dtype=gs.tc_float, device=gs.device)
+            edges_corners_idx = [(i, j) for i, j in itertools.combinations(range(8), 2) if (i ^ j).bit_count() == 1]
+            edges_corners = torch.tensor(corners[np.array(edges_corners_idx)], dtype=gs.tc_float, device=gs.device)
             edges_corners = edges_corners.expand((solver.n_envs_, *edges_corners.shape))
             self._boundary = (
                 Lines(edges_corners[..., 0, :], edges_corners[..., 1, :], radius=0.002, color=self.boundary_color),
