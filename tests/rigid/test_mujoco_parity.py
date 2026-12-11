@@ -225,7 +225,42 @@ def test_one_ball_joint(gs_sim, mj_sim, tol):
     # FIXME: Mujoco is detecting collision for some reason...
     mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
 
+    # The energies are compared from their initial value, MuJoCo counting the weight of the body welded to the world.
+    # Their change over the run differs by 4.5e-9 J at double precision, for every solver and integrator, beyond 'tol':
+    # the centers of mass of both models agree only up to the tolerance of their consistency check.
+    (gs_robot,) = gs_sim.entities
+    mj_sim.model.opt.enableflags |= mujoco.mjtEnableBit.mjENBL_ENERGY
+    init_paired_simulators(gs_sim, mj_sim)
+    gs_energy_init, mj_energy_init = gs_robot.get_total_energy(), mj_sim.data.energy.sum()
+
     simulate_and_check_mujoco_consistency(gs_sim, mj_sim, num_steps=600, tol=tol)
+    mujoco.mj_forward(mj_sim.model, mj_sim.data)
+    gs_energy_delta = gs_robot.get_total_energy() - gs_energy_init
+    assert_allclose(gs_energy_delta, mj_sim.data.energy.sum() - mj_energy_init, atol=1e-8)
+
+
+@pytest.mark.parametrize("model_name", ["ball_and_other_joints"])
+@pytest.mark.parametrize("gs_solver", [gs.constraint_solver.Newton])
+@pytest.mark.parametrize("gs_integrator", [gs.integrator.implicitfast, gs.integrator.Euler])
+@pytest.mark.parametrize("backend", [gs.cpu])
+def test_ball_and_other_joints_springs(gs_sim, mj_sim, tol):
+    # Every joint of a link moving by several of them gets its own spring, the ball joint one along its rotation vector
+    mj_sim.model.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+    (gs_robot,) = gs_sim.entities
+    qpos = np.zeros(gs_robot.n_qs)
+    for joint_name, joint_qpos in (
+        ("ball0", gu.rotvec_to_quat(np.array((0.6, -0.4, 0.3)))),
+        ("slide0", 0.1),
+        ("hinge1", -0.7),
+        ("ball1", gu.rotvec_to_quat(np.array((-0.2, 0.5, 0.4)))),
+    ):
+        qpos[gs_robot.get_joint(joint_name).qs_idx_local] = joint_qpos
+    # The springs are compared at rest, where they make the whole passive force
+    init_paired_simulators(gs_sim, mj_sim, qpos)
+    (_, _, _, gs_dofs_idx, _, _), (_, _, _, mj_dofs_idx, _, _) = _get_model_mappings(gs_sim, mj_sim)
+    gs_qf_passive = gs_sim.rigid_solver.dyn_state.dofs.qf_passive.to_numpy()[:, 0]
+    assert np.abs(mj_sim.data.qfrc_spring).min() > 0.01
+    assert_allclose(gs_qf_passive[gs_dofs_idx], mj_sim.data.qfrc_spring[mj_dofs_idx], tol=tol)
 
 
 @pytest.mark.required("sparse")
