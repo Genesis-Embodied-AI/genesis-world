@@ -596,9 +596,9 @@ def func_add_diff_contact_input(
     i_v3 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][2]
 
     # Define the face (possibly) on the boundary of the Minkowski difference in the default configuration
-    mink1 = gs.qd_vec3(0.0, 0.0, 0.0)
-    mink2 = gs.qd_vec3(0.0, 0.0, 0.0)
-    mink3 = gs.qd_vec3(0.0, 0.0, 0.0)
+    mink_1 = gs.qd_vec3(0.0, 0.0, 0.0)
+    mink_2 = gs.qd_vec3(0.0, 0.0, 0.0)
+    mink_3 = gs.qd_vec3(0.0, 0.0, 0.0)
 
     for i_v_ in qd.static(range(3)):
         i_v = i_v1
@@ -616,16 +616,16 @@ def func_add_diff_contact_input(
             gjk_state.polytope_verts.local_pos_b[i_v, i_wk],
         )
         if i_v_ == 0:
-            mink1 = mink
+            mink_1 = mink
         elif i_v_ == 1:
-            mink2 = mink
+            mink_2 = mink
         elif i_v_ == 2:
-            mink3 = mink
+            mink_3 = mink
 
     # Check validity of this contact. The contact is valid if the contact information could be computed in numerically
     # stable way in both the forward and backward pass.
     # (a) Check if the face is degenerate.
-    normal = func_plane_normal(mink1, mink2, mink3)
+    normal = func_plane_normal(mink_1, mink_2, mink_3)
     normal_norm = normal.norm()
     is_face_degenerate = normal_norm < gjk_info.diff_contact_min_normal_norm[None]
 
@@ -633,8 +633,8 @@ def func_add_diff_contact_input(
     # the witness points beyond both geometries.
     is_origin_outside_face = False
     if not is_face_degenerate:
-        proj_orig = func_project_origin_to_plane(mink1, mink2, mink3, normal)
-        affine_coords = func_triangle_affine_coords(mink1, mink2, mink3, normal, proj_orig)
+        proj_orig = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
+        affine_coords = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_orig)
         is_origin_outside_face = affine_coords.min() < -collider_info.diff_contact_eps_affine[None]
 
     # The face is wound so that its normal points outward, as EPA oriented it from the whole polytope, the face plane
@@ -793,23 +793,23 @@ def func_differentiable_contact(
     v3_b = gu.qd_transform_by_trans_quat(v3_b_local, pos_b, quat_b)
 
     # Compute the vertices on the Minkowski difference
-    mink1 = v1_a - v1_b
-    mink2 = v2_a - v2_b
-    mink3 = v3_a - v3_b
-    face_center = (mink1 + mink2 + mink3) / 3.0
+    mink_1 = v1_a - v1_b
+    mink_2 = v2_a - v2_b
+    mink_3 = v3_a - v3_b
+    face_center = (mink_1 + mink_2 + mink_3) / 3.0
 
     # Compute the witness points on the two geometries.
     # Compute the normal of the face
-    normal = func_plane_normal(mink1, mink2, mink3)
+    normal = func_plane_normal(mink_1, mink_2, mink_3)
 
     # Project the origin onto the affine plane of the face: This operation is guaranteed to be numerically stable, as
     # the normal length is guaranteed to be larger than the minimum normal norm in [gjk_info].
-    proj_orig = func_project_origin_to_plane(mink1, mink2, mink3, normal)
+    proj_orig = func_project_origin_to_plane(mink_1, mink_2, mink_3, normal)
 
     # Compute the affine coordinates of the origin's projection on the face: This operation is also guaranteed to be
     # numerically stable, as the normal length is guaranteed to be larger than the minimum normal norm in
     # [gjk_info].
-    lambda_ = func_triangle_affine_coords(mink1, mink2, mink3, normal, proj_orig)
+    lambda_ = func_triangle_affine_coords(mink_1, mink_2, mink_3, normal, proj_orig)
 
     # Point on geom a
     witness_a = v1_a * lambda_[0] + v2_a * lambda_[1] + v3_a * lambda_[2]

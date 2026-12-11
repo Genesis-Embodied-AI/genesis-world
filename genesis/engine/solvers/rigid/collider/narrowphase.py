@@ -857,8 +857,8 @@ def func_add_polytope_vertex_contacts_sdf_shell(
     # axis crosses its switching surface; a constant reference is continuous everywhere except exact alignment,
     # which no physical stacking axis hits.
     d_ref = qd.Vector([0.36, 0.48, 0.8], dt=gs.qd_float)
-    tangent1 = gu.qd_normalize(frame_axis.cross(d_ref), EPS)
-    tangent2 = frame_axis.cross(tangent1)
+    tangent_1 = gu.qd_normalize(frame_axis.cross(d_ref), EPS)
+    tangent_2 = frame_axis.cross(tangent_1)
     frame_origin = 0.5 * (center_a_world + center_b_world)
 
     # Per-bucket accumulators, one table per scan direction. A vertex enters or leaves a bucket with weight
@@ -1047,7 +1047,7 @@ def func_add_polytope_vertex_contacts_sdf_shell(
                         if is_closing_regime and penetration_v > 0.0 and approach_depth_pair > penetration_emit:
                             penetration_emit = approach_depth_pair
                         rel_ref = vertex_pos - frame_origin
-                        az_ref = qd.atan2(rel_ref.dot(tangent2), rel_ref.dot(tangent1))
+                        az_ref = qd.atan2(rel_ref.dot(tangent_2), rel_ref.dot(tangent_1))
                         # Two sub-buckets per azimuth sector, split by normal hemisphere: a crossed wall has
                         # penetrating verts on BOTH faces with opposed normals, and merging them would cancel the
                         # aggregate exactly when the crossing needs resistance from each side. The split also keeps
@@ -3013,25 +3013,25 @@ def func_recompute_perturbed_contact(
         ends = qd.Matrix.zero(gs.qd_float, 4, 3)
         for i_side in qd.static(range(2)):
             supports_side = supports_a if qd.static(i_side == 0) else supports_b
-            v_1, v_2, v_3 = supports_side[0, :], supports_side[1, :], supports_side[2, :]
-            edge_1, edge_2 = v_2 - v_1, v_3 - v_1
+            v1, v2, v3 = supports_side[0, :], supports_side[1, :], supports_side[2, :]
+            edge_1, edge_2 = v2 - v1, v3 - v1
             # The triangle spans no area when its height is within the rounding of the coordinates of its points, which
             # the un-rotation about contact 0 makes relative to their distance from the origin. Rounding alone can also
             # split one support vertex into two of its points, so the height is measured against its longest edge. Both
             # sides are compared squared, (a + b)^2 <= 2 (a^2 + b^2) widening the rounding bound by at most root two.
-            edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (v_3 - v_2).norm_sqr())
+            edge_sq_max = qd.max(edge_1.norm_sqr(), edge_2.norm_sqr(), (v3 - v2).norm_sqr())
             area_normal = edge_1.cross(edge_2).dot(normal_0)
             if area_normal**2 <= 2.0 * EPS**2 * edge_sq_max * (edge_sq_max + 4.0 * contact_pos_0.norm_sqr()):
                 is_supports_degenerate[i_side] = 1
                 # The ends of the edge are the two points farthest apart along the contact plane, where it lies
                 span_12 = edge_1 - edge_1.dot(normal_0) * normal_0
                 span_13 = edge_2 - edge_2.dot(normal_0) * normal_0
-                span_23 = (v_3 - v_2) - (v_3 - v_2).dot(normal_0) * normal_0
-                end_1, end_2, span = v_1, v_2, span_12
+                span_23 = (v3 - v2) - (v3 - v2).dot(normal_0) * normal_0
+                end_1, end_2, span = v1, v2, span_12
                 if span_13.norm_sqr() > span.norm_sqr():
-                    end_2, span = v_3, span_13
+                    end_2, span = v3, span_13
                 if span_23.norm_sqr() > span.norm_sqr():
-                    end_1, end_2, span = v_2, v_3, span_23
+                    end_1, end_2, span = v2, v3, span_23
                 if span.norm_sqr() > EPS * geom_pair_scale**2:
                     is_supports_edge[i_side] = 1
                     ends[2 * i_side, :] = end_1
@@ -3083,8 +3083,8 @@ def func_recompute_perturbed_contact(
             # replaces the witness of its geom only where covered, since the edge may run past the other geom.
             for i_side in qd.static(range(2)):
                 supports_other = supports_b if qd.static(i_side == 0) else supports_a
-                v_1, v_2, v_3 = supports_other[0, :], supports_other[1, :], supports_other[2, :]
-                edge_1, edge_2 = v_2 - v_1, v_3 - v_1
+                v1, v2, v3 = supports_other[0, :], supports_other[1, :], supports_other[2, :]
+                edge_1, edge_2 = v2 - v1, v3 - v1
                 area = edge_1.cross(edge_2).dot(normal_0)
                 is_covered = False
                 for i_witness in qd.static(range(2)):
@@ -3096,7 +3096,7 @@ def func_recompute_perturbed_contact(
                         is_candidate = has_end_deepened[i_side] == 1
                     if is_candidate:
                         if is_supports_degenerate[1 - i_side] == 0:
-                            offset = witness - v_1
+                            offset = witness - v1
                             lambda_2 = offset.cross(edge_2).dot(normal_0) / area
                             lambda_3 = edge_1.cross(offset).dot(normal_0) / area
                             if lambda_2 >= 0.0 and lambda_3 >= 0.0 and lambda_2 + lambda_3 <= 1.0:
@@ -3105,7 +3105,7 @@ def func_recompute_perturbed_contact(
                                     witness_a = witness
                                 else:
                                     witness_b = witness
-                                height = normal_0.dot(v_1 + lambda_2 * edge_1 + lambda_3 * edge_2)
+                                height = normal_0.dot(v1 + lambda_2 * edge_1 + lambda_3 * edge_2)
                                 bound = height - normal_0.dot(witness_a)
                                 if qd.static(i_side == 1):
                                     bound = normal_0.dot(witness_b) - height

@@ -8,10 +8,10 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 
 @qd.func
 def func_closest_points_on_segments(
-    seg1_v1: qd.types.vector(3),
-    seg1_v2: qd.types.vector(3),
-    seg2_v1: qd.types.vector(3),
-    seg2_v2: qd.types.vector(3),
+    seg_1_v1: qd.types.vector(3),
+    seg_1_v2: qd.types.vector(3),
+    seg_2_v1: qd.types.vector(3),
+    seg_2_v2: qd.types.vector(3),
     eps: float,
 ):
     """
@@ -27,15 +27,15 @@ def func_closest_points_on_segments(
     ----------
     Real-Time Collision Detection by Christer Ericson, Chapter 5.1.9
     """
-    seg1_dir = seg1_v2 - seg1_v1
-    seg2_dir = seg2_v2 - seg2_v1
-    vec_between_seg_origins = seg1_v1 - seg2_v1
+    seg_1_dir = seg_1_v2 - seg_1_v1
+    seg_2_dir = seg_2_v2 - seg_2_v1
+    vec_between_seg_origins = seg_1_v1 - seg_2_v1
 
-    len_sq_1 = seg1_dir.dot(seg1_dir)
-    dot_product_dir = seg1_dir.dot(seg2_dir)
-    len_sq_2 = seg2_dir.dot(seg2_dir)
-    proj_1 = seg1_dir.dot(vec_between_seg_origins)
-    proj_2 = seg2_dir.dot(vec_between_seg_origins)
+    len_sq_1 = seg_1_dir.dot(seg_1_dir)
+    dot_product_dir = seg_1_dir.dot(seg_2_dir)
+    len_sq_2 = seg_2_dir.dot(seg_2_dir)
+    proj_1 = seg_1_dir.dot(vec_between_seg_origins)
+    proj_2 = seg_2_dir.dot(vec_between_seg_origins)
 
     denom = len_sq_1 * len_sq_2 - dot_product_dir * dot_product_dir
     eps_sq = eps * eps
@@ -60,13 +60,13 @@ def func_closest_points_on_segments(
                 s_end = gs.qd_float(0.5)
                 if is_valid_2:
                     s_end = qd.math.clamp((dot_product_dir * t_ends[i] + proj_2) / len_sq_2, 0.0, 1.0)
-                dist_sq_ends[i] = (vec_between_seg_origins + t_ends[i] * seg1_dir - s_end * seg2_dir).norm_sqr()
+                dist_sq_ends[i] = (vec_between_seg_origins + t_ends[i] * seg_1_dir - s_end * seg_2_dir).norm_sqr()
             # Endpoint rounding shifts each separation vector by O(eps * M) for the largest endpoint norm M, shifting
             # its squared norm by O(eps * M * dist + (eps * M)^2). Compare squared to keep segment-reversal symmetry
             # and avoid sqrt singularities at zero distance in reverse-mode autodiff.
             coords_sq_max = qd.max(
-                qd.max(seg1_v1.norm_sqr(), seg1_v2.norm_sqr()),
-                qd.max(seg2_v1.norm_sqr(), seg2_v2.norm_sqr()),
+                qd.max(seg_1_v1.norm_sqr(), seg_1_v2.norm_sqr()),
+                qd.max(seg_2_v1.norm_sqr(), seg_2_v2.norm_sqr()),
             )
             dist_sq_max = qd.max(dist_sq_ends[0], dist_sq_ends[1])
             dist_sq_diff = dist_sq_ends[0] - dist_sq_ends[1]
@@ -89,10 +89,10 @@ def func_closest_points_on_segments(
         # Recompute t for clamped s (ensures we're on segment boundaries)
         t = qd.math.clamp((dot_product_dir * s - proj_1) / len_sq_1, 0.0, 1.0)
 
-    seg1_closest = seg1_v1 + t * seg1_dir
-    seg2_closest = seg2_v1 + s * seg2_dir
+    seg_1_closest = seg_1_v1 + t * seg_1_dir
+    seg_2_closest = seg_2_v1 + s * seg_2_dir
 
-    return seg1_closest, seg2_closest
+    return seg_1_closest, seg_2_closest
 
 
 @qd.func

@@ -121,14 +121,14 @@ def func_point_plane_same_side(
     edge_2 = plane_v3 - plane_v1
     normal = edge_1.cross(edge_2)
 
-    diff1 = point - plane_v1
-    dot1 = normal.dot(diff1)
+    diff_1 = point - plane_v1
+    dot_1 = normal.dot(diff_1)
 
     # origin - plane_v1
-    diff2 = -plane_v1
-    dot2 = normal.dot(diff2)
+    diff_2 = -plane_v1
+    dot_2 = normal.dot(diff_2)
 
-    return RETURN_CODE.SUCCESS if dot1 * dot2 > 0 else RETURN_CODE.FAIL
+    return RETURN_CODE.SUCCESS if dot_1 * dot_2 > 0 else RETURN_CODE.FAIL
 
 
 @qd.func
