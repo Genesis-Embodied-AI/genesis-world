@@ -1664,7 +1664,7 @@ def func_safe_gjk_support(
 
         if i_dir == 0:
             # Only check support count for the original direction. If unique, we are done.
-            n_supports = func_count_support(i_ga, i_gb, quat_a, quat_b, dir_perturbed, dyn_info, support_field_info)
+            n_supports = func_count_supports(i_ga, i_gb, quat_a, quat_b, dir_perturbed, dyn_info, support_field_info)
             if n_supports > 1:
                 # Ambiguous support (e.g. flat face) - keep as baseline, try perturbed directions.
                 continue
@@ -1686,7 +1686,7 @@ def func_safe_gjk_support(
 
 
 @qd.func
-def func_count_support_driver(
+def func_count_supports_driver(
     i_g: int, d: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo, support_field_info: SupportFieldInfo
 ):
     """
@@ -1703,7 +1703,7 @@ def func_count_support_driver(
 
 
 @qd.func
-def func_count_support(
+def func_count_supports(
     i_ga: int,
     i_gb: int,
     quat_a: qd.types.vector(4),
@@ -1718,7 +1718,7 @@ def func_count_support(
     """
     n_supports = 1
     for i_side in range(2):
-        n_supports *= func_count_support_driver(
+        n_supports *= func_count_supports_driver(
             i_ga if i_side == 0 else i_gb,
             dir if i_side == 0 else -dir,
             quat_a if i_side == 0 else quat_b,
