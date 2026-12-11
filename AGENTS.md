@@ -105,6 +105,7 @@ All contributors must follow `CONTRIBUTING.md` and `CODING_GUIDELINES.md`.
 
 Section 2 of `CODING_GUIDELINES.md` holds the naming rules in full (struct suffixes in section 9, test names in 12.2). The bullets below are their essentials. Of two contradicting rules, the more specific one prevails (top of section 2).
 
+- A small generic helper tied to no domain (a math function, a polynomial) uses the standard notation of its field (`u_sq`, `t`), its narrow scope leaving no room for confusion.
 - One concept takes one term in every solver. A name is as short as its scope allows without confusion. A short name may break a rule only where the compliant name would wrap expressions throughout its scope, and it then compacts that name (`ne` for `n_equality`). A name following the rules stays.
 - Internal names may abbreviate a word (`max_iters`), with one spelling per function. The public API keeps its own conventions (`dofs_idx_local`, `envs_idx`). It spells names in full unless users know the abbreviation (`SAP`).
 - A name says what it holds with a noun (`scene_from_substeps`) and holds one quantity in its function. A name mirroring an option, a public name or a MuJoCo term keeps it (`_enable_collision`, `frictionloss`). An assignment that only renames (`mass_mat_env = mass_mat_all`) adds nothing.

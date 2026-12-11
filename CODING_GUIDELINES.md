@@ -32,6 +32,8 @@ A name that follows these rules stays: a rename must remove a real confusion. Co
 
 These rules govern every internal name, debug code included (a one-off `wt` for `is_watertight` is flagged). The prefixes of 2.4 apply in the solvers, the couplers and the BVH (`genesis/engine/bvh.py`).
 
+A small generic helper, tied to no domain (a math function, a geometric primitive, a polynomial), lives in an open vocabulary: it names its values with the standard notation of its field (`u_sq`, `t`, `x`), its narrow scope leaving no room for confusion. This keeps it short and makes its generality plain, which marks it as a candidate for a generic module. The domain rules bind the code that calls it.
+
 The public API (options, methods and attributes users call, keys of the dicts they return) has its own conventions. An index argument is `X_idx`, and an entity-local one `X_idx_local` (`dofs_idx_local`). A selection of environments is `envs_idx`. A boolean property is a plain adjective (`active`). A name is spelled in full unless its abbreviation is the term users know (`RRT`) or is already public (`idx`). A public name that clashes with the internal rules keeps its name, because a rename is an API change done through a deprecated path.
 
 ### 2.1 General rules
