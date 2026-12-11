@@ -393,7 +393,6 @@ def func_noslip_update_row(
                     for j in qd.static(range(2)):
                         bias[i] -= A_block[i * 2 + j] * old_force[j]
                 mid = 0.5 * (constraint_state.efc_force[i_row, i_b] + constraint_state.efc_force[i_row + 1, i_b])
-                half_diff = 0.5 * (constraint_state.efc_force[i_row, i_b] - constraint_state.efc_force[i_row + 1, i_b])
                 curvature = A_block[0] + A_block[3] - A_block[1] - A_block[2]
                 slope = mid * (A_block[0] - A_block[3]) + bias[0] - bias[1]
                 if curvature < eps:

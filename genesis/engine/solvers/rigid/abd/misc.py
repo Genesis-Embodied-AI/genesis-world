@@ -45,11 +45,13 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
     dof range owns its first dof. The linear scan this takes stays cheap, since joint equalities are rare and link
     counts are small.
     """
-    i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
-    i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
+    i_l1 = -1
+    i_l2 = -1
     if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
+        i_j1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+        i_j2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
         for i_side in qd.static(range(2)):
-            i_j = i_l1 if qd.static(i_side == 0) else i_l2
+            i_j = i_j1 if qd.static(i_side == 0) else i_j2
             i_l_joint = -1
             if i_j >= 0:
                 I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
@@ -63,6 +65,9 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
                 i_l1 = i_l_joint
             else:
                 i_l2 = i_l_joint
+    else:
+        i_l1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+        i_l2 = dyn_info.equalities.eq_obj2id[i_eq, i_b]
     return i_l1, i_l2
 
 

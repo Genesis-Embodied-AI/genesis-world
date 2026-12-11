@@ -3303,14 +3303,14 @@ def func_hessian_assemble_block_per_island(
         is_staged = n_dofs <= qd.static(rigid_config.island_tile_cap_last)
     for i_chunk_ in range((n_rows + row_tile - 1) // row_tile):
         i_row_chunk_start = i_chunk_ * row_tile
-        n_rows_staged = qd.min(row_tile, n_rows - i_row_chunk_start)
+        n_rows_chunk = qd.min(row_tile, n_rows - i_row_chunk_start)
         qd.simt.block.sync()
         i_row = 0
         is_active = 0
-        if tid < n_rows_staged:
+        if tid < n_rows_chunk:
             i_row = i_row_start + i_row_chunk_start + tid
             if qd.static(not rigid_config.is_single_island):
-                i_row = constraint_state.island.rows_idx[i_row, i_b]
+                i_row = constraint_state.island.rows_idx[i_row_start + i_row_chunk_start + tid, i_b]
             is_active = constraint_state.is_active[i_row, i_b]
         n_active_incl, n_active_chunk = su.qd_block_scan(is_active)
         if is_active:

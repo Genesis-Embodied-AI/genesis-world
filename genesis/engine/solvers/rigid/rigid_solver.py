@@ -737,10 +737,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if ancestor_link.n_dofs > 0:
                     root_link = ancestor_link
             dofs_mass_block_start[link.dof_start : link.dof_end] = root_link.dof_start
-        dofs_mass_block_end = np.empty(self.n_dofs_, dtype=gs.np_int)
+        mass_blocks_end_by_start = np.empty(self.n_dofs_, dtype=gs.np_int)
         for i_d in range(self.n_dofs_):
-            dofs_mass_block_end[dofs_mass_block_start[i_d]] = i_d + 1
-        dofs_mass_block_end = dofs_mass_block_end[dofs_mass_block_start]
+            mass_blocks_end_by_start[dofs_mass_block_start[i_d]] = i_d + 1
+        dofs_mass_block_end = mass_blocks_end_by_start[dofs_mass_block_start]
 
         # Blocks form clean intervals: attach() is the only source of cross-entity blocks and rejects any layout that
         # would interleave foreign DOFs inside a merged one (see RigidEntity.attach).
@@ -3080,7 +3080,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         aabb_min = qd_to_torch(self.dyn_state.geoms.aabb_min, envs_idx, transpose=True)
         aabb_max = qd_to_torch(self.dyn_state.geoms.aabb_max, envs_idx, transpose=True)
 
-        aabb = torch.stack([aabb_min, aabb_max], dim=-2)
+        geoms_aabb = torch.stack([aabb_min, aabb_max], dim=-2)
 
         if entities_idx is not None:
             entity_geom_starts = []
@@ -3093,17 +3093,18 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             entity_aabbs = []
             for start, end in zip(entity_geom_starts, entity_geom_ends):
                 if start < end:
-                    entity_geoms_aabb = aabb[..., start:end, :, :]
+                    entity_geoms_aabb = geoms_aabb[..., start:end, :, :]
                     entity_min = entity_geoms_aabb[..., :, 0, :].min(dim=-2)[0]
                     entity_max = entity_geoms_aabb[..., :, 1, :].max(dim=-2)[0]
                     entity_aabb = torch.stack([entity_min, entity_max], dim=-2)
                 else:
-                    entity_aabb = torch.zeros_like(aabb[..., 0:1, :, :])
+                    entity_aabb = torch.zeros_like(geoms_aabb[..., 0:1, :, :])
                 entity_aabbs.append(entity_aabb)
 
-            aabb = torch.stack(entity_aabbs, dim=-2)
+            entities_aabb = torch.stack(entity_aabbs, dim=-2)
+            return entities_aabb[0] if self.n_envs == 0 else entities_aabb
 
-        return aabb[0] if self.n_envs == 0 else aabb
+        return geoms_aabb[0] if self.n_envs == 0 else geoms_aabb
 
     @mutates
     def _set_geoms_friction(self, values, geoms_idx, name):
@@ -3647,8 +3648,11 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 objs_idx = (equality.eq_obj1id, equality.eq_obj2id)
                 if equality.type == gs.EQUALITY_TYPE.JOINT:
                     # A joint fixed to a constant binds its link alone
-                    objs_idx = tuple(solver.joints[i_j if i_j >= 0 else objs_idx[0]].link.idx for i_j in objs_idx)
-                links_idx[:, i_eq] = objs_idx
+                    links_idx[:, i_eq] = tuple(
+                        solver.joints[i_j if i_j >= 0 else objs_idx[0]].link.idx for i_j in objs_idx
+                    )
+                else:
+                    links_idx[:, i_eq] = objs_idx
                 if equality.type == gs.EQUALITY_TYPE.CONNECT:
                     anchors[:, i_eq] = np.reshape(equality.eq_data[:6], (2, 3))
             self._constraints_links_idx = torch.as_tensor(links_idx, dtype=gs.tc_int, device=gs.device)
