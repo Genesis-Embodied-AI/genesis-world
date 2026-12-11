@@ -557,7 +557,7 @@ def func_noslip(
     so each (island, env) pair runs sweep and finish end-to-end, in one thread, or under enable_cooperative_noslip in
     one block of 32 lanes sharing the island's rows by color (see func_color_rows_per_island).
     """
-    _B = constraint_state.jac.shape[2]
+    B = constraint_state.jac.shape[2]
     _K = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
 
     # max_islands bounds the per-env island count (at most one island per tree); the guard skips the unused tail.
@@ -569,7 +569,7 @@ def func_noslip(
         qd.loop_config(name="noslip", block_dim=_K)
     else:
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_island, i_b, tid in qd.ndrange(max_islands, _B, _K):
+    for i_island, i_b, tid in qd.ndrange(max_islands, B, _K):
         if i_island < constraint_state.island.n_islands[i_b]:
             is_awake = True
             if qd.static(rigid_config.use_hibernation):

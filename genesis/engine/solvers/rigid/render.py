@@ -110,8 +110,8 @@ class RigidRenderGeoms(Data, kind=DataKind.CONSTANT, shape=(GEOMS, ENVS)):
 def kernel_update_render_vgeoms(links_state: LinksState, render: RigidRenderData):
     """Place the visual geoms of a solver on their link in every environment, a propeller turned by the revolutions its
     drone accumulated."""
-    _B = render.vgeoms.pos.shape[1]
-    for i_vg, i_b in qd.ndrange(render.vgeoms_info.link_idx.shape[0], _B, axes=qd.static(eoa(render.vgeoms.pos))):
+    B = render.vgeoms.pos.shape[1]
+    for i_vg, i_b in qd.ndrange(render.vgeoms_info.link_idx.shape[0], B, axes=qd.static(eoa(render.vgeoms.pos))):
         i_l = render.vgeoms_info.link_idx[i_vg]
         vgeom_pos, vgeom_quat = gu.qd_transform_pos_quat_by_trans_quat(
             render.vgeoms_info.pos[i_vg],
@@ -133,8 +133,8 @@ def kernel_update_render_vgeoms(links_state: LinksState, render: RigidRenderData
 def kernel_update_dynamic_vverts(render: RigidRenderData):
     """Place the vertices of the variant each environment shows of the visual geoms showing DynamicVertices, at the pose
     of their visual geom, in every environment."""
-    _B = render.dynamic_vverts.pos.shape[1]
-    for i_dg, i_b in qd.ndrange(render.dynamic_vverts.vgeoms_slot_idx.shape[0], _B):
+    B = render.dynamic_vverts.pos.shape[1]
+    for i_dg, i_b in qd.ndrange(render.dynamic_vverts.vgeoms_slot_idx.shape[0], B):
         i_vg = render.dynamic_vverts.vgeoms_slot_idx[i_dg]
         i_variant_ = render.dynamic_vverts.vgeoms_variant_idx[i_dg, i_b]
         # The first vertex of the variant among the vertices of the variants, -1 for the mesh of the asset

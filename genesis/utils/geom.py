@@ -2655,9 +2655,9 @@ def func_sort_particles_by_slot(hash_grid: SpatialHashGrid):
     ascending order of index, and `particles_idx` receives the particle of each sorted index. Called at the top level of
     a kernel, whose loops it runs in parallel.
     """
-    n_slots, _B = hash_grid.slot_size.shape[0], hash_grid.slot_size.shape[1]
+    n_slots, B = hash_grid.slot_size.shape[0], hash_grid.slot_size.shape[1]
     # The slot starts are all written before they are read, so the counts alone start from zero
-    for i_s, i_b in qd.ndrange(n_slots, _B):
+    for i_s, i_b in qd.ndrange(n_slots, B):
         hash_grid.slot_size[i_s, i_b] = 0
 
     for i_p, i_b in qd.ndrange(*hash_grid.particles_slot.shape):
@@ -2673,32 +2673,32 @@ def func_sort_particles_by_slot(hash_grid: SpatialHashGrid):
     n_chunks, n_groups = hash_grid.chunks_size.shape[0], hash_grid.groups_size.shape[0]
     chunk_len = (n_slots + n_chunks - 1) // n_chunks
     group_len = (n_chunks + n_groups - 1) // n_groups
-    for i_c, i_b in qd.ndrange(n_chunks, _B):
+    for i_c, i_b in qd.ndrange(n_chunks, B):
         n_particles = 0
         for i_s in range(i_c * chunk_len, qd.min((i_c + 1) * chunk_len, n_slots)):
             n_particles = n_particles + hash_grid.slot_size[i_s, i_b]
         hash_grid.chunks_size[i_c, i_b] = n_particles
 
-    for i_g, i_b in qd.ndrange(n_groups, _B):
+    for i_g, i_b in qd.ndrange(n_groups, B):
         n_particles = 0
         for i_c in range(i_g * group_len, qd.min((i_g + 1) * group_len, n_chunks)):
             n_particles = n_particles + hash_grid.chunks_size[i_c, i_b]
         hash_grid.groups_size[i_g, i_b] = n_particles
 
-    for i_b in range(_B):
+    for i_b in range(B):
         n_particles = 0
         for i_g in range(n_groups):
             hash_grid.groups_start[i_g, i_b] = n_particles
             n_particles = n_particles + hash_grid.groups_size[i_g, i_b]
         hash_grid.n_particles[i_b] = n_particles
 
-    for i_g, i_b in qd.ndrange(n_groups, _B):
+    for i_g, i_b in qd.ndrange(n_groups, B):
         n_particles = hash_grid.groups_start[i_g, i_b]
         for i_c in range(i_g * group_len, qd.min((i_g + 1) * group_len, n_chunks)):
             hash_grid.chunks_start[i_c, i_b] = n_particles
             n_particles = n_particles + hash_grid.chunks_size[i_c, i_b]
 
-    for i_c, i_b in qd.ndrange(n_chunks, _B):
+    for i_c, i_b in qd.ndrange(n_chunks, B):
         n_particles = hash_grid.chunks_start[i_c, i_b]
         for i_s in range(i_c * chunk_len, qd.min((i_c + 1) * chunk_len, n_slots)):
             hash_grid.slot_start[i_s, i_b] = n_particles
@@ -2711,7 +2711,7 @@ def func_sort_particles_by_slot(hash_grid: SpatialHashGrid):
             hash_grid.slots_particles_idx[i_r, i_b] = i_p
 
     # The atomic increments above left every slot start at the end of its range
-    for i_s, i_b in qd.ndrange(n_slots, _B):
+    for i_s, i_b in qd.ndrange(n_slots, B):
         hash_grid.slot_start[i_s, i_b] = hash_grid.slot_start[i_s, i_b] - hash_grid.slot_size[i_s, i_b]
 
     # The atomic increments fill each slot in the order the threads reach it, which varies from one run to the next.

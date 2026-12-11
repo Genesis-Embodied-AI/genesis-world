@@ -89,15 +89,15 @@ def func_collision_clear(
     broad pair count instead of the valid pair count. Every chunk of an environment reads its broad pairs, so their
     count is reset by the link sweep that follows.
     """
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     n_links = dyn_info.links.geom_start.shape[0]
     max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
     # The pairs and links of an env are split over chunks so that the GPU cores are kept busy whatever the env count,
     # as in func_narrowphase_contact_0, the first chunk clearing the contacts of the env
-    n_chunks = qd.max((collider_config.gpu_cores + _B - 1) // _B, 1)
+    n_chunks = qd.max((collider_config.gpu_cores + B - 1) // B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b, i_chunk_ in qd.ndrange(_B, n_chunks):
+    for i_b, i_chunk_ in qd.ndrange(B, n_chunks):
         if i_chunk_ == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
@@ -173,10 +173,10 @@ def _func_broad_phase_links_sap(
 
     The link boxes are kept sorted from one call to the next, so the insertion sort runs in near linear time.
     """
-    n_links, _B = collider_state.active_links_idx.shape
+    n_links, B = collider_state.active_links_idx.shape
 
     qd.loop_config(name="sweep_links", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         # See func_collision_clear
         collider_state.n_broad_pairs[i_b] = 0
         if collider_state.is_first_time[i_b]:
@@ -255,11 +255,11 @@ def _func_broad_phase_links_all_vs_all(
     rigid_config: qd.template(),
 ):
     """Find the link pairs of every environment whose boxes overlap by testing every valid link pair in parallel."""
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     n_valid_link_pairs = collider_info.n_valid_link_pairs[None]
 
     qd.loop_config(name="traverse_valid_links", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_lp, i_b in qd.ndrange(n_valid_link_pairs, _B, axes=qd.static(eoa(dyn_state.geoms.pos))):
+    for i_lp, i_b in qd.ndrange(n_valid_link_pairs, B, axes=qd.static(eoa(dyn_state.geoms.pos))):
         # See func_collision_clear. No geom pair is ever a broad pair when no link pair is valid.
         if i_lp == 0:
             collider_state.n_broad_pairs[i_b] = 0

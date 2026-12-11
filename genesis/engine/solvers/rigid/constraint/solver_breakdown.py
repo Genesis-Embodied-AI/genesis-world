@@ -80,19 +80,19 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
     The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_per_env.
     """
     max_rows = constraint_state.is_active.shape[0]
-    _B = constraint_state.grad.shape[1]
+    B = constraint_state.grad.shape[1]
 
     # Snapshot was_active in its own pass before any is_active recompute, see _func_update_efc_force in solver.py
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
         qd.loop_config(name="snapshot_was_active", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.was_active))):
+        for i_row, i_b in qd.ndrange(max_rows, B, axes=qd.static(eoa(constraint_state.was_active))):
             if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
                 constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
 
     # A row of an island standing still keeps its values and shows no flip to the incremental factor, see
     # func_update_constraint_per_env.
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_row, i_b in qd.ndrange(max_rows, _B, axes=qd.static(eoa(constraint_state.is_active))):
+    for i_row, i_b in qd.ndrange(max_rows, B, axes=qd.static(eoa(constraint_state.is_active))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
             _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
 
@@ -178,9 +178,9 @@ def _func_update_gradient(
     Where the solve is seeded one env per thread (see has_per_env_solve_seed in rigid/data.py), the Hessian of the env
     is assembled and factored first.
     """
-    _B = constraint_state.grad.shape[1]
+    B = constraint_state.grad.shape[1]
     qd.loop_config(name="update_gradient", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
-    for i_b in range(_B):
+    for i_b in range(B):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.has_per_env_solve_seed):
                 solver.func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
@@ -209,9 +209,9 @@ def _func_islands_linesearch_and_apply(
     direction of any env that iterates on resumes (see _func_islands_update_search_direction).
     """
     _K = qd.static(32)
-    _B = constraint_state.grad.shape[1]
+    B = constraint_state.grad.shape[1]
     qd.loop_config(name="islands_linesearch", block_dim=_K)
-    for i_b, tid in qd.ndrange(_B, _K):
+    for i_b, tid in qd.ndrange(B, _K):
         if i_b == 0 and tid == 0:
             constraint_state.n_solver_iters[()] = constraint_state.n_solver_iters[()] + 1
             constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
@@ -275,9 +275,9 @@ def _func_islands_update_search_direction(
     An env that iterates on resumes the graph loop with the iterations left, every such env writing the same count.
     """
     _K = qd.static(32)
-    _B = constraint_state.grad.shape[1]
+    B = constraint_state.grad.shape[1]
     qd.loop_config(name="islands_update_search_direction", block_dim=_K)
-    for i_b, tid in qd.ndrange(_B, _K):
+    for i_b, tid in qd.ndrange(B, _K):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 is_improved = linesearch.func_exit_single_island_per_env(

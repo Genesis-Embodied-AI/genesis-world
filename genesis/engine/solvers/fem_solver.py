@@ -2704,7 +2704,6 @@ def func_linesearch_iter(
 
     N_THREADS = qd.static(BLOCK_DIM if fem_config.enable_cooperative_kernels else 1)
 
-    _B = fem_state.envs_solve.is_active.shape[0]
     n_vertices = fem_info.vertices.mass.shape[0]
     for i_v, i_b in qd.ndrange(*fem_state.vertices_solve.x.shape, axes=qd.static(eoa(fem_state.vertices_solve.x))):
         # A line search iteration starts here: its loop flag drops until an environment iterates on
@@ -2733,7 +2732,7 @@ def func_linesearch_iter(
             fem_state.elements_energy.energy[i_el, i_b] = energy
 
     qd.loop_config(block_dim=qd.static(N_THREADS if N_THREADS > 1 else None))
-    for i_b, tid in qd.ndrange(_B, N_THREADS):
+    for i_b, tid in qd.ndrange(fem_state.envs_solve.is_active.shape[0], N_THREADS):
         is_active = fem_state.envs_solve.is_linesearch_active[i_b]
         energy = gs.qd_float(0.0)
         if is_active:

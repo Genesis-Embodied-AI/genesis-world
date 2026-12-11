@@ -1131,7 +1131,7 @@ def func_gather_particles(
     TILE_SIZE = qd.static(4)
     ENVS_GROUP_SIZE = qd.static(32)
     N_TILE_CELLS = qd.static(TILE_SIZE**3)
-    _B = mpm_state.particles.pos.shape[1]
+    B = mpm_state.particles.pos.shape[1]
     grid_res = qd.Vector([mpm_state.grid.mass.shape[0], mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]])
     tiles_res = (grid_res + TILE_SIZE - 1) // TILE_SIZE
     for i_t_, i_cell_, i_b_ in qd.ndrange(mpm_state.tiles.n_active[0], N_TILE_CELLS, ENVS_GROUP_SIZE):
@@ -1141,7 +1141,7 @@ def func_gather_particles(
         cell = tile * TILE_SIZE + qd.Vector(
             [i_cell_ // (TILE_SIZE * TILE_SIZE), i_cell_ // TILE_SIZE % TILE_SIZE, i_cell_ % TILE_SIZE]
         )
-        if i_b < _B and (cell < grid_res).all():
+        if i_b < B and (cell < grid_res).all():
             mass_cell = gs.qd_float(0.0)
             momentum = qd.Vector.zero(gs.qd_float, 3)
             is_fixed = False

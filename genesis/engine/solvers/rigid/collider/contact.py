@@ -429,18 +429,18 @@ def kernel_collider_get_contacts(
     rigid_config: qd.template(),
     is_padded: qd.template(),
 ):
-    _B = collider_state.active_links_idx.shape[1]
+    B = collider_state.active_links_idx.shape[1]
 
     # TODO: Better implementation from Quadrants for this kind of reduction.
     n_contacts_max = gs.qd_int(0)
     qd.loop_config(serialize=True)
-    for i_b in range(_B):
+    for i_b in range(B):
         n_contacts = collider_state.n_contacts[i_b]
         if n_contacts > n_contacts_max:
             n_contacts_max = n_contacts
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         i_c_start = gs.qd_int(0)
         if qd.static(is_padded):
             i_c_start = i_b * n_contacts_max
@@ -1623,7 +1623,7 @@ def func_clamp_prune_contacts(
        func_contact_support_hull). Mark survivors in contact_is_kept[] (indexed by bucket-logical position).
     3. Compact: squeeze dropped slots out of ``contact_sort_idx`` and update ``n_contacts``.
     """
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     max_raw_contacts = collider_info.max_raw_contacts[None]
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
@@ -1634,7 +1634,7 @@ def func_clamp_prune_contacts(
     EPS = rigid_info.EPS[None]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         collider_state.n_contacts[i_b] = n_contacts
         # The kept contacts of the sleepers lead the buffer in the order func_collider_clear_per_env gave them, and the
@@ -1845,7 +1845,7 @@ def func_clamp_prune_contacts_coop(
       - PARALLEL over patches, one thread each: support polygon, hull-mark and deep-penetration restore.
       - SERIAL on lane 0: grouping of a bucket of several patches.
     """
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     max_raw_contacts = collider_info.max_raw_contacts[None]
     max_contacts = collider_info.max_contacts[None]
     tol = collider_info.contact_pruning_tolerance[None]
@@ -1862,7 +1862,7 @@ def func_clamp_prune_contacts_coop(
     # Contacts whose sort keys the block holds in shared memory, two per thread (see phase 1)
     MAX_STAGED = qd.static(2 * _K * N_WARPS)
     qd.loop_config(name="clamp_prune_contacts_coop", block_dim=_K * N_WARPS)
-    for i_b, tid in qd.ndrange(_B, _K * N_WARPS):
+    for i_b, tid in qd.ndrange(B, _K * N_WARPS):
         i_lane = tid % _K
         i_warp = tid // _K
         sh_patch_start = qd.simt.block.SharedArray((_K * N_WARPS,), gs.qd_int)
@@ -1903,7 +1903,7 @@ def func_clamp_prune_contacts_coop(
             # order of tied keys reads the contact data still. A larger capacity measured slower on phase 2, whose
             # reads go through the cache.
             n_contacts_live = n_contacts - i_c_start
-            is_staged = n_contacts_live <= MAX_STAGED and _B > 1
+            is_staged = n_contacts_live <= MAX_STAGED and B > 1
             for i_chunk_ in range((n_contacts_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
                 i_c_ = i_chunk_ * _K * N_WARPS + tid
                 if i_c_ < n_contacts_live:
@@ -2256,9 +2256,9 @@ def kernel_set_upstream_grad(
     penetration_grad: qd.types.ndarray(),
     collider_state: ColliderState,
 ):
-    _B = pos_grad.shape[0]
+    B = pos_grad.shape[0]
     n_slots = pos_grad.shape[1]
-    for i_b, i_c_ in qd.ndrange(_B, n_slots):
+    for i_b, i_c_ in qd.ndrange(B, n_slots):
         # The upstream gradients follow the logical order of the contacts that get_contacts returns, which
         # contact_sort_idx maps to the physical slots of contact_data.
         i_c = i_c_

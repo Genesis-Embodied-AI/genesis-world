@@ -935,17 +935,17 @@ def kernel_update_verts_for_geoms(
     geoms_idx: qd.types.ndarray(), dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()
 ):
     n_geoms = geoms_idx.shape[0]
-    _B = dyn_state.geoms.is_verts_updated.shape[1]
+    B = dyn_state.geoms.is_verts_updated.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g_, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
+    for i_g_, i_b in qd.ndrange(n_geoms, B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         i_g = geoms_idx[i_g_]
         func_update_verts_for_geom(i_g, i_b, dyn_state, dyn_info, rigid_config)
 
 
 @qd.func
 def func_update_verts_for_geom(i_g: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()):
-    _B = dyn_state.geoms.is_verts_updated.shape[1]
+    B = dyn_state.geoms.is_verts_updated.shape[1]
 
     if not dyn_state.geoms.is_verts_updated[i_g, i_b]:
         i_v_start = dyn_info.geoms.vert_start[i_g]
@@ -962,7 +962,7 @@ def func_update_verts_for_geom(i_g: int, i_b: int, dyn_state: DynState, dyn_info
                     dyn_state.fixed_verts.pos[i_v_state] = gu.qd_transform_by_trans_quat(
                         dyn_info.verts.init_pos[i_v], dyn_state.geoms.pos[i_g, i_b], dyn_state.geoms.quat[i_g, i_b]
                     )
-                for j_b in range(_B):
+                for j_b in range(B):
                     dyn_state.geoms.is_verts_updated[i_g, j_b] = True
         else:
             for i_v in range(i_v_start, dyn_info.geoms.vert_end[i_g]):
@@ -975,10 +975,10 @@ def func_update_verts_for_geom(i_g: int, i_b: int, dyn_state: DynState, dyn_info
 
 @qd.func
 def func_update_all_verts(dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.template()):
-    n_geoms, _B = dyn_state.geoms.pos.shape
+    n_geoms, B = dyn_state.geoms.pos.shape
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_g, i_b in qd.ndrange(n_geoms, _B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
+    for i_g, i_b in qd.ndrange(n_geoms, B, axes=qd.static(eoa(dyn_state.geoms.is_verts_updated))):
         func_update_verts_for_geom(i_g, i_b, dyn_state, dyn_info, rigid_config)
 
 
@@ -1047,13 +1047,13 @@ def func_sweep_links_by_level(
     groups_levels_links_end = qd.static(
         (rigid_info.trees_levels_links_end, rigid_info.roots_levels_links_end)[is_per_root]
     )
-    _B = dyn_state.links.pos.shape[1]
-    n_env_blocks = (_B + N_ENVS_PER_BLOCK - 1) // N_ENVS_PER_BLOCK
+    B = dyn_state.links.pos.shape[1]
+    n_env_blocks = (B + N_ENVS_PER_BLOCK - 1) // N_ENVS_PER_BLOCK
     qd.loop_config(name="sweep_links_by_level", block_dim=BLOCK_DIM)
     for i_group, i_env_block, tid in qd.ndrange(groups_n_levels.shape[0], n_env_blocks, BLOCK_DIM):
         i_b = i_env_block * N_ENVS_PER_BLOCK + tid // N_LANES
         i_lane = tid % N_LANES
-        is_awake = i_b < _B
+        is_awake = i_b < B
         if qd.static(not is_per_root):
             # A hibernated tree keeps its state (see func_update_cartesian_space)
             if is_awake:

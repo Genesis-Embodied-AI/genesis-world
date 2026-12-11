@@ -343,7 +343,7 @@ def kernel_init_dof_fields(
     rigid_config: qd.template(),
 ):
     n_dofs = dyn_state.dofs.ctrl_mode.shape[0]
-    _B = dyn_state.dofs.ctrl_mode.shape[1]
+    B = dyn_state.dofs.ctrl_mode.shape[1]
     # FIXME: quadrants#1181 - a static conditional expression compiles both branches, and shape[1] fails on unbatched
     # info, so the batched size goes through a static if statement over three lines.
     _B_info = 1
@@ -371,17 +371,17 @@ def kernel_init_dof_fields(
         dyn_info.dofs.act_gain[I_d] = dofs_act_gain[i_d]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.ctrl_mode))):
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.ctrl_mode))):
         dyn_state.dofs.ctrl_mode[i_d, i_b] = gs.CTRL_MODE.FORCE
         dyn_state.dofs.ctrl_force[i_d, i_b] = gs.qd_float(0.0)
 
     if qd.static(rigid_config.use_hibernation):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
+        for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
             dyn_state.dofs.is_hibernated[i_d, i_b] = False
 
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-        for i_b in range(_B):
+        for i_b in range(B):
             rigid_info.n_awake_dofs[i_b] = n_dofs
 
 
@@ -486,7 +486,7 @@ def kernel_init_link_fields(
     rigid_config: qd.template(),
 ):
     n_links = links_parent_idx.shape[0]
-    _B = dyn_state.links.pos.shape[1]
+    B = dyn_state.links.pos.shape[1]
     # FIXME: quadrants#1181 - see kernel_init_dof_fields.
     _B_info = 1
     if qd.static(rigid_config.batch_links_info):
@@ -518,7 +518,7 @@ def kernel_init_link_fields(
             dyn_info.links.pos[I_l][i] = links_pos[i_l, i]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_l, i_b in qd.ndrange(n_links, _B, axes=qd.static(eoa(dyn_state.fixed_roots.quat))):
+    for i_l, i_b in qd.ndrange(n_links, B, axes=qd.static(eoa(dyn_state.fixed_roots.quat))):
         i_fr = links_fixed_root_idx[i_l]
         if i_fr != -1:
             for i in qd.static(range(4)):
@@ -528,7 +528,7 @@ def kernel_init_link_fields(
 
     if qd.static(rigid_config.use_hibernation):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_l, i_b in qd.ndrange(n_links, _B, axes=qd.static(eoa(dyn_state.links.is_hibernated))):
+        for i_l, i_b in qd.ndrange(n_links, B, axes=qd.static(eoa(dyn_state.links.is_hibernated))):
             dyn_state.links.is_hibernated[i_l, i_b] = False
 
 
@@ -574,10 +574,10 @@ def kernel_update_heterogeneous_link_info(
     rigid_config: qd.template(),
 ):
     """Update per-environment link info for heterogeneous entities."""
-    _B = links_geom_start.shape[0]
+    B = links_geom_start.shape[0]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         dyn_info.links.geom_start[i_l, i_b] = links_geom_start[i_b]
         dyn_info.links.geom_end[i_l, i_b] = links_geom_end[i_b]
         dyn_info.links.inertial_mass[i_l, i_b] = links_inertial_mass[i_b]
@@ -844,10 +844,10 @@ def kernel_init_equality_fields(
     rigid_config: qd.template(),
 ):
     n_equalities = equalities_eq_obj1id.shape[0]
-    _B = dyn_info.equalities.eq_obj1id.shape[1]
+    B = dyn_info.equalities.eq_obj1id.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_eq, i_b in qd.ndrange(n_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.eq_obj1id))):
+    for i_eq, i_b in qd.ndrange(n_equalities, B, axes=qd.static(eoa(dyn_info.equalities.eq_obj1id))):
         dyn_info.equalities.eq_obj1id[i_eq, i_b] = equalities_eq_obj1id[i_eq]
         dyn_info.equalities.eq_obj2id[i_eq, i_b] = equalities_eq_obj2id[i_eq]
         dyn_info.equalities.eq_type[i_eq, i_b] = equalities_eq_type[i_eq]

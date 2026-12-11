@@ -26,7 +26,7 @@ def kernel_solve_adjoint_u(
     The gradient g sums the one of the acceleration and the direct one of the constraint forces: efc_force is
     -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force).
     """
-    _B = constraint_state.bw_u.shape[1]
+    B = constraint_state.bw_u.shape[1]
     n_dofs = constraint_state.bw_u.shape[0]
     n_entities = dyn_info.entities.link_start.shape[0]
 
@@ -44,7 +44,7 @@ def kernel_solve_adjoint_u(
         constraint_state.bw_u[i_d, i_b] = 0.0
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-    for i_b in range(_B):
+    for i_b in range(B):
         # An unconstrained Newton env (n_rows == 0) has no reliable nt_H factor (the GPU tiled pass skips it), so it
         # solves M u = g via CG alongside CG-solver envs.
         is_cholesky = False
@@ -162,16 +162,16 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
     The gradient of the constraint forces efc_force adds to Ju in the terms of aref, efc_D and J (see
     kernel_solve_adjoint_u), and is cleared once consumed, since every substep overwrites efc_force.
     """
-    _B = constraint_state.bw_u.shape[1]
+    B = constraint_state.bw_u.shape[1]
     n_dofs = constraint_state.bw_u.shape[0]
 
     # The adjoint of the mass matrix is read whole (see kernel_accumulate_constraint_solver_grads), so it is cleared
     # whole before the mass blocks are written
-    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, _B):
+    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, B):
         constraint_state.M_grad[i_d, j_d, i_b] = gs.qd_float(0.0)
 
     # force: u
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.force_grad))):
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(constraint_state.force_grad))):
         constraint_state.force_grad[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
 
     # One thread per row of every env. The reverses of the row assembly read the rows of the env alone, each over its
@@ -206,7 +206,7 @@ def kernel_compute_gradients(constraint_state: ConstraintState, rigid_info: Rigi
 
     # M: -u * qacc^T, over the mass blocks the forward reads (see dofs_mass_block_start in rigid/data.py): an entry
     # outside them is structurally zero and moves nothing, so its gradient is zero.
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(constraint_state.M_grad))):
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(constraint_state.M_grad))):
         for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
             M_grad_ij = -constraint_state.bw_u[i_d, i_b] * constraint_state.qacc[j_d, i_b]
             M_grad_ji = -constraint_state.bw_u[j_d, i_b] * constraint_state.qacc[i_d, i_b]
@@ -237,16 +237,16 @@ def kernel_accumulate_constraint_solver_grads(
     rigid_info.mass_mat.grad      += constraint_state.M_grad
     The solve reads its smooth force from qf_smooth (see kernel_solve_init), so its gradient lands there.
     """
-    _B = dyn_state.dofs.qf_smooth.shape[1]
+    B = dyn_state.dofs.qf_smooth.shape[1]
     n_dofs = dyn_state.dofs.qf_smooth.shape[0]
     qd.loop_config(
         name="kernel_accumulate_constraint_solver_grads",
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for i_d, i_b in qd.ndrange(n_dofs, _B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
+    for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
         dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.force_grad[i_d, i_b]
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, _B):
+    for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, B):
         rigid_info.mass_mat.grad[i_d, j_d, i_b] += constraint_state.M_grad[i_d, j_d, i_b]
 
 
@@ -314,14 +314,14 @@ def kernel_manual_add_joint_limit_constraints_bw(
         dL/d(vel)       += sign * dL/d(jac_qvel)
     """
     EPS = rigid_info.EPS[None]
-    _B = constraint_state.jac.shape[2]
+    B = constraint_state.jac.shape[2]
     n_links = dyn_info.links.root_idx.shape[0]
 
     qd.loop_config(
         name="kernel_manual_add_joint_limit_constraints_bw",
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL),
     )
-    for i_b in range(_B):
+    for i_b in range(B):
         # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
         # Seed the joint-limit counter past equality + frictionloss (always)
         # and collision (when on).
@@ -423,7 +423,7 @@ def kernel_manual_add_contact_constraints_bw(
         diag = (invweight + mu2 invweight) * 2 mu2 (1-imp)/imp, mu2 = friction^2/impratio ; efc_D = 1/diag
     """
     EPS = rigid_info.EPS[None]
-    _B = dyn_state.dofs.ctrl_mode.shape[1]
+    B = dyn_state.dofs.ctrl_mode.shape[1]
     max_raw_contacts = collider_state.contact_data.link_a_idx.shape[0]
 
     qd.loop_config(
@@ -432,7 +432,7 @@ def kernel_manual_add_contact_constraints_bw(
         # per-contact assembly in solver.py.
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for i_c_, i_b in qd.ndrange(max_raw_contacts, _B):
+    for i_c_, i_b in qd.ndrange(max_raw_contacts, B):
         i_c_start = collider_state.n_contacts_hibernated[i_b]
         if i_c_ < collider_state.n_contacts[i_b] - i_c_start:
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
@@ -626,7 +626,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
         dL/d_vel[i_d] += aref_grad[i_row] * (-damping)
     """
     EPS = rigid_info.EPS[None]
-    _B = constraint_state.jac.shape[2]
+    B = constraint_state.jac.shape[2]
     n_links = dyn_info.links.root_idx.shape[0]
 
     qd.loop_config(
@@ -634,7 +634,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
         # Same serialize condition as the forward; see func_add_frictionloss_constraints in solver.py for the Metal gate
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL and rigid_config.backend != gs.metal),
     )
-    for i_b in range(_B):
+    for i_b in range(B):
         # Forward row layout: equality -> frictionloss -> contact -> joint-limit.
         # Frictionloss row counter starts past the equality block (which may be
         # nonzero when JOINT-type equalities are present).
@@ -772,13 +772,13 @@ def kernel_manual_add_equality_constraints_bw(
         diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
     """
     EPS = rigid_info.EPS[None]
-    _B = constraint_state.jac.shape[2]
+    B = constraint_state.jac.shape[2]
 
     qd.loop_config(
         name="kernel_manual_add_equality_constraints_bw",
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL),
     )
-    for i_b in range(_B):
+    for i_b in range(B):
         # Equality is the first constraint group; row counter starts at 0.
         i_row_next = gs.qd_int(0)
 

@@ -5659,10 +5659,10 @@ def func_narrow_phase_convex_vs_convex(
     gjk_config: qd.template(),
     errno: qd.Tensor,
 ):
-    _B = collider_state.active_links_idx.shape[1]
+    B = collider_state.active_links_idx.shape[1]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
             i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
             i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
@@ -5939,9 +5939,9 @@ def func_narrow_phase_convex_specializations(
     collider_config: qd.template(),
     errno: qd.Tensor,
 ):
-    _B = collider_state.active_links_idx.shape[1]
+    B = collider_state.active_links_idx.shape[1]
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         for i_pair_ in range(qd.min(collider_state.n_broad_pairs[i_b], collider_state.broad_pairs_idx.shape[0])):
             i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
             i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
@@ -6002,7 +6002,7 @@ def func_narrow_phase_any_vs_terrain(
     if qd.static(collider_config.has_terrain):
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
-        _B = collider_state.active_links_idx.shape[1]
+        B = collider_state.active_links_idx.shape[1]
         max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
         n_threads = collider_state.prism.shape[1]
 
@@ -6012,7 +6012,7 @@ def func_narrow_phase_any_vs_terrain(
             collider_state.work_queue.n_claimed_batch[0] = 0
 
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_b, i_pair_ in qd.ndrange(_B, max_broad_pairs):
+        for i_b, i_pair_ in qd.ndrange(B, max_broad_pairs):
             if i_pair_ < collider_state.n_broad_pairs[i_b]:
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
@@ -6092,15 +6092,15 @@ def func_narrow_phase_nonconvex_vs_nonterrain(
         # which keeps the loaded chunks of envs with few pairs side by side.
         is_coop = qd.static(rigid_config.backend != gs.cpu and rigid_config.para_level >= gs.PARA_LEVEL.PARTIAL)
         BLOCK_DIM = qd.static(32 if is_coop else 1)
-        _B = collider_state.active_links_idx.shape[1]
+        B = collider_state.active_links_idx.shape[1]
         max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
-        n_chunks = qd.max(qd.min((8 * collider_config.gpu_cores // BLOCK_DIM + _B - 1) // _B, max_broad_pairs), 1)
+        n_chunks = qd.max(qd.min((8 * collider_config.gpu_cores // BLOCK_DIM + B - 1) // B, max_broad_pairs), 1)
         qd.loop_config(
             name="narrowphase_nonconvex",
             serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL,
             block_dim=qd.static(BLOCK_DIM if is_coop else None),
         )
-        for i_chunk, i_b, tid in qd.ndrange(n_chunks, _B, BLOCK_DIM):
+        for i_chunk, i_b, tid in qd.ndrange(n_chunks, B, BLOCK_DIM):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]

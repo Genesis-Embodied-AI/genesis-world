@@ -102,7 +102,7 @@ class IslandState(Data, kind=DataKind.SCRATCH):
     hibernated_next_link_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
     # (env, island) work-lists of the cooperative per-island factor+solve, one per island size class (see
     # island_tile_caps): class c holds its factor_worklist_n_islands[c] awake islands in its own region of the two index
-    # lists, of n_trees * _B slots each, in the order of the atomic reservation of the partition pass. Read where an env
+    # lists, of n_trees * B slots each, in the order of the atomic reservation of the partition pass. Read where an env
     # can hold several islands (see func_island_tiled_factor_solve_all in solver.py).
     factor_worklist_env_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)
     factor_worklist_island_idx: qd.Tensor = field(int, shape=(TILE_CLASSES * TREES * ENVS,), labels=TILED_ISLAND_SEED)

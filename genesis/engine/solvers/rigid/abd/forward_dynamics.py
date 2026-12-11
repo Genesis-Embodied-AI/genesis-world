@@ -703,7 +703,7 @@ def func_factor_mass_tiled(
     maps back to the LTDL factor of the block as:
       L[i,j] = G_rev[n-1-j, n-1-i] / G_rev[n-1-i, n-1-i]  (i > j),  D_inv[i] = 1 / G_rev[n-1-i, n-1-i]^2,  diag(L) = 1.
 
-    The qd.simt tile ops are env-first while mass_mat_L is canonical env-last (n_dofs, n_dofs, _B), so the
+    The qd.simt tile ops are env-first while mass_mat_L is canonical env-last (n_dofs, n_dofs, B), so the
     factorization runs in each block's region of the env-first scratch rigid_info.mass_mat_tiled_scratch and is
     scattered into mass_mat_L / mass_mat_D_inv. To avoid a dedicated allocation, that scratch aliases the constraint
     Hessian buffer nt_H (same shape, and free at mass-factor time since the constraint solve only populates it later in
@@ -717,10 +717,10 @@ def func_factor_mass_tiled(
     TILE_DIM = qd.static(rigid_config.cholesky_tile_size)
 
     n_trees = rigid_info.trees_root_idx.shape[0]
-    _B = rigid_info.mass_mat.shape[2]
+    B = rigid_info.mass_mat.shape[2]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    for i_b, i_t, tid in qd.ndrange(_B, n_trees, TILE_DIM):
+    for i_b, i_t, tid in qd.ndrange(B, n_trees, TILE_DIM):
         func_factor_mass_tree_tiled(
             tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
         )
@@ -740,10 +740,10 @@ def func_factor_mass_tiled_masked(
     TILE_DIM = qd.static(rigid_config.cholesky_tile_size)
 
     n_trees = rigid_info.trees_root_idx.shape[0]
-    _B = envs_idx.shape[0]
+    B = envs_idx.shape[0]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    for i_b_, i_t, tid in qd.ndrange(_B, n_trees, TILE_DIM):
+    for i_b_, i_t, tid in qd.ndrange(B, n_trees, TILE_DIM):
         i_b = envs_idx[i_b_]
         func_factor_mass_tree_tiled(
             tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
@@ -1063,7 +1063,7 @@ def func_factor_mass(
     solves the smooth acceleration from the forces where enable_fused_smooth_acc_solve holds (see rigid/data.py).
     """
     n_trees = rigid_info.trees_root_idx.shape[0]
-    _B = rigid_info.mass_mat.shape[2]
+    B = rigid_info.mass_mat.shape[2]
 
     if qd.static(rigid_config.enable_register_tiled_mass):
         # Register-streaming tiled per-tree factor for the >shared-cap path (same primitive as the constraint Hessian).
@@ -1081,18 +1081,18 @@ def func_factor_mass(
         # Uncapped cooperative per-tree LDL^T, for a tree submatrix that does not fit in shared memory.
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b, i_t, tid in qd.ndrange(_B, n_trees, BLOCK_DIM):
+        for i_b, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
             func_factor_mass_tree_global(
                 tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
     elif qd.static(not rigid_config.enable_tiled_cholesky_mass_matrix or rigid_config.backend == gs.cpu):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_t, i_b in qd.ndrange(n_trees, _B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
+        for i_t, i_b in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
             func_factor_mass_tree(i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b, i_t, tid in qd.ndrange(_B, n_trees, BLOCK_DIM):
+        for i_b, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
             func_factor_mass_tree_shared(
                 tid,
                 i_t,
@@ -1118,7 +1118,7 @@ def func_factor_mass_masked(
 ):
     """Factor the mass matrix of the given environments. See func_factor_mass."""
     n_trees = rigid_info.trees_root_idx.shape[0]
-    _B = envs_idx.shape[0]
+    B = envs_idx.shape[0]
 
     if qd.static(rigid_config.enable_register_tiled_mass):
         func_factor_mass_tiled_masked(
@@ -1133,19 +1133,19 @@ def func_factor_mass_masked(
     elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.is_mass_matrix_in_shared):
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(_B, n_trees, BLOCK_DIM):
+        for i_b_, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
             i_b = envs_idx[i_b_]
             func_factor_mass_tree_global(
                 tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
     elif qd.static(not rigid_config.enable_tiled_cholesky_mass_matrix or rigid_config.backend == gs.cpu):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_t, i_b_ in qd.ndrange(n_trees, _B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
+        for i_t, i_b_ in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
             func_factor_mass_tree(i_t, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(_B, n_trees, BLOCK_DIM):
+        for i_b_, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
             i_b = envs_idx[i_b_]
             func_factor_mass_tree_shared(
                 tid,
@@ -2452,7 +2452,7 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
     mode those trees re-solve their acceleration from the forces instead, (M + hD) a' = f, and under the implicitfast
     integrator every awake tree does, as MuJoCo does.
     """
-    _B = rigid_info.mass_mat.shape[2]
+    B = rigid_info.mass_mat.shape[2]
 
     func_factor_mass(dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping=True)
 
@@ -2472,7 +2472,7 @@ def func_implicit_damping(dyn_state: DynState, dyn_info: DynInfo, rigid_info: Ri
             )
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_t, i_b in qd.ndrange(rigid_info.trees_root_idx.shape[0], _B, axes=qd.static(eoa(dyn_state.dofs.acc))):
+    for i_t, i_b in qd.ndrange(rigid_info.trees_root_idx.shape[0], B, axes=qd.static(eoa(dyn_state.dofs.acc))):
         # A tree without a damping term has a zero correction and keeps its smooth factor, so the pass takes the awake
         # trees whose factor carries hD alone: re-solving such a tree would only reproduce the acceleration the
         # constraint solver holds, up to rounding

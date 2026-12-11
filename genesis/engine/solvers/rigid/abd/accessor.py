@@ -427,7 +427,7 @@ def kernel_set_global_sol_params(sol_params: qd.types.ndarray(), dyn_info: DynIn
     n_geoms = dyn_info.geoms.sol_params.shape[0]
     n_joints = dyn_info.joints.sol_params.shape[0]
     max_equalities = dyn_info.equalities.sol_params.shape[0]
-    _B = dyn_info.equalities.sol_params.shape[1]
+    B = dyn_info.equalities.sol_params.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g in range(n_geoms):
@@ -435,13 +435,13 @@ def kernel_set_global_sol_params(sol_params: qd.types.ndarray(), dyn_info: DynIn
             dyn_info.geoms.sol_params[i_g][i] = sol_params[i]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_j, i_b in qd.ndrange(n_joints, _B, axes=qd.static(eoa(dyn_info.joints.sol_params))):
+    for i_j, i_b in qd.ndrange(n_joints, B, axes=qd.static(eoa(dyn_info.joints.sol_params))):
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
         for i in qd.static(range(7)):
             dyn_info.joints.sol_params[I_j][i] = sol_params[i]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_eq, i_b in qd.ndrange(max_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
+    for i_eq, i_b in qd.ndrange(max_equalities, B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
         for i in qd.static(range(7)):
             dyn_info.equalities.sol_params[i_eq, i_b][i] = sol_params[i]
 
@@ -984,10 +984,10 @@ def kernel_set_drone_rpm(
     This method should only be called by drone entities.
     """
     n_propellers = propellers_link_idx.shape[0]
-    _B = propellers_rpm.shape[0]
+    B = propellers_rpm.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-    for i_b in range(_B):
+    for i_b in range(B):
         for i_prop in range(n_propellers):
             i_l = propellers_link_idx[i_prop]
 

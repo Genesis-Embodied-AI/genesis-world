@@ -701,8 +701,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         return self._para_level
 
     @property
-    def _B(self) -> int:
-        warn_once(self, "'Simulator._B' is deprecated. Please use 'Simulator.n_envs_' instead.")
+    def B(self) -> int:
+        warn_once(self, "'Simulator.B' is deprecated. Please use 'Simulator.n_envs_' instead.")
         return self.n_envs_
 
     @property
