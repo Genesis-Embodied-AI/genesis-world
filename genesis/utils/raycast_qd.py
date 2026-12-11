@@ -726,9 +726,9 @@ class RaycastTarget:
         self.meshes_aabb = None if aabb_min_ref is None else (aabb_min_ref.array, aabb_max_ref.array)
         self.info = RaycastInfo(values=dict(EPS=gs.EPS))
         self.eps = self.info.EPS
-        geometry = next(geometry for geometry in geometries if geometry is not None)
-        self.verts_init_pos = geometry.verts_ref.array
-        self.faces_verts_idx = geometry.faces_ref.array
+        first_geometry = next(geometry for geometry in geometries if geometry is not None)
+        self.verts_init_pos = first_geometry.verts_ref.array
+        self.faces_verts_idx = first_geometry.faces_ref.array
         meshes_face_range = tuple(
             (0, 0) if geometry is None else (geometry.faces_ref.cols.start, geometry.faces_ref.cols.stop)
             for geometry in geometries

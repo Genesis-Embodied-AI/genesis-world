@@ -663,25 +663,25 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             np.floor((fixed_tris_corners.max(axis=1) - tris_grid_lower) / fixed_cell_size).astype(gs.np_int) + 1,
             tris_grid_res,
         )
-        regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_idx_parts = [], [], []
+        regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_reg_parts = [], [], []
         for offset in np.stack(np.meshgrid(*[np.arange(3)] * 3, indexing="ij"), axis=-1).reshape(-1, 3):
             regs_cell = tris_cell_lo + offset
             (regs_tri_idx,) = np.nonzero((regs_cell < tris_cell_hi).all(axis=-1))
             regs_cell = regs_cell[regs_tri_idx]
             regs_grid_res = tris_grid_res[regs_tri_idx]
-            regs_grid_idx = regs_cell[:, 0] * regs_grid_res[:, 1] + regs_cell[:, 1]
-            regs_grid_idx_parts.append(regs_grid_idx * regs_grid_res[:, 2] + regs_cell[:, 2])
+            regs_grid_idx_xy = regs_cell[:, 0] * regs_grid_res[:, 1] + regs_cell[:, 1]
+            regs_grid_idx_parts.append(regs_grid_idx_xy * regs_grid_res[:, 2] + regs_cell[:, 2])
             regs_geom_idx_parts.append(fixed_tris_fixed_geom_idx[regs_tri_idx])
             # The offset of the cell from the lowest cell of the box of the triangle goes with the triangle, so that
             # the kernels find the lowest cell without recomputing it
-            regs_tri_idx_parts.append((32 * regs_tri_idx + 9 * offset[0] + 3 * offset[1] + offset[2]).astype(gs.np_int))
-        regs_geom_idx, regs_grid_idx, regs_tri_idx = [
+            regs_tri_reg_parts.append((32 * regs_tri_idx + 9 * offset[0] + 3 * offset[1] + offset[2]).astype(gs.np_int))
+        regs_geom_idx, regs_grid_idx, regs_tri_reg = [
             np.concatenate([np.zeros(0, dtype=gs.np_int), *parts])
-            for parts in (regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_idx_parts)
+            for parts in (regs_geom_idx_parts, regs_grid_idx_parts, regs_tri_reg_parts)
         ]
         regs_order = np.lexsort((regs_grid_idx, regs_geom_idx))
         regs_geom_idx, regs_grid_idx, fixed_cells_tri_idx = [
-            array[regs_order] for array in (regs_geom_idx, regs_grid_idx, regs_tri_idx)
+            array[regs_order] for array in (regs_geom_idx, regs_grid_idx, regs_tri_reg)
         ]
         cells_reg_start = np.flatnonzero(
             (np.diff(regs_geom_idx, prepend=-1) != 0) | (np.diff(regs_grid_idx, prepend=-1) != 0)
