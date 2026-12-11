@@ -449,12 +449,12 @@ def func_epa_init_polytope_2d(
     diff = v2 - v1
 
     # Find the element in [diff] with the smallest magnitude, because it will give us the largest cross product
-    min_val = qd.abs(diff[0])
+    diff_abs_min = qd.abs(diff[0])
     i_axis = 0
     for i in qd.static(range(1, 3)):
-        abs_diff_i = qd.abs(diff[i])
-        if abs_diff_i < min_val:
-            min_val = abs_diff_i
+        diff_abs = qd.abs(diff[i])
+        if diff_abs < diff_abs_min:
+            diff_abs_min = diff_abs
             i_axis = i
 
     # Cross product with the found axis, then rotate it by 120 degrees around the axis [diff] to get three more

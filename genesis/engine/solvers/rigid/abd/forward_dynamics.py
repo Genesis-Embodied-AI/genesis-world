@@ -668,16 +668,16 @@ def func_factor_mass_tree_tiled(
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         # i_d_ > j_d_  =>  j_d_rev_ > i_d_rev_  (a lower G_rev entry)
                         j_d_rev_ = n_dofs_block - 1 - j_d_
-                        g_num = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + j_d_rev_, i_d_start + i_d_rev_]
-                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = g_num / g_den
+                        numer = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + j_d_rev_, i_d_start + i_d_rev_]
+                        denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
+                        rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = numer / denom
 
                 for i_chunk_ in range((n_dofs_block + TILE_DIM - 1) // TILE_DIM):
                     i_d_ = i_chunk_ * TILE_DIM + tid
                     if i_d_ < n_dofs_block:
                         i_d_rev_ = n_dofs_block - 1 - i_d_
-                        g_den = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
-                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (g_den * g_den)
+                        denom = rigid_info.mass_mat_tiled_scratch[i_b, i_d_start + i_d_rev_, i_d_start + i_d_rev_]
+                        rigid_info.mass_mat_D_inv[i_d_start + i_d_, i_b] = 1.0 / (denom * denom)
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + i_d_, i_b] = 1.0
                 qd.simt.block.sync()
 

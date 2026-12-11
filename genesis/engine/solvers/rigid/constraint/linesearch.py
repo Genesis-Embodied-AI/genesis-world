@@ -146,17 +146,17 @@ def func_row_alpha_terms(
             Jaref = constraint_state.Jaref[i_row, i_b]
             jv = constraint_state.jv[i_row, i_b]
             efc_D = constraint_state.efc_D[i_row, i_b]
-            f = constraint_state.efc_frictionloss[i_row, i_b]
+            floss = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
             coef_0 = efc_D * (0.5 * Jaref * Jaref)
             coef_1 = efc_D * (jv * Jaref)
             coef_2 = efc_D * (0.5 * jv * jv)
-            bound = diag * f
+            bound = diag * floss
             is_neg0 = Jaref <= -bound
             is_pos0 = Jaref >= bound
             cost0 = coef_0
             if is_neg0 or is_pos0:
-                cost0 = is_neg0 * f * (-0.5 * bound - Jaref) + is_pos0 * f * (-0.5 * bound + Jaref)
+                cost0 = is_neg0 * floss * (-0.5 * bound - Jaref) + is_pos0 * floss * (-0.5 * bound + Jaref)
             for i in qd.static(range(3)):
                 if i < n_alphas:
                     Jaref_i = Jaref + alphas[i] * jv
@@ -164,8 +164,8 @@ def func_row_alpha_terms(
                     is_pos = Jaref_i >= bound
                     coef_0_i, coef_1_i, coef_2_i = coef_0, coef_1, coef_2
                     if is_neg or is_pos:
-                        coef_0_i = is_neg * f * (-0.5 * bound - Jaref) + is_pos * f * (-0.5 * bound + Jaref)
-                        coef_1_i = is_neg * (-f * jv) + is_pos * (f * jv)
+                        coef_0_i = is_neg * floss * (-0.5 * bound - Jaref) + is_pos * floss * (-0.5 * bound + Jaref)
+                        coef_1_i = is_neg * (-floss * jv) + is_pos * (floss * jv)
                         coef_2_i = 0.0
                     terms[3 * i] = coef_0_i - cost0
                     terms[3 * i + 1] = coef_1_i

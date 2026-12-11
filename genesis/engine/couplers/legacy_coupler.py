@@ -1886,8 +1886,8 @@ def func_boundary_source_window(
             i_t = tri_reg // 32
             offset_code = tri_reg % 32
             tri_cell_lo = cell - qd.Vector([offset_code // 9, offset_code // 3 % 3, offset_code % 3], dt=qd.i32)
-            owner = qd.max(tri_cell_lo, cell_start)
-            if (owner == cell).all():
+            cell_owner = qd.max(tri_cell_lo, cell_start)
+            if (cell_owner == cell).all():
                 tri_corners = sph_boundaries.fixed_tris_corners[i_t]
                 corner_1 = qd.Vector([tri_corners[0, 0], tri_corners[0, 1], tri_corners[0, 2]])
                 corner_2 = qd.Vector([tri_corners[1, 0], tri_corners[1, 1], tri_corners[1, 2]])

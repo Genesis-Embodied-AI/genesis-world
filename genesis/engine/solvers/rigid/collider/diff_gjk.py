@@ -757,8 +757,8 @@ def func_differentiable_contact(
     Compute the contact normal, penetration, and point for contact [i_c] from the corresponding [diff_contact_input]
     in a differentiable way. The gradients flow through the position and quaternion stored in the [dyn_state.geoms].
     """
-    eps_B = collider_info.diff_contact_eps_boundary[None]
-    eps_D = collider_info.diff_contact_eps_distance[None]
+    eps_boundary = collider_info.diff_contact_eps_boundary[None]
+    eps_distance = collider_info.diff_contact_eps_distance[None]
 
     # Result
     contact_pos = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -832,12 +832,12 @@ def func_differentiable_contact(
 
     # Boundary weight
     boundary_dist = qd.max(mink.dot(face_normal) - face_center.dot(face_normal), 0.0)
-    boundary_weight = 1.0 - qd.math.clamp(boundary_dist / eps_B, 0.0, 1.0)
+    boundary_weight = 1.0 - qd.math.clamp(boundary_dist / eps_boundary, 0.0, 1.0)
 
     # Distance weight
     distance_weight = 1.0
     if ref_penetration >= 0.0:
-        distance_weight = 1.0 - qd.math.clamp((penetration - ref_penetration) / eps_D, 0.0, 1.0)
+        distance_weight = 1.0 - qd.math.clamp((penetration - ref_penetration) / eps_distance, 0.0, 1.0)
 
     # A face whose projection of the origin falls outside of it is rejected beforehand (see func_add_diff_contact_input)
     weight = distance_weight * boundary_weight

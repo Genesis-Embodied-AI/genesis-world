@@ -537,8 +537,8 @@ def func_poly6(dist: float, pbd_info: PBDInfo):
     """Return the poly6 smoothing kernel at a distance divided by the scale of the distances (see PBDInfo)."""
     result = gs.qd_float(0.0)
     if 0 < dist < 1.0:
-        rhs = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
-        result = pbd_info.poly6_coef[None] * rhs
+        falloff = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
+        result = pbd_info.poly6_coef[None] * falloff
     return result
 
 

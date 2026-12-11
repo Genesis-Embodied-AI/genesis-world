@@ -43,13 +43,13 @@ def _func_update_constraint_forces_body(
         floss_force = gs.qd_float(0.0)
 
         if ne <= i_row and i_row < nef:
-            f = constraint_state.efc_frictionloss[i_row, i_b]
+            floss = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
-            bound = diag * f
+            bound = diag * floss
             is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
             is_pos = constraint_state.Jaref[i_row, i_b] >= bound
             constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
-            floss_force = is_neg * f + is_pos * -f
+            floss_force = is_neg * floss + is_pos * -floss
         elif nef <= i_row:
             constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 

@@ -621,10 +621,8 @@ def func_segment_dist(pos: qd.types.vector(3), corners: qd.types.matrix(3, 3), e
         for i_edge in qd.static(range(3)):
             end_1 = corner_1 if i_edge == 0 else (corner_2 if i_edge == 1 else corner_3)
             end_2 = corner_2 if i_edge == 0 else (corner_3 if i_edge == 1 else corner_1)
-            edge_param = qd.min(
-                qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0
-            )
-            dist = qd.min(dist, (pos - end_1 - edge_param * (end_2 - end_1)).norm())
+            t = qd.min(qd.max((pos - end_1).dot(end_2 - end_1) / qd.max((end_2 - end_1).norm_sqr(), 1e-30), 0.0), 1.0)
+            dist = qd.min(dist, (pos - end_1 - t * (end_2 - end_1)).norm())
     return dist
 
 

@@ -5362,15 +5362,15 @@ def _func_update_efc_force_body(i_row: int, i_b: int, constraint_state: Constrai
         constraint_state.is_active[i_row, i_b] = True
         floss_force = gs.qd_float(0.0)
         if ne <= i_row and i_row < nef:
-            f = constraint_state.efc_frictionloss[i_row, i_b]
+            floss = constraint_state.efc_frictionloss[i_row, i_b]
             diag = constraint_state.diag[i_row, i_b]
-            bound = diag * f
+            bound = diag * floss
             is_neg = constraint_state.Jaref[i_row, i_b] <= -bound
             is_pos = constraint_state.Jaref[i_row, i_b] >= bound
             constraint_state.is_active[i_row, i_b] = not (is_neg or is_pos)
-            floss_force = is_neg * f + is_pos * -f
-            cost = is_neg * f * (-0.5 * bound - constraint_state.Jaref[i_row, i_b])
-            cost = cost + is_pos * f * (-0.5 * bound + constraint_state.Jaref[i_row, i_b])
+            floss_force = is_neg * floss + is_pos * -floss
+            cost = is_neg * floss * (-0.5 * bound - constraint_state.Jaref[i_row, i_b])
+            cost = cost + is_pos * floss * (-0.5 * bound + constraint_state.Jaref[i_row, i_b])
         elif nef <= i_row:
             constraint_state.is_active[i_row, i_b] = constraint_state.Jaref[i_row, i_b] < 0
 
@@ -5486,12 +5486,12 @@ def _func_update_cost_coop(
                 Jaref * Jaref * constraint_state.efc_D[i_row, i_b] * constraint_state.is_active[i_row, i_b]
             )
             if ne <= i_row and i_row < nef:
-                f = constraint_state.efc_frictionloss[i_row, i_b]
+                floss = constraint_state.efc_frictionloss[i_row, i_b]
                 diag = constraint_state.diag[i_row, i_b]
-                bound = diag * f
+                bound = diag * floss
                 is_neg = Jaref <= -bound
                 is_pos = Jaref >= bound
-                cost_sum = cost_sum + is_neg * f * (-0.5 * bound - Jaref) + is_pos * f * (-0.5 * bound + Jaref)
+                cost_sum = cost_sum + is_neg * floss * (-0.5 * bound - Jaref) + is_pos * floss * (-0.5 * bound + Jaref)
             if qd.static(rigid_config.enable_elliptic_friction) and (
                 nef <= i_row and i_row < ncone and (i_row - nef) % qd.static(rigid_config.rows_per_contact) == 0
             ):
