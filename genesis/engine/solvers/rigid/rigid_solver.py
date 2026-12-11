@@ -586,10 +586,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if envs_idx is None:
             envs_idx = self._envs_idx
         if envs_idx.dtype == torch.bool:
-            fn = kernel_masked_forward_kinematics_links_geoms
+            kernel_kinematics = kernel_masked_forward_kinematics_links_geoms
         else:
-            fn = kernel_forward_kinematics_links_geoms
-        fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+            kernel_kinematics = kernel_forward_kinematics_links_geoms
+        kernel_kinematics(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def _resolve_broadphase_traversal(self):
         if self._options.broadphase_traversal is not None:
@@ -1834,10 +1834,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         if self._use_hibernation and not gs.use_zerocopy:
             if envs_idx.dtype == torch.bool:
-                fn = kernel_masked_reset_hibernation
+                kernel_reset = kernel_masked_reset_hibernation
             else:
-                fn = kernel_reset_hibernation
-            fn(
+                kernel_reset = kernel_reset_hibernation
+            kernel_reset(
                 envs_idx,
                 self.dyn_state,
                 self.constraint_solver.constraint_state,

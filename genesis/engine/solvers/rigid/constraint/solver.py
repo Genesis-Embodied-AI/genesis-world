@@ -321,10 +321,10 @@ class ConstraintSolver:
             return
 
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            reset_fn = kernel_masked_constraint_solver_reset
+            kernel_reset = kernel_masked_constraint_solver_reset
         else:
-            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
-        reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
+            envs_idx, kernel_reset = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
+        kernel_reset(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
         """Remove the constraints of the environments 'envs_idx' (None for all of them), their warm start aside."""
@@ -362,10 +362,10 @@ class ConstraintSolver:
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            fn = kernel_masked_constraint_solver_clear
+            kernel_clear = kernel_masked_constraint_solver_clear
         else:
-            fn = kernel_constraint_solver_clear
-        fn(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
+            kernel_clear = kernel_constraint_solver_clear
+        kernel_clear(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
 
     def add_equality_constraints(self):
         kernel_add_equality_constraints(

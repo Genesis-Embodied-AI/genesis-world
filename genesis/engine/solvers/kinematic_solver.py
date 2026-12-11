@@ -229,16 +229,18 @@ class KinematicSolver(Solver):
         description says the kind by its class, and creating from it reads no asset.
         """
         if desc is None:
-            entity_cls = next(cls for morph_cls, cls in self._entity_classes if isinstance(spec.morphs[0], morph_cls))
-            desc = entity_cls._description_cls.resolve(spec, surface, self._options, self._enable_mujoco_compatibility)
+            EntityCls = next(
+                EntityCls for MorphCls, EntityCls in self._entity_classes if isinstance(spec.morphs[0], MorphCls)
+            )
+            desc = EntityCls._description_cls.resolve(spec, surface, self._options, self._enable_mujoco_compatibility)
         else:
-            for _, entity_cls in self._entity_classes:
-                if entity_cls._description_cls is type(desc):
+            for _, EntityCls in self._entity_classes:
+                if EntityCls._description_cls is type(desc):
                     break
             else:
                 gs.raise_exception(f"{type(self).__name__} simulates no entity described by {type(desc).__name__}.")
         self._has_heterogeneous_entities |= bool(desc.variants)
-        entity = entity_cls(self._sim.scene, self, idx, desc)
+        entity = EntityCls(self._sim.scene, self, idx, desc)
         self._entities.append(entity)
         self._links.extend(entity.links)
         self._joints.extend(entity.joints)
@@ -414,11 +416,11 @@ class KinematicSolver(Solver):
         if envs_idx is None:
             envs_idx = self._envs_idx
         if envs_idx.dtype == torch.bool:
-            kinematics_fn, velocity_fn = kernel_masked_forward_kinematics, kernel_masked_forward_velocity
+            kernel_kinematics, kernel_velocity = kernel_masked_forward_kinematics, kernel_masked_forward_velocity
         else:
-            kinematics_fn, velocity_fn = kernel_forward_kinematics, kernel_forward_velocity
-        kinematics_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-        velocity_fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
+            kernel_kinematics, kernel_velocity = kernel_forward_kinematics, kernel_forward_velocity
+        kernel_kinematics(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        kernel_velocity(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
 
     def _build_config(self):
         # Static config with all physics disabled
