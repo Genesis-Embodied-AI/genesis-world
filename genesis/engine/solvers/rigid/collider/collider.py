@@ -14,12 +14,12 @@ import numpy as np
 import torch
 
 import igl
-import igl.copyleft.cgal
 
 import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
@@ -580,10 +580,10 @@ class Collider:
         needs_self_check = self._solver._enable_self_collision and np.any(valid & same_root)
         needs_neutral_check = needs_self_check and not self._solver._enable_neutral_collision
 
-        # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes and
-        # connected-shell representative vertices computed lazily for geoms that enter an AABB-overlapping pair.
+        # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes,
+        # triangle BVHs, and connected-shell representative vertices computed lazily for AABB-overlapping pairs.
         geoms_world_verts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
-        geoms_inflated_mesh: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        geoms_inflated_mesh: dict[int, tuple[np.ndarray, np.ndarray, mu.TrisBVH]] = {}
         geoms_shells_verts: dict[int, tuple[int, np.ndarray]] = {}
         if needs_neutral_check:
             self_root_indices = np.where(valid & same_root)[0]
@@ -646,25 +646,24 @@ class Collider:
                             faces = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
                             normals = igl.per_vertex_normals(verts, faces, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE)
                             verts_inflated = verts + inflation * normals
-                            aabb_min, aabb_max = verts_inflated.min(axis=0), verts_inflated.max(axis=0)
-                            geoms_inflated_mesh[i_g] = (verts_inflated, faces, aabb_min, aabb_max)
-                    verts_a, faces_a, aabb_min_a, aabb_max_a = geoms_inflated_mesh[i_ga]
-                    verts_b, faces_b, aabb_min_b, aabb_max_b = geoms_inflated_mesh[i_gb]
-                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
+                            geoms_inflated_mesh[i_g] = (verts_inflated, faces, mu.build_tris_bvh(verts_inflated[faces]))
+                    _, _, bvh_a = geoms_inflated_mesh[i_ga]
+                    _, _, bvh_b = geoms_inflated_mesh[i_gb]
+                    if (bvh_a.nodes_upper[-1] < bvh_b.nodes_lower[-1]).any() or (
+                        bvh_b.nodes_upper[-1] < bvh_a.nodes_lower[-1]
+                    ).any():
                         continue
-                    # Exact surface intersection via CGAL, followed by an exact winding-number check on one vertex per
-                    # connected shell in each direction for disjoint containment. Assumes closed, watertight, manifold
-                    # meshes (including multi-volume and hollow ones with inward-oriented cavities).
-                    intersect_pairs, *_ = igl.copyleft.cgal.intersect_other(
-                        verts_a, faces_a, verts_b, faces_b, detect_only=True, first_only=True
-                    )
-                    is_overlapping = len(intersect_pairs) > 0
+                    # Dual-BVH triangle-triangle intersection, followed by an exact winding-number check on one vertex
+                    # per connected shell in each direction for disjoint containment. Assumes closed, watertight,
+                    # manifold meshes (including multi-volume and hollow ones with inward-oriented cavities).
+                    is_overlapping = mu.check_bvh_intersection(bvh_a, bvh_b)
                     if not is_overlapping:
                         for i_g_src, i_g_dst in ((i_ga, i_gb), (i_gb, i_ga)):
                             if geoms[i_g_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
                                 continue
-                            verts_src, faces_src, aabb_min_src, aabb_max_src = geoms_inflated_mesh[i_g_src]
-                            verts_dst, faces_dst, aabb_min_dst, aabb_max_dst = geoms_inflated_mesh[i_g_dst]
+                            verts_src, faces_src, bvh_src = geoms_inflated_mesh[i_g_src]
+                            verts_dst, faces_dst, bvh_dst = geoms_inflated_mesh[i_g_dst]
+                            aabb_min_dst, aabb_max_dst = bvh_dst.nodes_lower[-1], bvh_dst.nodes_upper[-1]
                             if i_g_src not in geoms_shells_verts:
                                 n_shells, faces_shell_idx = igl.facet_components(faces_src)
                                 if n_shells == 1:
@@ -675,6 +674,7 @@ class Collider:
                                     geoms_shells_verts[i_g_src] = (n_shells, verts_src[faces_src[shells_face_idx, 0]])
                             n_shells, shells_verts = geoms_shells_verts[i_g_src]
                             if n_shells == 1:
+                                aabb_min_src, aabb_max_src = bvh_src.nodes_lower[-1], bvh_src.nodes_upper[-1]
                                 if not ((aabb_min_src >= aabb_min_dst).all() and (aabb_max_src <= aabb_max_dst).all()):
                                     continue
                             else:
