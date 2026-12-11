@@ -3602,7 +3602,7 @@ def func_island_tiled_factor_solve_all(
     for i_class in qd.static(range(N_CLASSES)):
         if qd.static(not rigid_config.is_single_island or i_class == N_CLASSES - 1):
             MAX_DOFS = qd.static(TILE_CAPS[i_class])
-            IS_LAST_CLASS = qd.static(i_class == N_CLASSES - 1)
+            is_last_class = qd.static(i_class == N_CLASSES - 1)
             TILE_DIM = qd.static(cholesky_tile_size_for(MAX_DOFS))
             qd.loop_config(name="island_tiled_factor_solve", block_dim=TILE_DIM)
             for i_work, tid in qd.ndrange(region, TILE_DIM):
@@ -3631,7 +3631,7 @@ def func_island_tiled_factor_solve_all(
                                 qd.simt.Tile32x32 if qd.static(TILE_DIM == 32) else qd.simt.Tile16x16,
                                 TILE_DIM,
                                 MAX_DOFS,
-                                IS_LAST_CLASS,
+                                is_last_class,
                                 write_L,
                             )
 

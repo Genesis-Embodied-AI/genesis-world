@@ -1036,16 +1036,16 @@ def func_sweep_links_by_level(
     BLOCK_DIM = qd.static(32)
     N_LANES = qd.static(rigid_config.level_sweep_n_lanes)
     N_ENVS_PER_BLOCK = qd.static(BLOCK_DIM // N_LANES)
-    IS_PER_ROOT = qd.static(sweep_pass not in (LINK_SWEEP_PASS.FORWARD_KINEMATICS, LINK_SWEEP_PASS.FORWARD_VELOCITY))
-    IS_LEAF_TO_ROOT = qd.static(sweep_pass == LINK_SWEEP_PASS.INERTIA_FORCE_FOLD)
+    is_per_root = qd.static(sweep_pass not in (LINK_SWEEP_PASS.FORWARD_KINEMATICS, LINK_SWEEP_PASS.FORWARD_VELOCITY))
+    is_leaf_to_root = qd.static(sweep_pass == LINK_SWEEP_PASS.INERTIA_FORCE_FOLD)
     # A static tuple index picks the tree or root tables, which a conditional expression cannot do on fields
-    groups_level_start = qd.static((rigid_info.trees_level_start, rigid_info.roots_level_start)[IS_PER_ROOT])
-    groups_n_levels = qd.static((rigid_info.trees_n_levels, rigid_info.roots_n_levels)[IS_PER_ROOT])
+    groups_level_start = qd.static((rigid_info.trees_level_start, rigid_info.roots_level_start)[is_per_root])
+    groups_n_levels = qd.static((rigid_info.trees_n_levels, rigid_info.roots_n_levels)[is_per_root])
     groups_levels_links_idx = qd.static(
-        (rigid_info.trees_levels_links_idx, rigid_info.roots_levels_links_idx)[IS_PER_ROOT]
+        (rigid_info.trees_levels_links_idx, rigid_info.roots_levels_links_idx)[is_per_root]
     )
     groups_levels_links_end = qd.static(
-        (rigid_info.trees_levels_links_end, rigid_info.roots_levels_links_end)[IS_PER_ROOT]
+        (rigid_info.trees_levels_links_end, rigid_info.roots_levels_links_end)[is_per_root]
     )
     _B = dyn_state.links.pos.shape[1]
     n_env_blocks = (_B + N_ENVS_PER_BLOCK - 1) // N_ENVS_PER_BLOCK
@@ -1054,11 +1054,11 @@ def func_sweep_links_by_level(
         i_b = i_env_block * N_ENVS_PER_BLOCK + tid // N_LANES
         i_lane = tid % N_LANES
         is_awake = i_b < _B
-        if qd.static(not IS_PER_ROOT):
+        if qd.static(not is_per_root):
             # A hibernated tree keeps its state (see func_update_cartesian_space)
             if is_awake:
                 is_awake = func_is_awake_tree(i_group, i_b, dyn_state, rigid_info, rigid_config)
-        elif qd.static(IS_LEAF_TO_ROOT):
+        elif qd.static(is_leaf_to_root):
             # The links of a root sleep as a unit (see func_crb_fold in forward_dynamics.py). The accelerations gate
             # their links one by one below.
             if is_awake:
@@ -1069,13 +1069,13 @@ def func_sweep_links_by_level(
         # steps back through the level starts
         i_l_start = groups_level_start[i_group]
         i_l_end = i_l_start
-        if qd.static(IS_LEAF_TO_ROOT):
+        if qd.static(is_leaf_to_root):
             i_l_end = groups_levels_links_idx.shape[0]
             if i_group + 1 < groups_n_levels.shape[0]:
                 i_l_end = groups_level_start[i_group + 1]
         n_levels = groups_n_levels[i_group]
         if n_levels > 0:
-            if qd.static(IS_LEAF_TO_ROOT):
+            if qd.static(is_leaf_to_root):
                 i_l_start = rigid_info.roots_levels_links_start[i_l_end - 1]
             else:
                 i_l_end = groups_levels_links_end[i_l_start]
@@ -1084,7 +1084,7 @@ def func_sweep_links_by_level(
             # The bound of the next level is read ahead, so its latency overlaps the work on this one
             i_l_next = i_l_start
             if i_level_ + 1 < n_levels:
-                if qd.static(IS_LEAF_TO_ROOT):
+                if qd.static(is_leaf_to_root):
                     i_l_next = rigid_info.roots_levels_links_start[i_l_start - 1]
                 else:
                     i_l_next = groups_levels_links_end[i_l_end]
@@ -1140,7 +1140,7 @@ def func_sweep_links_by_level(
                                 dyn_state.links.cfrc_ang[i_l, i_b] = (
                                     dyn_state.links.cfrc_ang[i_l, i_b] + dyn_state.links.cfrc_ang[j_l, i_b]
                                 )
-            if qd.static(IS_LEAF_TO_ROOT):
+            if qd.static(is_leaf_to_root):
                 i_l_end = i_l_start
                 i_l_start = i_l_next
             else:
