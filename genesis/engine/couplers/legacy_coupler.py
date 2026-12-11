@@ -565,11 +565,11 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
             np.array([geom.type == gs.GEOM_TYPE.PLANE for geom in geoms], dtype=bool),
             [len(geom.init_faces) for geom in geoms],
         )
-        (tris_idx,) = np.nonzero(~rigid_tris_is_fixed & ~rigid_tris_is_plane)
-        parts_tri_idx, parts_bary = split_triangles(rigid_tris_verts_pos[tris_idx], particle_size)
-        segments_tri_idx = tris_idx[parts_tri_idx]
+        (moving_tris_idx,) = np.nonzero(~rigid_tris_is_fixed & ~rigid_tris_is_plane)
+        moving_parts_tri_idx, moving_parts_bary = split_triangles(rigid_tris_verts_pos[moving_tris_idx], particle_size)
+        segments_tri_idx = moving_tris_idx[moving_parts_tri_idx]
         segments_geom_idx_parts = [rigid_tris_geom_idx[segments_tri_idx]]
-        segments_corners_parts = [np.einsum("nci,nij->ncj", parts_bary, rigid_tris_verts_pos[segments_tri_idx])]
+        segments_corners_parts = [np.einsum("nci,nij->ncj", moving_parts_bary, rigid_tris_verts_pos[segments_tri_idx])]
 
         # Each fixed triangle splits into segments along a grid whose edges fit within the particle size, regular or
         # fanning out of the corner opposite its shortest edge, whichever gives fewer segments (see
@@ -786,11 +786,10 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
                     faces_tris_verts_pos, -self.sph_solver.support_radius - (faces_tris_verts_pos - geom_pos) @ normal
                 )
                 tris_verts_pos = np.concatenate([plane_tris_verts_pos, faces_tris_verts_pos])
-                parts_tri_idx, parts_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
-                segments_corners_parts.append(
-                    gu.inv_transform_by_trans_quat(parts_bary @ tris_verts_pos[parts_tri_idx], geom_pos, geom_quat)
-                )
-                segments_geom_idx_parts.append(np.full(len(parts_tri_idx), geom.idx, dtype=gs.np_int))
+                plane_parts_tri_idx, plane_parts_bary = split_triangles(tris_verts_pos, self.sph_solver.particle_size)
+                segments_corners = plane_parts_bary @ tris_verts_pos[plane_parts_tri_idx]
+                segments_corners_parts.append(gu.inv_transform_by_trans_quat(segments_corners, geom_pos, geom_quat))
+                segments_geom_idx_parts.append(np.full(len(plane_parts_tri_idx), geom.idx, dtype=gs.np_int))
         rigid_segments_geom_idx = np.concatenate(segments_geom_idx_parts)
         rigid_segments_corners = np.concatenate(segments_corners_parts)
         has_rigid_sph, has_fixed_rigid_sph = len(rigid_segments_geom_idx) > 0, len(fixed_geoms_idx) > 0

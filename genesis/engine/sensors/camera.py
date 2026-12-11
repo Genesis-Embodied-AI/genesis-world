@@ -303,9 +303,9 @@ class BaseCameraSensor(KinematicSensorMixin, Sensor[OptionsT, None, SharedSensor
     def _update_markers(self, markers: tuple[Shape, ...], envs_idx: torch.Tensor | None) -> tuple[StaticMeshBatch]:
         if not markers:
             # A solid sphere at the center of projection
-            center = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
-            center.visual.vertex_colors = (190, 190, 190, 255)
-            meshes = [center]
+            center_mesh = trimesh.creation.icosphere(subdivisions=2, radius=0.01)
+            center_mesh.visual.vertex_colors = (190, 190, 190, 255)
+            meshes = [center_mesh]
             # The view, translucent, apart so that it blends over the scene: the rays of the camera between two depths,
             # through a grid of rings of the image, its outer ring sampling the boundary of the image.
             view = self._get_view()
@@ -965,8 +965,8 @@ class BatchRendererCameraSensor(
         else:
             rgb_arrs = torch.as_tensor(rgb_arr).to(dtype=torch.uint8, device=gs.device)
 
-        for sensor, rgb_arr in zip(sensors, rgb_arrs):
-            sensor._shared_metadata.image_cache[sensor._idx][:] = rgb_arr
+        for sensor, rgb_tensor in zip(sensors, rgb_arrs):
+            sensor._shared_metadata.image_cache[sensor._idx][:] = rgb_tensor
             sensor._stale = False
 
         self._shared_metadata.last_render_timestep = self._manager.sim.cur_step_global

@@ -3508,19 +3508,19 @@ def func_link_point_delassus(
                         L_ij = rigid_info.mass_mat_L[i_d, j_d, i_b]
                         for i in qd.static(range(3)):
                             jac_lane[i] = jac_lane[i] - L_ij * chains_w[3 * (i_d_start + i_side * max_dofs + i_d_) + i]
-                jac = jac_lane
+                w = jac_lane
                 if qd.static(N_LANES > 1):
                     for i in qd.static(range(3)):
-                        jac[i] = su.qd_block_sum(jac_lane[i])
+                        w[i] = su.qd_block_sum(jac_lane[i])
                     qd.simt.block.sync()
                 if i_lane == 0:
                     chains_dof_idx[i_d_start + i_side * max_dofs + n_dofs] = j_d
                     for i in qd.static(range(3)):
-                        chains_w[3 * (i_d_start + i_side * max_dofs + n_dofs) + i] = jac[i]
+                        chains_w[3 * (i_d_start + i_side * max_dofs + n_dofs) + i] = w[i]
                 if qd.static(N_LANES > 1):
                     qd.simt.block.sync()
                 n_dofs = n_dofs + 1
-                W = W + rigid_info.mass_mat_D_inv[j_d, i_b] * jac.outer_product(jac)
+                W = W + rigid_info.mass_mat_D_inv[j_d, i_b] * w.outer_product(w)
             i_l = links_info.parent_idx[I_l]
         if i_side == 0:
             n_dofs_a = n_dofs
