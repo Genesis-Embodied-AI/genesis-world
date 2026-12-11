@@ -47,12 +47,12 @@ def func_capsule_capsule_contact(
     axis_b_unit = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute segment endpoints in world space
-    seg_a_v1 = pos_a - half_length_a * axis_a_unit
-    seg_a_v2 = pos_a + half_length_a * axis_a_unit
-    seg_b_v1 = pos_b - half_length_b * axis_b_unit
-    seg_b_v2 = pos_b + half_length_b * axis_b_unit
+    v1_a = pos_a - half_length_a * axis_a_unit
+    v2_a = pos_a + half_length_a * axis_a_unit
+    v1_b = pos_b - half_length_b * axis_b_unit
+    v2_b = pos_b + half_length_b * axis_b_unit
 
-    closest_a, closest_b = utils.func_closest_points_on_segments(seg_a_v1, seg_a_v2, seg_b_v1, seg_b_v2, EPS)
+    closest_a, closest_b = utils.func_closest_points_on_segments(v1_a, v2_a, v1_b, v2_b, EPS)
 
     # from B to A
     diff = closest_a - closest_b
@@ -186,22 +186,22 @@ def func_sphere_capsule_contact(
     capsule_axis = gu.qd_transform_by_quat_fast(local_z_unit, quat_b)
 
     # Compute capsule segment endpoints
-    v1 = pos_b - capsule_half_length * capsule_axis
-    v2 = pos_b + capsule_half_length * capsule_axis
+    v1_b = pos_b - capsule_half_length * capsule_axis
+    v2_b = pos_b + capsule_half_length * capsule_axis
 
     # Find closest point on capsule segment to sphere center
-    # Using parametric form: v1 + t * (v2 - v1), t in [0, 1]
-    segment_vec = v2 - v1
+    # Using parametric form: v1_b + t * (v2_b - v1_b), t in [0, 1]
+    segment_vec = v2_b - v1_b
     segment_length_sq = segment_vec.dot(segment_vec)
 
     # Project sphere center onto segment
     # Default for degenerate case
     t = gs.qd_float(0.5)
     if segment_length_sq > EPS:
-        t = (pos_a - v1).dot(segment_vec) / segment_length_sq
+        t = (pos_a - v1_b).dot(segment_vec) / segment_length_sq
         t = qd.math.clamp(t, 0.0, 1.0)
 
-    closest_point = v1 + t * segment_vec
+    closest_point = v1_b + t * segment_vec
 
     # Compute distance from sphere center to closest point
     diff = pos_a - closest_point

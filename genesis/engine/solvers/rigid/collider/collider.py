@@ -180,8 +180,8 @@ class Collider:
 
     def _init_config(self) -> None:
         # The contact patch (polygon clipping over the touching faces) skips perturbation whenever it ran (see
-        # is_multi_contact). It defaults on under MuJoCo compatibility with GJK because the reference engine builds
-        # its manifolds that way inside its GJK/EPA and runs its perturbation scheme only in its legacy fallback
+        # has_manifold in GJKState). It defaults on under MuJoCo compatibility with GJK because the reference engine
+        # builds its manifolds that way inside its GJK/EPA and runs its perturbation scheme only in its legacy fallback
         # pipeline, which the MPR compatibility pipeline mirrors. It defaults off otherwise, as the perturbation-based
         # detection is more reliable on marginal manifolds.
         enable_contact_patch = self._solver._options.enable_contact_patch
@@ -1012,15 +1012,15 @@ class Collider:
         # gathering the full padded capacity.
         if gs.use_zerocopy:
             # The cache of the results checked the freshness of the arrays (see 'TrackedCache')
-            n_contacts, sort_idx_view, *fields = [qd_to_torch(array, transpose=True, copy=False) for array in arrays]
+            n_contacts_t, sort_idx_view, *fields = [qd_to_torch(array, transpose=True, copy=False) for array in arrays]
             # 'is_padded' returns fixed-capacity tensors (plus per-env 'n_contacts'), skipping the
             # 'n_contacts.max().item()' device->host sync that trimming to the live count needs.
             if is_padded:
-                n_envs_, capacity = sort_idx_view.shape
+                n_envs_, max_raw_contacts_ = sort_idx_view.shape
                 if keys is _CONTACT_POINT_KEYS:
-                    iout = torch.full((4, n_envs_, capacity), -1, dtype=gs.tc_int, device=gs.device)
-                    penetration = torch.zeros((n_envs_, capacity), dtype=gs.tc_float, device=gs.device)
-                    vout = torch.zeros((2, n_envs_, capacity, 3), dtype=gs.tc_float, device=gs.device)
+                    iout = torch.full((4, n_envs_, max_raw_contacts_), -1, dtype=gs.tc_int, device=gs.device)
+                    penetration = torch.zeros((n_envs_, max_raw_contacts_), dtype=gs.tc_float, device=gs.device)
+                    vout = torch.zeros((2, n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
                     kernel_collider_get_contact_points_padded(
@@ -1028,7 +1028,7 @@ class Collider:
                     )
                     fields = (*iout.unbind(0), penetration, *vout.unbind(0))
                 else:
-                    vout = torch.zeros((len(keys), n_envs_, capacity, 3), dtype=gs.tc_float, device=gs.device)
+                    vout = torch.zeros((len(keys), n_envs_, max_raw_contacts_, 3), dtype=gs.tc_float, device=gs.device)
                     if gs.backend == gs.metal:
                         torch.mps.synchronize()
                     kernel_collider_get_contact_forces_padded(vout, self.collider_state, self._solver.rigid_config)
@@ -1036,7 +1036,7 @@ class Collider:
                 if gs.backend == gs.metal:
                     qd.sync()
             else:
-                n_contacts_max = (n_contacts if n_envs == 0 else n_contacts.max()).item()
+                n_contacts_max = (n_contacts_t if n_envs == 0 else n_contacts_t.max()).item()
                 gather_idx_flat = sort_idx_view[:, :n_contacts_max]
                 # FIXME: MPS gathers zeros through an expanded index reading a zero-copy view of the quadrants
                 # buffers, while a contiguous one reads correctly.
@@ -1044,14 +1044,14 @@ class Collider:
                 if gs.backend == gs.metal:
                     gather_idx_vec = gather_idx_vec.contiguous()
                 pad_mask = (
-                    torch.arange(n_contacts_max, device=sort_idx_view.device)[None, :] >= n_contacts[:, None]
+                    torch.arange(n_contacts_max, device=sort_idx_view.device)[None, :] >= n_contacts_t[:, None]
                     if as_tensor and n_envs > 0
                     else None
                 )
 
             if n_envs > 0 and not as_tensor and not is_padded:
                 # The counts cross to the host once, rather than once per environment and per field
-                n_contacts = n_contacts.tolist()
+                n_contacts = n_contacts_t.tolist()
             for key, data in zip(keys, fields):
                 if not is_padded:
                     # data shape is (n_envs_, max_raw_contacts) for scalars, with a trailing 3 axis for vectors.
@@ -1076,7 +1076,7 @@ class Collider:
                 contact_data[key] = data
 
             if is_padded and keys is _CONTACT_POINT_KEYS:
-                contact_data["n_contacts"] = n_contacts if to_torch else tensor_to_array(n_contacts)
+                contact_data["n_contacts"] = n_contacts_t if to_torch else tensor_to_array(n_contacts_t)
 
             return contact_data
 
