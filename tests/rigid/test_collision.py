@@ -2037,17 +2037,44 @@ def test_num_contact_overflow(
 
 
 @pytest.mark.required
-def test_filter_neutral_self_collisions(show_viewer):
+def test_filter_neutral_self_collisions(show_viewer, tmp_path):
+    outer = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
+    inner = trimesh.creation.box(extents=(0.24, 0.24, 0.24))
+    inner.invert()
+    hollow_path = tmp_path / "hollow.obj"
+    trimesh.util.concatenate([outer, inner]).export(hollow_path)
+
+    multi_path = tmp_path / "multi.obj"
+    shell_a = trimesh.creation.box(extents=(0.06, 0.06, 0.06))
+    shell_b = trimesh.creation.box(extents=(0.06, 0.06, 0.06)).apply_translation([0.5, 0.0, 0.0])
+    trimesh.util.concatenate([shell_a, shell_b]).export(multi_path)
+
+    arm_mjcf = ET.Element("mujoco", model="arm")
+    worldbody = ET.SubElement(arm_mjcf, "worldbody")
+    body_mid = ET.SubElement(worldbody, "body", name="mid", pos="0 0 1")
+    ET.SubElement(body_mid, "joint", name="j1", type="hinge", axis="0 0 1")
+    ET.SubElement(body_mid, "geom", type="sphere", size="0.01")
+    body_tip = ET.SubElement(body_mid, "body", name="tip", pos="0 0 -1")
+    ET.SubElement(body_tip, "joint", name="j2", type="slide", axis="1 0 0")
+    ET.SubElement(body_tip, "geom", type="sphere", size="0.05")
+    arm_xml = ET.tostring(arm_mjcf, encoding="unicode")
+
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_self_collision=True,
             enable_neutral_collision=False,
             enable_adjacent_collision=False,
         ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, -3.5, 2.0),
+            camera_lookat=(1.5, 0.0, 0.5),
+        ),
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        gs.morphs.MJCF(file="xml/franka_emika_panda/panda.xml"),
+        gs.morphs.MJCF(
+            file="xml/franka_emika_panda/panda.xml",
+        ),
     )
     sphere = scene.add_entity(
         gs.morphs.Sphere(
@@ -2066,6 +2093,83 @@ def test_filter_neutral_self_collisions(show_viewer):
         ),
     )
     sphere.attach(robot, "hand")
+
+    # Non-adjacent link inside a hollow cavity stays active; links fully contained inside a solid box (single-shell
+    # or multi-volume with one shell inside and one outside) are filtered out at the neutral configuration.
+    hollow = scene.add_entity(
+        gs.morphs.Mesh(
+            file=str(hollow_path),
+            pos=(2.0, 0.0, 0.5),
+            fixed=True,
+            convexify=False,
+            decimate=False,
+        ),
+    )
+    arm_cavity = scene.add_entity(
+        gs.morphs.MJCF(
+            file=arm_xml,
+        ),
+    )
+    arm_cavity.attach(hollow, hollow.base_link.name)
+
+    solid = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(3.5, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    arm_inside = scene.add_entity(
+        gs.morphs.MJCF(
+            file=arm_xml,
+        ),
+    )
+    arm_inside.attach(solid, solid.base_link.name)
+
+    solid_multi = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(5.0, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    arm_multi = scene.add_entity(
+        gs.morphs.MJCF(
+            file=arm_xml,
+        ),
+    )
+    arm_multi.attach(solid_multi, solid_multi.base_link.name)
+    multi = scene.add_entity(
+        gs.morphs.Mesh(
+            file=str(multi_path),
+            convexify=False,
+            decimate=False,
+        ),
+    )
+    multi.attach(arm_multi, "tip")
+
+    # Grazing neutral pair (two boxes touching face-to-face at qpos0) must be filtered out by normal inflation.
+    grazing = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(6.5, 0.0, 0.5),
+            fixed=True,
+        ),
+    )
+    arm_grazing = scene.add_entity(
+        gs.morphs.MJCF(
+            file=arm_xml,
+            pos=(0.25, 0.0, 0.0),
+        ),
+    )
+    arm_grazing.attach(grazing, grazing.base_link.name)
+    grazing_tip = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    grazing_tip.attach(arm_grazing, "tip")
+
     scene.build()
     eq_type = scene.rigid_solver.dyn_info.equalities.eq_type.to_numpy()[: scene.rigid_solver.n_equalities, 0]
     eq_obj1id = scene.rigid_solver.dyn_info.equalities.eq_obj1id.to_numpy()[: scene.rigid_solver.n_equalities, 0]
@@ -2074,6 +2178,26 @@ def test_filter_neutral_self_collisions(show_viewer):
     scene.rigid_solver.collider.detection()
     contacts_data = scene.rigid_solver.collider.get_contacts()
     assert ((contacts_data["link_a"] == 12) & (contacts_data["link_b"] == 0)).any()
+
+    # Contained links must produce no contacts with their enclosing solid boxes
+    contact_pairs = {
+        frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
+    }
+    assert {solid.base_link.idx, arm_inside.get_link("tip").idx} not in contact_pairs
+    assert {solid_multi.base_link.idx, multi.base_link.idx} not in contact_pairs
+    assert {hollow.base_link.idx, arm_cavity.get_link("tip").idx} not in contact_pairs
+
+    # Displacing the cavity ball into the hollow wall must still detect contact (pair was not falsely filtered),
+    # while pushing the grazing box into its partner must produce no contact (grazing neutral pair was filtered).
+    arm_cavity.set_dofs_position([0.0, 0.10])
+    arm_grazing.set_dofs_position([0.0, -0.05])
+    scene.rigid_solver.collider.detection()
+    contacts_data = scene.rigid_solver.collider.get_contacts()
+    contact_pairs = {
+        frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
+    }
+    assert {hollow.base_link.idx, arm_cavity.get_link("tip").idx} in contact_pairs
+    assert {grazing.base_link.idx, grazing_tip.base_link.idx} not in contact_pairs
 
     for i in range(2):
         for i_ga in range(robot.geom_start, box.geom_start):

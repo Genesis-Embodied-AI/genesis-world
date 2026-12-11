@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 import torch
 
-import trimesh
+import igl
+import igl.copyleft.cgal
 
 import quadrants as qd
 
@@ -76,10 +77,6 @@ class _ContactsCache(NamedTuple):
     keys: tuple[str, ...]
     arrays: tuple[qd.Tensor, ...]
     cache: TrackedCache
-
-
-NEUTRAL_COLLISION_RES_ABS = 0.01
-NEUTRAL_COLLISION_RES_REL = 0.05
 
 
 class Collider:
@@ -583,30 +580,32 @@ class Collider:
         needs_self_check = self._solver._enable_self_collision and np.any(valid & same_root)
         needs_neutral_check = needs_self_check and not self._solver._enable_neutral_collision
 
-        # Lazily compute geom vertices only for geoms that need neutral overlap checks
-        geoms_verts: dict[int, np.ndarray] = {}
-        # Voxel grid and filled-voxel centers of a geom, built the first time it enters a pair with overlapping bounds
-        # and shared by every other pair it enters, since voxelization dominates this check and a link usually overlaps
-        # several others in the neutral configuration
-        geoms_voxels: dict[int, tuple[trimesh.voxel.VoxelGrid, np.ndarray]] = {}
+        # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes and
+        # connected-shell representative vertices computed lazily for geoms that enter an AABB-overlapping pair.
+        geoms_world: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
+        geoms_inflated: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        geoms_shells: dict[int, tuple[int, np.ndarray]] = {}
         if needs_neutral_check:
             self_root_indices = np.where(valid & same_root)[0]
             self_root_geom_idxs = np.unique(np.concatenate([row[self_root_indices], col[self_root_indices]]))
-            # Compute vertices only for geoms involved in self-collision pairs, shrunk by 0.1% to avoid false positive
-            # when detecting self-collision. The pose of a heterogeneous geom is only meaningful in the environments
-            # carrying its variant. The pair filter above leaves only variants that some environment carries, and every
-            # same-root pair left belongs to a single variant of one entity, so the first environment carrying a geom
-            # carries the other geom of its pair as well.
+            # The pose of a heterogeneous geom is only meaningful in the environments carrying its variant. The pair
+            # filter above leaves only variants that some environment carries, and every same-root pair left belongs to
+            # a single variant of one entity, so the first environment carrying a geom carries its partner as well.
             _, _, geoms_pos, geoms_quat, _, _ = compute_forward_kinematics(
                 self._solver.entities, n_envs=self._solver.n_envs_
             )
             for i_g in self_root_geom_idxs:
                 geom = geoms[i_g]
+                if len(geom.init_faces) == 0:
+                    continue
                 i_b = geom.active_envs_idx[0] if geom.active_envs_idx is not None else 0
-                verts = gu.transform_by_trans_quat(geom.init_verts, geoms_pos[i_b, i_g], geoms_quat[i_b, i_g])
-                centroid = verts.mean(axis=0, keepdims=True)
-                verts = centroid + (1.0 - 1e-3) * (verts - centroid)
-                geoms_verts[i_g] = verts
+                verts = np.ascontiguousarray(
+                    gu.transform_by_trans_quat(geom.init_verts, geoms_pos[i_b, i_g], geoms_quat[i_b, i_g]),
+                    dtype=np.float64,
+                )
+                min_v, max_v = verts.min(axis=0), verts.max(axis=0)
+                delta = min(1e-4, 1e-3 * (max_v - min_v).max())
+                geoms_world[i_g] = (verts, min_v - delta, max_v + delta, delta)
 
         if needs_self_check:
             self_root_indices = np.where(valid & same_root)[0]
@@ -633,24 +632,67 @@ class Collider:
 
                 # active in neutral configuration (qpos0)
                 if needs_neutral_check:
-                    verts_a = geoms_verts[i_ga]
-                    mesh_a = trimesh.Trimesh(vertices=verts_a, faces=geoms[i_ga].init_faces, process=False)
-                    verts_b = geoms_verts[i_gb]
-                    mesh_b = trimesh.Trimesh(vertices=verts_b, faces=geoms[i_gb].init_faces, process=False)
-                    bounds_a, bounds_b = mesh_a.bounds, mesh_b.bounds
-                    if not ((bounds_a[1] < bounds_b[0]).any() or (bounds_b[1] < bounds_a[0]).any()):
-                        for i_g, mesh in ((i_ga, mesh_a), (i_gb, mesh_b)):
-                            if i_g not in geoms_voxels:
-                                voxels = mesh.voxelized(
-                                    pitch=min(NEUTRAL_COLLISION_RES_ABS, NEUTRAL_COLLISION_RES_REL * max(mesh.extents))
-                                )
-                                geoms_voxels[i_g] = (voxels, voxels.indices_to_points(np.argwhere(voxels.matrix)))
-                        voxels_a, coords_a = geoms_voxels[i_ga]
-                        voxels_b, coords_b = geoms_voxels[i_gb]
-                        if voxels_a.is_filled(coords_b).any() or voxels_b.is_filled(coords_a).any():
-                            self_colliding_pairs.append((i_ga, i_gb))
-                            valid[idx] = False
-                            continue
+                    if i_ga not in geoms_world or i_gb not in geoms_world:
+                        continue
+                    _, min_a, max_a, _ = geoms_world[i_ga]
+                    _, min_b, max_b, _ = geoms_world[i_gb]
+                    if (max_a < min_b).any() or (max_b < min_a).any():
+                        continue
+                    # Inflate vertices slightly outward along angle-weighted outward normals to avoid false negatives
+                    # on grazing or near-touching neutral pairs while handling cavities and multi-volume shells cleanly.
+                    for i_g in (i_ga, i_gb):
+                        if i_g not in geoms_inflated:
+                            v, _, _, delta = geoms_world[i_g]
+                            f = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
+                            normals = np.nan_to_num(
+                                igl.per_vertex_normals(v, f, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE), nan=0.0
+                            )
+                            v_inflated = v + delta * normals
+                            geoms_inflated[i_g] = (v_inflated, f, v_inflated.min(axis=0), v_inflated.max(axis=0))
+                    verts_a, faces_a, min_a, max_a = geoms_inflated[i_ga]
+                    verts_b, faces_b, min_b, max_b = geoms_inflated[i_gb]
+                    if (max_a < min_b).any() or (max_b < min_a).any():
+                        continue
+                    # Exact surface intersection via CGAL, followed by an exact winding-number check on one vertex per
+                    # connected shell in each direction for disjoint containment. Assumes closed, watertight, manifold
+                    # meshes (including multi-volume and hollow ones with inward-oriented cavities).
+                    is_overlapping = (
+                        len(
+                            igl.copyleft.cgal.intersect_other(
+                                verts_a, faces_a, verts_b, faces_b, detect_only=True, first_only=True
+                            )[0]
+                        )
+                        > 0
+                    )
+                    if not is_overlapping:
+                        for i_src, i_dst in ((i_ga, i_gb), (i_gb, i_ga)):
+                            if geoms[i_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
+                                continue
+                            va, fa, min_src, max_src = geoms_inflated[i_src]
+                            vb, fb, min_dst, max_dst = geoms_inflated[i_dst]
+                            if i_src not in geoms_shells:
+                                n_comp, face_comp = igl.facet_components(fa)
+                                if n_comp == 1:
+                                    v0 = fa[0, 0]
+                                    geoms_shells[i_src] = (1, va[v0 : v0 + 1])
+                                else:
+                                    _, first_faces = np.unique(face_comp, return_index=True)
+                                    geoms_shells[i_src] = (n_comp, va[fa[first_faces, 0]])
+                            n_comp, rep_verts = geoms_shells[i_src]
+                            if n_comp == 1:
+                                if not ((min_src >= min_dst).all() and (max_src <= max_dst).all()):
+                                    continue
+                            else:
+                                rep_verts = rep_verts[((rep_verts >= min_dst) & (rep_verts <= max_dst)).all(axis=1)]
+                                if len(rep_verts) == 0:
+                                    continue
+                            if (np.abs(igl.winding_number(vb, fb, rep_verts)) > 0.5).any():
+                                is_overlapping = True
+                                break
+                    if is_overlapping:
+                        self_colliding_pairs.append((i_ga, i_gb))
+                        valid[idx] = False
+                        continue
 
         # Emit warning for self-collision pairs
         if self_colliding_pairs:
