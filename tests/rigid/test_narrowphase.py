@@ -394,7 +394,7 @@ class AnalyticalVsGJKSceneCreator:
             collider, "func_narrowphase_multicontact", narrowphase_modified.func_narrowphase_multicontact
         )
         self.monkeypatch.setattr(
-            collider, "func_narrow_phase_convex_vs_convex", narrowphase_modified.func_narrow_phase_convex_vs_convex
+            collider, "func_narrowphase_convex_vs_convex", narrowphase_modified.func_narrowphase_convex_vs_convex
         )
 
     def update_pos_quat_analytical(self, entity_idx: int, pos, euler) -> None:

@@ -149,7 +149,7 @@ def func_plane_box_contact(
         if qd.static(rigid_config.enable_multi_contact):
             n_contacts = 1
             contact_pos_0 = contact_pos
-            tolerance = collider_info.mc_tolerance[None] * func_compute_geom_pair_scale(
+            tolerance = collider_info.MC_TOLERANCE[None] * func_compute_geom_pair_scale(
                 i_ga, i_gb, dyn_info, rigid_info
             )
             for i_v in range(dyn_info.geoms.vert_start[i_gb], dyn_info.geoms.vert_end[i_gb]):

@@ -652,21 +652,21 @@ def func_add_diff_contact_input(
     if i_c < collider_info.max_raw_contacts[None]:
         collider_state.diff_contact_input.geom_a_idx[i_c, i_b] = i_ga
         collider_state.diff_contact_input.geom_b_idx[i_c, i_b] = i_gb
-        collider_state.diff_contact_input.local_pos_a1[i_c, i_b] = gjk_state.diff_contact_input.local_pos_a1[i_c_, i_b]
-        collider_state.diff_contact_input.local_pos_a2[i_c, i_b] = gjk_state.diff_contact_input.local_pos_a2[i_c_, i_b]
-        collider_state.diff_contact_input.local_pos_a3[i_c, i_b] = gjk_state.diff_contact_input.local_pos_a3[i_c_, i_b]
-        collider_state.diff_contact_input.local_pos_b1[i_c, i_b] = gjk_state.diff_contact_input.local_pos_b1[i_c_, i_b]
-        collider_state.diff_contact_input.local_pos_b2[i_c, i_b] = gjk_state.diff_contact_input.local_pos_b2[i_c_, i_b]
-        collider_state.diff_contact_input.local_pos_b3[i_c, i_b] = gjk_state.diff_contact_input.local_pos_b3[i_c_, i_b]
-        collider_state.diff_contact_input.support_local_pos_a[i_c, i_b] = (
-            gjk_state.diff_contact_input.support_local_pos_a[i_c_, i_b]
-        )
-        collider_state.diff_contact_input.support_local_pos_b[i_c, i_b] = (
-            gjk_state.diff_contact_input.support_local_pos_b[i_c_, i_b]
-        )
+        collider_state.diff_contact_input.v1_a_local[i_c, i_b] = gjk_state.diff_contact_input.v1_a_local[i_c_, i_b]
+        collider_state.diff_contact_input.v2_a_local[i_c, i_b] = gjk_state.diff_contact_input.v2_a_local[i_c_, i_b]
+        collider_state.diff_contact_input.v3_a_local[i_c, i_b] = gjk_state.diff_contact_input.v3_a_local[i_c_, i_b]
+        collider_state.diff_contact_input.v1_b_local[i_c, i_b] = gjk_state.diff_contact_input.v1_b_local[i_c_, i_b]
+        collider_state.diff_contact_input.v2_b_local[i_c, i_b] = gjk_state.diff_contact_input.v2_b_local[i_c_, i_b]
+        collider_state.diff_contact_input.v3_b_local[i_c, i_b] = gjk_state.diff_contact_input.v3_b_local[i_c_, i_b]
+        collider_state.diff_contact_input.support_a_local[i_c, i_b] = gjk_state.diff_contact_input.support_a_local[
+            i_c_, i_b
+        ]
+        collider_state.diff_contact_input.support_b_local[i_c, i_b] = gjk_state.diff_contact_input.support_b_local[
+            i_c_, i_b
+        ]
         # The first contact point is the reference contact point
         collider_state.diff_contact_input.ref_idx[i_c, i_b] = i_c - i_c_
-        collider_state.diff_contact_input.ref_penetration[i_c, i_b] = gjk_state.diff_contact_input.ref_penetration[
+        collider_state.diff_contact_input.penetration_ref[i_c, i_b] = gjk_state.diff_contact_input.penetration_ref[
             i_c_, i_b
         ]
 
@@ -736,7 +736,7 @@ def func_compute_mc_tolerance(
     scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
     if qd.static(rigid_config.enable_mujoco_compatibility):
         scale = func_compute_geom_pair_scale_mj(i_ga, i_gb, dyn_info, rigid_info)
-    return collider_info.mc_tolerance[None] * scale
+    return collider_info.MC_TOLERANCE[None] * scale
 
 
 @qd.func
@@ -1022,14 +1022,14 @@ def func_perturb_geom_pair(
         i_axis = (i_det - 1) // 2
         angle_sign = 2 * ((i_det - 1) % 2) - 1
         axis = axis_1 if i_axis == 0 else axis_2
-        quat_rot = gu.qd_rotvec_to_quat(angle_sign * collider_info.mc_perturbation[None] * axis)
+        quat_rot = gu.qd_rotvec_to_quat(angle_sign * collider_info.MC_PERTURBATION[None] * axis)
     else:
         axis = qd.Vector.zero(gs.qd_float, 3)
         for i in qd.static(range(4)):
             if i_det == i + 1:
                 axis = qd.Vector([overlap_axes[i, 0], overlap_axes[i, 1], overlap_axes[i, 2]])
         has_target_corner = axis.norm_sqr() > 0.0
-        quat_rot = gu.qd_rotvec_to_quat(collider_info.mc_perturbation[None] * axis)
+        quat_rot = gu.qd_rotvec_to_quat(collider_info.MC_PERTURBATION[None] * axis)
 
     pos_a_perturbed, quat_a_perturbed = func_rotate_frame(pos_a, quat_a, contact_pos_0, quat_rot)
     pos_b_perturbed, quat_b_perturbed = func_rotate_frame(pos_b, quat_b, contact_pos_0, gu.qd_inv_quat(quat_rot))
@@ -1630,7 +1630,7 @@ def func_clamp_prune_contacts(
     # The normals of a patch lie along the axis of its first contact within the angle 'tol' (see
     # func_contact_group_by_normal)
     cos_tol = 1.0 - 0.5 * tol * tol
-    prune_deep_penetration_ratio = collider_info.prune_deep_penetration_ratio[None]
+    prune_deep_penetration_ratio = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
@@ -1851,7 +1851,7 @@ def func_clamp_prune_contacts_coop(
     tol = collider_info.contact_pruning_tolerance[None]
     # See func_clamp_prune_contacts
     cos_tol = 1.0 - 0.5 * tol * tol
-    prune_deep_penetration_ratio = collider_info.prune_deep_penetration_ratio[None]
+    prune_deep_penetration_ratio = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
 
     # A block of N_WARPS warps of _K lanes runs each env. The warps sort the contacts together, then share out the

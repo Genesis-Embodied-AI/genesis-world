@@ -33,7 +33,7 @@ class MPRInfo(Data, kind=DataKind.CONSTANT, shape=()):
 
     CCD_EPS: qd.Tensor = field(float)
     CCD_TOLERANCE: qd.Tensor = field(float)
-    CCD_ITERATIONS: qd.Tensor = field(float)
+    max_iters: qd.Tensor = field(float)
 
 
 # The states MPR runs on: one per env, and those of the passes of the split narrowphase and of the terrain pass, one
@@ -59,7 +59,7 @@ class MPR:
                 # geoms' centres coincide.
                 CCD_TOLERANCE=1e-6 if rigid_solver._enable_mujoco_compatibility else 1e-5,
                 # Bounds that refinement, which is not otherwise guaranteed to terminate.
-                CCD_ITERATIONS=50,
+                max_iters=50,
             )
         )
         # The states are the fields of one struct so that the collider opts each in by name (see MPRScratch)
@@ -662,7 +662,7 @@ def func_mpr_contact_from_centers(
                     stage = MPR_STAGE.DONE
                 else:
                     is_portal_expanded = True
-            elif is_tolerance_reached or n_iters > mpr_info.CCD_ITERATIONS[None]:
+            elif is_tolerance_reached or n_iters > mpr_info.max_iters[None]:
                 # The contact point is defined as the projection of the origin onto the portal, i.e. the closest point
                 # to the origin that lies inside the portal. Let's consider the portal as an infinite plane rather than
                 # a face triangle. This makes sense because the projection of the origin must be strictly included into

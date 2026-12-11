@@ -55,13 +55,13 @@ from .data import ColliderConfig, ColliderInfo, ColliderState, DiffContactInput,
 from .mpr import MPRInfo, MPRScratch, MPRState
 from .narrowphase import (
     func_fill_diff_contact_input_plane,
-    func_narrow_phase_any_vs_terrain,
-    func_narrow_phase_convex_specializations,
-    func_narrow_phase_convex_vs_convex,
-    func_narrow_phase_nonconvex_vs_nonterrain,
+    func_narrowphase_any_vs_terrain,
+    func_narrowphase_convex_specializations,
+    func_narrowphase_convex_vs_convex,
+    func_narrowphase_nonconvex_vs_nonterrain,
     func_narrowphase_contact_0,
     func_narrowphase_multicontact,
-    kernel_narrow_phase_diff_convex_vs_convex,
+    kernel_narrowphase_diff_convex_vs_convex,
 )
 from .support_field import SupportFieldInfo
 
@@ -101,12 +101,12 @@ class Collider:
         # Two threads per core fill the warp slots the register use of the terrain pass leaves
         self._n_terrain_threads = 1
         if self.collider_config.has_terrain and gs.backend != gs.cpu:
-            self._n_terrain_threads = 2 * self.collider_config.gpu_cores
+            self._n_terrain_threads = 2 * self.collider_config.n_gpu_cores
         # The split narrowphase launches one thread per core, its contact_0 pass rounding up to whole environments. An
         # upper-bound estimate of the core count sizes these launches (Genesis-Embodied-AI/Genesis#2616). The scratch
         # states of the passes run are opted in before the narrowphase sub-components build their scratch.
         if self._is_split_narrowphase:
-            gpu_cores = self.collider_config.gpu_cores
+            gpu_cores = self.collider_config.n_gpu_cores
             n_contact0_threads = self._solver.n_envs_ * ((gpu_cores + self._solver.n_envs_ - 1) // self._solver.n_envs_)
             opt_in(MPRScratch.contact_0, workers=n_contact0_threads)
             opt_in(MPRScratch.multicontact, workers=max(gpu_cores, self._n_terrain_threads))
@@ -263,7 +263,7 @@ class Collider:
             has_prunable_contacts = bool(links_pair_n_contacts.max() >= 3)
 
         self.collider_config = ColliderConfig(
-            gpu_cores=get_gpu_core_count(),
+            n_gpu_cores=get_gpu_core_count(),
             has_terrain=has_terrain,
             # Outside performance mode the box specializations are always compiled in, their pass finding nothing in a
             # scene without box pairs, which every other path leaves to it by geom type.
@@ -334,9 +334,14 @@ class Collider:
             options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
         terrain_hf_shape = (1, 1)
+        terrain_aabb_min = terrain_aabb_max = (0.0, 0.0, 0.0)
         for geom in self._solver.geoms:
             if geom.type == gs.GEOM_TYPE.TERRAIN:
-                terrain_hf_shape = geom.entity.terrain_hf.shape
+                terrain_hf = geom.entity.terrain_hf
+                terrain_hf_shape = terrain_hf.shape
+                xy_scale = geom.entity.terrain_scale[0]
+                terrain_aabb_min = (0.0, 0.0, terrain_hf.min() - 1.0)
+                terrain_aabb_max = (terrain_hf_shape[0] * xy_scale, terrain_hf_shape[1] * xy_scale, terrain_hf.max())
                 break
 
         # Initialize [info], which stores every data that must be considered mutable from Quadrants's perspective,
@@ -356,16 +361,18 @@ class Collider:
                 max_broad_pairs=max_broad_pairs,
                 max_contacts=options.max_contacts,
                 n_valid_link_pairs=n_valid_link_pairs,
-                mc_perturbation=self._mc_perturbation,
-                mc_tolerance=self._mc_tolerance,
-                diff_pos_tolerance=self._diff_pos_tolerance,
-                diff_normal_tolerance=self._diff_normal_tolerance,
+                terrain_aabb_min=terrain_aabb_min,
+                terrain_aabb_max=terrain_aabb_max,
+                MC_PERTURBATION=self._mc_perturbation,
+                MC_TOLERANCE=self._mc_tolerance,
+                DIFF_POS_TOLERANCE=self._diff_pos_tolerance,
+                DIFF_NORMAL_TOLERANCE=self._diff_normal_tolerance,
                 # FIXME: Adjust these values based on the case study.
-                diff_contact_eps_boundary=1e-2,
-                diff_contact_eps_distance=1e-2,
-                diff_contact_eps_affine=1e-2,
+                DIFF_CONTACT_EPS_BOUNDARY=1e-2,
+                DIFF_CONTACT_EPS_DISTANCE=1e-2,
+                DIFF_CONTACT_EPS_AFFINE=1e-2,
                 contact_pruning_tolerance=self._solver._options.contact_pruning_tolerance or 0.0,
-                prune_deep_penetration_ratio=self._prune_deep_penetration_ratio,
+                PRUNE_DEEP_PENETRATION_RATIO=self._prune_deep_penetration_ratio,
             ),
         )
         self._init_geom_pair_idx(self._geom_pair_idx)
@@ -400,7 +407,7 @@ class Collider:
                 valid_geom_pairs=self._n_valid_geom_pairs,
                 broad_pairs=max_broad_pairs,
                 raw_contacts=max_raw_contacts,
-                nonconvex_pair_contacts=self.collider_config.max_contacts_per_nonconvex_pair,
+                contacts_per_nonconvex_pair=self.collider_config.max_contacts_per_nonconvex_pair,
                 contact_slots=1 if self._solver._options.enable_contact_patch else 5,
                 terrain_threads=self._n_terrain_threads,
             ),
@@ -428,7 +435,7 @@ class Collider:
             and not self._solver.rigid_config.requires_grad
             and self.collider_config.has_prunable_contacts
             and (self._solver._options.contact_pruning_tolerance or 0.0) > 0.0
-            and self._solver.n_envs_ <= 0.5 * self.collider_config.gpu_cores
+            and self._solver.n_envs_ <= 0.5 * self.collider_config.n_gpu_cores
         )
 
     def _compute_geom_pair_idx(self):
@@ -692,7 +699,7 @@ class Collider:
             # Minkowski difference. A sphere or ellipsoid has no flat facet, so a pair of them yields an everywhere
             # smoothly curved Minkowski boundary on which EPA never converges, and no contact is ever generated: the
             # geoms silently tunnel. Faceted partners (box, mesh) and the analytical plane branch are unaffected, and
-            # an analytic detection is rebuilt by rerunning it (see kernel_narrow_phase_diff_convex_vs_convex).
+            # an analytic detection is rebuilt by rerunning it (see kernel_narrowphase_diff_convex_vs_convex).
             is_smooth_a = (valid_type_a == gs.GEOM_TYPE.SPHERE) | (valid_type_a == gs.GEOM_TYPE.ELLIPSOID)
             is_smooth_b = (valid_type_b == gs.GEOM_TYPE.SPHERE) | (valid_type_b == gs.GEOM_TYPE.ELLIPSOID)
             is_sphere_sphere = (valid_type_a == gs.GEOM_TYPE.SPHERE) & (valid_type_b == gs.GEOM_TYPE.SPHERE)
@@ -835,22 +842,10 @@ class Collider:
             entity = solver._entities[entity_idx]
 
             terrain_shape = np.array(entity.terrain_hf.shape, dtype=gs.np_int)
-            xyz_maxmin = np.array(
-                [
-                    terrain_shape[0] * entity.terrain_scale[0],
-                    terrain_shape[1] * entity.terrain_scale[0],
-                    entity.terrain_hf.max(),
-                    0,
-                    0,
-                    entity.terrain_hf.min() - 1.0,
-                ],
-                dtype=gs.np_float,
-            )
 
             self.collider_info.terrain_hf.from_numpy(entity.terrain_hf)
             self.collider_info.terrain_shape.from_numpy(terrain_shape)
             self.collider_info.terrain_scale.from_numpy(entity.terrain_scale)
-            self.collider_info.terrain_xyz_maxmin.from_numpy(xyz_maxmin)
 
     def reset(self, envs_idx=None) -> None:
         """Drop the warm start of the detection in the environments of a mask or of indices, all of them for None.
@@ -1208,7 +1203,7 @@ class Collider:
         self.backward_narrowphase()
 
     def backward_narrowphase(self):
-        kernel_narrow_phase_diff_convex_vs_convex.grad(
+        kernel_narrowphase_diff_convex_vs_convex.grad(
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
@@ -1303,7 +1298,7 @@ def func_detection(
                 errno,
             )
         else:
-            func_narrow_phase_convex_vs_convex(
+            func_narrowphase_convex_vs_convex(
                 dyn_state=dyn_state,
                 collider_state=collider_state,
                 mpr_state=mpr_state,
@@ -1321,7 +1316,7 @@ def func_detection(
                 errno=errno,
             )
         if qd.static(collider_config.has_convex_specialization):
-            func_narrow_phase_convex_specializations(
+            func_narrowphase_convex_specializations(
                 dyn_state,
                 collider_state,
                 dyn_info,
@@ -1332,7 +1327,7 @@ def func_detection(
                 errno,
             )
         if qd.static(collider_config.has_terrain):
-            func_narrow_phase_any_vs_terrain(
+            func_narrowphase_any_vs_terrain(
                 dyn_state,
                 collider_state,
                 multicontact_mpr_state,
@@ -1346,7 +1341,7 @@ def func_detection(
                 errno,
             )
         if qd.static(collider_config.has_nonconvex_nonterrain):
-            func_narrow_phase_nonconvex_vs_nonterrain(
+            func_narrowphase_nonconvex_vs_nonterrain(
                 dyn_state,
                 collider_state,
                 dyn_info,

@@ -53,7 +53,7 @@ def func_epa(
     depth_hi = gjk_info.FLOAT_MAX[None]
     depth_hi_sq = gjk_info.FLOAT_MAX_SQ[None]
     depth_lo = 0.0
-    tolerance = gjk_info.tolerance[None]
+    tolerance = gjk_info.TOLERANCE[None]
 
     # Index of the nearest face
     i_f_nearest = -1
@@ -64,14 +64,14 @@ def func_epa(
         # If the geoms are discrete, we do not use tolerance.
         tolerance = gjk_info.FLOAT_MIN[None]
 
-    max_iters = gjk_info.epa_max_iterations[None]
+    max_iters = gjk_info.max_iters_epa[None]
     for _ in range(max_iters):
         i_f_nearest_prev = i_f_nearest
 
         # Find the polytope face with the smallest distance to the origin
         depth_lo_sq = gjk_info.FLOAT_MAX_SQ[None]
 
-        for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
+        for i_f_ in range(gjk_state.polytope.n_map_faces[i_wk]):
             i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
@@ -136,7 +136,7 @@ def func_epa(
             if is_repeated:
                 break
 
-        gjk_state.polytope.horizon_w[i_wk] = v_new
+        gjk_state.polytope.horizon_v[i_wk] = v_new
 
         # Compute horizon
         horizon_status = func_epa_horizon(i_wk, i_f_nearest, i_v_new, gjk_state, gjk_info, rounding_eps=0.0)
@@ -165,8 +165,8 @@ def func_epa(
             # Face id of the next face to attach
             i_f_next = n_faces + (i_edge_ + 1) % n_edges
 
-            i_f_horizon = gjk_state.polytope_horizon_data.face_idx[i_edge_, i_wk]
-            i_edge = gjk_state.polytope_horizon_data.edge_idx[i_edge_, i_wk]
+            i_f_horizon = gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk]
+            i_edge = gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk]
 
             i_v1 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][i_edge]
             i_v2 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][(i_edge + 1) % 3]
@@ -188,15 +188,15 @@ def func_epa(
 
             if (dist_sq >= depth_lo_sq) and (dist_sq <= depth_hi_sq):
                 # Store face in the map
-                i_f_ = gjk_state.polytope.n_faces_map[i_wk]
+                i_f_ = gjk_state.polytope.n_map_faces[i_wk]
                 gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
                 gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
-                gjk_state.polytope.n_faces_map[i_wk] += 1
+                gjk_state.polytope.n_map_faces[i_wk] += 1
 
         # Clear the horizon data for the next iteration
         gjk_state.polytope.n_horizon_edges[i_wk] = 0
 
-        if (gjk_state.polytope.n_faces_map[i_wk] == 0) or (i_f_nearest == -1):
+        if (gjk_state.polytope.n_map_faces[i_wk] == 0) or (i_f_nearest == -1):
             # No face candidate left
             break
 
@@ -259,7 +259,7 @@ def func_epa_horizon(
     also counts as visible: the new vertex lies on its plane, and the face attached to that edge would have no
     orientation. Zero keeps the strict visibility test.
     """
-    v_new = gjk_state.polytope.horizon_w[i_wk]
+    v_new = gjk_state.polytope.horizon_v[i_wk]
 
     # Initialize the stack by inserting the nearest face
     gjk_state.polytope_horizon_stack.face_idx[0, i_wk] = i_f_nearest
@@ -345,8 +345,8 @@ def func_add_edge_to_horizon(i_wk: int, i_f: int, i_edge: int, gjk_state: GJKSta
     Add an edge to the horizon data structure.
     """
     i_edge_ = gjk_state.polytope.n_horizon_edges[i_wk]
-    gjk_state.polytope_horizon_data.edge_idx[i_edge_, i_wk] = i_edge
-    gjk_state.polytope_horizon_data.face_idx[i_edge_, i_wk] = i_f
+    gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk] = i_edge
+    gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk] = i_f
     gjk_state.polytope.n_horizon_edges[i_wk] += 1
 
     return RETURN_CODE.SUCCESS
@@ -376,14 +376,14 @@ def func_delete_face_from_polytope(i_wk: int, i_f: int, gjk_state: GJKState):
     """
     i_f_ = gjk_state.polytope_faces.map_idx[i_f, i_wk]
     if i_f_ >= 0:
-        i_f_last = gjk_state.polytope_map_faces_idx[gjk_state.polytope.n_faces_map[i_wk] - 1, i_wk]
+        i_f_last = gjk_state.polytope_map_faces_idx[gjk_state.polytope.n_map_faces[i_wk] - 1, i_wk]
         # Make the map to point to the last face
         gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f_last
         # Change map index of the last face
         gjk_state.polytope_faces.map_idx[i_f_last, i_wk] = i_f_
 
         # Decrease the number of faces in the polytope
-        gjk_state.polytope.n_faces_map[i_wk] -= 1
+        gjk_state.polytope.n_map_faces[i_wk] -= 1
 
     # Mark the face as deleted
     gjk_state.polytope_faces.map_idx[i_f, i_wk] = -2
@@ -444,8 +444,8 @@ def func_epa_init_polytope_2d(
     status = EPA_POLY_INIT_RETURN_CODE.SUCCESS
 
     # Get the simplex vertices
-    v1 = gjk_state.simplex_vertex.mink[0, i_wk]
-    v2 = gjk_state.simplex_vertex.mink[1, i_wk]
+    v1 = gjk_state.simplex_verts.mink[0, i_wk]
+    v2 = gjk_state.simplex_verts.mink[1, i_wk]
     diff = v2 - v1
 
     # Find the element in [diff] with the smallest magnitude, because it will give us the largest cross product
@@ -472,13 +472,13 @@ def func_epa_init_polytope_2d(
     for i_s in range(2):
         verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
             i_wk,
-            gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.mink[i_s, i_wk],
+            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
+            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
+            gjk_state.simplex_verts.pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.mink[i_s, i_wk],
             gjk_state,
         )
 
@@ -558,7 +558,7 @@ def func_epa_init_polytope_2d(
         for i_f in qd.static(range(6)):
             gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
-        gjk_state.polytope.n_faces_map[i_wk] = 6
+        gjk_state.polytope.n_map_faces[i_wk] = 6
 
     return status
 
@@ -591,9 +591,9 @@ def func_epa_init_polytope_3d(
     status = EPA_POLY_INIT_RETURN_CODE.SUCCESS
 
     # Get the simplex vertices
-    v1 = gjk_state.simplex_vertex.mink[0, i_wk]
-    v2 = gjk_state.simplex_vertex.mink[1, i_wk]
-    v3 = gjk_state.simplex_vertex.mink[2, i_wk]
+    v1 = gjk_state.simplex_verts.mink[0, i_wk]
+    v2 = gjk_state.simplex_verts.mink[1, i_wk]
+    v3 = gjk_state.simplex_verts.mink[2, i_wk]
 
     # Get normal; if it is zero, we cannot proceed
     normal = (v2 - v1).cross(v3 - v1)
@@ -607,13 +607,13 @@ def func_epa_init_polytope_3d(
     for i_s in range(3):
         verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
             i_wk,
-            gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.mink[i_s, i_wk],
+            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
+            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
+            gjk_state.simplex_verts.pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.mink[i_s, i_wk],
             gjk_state,
         )
 
@@ -706,7 +706,7 @@ def func_epa_init_polytope_3d(
         for i_f in qd.static(range(6)):
             gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
-        gjk_state.polytope.n_faces_map[i_wk] = 6
+        gjk_state.polytope.n_map_faces[i_wk] = 6
 
     return status
 
@@ -728,13 +728,13 @@ def func_epa_init_polytope_4d(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo)
     for i_s in range(4):
         verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
             i_wk,
-            gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.mink[i_s, i_wk],
+            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
+            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
+            gjk_state.simplex_verts.pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.mink[i_s, i_wk],
             gjk_state,
         )
 
@@ -791,7 +791,7 @@ def func_epa_init_polytope_4d(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo)
         for i_f in qd.static(range(4)):
             gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
             gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
-        gjk_state.polytope.n_faces_map[i_wk] = 4
+        gjk_state.polytope.n_map_faces[i_wk] = 4
 
     return status
 
@@ -919,18 +919,18 @@ def func_replace_simplex_3(i_wk: int, i_v1: int, i_v2: int, i_v3: int, gjk_state
             i_v = i_v2
         elif i_s == 2:
             i_v = i_v3
-        gjk_state.simplex_vertex.pos_a[i_s, i_wk] = gjk_state.polytope_verts.pos_a[i_v, i_wk]
-        gjk_state.simplex_vertex.pos_b[i_s, i_wk] = gjk_state.polytope_verts.pos_b[i_v, i_wk]
-        gjk_state.simplex_vertex.local_pos_a[i_s, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v, i_wk]
-        gjk_state.simplex_vertex.local_pos_b[i_s, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v, i_wk]
-        gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_a_idx[i_v, i_wk]
-        gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_b_idx[i_v, i_wk]
-        gjk_state.simplex_vertex.mink[i_s, i_wk] = gjk_state.polytope_verts.mink[i_v, i_wk]
+        gjk_state.simplex_verts.pos_a[i_s, i_wk] = gjk_state.polytope_verts.pos_a[i_v, i_wk]
+        gjk_state.simplex_verts.pos_b[i_s, i_wk] = gjk_state.polytope_verts.pos_b[i_v, i_wk]
+        gjk_state.simplex_verts.local_pos_a[i_s, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v, i_wk]
+        gjk_state.simplex_verts.local_pos_b[i_s, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v, i_wk]
+        gjk_state.simplex_verts.vert_a_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_a_idx[i_v, i_wk]
+        gjk_state.simplex_verts.vert_b_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_b_idx[i_v, i_wk]
+        gjk_state.simplex_verts.mink[i_s, i_wk] = gjk_state.polytope_verts.mink[i_v, i_wk]
 
     # Reset polytope
     gjk_state.polytope.n_verts[i_wk] = 0
     gjk_state.polytope.n_faces[i_wk] = 0
-    gjk_state.polytope.n_faces_map[i_wk] = 0
+    gjk_state.polytope.n_map_faces[i_wk] = 0
 
 
 @qd.func
@@ -964,7 +964,7 @@ def func_safe_epa(
     depth_hi = gjk_info.FLOAT_MAX[None]
     depth_hi_sq = gjk_info.FLOAT_MAX_SQ[None]
     depth_lo = gs.qd_float(0.0)
-    tolerance = gjk_info.tolerance[None]
+    tolerance = gjk_info.TOLERANCE[None]
 
     # Index of the nearest face
     i_f_nearest = gs.qd_int(-1)
@@ -975,14 +975,14 @@ def func_safe_epa(
         # If the geoms are discrete, we do not use tolerance.
         tolerance = rigid_info.EPS[None]
 
-    max_iters = gjk_info.epa_max_iterations[None]
+    max_iters = gjk_info.max_iters_epa[None]
     for _ in range(max_iters):
         i_f_nearest_prev = i_f_nearest
 
         # Find the polytope face with the smallest distance to the origin
         depth_lo_sq = gjk_info.FLOAT_MAX_SQ[None]
 
-        for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
+        for i_f_ in range(gjk_state.polytope.n_map_faces[i_wk]):
             i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
@@ -1055,7 +1055,7 @@ def func_safe_epa(
             if is_repeated:
                 break
 
-        gjk_state.polytope.horizon_w[i_wk] = v_new
+        gjk_state.polytope.horizon_v[i_wk] = v_new
 
         # Compute horizon
         horizon_status = func_epa_horizon(
@@ -1087,8 +1087,8 @@ def func_safe_epa(
             # Face id of the next face to attach
             i_f_next = n_faces + (i_edge_ + 1) % n_edges
 
-            i_f_horizon = gjk_state.polytope_horizon_data.face_idx[i_edge_, i_wk]
-            i_edge = gjk_state.polytope_horizon_data.edge_idx[i_edge_, i_wk]
+            i_f_horizon = gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk]
+            i_edge = gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk]
 
             i_v1 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][i_edge]
             i_v2 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][(i_edge + 1) % 3]
@@ -1113,10 +1113,10 @@ def func_safe_epa(
             dist_sq = gjk_state.polytope_faces.dist_sq[gjk_state.polytope.n_faces[i_wk] - 1, i_wk]
             if dist_sq >= qd.max(depth_lo - tolerance, 0.0) ** 2 and dist_sq <= (depth_hi + tolerance) ** 2:
                 # Store face in the map
-                i_f_ = gjk_state.polytope.n_faces_map[i_wk]
+                i_f_ = gjk_state.polytope.n_map_faces[i_wk]
                 gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
                 gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
-                gjk_state.polytope.n_faces_map[i_wk] += 1
+                gjk_state.polytope.n_map_faces[i_wk] += 1
 
         if attach_status != RETURN_CODE.SUCCESS:
             i_f_nearest = -1
@@ -1125,7 +1125,7 @@ def func_safe_epa(
         # Clear the horizon data for the next iteration
         gjk_state.polytope.n_horizon_edges[i_wk] = 0
 
-        if (gjk_state.polytope.n_faces_map[i_wk] == 0) or (i_f_nearest == -1):
+        if (gjk_state.polytope.n_map_faces[i_wk] == 0) or (i_f_nearest == -1):
             # No face candidate left
             i_f_nearest = -1
             break
@@ -1135,7 +1135,7 @@ def func_safe_epa(
     # of it, its witness points then extrapolating past the faces. Walking to the coplanar neighbour across the edge
     # opposite the most negative barycentric coordinate reaches the triangle holding the projection.
     is_walking = i_f_nearest != -1
-    for i_walk in range(gjk_state.polytope.n_faces_map[i_wk]):
+    for i_walk in range(gjk_state.polytope.n_map_faces[i_wk]):
         if is_walking:
             i_v1 = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk][0]
             i_v2 = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk][1]
@@ -1159,7 +1159,7 @@ def func_safe_epa(
                 if gjk_state.polytope_faces.map_idx[i_f_adj, i_wk] >= 0:
                     normal_adj = gjk_state.polytope_faces.normal[i_f_adj, i_wk]
                     normal_gap = normal_adj - gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
-                    if normal_gap.norm() <= gjk_info.polytope_max_rel_reprojection_error[None]:
+                    if normal_gap.norm() <= gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None]:
                         i_f_nearest = i_f_adj
                         is_walking = True
 
@@ -1220,8 +1220,8 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
     # which amplifies the relative reprojection error even when the absolute error is negligible.
     # To avoid false rejections, we check both relative and absolute reprojection errors.
     if (
-        rel_reprojection_error > gjk_info.polytope_max_rel_reprojection_error[None]
-        and reprojection_error > gjk_info.polytope_max_abs_reprojection_error[None]
+        rel_reprojection_error > gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None]
+        and reprojection_error > gjk_info.POLYTOPE_MAX_ABS_REPROJECTION_ERROR[None]
     ):
         status = RETURN_CODE.FAIL
 
@@ -1257,13 +1257,13 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
     for i_s in range(4):
         verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
             i_wk,
-            gjk_state.simplex_vertex.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_vertex.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_vertex.mink[i_s, i_wk],
+            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
+            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
+            gjk_state.simplex_verts.pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
+            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
+            gjk_state.simplex_verts.mink[i_s, i_wk],
             gjk_state,
         )
 
@@ -1288,7 +1288,7 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
     for i_f in qd.static(range(4)):
         gjk_state.polytope_map_faces_idx[i_f, i_wk] = i_f
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f
-    gjk_state.polytope.n_faces_map[i_wk] = 4
+    gjk_state.polytope.n_map_faces[i_wk] = 4
 
 
 @qd.func

@@ -10,7 +10,7 @@ import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 from genesis.engine.render_context import Shape
 from genesis.engine.solvers.rigid.collider.data import ColliderState
-from genesis.engine.solvers.rigid.collider.utils import func_point_in_geom_aabb
+from genesis.engine.solvers.rigid.collider.utils import func_is_point_in_geom_aabb
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.state_change import StateChange
 from genesis.options.sensors import (
@@ -219,7 +219,7 @@ def _func_query_contact_depth(
     n_geoms = sensors_n_geoms[i_b, i_s]
     for i_g_ in range(n_geoms):
         i_g = sensors_geoms_idx[i_b, i_s, i_g_]
-        if func_point_in_geom_aabb(i_g, i_b, probe_pos, aabb_expansion, dyn_state):
+        if func_is_point_in_geom_aabb(i_g, i_b, probe_pos, aabb_expansion, dyn_state):
             g_pos = dyn_state.geoms.pos[i_g, i_b]
             g_quat = dyn_state.geoms.quat[i_g, i_b]
             signed_dist = sdf.sdf_func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)

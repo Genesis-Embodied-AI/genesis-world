@@ -14,7 +14,7 @@ VALID_GEOM_PAIRS = Size("valid_geom_pairs")
 BROAD_PAIRS = Size("broad_pairs")
 # Contacts the narrow phase detects at most per environment, and per nonconvex pair
 RAW_CONTACTS = Size("raw_contacts")
-NONCONVEX_PAIR_CONTACTS = Size("nonconvex_pair_contacts")
+CONTACTS_PER_NONCONVEX_PAIR = Size("contacts_per_nonconvex_pair")
 # A pair holds its first contact and its four perturbed ones (see N_PERTURBATIONS in narrowphase.py), or its first
 # contact alone under the contact patch
 CONTACT_SLOTS = Size("contact_slots")
@@ -75,15 +75,15 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     geom_a_idx: qd.Tensor = field(int)
     geom_b_idx: qd.Tensor = field(int)
     # Local positions of the vertices of the two geoms defining the face of the Minkowski difference
-    local_pos_a1: qd.Tensor = field((float, 3))
-    local_pos_a2: qd.Tensor = field((float, 3))
-    local_pos_a3: qd.Tensor = field((float, 3))
-    local_pos_b1: qd.Tensor = field((float, 3))
-    local_pos_b2: qd.Tensor = field((float, 3))
-    local_pos_b3: qd.Tensor = field((float, 3))
+    v1_a_local: qd.Tensor = field((float, 3))
+    v2_a_local: qd.Tensor = field((float, 3))
+    v3_a_local: qd.Tensor = field((float, 3))
+    v1_b_local: qd.Tensor = field((float, 3))
+    v2_b_local: qd.Tensor = field((float, 3))
+    v3_b_local: qd.Tensor = field((float, 3))
     # Local positions of the vertices of the two geoms defining the support point of that face
-    support_local_pos_a: qd.Tensor = field((float, 3))
-    support_local_pos_b: qd.Tensor = field((float, 3))
+    support_a_local: qd.Tensor = field((float, 3))
+    support_b_local: qd.Tensor = field((float, 3))
     # Support core of the convex geom of a plane-convex contact (box vertex, sphere center, nearest capsule endpoint),
     # in its local frame
     core_local: qd.Tensor = field((float, 3))
@@ -96,7 +96,7 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     # Whether the forward and backward passes compute the contact stably
     is_valid: qd.Tensor = field(int)
     # Penetration depth weighting the contact, the input the gradients flow to
-    ref_penetration: qd.Tensor = field(float, grad=True)
+    penetration_ref: qd.Tensor = field(float, grad=True)
 
 
 class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
@@ -141,7 +141,7 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     contact_0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
     # The number of pairs queued and claimed so far
     n_pairs_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
-    n_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
+    n_pairs_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
 
 
 class ColliderState(Data, kind=DataKind.SCRATCH):
@@ -156,8 +156,8 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     n_broad_link_pairs: qd.Tensor = field(int, shape=(ENVS,))
     broad_link_pairs_idx: qd.Tensor = field(int, shape=(VALID_LINK_PAIRS, ENVS))
     n_broad_pairs: qd.Tensor = field(int, shape=(ENVS,))
-    box_depth: qd.Tensor = field(float, shape=(NONCONVEX_PAIR_CONTACTS, ENVS), labels=BOX_BOX)
-    box_points: qd.Tensor = field((float, 3), shape=(NONCONVEX_PAIR_CONTACTS, ENVS), labels=BOX_BOX)
+    box_depth: qd.Tensor = field(float, shape=(CONTACTS_PER_NONCONVEX_PAIR, ENVS), labels=BOX_BOX)
+    box_points: qd.Tensor = field((float, 3), shape=(CONTACTS_PER_NONCONVEX_PAIR, ENVS), labels=BOX_BOX)
     box_pts: qd.Tensor = field((float, 3), shape=(6, ENVS), labels=BOX_BOX)
     box_lines: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
     box_linesu: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
@@ -226,7 +226,7 @@ class ColliderConfig(Config):
     max_contacts_per_nonconvex_pair: int
     ccd_algorithm: int
     # GPU core count, sizing the split narrow phase launches and scratch states
-    gpu_cores: int
+    n_gpu_cores: int
 
 
 # Sizes of the scratch of Gilbert-Johnson-Keerthi (GJK) and of the expanding polytope algorithm (EPA): the vertices,
@@ -234,8 +234,8 @@ class ColliderConfig(Config):
 POLYTOPE_VERTS = Size("polytope_verts")
 POLYTOPE_FACES = Size("polytope_faces")
 POLYTOPE_HORIZONS = POLYTOPE_VERTS + 1
-PAIR_CONTACTS = Size("pair_contacts")
-POLYGON_VERTS = Size("polygon_verts")
+CONTACTS_PER_PAIR = Size("contacts_per_pair")
+CONTACT_POLYGON_VERTS = Size("contact_polygon_verts")
 # The arrays of the EPA, of the multi-contact detection and of their results, which the overlap test never reads
 EPA = "epa"
 
@@ -258,7 +258,7 @@ class GJKSimplex(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
     n_verts: qd.Tensor = field(int)
 
 
-class GJKSimplexBuffer(Data, kind=DataKind.SCRATCH, shape=(4, WORKERS)):
+class GJKSimplexFace(Data, kind=DataKind.SCRATCH, shape=(4, WORKERS)):
     """The normal and signed distance to the origin of the faces of each Gilbert-Johnson-Keerthi (GJK) simplex."""
 
     normal: qd.Tensor = field((float, 3))
@@ -270,9 +270,9 @@ class EPAPolytope(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
 
     n_verts: qd.Tensor = field(int)
     n_faces: qd.Tensor = field(int)
-    n_faces_map: qd.Tensor = field(int)
+    n_map_faces: qd.Tensor = field(int)
     n_horizon_edges: qd.Tensor = field(int)
-    horizon_w: qd.Tensor = field((float, 3))
+    horizon_v: qd.Tensor = field((float, 3))
 
 
 class EPAPolytopeFace(Data, kind=DataKind.SCRATCH, shape=(POLYTOPE_FACES, WORKERS)):
@@ -286,14 +286,14 @@ class EPAPolytopeFace(Data, kind=DataKind.SCRATCH, shape=(POLYTOPE_FACES, WORKER
     is_visited: qd.Tensor = field(int)
 
 
-class EPAPolytopeHorizonData(Data, kind=DataKind.SCRATCH):
+class EPAPolytopeHorizonEdge(Data, kind=DataKind.SCRATCH):
     """A horizon edge of the expanding polytope algorithm (EPA) polytope, as a face and an edge."""
 
     face_idx: qd.Tensor = field(int)
     edge_idx: qd.Tensor = field(int)
 
 
-class ContactFace(Data, kind=DataKind.SCRATCH, shape=(POLYGON_VERTS, WORKERS)):
+class ContactFace(Data, kind=DataKind.SCRATCH, shape=(CONTACT_POLYGON_VERTS, WORKERS)):
     """The vertices and normals of the contact faces of the two geoms of a contact patch, per worker."""
 
     pos_a: qd.Tensor = field((float, 3))
@@ -305,7 +305,7 @@ class ContactFace(Data, kind=DataKind.SCRATCH, shape=(POLYGON_VERTS, WORKERS)):
     face_b_idx: qd.Tensor = field(int)
 
 
-class ContactNormal(Data, kind=DataKind.SCRATCH, shape=(POLYGON_VERTS, WORKERS)):
+class ContactNormal(Data, kind=DataKind.SCRATCH, shape=(CONTACT_POLYGON_VERTS, WORKERS)):
     """The candidate face or edge normals of a geom in the multi-contact detection by contact patch, per worker."""
 
     endverts: qd.Tensor = field((float, 3))
@@ -313,14 +313,14 @@ class ContactNormal(Data, kind=DataKind.SCRATCH, shape=(POLYGON_VERTS, WORKERS))
     face_idx: qd.Tensor = field(int)
 
 
-class ContactHalfspace(Data, kind=DataKind.SCRATCH, shape=(POLYGON_VERTS, WORKERS)):
+class ContactHalfspace(Data, kind=DataKind.SCRATCH, shape=(CONTACT_POLYGON_VERTS, WORKERS)):
     """The halfspaces clipping the polygon of a contact patch, as a normal and a distance, per worker."""
 
     normal: qd.Tensor = field((float, 3))
     dist: qd.Tensor = field(float)
 
 
-class Witness(Data, kind=DataKind.SCRATCH, shape=(PAIR_CONTACTS, WORKERS)):
+class Witness(Data, kind=DataKind.SCRATCH, shape=(CONTACTS_PER_PAIR, WORKERS)):
     """The witness points on the two geoms of each contact of a Gilbert-Johnson-Keerthi (GJK) detection, per worker."""
 
     point_a: qd.Tensor = field((float, 3))
@@ -337,33 +337,33 @@ class GJKState(Data, kind=DataKind.SCRATCH):
 
     # GJK simplex
     support_mesh_prev_vertex_idx: qd.Tensor = field(int, shape=(2, WORKERS))
-    simplex_vertex: MDVertex = field(shape=(4, WORKERS))
-    simplex_buffer: GJKSimplexBuffer
+    simplex_verts: MDVertex = field(shape=(4, WORKERS))
+    simplex_faces: GJKSimplexFace
     simplex: GJKSimplex
     last_searched_simplex_vertex_idx: qd.Tensor = field(int, shape=(WORKERS,))
-    simplex_vertex_intersect: MDVertex = field(shape=(4, WORKERS))
-    simplex_buffer_intersect: GJKSimplexBuffer
+    simplex_verts_intersect: MDVertex = field(shape=(4, WORKERS))
+    simplex_faces_intersect: GJKSimplexFace
     n_simplex_verts: qd.Tensor = field(int, shape=(WORKERS,))
     # EPA polytope
     polytope: EPAPolytope = field(labels=EPA)
     polytope_verts: MDVertex = field(shape=(POLYTOPE_VERTS, WORKERS), labels=EPA)
     polytope_faces: EPAPolytopeFace = field(labels=EPA)
     polytope_map_faces_idx: qd.Tensor = field(int, shape=(POLYTOPE_FACES, WORKERS), labels=EPA)
-    polytope_horizon_data: EPAPolytopeHorizonData = field(shape=(POLYTOPE_HORIZONS, WORKERS), labels=EPA)
-    polytope_horizon_stack: EPAPolytopeHorizonData = field(shape=(3 * POLYTOPE_FACES, WORKERS), labels=EPA)
+    polytope_horizon_edges: EPAPolytopeHorizonEdge = field(shape=(POLYTOPE_HORIZONS, WORKERS), labels=EPA)
+    polytope_horizon_stack: EPAPolytopeHorizonEdge = field(shape=(3 * POLYTOPE_FACES, WORKERS), labels=EPA)
     # Multi-contact detection (MuJoCo compatibility)
     # FIXME: Leave the arrays specific to MuJoCo compatibility unused when it is disabled.
     contact_faces: ContactFace = field(labels=EPA)
     contact_normals: ContactNormal = field(labels=EPA)
     contact_halfspaces: ContactHalfspace = field(labels=EPA)
-    contact_clipped_polygons: qd.Tensor = field((float, 3), shape=(2, POLYGON_VERTS, WORKERS), labels=EPA)
-    is_multi_contact: qd.Tensor = field(bool, shape=(WORKERS,))
+    contact_clipped_polygons: qd.Tensor = field((float, 3), shape=(2, CONTACT_POLYGON_VERTS, WORKERS), labels=EPA)
+    has_manifold: qd.Tensor = field(bool, shape=(WORKERS,))
     # Results
     witness: Witness
     n_witnesses: qd.Tensor = field(int, shape=(WORKERS,))
     n_contacts: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
-    contact_pos: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
-    normal: qd.Tensor = field((float, 3), shape=(PAIR_CONTACTS, WORKERS), labels=EPA)
+    contact_pos: qd.Tensor = field((float, 3), shape=(CONTACTS_PER_PAIR, WORKERS), labels=EPA)
+    normal: qd.Tensor = field((float, 3), shape=(CONTACTS_PER_PAIR, WORKERS), labels=EPA)
     is_col: qd.Tensor = field(bool, shape=(WORKERS,), labels=EPA)
     penetration: qd.Tensor = field(float, shape=(WORKERS,), labels=EPA)
     distance: qd.Tensor = field(float, shape=(WORKERS,))
@@ -371,9 +371,9 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     # perturbation recovers the exact unperturbed normal
     nearest_face_idx: qd.Tensor = field(int, shape=(WORKERS,))
     # Differentiable contact detection
-    diff_contact_input: DiffContactInput = field(shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
+    diff_contact_input: DiffContactInput = field(shape=(CONTACTS_PER_PAIR, WORKERS), labels=DIFF_CONTACTS)
     n_diff_contact_inputs: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
-    diff_penetration: qd.Tensor = field(float, shape=(PAIR_CONTACTS, WORKERS), labels=DIFF_CONTACTS)
+    diff_penetration: qd.Tensor = field(float, shape=(CONTACTS_PER_PAIR, WORKERS), labels=DIFF_CONTACTS)
 
 
 class GJKInfo(Data, kind=DataKind.CONSTANT, shape=()):
@@ -382,30 +382,30 @@ class GJKInfo(Data, kind=DataKind.CONSTANT, shape=()):
     max_contacts_per_pair: qd.Tensor = field(int)
     max_contact_polygon_verts: qd.Tensor = field(int)
     # Iteration caps of GJK and EPA
-    gjk_max_iterations: qd.Tensor = field(int)
-    epa_max_iterations: qd.Tensor = field(int)
+    max_iters_gjk: qd.Tensor = field(int)
+    max_iters_epa: qd.Tensor = field(int)
     FLOAT_MIN: qd.Tensor = field(float)
     FLOAT_MIN_SQ: qd.Tensor = field(float)
     FLOAT_MAX: qd.Tensor = field(float)
     FLOAT_MAX_SQ: qd.Tensor = field(float)
     # Convergence tolerance of GJK and EPA on smooth geometries
-    tolerance: qd.Tensor = field(float)
+    TOLERANCE: qd.Tensor = field(float)
     # Distance below which two geoms collide
-    collision_eps: qd.Tensor = field(float)
+    COLLISION_EPS: qd.Tensor = field(float)
     # Degeneracy measure (colinearity, coplanarity) below which safe GJK discards a simplex, degenerate simplices being
     # the main source of EPA errors
-    simplex_max_degeneracy_sq: qd.Tensor = field(float)
+    SIMPLEX_MAX_DEGENERACY_SQ: qd.Tensor = field(float)
     max_polytope_faces: qd.Tensor = field(int)
     # Reprojection errors above which the projection of the origin onto a polytope face is rejected when computing the
     # witness points: the point rebuilt from its barycentric coordinates must match it. The relative error catches
     # degenerate faces, and the absolute one keeps the tiny faces of smooth geometries near convergence.
-    polytope_max_rel_reprojection_error: qd.Tensor = field(float)
-    polytope_max_abs_reprojection_error: qd.Tensor = field(float)
+    POLYTOPE_MAX_REL_REPROJECTION_ERROR: qd.Tensor = field(float)
+    POLYTOPE_MAX_ABS_REPROJECTION_ERROR: qd.Tensor = field(float)
     # Alignment tolerances of the normals of a face-face and an edge-face parallel contact
-    contact_face_tol: qd.Tensor = field(float)
-    contact_edge_tol: qd.Tensor = field(float)
+    CONTACT_FACE_TOL: qd.Tensor = field(float)
+    CONTACT_EDGE_TOL: qd.Tensor = field(float)
     # Minimum norm of a valid normal of the differentiable contact
-    diff_contact_min_normal_norm: qd.Tensor = field(float)
+    DIFF_CONTACT_MIN_NORMAL_NORM: qd.Tensor = field(float)
 
 
 # The states GJK runs on: one per env for the single-kernel narrowphase, and those of the passes of the split
@@ -453,21 +453,23 @@ class ColliderInfo(Data, kind=DataKind.CONSTANT):
     terrain_hf: qd.Tensor = field(float, shape=(TERRAIN_ROWS, TERRAIN_COLS))
     terrain_shape: qd.Tensor = field(int, shape=(2,))
     terrain_scale: qd.Tensor = field(float, shape=(2,))
-    terrain_xyz_maxmin: qd.Tensor = field(float, shape=(6,))
+    # Lower and upper corners of the box of the terrain in its frame, from 1 m below its lowest sample
+    terrain_aabb_min: qd.Tensor = field((float, 3), shape=())
+    terrain_aabb_max: qd.Tensor = field((float, 3), shape=())
     # Perturbation and tolerance of the multi-contact detection
-    mc_perturbation: qd.Tensor = field(float, shape=())
-    mc_tolerance: qd.Tensor = field(float, shape=())
+    MC_PERTURBATION: qd.Tensor = field(float, shape=())
+    MC_TOLERANCE: qd.Tensor = field(float, shape=())
     # Tolerances of the differentiable contact
-    diff_pos_tolerance: qd.Tensor = field(float, shape=())
-    diff_normal_tolerance: qd.Tensor = field(float, shape=())
+    DIFF_POS_TOLERANCE: qd.Tensor = field(float, shape=())
+    DIFF_NORMAL_TOLERANCE: qd.Tensor = field(float, shape=())
     # Tolerances of the differentiable contact: the distance along its normal from a face to the support point, zero on
     # the boundary of the Minkowski difference, the excess of the distance from the origin to the face over the
     # expanding polytope algorithm (EPA) depth, and the excursion of the affine coordinates of the projection of the
     # origin outside [0, 1].
     # FIXME: Calibrate these values on real scenes.
-    diff_contact_eps_boundary: qd.Tensor = field(float, shape=())
-    diff_contact_eps_distance: qd.Tensor = field(float, shape=())
-    diff_contact_eps_affine: qd.Tensor = field(float, shape=())
+    DIFF_CONTACT_EPS_BOUNDARY: qd.Tensor = field(float, shape=())
+    DIFF_CONTACT_EPS_DISTANCE: qd.Tensor = field(float, shape=())
+    DIFF_CONTACT_EPS_AFFINE: qd.Tensor = field(float, shape=())
     # Link-pair contact pruning
     contact_pruning_tolerance: qd.Tensor = field(float, shape=())
-    prune_deep_penetration_ratio: qd.Tensor = field(float, shape=())
+    PRUNE_DEEP_PENETRATION_RATIO: qd.Tensor = field(float, shape=())

@@ -461,7 +461,7 @@ def func_box_normal_from_collision_normal(
     status = RETURN_CODE.FAIL
     for i_f in range(6):
         normal = gs.qd_vec3(normals[3 * i_f + 0], normals[3 * i_f + 1], normals[3 * i_f + 2])
-        if local_dir.dot(normal) > gjk_info.contact_face_tol[None]:
+        if local_dir.dot(normal) > gjk_info.CONTACT_FACE_TOL[None]:
             status = RETURN_CODE.SUCCESS
             # The candidate normals are compared across the two geoms, so they are stored in world frame (see
             # func_potential_box_normals); only the face id stays local.
@@ -560,7 +560,7 @@ def func_find_aligned_faces(i_wk: int, n_normals_a: int, n_normals_b: int, gjk_s
     for i_na, i_nb in qd.ndrange(n_normals_a, n_normals_b):
         normal_a = gjk_state.contact_faces.normal_a[i_na, i_wk]
         normal_b = gjk_state.contact_faces.normal_b[i_nb, i_wk]
-        if normal_a.dot(normal_b) < -gjk_info.contact_face_tol[None]:
+        if normal_a.dot(normal_b) < -gjk_info.CONTACT_FACE_TOL[None]:
             aligned_pair[0] = i_na
             aligned_pair[1] = i_nb
             status = RETURN_CODE.SUCCESS
@@ -748,7 +748,7 @@ def func_find_aligned_edge_face(
             # The second normal is the face normal
             normal_face = gjk_state.contact_faces.normal_a[i_n_face, i_wk]
 
-        if qd.abs(normal_edge.dot(normal_face)) < gjk_info.contact_edge_tol[None]:
+        if qd.abs(normal_edge.dot(normal_face)) < gjk_info.CONTACT_EDGE_TOL[None]:
             aligned_pair[0] = i_n_edge
             aligned_pair[1] = i_n_face
             status = RETURN_CODE.SUCCESS
