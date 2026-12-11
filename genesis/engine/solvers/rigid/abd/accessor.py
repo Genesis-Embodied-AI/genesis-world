@@ -23,7 +23,7 @@ from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
 from .misc import func_apply_link_external_wrench, func_equality_links, func_wakeup_island
 
 
-class ConstraintType(IntEnum):
+class CONSTRAINT_TYPE(IntEnum):
     """Which sol_params table a solver-parameter setter targets."""
 
     GEOM = 0
@@ -455,12 +455,12 @@ def kernel_set_sol_params(
     rigid_config: qd.template(),
     constraint_type: qd.template(),
 ):
-    if qd.static(constraint_type == ConstraintType.GEOM):
+    if qd.static(constraint_type == CONSTRAINT_TYPE.GEOM):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_g_ in range(inputs_idx.shape[0]):
             for i in qd.static(range(7)):
                 dyn_info.geoms.sol_params[inputs_idx[i_g_]][i] = sol_params[i_g_, i]
-    if qd.static(constraint_type == ConstraintType.JOINT):
+    if qd.static(constraint_type == CONSTRAINT_TYPE.JOINT):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         if qd.static(rigid_config.batch_joints_info):
             for i_j_, i_b_ in qd.ndrange(
@@ -472,7 +472,7 @@ def kernel_set_sol_params(
             for i_j_ in range(inputs_idx.shape[0]):
                 for i in qd.static(range(7)):
                     dyn_info.joints.sol_params[inputs_idx[i_j_]][i] = sol_params[i_j_, i]
-    if qd.static(constraint_type == ConstraintType.EQUALITY):
+    if qd.static(constraint_type == CONSTRAINT_TYPE.EQUALITY):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_eq_, i_b_ in qd.ndrange(
             inputs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.equalities.sol_params))

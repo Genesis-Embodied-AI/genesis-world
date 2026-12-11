@@ -72,7 +72,7 @@ from ..kinematic_solver import (
     _select_links_offset,
 )
 from .abd.accessor import (
-    ConstraintType,
+    CONSTRAINT_TYPE,
     kernel_control_dofs_force,
     kernel_control_dofs_position,
     kernel_control_dofs_position_velocity,
@@ -2297,19 +2297,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # Select the right input type
         if eqs_idx is not None:
-            constraint_type = ConstraintType.EQUALITY
+            constraint_type = CONSTRAINT_TYPE.EQUALITY
             idx_name = "eqs_idx"
             inputs_idx = eqs_idx
             n_items = self.n_equalities
             is_batched = True
         elif joints_idx is not None:
-            constraint_type = ConstraintType.JOINT
+            constraint_type = CONSTRAINT_TYPE.JOINT
             idx_name = "joints_idx"
             inputs_idx = joints_idx
             n_items = self.n_joints
             is_batched = self._options.batch_joints_info
         else:
-            constraint_type = ConstraintType.GEOM
+            constraint_type = CONSTRAINT_TYPE.GEOM
             idx_name = "geoms_idx"
             inputs_idx = geoms_idx
             n_items = self.n_geoms
@@ -2325,8 +2325,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         sol_params = _sanitize_sol_params(
             sol_params.clone(),
             self._sol_min_timeconst,
-            self._sol_default_timeconst if constraint_type == ConstraintType.GEOM else None,
-            floor_timeconst=constraint_type != ConstraintType.GEOM,
+            self._sol_default_timeconst if constraint_type == CONSTRAINT_TYPE.GEOM else None,
+            floor_timeconst=constraint_type != CONSTRAINT_TYPE.GEOM,
         )
         if self.n_envs == 0 and is_batched:
             sol_params = sol_params[None]
