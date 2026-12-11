@@ -150,7 +150,7 @@ class SPHBoundaries(Data, kind=DataKind.SCRATCH):
     fem_segments_corners_bary: qd.Tensor = field(
         (float, (3, 3)), shape=(FEM_SEGMENTS,), kind=DataKind.CONSTANT, labels=FEM_SPH
     )
-    # The FEM segments of each surface triangle span fem_tris_segment_start[i_s] to fem_tris_segment_start[i_s + 1]
+    # The FEM segments of each surface triangle span fem_tris_segment_start[i_f] to fem_tris_segment_start[i_f + 1]
     fem_tris_segment_start: qd.Tensor = field(int, shape=(SURFACES + 1,), kind=DataKind.CONSTANT, labels=FEM_SPH)
     # The geom of each rigid segment, and its corners in the frame of the geom, the fixed geoms aside but the planes
     rigid_segments_geom_idx: qd.Tensor = field(int, shape=(RIGID_SEGMENTS,), kind=DataKind.CONSTANT, labels=RIGID_SPH)
@@ -1439,8 +1439,8 @@ def kernel_fem_surface_force(
         i_v = fem_info.surface_vertices_idx[i_v_]
         pos = fem_state.vertices.pos[i_v, i_b]
         vel_fem_sv = fem_state.vertices.vel_next[i_v, i_b]
-        i_s_start = fem_info.surface_vertices_tris_start[i_v_]
-        n_tris = fem_info.surface_vertices_tris_start[i_v_ + 1] - i_s_start
+        i_f_start = fem_info.surface_vertices_tris_start[i_v_]
+        n_tris = fem_info.surface_vertices_tris_start[i_v_ + 1] - i_f_start
 
         # FEM <-> Rigid
         # NOTE: collision only on surface vertices
@@ -1465,9 +1465,9 @@ def kernel_fem_surface_force(
                         vel_rigid = func_vel_at_point(geoms_info.link_idx[i_g], i_b, pos, links_state)
                         dmv = qd.Vector.zero(gs.qd_float, 3)
                         is_colliding_any = False
-                        for i_s_ in range(n_tris):
+                        for i_f_ in range(n_tris):
                             mass = (
-                                fem_info.surface_vertices_tris_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
+                                fem_info.surface_vertices_tris_mass_scaled[i_f_start + i_f_] / fem_info.vol_scale[None]
                             )
                             vel_new, is_colliding = func_point_vel_after_collision_with_rigid_geom(
                                 i_g, vel_fem_sv, vel_rigid, normal_rigid, influence, geoms_info, rigid_info
@@ -1489,11 +1489,11 @@ def kernel_fem_surface_force(
                             )
 
         if qd.static(legacy_coupler_config.has_fem_mpm):
-            for i_s_ in range(n_tris):
-                i_s = fem_info.surface_vertices_tris_idx[i_s_start + i_s_]
-                mass = fem_info.surface_vertices_tris_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
+            for i_f_ in range(n_tris):
+                i_f = fem_info.surface_vertices_tris_idx[i_f_start + i_f_]
+                mass = fem_info.surface_vertices_tris_mass_scaled[i_f_start + i_f_] / fem_info.vol_scale[None]
 
-                tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
+                tri2v_idx = fem_info.surfaces.tri2v_idx[i_f]
                 surface_normal = triangle_face_normal(
                     fem_state.vertices.pos[tri2v_idx[0], i_b],
                     fem_state.vertices.pos[tri2v_idx[1], i_b],
@@ -1552,13 +1552,13 @@ def kernel_fem_surface_force(
         # FEM <-> SPH, the vertex taking the impulses of the segments of its triangles by the barycentric weight of their
         # centroids
         if qd.static(legacy_coupler_config.has_fem_sph):
-            for i_s_ in range(n_tris):
-                i_s = fem_info.surface_vertices_tris_idx[i_s_start + i_s_]
-                tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
+            for i_f_ in range(n_tris):
+                i_f = fem_info.surface_vertices_tris_idx[i_f_start + i_f_]
+                tri2v_idx = fem_info.surfaces.tri2v_idx[i_f]
                 for i_corner in qd.static(range(3)):
                     if tri2v_idx[i_corner] == i_v:
                         for i_sg in range(
-                            sph_boundaries.fem_tris_segment_start[i_s], sph_boundaries.fem_tris_segment_start[i_s + 1]
+                            sph_boundaries.fem_tris_segment_start[i_f], sph_boundaries.fem_tris_segment_start[i_f + 1]
                         ):
                             corners_bary = sph_boundaries.fem_segments_corners_bary[i_sg]
                             centroid_bary = (
@@ -2159,8 +2159,8 @@ def func_segment_corners(
         is_active = False
     if qd.static(legacy_coupler_config.has_fem_sph):
         if i_sg < n_fem_segments:
-            i_s = sph_boundaries.fem_segments_tri_idx[i_sg]
-            tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
+            i_f = sph_boundaries.fem_segments_tri_idx[i_sg]
+            tri2v_idx = fem_info.surfaces.tri2v_idx[i_f]
             corners_bary = sph_boundaries.fem_segments_corners_bary[i_sg]
             verts_pos = qd.Matrix.zero(gs.qd_float, 3, 3)
             for i_corner in qd.static(range(3)):

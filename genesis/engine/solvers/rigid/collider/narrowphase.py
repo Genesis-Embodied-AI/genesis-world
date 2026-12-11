@@ -112,7 +112,7 @@ def func_add_polytope_vertex_contacts_sdf(
     MAX_CONTACTS_PER_PAIR = qd.static(
         collider_config.max_contacts_per_nonconvex_pair if rigid_config.enable_multi_contact else 1
     )
-    N_SLOTS = qd.static((MAX_CONTACTS_PER_PAIR + block_dim - 1) // block_dim)
+    N_CHUNKS = qd.static((MAX_CONTACTS_PER_PAIR + block_dim - 1) // block_dim)
     EPS = rigid_info.EPS[None]
     cell_size_b = sdf_info.geoms_info.sdf_cell_size[i_gb]
     margin = qd.min(qd.min(cell_size_b[0], cell_size_b[1]), cell_size_b[2])
@@ -169,9 +169,9 @@ def func_add_polytope_vertex_contacts_sdf(
             if dist_sq_b > rbound_b_sq:
                 rbound_b_sq = dist_sq_b
         center_b_world = gu.qd_transform_by_trans_quat(center_b_local, pos_b, quat_b)
-        top_verts_idx = qd.Vector.zero(gs.qd_int, N_SLOTS)
-        top_verts_penetration = qd.Vector.zero(gs.qd_float, N_SLOTS)
-        for i_chunk_ in range(N_SLOTS):
+        top_verts_idx = qd.Vector.zero(gs.qd_int, N_CHUNKS)
+        top_verts_penetration = qd.Vector.zero(gs.qd_float, N_CHUNKS)
+        for i_chunk_ in range(N_CHUNKS):
             su.qd_lane_local_set(top_verts_penetration, i_chunk_, -1e30, block_dim)
             su.qd_lane_local_set(top_verts_idx, i_chunk_, -1, block_dim)
         # Both passes walk groups of candidate verts of A (all the columns of cells as one group for the full scan, a
@@ -230,7 +230,7 @@ def func_add_polytope_vertex_contacts_sdf(
             # n_contacts_prev contacts of the first scan seed a group.
             n_groups = n_contacts_prev + 1
             band = -0.25 * margin
-        seen_verts = qd.Vector.zero(gs.qd_int, N_SLOTS)
+        seen_verts = qd.Vector.zero(gs.qd_int, N_CHUNKS)
         n_verts_seen = 0
         j_v_weakest_ = 0
         # The vert ranges of the columns of cells are read by the lanes at once, each holding a block_dim-th of them
@@ -422,7 +422,7 @@ def func_add_polytope_vertex_contacts_sdf(
                         # Each lane tests the kept verts it holds, the block keeping the first one closer than the
                         # diversity radius.
                         j_v_close_ = MAX_CONTACTS_PER_PAIR
-                        for j_chunk_ in range(N_SLOTS):
+                        for j_chunk_ in range(N_CHUNKS):
                             j_v_ = j_chunk_ * block_dim + tid
                             if j_v_ < MAX_CONTACTS_PER_PAIR:
                                 i_v_kept = su.qd_lane_local_get(top_verts_idx, j_chunk_, block_dim)
@@ -434,7 +434,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                         j_v_close_ = j_v_
                                         break
                         if qd.static(block_dim > 1):
-                            j_v_close_ = su.qd_lane_slot_min(j_v_close_, MAX_CONTACTS_PER_PAIR, N_SLOTS, block_dim)
+                            j_v_close_ = su.qd_lane_slot_min(j_v_close_, MAX_CONTACTS_PER_PAIR, N_CHUNKS, block_dim)
                         i_v_new_ = j_v_weakest_
                         if j_v_close_ < MAX_CONTACTS_PER_PAIR:
                             i_v_new_ = -1
@@ -447,7 +447,7 @@ def func_add_polytope_vertex_contacts_sdf(
                             # keeping the lowest slot holding the minimum.
                             penetration_min = su.qd_lane_slot_read(top_verts_penetration, j_v_weakest_, block_dim)
                             j_v_weakest_ = MAX_CONTACTS_PER_PAIR
-                            for j_chunk_ in range(N_SLOTS):
+                            for j_chunk_ in range(N_CHUNKS):
                                 j_v_ = j_chunk_ * block_dim + tid
                                 if j_v_ < MAX_CONTACTS_PER_PAIR:
                                     penetration_kept = su.qd_lane_local_get(top_verts_penetration, j_chunk_, block_dim)
@@ -459,7 +459,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                 j_v_weakest_ = su.qd_lane_slot_min(
                                     j_v_weakest_ if penetration_min <= penetration_min_block else MAX_CONTACTS_PER_PAIR,
                                     MAX_CONTACTS_PER_PAIR,
-                                    N_SLOTS,
+                                    N_CHUNKS,
                                     block_dim,
                                 )
 
@@ -571,10 +571,10 @@ def func_add_polytope_vertex_contacts_sdf(
                 is_closing_regime = False
         # The normal and the penetration of every kept vert depend on that vert alone, so each lane works out those of
         # the slots it holds (see su.qd_lane_vector_get), and the contacts are then emitted one slot after the other.
-        slots_penetration = qd.Vector.zero(gs.qd_float, N_SLOTS)
-        slots_normal = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-        slots_pos = qd.Matrix.zero(gs.qd_float, N_SLOTS, 3)
-        for i_chunk_ in range(N_SLOTS):
+        slots_penetration = qd.Vector.zero(gs.qd_float, N_CHUNKS)
+        slots_normal = qd.Matrix.zero(gs.qd_float, N_CHUNKS, 3)
+        slots_pos = qd.Matrix.zero(gs.qd_float, N_CHUNKS, 3)
+        for i_chunk_ in range(N_CHUNKS):
             i_v = su.qd_lane_local_get(top_verts_idx, i_chunk_, block_dim)
             penetration_v = su.qd_lane_local_get(top_verts_penetration, i_chunk_, block_dim)
             if i_chunk_ * block_dim + tid < MAX_CONTACTS_PER_PAIR and i_v >= 0:
@@ -666,10 +666,10 @@ def func_add_polytope_vertex_contacts_sdf(
         # Most slots are left empty by the scan, so on GPU the emission only visits the occupied ones, taken in slot
         # order from a ballot of the lanes per chunk of slots.
         n_emit_slots = MAX_CONTACTS_PER_PAIR
-        lanes_occupied = qd.Vector.zero(qd.u32, N_SLOTS)
+        lanes_occupied = qd.Vector.zero(qd.u32, N_CHUNKS)
         if qd.static(block_dim > 1):
             n_emit_slots = 0
-            for i_chunk_ in qd.static(range(N_SLOTS)):
+            for i_chunk_ in qd.static(range(N_CHUNKS)):
                 lanes_occupied[i_chunk_] = su.qd_block_ballot(
                     i_chunk_ * block_dim + tid < MAX_CONTACTS_PER_PAIR
                     and su.qd_lane_local_get(top_verts_idx, i_chunk_, block_dim) >= 0
@@ -682,7 +682,7 @@ def func_add_polytope_vertex_contacts_sdf(
         is_written_at_once = False
         if qd.static(block_dim > 1):
             is_written_at_once = n_contacts_added + n_emit_slots <= MAX_CONTACTS_PER_PAIR
-        lanes_emitted = qd.Vector.zero(qd.u32, N_SLOTS)
+        lanes_emitted = qd.Vector.zero(qd.u32, N_CHUNKS)
         for i_emit in range(n_emit_slots):
             i_v_ = i_emit
             if qd.static(block_dim > 1):
@@ -694,13 +694,13 @@ def func_add_polytope_vertex_contacts_sdf(
                 contact_pos_v = su.qd_lane_slot_read(slots_pos, i_v_, block_dim)
                 # Each lane tests the contacts of the pair whose slots it holds, the block combining the answers
                 is_repeated = False
-                for i_chunk_ in range(N_SLOTS):
+                for i_chunk_ in range(N_CHUNKS):
                     if i_chunk_ * block_dim + tid < n_contacts_added:
                         j_c = su.qd_lane_local_get(contacts_slot, i_chunk_, block_dim)
                         if (contact_pos_v - collider_state.contact_data.pos[j_c, i_b]).norm() < tol:
                             is_repeated = True
                 if qd.static(block_dim > 1):
-                    for i_chunk_ in qd.static(range(N_SLOTS)):
+                    for i_chunk_ in qd.static(range(N_CHUNKS)):
                         if (lanes_emitted[i_chunk_] >> qd.u32(tid)) & qd.u32(1) != 0:
                             if (contact_pos_v - slots_pos[i_chunk_, :]).norm() < tol:
                                 is_repeated = True
@@ -764,7 +764,7 @@ def func_add_polytope_vertex_contacts_sdf(
         if qd.static(block_dim > 1):
             if is_written_at_once:
                 n_emitted = 0
-                for i_chunk_ in qd.static(range(N_SLOTS)):
+                for i_chunk_ in qd.static(range(N_CHUNKS)):
                     n_emitted = n_emitted + qd.cast(qd.math.popcnt(lanes_emitted[i_chunk_]), gs.qd_int)
                 if n_emitted > 0:
                     i_c_start = 0
@@ -781,7 +781,7 @@ def func_add_polytope_vertex_contacts_sdf(
                     max_raw_contacts = collider_info.max_raw_contacts[None]
                     # The contacts take the reserved slots in the order of the slots of their verts
                     n_emitted_before = 0
-                    for i_chunk_ in range(N_SLOTS):
+                    for i_chunk_ in range(N_CHUNKS):
                         lanes = su.qd_lane_local_get(lanes_emitted, i_chunk_, block_dim)
                         if (lanes >> qd.u32(tid)) & qd.u32(1) != 0:
                             lanes_before = lanes & ((qd.u32(1) << qd.u32(tid)) - qd.u32(1))
@@ -804,7 +804,7 @@ def func_add_polytope_vertex_contacts_sdf(
                                 )
                         n_emitted_before = n_emitted_before + qd.cast(qd.math.popcnt(lanes), gs.qd_int)
                     n_stored = qd.math.clamp(max_raw_contacts - i_c_start, 0, n_emitted)
-                    for i_chunk_ in qd.static(range(N_SLOTS)):
+                    for i_chunk_ in qd.static(range(N_CHUNKS)):
                         i_c_ = i_chunk_ * block_dim + tid
                         if i_c_ >= n_contacts_added and i_c_ < n_contacts_added + n_stored:
                             contacts_slot[i_chunk_] = i_c_start + i_c_ - n_contacts_added
