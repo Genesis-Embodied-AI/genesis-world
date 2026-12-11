@@ -268,9 +268,9 @@ class SPHSolver(ParticleSolver):
         if self.is_active:
             # TODO: Support per-particle density
             # The rest density the incompressibility solves target, that of the first particle as the particles store it
-            rho0 = float(gs.np_float(self._entities[0].material.rho))
-            density_err_tol = self._max_density_error_percent * 0.01 * rho0
-            divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * rho0
+            density0 = float(gs.np_float(self._entities[0].material.rho))
+            density_err_tol = self._max_density_error_percent * 0.01 * density0
+            divergence_err_tol = 1.0 / self.substep_dt * self._max_divergence_error * 0.01 * density0
             if is_deterministic:
                 # The lowest bin resolves 2^-20 of the lowest tolerance, the bins 2^32 apart (see ExactSums)
                 exp_min = math.floor(math.log2(min(density_err_tol, divergence_err_tol))) - 20
@@ -397,10 +397,10 @@ solver. Please consider reducing the timestep, liquid viscosity (mu), or increas
     # ------------------------------------------------------------------------------------
 
     def _solve_incompressibility(self, solve_density: bool) -> None:
-        max_iters = self._max_density_solver_iterations if solve_density else self._max_divergence_solver_iterations
+        n_iters_max = self._max_density_solver_iterations if solve_density else self._max_divergence_solver_iterations
 
         kernel_solve_incompressibility(
-            max_iters,
+            n_iters_max,
             self.sph_state.solve_loop.is_looping,
             self.sph_state,
             self.sph_info,

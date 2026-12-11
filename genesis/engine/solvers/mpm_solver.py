@@ -649,7 +649,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             The number of muscle groups. Defaults to 1.
         """
         actus, particles_idx, envs_idx = self._sanitize_io_variables(
-            actus, particles_idx, self.n_particles, "particles_idx", envs_idx, (n_groups,), is_idx_batched=True
+            actus, particles_idx, self.n_particles, "particles_idx", envs_idx, (n_groups,), batched_idx=True
         )
         kernel_set_actu(
             particles_idx, envs_idx, actus, self.mpm_info.particles.muscle_group, self.mpm_state.particles.actu
@@ -1770,8 +1770,8 @@ class MPMScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[MP
         invalidated_by = {solver: (StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.MODEL)}
         shapes = list(self._shapes)
         for i_e, _entity in self._muscles:
-            i_shape = shapes.index(self._entities_points[i_e])
-            shapes[i_shape] = shapes[i_shape].fork(invalidated_by=invalidated_by)
+            i_s = shapes.index(self._entities_points[i_e])
+            shapes[i_s] = shapes[i_s].fork(invalidated_by=invalidated_by)
         self._shapes = tuple(shapes)
 
     def update_shapes(self, envs_idx: torch.Tensor | None, view: str) -> tuple[Shape, ...]:
@@ -1789,11 +1789,11 @@ class MPMScopedRenderContext(ParticleScopedRenderContext, ScopedRenderContext[MP
                 is_grouped = len(groups) > 1
                 # The particles of the entity leave its debug representation to those of its groups, as a fork keeping
                 # their identity
-                i_shape = shapes.index(self._entities_points[i_e])
-                points = shapes[i_shape]
+                i_s = shapes.index(self._entities_points[i_e])
+                points = shapes[i_s]
                 if points.roles.is_debug[0] == is_grouped:
                     roles = ShapeRoles.of(entity.idx, is_looks=points.roles.is_looks, is_debug=not is_grouped)
-                    shapes[i_shape] = points.fork(roles=roles)
+                    shapes[i_s] = points.fork(roles=roles)
                 if not is_grouped:
                     continue
                 for group in groups:

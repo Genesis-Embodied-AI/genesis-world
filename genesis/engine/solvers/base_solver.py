@@ -222,21 +222,21 @@ class ErrnoMixin:
             return
         if not blocking and self._errno_host is not None:
             self._errno_event.synchronize()
-            envs_errno = self._errno_host.numpy()
-            errno = np.bitwise_or.reduce(envs_errno)
+            errno_envs = self._errno_host.numpy()
+            errno = np.bitwise_or.reduce(errno_envs)
             context, self._errno_host_context = self._errno_host_context, context
             # The flags stay raised on the device until a reset, so a copy that raises is cleared rather than renewed,
             # which spares raising it again once a valid state is set. The message reads the flags of the copy, which
             # its clearing overwrites.
             if errno:
-                envs_errno = envs_errno.copy()
+                errno_envs = errno_envs.copy()
                 self._errno_host.zero_()
             else:
                 self._errno_host.copy_(self._errno_latched, non_blocking=True)
                 self._errno_event.record()
         else:
-            envs_errno = tensor_to_array(self._errno_latched)
-            errno = np.bitwise_or.reduce(envs_errno)
+            errno_envs = tensor_to_array(self._errno_latched)
+            errno = np.bitwise_or.reduce(errno_envs)
             if context is None:
                 context = self._errno_host_context
             self._errno_host_context = None
@@ -246,7 +246,7 @@ class ErrnoMixin:
             if errno & code:
                 message = report()
                 if self.n_envs > 0:
-                    envs_idx = np.flatnonzero(envs_errno & code)
+                    envs_idx = np.flatnonzero(errno_envs & code)
                     envs_idx_str = np.array2string(envs_idx, separator=", ", threshold=6, edgeitems=3)
                     if envs_idx.size > 6:
                         envs_idx_str = f"({envs_idx.size}): {envs_idx_str}"
@@ -600,26 +600,25 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self,
         tensor,
         inputs_idx,
-        n_items,
+        input_size,
         idx_name,
         envs_idx=None,
         element_shape=(),
         *,
         dtype=None,
         is_batched=True,
-        is_idx_batched=False,
+        batched_idx=False,
         skip_allocation=False,
         accumulate=False,
     ):
         """
         Sanitize the indices of the entries of a state a getter reads or a setter writes, and the values written.
 
-        The values are floating unless `dtype` says otherwise. `inputs_idx` is shared by every env. With
-        `is_idx_batched`, for kernels indexing them per env, the indices are returned with a leading env dimension,
-        whatever the number of envs: indices shared by every env are repeated for each of them (`[3, 7]` becomes
-        `[[3, 7], [3, 7]]` for two envs, `3` becomes `[[3], [3]]`), while a nested sequence holds one row of indices per
-        env (`[[3, 7], [1, 2]]` selects the entries 3 and 7 in the first env, 1 and 2 in the second). The values are
-        returned the same way.
+        The values are floating unless `dtype` says otherwise. `inputs_idx` is shared by every env. With `batched_idx`,
+        for kernels indexing them per env, the indices are returned with a leading env dimension, whatever the number
+        of envs: indices shared by every env are repeated for each of them (`[3, 7]` becomes `[[3, 7], [3, 7]]` for two
+        envs, `3` becomes `[[3], [3]]`), while a nested sequence holds one row of indices per env (`[[3, 7], [1, 2]]`
+        selects the entries 3 and 7 in the first env, 1 and 2 in the second). The values are returned the same way.
 
         A write keeps the last occurrence of an index given several times and its values, which is the state writing
         them in turn leaves (see 'drop_repeated_index'): in a row of indices per env, an earlier occurrence becomes -1,
@@ -630,56 +629,56 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_t = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
-        if is_batched and is_idx_batched and np.ndim(inputs_idx) == 2:
+        if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
-            inputs_idx_t = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_t), -1), dim_names[:2]).contiguous()
+            inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
-            is_valid_negative = (-n_items <= inputs_idx_t) & (inputs_idx_t < 0)
-            inputs_idx_t = torch.where(is_valid_negative, inputs_idx_t + n_items, inputs_idx_t)
-            values = None
+            is_valid_negative = (-input_size <= inputs_idx_) & (inputs_idx_ < 0)
+            inputs_idx_ = torch.where(is_valid_negative, inputs_idx_ + input_size, inputs_idx_)
+            tensor_ = None
             if tensor is not None or not skip_allocation:
-                tensor_shape = (*inputs_idx_t.shape, *element_shape)
-                values = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
+                tensor_shape = (*inputs_idx_.shape, *element_shape)
+                tensor_ = broadcast_tensor(tensor, dtype, tensor_shape, dim_names).contiguous()
             if is_overwrite:
-                envs_idx_t, (values, inputs_idx_t) = drop_repeated_index(
-                    envs_idx, envs_idx_t, (values, inputs_idx_t), axis=0, max_size=n_envs
+                envs_idx_, (tensor_, inputs_idx_) = drop_repeated_index(
+                    envs_idx, envs_idx_, (tensor_, inputs_idx_), axis=0, max_size=n_envs
                 )
-                inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), 1, n_items)
-            return values, inputs_idx_t, envs_idx_t
+                inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
+            return tensor_, inputs_idx_, envs_idx_
 
         if n_envs == 0 or not is_batched:
-            values, (inputs_idx_t,) = sanitize_indexed_tensor(
+            tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
                 (inputs_idx,),
                 (-1, *element_shape),
-                (n_items, *element_shape),
+                (input_size, *element_shape),
                 (idx_name, *["" for _ in element_shape]),
                 skip_allocation=skip_allocation,
             )
         else:
-            values, (envs_idx_t, inputs_idx_t) = sanitize_indexed_tensor(
+            tensor_, (envs_idx_, inputs_idx_) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
-                (envs_idx_t, inputs_idx),
+                (envs_idx_, inputs_idx),
                 (-1, -1, *element_shape),
-                (n_envs, n_items, *element_shape),
+                (n_envs, input_size, *element_shape),
                 ("envs_idx", idx_name, *["" for _ in element_shape]),
                 skip_allocation=skip_allocation,
             )
             if is_overwrite:
-                envs_idx_t, (values,) = drop_repeated_index(envs_idx, envs_idx_t, (values,), axis=0, max_size=n_envs)
+                envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
         if is_overwrite:
             axis = 1 if n_envs > 0 and is_batched else 0
-            inputs_idx_t, (values,) = drop_repeated_index(inputs_idx, inputs_idx_t, (values,), axis, n_items)
+            inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
-        if is_idx_batched:
-            inputs_idx_t = inputs_idx_t.expand(len(envs_idx_t), -1).contiguous()
-            if values is not None and n_envs == 0:
-                values = values[None]
-        return values, inputs_idx_t, envs_idx_t
+        if batched_idx:
+            inputs_idx_ = inputs_idx_.expand(len(envs_idx_), -1).contiguous()
+            if tensor_ is not None and n_envs == 0:
+                tensor_ = tensor_[None]
+        return tensor_, inputs_idx_, envs_idx_
 
     @gs.assert_unbuilt
     def build(self, n_envs: int) -> None:
@@ -815,11 +814,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if self.is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
-        is_view_required = copy is False
+        raise_if_fancy = copy is False
         if is_batched:
-            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=is_view_required, pair_rows=True)
+            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=raise_if_fancy, pair_rows=True)
         else:
-            mask = indices_to_mask(idx, raise_if_fancy=is_view_required)
+            mask = indices_to_mask(idx, raise_if_fancy=raise_if_fancy)
         tensors = [tensor[mask] for tensor in tensors]
         return tensors[0] if is_single else tensors
 
@@ -870,7 +869,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             element_shape,
             dtype=dtype,
             is_batched=is_batched,
-            is_idx_batched=is_batched,
+            batched_idx=is_batched,
         )
         if is_batched:
             kernel_set_values(idx, envs_idx, values, data)

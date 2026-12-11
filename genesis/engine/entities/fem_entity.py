@@ -323,8 +323,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
             else:
                 self._n_surface_vertices = 0
 
-            tri2el_idx = np.repeat(np.arange(self.elems.shape[0], dtype=gs.np_int)[:, np.newaxis], 4, axis=1)
-            unique_el = tri2el_idx.flat[unique_idcs]
+            tri2el = np.repeat(np.arange(self.elems.shape[0], dtype=gs.np_int)[:, np.newaxis], 4, axis=1)
+            unique_el = tri2el.flat[unique_idcs]
             self._surface_el_np = unique_el[cnt == 1]
 
     # ------------------------------------------------------------------------------------

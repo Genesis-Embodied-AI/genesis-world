@@ -93,11 +93,11 @@ if TYPE_CHECKING:
 
 # The most clusters an entity splits into, which bounds the size of its coarse matrix, the fewest vertices a cluster
 # holds, and the most clusters of a scene beyond one per entity (see 'FEMSolver.build'). The coarse matrices of an
-# environment then hold at most 36 * MAX_CLUSTERS_PER_ENTITY * MAX_CLUSTERS single precision entries, 18 KiB, a small
+# environment then hold at most 36 * MAX_ENTITY_CLUSTERS * MAX_SCENE_CLUSTERS single precision entries, 18 KiB, a small
 # share of the memory of an environment whatever the number of entities.
-MAX_CLUSTERS_PER_ENTITY = 8
-MIN_VERTICES_PER_CLUSTER = 64
-MAX_CLUSTERS = 16
+MAX_ENTITY_CLUSTERS = 8
+MIN_CLUSTER_VERTICES = 64
+MAX_SCENE_CLUSTERS = 16
 
 # Default threshold of the PCG solves of a forward simulation on their squared residual relative to its initial one, by
 # precision (see FEMOptions)
@@ -452,7 +452,7 @@ class FEMConfig(Config):
     # vertex, on GPU, where a single thread runs each environment on CPU
     enable_cooperative_kernels: bool
     # The bound on the clusters of an entity that sizes the coarse matrices in the kernels, a power of two up to
-    # MAX_CLUSTERS_PER_ENTITY (see 'FEMSolver.build')
+    # MAX_ENTITY_CLUSTERS (see 'FEMSolver.build')
     max_clusters_per_entity: int
     # Whether one block of threads runs the whole PCG solve of an environment (see 'FEMSolver.build')
     is_pcg_solved_per_env_block: bool
@@ -624,22 +624,22 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         materials = [entity.material for entity in volume_entities]
         models = {material.model_id for material in materials}
         # The clusters of each entity of elements (see 'FEMCoarseSolve'). Every entity holds one cluster, then the
-        # entities double their clusters in turn as long as theirs keep MIN_VERTICES_PER_CLUSTER vertices, up to
-        # MAX_CLUSTERS_PER_ENTITY, and the scene MAX_CLUSTERS.
+        # entities double their clusters in turn as long as theirs keep MIN_CLUSTER_VERTICES vertices, up to
+        # MAX_ENTITY_CLUSTERS, and the scene MAX_SCENE_CLUSTERS.
         entities_n_clusters = np.ones(len(volume_entities), dtype=gs.np_int)
         entities_max_clusters = [
-            min(MAX_CLUSTERS_PER_ENTITY, entity.n_vertices // MIN_VERTICES_PER_CLUSTER) for entity in volume_entities
+            min(MAX_ENTITY_CLUSTERS, entity.n_vertices // MIN_CLUSTER_VERTICES) for entity in volume_entities
         ]
         is_doubled = True
         while is_doubled:
             is_doubled = False
-            for i_e in range(len(volume_entities)):
-                n_clusters_entity = entities_n_clusters[i_e]
+            for i_ent in range(len(volume_entities)):
+                n_entity_clusters = entities_n_clusters[i_ent]
                 if (
-                    2 * n_clusters_entity <= entities_max_clusters[i_e]
-                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_CLUSTERS
+                    2 * n_entity_clusters <= entities_max_clusters[i_ent]
+                    and entities_n_clusters.sum() + n_entity_clusters <= MAX_SCENE_CLUSTERS
                 ):
-                    entities_n_clusters[i_e] = 2 * n_clusters_entity
+                    entities_n_clusters[i_ent] = 2 * n_entity_clusters
                     is_doubled = True
         # One block of threads runs the whole PCG solve of an environment once the environments number half the compute
         # units of the device, their blocks then keeping the device busy: each environment keeps its data close to its
@@ -650,13 +650,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             and enable_cooperative_kernels
             and 2 * self.n_envs_ * get_gpu_cores_per_unit() >= get_gpu_core_count()
         )
-        # The generic kernels outside performance mode serve every scene with the largest bound, sparing a compilation
-        # per bound at a small cost for the scenes of small entities.
-        max_clusters_per_entity = MAX_CLUSTERS_PER_ENTITY if gs.use_ndarray else int(entities_n_clusters.max(initial=1))
         self.fem_config = FEMConfig(
             use_implicit_solver=self._use_implicit_solver,
             enable_cooperative_kernels=enable_cooperative_kernels,
-            max_clusters_per_entity=max_clusters_per_entity,
+            # The generic kernels outside performance mode serve every scene with the largest bound, sparing a
+            # compilation per bound at a small cost for the scenes of small entities.
+            max_clusters_per_entity=MAX_ENTITY_CLUSTERS if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
             is_pcg_solved_per_env_block=is_pcg_solved_per_env_block,
             has_linesearch=self._n_linesearch_iterations > 0,
             has_damping_alpha=self._damping_alpha > 0.0,
@@ -671,6 +670,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             has_muscle=any([isinstance(material, FEM.Muscle) for material in materials]),
         )
 
+        is_active = self.is_active
         # The topology of the elements (see FEMInfo), from the entities
         surface_triangles = np.concatenate(
             [
@@ -687,10 +687,10 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 *[np.arange(entity.el_start, entity.el_start + entity.n_elements) for entity in volume_entities],
             ]
         )
-        vertices_is_on_surface = np.zeros(self.n_vertices, dtype=bool)
-        vertices_is_on_surface[surface_triangles] = True
-        (surface_vertices_idx,) = vertices_is_on_surface.nonzero()
-        surface_elements_idx = elements_idx[vertices_is_on_surface[el2v_idx].any(axis=1)]
+        is_vertex_on_surface = np.zeros(self.n_vertices, dtype=bool)
+        is_vertex_on_surface[surface_triangles] = True
+        (surface_vertices_idx,) = is_vertex_on_surface.nonzero()
+        surface_elements_idx = elements_idx[is_vertex_on_surface[el2v_idx].any(axis=1)]
 
         # The clusters of the vertices of each entity of elements, and the elements touching them (see FEMInfo). The
         # vertices of an entity split in halves at the median of their rest positions along their longest extent, then
@@ -698,10 +698,10 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # the entity.
         vertices_cluster_idx = np.full(self.n_vertices, -1, dtype=gs.np_int)
         n_clusters = 0
-        for entity, n_clusters_entity in zip(volume_entities, entities_n_clusters):
+        for entity, n_entity_clusters in zip(volume_entities, entities_n_clusters):
             vertices_pos = tensor_to_array(entity.init_positions)
             clusters_vertices = [np.arange(entity.n_vertices)]
-            while len(clusters_vertices) < n_clusters_entity:
+            while len(clusters_vertices) < n_entity_clusters:
                 clusters_vertices_halves = []
                 for vertices_idx in clusters_vertices:
                     cluster_pos = vertices_pos[vertices_idx]
@@ -746,7 +746,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         )
         self.vertex_constraints = FEMVertexConstraints(unused=True)
 
-        if self.is_active:
+        if is_active:
             for entity in self._entities:
                 entity._add_to_solver()
             if qd_to_numpy(self.fem_info.has_inverted_elements):
@@ -1048,7 +1048,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             The number of muscle groups. Defaults to 1.
         """
         actus, elements_idx, envs_idx = self._sanitize_io_variables(
-            actus, elements_idx, self.n_elements, "elements_idx", envs_idx, (n_groups,), is_idx_batched=True
+            actus, elements_idx, self.n_elements, "elements_idx", envs_idx, (n_groups,), batched_idx=True
         )
         kernel_set_actu(
             elements_idx, envs_idx, actus, self.fem_info.elements.muscle_group, self.fem_state.elements.actu
@@ -1128,7 +1128,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
         is_target_current = target_poss is None
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(
-            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), is_idx_batched=True
+            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), batched_idx=True
         )
         if is_target_current:
             kernel_get_values(verts_idx, envs_idx, target_poss, self.fem_state.vertices.pos)
@@ -1153,10 +1153,10 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_verts_idx = envs_idx[:, None].expand_as(verts_idx)
         is_new = (verts_idx >= 0) & (vertices_constraint_idx[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
-        verts_is_new = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
-        verts_is_new.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
+        is_new_vert = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
+        is_new_vert.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
         n_constraints = qd_to_torch(self.vertex_constraints.n_constraints, transpose=True)[envs_idx]
-        if (n_constraints + verts_is_new.sum(dim=-1) > self._max_vertex_constraints).any():
+        if (n_constraints + is_new_vert.sum(dim=-1) > self._max_vertex_constraints).any():
             gs.raise_exception(
                 "No room left for these vertex constraints. Please increase the value of "
                 f"{type(self).__name__}'s option 'max_vertex_constraints' ({self._options.max_vertex_constraints})."
@@ -1181,7 +1181,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         if target_poss is None:
             gs.raise_exception("The target positions of the constraints must be specified.")
         target_poss, verts_idx, envs_idx = self._sanitize_io_variables(
-            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), is_idx_batched=True
+            target_poss, verts_idx, self.n_vertices, "verts_idx", envs_idx, (3,), batched_idx=True
         )
         kernel_update_constraint_targets(verts_idx, envs_idx, target_poss, self.vertex_constraints)
 
@@ -1189,7 +1189,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
     def remove_vertex_constraints(self, verts_idx=None, envs_idx=None):
         """Remove the constraints of some vertices (see 'set_vertex_constraints'), of all of them if None."""
         _, verts_idx, envs_idx = self._sanitize_io_variables(
-            None, verts_idx, self.n_vertices, "verts_idx", envs_idx, is_idx_batched=True, skip_allocation=True
+            None, verts_idx, self.n_vertices, "verts_idx", envs_idx, batched_idx=True, skip_allocation=True
         )
         kernel_remove_vertex_constraints(verts_idx, envs_idx, self.vertex_constraints)
 
@@ -1204,13 +1204,13 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         vertices_constraint_idx = qd_to_torch(constraints.vertices_constraint_idx, envs_idx, transpose=True)
         slots_target_pos = qd_to_torch(constraints.target_pos, envs_idx, transpose=True)
         slots_link_idx = qd_to_torch(constraints.link_idx, envs_idx, transpose=True)
-        rows_idx = torch.arange(len(vertices_constraint_idx), device=gs.device)[:, None]
+        rows = torch.arange(len(vertices_constraint_idx), device=gs.device)[:, None]
         vertices_constraint_idx_clamped = vertices_constraint_idx.clamp(min=0)
         is_constrained = vertices_constraint_idx >= 0
         return FEMVerticesConstraint(
             is_constrained,
-            slots_target_pos[rows_idx, vertices_constraint_idx_clamped],
-            is_link_target=is_constrained & (slots_link_idx[rows_idx, vertices_constraint_idx_clamped] >= 0),
+            slots_target_pos[rows, vertices_constraint_idx_clamped],
+            is_link_target=is_constrained & (slots_link_idx[rows, vertices_constraint_idx_clamped] >= 0),
         )
 
     # ------------------------------------------------------------------------------------
