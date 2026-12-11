@@ -301,7 +301,7 @@ def func_mass_mat_assemble_tree_cooperative(
         if rigid_info.dofs_mass_block_start[i_d_start] == i_d_start:
             i_d_end = rigid_info.dofs_mass_block_end[i_d_start]
             n_dofs_block = i_d_end - i_d_start
-            if qd.static(rigid_config.mass_matrix_fits_shared):
+            if qd.static(rigid_config.is_mass_matrix_in_shared):
                 for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
                     i_d_ = i_chunk_ * BLOCK_DIM + tid
                     if i_d_ < n_dofs_block:
@@ -327,7 +327,7 @@ def func_mass_mat_assemble_tree_cooperative(
                     i_d = i_d_start + i_d_
                     j_d = i_d_start + j_d_
                     M_ij = gs.qd_float(0.0)
-                    if qd.static(rigid_config.mass_matrix_fits_shared):
+                    if qd.static(rigid_config.is_mass_matrix_in_shared):
                         for i in qd.static(range(3)):
                             M_ij = M_ij + sh_f_ang[i_d_, i] * sh_cdof_ang[j_d_, i]
                             M_ij = M_ij + sh_f_vel[i_d_, i] * sh_cdof_vel[j_d_, i]
@@ -338,7 +338,7 @@ def func_mass_mat_assemble_tree_cooperative(
                     rigid_info.mass_mat[i_d, j_d, i_b] = M_ij
                     if i_d_ != j_d_:
                         rigid_info.mass_mat[j_d, i_d, i_b] = M_ij
-            if qd.static(rigid_config.mass_matrix_fits_shared):
+            if qd.static(rigid_config.is_mass_matrix_in_shared):
                 qd.simt.block.sync()
 
 
@@ -1067,7 +1067,7 @@ def func_factor_mass(
 
     if qd.static(rigid_config.enable_register_tiled_mass):
         # Register-streaming tiled per-tree factor for the >shared-cap path (same primitive as the constraint Hessian).
-        # Implies enable_tiled_cholesky_mass_matrix and not mass_matrix_fits_shared; see func_factor_mass_tiled.
+        # Implies enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared; see func_factor_mass_tiled.
         # Replaces the cooperative LDL^T in the elif below.
         func_factor_mass_tiled(
             dyn_state,
@@ -1077,7 +1077,7 @@ def func_factor_mass(
             implicit_damping,
             TileCls=qd.simt.Tile32x32 if qd.static(rigid_config.cholesky_tile_size == 32) else qd.simt.Tile16x16,
         )
-    elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.mass_matrix_fits_shared):
+    elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.is_mass_matrix_in_shared):
         # Uncapped cooperative per-tree LDL^T, for a tree submatrix that does not fit in shared memory.
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
@@ -1130,7 +1130,7 @@ def func_factor_mass_masked(
             implicit_damping,
             TileCls=qd.simt.Tile32x32 if qd.static(rigid_config.cholesky_tile_size == 32) else qd.simt.Tile16x16,
         )
-    elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.mass_matrix_fits_shared):
+    elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.is_mass_matrix_in_shared):
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
         for i_b_, i_t, tid in qd.ndrange(_B, n_trees, BLOCK_DIM):

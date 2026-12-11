@@ -520,7 +520,7 @@ class RigidConfig(Config):
     # momentarily slow (at the apex of a toss) stays awake
     hibernation_min_steps: int = 10
     # Whether the initialization of the solve runs over (row, env) pairs, for envs too few to fill the GPU
-    parallel_init: bool = False
+    enable_parallel_init: bool = False
     # Whether the walks of the kinematic trees and roots sweep them level by level (see func_sweep_links_by_level)
     enable_level_sweep: bool = False
     # Lanes of the level sweep per env, a power of two dividing its blocks of 32 lanes. Four envs per block balance the
@@ -528,7 +528,7 @@ class RigidConfig(Config):
     level_sweep_n_lanes: int = 8
     broadphase_traversal: gs.broadphase_traversal = gs.broadphase_traversal.SAP
     enable_tiled_cholesky_mass_matrix: bool = False
-    mass_matrix_fits_shared: bool = False
+    is_mass_matrix_in_shared: bool = False
     # Register-tile width of the mass-matrix Cholesky kernels, 16 or 32 (see cholesky_tile_size_for)
     cholesky_tile_size: int = 32
     # Whether func_factor_mass factors the mass block of each entity in registers with the tiled Cholesky of the
@@ -558,7 +558,7 @@ class RigidConfig(Config):
     # Whether the arrays labeled COOPERATIVE are stored environment-first, under the cooperative constraint
     # kernels, on CPU or under serialized execution. Loops whose order follows the memory order key on it, and the
     # choice of the cooperative algorithms on enable_cooperative_constraint_kernels.
-    constraint_layout_batch_first: bool = False
+    enable_constraint_env_first: bool = False
     # Whether the Newton system is Jacobi-equilibrated (see nt_jacobi in ConstraintState)
     enable_jacobi_equilibration: bool = False
     tiled_n_dofs_per_block: int = -1

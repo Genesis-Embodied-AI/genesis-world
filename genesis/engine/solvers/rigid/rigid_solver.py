@@ -666,7 +666,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             enable_tiled_island_seed and is_single_island and not enable_cooperative_constraint_kernels
         )
         # A CPU thread runs a contiguous range of environments, one after the other (see _allocate in data.py)
-        constraint_layout_batch_first = (
+        enable_constraint_env_first = (
             gs.backend == gs.cpu or enable_cooperative_constraint_kernels or self.sim.para_level < gs.PARA_LEVEL.ALL
         )
 
@@ -715,14 +715,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             solver_type=self._options.constraint_solver,
             broadphase_traversal=self._resolve_broadphase_traversal(),
             # Parallelize init over (rows, envs) when envs alone don't saturate the GPU.
-            parallel_init=(gs.backend != gs.cpu and (is_generic or self.n_envs <= get_gpu_core_count())),
+            enable_parallel_init=(gs.backend != gs.cpu and (is_generic or self.n_envs <= get_gpu_core_count())),
             enable_level_sweep=enable_level_sweep,
             enable_tiled_island_seed=enable_tiled_island_seed,
             enable_cooperative_constraint_kernels=enable_cooperative_constraint_kernels,
             enable_cooperative_noslip=enable_cooperative_noslip,
             is_single_island=is_single_island,
             has_scalar_seed_factor=has_scalar_seed_factor,
-            constraint_layout_batch_first=constraint_layout_batch_first,
+            enable_constraint_env_first=enable_constraint_env_first,
         )
 
         # Prefer the monolith solver on CPU (always faster there, perf dispatch is a waste of effort)
@@ -774,7 +774,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # which bounds the sizes compiled while keeping the occupancy of the tightest fit. A mass block above
                 # the largest size factors outside the shared tile, which leaves the tile size unused.
                 shared_tile_sizes = get_gpu_shared_tile_sizes(2 if is_generic else 8)
-                mass_matrix_fits_shared = n_dofs_block_max <= shared_tile_sizes[-1]
+                is_mass_matrix_in_shared = n_dofs_block_max <= shared_tile_sizes[-1]
                 tiled_n_dofs_per_block = min(
                     (size for size in shared_tile_sizes if size >= n_dofs_block_max), default=shared_tile_sizes[-1]
                 )
@@ -805,25 +805,25 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 enable_tiled_cholesky_mass_matrix = (
                     n_dofs_block_max > 0
                     if is_generic
-                    else n_dofs_block_max >= 8 and (not mass_matrix_fits_shared or is_gpu_undersaturated)
+                    else n_dofs_block_max >= 8 and (not is_mass_matrix_in_shared or is_gpu_undersaturated)
                 )
 
                 # Register-streaming tiled mass factor for the >shared-cap forward GPU path: factors each mass
                 # block in registers via the same primitive as the Hessian, faster than and numerically matching the
                 # cooperative LDL^T. Reuses cholesky_tile_size (always 32 here).
                 enable_register_tiled_mass = (
-                    enable_tiled_cholesky_mass_matrix and not mass_matrix_fits_shared and not self._requires_grad
+                    enable_tiled_cholesky_mass_matrix and not is_mass_matrix_in_shared and not self._requires_grad
                 )
 
                 # The shared-memory mass factor solves the smooth acceleration while it still holds the factor. A
                 # differentiable scene keeps the separate solve, which kernel_manual_compute_qacc_bw reverses.
                 enable_fused_smooth_acc_solve = (
-                    enable_tiled_cholesky_mass_matrix and mass_matrix_fits_shared and not self._requires_grad
+                    enable_tiled_cholesky_mass_matrix and is_mass_matrix_in_shared and not self._requires_grad
                 )
 
                 rigid_config.update(
                     enable_tiled_cholesky_mass_matrix=enable_tiled_cholesky_mass_matrix,
-                    mass_matrix_fits_shared=mass_matrix_fits_shared,
+                    is_mass_matrix_in_shared=is_mass_matrix_in_shared,
                     enable_register_tiled_mass=enable_register_tiled_mass,
                     enable_fused_smooth_acc_solve=enable_fused_smooth_acc_solve,
                     cholesky_tile_size=cholesky_tile_size,
