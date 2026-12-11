@@ -347,191 +347,81 @@ def cast_rays(
 
 
 @nb.jit(nopython=True, cache=True)
-def _segments_intersect_2d(
-    ax: float,
-    ay: float,
-    bx: float,
-    by: float,
-    cx: float,
-    cy: float,
-    dx: float,
-    dy: float,
-) -> bool:
-    o1 = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
-    o2 = (bx - ax) * (dy - ay) - (by - ay) * (dx - ax)
-    o3 = (dx - cx) * (ay - cy) - (dy - cy) * (ax - cx)
-    o4 = (dx - cx) * (by - cy) - (dy - cy) * (bx - cx)
-    if (o1 > 0.0 and o2 < 0.0 or o1 < 0.0 and o2 > 0.0) and (o3 > 0.0 and o4 < 0.0 or o3 < 0.0 and o4 > 0.0):
-        return True
-    if o1 == 0.0 and min(ax, bx) <= cx <= max(ax, bx) and min(ay, by) <= cy <= max(ay, by):
-        return True
-    if o2 == 0.0 and min(ax, bx) <= dx <= max(ax, bx) and min(ay, by) <= dy <= max(ay, by):
-        return True
-    if o3 == 0.0 and min(cx, dx) <= ax <= max(cx, dx) and min(cy, dy) <= ay <= max(cy, dy):
-        return True
-    if o4 == 0.0 and min(cx, dx) <= bx <= max(cx, dx) and min(cy, dy) <= by <= max(cy, dy):
-        return True
-    return False
-
-
-@nb.jit(nopython=True, cache=True)
-def _point_in_tri_2d(
-    px: float,
-    py: float,
-    x0: float,
-    y0: float,
-    x1: float,
-    y1: float,
-    x2: float,
-    y2: float,
-) -> bool:
-    c0 = (x1 - x0) * (py - y0) - (y1 - y0) * (px - x0)
-    c1 = (x2 - x1) * (py - y1) - (y2 - y1) * (px - x1)
-    c2 = (x0 - x2) * (py - y2) - (y0 - y2) * (px - x2)
-    has_neg = c0 < 0.0 or c1 < 0.0 or c2 < 0.0
-    has_pos = c0 > 0.0 or c1 > 0.0 or c2 > 0.0
-    return not (has_neg and has_pos)
-
-
-@nb.jit(nopython=True, cache=True)
-def _tri_plane_interval(
-    p0: float,
-    p1: float,
-    p2: float,
-    s0: float,
-    s1: float,
-    s2: float,
-) -> tuple[float, float]:
-    t_lo, t_hi = np.inf, -np.inf
-    if s0 == 0.0:
-        t_lo = min(t_lo, p0)
-        t_hi = max(t_hi, p0)
-    if s1 == 0.0:
-        t_lo = min(t_lo, p1)
-        t_hi = max(t_hi, p1)
-    if s2 == 0.0:
-        t_lo = min(t_lo, p2)
-        t_hi = max(t_hi, p2)
-    if (s0 > 0.0 and s1 < 0.0) or (s0 < 0.0 and s1 > 0.0):
-        t = p0 + (p1 - p0) * (s0 / (s0 - s1))
-        t_lo = min(t_lo, t)
-        t_hi = max(t_hi, t)
-    if (s1 > 0.0 and s2 < 0.0) or (s1 < 0.0 and s2 > 0.0):
-        t = p1 + (p2 - p1) * (s1 / (s1 - s2))
-        t_lo = min(t_lo, t)
-        t_hi = max(t_hi, t)
-    if (s2 > 0.0 and s0 < 0.0) or (s2 < 0.0 and s0 > 0.0):
-        t = p2 + (p0 - p2) * (s2 / (s2 - s0))
-        t_lo = min(t_lo, t)
-        t_hi = max(t_hi, t)
-    return t_lo, t_hi
-
-
-@nb.jit(nopython=True, cache=True)
 def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
-    for i in range(3):
-        a_min = min(tri_a[0, i], min(tri_a[1, i], tri_a[2, i]))
-        a_max = max(tri_a[0, i], max(tri_a[1, i], tri_a[2, i]))
-        b_min = min(tri_b[0, i], min(tri_b[1, i], tri_b[2, i]))
-        b_max = max(tri_b[0, i], max(tri_b[1, i], tri_b[2, i]))
-        if a_max < b_min or b_max < a_min:
+    for k in range(3):
+        if tri_a[:, k].max() < tri_b[:, k].min() or tri_b[:, k].max() < tri_a[:, k].min():
             return False
 
-    # Shift to b0 to avoid cancellation when triangles lie far from the origin
-    b0x, b0y, b0z = tri_b[0, 0], tri_b[0, 1], tri_b[0, 2]
-    u0x, u0y, u0z = tri_a[0, 0] - b0x, tri_a[0, 1] - b0y, tri_a[0, 2] - b0z
-    u1x, u1y, u1z = tri_a[1, 0] - b0x, tri_a[1, 1] - b0y, tri_a[1, 2] - b0z
-    u2x, u2y, u2z = tri_a[2, 0] - b0x, tri_a[2, 1] - b0y, tri_a[2, 2] - b0z
-    e1x, e1y, e1z = tri_b[1, 0] - b0x, tri_b[1, 1] - b0y, tri_b[1, 2] - b0z
-    e2x, e2y, e2z = tri_b[2, 0] - b0x, tri_b[2, 1] - b0y, tri_b[2, 2] - b0z
+    # Shift to tri_b[0] to avoid cancellation when triangles lie far from the origin
+    a_rel = tri_a - tri_b[0]
+    b_rel = tri_b - tri_b[0]
+    scale = max(np.abs(a_rel).max(), np.abs(b_rel).max())
 
     # Signed distances of triangle A vertices to the plane of triangle B
-    nbx = e1y * e2z - e1z * e2y
-    nby = e1z * e2x - e1x * e2z
-    nbz = e1x * e2y - e1y * e2x
-    nb_sq = nbx * nbx + nby * nby + nbz * nbz
-    if nb_sq == 0.0:
+    n_b = np.cross(b_rel[1], b_rel[2])
+    n_b_sq = np.dot(n_b, n_b)
+    if n_b_sq == 0.0:
         return False
-    scale = max(
-        max(abs(u0x) + abs(u0y) + abs(u0z), abs(u1x) + abs(u1y) + abs(u1z)),
-        max(abs(u2x) + abs(u2y) + abs(u2z), max(abs(e1x) + abs(e1y) + abs(e1z), abs(e2x) + abs(e2y) + abs(e2z))),
-    )
-    tol_b = 1e-12 * (abs(nbx) + abs(nby) + abs(nbz)) * scale
-    sa0 = nbx * u0x + nby * u0y + nbz * u0z
-    sa1 = nbx * u1x + nby * u1y + nbz * u1z
-    sa2 = nbx * u2x + nby * u2y + nbz * u2z
-    if abs(sa0) <= tol_b:
-        sa0 = 0.0
-    if abs(sa1) <= tol_b:
-        sa1 = 0.0
-    if abs(sa2) <= tol_b:
-        sa2 = 0.0
-    if (sa0 > 0.0 and sa1 > 0.0 and sa2 > 0.0) or (sa0 < 0.0 and sa1 < 0.0 and sa2 < 0.0):
+    s_a = a_rel @ n_b
+    s_a = np.where(np.abs(s_a) <= 1e-12 * np.abs(n_b).sum() * scale, 0.0, s_a)
+    if (s_a > 0.0).all() or (s_a < 0.0).all():
         return False
 
     # Signed distances of triangle B vertices to the plane of triangle A
-    f1x, f1y, f1z = u1x - u0x, u1y - u0y, u1z - u0z
-    f2x, f2y, f2z = u2x - u0x, u2y - u0y, u2z - u0z
-    nax = f1y * f2z - f1z * f2y
-    nay = f1z * f2x - f1x * f2z
-    naz = f1x * f2y - f1y * f2x
-    na_sq = nax * nax + nay * nay + naz * naz
-    if na_sq == 0.0:
+    n_a = np.cross(a_rel[1] - a_rel[0], a_rel[2] - a_rel[0])
+    n_a_sq = np.dot(n_a, n_a)
+    if n_a_sq == 0.0:
         return False
-    tol_a = 1e-12 * (abs(nax) + abs(nay) + abs(naz)) * scale
-    sb0 = -(nax * u0x + nay * u0y + naz * u0z)
-    sb1 = nax * (e1x - u0x) + nay * (e1y - u0y) + naz * (e1z - u0z)
-    sb2 = nax * (e2x - u0x) + nay * (e2y - u0y) + naz * (e2z - u0z)
-    if abs(sb0) <= tol_a:
-        sb0 = 0.0
-    if abs(sb1) <= tol_a:
-        sb1 = 0.0
-    if abs(sb2) <= tol_a:
-        sb2 = 0.0
-    if (sb0 > 0.0 and sb1 > 0.0 and sb2 > 0.0) or (sb0 < 0.0 and sb1 < 0.0 and sb2 < 0.0):
+    s_b = (b_rel - a_rel[0]) @ n_a
+    s_b = np.where(np.abs(s_b) <= 1e-12 * np.abs(n_a).sum() * scale, 0.0, s_b)
+    if (s_b > 0.0).all() or (s_b < 0.0).all():
         return False
 
-    # Intersection line direction between the two triangle planes
-    dx = nay * nbz - naz * nby
-    dy = naz * nbx - nax * nbz
-    dz = nax * nby - nay * nbx
-    if dx * dx + dy * dy + dz * dz <= 1e-24 * na_sq * nb_sq:
+    line_dir = np.cross(n_a, n_b)
+    if np.dot(line_dir, line_dir) <= 1e-24 * n_a_sq * n_b_sq:
         # Coplanar triangles: project onto the two axes orthogonal to the dominant normal component
-        if abs(nbx) >= abs(nby) and abs(nbx) >= abs(nbz):
-            ax0, ay0, ax1, ay1, ax2, ay2 = u0y, u0z, u1y, u1z, u2y, u2z
-            bx0, by0, bx1, by1, bx2, by2 = 0.0, 0.0, e1y, e1z, e2y, e2z
-        elif abs(nby) >= abs(nbz):
-            ax0, ay0, ax1, ay1, ax2, ay2 = u0x, u0z, u1x, u1z, u2x, u2z
-            bx0, by0, bx1, by1, bx2, by2 = 0.0, 0.0, e1x, e1z, e2x, e2z
-        else:
-            ax0, ay0, ax1, ay1, ax2, ay2 = u0x, u0y, u1x, u1y, u2x, u2y
-            bx0, by0, bx1, by1, bx2, by2 = 0.0, 0.0, e1x, e1y, e2x, e2y
-        if (
-            _segments_intersect_2d(ax0, ay0, ax1, ay1, bx0, by0, bx1, by1)
-            or _segments_intersect_2d(ax0, ay0, ax1, ay1, bx1, by1, bx2, by2)
-            or _segments_intersect_2d(ax0, ay0, ax1, ay1, bx2, by2, bx0, by0)
-            or _segments_intersect_2d(ax1, ay1, ax2, ay2, bx0, by0, bx1, by1)
-            or _segments_intersect_2d(ax1, ay1, ax2, ay2, bx1, by1, bx2, by2)
-            or _segments_intersect_2d(ax1, ay1, ax2, ay2, bx2, by2, bx0, by0)
-            or _segments_intersect_2d(ax2, ay2, ax0, ay0, bx0, by0, bx1, by1)
-            or _segments_intersect_2d(ax2, ay2, ax0, ay0, bx1, by1, bx2, by2)
-            or _segments_intersect_2d(ax2, ay2, ax0, ay0, bx2, by2, bx0, by0)
-        ):
-            return True
-        return _point_in_tri_2d(ax0, ay0, bx0, by0, bx1, by1, bx2, by2) or _point_in_tri_2d(
-            bx0, by0, ax0, ay0, ax1, ay1, ax2, ay2
-        )
+        k_drop = int(np.argmax(np.abs(n_b)))
+        kx, ky = (k_drop + 1) % 3, (k_drop + 2) % 3
+        a_2d = np.stack((a_rel[:, kx], a_rel[:, ky]), axis=1)
+        b_2d = np.stack((b_rel[:, kx], b_rel[:, ky]), axis=1)
+        for i in range(3):
+            p0, p1 = a_2d[i], a_2d[(i + 1) % 3]
+            dp = p1 - p0
+            for j in range(3):
+                q0, q1 = b_2d[j], b_2d[(j + 1) % 3]
+                dq = q1 - q0
+                o1 = dp[0] * (q0[1] - p0[1]) - dp[1] * (q0[0] - p0[0])
+                o2 = dp[0] * (q1[1] - p0[1]) - dp[1] * (q1[0] - p0[0])
+                o3 = dq[0] * (p0[1] - q0[1]) - dq[1] * (p0[0] - q0[0])
+                o4 = dq[0] * (p1[1] - q0[1]) - dq[1] * (p1[0] - q0[0])
+                if o1 * o2 < 0.0 and o3 * o4 < 0.0:
+                    return True
+                for orient, e0, e1, pt in ((o1, p0, p1, q0), (o2, p0, p1, q1), (o3, q0, q1, p0), (o4, q0, q1, p1)):
+                    if orient == 0.0 and ((np.minimum(e0, e1) <= pt) & (pt <= np.maximum(e0, e1))).all():
+                        return True
+        next_idx = np.array((1, 2, 0))
+        for pt, tri in ((a_2d[0], b_2d), (b_2d[0], a_2d)):
+            edges = tri[next_idx] - tri
+            rel = pt - tri
+            cross = edges[:, 0] * rel[:, 1] - edges[:, 1] * rel[:, 0]
+            if not ((cross < 0.0).any() and (cross > 0.0).any()):
+                return True
+        return False
 
     # Non-coplanar triangles: project both plane-cut intervals onto the dominant axis of the intersection line
-    if abs(dx) >= abs(dy) and abs(dx) >= abs(dz):
-        pa0, pa1, pa2, pb0, pb1, pb2 = u0x, u1x, u2x, 0.0, e1x, e2x
-    elif abs(dy) >= abs(dz):
-        pa0, pa1, pa2, pb0, pb1, pb2 = u0y, u1y, u2y, 0.0, e1y, e2y
-    else:
-        pa0, pa1, pa2, pb0, pb1, pb2 = u0z, u1z, u2z, 0.0, e1z, e2z
-    ta_lo, ta_hi = _tri_plane_interval(pa0, pa1, pa2, sa0, sa1, sa2)
-    tb_lo, tb_hi = _tri_plane_interval(pb0, pb1, pb2, sb0, sb1, sb2)
-    return ta_lo <= tb_hi and tb_lo <= ta_hi
+    k_axis = int(np.argmax(np.abs(line_dir)))
+    intervals = np.empty((2, 2))
+    for i_side, (proj, dist) in enumerate(((a_rel[:, k_axis], s_a), (b_rel[:, k_axis], s_b))):
+        t_lo, t_hi = np.inf, -np.inf
+        for i in range(3):
+            if dist[i] == 0.0:
+                t_lo, t_hi = min(t_lo, proj[i]), max(t_hi, proj[i])
+            j = (i + 1) % 3
+            if dist[i] * dist[j] < 0.0:
+                t = proj[i] + (proj[j] - proj[i]) * (dist[i] / (dist[i] - dist[j]))
+                t_lo, t_hi = min(t_lo, t), max(t_hi, t)
+        intervals[i_side, 0], intervals[i_side, 1] = t_lo, t_hi
+    return intervals[0, 0] <= intervals[1, 1] and intervals[1, 0] <= intervals[0, 1]
 
 
 @nb.jit(nopython=True, cache=True)
@@ -561,14 +451,7 @@ def _check_bvh_intersection(
         n_stack -= 1
         i_n_a = stack_a[n_stack]
         i_n_b = stack_b[n_stack]
-        if (
-            nodes_upper_a[i_n_a, 0] < nodes_lower_b[i_n_b, 0]
-            or nodes_upper_b[i_n_b, 0] < nodes_lower_a[i_n_a, 0]
-            or nodes_upper_a[i_n_a, 1] < nodes_lower_b[i_n_b, 1]
-            or nodes_upper_b[i_n_b, 1] < nodes_lower_a[i_n_a, 1]
-            or nodes_upper_a[i_n_a, 2] < nodes_lower_b[i_n_b, 2]
-            or nodes_upper_b[i_n_b, 2] < nodes_lower_a[i_n_a, 2]
-        ):
+        if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
             continue
 
         is_internal_a = i_n_a >= n_leaves_a
@@ -586,28 +469,16 @@ def _check_bvh_intersection(
 
         is_split_a = is_internal_a
         if is_internal_a and is_internal_b:
-            extent_a = (
-                (nodes_upper_a[i_n_a, 0] - nodes_lower_a[i_n_a, 0])
-                + (nodes_upper_a[i_n_a, 1] - nodes_lower_a[i_n_a, 1])
-                + (nodes_upper_a[i_n_a, 2] - nodes_lower_a[i_n_a, 2])
-            )
-            extent_b = (
-                (nodes_upper_b[i_n_b, 0] - nodes_lower_b[i_n_b, 0])
-                + (nodes_upper_b[i_n_b, 1] - nodes_lower_b[i_n_b, 1])
-                + (nodes_upper_b[i_n_b, 2] - nodes_lower_b[i_n_b, 2])
-            )
+            extent_a = (nodes_upper_a[i_n_a] - nodes_lower_a[i_n_a]).sum()
+            extent_b = (nodes_upper_b[i_n_b] - nodes_lower_b[i_n_b]).sum()
             is_split_a = extent_a >= extent_b
 
         if is_split_a:
-            stack_a[n_stack] = nodes_children_idx_a[i_n_a - n_leaves_a, 0]
-            stack_b[n_stack] = i_n_b
-            stack_a[n_stack + 1] = nodes_children_idx_a[i_n_a - n_leaves_a, 1]
-            stack_b[n_stack + 1] = i_n_b
+            stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
+            stack_b[n_stack : n_stack + 2] = i_n_b
         else:
-            stack_a[n_stack] = i_n_a
-            stack_b[n_stack] = nodes_children_idx_b[i_n_b - n_leaves_b, 0]
-            stack_a[n_stack + 1] = i_n_a
-            stack_b[n_stack + 1] = nodes_children_idx_b[i_n_b - n_leaves_b, 1]
+            stack_a[n_stack : n_stack + 2] = i_n_a
+            stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
         n_stack += 2
 
     return False
