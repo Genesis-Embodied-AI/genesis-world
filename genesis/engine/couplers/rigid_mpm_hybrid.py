@@ -83,12 +83,12 @@ def kernel_update_hybrid_soft_part(
             geom_pos_world, geom_quat_world = gu.qd_transform_pos_quat_by_trans_quat(
                 scaled_pos, geom_quat, links_state.pos[i_l, i_b], links_state.quat[i_l, i_b]
             )
-            pos_target = gu.qd_transform_by_trans_quat(pos_init_local, trans=geom_pos_world, quat=geom_quat_world)
+            pos_ref = gu.qd_transform_by_trans_quat(pos_init_local, trans=geom_pos_world, quat=geom_quat_world)
 
             # The velocity closing the gap over the step moves the soft part incrementally over its substeps
             pos = mpm_state.particles.pos[i_p, i_b]
-            vel_target = (pos_target - pos) / step_dt
-            vel_delta = (vel_target - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
+            vel_ref = (pos_ref - pos) / step_dt
+            vel_delta = (vel_ref - mpm_state.particles.vel[i_p, i_b]) * qd.exp(
                 -step_dt * rigid_mpm_hybrid_info.groups_damping[i_group]
             )
 
