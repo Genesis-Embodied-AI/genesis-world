@@ -180,7 +180,6 @@ def item_context(repo, number, kind):
                 "opened_by_pr_author": issue["user"]["login"] == author,
                 "state": issue["state"],
                 "state_reason": issue["state_reason"],
-                "is_closed_by_guidelines_bot": (issue["closed_by"] or {}).get("login") == bot_login(),
                 "is_pull_request": "pull_request" in issue,
                 "body": issue["body"],
                 "pr_author_comments": [c["body"] for c in issue_comments if c["user"]["login"] == author],
@@ -248,8 +247,7 @@ def review(repo, number, kind):
         issues = [issue for issue in context["linked_issues"] if not issue["is_pull_request"]]
         if not issues:
             violations.append("pr_no_issue")
-        # The bot closes as not planned too, for violations its author can fix, which is no decision of a maintainer.
-        if issues and all(i["state_reason"] == "not_planned" and not i["is_closed_by_guidelines_bot"] for i in issues):
+        if issues and all(i["state_reason"] == "not_planned" for i in issues):
             violations.append("pr_issue_not_planned")
     coding_violations = output["high_confidence_coding_guidelines_violations"]
     has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
@@ -326,16 +324,7 @@ def apply(repo, number, verdict, is_closed):
     if verdict.outcome == Outcome.PASS and LABEL in labels:
         gh("api", "-X", "DELETE", f"repos/{repo}/issues/{number}/labels/{urllib.parse.quote(LABEL)}")
     if verdict.outcome == Outcome.CLOSE and not is_closed:
-        gh(
-            "api",
-            "-X",
-            "PATCH",
-            f"repos/{repo}/issues/{number}",
-            "-f",
-            "state=closed",
-            "-f",
-            "state_reason=not_planned",
-        )
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/{number}", "-f", "state=closed")
 
 
 def is_overridden(repo, number):
