@@ -491,7 +491,7 @@ def func_box_box_contact(
             n_points_found = n
             n = 0
 
-            for i in range(m):
+            for i in range(n_points_found):
                 if collider_state.box_points[i, i_b][2] <= margin:
                     collider_state.box_points[n, i_b] = collider_state.box_points[i, i_b]
                     collider_state.box_depth[n, i_b] = collider_state.box_points[n, i_b][2]
