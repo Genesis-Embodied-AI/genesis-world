@@ -23,8 +23,8 @@ def func_linear_to_lower_tri(i_tri: qd.i32, is_strict: qd.template() = False):
     squares (observed on Apple Metal where e.g. sqrt(11881) returns ~108.999 instead of 109). Without it the row index
     lands one short on every j=0 boundary, silently dropping those matrix entries.
     """
-    OFFSET = qd.static(1.0 if is_strict else -1.0)
-    i_d = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_tri + 1, gs.qd_float)) + OFFSET) / 2.0), qd.i32)
+    offset = qd.static(1.0 if is_strict else -1.0)
+    i_d = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_tri + 1, gs.qd_float)) + offset) / 2.0), qd.i32)
     j_d = qd.i32(0)
     if qd.static(is_strict):
         if (i_d + 1) * i_d // 2 <= i_tri:
@@ -1058,40 +1058,40 @@ def func_clear_external_force(dyn_state: DynState, rigid_config: qd.template()):
 
 
 @qd.func
-def func_atomic_add_if(I_item, value, field: qd.Tensor, cond: qd.template()):
+def func_atomic_add_if(I, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        qd.atomic_add(field[I_item], value)
+        qd.atomic_add(field[I], value)
     return value
 
 
 @qd.func
-def func_add_safe_backward(I_item, value, field: qd.Tensor, cond: qd.template()):
+def func_add_safe_backward(I, value, field: qd.Tensor, cond: qd.template()):
     # Use (expensive) atomic add in backward for differentiability -- when there is race condition on the field to
     # write, use atomic add directly. For reference, see official Quadrants documentation:
     # https://docs.taichi-lang.org/docs/differentiable_programming#global-data-access-rules
     if qd.static(cond):
-        qd.atomic_add(field[I_item], value)
+        qd.atomic_add(field[I], value)
     else:
-        field[I_item] = field[I_item] + value
+        field[I] = field[I] + value
 
 
 @qd.func
-def func_read_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
-    return field[I_item] if qd.static(cond) else value
+def func_read_field_if(I, value, field: qd.Tensor, cond: qd.template()):
+    return field[I] if qd.static(cond) else value
 
 
 @qd.func
-def func_write_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
+def func_write_field_if(I, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        field[I_item] = value
+        field[I] = value
     return value
 
 
 @qd.func
-def func_write_and_read_field_if(I_item, value, field: qd.Tensor, cond: qd.template()):
+def func_write_and_read_field_if(I, value, field: qd.Tensor, cond: qd.template()):
     if qd.static(cond):
-        field[I_item] = value
-    return field[I_item] if qd.static(cond) else value
+        field[I] = value
+    return field[I] if qd.static(cond) else value
 
 
 @qd.kernel(fastcache=True)

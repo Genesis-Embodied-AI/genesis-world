@@ -2819,20 +2819,20 @@ def func_hessian_direct_per_island(
 
 
 @qd.func
-def func_packed_tile_pos(i_d_: int, j_d_: int, tile_size: qd.template(), max_dofs: qd.template()):
-    """Return the row and column of entry (i_d_, j_d_), i_d_ >= j_d_, of the lower triangle in the tiled factor's tile.
+def func_packed_tile_pos(i: int, j: int, tile_size: qd.template(), max_dofs: qd.template()):
+    """Return the row and column of entry (i, j), i >= j, of the lower triangle in the packed tile of the tiled factor.
 
     The tile holds the blocks of tile_size x tile_size of the lower triangle of a block of up to max_dofs dofs, one
     below the other in row-major block order ((0, 0), (1, 0), (1, 1), (2, 0), ...), the blocks above the diagonal being
     left out. A block of a single tile is the tile itself.
     """
-    i_tile, j_tile = i_d_, j_d_
+    row, col = i, j
     if qd.static(max_dofs > tile_size):
-        i_blk = i_d_ // tile_size
-        j_blk = j_d_ // tile_size
-        i_tile = (i_blk * (i_blk + 1) // 2 + j_blk) * tile_size + i_d_ - i_blk * tile_size
-        j_tile = j_d_ - j_blk * tile_size
-    return i_tile, j_tile
+        i_blk = i // tile_size
+        j_blk = j // tile_size
+        row = (i_blk * (i_blk + 1) // 2 + j_blk) * tile_size + i - i_blk * tile_size
+        col = j - j_blk * tile_size
+    return row, col
 
 
 @qd.func
@@ -4838,19 +4838,19 @@ def _func_cone_middle_convex(rows_jaref, efc_D_normal: float, mu: float, rows_fr
 
 
 @qd.func
-def _func_cone_block_product(cone_H, rows_jac_i_d, rows_jac_j_d):
+def _func_cone_block_product(cone_H, rows_jac_row, rows_jac_col):
     """One entry J_row^T H_c J_col of the scattered coupled-cone Hessian.
 
     The packed symmetric local block H_c (see _tri_idx) is contracted with the cone rows' jacobian entries at the
     Hessian row DOF and column DOF.
     """
-    CONE_DIM = qd.static(rows_jac_i_d.n)
+    CONE_DIM = qd.static(rows_jac_row.n)
     product = gs.qd_float(0.0)
     for i in qd.static(range(CONE_DIM)):
-        product = product + cone_H[qd.static(_tri_idx(i, i, CONE_DIM))] * rows_jac_i_d[i] * rows_jac_j_d[i]
+        product = product + cone_H[qd.static(_tri_idx(i, i, CONE_DIM))] * rows_jac_row[i] * rows_jac_col[i]
         for j in qd.static(range(i + 1, CONE_DIM)):
             product = product + cone_H[qd.static(_tri_idx(i, j, CONE_DIM))] * (
-                rows_jac_i_d[i] * rows_jac_j_d[j] + rows_jac_i_d[j] * rows_jac_j_d[i]
+                rows_jac_row[i] * rows_jac_col[j] + rows_jac_row[j] * rows_jac_col[i]
             )
     return product
 

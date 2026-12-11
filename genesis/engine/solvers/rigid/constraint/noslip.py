@@ -116,13 +116,13 @@ def func_accumulate_row_blocks(
 
 @qd.func
 def func_dot_row(
-    i_row: int, i_b: int, i_slot: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
+    i_row: int, i_b: int, i_col: int, jac_dofs_idx: qd.Tensor, vec: qd.Tensor, jac: qd.Tensor, jac_n_dofs: qd.Tensor
 ):
-    """Sparse dot product J[i_row] * vec[:, i_slot] over the row dof support."""
+    """Sparse dot product J[i_row] * vec[:, i_col] over the row dof support."""
     dot = gs.qd_float(0.0)
     for i_d_ in range(jac_n_dofs[i_row, i_b]):
         i_d = jac_dofs_idx[i_row, i_d_, i_b]
-        dot += jac[i_row, i_d, i_b] * vec[i_d, i_slot]
+        dot += jac[i_row, i_d, i_b] * vec[i_d, i_col]
     return dot
 
 
