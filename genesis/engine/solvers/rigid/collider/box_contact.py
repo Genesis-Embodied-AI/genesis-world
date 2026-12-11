@@ -303,12 +303,14 @@ def func_box_box_contact(
                 edge_bits_b = 0
                 for k in qd.static(range(3)):
                     if k != j:
-                        i_axis = i
-                        j_axis = 3 - k - j
+                        # The axis indices reuse the contact counter `n`, reset before its next use: a local of their own changes the
+                        # code generated for CUDA, and with it the rounding of the contacts.
+                        m = i
+                        n = 3 - k - j
                         if k - j > 3:
-                            i_axis = i_axis - 1
-                            j_axis = j_axis + 3
-                        if (R_ab[i_axis, j_axis] > 0) ^ (offset < 0) ^ (qd.raw_mod(k - j + 3, 3) == 1):
+                            m = m - 1
+                            n = n + 3
+                        if (R_ab[m, n] > 0) ^ (offset < 0) ^ (qd.raw_mod(k - j + 3, 3) == 1):
                             edge_bits_b = edge_bits_b + (1 << k)
 
                 code = 12 + i * 3 + j
