@@ -334,13 +334,13 @@ class MPMMaterials:
 
         The particle is of the material `i_mat`, the other arguments being those of 'MPM.Base.update_F_S_Jp'.
         """
-        F_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
-        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_projected = gs.qd_float(1.0)
+        F_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
+        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
+        Jp_proj = gs.qd_float(1.0)
         for j_mat in qd.static(range(len(self.materials))):
             if i_mat == j_mat:
-                F_projected, S_projected, Jp_projected = self.materials[j_mat].update_F_S_Jp(J, F_tmp, U, S, V, Jp, eps)
-        return F_projected, S_projected, Jp_projected
+                F_proj, S_proj, Jp_proj = self.materials[j_mat].update_F_S_Jp(J, F_tmp, U, S, V, Jp, eps)
+        return F_proj, S_proj, Jp_proj
 
     @qd.func
     def update_stress(
@@ -974,7 +974,7 @@ def kernel_transfer_particles_to_grid(
             else:
                 J = mpm_state.particles.F_tmp[i_p, i_b].determinant()
             i_mat = mpm_info.particles.material_idx[i_p]
-            F_projected, S_projected, Jp_projected = mpm_materials.update_F_S_Jp(
+            F_proj, S_proj, Jp_proj = mpm_materials.update_F_S_Jp(
                 i_mat,
                 J,
                 mpm_state.particles.F_tmp[i_p, i_b],
@@ -984,8 +984,8 @@ def kernel_transfer_particles_to_grid(
                 mpm_state.particles.Jp[i_p, i_b],
                 mpm_info.EPS[None],
             )
-            mpm_state.particles.F_next[i_p, i_b] = F_projected
-            mpm_state.particles.Jp_next[i_p, i_b] = Jp_projected
+            mpm_state.particles.F_next[i_p, i_b] = F_proj
+            mpm_state.particles.Jp_next[i_p, i_b] = Jp_proj
 
             # The stress takes both the advected deformation gradient and the one once plasticity applies: the elastic
             # materials read the latter, while a viscous liquid reads the former, whose shear the plasticity removes.
@@ -993,10 +993,10 @@ def kernel_transfer_particles_to_grid(
             stress = mpm_materials.update_stress(
                 i_mat,
                 mpm_state.particles.U[i_p, i_b],
-                S_projected,
+                S_proj,
                 mpm_state.particles.V[i_p, i_b],
                 mpm_state.particles.F_tmp[i_p, i_b],
-                F_projected,
+                F_proj,
                 J,
                 mpm_state.particles.Jp[i_p, i_b],
                 mpm_state.particles.actu[i_p, i_b],

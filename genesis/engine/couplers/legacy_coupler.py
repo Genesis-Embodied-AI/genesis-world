@@ -1600,14 +1600,14 @@ def func_pbd_collide_with_rigid_geom(
     contact_normal = sdf.func_normal_world(
         i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
     )
-    pos_projected = pos_world
-    vel_projected = vel
+    pos_proj = pos_world
+    vel_proj = vel
     particle_radius = pbd_info.particle_size[None] / 2
     if sd < particle_radius:
-        pos_projected = pos_world + contact_normal * (particle_radius - sd)
-        vel_projected = (pos_projected - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
+        pos_proj = pos_world + contact_normal * (particle_radius - sd)
+        vel_proj = (pos_proj - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
 
-        dmv = mass * (vel_projected - vel)
+        dmv = mass * (vel_proj - vel)
         force = -dmv / rigid_info.substep_dt[None]
         func_add_external_wrench(
             geoms_info.link_idx[i_g],
@@ -1619,7 +1619,7 @@ def func_pbd_collide_with_rigid_geom(
             is_exact=False,
         )
 
-    return pos_projected, vel_projected
+    return pos_proj, vel_proj
 
 
 @qd.kernel(fastcache=True)

@@ -45,8 +45,8 @@ class Liquid(Base):
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        F_projected = qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
-        return F_projected, S, Jp
+        F_proj = qd.Matrix.identity(gs.qd_float, 3) * qd.pow(J, 1.0 / 3.0)
+        return F_proj, S, Jp
 
     @qd.func
     def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):

@@ -38,28 +38,28 @@ class ElastoPlastic(Base):
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        F_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
-        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+        F_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
+        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
         if qd.static(self.use_von_mises):
-            S_projected = qd.max(S, 0.05)  # to prevent NaN
-            epsilon = qd.Vector([qd.log(S_projected[0, 0]), qd.log(S_projected[1, 1]), qd.log(S_projected[2, 2])])
+            S_proj = qd.max(S, 0.05)  # to prevent NaN
+            epsilon = qd.Vector([qd.log(S_proj[0, 0]), qd.log(S_proj[1, 1]), qd.log(S_proj[2, 2])])
             epsilon_hat = epsilon - (epsilon.sum() / 3)
             epsilon_hat_norm = epsilon_hat.norm(eps)
             delta_gamma = epsilon_hat_norm - self.von_mises_yield_stress / (2 * self.mu)
 
             if delta_gamma > 0:  # Yields
                 epsilon -= (delta_gamma / epsilon_hat_norm) * epsilon_hat
-                S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+                S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
                 for i in qd.static(range(3)):
-                    S_projected[i, i] = qd.exp(epsilon[i])
-                F_projected = U @ S_projected @ V.transpose()
+                    S_proj[i, i] = qd.exp(epsilon[i])
+                F_proj = U @ S_proj @ V.transpose()
             else:
-                F_projected = F_tmp
+                F_proj = F_tmp
 
         else:
-            S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+            S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
             for i in qd.static(range(3)):
-                S_projected[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
-            F_projected = U @ S_projected @ V.transpose()
+                S_proj[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
+            F_proj = U @ S_proj @ V.transpose()
 
-        return F_projected, S_projected, Jp
+        return F_proj, S_proj, Jp
