@@ -1409,10 +1409,10 @@ def func_is_colinear(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.type
 
     This function assumes that every pair of points is non-degenerate, i.e. no pair of points is identical.
     """
-    e1 = v2 - v1
-    e2 = v3 - v1
-    normal = e1.cross(e2)
-    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * e1.norm_sqr() * e2.norm_sqr()
+    edge_1 = v2 - v1
+    edge_2 = v3 - v1
+    normal = edge_1.cross(edge_2)
+    return normal.norm_sqr() < (gjk_info.simplex_max_degeneracy_sq[None]) * edge_1.norm_sqr() * edge_2.norm_sqr()
 
 
 @qd.func
@@ -1424,9 +1424,9 @@ def func_is_coplanar(
 
     This function assumes that every triplet of points is non-degenerate, i.e. no triplet of points is collinear.
     """
-    e1 = (v2 - v1).normalized()
-    e2 = (v3 - v1).normalized()
-    normal = e1.cross(e2)
+    edge_1 = (v2 - v1).normalized()
+    edge_2 = (v3 - v1).normalized()
+    normal = edge_1.cross(edge_2)
     diff = v4 - v1
     return (normal.dot(diff) ** 2) < (gjk_info.simplex_max_degeneracy_sq[None]) * normal.norm_sqr() * diff.norm_sqr()
 
