@@ -852,7 +852,7 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     if n_envs:
         unselected_quat = box_quat.get_quat(envs_idx=[0])
     envs_idx = [1] if n_envs else None
-    xyz = np.array((0.0, 0.0, np.pi / 2.0), dtype=gs.np_float)
+    xyz = np.array((0.0, 0.0, np.pi / 2.0))
     box_quat.set_quat(gu.xyz_to_quat(xyz), envs_idx=envs_idx)
     assert_allclose(gu.quat_to_xyz(box_quat.get_quat(envs_idx=envs_idx)), xyz, tol=tol)
     if n_envs:

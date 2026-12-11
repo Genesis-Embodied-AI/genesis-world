@@ -856,7 +856,6 @@ class ChangeLog:
 
     def _clean(self, clean: Callable[[torch.Tensor | None], None]) -> None:
         """Run a cleaner in the environments where one of its arrays is stale, if any."""
-        global _clean_depth, _refresh_depth
         entries = self._cleaners_entries[clean]
         # The replay of a recorded operation runs the cleaners the operation ran, in the same environments, whatever the
         # change log tells of the state the replay restored (see 'recorded_cleanings')
@@ -865,13 +864,8 @@ class ChangeLog:
             # The block ran each cleaner once at most (see 'clean'), which its replay runs as many times
             clean_args = recorded_cleanings.envs_by_cleaner.pop(clean, None)
             if clean_args is not None:
-                _clean_depth += 1
-                _refresh_depth += 1
-                try:
+                with _cleaning():
                     recorded_cleanings.run_replayed(clean, clean_args)
-                finally:
-                    _refresh_depth -= 1
-                    _clean_depth -= 1
             return
         if clean is self._items_cleaner:
             if not self._items_writes:
@@ -916,11 +910,7 @@ class ChangeLog:
             envs_to_clean, is_mask = None, False
         if is_mask and gs.backend == gs.metal:
             torch.mps.synchronize()
-        # The cleaner records no change of the state, as a refresh normalizing it (see '_record_write'). Within an
-        # operation a differentiable rollout records, it belongs to the operation, whose replay runs it again.
-        _clean_depth += 1
-        _refresh_depth += 1
-        try:
+        with _cleaning():
             # A cleaner of the arrays only a mark leaves stale puts them back in every environment
             clean_args = () if clean in self._cleaners_marked_only else (envs_to_clean,)
             if recorded_cleanings is not None:
@@ -930,9 +920,6 @@ class ChangeLog:
                 clean(*clean_args)
             else:
                 self._run_refresh(lambda envs_idx: clean(*clean_args), None)
-        finally:
-            _refresh_depth -= 1
-            _clean_depth -= 1
         # The warm starts are as valid in every environment as computed from the state as it stands
         if clean is not self._items_cleaner and clean not in self._cleaners_marked_only:
             self._produce(clean, entries, {self: self._root_entries}, None)
@@ -1594,12 +1581,26 @@ def recorded_cleanings(
         _RECORDED_CLEANINGS.reset(token)
 
 
-# The depth of the refreshes running, whose productions leave no environment pending (see 'ChangeLog._refresh')
+# The depth of refreshes and cleaners, whose writes maintain the existing state (see 'ChangeLog._record_write').
 _refresh_depth = 0
 
 # Cleaners can read the fields they update. Suppress automatic cleanup within a cleaner to prevent reentry and keep
 # the active cleaner's inputs as they stand.
 _clean_depth = 0
+
+
+@contextmanager
+def _cleaning() -> Iterator[None]:
+    """Track a cleaner's writes as maintenance and suppress automatic cleanup while it runs."""
+    global _clean_depth, _refresh_depth
+    _clean_depth += 1
+    _refresh_depth += 1
+    try:
+        yield
+    finally:
+        _refresh_depth -= 1
+        _clean_depth -= 1
+
 
 # The depth of the guarded methods running, whose launches are skipped once they read an array neither fresh nor
 # refreshable (see 'guard_reads')
