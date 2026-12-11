@@ -405,7 +405,7 @@ def func_extended_epa(
         n_iters += 1
 
         # Find the polytope face with the smallest distance to the origin
-        lower_sq = gjk_info.FLOAT_MAX_SQ[None]
+        depth_lo_sq = gjk_info.FLOAT_MAX_SQ[None]
         i_f_nearest = -1
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
@@ -414,15 +414,15 @@ def func_extended_epa(
                 continue
 
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
-            if face_dist_sq < lower_sq:
-                lower_sq = face_dist_sq
+            if face_dist_sq < depth_lo_sq:
+                depth_lo_sq = face_dist_sq
                 i_f_nearest = i_f
 
         if i_f_nearest == -1:
             break
 
         # Find a new support point v_new from the nearest face's normal
-        lower = qd.sqrt(lower_sq)
+        depth_lo = qd.sqrt(depth_lo_sq)
         dir = gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
         i_v_new = epa.func_epa_support(
             i_ga,
@@ -445,10 +445,10 @@ def func_extended_epa(
         v_new = gjk_state.polytope_verts.mink[i_v_new, i_wk]
 
         # The upper bound of depth at k-th iteration
-        upper = v_new.dot(dir)
+        depth_hi = v_new.dot(dir)
 
         # If the upper bound and lower bound are close enough, we can stop the algorithm
-        if (upper - lower) < tolerance:
+        if (depth_hi - depth_lo) < tolerance:
             is_converged = True
             break
 

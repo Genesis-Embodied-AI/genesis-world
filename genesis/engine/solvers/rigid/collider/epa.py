@@ -50,9 +50,9 @@ def func_epa(
     MuJoCo's original implementation:
     https://github.com/google-deepmind/mujoco/blob/7dc7a349c5ba2db2d3f8ab50a367d08e2f1afbbc/src/engine/engine_collision_gjk.c#L1331
     """
-    upper = gjk_info.FLOAT_MAX[None]
-    upper_sq = gjk_info.FLOAT_MAX_SQ[None]
-    lower = 0.0
+    depth_hi = gjk_info.FLOAT_MAX[None]
+    depth_hi_sq = gjk_info.FLOAT_MAX_SQ[None]
+    depth_lo = 0.0
     tolerance = gjk_info.tolerance[None]
 
     # Index of the nearest face
@@ -69,27 +69,27 @@ def func_epa(
         i_f_nearest_prev = i_f_nearest
 
         # Find the polytope face with the smallest distance to the origin
-        lower_sq = gjk_info.FLOAT_MAX_SQ[None]
+        depth_lo_sq = gjk_info.FLOAT_MAX_SQ[None]
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
             i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
-            if face_dist_sq < lower_sq:
-                lower_sq = face_dist_sq
+            if face_dist_sq < depth_lo_sq:
+                depth_lo_sq = face_dist_sq
                 i_f_nearest = i_f
 
-        if lower_sq > upper_sq or i_f_nearest < 0:
+        if depth_lo_sq > depth_hi_sq or i_f_nearest < 0:
             # Invalid face found, stop the algorithm (lower bound of depth is larger than upper bound)
             i_f_nearest = i_f_nearest_prev
             break
 
-        if lower_sq <= gjk_info.FLOAT_MIN_SQ[None]:
+        if depth_lo_sq <= gjk_info.FLOAT_MIN_SQ[None]:
             # Invalid lower bound (0), stop the algorithm (origin is on the affine hull of face)
             break
 
         # Find a new support point v_new from the nearest face's normal
-        lower = qd.sqrt(lower_sq)
+        depth_lo = qd.sqrt(depth_lo_sq)
         dir = gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
         i_v_new = func_epa_support(
             i_ga,
@@ -100,7 +100,7 @@ def func_epa(
             pos_b,
             quat_b,
             dir,
-            lower,
+            depth_lo,
             collider_state,
             gjk_state,
             dyn_info,
@@ -112,13 +112,13 @@ def func_epa(
         v_new = gjk_state.polytope_verts.mink[i_v_new, i_wk]
 
         # The upper bound of depth at this iteration
-        upper_k = v_new.dot(dir) / lower
-        if upper_k < upper:
-            upper = upper_k
-            upper_sq = upper**2
+        depth_hi_k = v_new.dot(dir) / depth_lo
+        if depth_hi_k < depth_hi:
+            depth_hi = depth_hi_k
+            depth_hi_sq = depth_hi**2
 
         # If the upper bound and lower bound are close enough, we can stop the algorithm
-        if (upper - lower) < tolerance:
+        if (depth_hi - depth_lo) < tolerance:
             break
 
         if is_discrete:
@@ -186,7 +186,7 @@ def func_epa(
                 i_f_nearest = -1
                 break
 
-            if (dist_sq >= lower_sq) and (dist_sq <= upper_sq):
+            if (dist_sq >= depth_lo_sq) and (dist_sq <= depth_hi_sq):
                 # Store face in the map
                 i_f_ = gjk_state.polytope.n_faces_map[i_wk]
                 gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
@@ -961,9 +961,9 @@ def func_safe_epa(
     3) In determining the normal direction of a polytope face, we use origin and the polytope vertices altogether
     to get a more stable normal direction, rather than just the origin.
     """
-    upper = gjk_info.FLOAT_MAX[None]
-    upper_sq = gjk_info.FLOAT_MAX_SQ[None]
-    lower = gs.qd_float(0.0)
+    depth_hi = gjk_info.FLOAT_MAX[None]
+    depth_hi_sq = gjk_info.FLOAT_MAX_SQ[None]
+    depth_lo = gs.qd_float(0.0)
     tolerance = gjk_info.tolerance[None]
 
     # Index of the nearest face
@@ -980,26 +980,26 @@ def func_safe_epa(
         i_f_nearest_prev = i_f_nearest
 
         # Find the polytope face with the smallest distance to the origin
-        lower_sq = gjk_info.FLOAT_MAX_SQ[None]
+        depth_lo_sq = gjk_info.FLOAT_MAX_SQ[None]
 
         for i_f_ in range(gjk_state.polytope.n_faces_map[i_wk]):
             i_f = gjk_state.polytope_map_faces_idx[i_f_, i_wk]
             face_dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
-            if face_dist_sq < lower_sq:
-                lower_sq = face_dist_sq
+            if face_dist_sq < depth_lo_sq:
+                depth_lo_sq = face_dist_sq
                 i_f_nearest = i_f
 
         # A nearest face past the upper bound by less than the tolerance has converged, the rounding of both bounds
         # allowing it. A face farther than that is invalid, which leaves the previous nearest face.
-        if i_f_nearest != -1 and lower_sq > upper_sq and qd.sqrt(lower_sq) - upper < tolerance:
+        if i_f_nearest != -1 and depth_lo_sq > depth_hi_sq and qd.sqrt(depth_lo_sq) - depth_hi < tolerance:
             break
-        if lower_sq > upper_sq or i_f_nearest == -1:
+        if depth_lo_sq > depth_hi_sq or i_f_nearest == -1:
             i_f_nearest = i_f_nearest_prev
             break
 
         # Find a new support point v_new from the nearest face's normal
-        lower = qd.sqrt(lower_sq)
+        depth_lo = qd.sqrt(depth_lo_sq)
         dir = gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
         i_v_new = func_epa_support(
             i_ga,
@@ -1022,10 +1022,10 @@ def func_safe_epa(
         v_new = gjk_state.polytope_verts.mink[i_v_new, i_wk]
 
         # The upper bound of depth at this iteration
-        upper_k = v_new.dot(dir)
-        if upper_k < upper:
-            upper = upper_k
-            upper_sq = upper**2
+        depth_hi_k = v_new.dot(dir)
+        if depth_hi_k < depth_hi:
+            depth_hi = depth_hi_k
+            depth_hi_sq = depth_hi**2
 
         # The nearest face has converged once its own support point lies on its plane, up to the tolerance or to the
         # rounding of the support, the difference of the world support points of both geoms, which rounds with their
@@ -1036,7 +1036,7 @@ def func_safe_epa(
         supports_norm = (
             gjk_state.polytope_verts.pos_a[i_v_new, i_wk].norm() + gjk_state.polytope_verts.pos_b[i_v_new, i_wk].norm()
         )
-        if (upper_k - lower) < qd.max(tolerance, rigid_info.EPS[None] * supports_norm):
+        if (depth_hi_k - depth_lo) < qd.max(tolerance, rigid_info.EPS[None] * supports_norm):
             break
 
         if is_discrete:
@@ -1111,7 +1111,7 @@ def func_safe_epa(
             # the polytope, and its witness would extrapolate far outside it. The slack applies to the distance itself,
             # since a slack on its square grows relative to the depth as the depth shrinks.
             dist_sq = gjk_state.polytope_faces.dist_sq[gjk_state.polytope.n_faces[i_wk] - 1, i_wk]
-            if dist_sq >= qd.max(lower - tolerance, 0.0) ** 2 and dist_sq <= (upper + tolerance) ** 2:
+            if dist_sq >= qd.max(depth_lo - tolerance, 0.0) ** 2 and dist_sq <= (depth_hi + tolerance) ** 2:
                 # Store face in the map
                 i_f_ = gjk_state.polytope.n_faces_map[i_wk]
                 gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
