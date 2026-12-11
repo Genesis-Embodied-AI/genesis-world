@@ -69,30 +69,30 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
     axis, and a free joint takes the world vertical axis at the origin of its link.
     """
     links_idx = np.array([link.idx for entity in entities for link in entity.links])
-    links_parent_idx = np.array([link.parent_idx for entity in entities for link in entity.links])
-    links_parent_idx = np.where(links_parent_idx == -1, -1, np.searchsorted(links_idx, links_parent_idx))
+    links_parent_global_idx = np.array([link.parent_idx for entity in entities for link in entity.links])
+    links_parent_idx = np.where(links_parent_global_idx == -1, -1, np.searchsorted(links_idx, links_parent_global_idx))
     links_n_joints = np.array([link.n_joints for entity in entities for link in entity.links])
     links_joint_start = np.cumsum(links_n_joints) - links_n_joints
     joints_type = np.array([joint.type for entity in entities for joint in entity.joints])
     joints_n_qs = np.array([joint.n_qs for entity in entities for joint in entity.joints])
     joints_q_start = np.cumsum(joints_n_qs) - joints_n_qs
     geoms_link_idx = np.searchsorted(links_idx, [geom.link.idx for entity in entities for geom in entity.geoms])
-    geoms_pos = np.array([geom.init_pos for entity in entities for geom in entity.geoms]).reshape((-1, 3))
-    geoms_quat = np.array([geom.init_quat for entity in entities for geom in entity.geoms]).reshape((-1, 4))
+    geoms_init_pos = np.array([geom.init_pos for entity in entities for geom in entity.geoms]).reshape((-1, 3))
+    geoms_init_quat = np.array([geom.init_quat for entity in entities for geom in entity.geoms]).reshape((-1, 4))
     # Homogeneous entities at their neutral configuration stand at the same poses in every environment
     n_envs_computed = 1 if qpos is None and not any([entity.desc.variants for entity in entities]) else n_envs
 
     # The parameters of every variant of every entity, then the row each environment reads from
     links_pos_table, links_quat_table, joints_pos_table, joints_axis_table, qpos0_table = [], [], [], [], []
-    links_row, joints_row, qs_row = [], [], []
+    links_table_idx, joints_table_idx, qs_table_idx = [], [], []
     for entity in entities:
         variants_links, variants_joints, variants_qpos0, envs_variant_idx = get_variants_kinematics(
             entity, n_envs=n_envs_computed
         )
         envs_variant_idx = envs_variant_idx[:, None]
-        links_row.append(len(links_pos_table) + envs_variant_idx * entity.n_links + np.arange(entity.n_links))
-        joints_row.append(len(joints_pos_table) + envs_variant_idx * entity.n_joints + np.arange(entity.n_joints))
-        qs_row.append(len(qpos0_table) + envs_variant_idx * entity.n_qs + np.arange(entity.n_qs))
+        links_table_idx.append(len(links_pos_table) + envs_variant_idx * entity.n_links + np.arange(entity.n_links))
+        joints_table_idx.append(len(joints_pos_table) + envs_variant_idx * entity.n_joints + np.arange(entity.n_joints))
+        qs_table_idx.append(len(qpos0_table) + envs_variant_idx * entity.n_qs + np.arange(entity.n_qs))
         for links, joints in zip(variants_links, variants_joints):
             links_pos_table += [l_desc.pos for l_desc in links]
             links_quat_table += [l_desc.quat for l_desc in links]
@@ -110,11 +110,11 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
                 for j_desc in joints
             ]
         qpos0_table += [q for qpos0 in variants_qpos0 for q in qpos0]
-    links_pos = np.array(links_pos_table)[np.concatenate(links_row, axis=1)]
-    links_quat = np.array(links_quat_table)[np.concatenate(links_row, axis=1)]
-    joints_pos = np.array(joints_pos_table).reshape((-1, 3))[np.concatenate(joints_row, axis=1)]
-    joints_axis = np.array(joints_axis_table).reshape((-1, 3))[np.concatenate(joints_row, axis=1)]
-    qpos0 = np.array(qpos0_table)[np.concatenate(qs_row, axis=1)]
+    links_pos = np.array(links_pos_table)[np.concatenate(links_table_idx, axis=1)]
+    links_quat = np.array(links_quat_table)[np.concatenate(links_table_idx, axis=1)]
+    joints_pos = np.array(joints_pos_table).reshape((-1, 3))[np.concatenate(joints_table_idx, axis=1)]
+    joints_axis = np.array(joints_axis_table).reshape((-1, 3))[np.concatenate(joints_table_idx, axis=1)]
+    qpos0 = np.array(qpos0_table)[np.concatenate(qs_table_idx, axis=1)]
     if qpos is None:
         qpos = qpos0
     joints_xanchor = np.empty_like(joints_pos)
@@ -123,9 +123,9 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
     links_depth = np.zeros_like(links_parent_idx)
     links_ancestor_idx = links_parent_idx.copy()
     while (links_ancestor_idx != -1).any():
-        is_ancestor = links_ancestor_idx != -1
-        links_depth += is_ancestor
-        links_ancestor_idx[is_ancestor] = links_parent_idx[links_ancestor_idx[is_ancestor]]
+        has_ancestor_mask = links_ancestor_idx != -1
+        links_depth += has_ancestor_mask
+        links_ancestor_idx[has_ancestor_mask] = links_parent_idx[links_ancestor_idx[has_ancestor_mask]]
 
     # Walk the kinematic trees one depth level at a time, the parents of a level being final once it is reached
     for depth in range(links_depth.max() + 1):
@@ -151,36 +151,39 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
             xanchor = pos + gu.transform_by_quat(joints_pos[:, joints_slot_idx], quat)
             xaxis = gu.transform_by_quat(joints_axis[:, joints_slot_idx], quat)
 
-            is_free = joints_slot_type == gs.JOINT_TYPE.FREE
-            q_free = qpos[:, joints_slot_q_start[is_free, None] + np.arange(7)]
-            pos[:, is_free] = xanchor[:, is_free] = q_free[..., :3]
-            quat[:, is_free] = q_free[..., 3:] / np.linalg.norm(q_free[..., 3:], axis=-1, keepdims=True)
-            xaxis[:, is_free] = (0.0, 0.0, 1.0)
+            free_mask = joints_slot_type == gs.JOINT_TYPE.FREE
+            q_free = qpos[:, joints_slot_q_start[free_mask, None] + np.arange(7)]
+            pos[:, free_mask] = xanchor[:, free_mask] = q_free[..., :3]
+            quat[:, free_mask] = q_free[..., 3:] / np.linalg.norm(q_free[..., 3:], axis=-1, keepdims=True)
+            xaxis[:, free_mask] = (0.0, 0.0, 1.0)
 
-            is_prismatic = joints_slot_type == gs.JOINT_TYPE.PRISMATIC
-            q_prismatic = joints_slot_q_start[is_prismatic]
-            pos[:, is_prismatic] += xaxis[:, is_prismatic] * (qpos[:, q_prismatic] - qpos0[:, q_prismatic])[..., None]
+            prismatic_mask = joints_slot_type == gs.JOINT_TYPE.PRISMATIC
+            q_prismatic_idx = joints_slot_q_start[prismatic_mask]
+            q_prismatic_delta = qpos[:, q_prismatic_idx] - qpos0[:, q_prismatic_idx]
+            pos[:, prismatic_mask] += xaxis[:, prismatic_mask] * q_prismatic_delta[..., None]
 
-            is_revolute = joints_slot_type == gs.JOINT_TYPE.REVOLUTE
-            is_spherical = joints_slot_type == gs.JOINT_TYPE.SPHERICAL
-            is_rotation = is_revolute | is_spherical
-            q_revolute = joints_slot_q_start[is_revolute]
-            angle = qpos[:, q_revolute] - qpos0[:, q_revolute]
-            qloc = np.empty((n_envs_computed, is_rotation.sum(), 4))
-            qloc[:, is_revolute[is_rotation]] = gu.axis_angle_to_quat(
-                angle, joints_axis[:, joints_slot_idx[is_revolute]]
+            revolute_mask = joints_slot_type == gs.JOINT_TYPE.REVOLUTE
+            spherical_mask = joints_slot_type == gs.JOINT_TYPE.SPHERICAL
+            rotation_mask = revolute_mask | spherical_mask
+            q_revolute_idx = joints_slot_q_start[revolute_mask]
+            angle = qpos[:, q_revolute_idx] - qpos0[:, q_revolute_idx]
+            joint_quat = np.empty((n_envs_computed, rotation_mask.sum(), 4))
+            joint_quat[:, revolute_mask[rotation_mask]] = gu.axis_angle_to_quat(
+                angle, joints_axis[:, joints_slot_idx[revolute_mask]]
             )
-            qloc[:, is_spherical[is_rotation]] = qpos[:, joints_slot_q_start[is_spherical, None] + np.arange(4)]
-            quat[:, is_rotation] = gu.transform_quat_by_quat(qloc, quat[:, is_rotation])
-            anchor = gu.transform_by_quat(joints_pos[:, joints_slot_idx[is_rotation]], quat[:, is_rotation])
-            pos[:, is_rotation] = xanchor[:, is_rotation] - anchor
+            joint_quat[:, spherical_mask[rotation_mask]] = qpos[
+                :, joints_slot_q_start[spherical_mask, None] + np.arange(4)
+            ]
+            quat[:, rotation_mask] = gu.transform_quat_by_quat(joint_quat, quat[:, rotation_mask])
+            anchor_offset = gu.transform_by_quat(joints_pos[:, joints_slot_idx[rotation_mask]], quat[:, rotation_mask])
+            pos[:, rotation_mask] = xanchor[:, rotation_mask] - anchor_offset
 
             links_pos[:, links_slot_idx], links_quat[:, links_slot_idx] = pos, quat
             joints_xanchor[:, joints_slot_idx], joints_xaxis[:, joints_slot_idx] = xanchor, xaxis
 
     geoms_pos, geoms_quat = gu.transform_pos_quat_by_trans_quat(
-        np.tile(geoms_pos, (n_envs_computed, 1, 1)),
-        np.tile(geoms_quat, (n_envs_computed, 1, 1)),
+        np.tile(geoms_init_pos, (n_envs_computed, 1, 1)),
+        np.tile(geoms_init_quat, (n_envs_computed, 1, 1)),
         links_pos[:, geoms_link_idx],
         links_quat[:, geoms_link_idx],
     )
@@ -782,9 +785,9 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for vgeom in self.vgeoms:
                 vgeom_aabb = vgeom.get_vAABB(envs_idx)
-                active_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], vgeom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], vgeom_aabb[active_mask, 1])
+                active_envs_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], vgeom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], vgeom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         aabbs = torch.stack([vgeom.get_vAABB(envs_idx) for vgeom in self._vgeoms], dim=-3)
@@ -2055,9 +2058,13 @@ class RigidEntity(KinematicEntity):
             for geom in self.geoms:
                 # See RigidLink.get_AABB
                 geom_aabb = geom.get_AABB().expand((self._solver.n_envs, 2, 3))
-                active_mask = geom.active_envs_mask[envs_idx] if geom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], geom_aabb[envs_idx[active_mask], 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], geom_aabb[envs_idx[active_mask], 1])
+                active_envs_mask = geom.active_envs_mask[envs_idx] if geom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(
+                    aabb_min[active_envs_mask], geom_aabb[envs_idx[active_envs_mask], 0]
+                )
+                aabb_max[active_envs_mask] = torch.maximum(
+                    aabb_max[active_envs_mask], geom_aabb[envs_idx[active_envs_mask], 1]
+                )
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         # Compute the AABB on-the-fly based on the positions of all the vertices
@@ -2388,23 +2395,23 @@ class RigidEntity(KinematicEntity):
 
         self._solver.update_verts_for_geoms(slice(self.geom_start, self.geom_end))
 
-        n_fixed_verts, n_free_vertices = len(self._fixed_verts_idx_local), len(self._free_verts_idx_local)
-        tensor = torch.empty(
-            (self._solver.n_envs_, n_fixed_verts + n_free_vertices, 3), dtype=gs.tc_float, device=gs.device
+        n_fixed_verts, n_free_verts = len(self._fixed_verts_idx_local), len(self._free_verts_idx_local)
+        verts_pos = torch.empty(
+            (self._solver.n_envs_, n_fixed_verts + n_free_verts, 3), dtype=gs.tc_float, device=gs.device
         )
 
         if n_fixed_verts > 0:
             verts_idx = slice(self._fixed_verts_state_start, self._fixed_verts_state_start + n_fixed_verts)
-            fixed_verts_state = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx)
-            tensor[:, self._fixed_verts_idx_local] = fixed_verts_state
-        if n_free_vertices > 0:
-            verts_idx = slice(self._free_verts_state_start, self._free_verts_state_start + n_free_vertices)
-            free_verts_state = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True)
-            tensor[:, self._free_verts_idx_local] = free_verts_state
+            fixed_verts_pos = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx)
+            verts_pos[:, self._fixed_verts_idx_local] = fixed_verts_pos
+        if n_free_verts > 0:
+            verts_idx = slice(self._free_verts_state_start, self._free_verts_state_start + n_free_verts)
+            free_verts_pos = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True)
+            verts_pos[:, self._free_verts_idx_local] = free_verts_pos
 
         if self._solver.n_envs == 0:
-            tensor = tensor[0]
-        return tensor
+            verts_pos = verts_pos[0]
+        return verts_pos
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- qpos get/set -------------------------------------
