@@ -2037,7 +2037,8 @@ def test_num_contact_overflow(
 
 
 @pytest.mark.required
-def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_mjcf):
+@pytest.mark.parametrize("model_name", ["neutral_self_collision_cases"])
+def test_filter_neutral_self_collisions(xml_path, show_viewer):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_self_collision=True,
@@ -2080,7 +2081,7 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_mjcf
     # and multi-volume, filtered), and a face-to-face grazing box pair (filtered by normal inflation).
     cases = scene.add_entity(
         gs.morphs.MJCF(
-            file=neutral_self_collision_mjcf,
+            file=xml_path,
             convexify=False,
             decimate=False,
         ),

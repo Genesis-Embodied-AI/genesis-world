@@ -1575,7 +1575,7 @@ def stiff_contact_chain():
 
 
 @pytest.fixture(scope="session")
-def neutral_self_collision_mjcf(asset_tmp_path):
+def neutral_self_collision_cases(asset_tmp_path):
     outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
     inner_mesh = trimesh.creation.box(extents=(0.24, 0.24, 0.24))
     inner_mesh.invert()
@@ -1615,4 +1615,4 @@ def neutral_self_collision_mjcf(asset_tmp_path):
         ET.SubElement(body_tip, "joint", name=f"{prefix}_j2", type="slide", axis="1 0 0")
         ET.SubElement(body_tip, "geom", **tip_geom)
 
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
