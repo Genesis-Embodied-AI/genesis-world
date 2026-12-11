@@ -117,7 +117,7 @@ def func_mpr_point_tri_depth(
     d1_d2 = d1.dot(d2)
 
     det = d2_sq * d1_sq - d1_d2 * d1_d2
-    dist = s = t = gs.qd_float(0.0)
+    dist_sq = s = t = gs.qd_float(0.0)
     proj = gs.qd_vec3([0.0, 0.0, 0.0])
     # det = |d1|^2 * |d2|^2 - (d1 . d2)^2 = |d1 x d2|^2 is the Gram determinant of the triangle edges (length^4);
     # comparing it to its own scale d1_sq * d2_sq makes the degeneracy test the dimensionless sin^2 of the edge angle.
@@ -136,20 +136,20 @@ def func_mpr_point_tri_depth(
         and (t + s < 1.0 + mpr_info.CCD_EPS[None])
     ):
         proj = v1 + d1 * s + d2 * t
-        dist = (point - proj).norm_sqr()
+        dist_sq = (point - proj).norm_sqr()
     else:
-        dist, proj = func_mpr_point_segment_dist_sq(point, v1, v2, mpr_info)
-        dist_sq, proj2 = func_mpr_point_segment_dist_sq(point, v1, v3, mpr_info)
-        if dist_sq < dist:
-            dist = dist_sq
-            proj = proj2
+        dist_sq, proj = func_mpr_point_segment_dist_sq(point, v1, v2, mpr_info)
+        dist_sq_edge, proj_edge = func_mpr_point_segment_dist_sq(point, v1, v3, mpr_info)
+        if dist_sq_edge < dist_sq:
+            dist_sq = dist_sq_edge
+            proj = proj_edge
 
-        dist_sq, proj2 = func_mpr_point_segment_dist_sq(point, v2, v3, mpr_info)
-        if dist_sq < dist:
-            dist = dist_sq
-            proj = proj2
+        dist_sq_edge, proj_edge = func_mpr_point_segment_dist_sq(point, v2, v3, mpr_info)
+        if dist_sq_edge < dist_sq:
+            dist_sq = dist_sq_edge
+            proj = proj_edge
 
-    return qd.sqrt(dist), proj
+    return qd.sqrt(dist_sq), proj
 
 
 @qd.func
