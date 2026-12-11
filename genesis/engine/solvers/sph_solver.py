@@ -19,9 +19,9 @@ from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKin
 from genesis.utils.geom import (
     PARTICLES,
     SpatialHashGrid,
+    func_count_distinct_cells,
     func_hash_cell_to_slot,
-    func_hash_n_cells,
-    func_hash_pos_to_grid,
+    func_hash_pos_to_cell,
     func_hash_sort_particles,
     func_hash_wrap_cell,
     hash_grid_sizes,
@@ -761,9 +761,9 @@ def func_for_all_neighbors(
     lane `i_lane` taking every `n_lanes`-th neighbor of each cell, and their shares of `ret` sum up after.
     """
     pos_i = sph_state.particles_reordered.pos[i_p_, i_b]
-    cell_i = func_hash_pos_to_grid(pos_i, sph_state.hash_grid)
+    cell_i = func_hash_pos_to_cell(pos_i, sph_state.hash_grid)
     base = func_hash_wrap_cell(cell_i - 1, sph_state.hash_grid)
-    n_cells = func_hash_n_cells(3, sph_state.hash_grid)
+    n_cells = func_count_distinct_cells(3, sph_state.hash_grid)
     # The distance from the particle to the lower and upper faces of its cell, along each axis
     cell_size = sph_state.hash_grid.cell_size[None]
     dist_lower = pos_i - cell_i * cell_size
@@ -775,15 +775,15 @@ def func_for_all_neighbors(
         dist_cell = qd.select(
             n_cells < 3, 0.0, qd.select(offset == 0, dist_lower, qd.select(offset == 2, dist_upper, 0.0))
         )
-        slot_size = 0
+        n_particles_slot = 0
         j_p_start = 0
         if dist_cell.norm_sqr() < support_radius_sq:
             i_s = func_hash_cell_to_slot(base + offset, sph_state.hash_grid)
-            j_p_start = sph_state.hash_grid.slot_start[i_s, i_b]
-            slot_size = sph_state.hash_grid.slot_size[i_s, i_b]
-        for i_chunk_ in range((slot_size + n_lanes - 1) // n_lanes):
+            j_p_start = sph_state.hash_grid.slots_particle_start[i_s, i_b]
+            n_particles_slot = sph_state.hash_grid.slots_n_particles[i_s, i_b]
+        for i_chunk_ in range((n_particles_slot + n_lanes - 1) // n_lanes):
             j_p_ = j_p_start + i_chunk_ * n_lanes + i_lane
-            if j_p_ < j_p_start + slot_size:
+            if j_p_ < j_p_start + n_particles_slot:
                 offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_b]
                 if i_p_ != j_p_ and offset_ij.norm() < sph_info.support_radius[None]:
                     func_task(i_p_, j_p_, i_b, ret, sph_state, sph_info)

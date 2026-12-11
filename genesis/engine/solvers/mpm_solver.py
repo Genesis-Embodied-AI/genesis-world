@@ -1017,7 +1017,7 @@ def kernel_transfer_particles_to_grid(
                         cell_pos = (base + offset) * mpm_info.dx[None]
                         for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
                             if i_g_sep == -1 and geoms_info.needs_coup[i_g]:
-                                sdf_normal_cell = sdf.sdf_func_normal_world(
+                                sdf_normal_cell = sdf.func_normal_world(
                                     i_g, i_b, cell_pos, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
                                 )
                                 if mpm_state.particles_cpic.rigid_normal[i_p, i_g, i_b].dot(sdf_normal_cell) < 0:
@@ -1082,11 +1082,11 @@ def func_sort_particles(mpm_state: MPMState, mpm_info: MPMInfo, mpm_config: qd.t
             base, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)
             cell = base - mpm_info.grid_offset[None]
             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
-            i_s = i_cell % mpm_state.hash_grid.slot_size.shape[0]
+            i_s = i_cell % mpm_state.hash_grid.slots_n_particles.shape[0]
             tile = cell // TILE_DIM
             i_t = (tile[0] * tiles_res[1] + tile[1]) * tiles_res[2] + tile[2]
             mpm_state.tiles.is_occupied[i_t, i_b // N_ENVS_GROUP] = True
-        mpm_state.hash_grid.particles_slot[i_p, i_b] = i_s
+        mpm_state.hash_grid.particles_slot_idx[i_p, i_b] = i_s
         mpm_state.particles.cell_idx[i_p, i_b] = i_cell
         if i_p == 0 and i_b == 0:
             mpm_state.tiles.n_active[0] = 0
@@ -1151,9 +1151,9 @@ def func_gather_particles(
                 base = cell - offset
                 if (base >= 0).all():
                     i_cell = (base[0] * grid_res[1] + base[1]) * grid_res[2] + base[2]
-                    i_s = i_cell % mpm_state.hash_grid.slot_size.shape[0]
-                    i_p_start = mpm_state.hash_grid.slot_start[i_s, i_b]
-                    for i_p_ in range(i_p_start, i_p_start + mpm_state.hash_grid.slot_size[i_s, i_b]):
+                    i_s = i_cell % mpm_state.hash_grid.slots_n_particles.shape[0]
+                    i_p_start = mpm_state.hash_grid.slots_particle_start[i_s, i_b]
+                    for i_p_ in range(i_p_start, i_p_start + mpm_state.hash_grid.slots_n_particles[i_s, i_b]):
                         i_p = mpm_state.hash_grid.particles_idx[i_p_, i_b]
                         if mpm_state.particles.cell_idx[i_p, i_b] == i_cell:
                             _, frac, w = func_quadratic_bspline_stencil(mpm_state.particles.pos[i_p, i_b], mpm_info)

@@ -48,7 +48,7 @@ from genesis.utils.geom import (
     PARTICLES,
     SpatialHashGrid,
     func_hash_cell_to_slot,
-    func_hash_pos_to_grid,
+    func_hash_pos_to_cell,
     func_hash_sort_particles,
     func_hash_wrap_cell,
     hash_grid_sizes,
@@ -1177,7 +1177,7 @@ def func_rigid_geom_influence(
     With `skip_weak_normal`, the normal is left zero where the influence is too weak to matter (see
     'LegacyCouplerInfo'), which spares its evaluation.
     """
-    signed_dist = sdf.sdf_func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
+    signed_dist = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
 
     # bigger coup_softness implies that the coupling influence extends further away from the object.
     softness = qd.max(legacy_coupler_info.SOFTNESS_MIN[None], geoms_info.coup_softness[i_g])
@@ -1188,7 +1188,7 @@ def func_rigid_geom_influence(
     if qd.static(skip_weak_normal):
         is_normal_needed = influence > legacy_coupler_info.INFLUENCE_MIN[None]
     if is_normal_needed:
-        normal_rigid = sdf.sdf_func_normal_world(
+        normal_rigid = sdf.func_normal_world(
             i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
         )
     return signed_dist, influence, normal_rigid
@@ -1394,7 +1394,7 @@ def kernel_mpm_surface_to_particle(
         if mpm_state.particles.is_active[i_p, i_b]:
             for i_g in range(mpm_state.particles_cpic.rigid_normal.shape[1]):
                 if geoms_info.needs_coup[i_g]:
-                    sdf_normal = sdf.sdf_func_normal_world(
+                    sdf_normal = sdf.func_normal_world(
                         i_g,
                         i_b,
                         mpm_state.particles.pos[i_p, i_b],
@@ -1596,8 +1596,8 @@ def func_pbd_collide_with_rigid_geom(
 
     The particle takes the velocity of its displacement over the substep, friction left out.
     """
-    signed_dist = sdf.sdf_func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
-    contact_normal = sdf.sdf_func_normal_world(
+    signed_dist = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
+    contact_normal = sdf.func_normal_world(
         i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
     )
     pos_new = pos_world
@@ -1766,8 +1766,8 @@ def func_boundary_source_cells(
     if i_src == 0:
         # The segments overlapping the support radius of the point have their centroid within it plus their extent
         reach = support_radius + sph_boundaries.segments_extent_max[i_b]
-        cell_lo = func_hash_pos_to_grid(pos - reach, sph_boundaries.hash_grid)
-        cell_hi = func_hash_pos_to_grid(pos + reach, sph_boundaries.hash_grid) + 1
+        cell_lo = func_hash_pos_to_cell(pos - reach, sph_boundaries.hash_grid)
+        cell_hi = func_hash_pos_to_cell(pos + reach, sph_boundaries.hash_grid) + 1
         cell_start = func_hash_wrap_cell(cell_lo, sph_boundaries.hash_grid)
         n_cells = qd.min(cell_hi - cell_lo, sph_boundaries.hash_grid.grid_res[None])
         cell_size = sph_boundaries.hash_grid.cell_size[None]
@@ -1817,8 +1817,8 @@ def func_boundary_source_cell(
     n_items = 0
     if i_src == 0:
         i_slot = func_hash_cell_to_slot(cell, sph_boundaries.hash_grid)
-        i_item_start = sph_boundaries.hash_grid.slot_start[i_slot, i_b]
-        n_items = sph_boundaries.hash_grid.slot_size[i_slot, i_b]
+        i_item_start = sph_boundaries.hash_grid.slots_particle_start[i_slot, i_b]
+        n_items = sph_boundaries.hash_grid.slots_n_particles[i_slot, i_b]
     if qd.static(legacy_coupler_config.has_fixed_rigid_sph):
         if i_src > 0:
             i_fg = sph_boundaries.near_fixed_geoms_idx[i_src - 1, i_b]
@@ -2930,8 +2930,8 @@ def kernel_sph_boundaries_impulse(
             extent = sph_boundaries.segments.extent[i_sg_, i_b]
             i_bd = sph_boundaries.segments_boundary_idx[i_sg]
             reach = support_radius + extent
-            cell_lo = func_hash_pos_to_grid(centroid - reach, sph_state.hash_grid)
-            cell_hi = func_hash_pos_to_grid(centroid + reach, sph_state.hash_grid) + 1
+            cell_lo = func_hash_pos_to_cell(centroid - reach, sph_state.hash_grid)
+            cell_hi = func_hash_pos_to_cell(centroid + reach, sph_state.hash_grid) + 1
             cell_start = func_hash_wrap_cell(cell_lo, sph_state.hash_grid)
             n_cells = qd.min(cell_hi - cell_lo, sph_state.hash_grid.grid_res[None])
             n_cells_box = n_cells[0] * n_cells[1] * n_cells[2]
@@ -2948,8 +2948,8 @@ def kernel_sph_boundaries_impulse(
                         [i_cell_ // n_cells_yz, i_cell_ // n_cells[2] % n_cells[1], i_cell_ % n_cells[2]], dt=gs.qd_int
                     )
                     i_slot = func_hash_cell_to_slot(cell_start + offset, sph_state.hash_grid)
-                    j_p_start = sph_state.hash_grid.slot_start[i_slot, i_b]
-                    n_particles_cell = sph_state.hash_grid.slot_size[i_slot, i_b]
+                    j_p_start = sph_state.hash_grid.slots_particle_start[i_slot, i_b]
+                    n_particles_cell = sph_state.hash_grid.slots_n_particles[i_slot, i_b]
                 n_particles_incl = n_particles_cell
                 n_particles_chunk = n_particles_cell
                 if qd.static(N_SEGMENT_LANES > 1):

@@ -900,7 +900,7 @@ def _func_add_contact_row(
         # depth. The impedance is shared (it depends only on penetration), and the friction rows are impratio times
         # stiffer than the normal row (R_t = R_n / impratio), matching MuJoCo's elliptic cone.
         pos_ref = -contact_data_penetration if i_row_ == 0 else 0.0
-        imp, aref = gu.imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
+        imp, aref = gu.func_imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
         diag = invweight * (1 - imp) / imp
         if i_row_ > 0:
             diag = diag / rigid_info.impratio[None]
@@ -927,7 +927,9 @@ def _func_add_contact_row(
                 efc_frictionloss = contact_data_friction_rolling
         constraint_state.efc_frictionloss[i_row, i_b] = efc_frictionloss
     else:
-        imp, aref = gu.imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, -contact_data_penetration)
+        imp, aref = gu.func_imp_aref(
+            contact_data_sol_params, -contact_data_penetration, jac_qvel, -contact_data_penetration
+        )
         # MuJoCo's regularized pyramid impedance: impratio shrinks the effective cone coefficient (mu_reg^2 = mu^2 /
         # impratio), stiffening the friction-mixed rows. Because every pyramid row mixes the normal direction, a high
         # ratio also stiffens the normal response - the reason to raise impratio with the elliptic cone instead.
@@ -1111,7 +1113,7 @@ def _func_add_contact_constraints_per_contact(
                     # Friction rows carry no positional error (pure damping reference) and are impratio times stiffer
                     # than the normal row; the head (normal) row stores the contact friction for the cone solver.
                     pos_ref = -contact_data_penetration if i_row_ == 0 else 0.0
-                    imp, aref = gu.imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
+                    imp, aref = gu.func_imp_aref(contact_data_sol_params, -contact_data_penetration, jac_qvel, pos_ref)
                     diag = invweight * (1 - imp) / imp
                     if i_row_ > 0:
                         diag = diag / rigid_info.impratio[None]
@@ -1132,7 +1134,7 @@ def _func_add_contact_constraints_per_contact(
                             efc_frictionloss = contact_data_friction_rolling
                     constraint_state.efc_frictionloss[i_row, i_b] = efc_frictionloss
                 else:
-                    imp, aref = gu.imp_aref(
+                    imp, aref = gu.func_imp_aref(
                         contact_data_sol_params, -contact_data_penetration, jac_qvel, -contact_data_penetration
                     )
                     # MuJoCo's regularized pyramid impedance: impratio shrinks the effective cone coefficient
@@ -1458,7 +1460,7 @@ def func_add_link_equality(
     sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
     error_norm = errors.norm()
     for i_row_ in range(n_rows):
-        imp, aref = gu.imp_aref(sol_params, -error_norm, jac_qvel[i_row_], errors[i_row_])
+        imp, aref = gu.func_imp_aref(sol_params, -error_norm, jac_qvel[i_row_], errors[i_row_])
         diag = qd.max(rows_invweight[i_row_] * (1.0 - imp) / imp, EPS)
 
         constraint_state.diag[i_row_start + i_row_, i_b] = diag
@@ -1502,7 +1504,7 @@ def func_add_joint_equality(
 
     pos1_delta = rigid_info.qpos[i_q1, i_b] - rigid_info.qpos0[i_q1, i_b]
     eq_data = dyn_info.equalities.eq_data[i_eq, i_b]
-    error, d_poly_d_pos2_delta = gu.joint_equality_residual(pos1_delta, pos2_delta, eq_data)
+    error, d_poly_d_pos2_delta = gu.func_joint_equality_residual(pos1_delta, pos2_delta, eq_data)
 
     constraint_state.jac[i_row, i_d1, i_b] = gs.qd_float(1.0)
     jac_qvel = dyn_state.dofs.vel[i_d1, i_b]
@@ -1513,7 +1515,7 @@ def func_add_joint_equality(
         jac_qvel = jac_qvel - d_poly_d_pos2_delta * dyn_state.dofs.vel[i_d2, i_b]
         invweight = invweight + dyn_info.dofs.invweight[I_d2]
 
-    imp, aref = gu.imp_aref(sol_params, -qd.abs(error), jac_qvel, error)
+    imp, aref = gu.func_imp_aref(sol_params, -qd.abs(error), jac_qvel, error)
 
     diag = qd.max(invweight * (1.0 - imp) / imp, EPS)
 
@@ -1783,7 +1785,7 @@ def _func_add_joint_limit_row(
     pos_delta = qd.min(pos_delta_min, pos_delta_max)
     jac = (pos_delta_min < pos_delta_max) * 2 - 1
     jac_qvel = jac * dyn_state.dofs.vel[i_d, i_b]
-    imp, aref = gu.imp_aref(dyn_info.joints.sol_params[I_j], pos_delta, jac_qvel, pos_delta)
+    imp, aref = gu.func_imp_aref(dyn_info.joints.sol_params[I_j], pos_delta, jac_qvel, pos_delta)
     diag = qd.max(dyn_info.dofs.invweight[I_d] * (1 - imp) / imp, EPS)
 
     constraint_state.diag[i_row, i_b] = diag
@@ -2018,7 +2020,7 @@ def func_add_dynamic_constraint_rows_per_env(
 
                     row_invweight = invweight[1] if is_turn else invweight[0]
                     sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
-                    imp, aref = gu.imp_aref(sol_params, pos_delta, jac_qvel[0], pos_delta)
+                    imp, aref = gu.func_imp_aref(sol_params, pos_delta, jac_qvel[0], pos_delta)
                     diag = qd.max(row_invweight * (1.0 - imp) / imp, EPS)
 
                     constraint_state.diag[i_row, i_b] = diag
@@ -2153,7 +2155,7 @@ def func_add_frictionloss_constraints(
                     if dyn_info.dofs.frictionloss[I_d] > EPS:
                         jac = 1.0
                         jac_qvel = jac * dyn_state.dofs.vel[i_d, i_b]
-                        imp, aref = gu.imp_aref(dyn_info.joints.sol_params[I_j], 0.0, jac_qvel, 0.0)
+                        imp, aref = gu.func_imp_aref(dyn_info.joints.sol_params[I_j], 0.0, jac_qvel, 0.0)
                         diag = qd.max(dyn_info.dofs.invweight[I_d] * (1.0 - imp) / imp, EPS)
 
                         i_row = qd.atomic_add(constraint_state.n_rows[i_b], 1)

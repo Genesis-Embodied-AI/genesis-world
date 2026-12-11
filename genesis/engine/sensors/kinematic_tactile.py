@@ -71,7 +71,7 @@ def _func_query_contact_depth_penetration(
         i_g = sensors_geoms_idx[i_b, i_s, i_g_]
         g_pos = dyn_state.geoms.pos[i_g, i_b]
         g_quat = dyn_state.geoms.quat[i_g, i_b]
-        signed_dist = sdf.sdf_func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
+        signed_dist = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
         penetration_gt = probe_radius_gt - signed_dist
         if penetration_gt > penetration_gt_max:
             penetration_gt_max = penetration_gt
@@ -222,7 +222,7 @@ def _func_query_contact_depth(
         if func_is_point_in_geom_aabb(i_g, i_b, probe_pos, aabb_expansion, dyn_state):
             g_pos = dyn_state.geoms.pos[i_g, i_b]
             g_quat = dyn_state.geoms.quat[i_g, i_b]
-            signed_dist = sdf.sdf_func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
+            signed_dist = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
             penetration_gt = probe_radius_gt - signed_dist
             penetration_m = probe_radius_m - signed_dist
             # Compute the SDF normal at most once across both branches.
@@ -230,7 +230,7 @@ def _func_query_contact_depth(
                 penetration_m > penetration_m_max and penetration_m > eps
             )
             if is_normal_needed:
-                normal = sdf.sdf_func_normal_world_local(
+                normal = sdf.func_normal_world_local(
                     i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, rigid_info, sdf_info, collider_config
                 )
                 i_l_contact = dyn_info.geoms.link_idx[i_g]

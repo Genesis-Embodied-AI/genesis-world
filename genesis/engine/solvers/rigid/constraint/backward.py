@@ -295,7 +295,7 @@ def kernel_manual_add_joint_limit_constraints_bw(
             pos_delta     = min(pos_delta_min, pos_delta_max)
             sign          = +1 if pos_delta_min < pos_delta_max else -1
             jac_qvel      = sign * dofs_vel[i_d]
-            imp, aref     = gu.imp_aref(sol_params, pos_delta, jac_qvel, pos_delta)
+            imp, aref     = gu.func_imp_aref(sol_params, pos_delta, jac_qvel, pos_delta)
             diag_raw      = invweight * (1 - imp) / imp
             diag          = max(diag_raw, EPS)
             efc_D         = 1 / diag
@@ -358,7 +358,7 @@ def kernel_manual_add_joint_limit_constraints_bw(
                         sign = gs.qd_float(sign_pos)
 
                         sol_params = dyn_info.joints.sol_params[I_j]
-                        imp, damping, stiffness, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, pos_delta)
+                        imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, pos_delta)
                         width = sol_params[4]
 
                         invweight = dyn_info.dofs.invweight[I_d]
@@ -419,7 +419,7 @@ def kernel_manual_add_contact_constraints_bw(
         jac[i_row, i_d] = sum_chain (sign * vel_motion(i_d)) . lin_dir
             vel_motion = cdof_vel - offset x cdof_ang,  offset = contact_pos - root_COM[i_l]
         jac_qvel = sum_chain jac[i_row, i_d] * dofs_vel[i_d]
-        imp, aref = imp_aref(sol_params, -penetration, jac_qvel, -penetration)
+        imp, aref = func_imp_aref(sol_params, -penetration, jac_qvel, -penetration)
         friction_sq_reg = friction^2 / impratio
         diag = (invweight + friction_sq_reg invweight) * 2 friction_sq_reg (1-imp)/imp ; efc_D = 1/diag
     """
@@ -468,7 +468,7 @@ def kernel_manual_add_contact_constraints_bw(
             d1 = d2.cross(normal)
 
             neg_penetration = -penetration
-            imp, damping, stiffness, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, neg_penetration)
+            imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, neg_penetration)
             # d(imp_x)/d(penetration) = -sign(neg_penetration)/width
             sign_neg = gs.qd_float(1.0) if neg_penetration >= 0 else gs.qd_float(-1.0)
             d_imp_x_d_penetration = -sign_neg / sol_params[4]
@@ -616,7 +616,7 @@ def kernel_manual_add_frictionloss_constraints_bw(
     Forward recap (per dof with `frictionloss[I_d] > EPS`, `pos_delta = 0`):
         jac[i_row, i_d] = 1.0
         jac_qvel = jac * vel[i_d] = vel[i_d]
-        imp, aref = imp_aref(sol_params, 0, jac_qvel, 0)
+        imp, aref = func_imp_aref(sol_params, 0, jac_qvel, 0)
         diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
 
     Reverse: pos_delta = 0 kills both the `imp  *  pos_delta` term in `aref`
@@ -768,7 +768,7 @@ def kernel_manual_add_equality_constraints_bw(
         jac[i_row, i_d1] = 1.0
         jac[i_row, i_d2] = -d_poly_d_pos2_delta, when joint2 exists
         jac_qvel = vel[i_d1] - d_poly_d_pos2_delta * vel[i_d2], the second term only when joint2 exists
-        imp, aref = imp_aref(sol_params, -|error|, jac_qvel, error)
+        imp, aref = func_imp_aref(sol_params, -|error|, jac_qvel, error)
             aref = -damping * jac_qvel - stiffness * imp * error
         diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
     """
@@ -844,7 +844,7 @@ def kernel_manual_add_equality_constraints_bw(
                     invweight = invweight + dyn_info.dofs.invweight[I_d2]
 
                 sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
-                imp, damping, stiffness, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, error)
+                imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, error)
                 width = sol_params[4]
 
                 diag_raw = invweight * (1.0 - imp) / imp
@@ -908,7 +908,7 @@ def kernel_manual_add_equality_constraints_bw(
                 #       jac_qvel       += jac_axis * vel[i_d]
                 #   pos_error  = point1 - point2
                 #   error_norm = ||pos_error||
-                #   imp, aref = imp_aref(sol_params, -error_norm, jac_qvel, pos_error[i_axis])
+                #   imp, aref = func_imp_aref(sol_params, -error_norm, jac_qvel, pos_error[i_axis])
                 #       aref = -damping * jac_qvel - stiffness * imp * pos_error[i_axis]
                 #   stored aref[i_row] = aref - jdotv[i_axis], jdotv = jdotv1 - jdotv2 (func_equality_jdotv)
                 #   diag = max(invweight * (1 - imp) / imp, EPS); efc_D = 1/diag
@@ -941,7 +941,7 @@ def kernel_manual_add_equality_constraints_bw(
                 invweight = dyn_info.links.invweight[I_l1][0] + dyn_info.links.invweight[I_l2][0]
 
                 sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
-                imp, damping, stiffness, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -error_norm)
+                imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, -error_norm)
                 width = sol_params[4]
 
                 diag_raw = invweight * (1.0 - imp) / imp
@@ -1128,7 +1128,7 @@ def kernel_manual_add_equality_constraints_bw(
                 invweight_rot = dyn_info.links.invweight[I_l1][1] + dyn_info.links.invweight[I_l2][1]
 
                 sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
-                imp, damping, stiffness, d_imp_d_imp_x = gu.imp_aref_grad(sol_params, -error_norm)
+                imp, damping, stiffness, d_imp_d_imp_x = gu.func_imp_aref_grad(sol_params, -error_norm)
                 width = sol_params[4]
 
                 # Per-group diag/efc_D depend on invweight; same imp.

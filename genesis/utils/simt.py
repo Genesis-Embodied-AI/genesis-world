@@ -234,15 +234,15 @@ def qd_lane_slot_write(values: qd.template(), k: int, value, tid: int, block_dim
 
 
 @qd.func
-def qd_lane_slot_min(k: int, n_slots: int, n_slot_rows: qd.template(), block_dim: qd.template()):
+def qd_lane_slot_min(k: int, n_slots: int, n_chunks: qd.template(), block_dim: qd.template()):
     """Lowest of the slots the lanes of a block name, every lane of the block receiving it.
 
     Each lane names one of the slots it holds, or n_slots for none (see qd_lane_vector_get for the layout). The slots
-    are taken row by row, the lowest lane naming a slot of the lowest row holding the lowest slot, which a ballot of the
-    lanes finds where a min-reduction would take a shuffle per halving.
+    are taken chunk by chunk, the lowest lane naming a slot of the lowest chunk holding the lowest slot, which a ballot
+    of the lanes finds where a min-reduction would take a shuffle per halving.
     """
     k_min = n_slots
-    for i_chunk_ in qd.static(range(n_slot_rows)):
+    for i_chunk_ in qd.static(range(n_chunks)):
         lanes = qd_block_ballot(k < n_slots and k // block_dim == i_chunk_)
         if k_min == n_slots and lanes != 0:
             k_min = i_chunk_ * block_dim + qd.cast(qd.math.ffs(lanes), gs.qd_int) - 1
@@ -253,7 +253,7 @@ def qd_lane_slot_min(k: int, n_slots: int, n_slot_rows: qd.template(), block_dim
 def qd_lane_mask_pop_first(masks: qd.template(), n_slots: int, block_dim: qd.template()):
     """Lowest slot a mask of lane-spread slots holds, cleared from the mask in place.
 
-    Bit i of row r of the mask stands for slot r * block_dim + i, see qd_lane_vector_get for the layout. The slot is
+    Bit i of chunk r of the mask stands for slot r * block_dim + i, see qd_lane_vector_get for the layout. The slot is
     n_slots when the mask holds none.
     """
     k = n_slots
@@ -271,9 +271,9 @@ def qd_is_lane_slot_seen(values: qd.template(), n_values: int, value: int, tid: 
     The first n_values slots are searched. See qd_lane_vector_get for the layout. Every lane of the block must call it
     with the same arguments but tid.
     """
-    N_SLOTS = qd.static(values.n)
+    N_CHUNKS = qd.static(values.n)
     is_seen = False
-    for i_chunk_ in range(N_SLOTS):
+    for i_chunk_ in range(N_CHUNKS):
         if i_chunk_ * block_dim + tid < n_values and qd_lane_local_get(values, i_chunk_, block_dim) == value:
             is_seen = True
     if qd.static(block_dim > 1):
@@ -322,8 +322,8 @@ def qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value):
     Returns the minimum and whether this lane is the segment's tail, as qd_segmented_sum does.
     """
     is_head, is_tail = qd_segment_bounds(tid, i_slot, i_slot_prev, i_slot_next)
-    total = qd.simt.subgroup.segmented_reduce_min_tiled(value, is_head, 5)
-    return total, is_tail
+    value_min = qd.simt.subgroup.segmented_reduce_min_tiled(value, is_head, 5)
+    return value_min, is_tail
 
 
 @qd.func
@@ -345,9 +345,9 @@ def qd_segment_min(tid, i_slot, i_slot_prev, i_slot_next, i_slot_start, value, s
 
     See qd_segmented_min for the segments.
     """
-    total, is_tail = qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value)
+    value_min, is_tail = qd_segmented_min(tid, i_slot, i_slot_prev, i_slot_next, value)
     if is_tail:
-        sh_min[i_slot_start + i_slot] = qd.min(sh_min[i_slot_start + i_slot], total)
+        sh_min[i_slot_start + i_slot] = qd.min(sh_min[i_slot_start + i_slot], value_min)
 
 
 # The values summed exactly whatever the order of their terms, and the bins each of them is cut into (see ExactSums)

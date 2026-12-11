@@ -5345,7 +5345,9 @@ class JointEqualityHandler(RBC):
             qpos2_delta = gs.qd_float(0.0)
             if i_q2 >= 0:
                 qpos2_delta = rigid_info.qpos[i_q2, i_b] - rigid_info.qpos0[i_q2, i_b]
-            residual, deriv = gu.joint_equality_residual(qpos1_delta, qpos2_delta, equalities_info.eq_data[i_eq, i_b])
+            residual, deriv = gu.func_joint_equality_residual(
+                qpos1_delta, qpos2_delta, equalities_info.eq_data[i_eq, i_b]
+            )
             self.joint_equalities.constraints.jac_dof2[i_con] = -deriv
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -residual * dt_inv
 

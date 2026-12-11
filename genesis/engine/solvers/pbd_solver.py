@@ -26,9 +26,9 @@ from genesis.utils.data import ENVS, Config, ConfigItem, Data, DataItem, DataKin
 from genesis.utils.geom import (
     PARTICLES,
     SpatialHashGrid,
+    func_count_distinct_cells,
     func_hash_cell_to_slot,
-    func_hash_n_cells,
-    func_hash_pos_to_grid,
+    func_hash_pos_to_cell,
     func_hash_sort_particles,
     func_hash_wrap_cell,
     hash_grid_sizes,
@@ -807,14 +807,14 @@ def kernel_solve_collision(pbd_state: PBDState, pbd_info: PBDInfo):
             material_type_i = pbd_info.particles.material_type[i_p]
             if material_type_i != PBDSolver.MATERIAL.PARTICLE:
                 base = func_hash_wrap_cell(
-                    func_hash_pos_to_grid(pbd_state.particles_reordered.pos[i_p_, i_b], pbd_state.hash_grid) - 1,
+                    func_hash_pos_to_cell(pbd_state.particles_reordered.pos[i_p_, i_b], pbd_state.hash_grid) - 1,
                     pbd_state.hash_grid,
                 )
-                n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
+                n_cells = func_count_distinct_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    j_p_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
+                    j_p_start = pbd_state.hash_grid.slots_particle_start[i_s, i_b]
+                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slots_n_particles[i_s, i_b] + j_p_start):
                         j_p = pbd_state.hash_grid.particles_idx[j_p_, i_b]
                         is_liquid_pair = (
                             material_type_i == PBDSolver.MATERIAL.LIQUID
@@ -870,15 +870,15 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 pos_i = pbd_state.particles_reordered.pos[i_p_, i_b]
                 rho0_i = pbd_info.particles.rho0[i_p]
                 dist_scale = pbd_info.dist_scale[None]
-                base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
+                base = func_hash_wrap_cell(func_hash_pos_to_cell(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
                 sum_q_sq = gs.qd_float(0.0)
                 rho_i = gs.qd_float(0.0)
                 q_i = qd.Vector.zero(gs.qd_float, 3)
-                n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
+                n_cells = func_count_distinct_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    j_p_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
+                    j_p_start = pbd_state.hash_grid.slots_particle_start[i_s, i_b]
+                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slots_n_particles[i_s, i_b] + j_p_start):
                         j_p = pbd_state.hash_grid.particles_idx[j_p_, i_b]
                         offset_ij = pos_i - pbd_state.particles_reordered.pos[j_p_, i_b]
                         rho_i += func_poly6(offset_ij.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_p]
@@ -904,13 +904,13 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 dist_scale = pbd_info.dist_scale[None]
                 relaxation_i = pbd_info.particles.density_relaxation[i_p]
                 poly6_ref = func_poly6(pbd_info.S_CORR_DELTA_Q[None], pbd_info)
-                base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
+                base = func_hash_wrap_cell(func_hash_pos_to_cell(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
                 dpos_i = pbd_state.particles_reordered.dpos[i_p_, i_b]
-                n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
+                n_cells = func_count_distinct_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    j_p_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
+                    j_p_start = pbd_state.hash_grid.slots_particle_start[i_s, i_b]
+                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slots_n_particles[i_s, i_b] + j_p_start):
                         if i_p_ != j_p_:
                             offset_ij = pos_i - pbd_state.particles_reordered.pos[j_p_, i_b]
                             lam_sum = (
@@ -943,13 +943,13 @@ def kernel_solve_viscosity(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: q
                 pos_i = pbd_state.particles_reordered.pos[i_p_, i_b]
                 pos_delta_i = pos_i - pbd_state.particles_reordered.pos_prev[i_p_, i_b]
                 dist_scale = pbd_info.dist_scale[None]
-                base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
+                base = func_hash_wrap_cell(func_hash_pos_to_cell(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
                 xsph_sum = qd.Vector.zero(gs.qd_float, 3)
-                n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
+                n_cells = func_count_distinct_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
-                    j_p_start = pbd_state.hash_grid.slot_start[i_s, i_b]
-                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
+                    j_p_start = pbd_state.hash_grid.slots_particle_start[i_s, i_b]
+                    for j_p_ in range(j_p_start, pbd_state.hash_grid.slots_n_particles[i_s, i_b] + j_p_start):
                         pos_j = pbd_state.particles_reordered.pos[j_p_, i_b]
                         pos_delta_ji = (pos_j - pbd_state.particles_reordered.pos_prev[j_p_, i_b]) - pos_delta_i
                         xsph_sum += func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * pos_delta_ji
