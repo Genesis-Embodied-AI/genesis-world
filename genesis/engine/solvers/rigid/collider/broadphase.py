@@ -44,7 +44,7 @@ def func_is_link_pair_bound(
 
 
 @qd.func
-def func_check_links_collision_valid(
+def func_is_link_pair_collidable(
     i_la: int,
     i_lb: int,
     i_b: int,
@@ -54,7 +54,7 @@ def func_check_links_collision_valid(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Check whether the geoms of two links of a valid link pair may collide in an environment at this step.
+    """Return whether the geoms of two links of a valid link pair may collide in an environment at this step.
 
     The link pair is dropped when a dynamic weld or screw constraint holds the two links (see func_is_link_pair_bound),
     and with hibernation when both links stand still.
@@ -86,24 +86,24 @@ def func_collision_clear(
     The contact cache of the broad pairs of the last broad phase whose bounding boxes no longer overlap is cleared too.
     The narrow phase writes the cache of the broad pairs alone, so a pair holding a cached normal was a broad pair of
     the last broad phase. Clearing those that left the overlap makes a later re-contact cold, at a cost scaling with the
-    broad pair count instead of the valid pair count. Every chunk of an environment reads its broad pairs, so their
+    broad pair count instead of the valid pair count. Every split of an environment reads its broad pairs, so their
     count is reset by the link sweep that follows.
     """
     B = collider_state.n_contacts.shape[0]
     n_links = dyn_info.links.geom_start.shape[0]
     max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
-    # The pairs and links of an env are split over chunks so that the GPU cores are kept busy whatever the env count,
-    # as in func_narrowphase_contact_0, the first chunk clearing the contacts of the env
-    n_chunks = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
+    # The pairs and links of an env are shared out over splits so that the GPU cores are kept busy whatever the env
+    # count, as in func_narrowphase_contact_0, the first split clearing the contacts of the env
+    n_splits = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b, i_chunk_ in qd.ndrange(B, n_chunks):
-        if i_chunk_ == 0:
+    for i_b, i_split in qd.ndrange(B, n_splits):
+        if i_split == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-            for i_pair_ in range(i_chunk_ * n_pairs // n_chunks, (i_chunk_ + 1) * n_pairs // n_chunks):
+            for i_pair_ in range(i_split * n_pairs // n_splits, (i_split + 1) * n_pairs // n_splits):
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
                 i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
@@ -113,17 +113,17 @@ def func_collision_clear(
 
         # The box of a link is the box of the link frame moved with the link, which bounds its geoms since their pose
         # in the link is fixed. A link carrying no geom in an environment gets an empty box, which overlaps nothing.
-        for i_l in range(i_chunk_ * n_links // n_chunks, (i_chunk_ + 1) * n_links // n_chunks):
+        for i_l in range(i_split * n_links // n_splits, (i_split + 1) * n_links // n_splits):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
             aabb_max = qd.Vector([-qd.math.inf, -qd.math.inf, -qd.math.inf], dt=gs.qd_float)
             if dyn_info.links.geom_start[I_l] < dyn_info.links.geom_end[I_l]:
                 # The bounding box of a rotated box spans its moved center plus or minus its half sizes rotated by |R|
                 l_quat = dyn_state.links.quat[i_l, i_b]
-                aabb_center = 0.5 * (collider_info.links_aabb0_max[i_l] + collider_info.links_aabb0_min[i_l])
-                aabb_half_size = 0.5 * (collider_info.links_aabb0_max[i_l] - collider_info.links_aabb0_min[i_l])
-                center = gu.qd_transform_by_trans_quat(aabb_center, dyn_state.links.pos[i_l, i_b], l_quat)
-                half_size = qd.abs(gu.qd_quat_to_R(l_quat, rigid_info.EPS[None])) @ aabb_half_size
+                aabb0_center = 0.5 * (collider_info.links_aabb0_max[i_l] + collider_info.links_aabb0_min[i_l])
+                aabb0_half_size = 0.5 * (collider_info.links_aabb0_max[i_l] - collider_info.links_aabb0_min[i_l])
+                center = gu.qd_transform_by_trans_quat(aabb0_center, dyn_state.links.pos[i_l, i_b], l_quat)
+                half_size = qd.abs(gu.qd_quat_to_R(l_quat, rigid_info.EPS[None])) @ aabb0_half_size
                 aabb_min = center - half_size
                 aabb_max = center + half_size
             collider_state.links_aabb_min[i_l, i_b] = aabb_min
@@ -151,7 +151,7 @@ def func_add_broad_link_pair(
             or (collider_state.links_aabb_min[i_la, i_b] >= collider_state.links_aabb_max[i_lb, i_b]).any()
         )
         if is_link_aabbs_overlapping:
-            if func_check_links_collision_valid(
+            if func_is_link_pair_collidable(
                 i_la, i_lb, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
             ):
                 # The list holds every valid link pair, so it cannot overflow

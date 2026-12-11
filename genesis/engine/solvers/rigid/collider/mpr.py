@@ -23,8 +23,8 @@ class MPRState(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
     """The scratch of the Minkowski portal refinement (MPR) of each worker: its simplex and the status of its portal."""
 
     simplex_support: MPRSimplexSupport
-    # The PORTAL_STATUS of the contact depth in simplex_support[1..3], zero without a portal. A VALID portal seeds the
-    # perturbation reconstruction and the EPA, an INVALID one forces a GJK refinement.
+    # The PORTAL_STATUS of the contact depth in simplex_support[1..3], NONE without a portal (see PORTAL_STATUS in
+    # constants.py)
     portal_status: qd.Tensor = field(int)
 
 
@@ -161,7 +161,7 @@ def func_mpr_portal_dir(i_wk: int, mpr_state: MPRState):
 
 
 @qd.func
-def func_mpr_portal_encapsules_origin(i_wk: int, direction: qd.types.vector(3), mpr_state: MPRState):
+def func_is_mpr_portal_enclosing_origin(i_wk: int, direction: qd.types.vector(3), mpr_state: MPRState):
     # Pure sign test: at the boundary both outcomes are equally valid and the result is value-continuous, so any
     # epsilon would only shift the decision without protecting anything.
     dot = mpr_state.simplex_support.v[1, i_wk].dot(direction)
@@ -169,8 +169,8 @@ def func_mpr_portal_encapsules_origin(i_wk: int, direction: qd.types.vector(3), 
 
 
 @qd.func
-def func_mpr_portal_can_encapsule_origin(v: qd.types.vector(3), direction: qd.types.vector(3)):
-    # Pure sign test (see func_mpr_portal_encapsules_origin).
+def func_is_mpr_origin_reachable(v: qd.types.vector(3), direction: qd.types.vector(3)):
+    # Pure sign test (see func_is_mpr_portal_enclosing_origin).
     dot = v.dot(direction)
     return dot > 0.0
 
@@ -488,7 +488,7 @@ def func_mpr_contact_from_centers(
         ccd_tol = mpr_info.CCD_TOLERANCE[None] * func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
 
     is_col = False
-    pos = gs.qd_vec3([0.0, 0.0, 0.0])
+    contact_pos = gs.qd_vec3([0.0, 0.0, 0.0])
     normal = gs.qd_vec3([0.0, 0.0, 0.0])
     penetration = gs.qd_float(0.0)
 
@@ -505,8 +505,8 @@ def func_mpr_contact_from_centers(
     stage = MPR_STAGE.PORTAL_VERTEX_1
     direction = qd.Vector.zero(gs.qd_float, 3)
     i_axis = 0
-    best_extent = gs.qd_float(0.0)
-    best_dir = qd.Vector.zero(gs.qd_float, 3)
+    extent_best = gs.qd_float(0.0)
+    direction_best = qd.Vector.zero(gs.qd_float, 3)
     if (qd.abs(mpr_state.simplex_support.v[0, i_wk]) < ccd_tol).all():
         stage = MPR_STAGE.AXIS_PROBE
     else:
@@ -524,7 +524,7 @@ def func_mpr_contact_from_centers(
         elif stage == MPR_STAGE.REFINE or stage == MPR_STAGE.PENETRATION:
             direction = func_mpr_portal_dir(i_wk, mpr_state)
             if stage == MPR_STAGE.REFINE:
-                if func_mpr_portal_encapsules_origin(i_wk, direction, mpr_state):
+                if func_is_mpr_portal_enclosing_origin(i_wk, direction, mpr_state):
                     stage = MPR_STAGE.PENETRATION
 
         v, v_a, v_b = func_compute_support(
@@ -545,12 +545,12 @@ def func_mpr_contact_from_centers(
 
         if stage == MPR_STAGE.AXIS_PROBE:
             extent = v.dot(direction)
-            if i_axis == 0 or extent > best_extent:
-                best_extent = extent
-                best_dir = direction
+            if i_axis == 0 or extent > extent_best:
+                extent_best = extent
+                direction_best = direction
             i_axis += 1
             if i_axis == 3:
-                mpr_state.simplex_support.v[0, i_wk] = best_dir * (10.0 * ccd_tol)
+                mpr_state.simplex_support.v[0, i_wk] = direction_best * (10.0 * ccd_tol)
                 direction = -mpr_state.simplex_support.v[0, i_wk].normalized()
                 stage = MPR_STAGE.PORTAL_VERTEX_1
         elif stage == MPR_STAGE.PORTAL_VERTEX_1:
@@ -657,7 +657,7 @@ def func_mpr_contact_from_centers(
 
             is_portal_expanded = False
             if stage == MPR_STAGE.REFINE:
-                if not func_mpr_portal_can_encapsule_origin(v, direction) or is_tolerance_reached:
+                if not func_is_mpr_origin_reachable(v, direction) or is_tolerance_reached:
                     support_type = MPR_SUPPORT_TYPE.NONE
                     stage = MPR_STAGE.DONE
                 else:
@@ -709,7 +709,7 @@ def func_mpr_contact_from_centers(
                 else:
                     mpr_state.portal_status[i_wk] = PORTAL_STATUS.APPROXIMATE
 
-                pos = func_mpr_find_pos(i_wk, mpr_state, mpr_info, rigid_config)
+                contact_pos = func_mpr_find_pos(i_wk, mpr_state, mpr_info, rigid_config)
                 is_col = True
                 stage = MPR_STAGE.DONE
             else:
@@ -729,10 +729,10 @@ def func_mpr_contact_from_centers(
                 mpr_state.simplex_support.v[i_s, i_wk] = v
 
     if support_type == MPR_SUPPORT_TYPE.VERTEX:
-        is_col, normal, penetration, pos = func_mpr_find_penetr_touch(i_wk, mpr_state)
+        is_col, normal, penetration, contact_pos = func_mpr_find_penetr_touch(i_wk, mpr_state)
     elif support_type == MPR_SUPPORT_TYPE.EDGE:
-        is_col, normal, penetration, pos = func_mpr_find_penetr_segment(i_wk, mpr_state)
-    return is_col, normal, penetration, pos
+        is_col, normal, penetration, contact_pos = func_mpr_find_penetr_segment(i_wk, mpr_state)
+    return is_col, normal, penetration, contact_pos
 
 
 @qd.func

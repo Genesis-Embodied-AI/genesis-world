@@ -77,9 +77,9 @@ def func_sphere_box_contact(
             normal_local = diff_local / dist
             penetration = sphere_radius - dist
         else:
-            # Sphere center inside the box. Its gap to the nearest face on axis i is half_size[i] - |center_local[i]|.
-            # The smallest of those three gaps picks the contact axis, with the normal sign determined by which side
-            # the sphere center is on.
+            # Sphere center inside the box. Its gap to the nearest face on axis i is
+            # box_half_size[i] - |center_local[i]|. The smallest of those three gaps picks the contact axis, with the
+            # normal sign determined by which side the sphere center is on.
             gaps = box_half_size - qd.abs(center_local)
             sign_x = gs.qd_float(1.0) if center_local[0] >= 0.0 else gs.qd_float(-1.0)
             sign_y = gs.qd_float(1.0) if center_local[1] >= 0.0 else gs.qd_float(-1.0)
@@ -185,7 +185,7 @@ def func_box_box_contact(
     i_ga: int,
     i_gb: int,
     i_b: int,
-    i_pair: int,
+    i_pair_: int,
     dyn_state: DynState,
     collider_state: ColliderState,
     dyn_info: DynInfo,
@@ -267,15 +267,16 @@ def func_box_box_contact(
         x = R_ba[j, 0]
         y = R_ba[j, 1]
         z = R_ba[j, 2]
+        axis_cross = qd.Vector.zero(gs.qd_float, 3)
         if i == 0:
-            axis = qd.Vector([0.0, -z, +y], dt=gs.qd_float)
+            axis_cross = qd.Vector([0.0, -z, +y], dt=gs.qd_float)
         elif i == 1:
-            axis = qd.Vector([+z, 0.0, -x], dt=gs.qd_float)
+            axis_cross = qd.Vector([+z, 0.0, -x], dt=gs.qd_float)
         else:
-            axis = qd.Vector([-y, +x, 0.0], dt=gs.qd_float)
+            axis_cross = qd.Vector([-y, +x, 0.0], dt=gs.qd_float)
 
-        axis_norm = axis.norm()
-        axis = axis / axis_norm
+        axis_norm = axis_cross.norm()
+        axis = axis_cross / axis_norm
         if axis_norm >= EPS:
             offset = pos_ab.dot(axis)
 
@@ -388,8 +389,8 @@ def func_box_box_contact(
             x_max = half_ref[0]
             y_max = half_ref[1]
             z_max = half_ref[2]
-            pos_inc[2] = pos_inc[2] - z_max
             corner_deep = pos_inc
+            corner_deep[2] = pos_inc[2] - z_max
 
             corner_signs = 0
 
@@ -401,44 +402,50 @@ def func_box_box_contact(
                 corner_deep = corner_deep + R_inc_T[i, :] * half_inc[i] * (1 if (corner_signs & (1 << i)) else -1)
 
             n_pts, n_lines = 0, 0
-            collider_state.box_pts[n_pts, i_b] = corner_deep
+            collider_state.box_inc_face[n_pts, i_b] = corner_deep
             n_pts = n_pts + 1
 
             for i in qd.static(range(3)):
                 if qd.abs(R_inc[2, i]) < 0.5:
-                    collider_state.box_pts[n_pts, i_b] = (
+                    collider_state.box_inc_face[n_pts, i_b] = (
                         R_inc_T[i, :] * half_inc[i] * (-2 if (corner_signs & (1 << i)) else 2)
                     )
                     n_pts = n_pts + 1
 
-            collider_state.box_pts[3, i_b] = collider_state.box_pts[0, i_b] + collider_state.box_pts[1, i_b]
-            collider_state.box_pts[4, i_b] = collider_state.box_pts[0, i_b] + collider_state.box_pts[2, i_b]
-            collider_state.box_pts[5, i_b] = collider_state.box_pts[3, i_b] + collider_state.box_pts[2, i_b]
+            collider_state.box_inc_face[3, i_b] = (
+                collider_state.box_inc_face[0, i_b] + collider_state.box_inc_face[1, i_b]
+            )
+            collider_state.box_inc_face[4, i_b] = (
+                collider_state.box_inc_face[0, i_b] + collider_state.box_inc_face[2, i_b]
+            )
+            collider_state.box_inc_face[5, i_b] = (
+                collider_state.box_inc_face[3, i_b] + collider_state.box_inc_face[2, i_b]
+            )
 
             if n_pts > 1:
-                collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[0, i_b]
-                collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[1, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[0, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[1, i_b]
                 n_lines = n_lines + 1
 
             if n_pts > 2:
-                collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[0, i_b]
-                collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[2, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[0, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[2, i_b]
                 n_lines = n_lines + 1
 
-                collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[3, i_b]
-                collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[2, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[3, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[2, i_b]
                 n_lines = n_lines + 1
 
-                collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[4, i_b]
-                collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[1, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[4, i_b]
+                collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[1, i_b]
                 n_lines = n_lines + 1
 
             for i_line in range(n_lines):
                 for i in qd.static(range(2)):
-                    origin_x = collider_state.box_lines[i_line, i_b][0 + i]
-                    dx = collider_state.box_lines[i_line, i_b][3 + i]
-                    origin_y = collider_state.box_lines[i_line, i_b][1 - i]
-                    dy = collider_state.box_lines[i_line, i_b][4 - i]
+                    origin_x = collider_state.box_inc_edges[i_line, i_b][0 + i]
+                    dx = collider_state.box_inc_edges[i_line, i_b][3 + i]
+                    origin_y = collider_state.box_inc_edges[i_line, i_b][1 - i]
+                    dy = collider_state.box_inc_edges[i_line, i_b][4 - i]
                     if qd.abs(dx) > EPS:
                         for i_bound in qd.static(range(2)):
                             sign = 2 * i_bound - 1
@@ -448,14 +455,14 @@ def func_box_box_contact(
                                 y = origin_y + dy * t
                                 if qd.abs(y) <= half_ref[1 - i]:
                                     collider_state.box_points[n_points, i_b] = (
-                                        collider_state.box_lines[i_line, i_b][0:3]
-                                        + collider_state.box_lines[i_line, i_b][3:6] * t
+                                        collider_state.box_inc_edges[i_line, i_b][0:3]
+                                        + collider_state.box_inc_edges[i_line, i_b][3:6] * t
                                     )
                                     n_points = n_points + 1
-            x1 = collider_state.box_pts[1, i_b][0]
-            x2 = collider_state.box_pts[2, i_b][0]
-            y1 = collider_state.box_pts[1, i_b][1]
-            y2 = collider_state.box_pts[2, i_b][1]
+            x1 = collider_state.box_inc_face[1, i_b][0]
+            x2 = collider_state.box_inc_face[2, i_b][0]
+            y1 = collider_state.box_inc_face[1, i_b][1]
+            y2 = collider_state.box_inc_face[2, i_b][1]
             det = x1 * y2 - x2 * y1
 
             if n_pts > 2:
@@ -463,8 +470,8 @@ def func_box_box_contact(
                     corner_x = x_max if (i_corner // 2) else -x_max
                     corner_y = y_max if (i_corner % 2) else -y_max
 
-                    x = corner_x - collider_state.box_pts[0, i_b][0]
-                    y = corner_y - collider_state.box_pts[0, i_b][1]
+                    x = corner_x - collider_state.box_inc_face[0, i_b][0]
+                    y = corner_y - collider_state.box_inc_face[0, i_b][1]
 
                     t = (x * y2 - y * x2) / det
                     s = (y * x1 - x * y1) / det
@@ -474,9 +481,9 @@ def func_box_box_contact(
                             [
                                 corner_x,
                                 corner_y,
-                                collider_state.box_pts[0, i_b][2]
-                                + t * collider_state.box_pts[1, i_b][2]
-                                + s * collider_state.box_pts[2, i_b][2],
+                                collider_state.box_inc_face[0, i_b][2]
+                                + t * collider_state.box_inc_face[1, i_b][2]
+                                + s * collider_state.box_inc_face[2, i_b][2],
                             ]
                         )
                         n_points = n_points + 1
@@ -484,19 +491,19 @@ def func_box_box_contact(
             # The deepest corner of the incident box is the sole candidate of a vertex lying on the face. Otherwise a
             # corner is a patch vertex only inside the reference face, as exactly aligned faces tie all their corners.
             for i_corner in range(1 << (n_pts - 1)):
-                corner = collider_state.box_pts[0 if i_corner == 0 else i_corner + 2, i_b]
+                corner = collider_state.box_inc_face[0 if i_corner == 0 else i_corner + 2, i_b]
                 if n_pts == 1 or not (
                     corner[0] <= -x_max or corner[0] >= x_max or corner[1] <= -y_max or corner[1] >= y_max
                 ):
                     collider_state.box_points[n_points, i_b] = corner
                     n_points = n_points + 1
-            n_points_found = n_points
+            n_points_before = n_points
             n_points = 0
 
-            for i_point in range(n_points_found):
+            for i_point in range(n_points_before):
                 if collider_state.box_points[i_point, i_b][2] <= margin:
                     collider_state.box_points[n_points, i_b] = collider_state.box_points[i_point, i_b]
-                    collider_state.box_depth[n_points, i_b] = collider_state.box_points[n_points, i_b][2]
+                    collider_state.box_dist[n_points, i_b] = collider_state.box_points[n_points, i_b][2]
                     collider_state.box_points[n_points, i_b][2] = collider_state.box_points[n_points, i_b][2] * 0.5
                     n_points = n_points + 1
             R_face = (R_b if is_ref_b else R_a) @ R_face_box.transpose()
@@ -507,7 +514,7 @@ def func_box_box_contact(
             i_c_start = collider_state.n_contacts[i_b]
             for i_point in range(n_points):
                 if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
-                    dist = collider_state.box_depth[i_point, i_b]
+                    dist = collider_state.box_dist[i_point, i_b]
                     collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + z_max
                     contact_pos = pos_face + R_face @ collider_state.box_points[i_point, i_b]
 
@@ -523,7 +530,7 @@ def func_box_box_contact(
                             i_ga,
                             i_gb,
                             i_b,
-                            i_pair,
+                            i_pair_,
                             -normal_ab,
                             contact_pos,
                             -dist,
@@ -607,9 +614,10 @@ def func_box_box_contact(
             R_inc_T = R_inc.transpose()
 
             x_max, y_max, z_max = half_ref[0], half_ref[1], half_ref[2]
-            pos_inc[2] = pos_inc[2] - z_max
+            pos_inc_face = pos_inc
+            pos_inc_face[2] = pos_inc[2] - z_max
 
-            collider_state.box_points[0, i_b] = pos_inc
+            collider_state.box_points[0, i_b] = pos_inc_face
 
             collider_state.box_points[0, i_b] = collider_state.box_points[0, i_b] + R_inc_T[j_axis1, :] * half_b[
                 j_axis1
@@ -623,7 +631,7 @@ def func_box_box_contact(
 
             collider_state.box_points[1, i_b] = collider_state.box_points[1, i_b] - R_inc_T[j_axis, :] * half_b[j_axis]
 
-            collider_state.box_points[2, i_b] = pos_inc
+            collider_state.box_points[2, i_b] = pos_inc_face
             collider_state.box_points[2, i_b] = collider_state.box_points[2, i_b] + R_inc_T[j_axis1, :] * half_b[
                 j_axis1
             ] * (-1 if (edge_signs_b & (1 << j_axis1)) else 1)
@@ -636,9 +644,13 @@ def func_box_box_contact(
 
             collider_state.box_points[3, i_b] = collider_state.box_points[3, i_b] - R_inc_T[j_axis, :] * half_b[j_axis]
 
-            collider_state.box_axi[0, i_b] = collider_state.box_points[0, i_b]
-            collider_state.box_axi[1, i_b] = collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
-            collider_state.box_axi[2, i_b] = collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
+            collider_state.box_inc_face_unproj[0, i_b] = collider_state.box_points[0, i_b]
+            collider_state.box_inc_face_unproj[1, i_b] = (
+                collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
+            )
+            collider_state.box_inc_face_unproj[2, i_b] = (
+                collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
+            )
 
             if qd.abs(normal[2]) < EPS:
                 is_return = True
@@ -647,59 +659,63 @@ def func_box_box_contact(
 
                 for i_corner in qd.static(range(4)):
                     t = -collider_state.box_points[i_corner, i_b][2] / normal[2]
-                    collider_state.box_pu[i_corner, i_b] = collider_state.box_points[i_corner, i_b]
+                    collider_state.box_inc_corners_unproj[i_corner, i_b] = collider_state.box_points[i_corner, i_b]
                     collider_state.box_points[i_corner, i_b] = collider_state.box_points[i_corner, i_b] + t * normal
 
-                    collider_state.box_ppts2[i_corner, 0, i_b] = collider_state.box_points[i_corner, i_b][0]
-                    collider_state.box_ppts2[i_corner, 1, i_b] = collider_state.box_points[i_corner, i_b][1]
-                collider_state.box_pts[0, i_b] = collider_state.box_points[0, i_b]
-                collider_state.box_pts[1, i_b] = collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
-                collider_state.box_pts[2, i_b] = collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
+                    collider_state.box_inc_corners_xy[i_corner, 0, i_b] = collider_state.box_points[i_corner, i_b][0]
+                    collider_state.box_inc_corners_xy[i_corner, 1, i_b] = collider_state.box_points[i_corner, i_b][1]
+                collider_state.box_inc_face[0, i_b] = collider_state.box_points[0, i_b]
+                collider_state.box_inc_face[1, i_b] = (
+                    collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
+                )
+                collider_state.box_inc_face[2, i_b] = (
+                    collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
+                )
 
                 n_pts = 3
                 n_lines = 0
                 n_points = 0
 
                 if n_pts > 1:
-                    collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[0, i_b]
-                    collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[1, i_b]
-                    collider_state.box_linesu[n_lines, i_b][0:3] = collider_state.box_axi[0, i_b]
-                    collider_state.box_linesu[n_lines, i_b][3:6] = collider_state.box_axi[1, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[0, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[1, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][0:3] = collider_state.box_inc_face_unproj[0, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][3:6] = collider_state.box_inc_face_unproj[1, i_b]
                     n_lines = n_lines + 1
 
                 if n_pts > 2:
-                    collider_state.box_lines[n_lines, i_b][0:3] = collider_state.box_pts[0, i_b]
-                    collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[2, i_b]
-                    collider_state.box_linesu[n_lines, i_b][0:3] = collider_state.box_axi[0, i_b]
-                    collider_state.box_linesu[n_lines, i_b][3:6] = collider_state.box_axi[2, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][0:3] = collider_state.box_inc_face[0, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[2, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][0:3] = collider_state.box_inc_face_unproj[0, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][3:6] = collider_state.box_inc_face_unproj[2, i_b]
                     n_lines = n_lines + 1
 
-                    collider_state.box_lines[n_lines, i_b][0:3] = (
-                        collider_state.box_pts[0, i_b] + collider_state.box_pts[1, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][0:3] = (
+                        collider_state.box_inc_face[0, i_b] + collider_state.box_inc_face[1, i_b]
                     )
-                    collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[2, i_b]
-                    collider_state.box_linesu[n_lines, i_b][0:3] = (
-                        collider_state.box_axi[0, i_b] + collider_state.box_axi[1, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[2, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][0:3] = (
+                        collider_state.box_inc_face_unproj[0, i_b] + collider_state.box_inc_face_unproj[1, i_b]
                     )
-                    collider_state.box_linesu[n_lines, i_b][3:6] = collider_state.box_axi[2, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][3:6] = collider_state.box_inc_face_unproj[2, i_b]
                     n_lines = n_lines + 1
 
-                    collider_state.box_lines[n_lines, i_b][0:3] = (
-                        collider_state.box_pts[0, i_b] + collider_state.box_pts[2, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][0:3] = (
+                        collider_state.box_inc_face[0, i_b] + collider_state.box_inc_face[2, i_b]
                     )
-                    collider_state.box_lines[n_lines, i_b][3:6] = collider_state.box_pts[1, i_b]
-                    collider_state.box_linesu[n_lines, i_b][0:3] = (
-                        collider_state.box_axi[0, i_b] + collider_state.box_axi[2, i_b]
+                    collider_state.box_inc_edges[n_lines, i_b][3:6] = collider_state.box_inc_face[1, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][0:3] = (
+                        collider_state.box_inc_face_unproj[0, i_b] + collider_state.box_inc_face_unproj[2, i_b]
                     )
-                    collider_state.box_linesu[n_lines, i_b][3:6] = collider_state.box_axi[1, i_b]
+                    collider_state.box_inc_edges_unproj[n_lines, i_b][3:6] = collider_state.box_inc_face_unproj[1, i_b]
                     n_lines = n_lines + 1
 
                 for i_line in range(n_lines):
                     for i in qd.static(range(2)):
-                        origin_x = collider_state.box_lines[i_line, i_b][i]
-                        dx = collider_state.box_lines[i_line, i_b][i + 3]
-                        origin_y = collider_state.box_lines[i_line, i_b][1 - i]
-                        dy = collider_state.box_lines[i_line, i_b][4 - i]
+                        origin_x = collider_state.box_inc_edges[i_line, i_b][i]
+                        dx = collider_state.box_inc_edges[i_line, i_b][i + 3]
+                        origin_y = collider_state.box_inc_edges[i_line, i_b][1 - i]
+                        dy = collider_state.box_inc_edges[i_line, i_b][4 - i]
 
                         if qd.abs(dx) > EPS:
                             for i_bound in qd.static(range(2)):
@@ -710,15 +726,15 @@ def func_box_box_contact(
                                     y = origin_y + dy * t
                                     if (qd.abs(y) <= half_ref[1 - i]) and (
                                         (
-                                            collider_state.box_linesu[i_line, i_b][2]
-                                            + collider_state.box_linesu[i_line, i_b][5] * t
+                                            collider_state.box_inc_edges_unproj[i_line, i_b][2]
+                                            + collider_state.box_inc_edges_unproj[i_line, i_b][5] * t
                                         )
                                         * normal_z_inv
                                         <= margin
                                     ):
                                         collider_state.box_points[n_points, i_b] = (
-                                            collider_state.box_linesu[i_line, i_b][0:3] * 0.5
-                                            + t * 0.5 * collider_state.box_linesu[i_line, i_b][3:6]
+                                            collider_state.box_inc_edges_unproj[i_line, i_b][0:3] * 0.5
+                                            + t * 0.5 * collider_state.box_inc_edges_unproj[i_line, i_b][3:6]
                                         )
                                         collider_state.box_points[n_points, i_b][i] = (
                                             collider_state.box_points[n_points, i_b][i] + 0.5 * x
@@ -726,7 +742,7 @@ def func_box_box_contact(
                                         collider_state.box_points[n_points, i_b][1 - i] = (
                                             collider_state.box_points[n_points, i_b][1 - i] + 0.5 * y
                                         )
-                                        collider_state.box_depth[n_points, i_b] = (
+                                        collider_state.box_dist[n_points, i_b] = (
                                             collider_state.box_points[n_points, i_b][2] * normal_z_inv * 2
                                         )
                                         n_points = n_points + 1
@@ -734,45 +750,45 @@ def func_box_box_contact(
                 # The corners of the reference face inside the projected incident face, then the corners of the incident
                 # face projected inside the reference face, complete the patch. Either lies on its own face, with its
                 # depth along the contact normal.
-                x1 = collider_state.box_pts[1, i_b][0]
-                x2 = collider_state.box_pts[2, i_b][0]
-                y1 = collider_state.box_pts[1, i_b][1]
-                y2 = collider_state.box_pts[2, i_b][1]
+                x1 = collider_state.box_inc_face[1, i_b][0]
+                x2 = collider_state.box_inc_face[2, i_b][0]
+                y1 = collider_state.box_inc_face[1, i_b][1]
+                y2 = collider_state.box_inc_face[2, i_b][1]
                 det = x1 * y2 - x2 * y1
 
                 for i_corner in range(4):
                     corner_x = x_max if (i_corner // 2) else -x_max
                     corner_y = y_max if (i_corner % 2) else -y_max
 
-                    x = corner_x - collider_state.box_pts[0, i_b][0]
-                    y = corner_y - collider_state.box_pts[0, i_b][1]
+                    x = corner_x - collider_state.box_inc_face[0, i_b][0]
+                    y = corner_y - collider_state.box_inc_face[0, i_b][1]
 
                     t = (x * y2 - y * x2) / det
                     s = (y * x1 - x * y1) / det
 
                     if 0 <= t and t <= 1 and 0 <= s and s <= 1:
                         point_inc = (
-                            collider_state.box_pu[0, i_b] * (1 - t - s)
-                            + collider_state.box_pu[1, i_b] * t
-                            + collider_state.box_pu[2, i_b] * s
+                            collider_state.box_inc_corners_unproj[0, i_b] * (1 - t - s)
+                            + collider_state.box_inc_corners_unproj[1, i_b] * t
+                            + collider_state.box_inc_corners_unproj[2, i_b] * s
                         )
                         if point_inc[2] <= margin:
                             corner = qd.Vector([corner_x, corner_y, 0.0], dt=gs.qd_float)
                             collider_state.box_points[n_points, i_b] = 0.5 * (corner + point_inc)
-                            collider_state.box_depth[n_points, i_b] = -(corner - point_inc).norm()
+                            collider_state.box_dist[n_points, i_b] = -(corner - point_inc).norm()
                             n_points = n_points + 1
 
                 for i_corner in range(4):
-                    x, y = collider_state.box_ppts2[i_corner, 0, i_b], collider_state.box_ppts2[i_corner, 1, i_b]
+                    x, y = (
+                        collider_state.box_inc_corners_xy[i_corner, 0, i_b],
+                        collider_state.box_inc_corners_xy[i_corner, 1, i_b],
+                    )
                     if -x_max <= x and x <= x_max and -y_max <= y and y <= y_max:
-                        if collider_state.box_pu[i_corner, i_b][2] <= margin:
+                        corner_unproj = collider_state.box_inc_corners_unproj[i_corner, i_b]
+                        if corner_unproj[2] <= margin:
                             point_proj = qd.Vector([x, y, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n_points, i_b] = 0.5 * (
-                                point_proj + collider_state.box_pu[i_corner, i_b]
-                            )
-                            collider_state.box_depth[n_points, i_b] = collider_state.box_pu[i_corner, i_b][2] / qd.abs(
-                                normal[2]
-                            )
+                            collider_state.box_points[n_points, i_b] = 0.5 * (point_proj + corner_unproj)
+                            collider_state.box_dist[n_points, i_b] = corner_unproj[2] / qd.abs(normal[2])
                             n_points = n_points + 1
 
                 R_face = R_a @ R_face_box.transpose()
@@ -783,7 +799,7 @@ def func_box_box_contact(
                 i_c_start = collider_state.n_contacts[i_b]
                 for i_point in range(n_points):
                     if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
-                        dist = collider_state.box_depth[i_point, i_b]
+                        dist = collider_state.box_dist[i_point, i_b]
                         collider_state.box_points[i_point, i_b][2] = collider_state.box_points[i_point, i_b][2] + z_max
                         contact_pos = pos_a + (R_face @ collider_state.box_points[i_point, i_b])
 
@@ -799,7 +815,7 @@ def func_box_box_contact(
                                 i_ga,
                                 i_gb,
                                 i_b,
-                                i_pair,
+                                i_pair_,
                                 -normal_ab,
                                 contact_pos,
                                 -dist,

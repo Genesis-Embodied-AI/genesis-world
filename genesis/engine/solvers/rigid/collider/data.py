@@ -156,14 +156,16 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     n_broad_link_pairs: qd.Tensor = field(int, shape=(ENVS,))
     broad_link_pairs_idx: qd.Tensor = field(int, shape=(VALID_LINK_PAIRS, ENVS))
     n_broad_pairs: qd.Tensor = field(int, shape=(ENVS,))
-    box_depth: qd.Tensor = field(float, shape=(CONTACTS_PER_NONCONVEX_PAIR, ENVS), labels=BOX_BOX)
+    # The box-box detection: the patch points with their signed distances to the reference face, and the face, edges
+    # and corners of the incident box in the frame of the reference face, after and before their projection onto it
+    box_dist: qd.Tensor = field(float, shape=(CONTACTS_PER_NONCONVEX_PAIR, ENVS), labels=BOX_BOX)
     box_points: qd.Tensor = field((float, 3), shape=(CONTACTS_PER_NONCONVEX_PAIR, ENVS), labels=BOX_BOX)
-    box_pts: qd.Tensor = field((float, 3), shape=(6, ENVS), labels=BOX_BOX)
-    box_lines: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
-    box_linesu: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
-    box_axi: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
-    box_ppts2: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
-    box_pu: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
+    box_inc_face: qd.Tensor = field((float, 3), shape=(6, ENVS), labels=BOX_BOX)
+    box_inc_edges: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
+    box_inc_edges_unproj: qd.Tensor = field((float, 6), shape=(4, ENVS), labels=BOX_BOX)
+    box_inc_face_unproj: qd.Tensor = field((float, 3), shape=(3, ENVS), labels=BOX_BOX)
+    box_inc_corners_xy: qd.Tensor = field(float, shape=(4, 2, ENVS), labels=BOX_BOX)
+    box_inc_corners_unproj: qd.Tensor = field((float, 3), shape=(4, ENVS), labels=BOX_BOX)
     # The obliquely truncated prism under the triangle every thread of the terrain pass tests, a core sample of the
     # terrain from 1 m below its lowest sample up to the triangle: its three bottom corners first, then the three top
     # corners above them. The pass reads its thread count from its shape.
