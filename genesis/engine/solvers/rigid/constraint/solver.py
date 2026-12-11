@@ -57,8 +57,8 @@ def cholesky_packed_tile_shape(max_dofs):
     """
     tile_size = cholesky_tile_size_for(max_dofs)
     n_blocks = (max_dofs + tile_size - 1) // tile_size
-    tile_dim = min(tile_size, max_dofs)
-    return int(n_blocks * (n_blocks + 1) // 2 * tile_dim), int(tile_dim + 1)
+    n_rows = min(tile_size, max_dofs)
+    return int(n_blocks * (n_blocks + 1) // 2 * n_rows), int(n_rows + 1)
 
 
 def island_tile_caps(cap_first, cap_last):
@@ -321,10 +321,10 @@ class ConstraintSolver:
             return
 
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            kernel_reset = kernel_masked_constraint_solver_reset
+            reset_fn = kernel_masked_constraint_solver_reset
         else:
-            envs_idx, kernel_reset = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
-        kernel_reset(envs_idx, self.constraint_state, self._solver.rigid_config)
+            envs_idx, reset_fn = self._solver.sim.sanitize_envs_idx(envs_idx), kernel_constraint_solver_reset
+        reset_fn(envs_idx, self.constraint_state, self._solver.rigid_config)
 
     def clear(self, envs_idx=None):
         """Remove the constraints of the environments 'envs_idx' (None for all of them), their warm start aside."""
@@ -335,26 +335,26 @@ class ConstraintSolver:
             n_rows_frictionloss = qd_to_torch(self.constraint_state.n_rows_frictionloss, copy=False)
             n_rows_cone = qd_to_torch(self.constraint_state.n_rows_cone, copy=False)
             qd_n_equalities = qd_to_torch(self.constraint_state.qd_n_equalities, copy=False)
-            n_equalities = self._solver.n_equalities
+            n_eq = self._solver.n_equalities
             if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
                 n_rows.masked_fill_(envs_idx, 0)
                 n_rows_equality.masked_fill_(envs_idx, 0)
                 n_rows_frictionloss.masked_fill_(envs_idx, 0)
                 n_rows_cone.masked_fill_(envs_idx, 0)
-                qd_n_equalities.masked_fill_(envs_idx, n_equalities)
+                qd_n_equalities.masked_fill_(envs_idx, n_eq)
             elif isinstance(envs_idx, torch.Tensor):
                 n_rows.scatter_(0, envs_idx, 0)
                 n_rows_equality.scatter_(0, envs_idx, 0)
                 n_rows_frictionloss.scatter_(0, envs_idx, 0)
                 n_rows_cone.scatter_(0, envs_idx, 0)
-                qd_n_equalities.scatter_(0, envs_idx, n_equalities)
+                qd_n_equalities.scatter_(0, envs_idx, n_eq)
             else:
-                envs_mask = indices_to_mask(envs_idx)
-                assign_indexed_tensor(n_rows, envs_mask, 0)
-                assign_indexed_tensor(n_rows_equality, envs_mask, 0)
-                assign_indexed_tensor(n_rows_frictionloss, envs_mask, 0)
-                assign_indexed_tensor(n_rows_cone, envs_mask, 0)
-                assign_indexed_tensor(qd_n_equalities, envs_mask, n_equalities)
+                env_mask = indices_to_mask(envs_idx)
+                assign_indexed_tensor(n_rows, env_mask, 0)
+                assign_indexed_tensor(n_rows_equality, env_mask, 0)
+                assign_indexed_tensor(n_rows_frictionloss, env_mask, 0)
+                assign_indexed_tensor(n_rows_cone, env_mask, 0)
+                assign_indexed_tensor(qd_n_equalities, env_mask, n_eq)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -362,10 +362,10 @@ class ConstraintSolver:
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            kernel_clear = kernel_masked_constraint_solver_clear
+            fn = kernel_masked_constraint_solver_clear
         else:
-            kernel_clear = kernel_constraint_solver_clear
-        kernel_clear(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
+            fn = kernel_constraint_solver_clear
+        fn(envs_idx, self.constraint_state, self._solver.rigid_info, self._solver.rigid_config)
 
     def add_equality_constraints(self):
         kernel_add_equality_constraints(
@@ -410,14 +410,14 @@ class ConstraintSolver:
         )
 
     def get_equality_constraints(self, as_tensor: bool = True, to_torch: bool = True):
-        n_equalities = tuple(self.constraint_state.qd_n_equalities.to_numpy())
-        n_envs = len(n_equalities)
-        n_equalities_max = max(n_equalities)
+        n_eqs = tuple(self.constraint_state.qd_n_equalities.to_numpy())
+        n_envs = len(n_eqs)
+        n_eqs_max = max(n_eqs)
 
         if as_tensor:
-            out_size = n_envs * n_equalities_max
+            out_size = n_envs * n_eqs_max
         else:
-            *i_eq_ends, out_size = np.cumsum(n_equalities)
+            *n_eqs_starts, out_size = np.cumsum(n_eqs)
 
         if to_torch:
             iout = torch.full((out_size, 3), -1, dtype=gs.tc_int, device=gs.device)
@@ -426,26 +426,26 @@ class ConstraintSolver:
             iout = np.full((out_size, 3), -1, dtype=gs.np_int)
             fout = np.zeros((out_size, 6), dtype=gs.np_float)
 
-        if n_equalities_max > 0:
+        if n_eqs_max > 0:
             kernel_get_equality_constraints(
                 iout, fout, self.constraint_state, self._solver.dyn_info, self._solver.rigid_config, as_tensor
             )
 
         if as_tensor:
-            iout = iout.reshape((n_envs, n_equalities_max, 3))
-            eq_type, obj1, obj2 = (iout[..., i] for i in range(3))
-            efc_force = fout.reshape((n_envs, n_equalities_max, 6))
-            values = (eq_type, obj1, obj2, fout)
+            iout = iout.reshape((n_envs, n_eqs_max, 3))
+            eq_type, obj_a, obj_b = (iout[..., i] for i in range(3))
+            efc_force = fout.reshape((n_envs, n_eqs_max, 6))
+            values = (eq_type, obj_a, obj_b, fout)
         else:
             if to_torch:
-                iout_chunks = torch.split(iout, n_equalities)
-                efc_force = torch.split(fout, n_equalities)
+                iout_chunks = torch.split(iout, n_eqs)
+                efc_force = torch.split(fout, n_eqs)
             else:
-                iout_chunks = np.split(iout, i_eq_ends)
-                efc_force = np.split(fout, i_eq_ends)
-            eq_type, obj1, obj2 = tuple(zip(*([data[..., i] for i in range(3)] for data in iout_chunks)))
+                iout_chunks = np.split(iout, n_eqs_starts)
+                efc_force = np.split(fout, n_eqs_starts)
+            eq_type, obj_a, obj_b = tuple(zip(*([data[..., i] for i in range(3)] for data in iout_chunks)))
 
-        values = (eq_type, obj1, obj2, efc_force)
+        values = (eq_type, obj_a, obj_b, efc_force)
         return dict(zip(("type", "obj_a", "obj_b", "force"), values))
 
     def get_weld_constraints(self, as_tensor: bool = True, to_torch: bool = True):
@@ -494,8 +494,8 @@ class ConstraintSolver:
             gs.raise_exception("Dynamic constraints require two distinct links, the world is not a valid link.")
 
         eq_const_info = self.get_equality_constraints(as_tensor=True, to_torch=True)
-        obj1, obj2 = eq_const_info["obj_a"], eq_const_info["obj_b"]
-        is_pair = ((obj1 == link1_idx) & (obj2 == link2_idx)) | ((obj1 == link2_idx) & (obj2 == link1_idx))
+        link_a, link_b = eq_const_info["obj_a"], eq_const_info["obj_b"]
+        is_pair = ((link_a == link1_idx) & (link_b == link2_idx)) | ((link_a == link2_idx) & (link_b == link1_idx))
         if (is_pair & (eq_const_info["type"] == eq_type))[envs_idx].any():
             gs.raise_exception(
                 f"Links {link1_idx} and {link2_idx} are already coupled by a {eq_type.name.lower()} constraint."

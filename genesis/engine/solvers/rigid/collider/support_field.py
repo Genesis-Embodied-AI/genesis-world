@@ -87,7 +87,7 @@ class SupportField:
             geoms_table_idx[geom.idx] = table_idx
         n_support_cells = n_geom_cells * len(tables_geom)
         tables = [geom.mesh.get_support_table(self._support_res) for geom in tables_geom]
-        n_extras = sum([len(table_extras_verts_idx) for _, table_extras_verts_idx, _ in tables])
+        n_extras = sum([len(table_extras_vid) for _, table_extras_vid, _ in tables])
         self.support_field_info = SupportFieldInfo(
             sizes=dict(
                 geoms=self.solver.n_geoms,
@@ -99,11 +99,11 @@ class SupportField:
 
         # The records of the cells and the extra candidate counts are written in place, and the extra candidates
         # of every cell start past the records of all cells, in cell order
-        records_verts_idx = np.empty((n_support_cells, 2), dtype=gs.np_int)
+        records_vid = np.empty((n_support_cells, 2), dtype=gs.np_int)
         support_list_start = np.empty((n_support_cells + 1,), dtype=gs.np_int)
-        for table_idx, (slots_verts_idx, _, cells_n_extras) in enumerate(tables):
+        for table_idx, (slots_vid, _, cells_n_extras) in enumerate(tables):
             cell_start = table_idx * n_geom_cells
-            records_verts_idx[cell_start : cell_start + n_geom_cells] = slots_verts_idx
+            records_vid[cell_start : cell_start + n_geom_cells] = slots_vid
             support_list_start[cell_start + 1 : cell_start + n_geom_cells + 1] = cells_n_extras
         support_list_start[0] = 2 * n_support_cells
         np.cumsum(support_list_start, out=support_list_start)
@@ -111,9 +111,9 @@ class SupportField:
             n_geom_cells * geoms_table_idx,
             support_list_start,
             np.array([geom.vert_start for geom in tables_geom], dtype=gs.np_int),
-            records_verts_idx,
+            records_vid,
             np.concatenate(
-                [np.zeros((0,), dtype=gs.np_int), *[table_extras_verts_idx for _, table_extras_verts_idx, _ in tables]],
+                [np.zeros((0,), dtype=gs.np_int), *[table_extras_vid for _, table_extras_vid, _ in tables]],
                 dtype=gs.np_int,
             ),
             self.solver.dyn_info,
