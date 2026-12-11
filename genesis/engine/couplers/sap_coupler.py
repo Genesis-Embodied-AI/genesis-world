@@ -1144,10 +1144,10 @@ class RigidFacesQuery(BoxQuery):
         self.faces_info = faces_info
 
     @qd.func
-    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_leaf: int) -> bool:
+    def func_is_kept(self, i_b: int, i_query: int, i_inst: int, i_elem: int) -> bool:
         tri_vertices = qd.Matrix.zero(gs.qd_float, 3, 3)
         for i_v_ in qd.static(range(3)):
-            i_vb = self.faces_info.verts_idx[i_leaf][i_v_]
+            i_vb = self.faces_info.verts_idx[i_elem][i_v_]
             i_vb_state = self.verts_info.verts_state_idx[i_vb]
             if self.verts_info.is_fixed[i_vb]:
                 tri_vertices[:, i_v_] = self.fixed_verts_state.pos[i_vb_state]
@@ -1381,7 +1381,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             # The rigid-FEM handler reads the FEM pressure field and gradient as the hydroelastic FEM handlers do
             self._has_fem_pressure = has_tet_contact or self._has_rigid_fem_contact
 
-        volume_geoms, rigid_rigid_geoms, collision_pair_idx = [], [], None
+        volume_geoms, rigid_rigid_geoms, geom_pair_idx = [], [], None
         if self.rigid_solver.is_active:
             # Every geom with a collision mask touches the floor, the ground excepted, and those colliding with another
             # geom take the volume meshes of the rigid-rigid contacts. A handler left without geoms is dropped, so that
@@ -1391,10 +1391,10 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 for geom in self.rigid_solver.geoms
                 if (geom.contype or geom.conaffinity) and geom.idx != ground_geom_idx
             ]
-            collision_pair_idx = qd_to_numpy(self.rigid_solver.collider.collider_info.geom_pair_idx, transpose=True)
+            geom_pair_idx = qd_to_numpy(self.rigid_solver.collider.collider_info.geom_pair_idx, transpose=True)
             # An empty selection keeps its integer type to index the table
             geoms_idx = np.array([geom.idx for geom in volume_geoms], dtype=gs.np_int)
-            pairs_idx = collision_pair_idx[np.ix_(geoms_idx, geoms_idx)]
+            pairs_idx = geom_pair_idx[np.ix_(geoms_idx, geoms_idx)]
             assert (np.diagonal(pairs_idx) == -1).all()
             # The table only fills the entry of each pair whose first geom is the lower one
             geoms_is_paired = ((pairs_idx >= 0) | (pairs_idx.T >= 0)).any(axis=-1)
@@ -1461,7 +1461,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 rigid_floor = RigidFloorContactHandler(self.sim, options)
             if rigid_rigid_geoms:
                 rigid_rigid = RigidRigidContactHandler(
-                    self.sim, options, n_rigid_volume_elems, rigid_rigid_volumes, collision_pair_idx
+                    self.sim, options, n_rigid_volume_elems, rigid_rigid_volumes, geom_pair_idx
                 )
         if self._has_rigid_fem_contact:
             rigid_fem = RigidFEMContactHandler(self.sim, options, ground_geom_idx)
@@ -7261,7 +7261,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         options: SAPCouplerOptions,
         n_rigid_volume_elems: int,
         rigid_volumes: list[RigidVolume],
-        collision_pair_idx: np.ndarray,
+        geom_pair_idx: np.ndarray,
     ) -> None:
         rigid_solver = simulator.rigid_solver
         # The key of a pair is its two tets
@@ -7270,7 +7270,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
         geoms_n_tets = np.zeros(rigid_solver.n_geoms, dtype=gs.np_int)
         for volume in rigid_volumes:
             geoms_n_tets[volume.geom_idx] = len(volume.elems)
-        geoms_is_pair = (collision_pair_idx >= 0) | (collision_pair_idx.T >= 0)
+        geoms_is_pair = (geom_pair_idx >= 0) | (geom_pair_idx.T >= 0)
         max_pairs = int(np.triu(np.outer(geoms_n_tets, geoms_n_tets) * geoms_is_pair, k=1).sum())
         max_contacts, max_broad_pairs = get_contact_capacities(options, max_pairs, max_pairs)
         self.max_broad_pairs_batch = max_broad_pairs * rigid_solver.n_envs_
