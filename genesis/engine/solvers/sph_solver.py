@@ -480,9 +480,9 @@ def func_cubic_kernel(dist: float, support_radius: float, w_norm: float):
     dist_rel = dist / support_radius
     if dist_rel <= 1.0:
         if dist_rel <= 0.5:
-            q2 = dist_rel**2
-            q3 = q2 * dist_rel
-            value = w_norm * (6.0 * q3 - 6.0 * q2 + 1.0)
+            q_sq = dist_rel**2
+            q_cube = q_sq * dist_rel
+            value = w_norm * (6.0 * q_cube - 6.0 * q_sq + 1.0)
         else:
             value = 2 * w_norm * (1.0 - dist_rel) ** 3
     return value
@@ -507,14 +507,14 @@ def func_cubic_kernel_derivative(offset: qd.types.vector(3), support_radius: flo
 def func_cubic_kernel_radial_integral(dist: float, support_radius: float, w_norm: float):
     """Return the integral of the cubic spline smoothing kernel times r^2 from 0 to a distance."""
     dist_rel = qd.min(dist / support_radius, 1.0)
-    u2 = dist_rel * dist_rel
-    u3 = u2 * dist_rel
+    u_sq = dist_rel * dist_rel
+    u_cube = u_sq * dist_rel
     value = gs.qd_float(0.0)
     if dist_rel <= 0.5:
-        value = w_norm * (u3 * u3 - 1.2 * u3 * u2 + u3 / 3.0)
+        value = w_norm * (u_cube * u_cube - 1.2 * u_cube * u_sq + u_cube / 3.0)
     else:
         value = w_norm * (0.5**6 - 1.2 * 0.5**5 + 0.5**3 / 3.0) + 2.0 * w_norm * (
-            (u3 / 3.0 - 0.75 * u2 * u2 + 0.6 * u3 * u2 - u3 * u3 / 6.0)
+            (u_cube / 3.0 - 0.75 * u_sq * u_sq + 0.6 * u_cube * u_sq - u_cube * u_cube / 6.0)
             - (0.5**3 / 3.0 - 0.75 * 0.5**4 + 0.6 * 0.5**5 - 0.5**6 / 6.0)
         )
     return value * support_radius**3
