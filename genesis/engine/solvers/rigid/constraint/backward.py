@@ -1355,8 +1355,8 @@ def kernel_manual_add_equality_constraints_bw(
                 quat_dot_ref = gu.qd_quat_mul(quat_dot1, relpose)
                 quat_dot2 = 0.5 * gu.qd_quat_mul(quat_omega2, quat2)
                 inv_quat_dot2 = gu.qd_inv_quat(quat_dot2)
-                prod1 = gu.qd_quat_mul_axis(inv_quat_dot2, omega_rel)
-                prod3 = gu.qd_quat_mul_axis(inv_quat2, omega_rel)
+                prod_1 = gu.qd_quat_mul_axis(inv_quat_dot2, omega_rel)
+                prod_3 = gu.qd_quat_mul_axis(inv_quat2, omega_rel)
 
                 omega1_grad = gs.qd_vec3(0.0, 0.0, 0.0)
                 omega2_grad = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -1368,20 +1368,20 @@ def kernel_manual_add_equality_constraints_bw(
                 _jdotv2, cddb2_ang = solver.func_equality_jdotv(i_b, i_l2, anchor2, dyn_state, dyn_info, rigid_config)
                 cddb_ang = cddb1_ang - cddb2_ang
                 quat_cddb_ang = qd.Vector([0.0, cddb_ang[0], cddb_ang[1], cddb_ang[2]], dt=gs.qd_float)
-                prod2 = gu.qd_quat_mul_axis(inv_quat2, cddb_ang)
-                prod2_grad = gu.qd_quat_mul_grad_lhs(prod2, quat_ref, bias_quat_grad)
-                quat_ref_grad = quat_ref_grad + gu.qd_quat_mul_grad_rhs(prod2, quat_ref, bias_quat_grad)
-                inv_quat2_grad = inv_quat2_grad + gu.qd_quat_mul_grad_lhs(inv_quat2, quat_cddb_ang, prod2_grad)
-                quat_cddb_ang_grad = gu.qd_quat_mul_grad_rhs(inv_quat2, quat_cddb_ang, prod2_grad)
+                prod_2 = gu.qd_quat_mul_axis(inv_quat2, cddb_ang)
+                prod_2_grad = gu.qd_quat_mul_grad_lhs(prod_2, quat_ref, bias_quat_grad)
+                quat_ref_grad = quat_ref_grad + gu.qd_quat_mul_grad_rhs(prod_2, quat_ref, bias_quat_grad)
+                inv_quat2_grad = inv_quat2_grad + gu.qd_quat_mul_grad_lhs(inv_quat2, quat_cddb_ang, prod_2_grad)
+                quat_cddb_ang_grad = gu.qd_quat_mul_grad_rhs(inv_quat2, quat_cddb_ang, prod_2_grad)
                 cddb_ang_grad = gs.qd_vec3(quat_cddb_ang_grad[1], quat_cddb_ang_grad[2], quat_cddb_ang_grad[3])
                 func_cddb_ang_bw(i_b, i_l1, cddb_ang_grad, dyn_state, dyn_info, rigid_config)
                 func_cddb_ang_bw(i_b, i_l2, -cddb_ang_grad, dyn_state, dyn_info, rigid_config)
 
                 # t3 = quat_mul(quat_mul_axis(inv_quat2, omega_rel), quat_dot_ref)
-                prod3_grad = gu.qd_quat_mul_grad_lhs(prod3, quat_dot_ref, bias_quat_grad)
-                quat_dot_ref_grad = gu.qd_quat_mul_grad_rhs(prod3, quat_dot_ref, bias_quat_grad)
-                inv_quat2_grad = inv_quat2_grad + gu.qd_quat_mul_grad_lhs(inv_quat2, quat_omega_rel, prod3_grad)
-                quat_omega_rel_grad_t3 = gu.qd_quat_mul_grad_rhs(inv_quat2, quat_omega_rel, prod3_grad)
+                prod_3_grad = gu.qd_quat_mul_grad_lhs(prod_3, quat_dot_ref, bias_quat_grad)
+                quat_dot_ref_grad = gu.qd_quat_mul_grad_rhs(prod_3, quat_dot_ref, bias_quat_grad)
+                inv_quat2_grad = inv_quat2_grad + gu.qd_quat_mul_grad_lhs(inv_quat2, quat_omega_rel, prod_3_grad)
+                quat_omega_rel_grad_t3 = gu.qd_quat_mul_grad_rhs(inv_quat2, quat_omega_rel, prod_3_grad)
                 for i in qd.static(range(3)):
                     omega_rel_grad[i] = omega_rel_grad[i] + quat_omega_rel_grad_t3[i + 1]
                 # quat_dot_ref = quat_mul(quat_dot1, relpose); relpose is a model param
@@ -1393,10 +1393,10 @@ def kernel_manual_add_equality_constraints_bw(
                     omega1_grad[i] = omega1_grad[i] + quat_omega1_grad[i + 1]
 
                 # t1 = quat_mul(quat_mul_axis(inv_quat(quat_dot2), omega_rel), quat_ref)
-                prod1_grad = gu.qd_quat_mul_grad_lhs(prod1, quat_ref, bias_quat_grad)
-                quat_ref_grad = quat_ref_grad + gu.qd_quat_mul_grad_rhs(prod1, quat_ref, bias_quat_grad)
-                inv_quat_dot2_grad = gu.qd_quat_mul_grad_lhs(inv_quat_dot2, quat_omega_rel, prod1_grad)
-                quat_omega_rel_grad_t1 = gu.qd_quat_mul_grad_rhs(inv_quat_dot2, quat_omega_rel, prod1_grad)
+                prod_1_grad = gu.qd_quat_mul_grad_lhs(prod_1, quat_ref, bias_quat_grad)
+                quat_ref_grad = quat_ref_grad + gu.qd_quat_mul_grad_rhs(prod_1, quat_ref, bias_quat_grad)
+                inv_quat_dot2_grad = gu.qd_quat_mul_grad_lhs(inv_quat_dot2, quat_omega_rel, prod_1_grad)
+                quat_omega_rel_grad_t1 = gu.qd_quat_mul_grad_rhs(inv_quat_dot2, quat_omega_rel, prod_1_grad)
                 for i in qd.static(range(3)):
                     omega_rel_grad[i] = omega_rel_grad[i] + quat_omega_rel_grad_t1[i + 1]
                 # inv_quat flips the xyz signs of the incoming gradient

@@ -5972,13 +5972,13 @@ def func_contact_constraint_wrench(
         if qd.static(rigid_config.enable_rolling_friction):
             friction_rolling = collider_state.contact_data.friction_rolling[i_c, i_b]
             if friction_rolling > 0.0:
-                f_roll1 = (
+                f_roll_1 = (
                     constraint_state.efc_force[i_row_start + 7, i_b] - constraint_state.efc_force[i_row_start + 6, i_b]
                 )
-                f_roll2 = (
+                f_roll_2 = (
                     constraint_state.efc_force[i_row_start + 9, i_b] - constraint_state.efc_force[i_row_start + 8, i_b]
                 )
-                torque = torque + (friction_rolling * f_roll1) * d1 + (friction_rolling * f_roll2) * d2
+                torque = torque + (friction_rolling * f_roll_1) * d1 + (friction_rolling * f_roll_2) * d2
     return force, torque
 
 

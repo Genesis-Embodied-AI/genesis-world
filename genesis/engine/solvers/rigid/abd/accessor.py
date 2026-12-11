@@ -953,14 +953,16 @@ def kernel_get_terrain_height(
             frac_x = hf_x - i_hf_x
             frac_y = hf_y - i_hf_y
 
-            h00 = height_field[i_hf_x, i_hf_y]
-            h10 = height_field[i_hf_x + 1, i_hf_y]
-            h01 = height_field[i_hf_x, i_hf_y + 1]
-            h11 = height_field[i_hf_x + 1, i_hf_y + 1]
+            h_00 = height_field[i_hf_x, i_hf_y]
+            h_10 = height_field[i_hf_x + 1, i_hf_y]
+            h_01 = height_field[i_hf_x, i_hf_y + 1]
+            h_11 = height_field[i_hf_x + 1, i_hf_y + 1]
             if frac_x + frac_y <= 1.0:
-                heights[i_b_, i_p] = h00 + frac_x * (h10 - h00) + frac_y * (h01 - h00) + link_pos[2]
+                heights[i_b_, i_p] = h_00 + frac_x * (h_10 - h_00) + frac_y * (h_01 - h_00) + link_pos[2]
             else:
-                heights[i_b_, i_p] = h11 + (1.0 - frac_y) * (h10 - h11) + (1.0 - frac_x) * (h01 - h11) + link_pos[2]
+                heights[i_b_, i_p] = (
+                    h_11 + (1.0 - frac_y) * (h_10 - h_11) + (1.0 - frac_x) * (h_01 - h_11) + link_pos[2]
+                )
         else:
             heights[i_b_, i_p] = qd.math.nan
 

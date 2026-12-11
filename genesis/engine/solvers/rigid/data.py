@@ -406,8 +406,8 @@ class FacesInfo(Data, kind=DataKind.CONSTANT, shape=(FACES,)):
 class EdgesInfo(Data, kind=DataKind.CONSTANT, shape=(EDGES,)):
     """The edges of the collision meshes of the rigid geoms, with their length."""
 
-    vert1_idx: qd.Tensor = field(int)
-    vert2_idx: qd.Tensor = field(int)
+    vert_1_idx: qd.Tensor = field(int)
+    vert_2_idx: qd.Tensor = field(int)
     length: qd.Tensor = field(float)
 
 

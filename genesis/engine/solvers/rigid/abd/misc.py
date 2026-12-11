@@ -653,8 +653,8 @@ def kernel_init_vert_fields(
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_edge in range(n_edges):
-        dyn_info.edges.vert1_idx[i_edge] = edges[i_edge, 0]
-        dyn_info.edges.vert2_idx[i_edge] = edges[i_edge, 1]
+        dyn_info.edges.vert_1_idx[i_edge] = edges[i_edge, 0]
+        dyn_info.edges.vert_2_idx[i_edge] = edges[i_edge, 1]
         # minus = dyn_info.verts.init_pos[edges[i_edge, 0]] - dyn_info.verts.init_pos[edges[i_edge, 1]]
         # dyn_info.edges.length[i_edge] = minus.norm()
         # FIXME: the line below does not work
