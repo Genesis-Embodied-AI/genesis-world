@@ -48,12 +48,12 @@ env:
         message: >-
           Issue states no practical application, violating the {contributing}
         criterion: >-
-          the issue states no practical application: a concrete use case of its author, what they run or build with
-          Genesis World ("I train locomotion policies with RL", "I simulate my lab's gripper for grasp planning"), and
-          what fails in it. A reproducer, a scenario built to exhibit the defect, or an analysis of the code is not
-          one. Neither is a "use case" that restates the content of the reproducer as something they do ("I load
-          models with spring-loaded joints and check Genesis against MuJoCo"), or an impact stated for hypothetical
-          users ("any robot whose ...").
+          a bug report or a feature request states no practical application: a concrete use case of its author, what
+          they run or build with Genesis World ("I train locomotion policies with RL", "I simulate my lab's gripper for
+          grasp planning"), and what fails in it. A reproducer, a scenario built to exhibit the defect, or an analysis
+          of the code is not one. Neither is a "use case" that restates the content of the reproducer as something they
+          do ("I load models with spring-loaded joints and check Genesis against MuJoCo"), or an impact stated for
+          hypothetical users ("any robot whose ...").
 
           Judge the application against the common user. A core physics defect that a basic scene with default options
           hits (a box falling through the ground plane, a resting object gaining energy, a wrong free fall) blocks
