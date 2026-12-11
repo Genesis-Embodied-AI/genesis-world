@@ -318,12 +318,12 @@ def func_mass_mat_assemble_tree_cooperative(
 
             n_lower_tri = n_dofs_block * (n_dofs_block + 1) // 2
             for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                i_tri = i_chunk_ * BLOCK_DIM + tid
-                if i_tri < n_lower_tri:
-                    # Compressed lower-tri-inclusive index: i_tri = i_d_ * (i_d_ + 1) / 2 + j_d_, with j_d_ in [0,
+                i_flat = i_chunk_ * BLOCK_DIM + tid
+                if i_flat < n_lower_tri:
+                    # Compressed lower-tri-inclusive index: i_flat = i_d_ * (i_d_ + 1) / 2 + j_d_, with j_d_ in [0,
                     # i_d_]. The fast-math-robust inversion is required: a raw sqrt drops the j=0 entry of every
                     # perfect-square row on GPU, leaving M indefinite.
-                    i_d_, j_d_ = func_linear_to_lower_tri(i_tri)
+                    i_d_, j_d_ = func_linear_to_lower_tri(i_flat)
                     i_d = i_d_start + i_d_
                     j_d = i_d_start + j_d_
                     M_ij = gs.qd_float(0.0)
@@ -662,9 +662,9 @@ def func_factor_mass_tree_tiled(
                 # and unit diagonal are meaningful to the solve, the upper triangle is left untouched.
                 n_strict_lower_tri = n_dofs_block * (n_dofs_block - 1) // 2
                 for i_chunk_ in range((n_strict_lower_tri + TILE_DIM - 1) // TILE_DIM):
-                    i_tri = i_chunk_ * TILE_DIM + tid
-                    if i_tri < n_strict_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri, is_strict=True)
+                    i_flat = i_chunk_ * TILE_DIM + tid
+                    if i_flat < n_strict_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
                         i_d_rev_ = n_dofs_block - 1 - i_d_
                         # i_d_ > j_d_  =>  j_d_rev_ > i_d_rev_  (a lower G_rev entry)
                         j_d_rev_ = n_dofs_block - 1 - j_d_
@@ -740,10 +740,9 @@ def func_factor_mass_tiled_masked(
     TILE_DIM = qd.static(rigid_config.cholesky_tile_size)
 
     n_trees = rigid_info.trees_root_idx.shape[0]
-    B = envs_idx.shape[0]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    for i_b_, i_t, tid in qd.ndrange(B, n_trees, TILE_DIM):
+    for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, TILE_DIM):
         i_b = envs_idx[i_b_]
         func_factor_mass_tree_tiled(
             tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
@@ -948,9 +947,9 @@ def func_factor_mass_tree_shared(
                 n_lower_tri = n_dofs_block * (n_dofs_block + 1) // 2
 
                 for i_chunk_ in range((n_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                    i_tri = i_chunk_ * BLOCK_DIM + tid
-                    if i_tri < n_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri)
+                    i_flat = i_chunk_ * BLOCK_DIM + tid
+                    if i_flat < n_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_flat)
                         sh_mass_mat[i_d_, j_d_] = rigid_info.mass_mat[i_d_start + i_d_, i_d_start + j_d_, i_b]
                 qd.simt.block.sync()
 
@@ -998,9 +997,9 @@ def func_factor_mass_tree_shared(
 
                 n_strict_lower_tri = n_dofs_block * (n_dofs_block - 1) // 2
                 for i_chunk_ in range((n_strict_lower_tri + BLOCK_DIM - 1) // BLOCK_DIM):
-                    i_tri = i_chunk_ * BLOCK_DIM + tid
-                    if i_tri < n_strict_lower_tri:
-                        i_d_, j_d_ = func_linear_to_lower_tri(i_tri, is_strict=True)
+                    i_flat = i_chunk_ * BLOCK_DIM + tid
+                    if i_flat < n_strict_lower_tri:
+                        i_d_, j_d_ = func_linear_to_lower_tri(i_flat, is_strict=True)
                         rigid_info.mass_mat_L[i_d_start + i_d_, i_d_start + j_d_, i_b] = sh_mass_mat[i_d_, j_d_]
                 qd.simt.block.sync()
 
@@ -1118,7 +1117,6 @@ def func_factor_mass_masked(
 ):
     """Factor the mass matrix of the given environments. See func_factor_mass."""
     n_trees = rigid_info.trees_root_idx.shape[0]
-    B = envs_idx.shape[0]
 
     if qd.static(rigid_config.enable_register_tiled_mass):
         func_factor_mass_tiled_masked(
@@ -1133,19 +1131,19 @@ def func_factor_mass_masked(
     elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.is_mass_matrix_in_shared):
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
+        for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, BLOCK_DIM):
             i_b = envs_idx[i_b_]
             func_factor_mass_tree_global(
                 tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
     elif qd.static(not rigid_config.enable_tiled_cholesky_mass_matrix or rigid_config.backend == gs.cpu):
         qd.loop_config(name="factor_mass", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-        for i_t, i_b_ in qd.ndrange(n_trees, B, axes=qd.static(eoa(rigid_info.mass_mat_L))):
+        for i_t, i_b_ in qd.ndrange(n_trees, envs_idx.shape[0], axes=qd.static(eoa(rigid_info.mass_mat_L))):
             func_factor_mass_tree(i_t, envs_idx[i_b_], dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping)
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
+        for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, BLOCK_DIM):
             i_b = envs_idx[i_b_]
             func_factor_mass_tree_shared(
                 tid,
@@ -1166,8 +1164,8 @@ def func_solve_mass_block(
     i_b: qd.int32,
     i_d_start: qd.int32,
     i_d_end: qd.int32,
-    vec: qd.Tensor,
-    out: qd.Tensor,
+    y: qd.Tensor,
+    x: qd.Tensor,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
@@ -1185,40 +1183,40 @@ def func_solve_mass_block(
     # (see kernel_manual_compute_qacc_bw in manual_bw.py).
     n_dofs = i_d_end - i_d_start
     for i_d in range(i_d_start, i_d_end):
-        out[i_d, i_b] = vec[i_d, i_b]
+        x[i_d, i_b] = y[i_d, i_b]
 
     # Step 1: Solve w st. L^T @ w = y
     for i_d_ in range(n_dofs):
         i_d = i_d_end - i_d_ - 1
-        x_i = out[i_d, i_b]
+        x_i = x[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
-            out[j_d, i_b] = out[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
+            x[j_d, i_b] = x[j_d, i_b] - rigid_info.mass_mat_L[i_d, j_d, i_b] * x_i
 
     # Step 2: z = D^{-1} w
     for i_d in range(i_d_start, i_d_end):
-        out[i_d, i_b] = out[i_d, i_b] * rigid_info.mass_mat_D_inv[i_d, i_b]
+        x[i_d, i_b] = x[i_d, i_b] * rigid_info.mass_mat_D_inv[i_d, i_b]
 
     # Step 3: Solve x st. L @ x = z
     for i_d in range(i_d_start, i_d_end):
-        x_i = out[i_d, i_b]
+        x_i = x[i_d, i_b]
         j_d = i_d
         for _ in range(n_dofs - 1):
             j_d = rigid_info.dofs_mass_parent_idx[j_d]
             if j_d < 0:
                 break
-            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * out[j_d, i_b]
-        out[i_d, i_b] = x_i
+            x_i = x_i - rigid_info.mass_mat_L[i_d, j_d, i_b] * x[j_d, i_b]
+        x[i_d, i_b] = x_i
 
 
 @qd.func
 def func_solve_mass_per_env(
     i_b: qd.int32,
-    vec: qd.Tensor,
-    out: qd.Tensor,
+    y: qd.Tensor,
+    x: qd.Tensor,
     dyn_state: DynState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -1230,7 +1228,7 @@ def func_solve_mass_per_env(
         is_hibernated = dyn_state.dofs.is_hibernated[i_d, i_b] if qd.static(rigid_config.use_hibernation) else False
         if rigid_info.dofs_mass_block_start[i_d] == i_d and not is_hibernated:
             i_d_end = rigid_info.dofs_mass_block_end[i_d]
-            func_solve_mass_block(i_b, i_d, i_d_end, vec, out, rigid_info, rigid_config)
+            func_solve_mass_block(i_b, i_d, i_d_end, y, x, rigid_info, rigid_config)
 
 
 @qd.func
@@ -1365,7 +1363,7 @@ def func_init_link_invweight(
     for i in qd.static(range(2)):
         if force_update or dyn_info.links.invweight[I_l][i] < EPS:
             offset = dyn_state.links.inertial_pos[i_l, i_b]
-            weight = 0.0
+            invweight_sum = 0.0
             for j in qd.static(range(3)):
                 for i_d in range(i_d_start, i_d_end):
                     jac_row[i_d, i_b] = 0.0
@@ -1383,12 +1381,12 @@ def func_init_link_invweight(
                     j_l = dyn_info.links.parent_idx[J_l]
                 func_solve_mass_block(i_b, i_d_start, i_d_end, jac_row, solve_out, rigid_info, rigid_config)
                 for i_d in range(i_d_start, i_d_end):
-                    weight = weight + jac_row[i_d, i_b] * solve_out[i_d, i_b]
+                    invweight_sum = invweight_sum + jac_row[i_d, i_b] * solve_out[i_d, i_b]
 
             # A zero component is kept as is: substituting the other component to avoid degenerate constraint
             # weights over-stiffens the impedance of constraints on such links (e.g. connect constraints on a link
             # whose frame origin cannot translate) and destabilizes them.
-            dyn_info.links.invweight[I_l][i] = weight / 3.0
+            dyn_info.links.invweight[I_l][i] = invweight_sum / 3.0
 
 
 @qd.func
@@ -1434,7 +1432,7 @@ def func_init_dofs_invweight(
                         is_update_required = True
 
                 if is_update_required:
-                    weight = 0.0
+                    invweight_sum = 0.0
                     for i_d_ in range(n_dofs_group):
                         i_d = i_d_group_start + i_d_
                         i_d_start = rigid_info.dofs_mass_block_start[i_d]
@@ -1443,14 +1441,14 @@ def func_init_dofs_invweight(
                             jac_row[j_d, i_b] = 0.0
                         jac_row[i_d, i_b] = 1.0
                         func_solve_mass_block(i_b, i_d_start, i_d_end, jac_row, solve_out, rigid_info, rigid_config)
-                        weight = weight + solve_out[i_d, i_b]
-                    weight = weight / n_dofs_group
+                        invweight_sum = invweight_sum + solve_out[i_d, i_b]
+                    invweight = invweight_sum / n_dofs_group
 
                     for i_d_ in range(n_dofs_group):
                         i_d = i_d_group_start + i_d_
                         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
                         if force_update or dyn_info.dofs.invweight[I_d] < EPS:
-                            dyn_info.dofs.invweight[I_d] = weight
+                            dyn_info.dofs.invweight[I_d] = invweight
 
 
 @qd.func
@@ -1465,10 +1463,10 @@ def func_refresh_links_invweight_and_meaninertia(
     rigid_config: qd.template(),
     refresh_velocity: qd.template(),
 ):
-    """Recompute the inverse weights of the kinematic trees the given links belong to, and the mean inertia.
+    """Recompute the inverse weights of the kinematic roots the given links belong to, and the mean inertia.
 
-    A weight is computed against the mass matrix of the whole tree, so a tree is the smallest unit that can be
-    recomputed on its own, and each tree is recomputed once however many of its links are listed.
+    A weight is computed against the mass matrix of the whole tree, so the links of a root are recomputed together, and
+    each root is recomputed once however many of its links are listed.
     """
     func_enter_neutral_configuration(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config)
 
@@ -1487,15 +1485,15 @@ def func_refresh_links_invweight_and_meaninertia(
         J_l = [links_idx[i_l_], i_b] if qd.static(rigid_config.batch_links_info) else links_idx[i_l_]
         i_rl = dyn_info.links.root_idx[J_l]
 
-        # Trees are refreshed as a whole, hence only from the first of their links to be listed.
-        is_tree_pending = True
+        # Roots are refreshed as a whole, hence only from the first of their links to be listed.
+        is_root_pending = True
         for j_l_ in range(i_l_):
             K_l = [links_idx[j_l_], i_b] if qd.static(rigid_config.batch_links_info) else links_idx[j_l_]
             if dyn_info.links.root_idx[K_l] == i_rl:
-                is_tree_pending = False
+                is_root_pending = False
 
-        if is_tree_pending:
-            # The span of a tree may interleave links of other trees, which their own root excludes here.
+        if is_root_pending:
+            # The span of a root may interleave links of other roots, which the root test excludes here.
             for i_l in range(i_rl, rigid_info.links_root_end[i_rl]):
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 if dyn_info.links.root_idx[I_l] == i_rl:
@@ -1595,7 +1593,7 @@ def kernel_refresh_invweight_and_meaninertia(
 
     func_enter_neutral_configuration(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config)
 
-    # Computed as in func_refresh_links_invweight_and_meaninertia, over every tree instead of the listed ones.
+    # Computed as in func_refresh_links_invweight_and_meaninertia, over every root instead of the listed ones.
     # A Jacobian row and its mass-matrix solve are held in the 'grad' and 'Mgrad' of the constraint state, since the row
     # is the cost gradient of its one-row constraint and its weight is grad . Mgrad. Every constraint solve writes both
     # before reading them, so they carry nothing from one step to the next.
@@ -1607,7 +1605,7 @@ def kernel_refresh_invweight_and_meaninertia(
         i_b = envs_idx[i_b_]
         is_link_pending = True if qd.static(rigid_config.batch_links_info) else i_b_ == 0
         is_dofs_pending = True if qd.static(rigid_config.batch_dofs_info) else i_b_ == 0
-        # One worker per tree, whose span may interleave links of other trees, which their own root excludes here
+        # One worker per root, whose span may interleave links of other roots, which the root test excludes here
         i_rl = rigid_info.roots_link_idx[i_r]
         for i_l in range(i_rl, rigid_info.links_root_end[i_rl]):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -1735,8 +1733,8 @@ def func_torque_and_passive_force(
                 quat = gu.qd_xyz_to_quat(xyz)
                 ctrl_quat = gu.qd_xyz_to_quat(ctrl_xyz)
 
-                quat_diff = gu.qd_transform_quat_by_quat(ctrl_quat, gu.qd_inv_quat(quat))
-                rotvec = gu.qd_quat_to_rotvec(quat_diff)
+                quat_delta = gu.qd_transform_quat_by_quat(ctrl_quat, gu.qd_inv_quat(quat))
+                rotvec = gu.qd_quat_to_rotvec(quat_delta)
 
                 for i in qd.static(range(3)):
                     i_d = i_d_start + 3 + i
@@ -1976,8 +1974,8 @@ def func_midpoint_free_link(
     """Integrate the velocities of a free link over one substep with the implicit midpoint rule, so that a
     tumbling link keeps its kinetic energy and angular momentum.
 
-    Solves the free rigid-body equation I * (w_new - w) / dt = tau - w_mid x (I * w_mid) for the midpoint angular
-    velocity w_mid = (w + w_new) / 2 by Newton iteration with backtracking, in a frame of the link where I is constant:
+    Solves the free rigid-body equation I * (w_next - w) / dt = tau - w_mid x (I * w_mid) for the midpoint angular
+    velocity w_mid = (w + w_next) / 2 by Newton iteration with backtracking, in a frame of the link where I is constant:
     the inertial frame of a lone link, or the link frame of a composite. Outside the MuJoCo compatibility mode,
     armature, damping and servo gains add to the derivative terms only, along the link axes for the angular DOFs and the
     world axes for the linear ones. The midpoint rule preserves the quadratic invariants of torque-free tumbling
@@ -1996,7 +1994,7 @@ def func_midpoint_free_link(
     # Newton tolerance on the residual, relative to the momentum scale (matching MuJoCo's midpoint integration)
     tol = gs.qd_float(1e-6) if qd.static(qd.lang.impl.get_runtime().default_fp == qd.f32) else gs.qd_float(1e-13)
     dt = rigid_info.substep_dt[None]
-    inv_half_dt = 2.0 / dt
+    half_dt_inv = 2.0 / dt
 
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     i_d_start = dyn_info.links.dof_start[I_l]
@@ -2125,9 +2123,9 @@ def func_midpoint_free_link(
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
         momentum = inertia @ w_try
-        r = inv_half_dt * (inertia_aug @ (w_try - w)) + w_try.cross(momentum) - tau_com - r_conv
+        r = half_dt_inv * (inertia_aug @ (w_try - w)) + w_try.cross(momentum) - tau_com - r_conv
         if is_coupled:
-            alpha = inv_half_dt * (w_try - w)
+            alpha = half_dt_inv * (w_try - w)
             a_rel = alpha.cross(com) + w_try.cross(w_try.cross(com))
             a_origin = mass_inv_mat @ (force + mass * gravity + aug_vel_mat @ a_rel) - a_rel
             r = r - com.cross(aug_vel_mat @ a_origin)
@@ -2140,13 +2138,13 @@ def func_midpoint_free_link(
             r_mid = r
             if qd.static(not is_backward):
                 r_norm = r.norm()
-                is_converged = r_norm < tol * (1.0 + inv_half_dt * momentum.norm())
+                is_converged = r_norm < tol * (1.0 + half_dt_inv * momentum.norm())
             if not is_converged:
                 # J = 2/dt * (I + E) + d(w x Iw)/dw, with d(w x Iw)/dw = skew(w_mid) @ I - skew(I @ w_mid)
-                J = inv_half_dt * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
+                J = half_dt_inv * inertia_aug + gu.qd_vec_to_skew(w_mid) @ inertia - gu.qd_vec_to_skew(momentum)
                 if is_coupled:
                     # d(a_origin)/dw = (M^-1 @ E - Id) @ da_rel/dw, da_rel/dw = -2/dt * skew(com) + d(w x (w x com))/dw
-                    d_a_rel_d_w = -inv_half_dt * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
+                    d_a_rel_d_w = -half_dt_inv * skew_com + w_mid.outer_product(com) + w_mid.dot(com) * identity
                     d_a_rel_d_w = d_a_rel_d_w - 2.0 * com.outer_product(w_mid)
                     J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ d_a_rel_d_w)
                 delta = J.inverse() @ (-r)
@@ -2167,13 +2165,13 @@ def func_midpoint_free_link(
         dyn_state.links.midpoint_res[i_l, i_b] = r_mid
 
     # Next angular velocity in the link frame
-    w_new = 2.0 * w_mid - w
-    w_new_local = gu.qd_transform_by_quat(w_new, inertial_quat)
+    w_next = 2.0 * w_mid - w
+    w_next_local = gu.qd_transform_by_quat(w_next, inertial_quat)
     for i in qd.static(range(3)):
-        dyn_state.dofs.acc[i_d_start + 3 + i, i_b] = (w_new_local[i] - w_local[i]) / dt
+        dyn_state.dofs.acc[i_d_start + 3 + i, i_b] = (w_next_local[i] - w_local[i]) / dt
 
     if not is_aligned:
-        # Closed-form midpoint solve of the coupled translation, (2/dt * Id + skew(w_mid)) @ vcom_mid = rhs
+        # Closed-form midpoint solve of the coupled translation, (2/dt * Id + skew(w_mid)) @ v_com_mid = rhs
         v_world = gs.qd_vec3(
             [
                 dyn_state.dofs.vel[i_d_start, i_b],
@@ -2182,24 +2180,24 @@ def func_midpoint_free_link(
             ]
         )
         v = gu.qd_transform_by_quat(v_world, quat_x2i)
-        vcom = v + w.cross(com)
+        v_com = v + w.cross(com)
         a_com = force / mass + gravity
         if is_coupled:
-            alpha = inv_half_dt * (w_mid - w)
+            alpha = half_dt_inv * (w_mid - w)
             a_rel = alpha.cross(com) + w_mid.cross(w_mid.cross(com))
             a_com = mass_inv_mat @ (force + mass * gravity + aug_vel_mat @ a_rel)
-        rhs = a_com + inv_half_dt * vcom
-        denom = inv_half_dt * inv_half_dt + w_mid.dot(w_mid)
-        vcom_mid = (inv_half_dt * rhs + (w_mid.dot(rhs) / inv_half_dt) * w_mid - w_mid.cross(rhs)) / denom
-        v_mid = vcom_mid - w_mid.cross(com)
-        v_new = 2.0 * v_mid - v
+        rhs = a_com + half_dt_inv * v_com
+        denom = half_dt_inv * half_dt_inv + w_mid.dot(w_mid)
+        v_com_mid = (half_dt_inv * rhs + (w_mid.dot(rhs) / half_dt_inv) * w_mid - w_mid.cross(rhs)) / denom
+        v_mid = v_com_mid - w_mid.cross(com)
+        v_next = 2.0 * v_mid - v
         # The world-frame linear velocity goes through the estimated next orientation
         w_mid_local = gu.qd_transform_by_quat(w_mid, inertial_quat)
         dquat = gu.qd_rotvec_to_quat(w_mid_local * dt)
-        xquat_new = gu.qd_transform_quat_by_quat(dquat, xquat)
-        v_new_world = gu.qd_transform_by_quat(gu.qd_transform_by_quat(v_new, inertial_quat), xquat_new)
+        xquat_next = gu.qd_transform_quat_by_quat(dquat, xquat)
+        v_next_world = gu.qd_transform_by_quat(gu.qd_transform_by_quat(v_next, inertial_quat), xquat_next)
         for i in qd.static(range(3)):
-            dyn_state.dofs.acc[i_d_start + i, i_b] = (v_new_world[i] - v_world[i]) / dt
+            dyn_state.dofs.acc[i_d_start + i, i_b] = (v_next_world[i] - v_world[i]) / dt
 
 
 @qd.func
@@ -2373,14 +2371,14 @@ def func_count_settled_step(
     """
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
     EPS = rigid_info.EPS[None]
-    max_vel = gs.qd_float(0.0)
+    speed_max = gs.qd_float(0.0)
     is_driven = False
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         I_d = [i_d, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d
-        max_vel = qd.max(max_vel, dyn_info.dofs.dof_length[I_d] * qd.abs(dyn_state.dofs.vel_next[i_d, i_b]))
+        speed_max = qd.max(speed_max, dyn_info.dofs.dof_length[I_d] * qd.abs(dyn_state.dofs.vel_next[i_d, i_b]))
         if qd.abs(dyn_state.dofs.qf_applied[i_d, i_b]) > EPS:
             is_driven = True
-    if max_vel < rigid_info.hibernation_thresh_vel[None] and not is_driven:
+    if speed_max < rigid_info.hibernation_thresh_vel[None] and not is_driven:
         if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
             dyn_state.links.n_settled_steps[i_l, i_b] = dyn_state.links.n_settled_steps[i_l, i_b] + 1
     else:

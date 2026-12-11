@@ -1,8 +1,9 @@
 """
 Rigid solver control, getter, and setter kernel functions.
 
-This module contains Quadrants kernel functions for controlling rigid body simulations, including state
-getters/setters, link position/quaternion manipulation, DOF control, and drone-specific operations.
+This module contains Quadrants kernel functions for controlling rigid body simulations,
+including state getters/setters, link position/quaternion manipulation, DOF control,
+and drone-specific operations.
 
 These functions are used by the RigidSolver class to interface with the Quadrants
 data structures for rigid body dynamics simulation.
@@ -234,11 +235,11 @@ def func_set_link_mass(
     inertial_mass: float,
     dyn_info: DynInfo,
     rigid_config: qd.template(),
-    is_inertia_scaled: qd.template(),
+    scale_inertia: qd.template(),
 ):
     """Set the mass of one link, scaling its inertia by the same factor if requested."""
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    if qd.static(is_inertia_scaled):
+    if qd.static(scale_inertia):
         ratio = inertial_mass / dyn_info.links.inertial_mass[I_l]
         for i, j in qd.static(qd.ndrange(3, 3)):
             dyn_info.links.inertial_i[I_l][i, j] = dyn_info.links.inertial_i[I_l][i, j] * ratio
@@ -278,7 +279,7 @@ def kernel_set_links_mass(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_inertia_scaled: qd.template(),
+    scale_inertia: qd.template(),
 ):
     # Waking here rather than from a kernel of its own: a setter that reaches a sleeping link is one launch, and the
     # inverse weights below are computed at the neutral configuration, which a sleeping link is not carried to.
@@ -291,13 +292,11 @@ def kernel_set_links_mass(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.links.inertial_mass))
         ):
-            func_set_link_mass(
-                links_idx[i_l_], envs_idx[i_b_], mass[i_b_, i_l_], dyn_info, rigid_config, is_inertia_scaled
-            )
+            func_set_link_mass(links_idx[i_l_], envs_idx[i_b_], mass[i_b_, i_l_], dyn_info, rigid_config, scale_inertia)
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_l_ in range(links_idx.shape[0]):
-            func_set_link_mass(links_idx[i_l_], 0, mass[0, i_l_], dyn_info, rigid_config, is_inertia_scaled)
+            func_set_link_mass(links_idx[i_l_], 0, mass[0, i_l_], dyn_info, rigid_config, scale_inertia)
 
     # Each row and its solve are held as in kernel_refresh_invweight_and_meaninertia
     func_refresh_links_invweight_and_meaninertia(
@@ -697,7 +696,7 @@ def kernel_set_dofs_zero_velocity(
 
 @qd.kernel(fastcache=True)
 def kernel_set_dofs_position(
-    is_dof_set: qd.types.ndarray(),
+    set_dofs_mask: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     position: qd.types.ndarray(),
     dyn_info: DynInfo,
@@ -721,7 +720,7 @@ def kernel_set_dofs_position(
         i_d_end = dyn_info.links.dof_end[I_l]
         has_dof_set = False
         for i_d in range(i_d_start, i_d_end):
-            if is_dof_set[i_d]:
+            if set_dofs_mask[i_d]:
                 has_dof_set = True
         if has_dof_set:
             i_q_start = dyn_info.links.q_start[I_l]
@@ -901,9 +900,9 @@ def kernel_get_links_acc(
         acc_lin = dyn_state.links.cacc_vel[i_l, i_b] + acc_ang.cross(cpos)
 
         # Compute links classical linear acceleration expressed at links origin in world coordinates
-        ang = dyn_state.links.cd_ang[i_l, i_b]
-        vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(cpos)
-        acc_classic_lin = acc_lin + ang.cross(vel)
+        cd_ang = dyn_state.links.cd_ang[i_l, i_b]
+        vel = dyn_state.links.cd_vel[i_l, i_b] + cd_ang.cross(cpos)
+        acc_classic_lin = acc_lin + cd_ang.cross(vel)
 
         for i in qd.static(range(3)):
             tensor[i_b_, i_l_, i] = acc_classic_lin[i]
@@ -1006,6 +1005,6 @@ def kernel_set_drone_rpm(
                 torque,
                 dyn_state,
                 ref=gs.link_ref_frame.link_COM,
-                is_local=True,
+                local=True,
                 has_pos=False,
             )

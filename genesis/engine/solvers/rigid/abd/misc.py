@@ -12,29 +12,29 @@ from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
 
 
 @qd.func
-def func_linear_to_lower_tri(i_tri: qd.i32, is_strict: qd.template() = False):
+def func_linear_to_lower_tri(i_flat: qd.i32, is_strict: qd.template() = False):
     """Convert a linear index into (row, col) of a lower-triangular matrix.
 
-    Maps i_tri -> (i_d, j_d) over the lower triangle in the order (0,0), (1,0), (1,1), (2,0), ...
-    (i_tri = i_d * (i_d + 1) / 2 + j_d, j_d in [0, i_d]). When ``is_strict`` the diagonal is excluded, mapping over
-    the strict lower triangle (1,0), (2,0), (2,1), (3,0), ... (i_tri = i_d * (i_d - 1) / 2 + j_d, j_d in [0, i_d)).
+    Maps i_flat -> (i, j) over the lower triangle in the order (0,0), (1,0), (1,1), (2,0), ...
+    (i_flat = i * (i + 1) / 2 + j, j in [0, i]). When ``is_strict`` the diagonal is excluded, mapping over
+    the strict lower triangle (1,0), (2,0), (2,1), (3,0), ... (i_flat = i * (i - 1) / 2 + j, j in [0, i)).
 
     Uses a float sqrt with an integer post-correction to handle GPUs whose sqrt is not correctly rounded for perfect
     squares (observed on Apple Metal where e.g. sqrt(11881) returns ~108.999 instead of 109). Without it the row index
     lands one short on every j=0 boundary, silently dropping those matrix entries.
     """
     offset = qd.static(1.0 if is_strict else -1.0)
-    i_d = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_tri + 1, gs.qd_float)) + offset) / 2.0), qd.i32)
-    j_d = qd.i32(0)
+    i = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_flat + 1, gs.qd_float)) + offset) / 2.0), qd.i32)
+    j = qd.i32(0)
     if qd.static(is_strict):
-        if (i_d + 1) * i_d // 2 <= i_tri:
-            i_d = i_d + 1
-        j_d = i_tri - i_d * (i_d - 1) // 2
+        if (i + 1) * i // 2 <= i_flat:
+            i = i + 1
+        j = i_flat - i * (i - 1) // 2
     else:
-        if (i_d + 1) * (i_d + 2) // 2 <= i_tri:
-            i_d = i_d + 1
-        j_d = i_tri - i_d * (i_d + 1) // 2
-    return i_d, j_d
+        if (i + 1) * (i + 2) // 2 <= i_flat:
+            i = i + 1
+        j = i_flat - i * (i + 1) // 2
+    return i, j
 
 
 @qd.func
@@ -563,33 +563,33 @@ def kernel_init_link_dynamics(
 @qd.kernel(fastcache=True)
 def kernel_update_heterogeneous_link_info(
     i_l: qd.i32,
-    links_geom_start: qd.types.ndarray(),
-    links_geom_end: qd.types.ndarray(),
-    links_inertial_mass: qd.types.ndarray(),
-    links_inertial_pos: qd.types.ndarray(),
-    links_inertial_quat: qd.types.ndarray(),
-    links_inertial_i: qd.types.ndarray(),
+    geom_start: qd.types.ndarray(),
+    geom_end: qd.types.ndarray(),
+    inertial_mass: qd.types.ndarray(),
+    inertial_pos: qd.types.ndarray(),
+    inertial_quat: qd.types.ndarray(),
+    inertial_i: qd.types.ndarray(),
     # Quadrants variables
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
     """Update per-environment link info for heterogeneous entities."""
-    B = links_geom_start.shape[0]
+    B = geom_start.shape[0]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):
-        dyn_info.links.geom_start[i_l, i_b] = links_geom_start[i_b]
-        dyn_info.links.geom_end[i_l, i_b] = links_geom_end[i_b]
-        dyn_info.links.inertial_mass[i_l, i_b] = links_inertial_mass[i_b]
+        dyn_info.links.geom_start[i_l, i_b] = geom_start[i_b]
+        dyn_info.links.geom_end[i_l, i_b] = geom_end[i_b]
+        dyn_info.links.inertial_mass[i_l, i_b] = inertial_mass[i_b]
 
         for i in qd.static(range(3)):
-            dyn_info.links.inertial_pos[i_l, i_b][i] = links_inertial_pos[i_b, i]
+            dyn_info.links.inertial_pos[i_l, i_b][i] = inertial_pos[i_b, i]
 
         for i in qd.static(range(4)):
-            dyn_info.links.inertial_quat[i_l, i_b][i] = links_inertial_quat[i_b, i]
+            dyn_info.links.inertial_quat[i_l, i_b][i] = inertial_quat[i_b, i]
 
         for i, j in qd.static(qd.ndrange(3, 3)):
-            dyn_info.links.inertial_i[i_l, i_b][i, j] = links_inertial_i[i_b, i, j]
+            dyn_info.links.inertial_i[i_l, i_b][i, j] = inertial_i[i_b, i, j]
 
 
 @qd.kernel(fastcache=True)
@@ -628,43 +628,45 @@ def kernel_init_joint_fields(
 def kernel_init_vert_fields(
     verts_geom_idx: qd.types.ndarray(),
     verts_state_idx: qd.types.ndarray(),
-    verts: qd.types.ndarray(),
-    faces: qd.types.ndarray(),
-    edges: qd.types.ndarray(),
-    normals: qd.types.ndarray(),
-    is_fixed: qd.types.ndarray(),
+    verts_init_pos: qd.types.ndarray(),
+    faces_verts_idx: qd.types.ndarray(),
+    edges_verts_idx: qd.types.ndarray(),
+    verts_init_normal: qd.types.ndarray(),
+    verts_is_fixed: qd.types.ndarray(),
     dyn_info: DynInfo,
     rigid_config: qd.template(),
 ):
-    n_verts = verts.shape[0]
-    n_faces = faces.shape[0]
-    n_edges = edges.shape[0]
+    n_verts = verts_init_pos.shape[0]
+    n_faces = faces_verts_idx.shape[0]
+    n_edges = edges_verts_idx.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_v in range(n_verts):
         for i in qd.static(range(3)):
-            dyn_info.verts.init_pos[i_v][i] = verts[i_v, i]
-            dyn_info.verts.init_normal[i_v][i] = normals[i_v, i]
+            dyn_info.verts.init_pos[i_v][i] = verts_init_pos[i_v, i]
+            dyn_info.verts.init_normal[i_v][i] = verts_init_normal[i_v, i]
 
         dyn_info.verts.geom_idx[i_v] = verts_geom_idx[i_v]
         dyn_info.verts.verts_state_idx[i_v] = verts_state_idx[i_v]
-        dyn_info.verts.is_fixed[i_v] = is_fixed[i_v]
+        dyn_info.verts.is_fixed[i_v] = verts_is_fixed[i_v]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_f in range(n_faces):
         for i in qd.static(range(3)):
-            dyn_info.faces.verts_idx[i_f][i] = faces[i_f, i]
-        dyn_info.faces.geom_idx[i_f] = verts_geom_idx[faces[i_f, 0]]
+            dyn_info.faces.verts_idx[i_f][i] = faces_verts_idx[i_f, i]
+        dyn_info.faces.geom_idx[i_f] = verts_geom_idx[faces_verts_idx[i_f, 0]]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_edge in range(n_edges):
-        dyn_info.edges.vert_1_idx[i_edge] = edges[i_edge, 0]
-        dyn_info.edges.vert_2_idx[i_edge] = edges[i_edge, 1]
-        # minus = dyn_info.verts.init_pos[edges[i_edge, 0]] - dyn_info.verts.init_pos[edges[i_edge, 1]]
+        dyn_info.edges.vert_1_idx[i_edge] = edges_verts_idx[i_edge, 0]
+        dyn_info.edges.vert_2_idx[i_edge] = edges_verts_idx[i_edge, 1]
+        # minus = (
+        #     dyn_info.verts.init_pos[edges_verts_idx[i_edge, 0]] - dyn_info.verts.init_pos[edges_verts_idx[i_edge, 1]]
+        # )
         # dyn_info.edges.length[i_edge] = minus.norm()
         # FIXME: the line below does not work
         dyn_info.edges.length[i_edge] = (
-            dyn_info.verts.init_pos[edges[i_edge, 0]] - dyn_info.verts.init_pos[edges[i_edge, 1]]
+            dyn_info.verts.init_pos[edges_verts_idx[i_edge, 0]] - dyn_info.verts.init_pos[edges_verts_idx[i_edge, 1]]
         ).norm()
 
 
@@ -746,7 +748,7 @@ def kernel_init_geom_fields(
 
         dyn_info.geoms.is_fixed[i_g] = geoms_is_fixed[i_g]
 
-        # compute init AABB.
+        # Compute the corners of the AABB of the geom in its own frame (geoms_AABB0).
         # Beware the ordering the this corners is critical and MUST NOT be changed as this order is used elsewhere in
         # the codebase, e.g. overlap estimation between two convex geometries using there bounding boxes. For
         # primitives, use exact analytical AABB bounds rather than tessellated mesh vertices, which are inscribed in
@@ -871,7 +873,7 @@ def kernel_apply_links_external_wrench(
     dyn_state: DynState,
     rigid_config: qd.template(),
     ref: qd.template(),
-    is_local: qd.template(),
+    local: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_l_, i_b_ in qd.ndrange(
@@ -887,7 +889,7 @@ def kernel_apply_links_external_wrench(
             torque_i,
             dyn_state,
             ref,
-            is_local,
+            local,
             has_pos=False,
         )
 
@@ -902,7 +904,7 @@ def kernel_apply_links_external_wrench_at_pos(
     dyn_state: DynState,
     rigid_config: qd.template(),
     ref: qd.template(),
-    is_local: qd.template(),
+    local: qd.template(),
 ):
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_l_, i_b_ in qd.ndrange(
@@ -912,7 +914,7 @@ def kernel_apply_links_external_wrench_at_pos(
         force_i = qd.Vector([force[i_b_, i_l_, 0], force[i_b_, i_l_, 1], force[i_b_, i_l_, 2]], dt=gs.qd_float)
         torque_i = qd.Vector([torque[i_b_, i_l_, 0], torque[i_b_, i_l_, 1], torque[i_b_, i_l_, 2]], dt=gs.qd_float)
         func_apply_link_external_wrench(
-            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, is_local, has_pos=True
+            links_idx[i_l_], envs_idx[i_b_], pos_i, force_i, torque_i, dyn_state, ref, local, has_pos=True
         )
 
 
@@ -1011,7 +1013,7 @@ def func_apply_link_external_wrench(
     torque: qd.types.vector(3),
     dyn_state: DynState,
     ref: qd.template(),
-    is_local: qd.template(),
+    local: qd.template(),
     has_pos: qd.template(),
 ):
     # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going from
@@ -1021,7 +1023,7 @@ def func_apply_link_external_wrench(
     torque_world = torque
     offset_world = pos
     if qd.static(ref == gs.link_ref_frame.link_COM):
-        if qd.static(is_local):
+        if qd.static(local):
             inertial_quat = dyn_state.links.inertial_quat[i_l, i_b]
             force_world = gu.qd_transform_by_quat(force, inertial_quat)
             torque_world = gu.qd_transform_by_quat(torque, inertial_quat)
@@ -1029,7 +1031,7 @@ def func_apply_link_external_wrench(
                 offset_world = gu.qd_transform_by_quat(pos, inertial_quat)
         arm = dyn_state.links.inertial_pos[i_l, i_b]
     if qd.static(ref == gs.link_ref_frame.link_origin):
-        if qd.static(is_local):
+        if qd.static(local):
             quat = dyn_state.links.quat[i_l, i_b]
             force_world = gu.qd_transform_by_quat(force, quat)
             torque_world = gu.qd_transform_by_quat(torque, quat)
@@ -1039,7 +1041,7 @@ def func_apply_link_external_wrench(
     if qd.static(has_pos):
         # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
         # world point already locates the application point and makes the reference frame irrelevant.
-        if qd.static(is_local):
+        if qd.static(local):
             arm = arm + offset_world
         else:
             arm = pos - dyn_state.links.root_COM[i_l, i_b]
@@ -1109,8 +1111,8 @@ def kernel_clear_external_force(dyn_state: DynState, rigid_config: qd.template()
 
 @qd.func
 def func_list_range_start(items_idx: qd.Tensor, i_item_start: int, i_item_end: int, i_b: int):
-    """First id of the ascending id list items_idx[i_item_start:i_item_end] of one env when its ids are consecutive, -1
-    otherwise (0 for an empty slice).
+    """First index of the ascending index list items_idx[i_item_start:i_item_end] of one env when its indices are
+    consecutive, -1 otherwise (0 for an empty slice).
 
     A sweep over a consecutive slice indexes its items directly, see func_list_item. The row list ascends by
     construction, and the dof list only where dof_range_start (constraint/data.py) says so, since the CPU skyline path
@@ -1126,8 +1128,8 @@ def func_list_range_start(items_idx: qd.Tensor, i_item_start: int, i_item_end: i
 
 @qd.func
 def func_list_item(items_idx: qd.Tensor, i_item_: int, i_item_start: int, i_item_range_start: int, i_b: int):
-    """Item at position i_item_ of the slice of the id list items_idx starting at i_item_start, of one env: an offset
-    from ``i_item_range_start`` when the slice is consecutive (see func_list_range_start), otherwise the list entry."""
+    """Item at position i_item_ of the slice of the index list items_idx starting at i_item_start, of one env: the
+    offset from ``i_item_range_start`` of a consecutive slice (see func_list_range_start), the list entry otherwise."""
     i_item = i_item_range_start + i_item_
     if i_item_range_start < 0:
         i_item = items_idx[i_item_start + i_item_, i_b]

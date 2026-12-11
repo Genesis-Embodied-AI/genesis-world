@@ -190,16 +190,18 @@ def kernel_set_vverts_variant(
 def kernel_set_batched_vverts(
     envs_idx: qd.types.ndarray(),
     i_dg: int,
-    i_vv_start: int,
+    i_vv_batched_start: int,
     vverts: qd.types.ndarray(),
     dynamic_vverts: RigidDynamicVVerts,
 ):
-    """Write the batched variant of the DynamicVertices of a visual geom, whose vertices start at `i_vv_start` among
-    those of the batched variant, in some environments, and show it there."""
+    """Write the batched variant of the DynamicVertices of a visual geom in some environments, and show it there.
+
+    The vertices of the geom start at `i_vv_batched_start` among those of the batched variant.
+    """
     for i_b_, i_vv_ in qd.ndrange(envs_idx.shape[0], vverts.shape[1]):
         i_b = envs_idx[i_b_]
         for i in qd.static(range(3)):
-            dynamic_vverts.batched_pos[i_vv_start + i_vv_, i_b][i] = vverts[i_b_, i_vv_, i]
+            dynamic_vverts.batched_pos[i_vv_batched_start + i_vv_, i_b][i] = vverts[i_b_, i_vv_, i]
         if i_vv_ == 0:
             dynamic_vverts.vgeoms_variant_idx[i_dg, i_b] = -1
 

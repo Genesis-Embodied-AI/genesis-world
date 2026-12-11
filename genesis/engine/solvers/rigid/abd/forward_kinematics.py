@@ -718,14 +718,14 @@ def func_forward_velocity_link(
     n_joints = dyn_info.links.joint_end[I_l] - dyn_info.links.joint_start[I_l]
 
     I_j_start = (i_l, 0, i_b)
-    cvel_vel = func_write_if(I_j_start, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_vel_bw, BW)
-    cvel_ang = func_write_if(I_j_start, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
+    cd_vel = func_write_if(I_j_start, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_vel_bw, BW)
+    cd_ang = func_write_if(I_j_start, qd.Vector.zero(gs.qd_float, 3), dyn_state.links.cd_ang_bw, BW)
 
     # A root starts at rest, its parent never moving (see root_idx in rigid/data.py)
     i_pl = dyn_info.links.parent_idx[I_l]
     if i_pl != -1 and dyn_info.links.root_idx[I_l] != i_l:
-        cvel_vel = func_write_if(I_j_start, dyn_state.links.cd_vel[i_pl, i_b], dyn_state.links.cd_vel_bw, BW)
-        cvel_ang = func_write_if(I_j_start, dyn_state.links.cd_ang[i_pl, i_b], dyn_state.links.cd_ang_bw, BW)
+        cd_vel = func_write_if(I_j_start, dyn_state.links.cd_vel[i_pl, i_b], dyn_state.links.cd_vel_bw, BW)
+        cd_ang = func_write_if(I_j_start, dyn_state.links.cd_ang[i_pl, i_b], dyn_state.links.cd_ang_bw, BW)
 
     for i_j_ in range(n_joints):
         i_j = i_j_ + dyn_info.links.joint_start[I_l]
@@ -742,8 +742,8 @@ def func_forward_velocity_link(
                 cd_vel_dof = dyn_state.dofs.cdof_vel[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
                 cd_ang_dof = dyn_state.dofs.cdof_ang[i_d_start + i_d_, i_b] * dyn_state.dofs.vel[i_d_start + i_d_, i_b]
 
-                cvel_vel = cvel_vel + func_atomic_add_if(I_j_curr, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + func_atomic_add_if(I_j_curr, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
+                cd_vel = cd_vel + func_atomic_add_if(I_j_curr, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
+                cd_ang = cd_ang + func_atomic_add_if(I_j_curr, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
 
             for i_d_ in qd.static(range(3)):
                 dyn_state.dofs.cdofd_ang[i_d_start + i_d_, i_b], dyn_state.dofs.cdofd_vel[i_d_start + i_d_, i_b] = (
@@ -755,8 +755,8 @@ def func_forward_velocity_link(
                     dyn_state.dofs.cdofd_ang[i_d_start + i_d_ + 3, i_b],
                     dyn_state.dofs.cdofd_vel[i_d_start + i_d_ + 3, i_b],
                 ) = gu.motion_cross_motion(
-                    func_read_if(I_j_curr, cvel_ang, dyn_state.links.cd_ang_bw, BW),
-                    func_read_if(I_j_curr, cvel_vel, dyn_state.links.cd_vel_bw, BW),
+                    func_read_if(I_j_curr, cd_ang, dyn_state.links.cd_ang_bw, BW),
+                    func_read_if(I_j_curr, cd_vel, dyn_state.links.cd_vel_bw, BW),
                     dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b],
                     dyn_state.dofs.cdof_vel[i_d_start + i_d_ + 3, i_b],
                 )
@@ -772,14 +772,14 @@ def func_forward_velocity_link(
                 cd_ang_dof = (
                     dyn_state.dofs.cdof_ang[i_d_start + i_d_ + 3, i_b] * dyn_state.dofs.vel[i_d_start + i_d_ + 3, i_b]
                 )
-                cvel_vel = cvel_vel + func_atomic_add_if(I_j_next, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + func_atomic_add_if(I_j_next, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
+                cd_vel = cd_vel + func_atomic_add_if(I_j_next, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
+                cd_ang = cd_ang + func_atomic_add_if(I_j_next, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
 
         else:
             for i_d in range(i_d_start, dyn_info.joints.dof_end[I_j]):
                 dyn_state.dofs.cdofd_ang[i_d, i_b], dyn_state.dofs.cdofd_vel[i_d, i_b] = gu.motion_cross_motion(
-                    func_read_if(I_j_curr, cvel_ang, dyn_state.links.cd_ang_bw, BW),
-                    func_read_if(I_j_curr, cvel_vel, dyn_state.links.cd_vel_bw, BW),
+                    func_read_if(I_j_curr, cd_ang, dyn_state.links.cd_ang_bw, BW),
+                    func_read_if(I_j_curr, cd_vel, dyn_state.links.cd_vel_bw, BW),
                     dyn_state.dofs.cdof_ang[i_d, i_b],
                     dyn_state.dofs.cdof_vel[i_d, i_b],
                 )
@@ -791,12 +791,12 @@ def func_forward_velocity_link(
             for i_d in range(i_d_start, dyn_info.joints.dof_end[I_j]):
                 cd_vel_dof = dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
                 cd_ang_dof = dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-                cvel_vel = cvel_vel + func_atomic_add_if(I_j_next, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
-                cvel_ang = cvel_ang + func_atomic_add_if(I_j_next, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
+                cd_vel = cd_vel + func_atomic_add_if(I_j_next, cd_vel_dof, dyn_state.links.cd_vel_bw, BW)
+                cd_ang = cd_ang + func_atomic_add_if(I_j_next, cd_ang_dof, dyn_state.links.cd_ang_bw, BW)
 
     I_j_last = (i_l, 0 if qd.static(not BW) else n_joints, i_b)
-    dyn_state.links.cd_vel[i_l, i_b] = func_read_if(I_j_last, cvel_vel, dyn_state.links.cd_vel_bw, BW)
-    dyn_state.links.cd_ang[i_l, i_b] = func_read_if(I_j_last, cvel_ang, dyn_state.links.cd_ang_bw, BW)
+    dyn_state.links.cd_vel[i_l, i_b] = func_read_if(I_j_last, cd_vel, dyn_state.links.cd_vel_bw, BW)
+    dyn_state.links.cd_ang[i_l, i_b] = func_read_if(I_j_last, cd_ang, dyn_state.links.cd_ang_bw, BW)
 
 
 @qd.func
@@ -838,21 +838,21 @@ def func_update_acc_link(
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
         # cacc = cacc_parent + cdofdot * qvel + cdof * qacc
-        local_cdd_vel = dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
-        local_cdd_ang = dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
+        cdd_vel_dof = dyn_state.dofs.cdofd_vel[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
+        cdd_ang_dof = dyn_state.dofs.cdofd_ang[i_d, i_b] * dyn_state.dofs.vel[i_d, i_b]
 
-        func_add_safe_backward([i_l, i_b], local_cdd_vel, dyn_state.links.cdd_vel, BW)
-        func_add_safe_backward([i_l, i_b], local_cdd_ang, dyn_state.links.cdd_ang, BW)
+        func_add_safe_backward([i_l, i_b], cdd_vel_dof, dyn_state.links.cdd_vel, BW)
+        func_add_safe_backward([i_l, i_b], cdd_ang_dof, dyn_state.links.cdd_ang, BW)
         if qd.static(update_cacc):
             func_add_safe_backward(
                 [i_l, i_b],
-                local_cdd_vel + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
+                cdd_vel_dof + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
                 dyn_state.links.cacc_vel,
                 BW,
             )
             func_add_safe_backward(
                 [i_l, i_b],
-                local_cdd_ang + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
+                cdd_ang_dof + dyn_state.dofs.cdof_ang[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
                 dyn_state.links.cacc_ang,
                 BW,
             )

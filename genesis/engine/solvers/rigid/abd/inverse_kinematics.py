@@ -26,7 +26,7 @@ from genesis.utils.misc import qd_isfinite
 # The cap of inverse-kinematics targets
 IK_TARGETS = Size("ik_targets")
 # The pose residuals of the targets stacked, six per target
-IK_ERRORS = 6 * IK_TARGETS
+IK_ERRS = 6 * IK_TARGETS
 # The rows of the damped normal matrix, the smaller of the error and dof spaces (see func_inverse_kinematics)
 IK_NORMAL = Size("ik_normal")
 
@@ -37,16 +37,16 @@ class IKState(Data, kind=DataKind.SCRATCH):
     # Spatial Jacobian of one target, rebuilt per target link and copied into the stacked block
     jacobian: qd.Tensor = field(float, shape=(6, ENTITY_DOFS, ENVS))
     # Jacobian of all targets stacked
-    jacobian_stacked: qd.Tensor = field(float, shape=(IK_ERRORS, ENTITY_DOFS, ENVS))
+    jacobian_stacked: qd.Tensor = field(float, shape=(IK_ERRS, ENTITY_DOFS, ENVS))
     # Lower Cholesky factor of the damped normal matrix, J J^T + damping^2 I in the error space or J^T J + damping^2 I
     # in the dof space, whichever is smaller (see func_inverse_kinematics), its upper triangle unused
     chol: qd.Tensor = field(float, shape=(IK_NORMAL, IK_NORMAL, ENVS))
     # Pose residual of all targets stacked, the best one across restarts, and the solution of the normal equations
-    err_pose: qd.Tensor = field(float, shape=(IK_ERRORS, ENVS))
-    err_pose_best: qd.Tensor = field(float, shape=(IK_ERRORS, ENVS))
-    vec: qd.Tensor = field(float, shape=(IK_NORMAL, ENVS))
+    err_pose: qd.Tensor = field(float, shape=(IK_ERRS, ENVS))
+    err_pose_best: qd.Tensor = field(float, shape=(IK_ERRS, ENVS))
+    x: qd.Tensor = field(float, shape=(IK_NORMAL, ENVS))
     # Joint-space step, and the best configuration across restarts
-    delta_qpos: qd.Tensor = field(float, shape=(ENTITY_DOFS, ENVS))
+    dq: qd.Tensor = field(float, shape=(ENTITY_DOFS, ENVS))
     qpos_best: qd.Tensor = field(float, shape=(ENTITY_QS, ENVS))
 
 
@@ -211,8 +211,8 @@ def func_jacobian_scratch(
     SPHERICAL joint contributes nothing, matching the solver-state Jacobian. Unmasked.
     """
     i_d_start = dyn_info.entities.dof_start[i_e]
-    for i_error, i_d in qd.ndrange(6, jacobian.shape[1]):
-        jacobian[i_error, i_d, i_b] = 0.0
+    for i, i_d_jac in qd.ndrange(6, jacobian.shape[1]):
+        jacobian[i, i_d_jac, i_b] = 0.0
 
     i_l = i_l_ee
     while i_l != -1:
@@ -263,11 +263,11 @@ def func_get_jacobian_per_env(
     Written into column i_b of the buffer.
 
     Sums the velocity contribution of each joint on the path to the root; i_d_start offsets global joint DOFs into
-    the buffer rows. Axis masking is left to the caller (the inverse-kinematics solver masks the stacked copy).
+    the buffer columns. Axis masking is left to the caller (the inverse-kinematics solver masks the stacked copy).
     """
     n_dofs = jacobian.shape[1]
-    for i_error, i_d in qd.ndrange(6, n_dofs):
-        jacobian[i_error, i_d, i_b] = 0.0
+    for i, i_d_jac in qd.ndrange(6, n_dofs):
+        jacobian[i, i_d_jac, i_b] = 0.0
 
     target_pos = dyn_state.links.pos[i_l_target, i_b] + gu.qd_transform_by_quat(
         local_point, dyn_state.links.quat[i_l_target, i_b]
@@ -431,7 +431,7 @@ def func_inverse_kinematics(
     n_qs: int,
     n_dofs_entity: int,
     n_targets: int,
-    n_dofs: int,
+    n_dofs_moved: int,
     n_envs: int,
     max_samples: int,
     max_solver_iters: int,
@@ -452,16 +452,16 @@ def func_inverse_kinematics(
     joint-limited DOFs with a counter-based draw, so the result is deterministic across parallel schedules.
     """
 
-    n_error_dims = 6 * n_targets
+    n_errs = 6 * n_targets
 
     # The damped normal equations are solved in the smaller of the error and dof spaces, the step
     # J^T (J J^T + damping^2 I)^-1 err being equal to (J^T J + damping^2 I)^-1 J^T err. Both factor the damped Gram
     # matrix A A^T + damping^2 I of the rows of A, those of J in the error space and those of J^T in the dof space.
     # The x indices run over the space of the solve and the y indices over the other one, dofs or error dimensions
     # depending on is_dof_space.
-    is_dof_space = n_dofs < n_error_dims
-    n_x = n_dofs if is_dof_space else n_error_dims
-    n_y = n_error_dims if is_dof_space else n_dofs
+    is_dof_space = n_dofs_moved < n_errs
+    n_x = n_dofs_moved if is_dof_space else n_errs
+    n_y = n_errs if is_dof_space else n_dofs_moved
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b_ in range(n_envs):
@@ -474,8 +474,8 @@ def func_inverse_kinematics(
             else:
                 fk.qpos[i_q, i_b] = rigid_info.qpos[i_q + i_q_start, i_b]
 
-        for i_error in range(n_error_dims):
-            ik_state.err_pose_best[i_error, i_b] = 1e4
+        for i_err in range(n_errs):
+            ik_state.err_pose_best[i_err, i_b] = 1e4
 
         is_solved = False
         for i_sample in range(max_samples):
@@ -547,15 +547,15 @@ def func_inverse_kinematics(
                         dyn_info,
                         rigid_config,
                     )
-                    for i_d_ in range(n_dofs):
+                    for i_d_ in range(n_dofs_moved):
                         i_d = targets.dofs_idx[i_d_]
-                        for i_error in qd.static(range(3)):
-                            ik_state.jacobian_stacked[i_ee * 6 + i_error, i_d_, i_b] = ik_state.jacobian[
-                                i_error, i_d, i_b
-                            ] * (targets.pos_mask[i_error] * targets.link_pos_mask[i_ee])
-                            ik_state.jacobian_stacked[i_ee * 6 + i_error + 3, i_d_, i_b] = ik_state.jacobian[
-                                i_error + 3, i_d, i_b
-                            ] * (targets.rot_mask[i_error] * targets.link_rot_mask[i_ee])
+                        for i in qd.static(range(3)):
+                            ik_state.jacobian_stacked[i_ee * 6 + i, i_d_, i_b] = ik_state.jacobian[i, i_d, i_b] * (
+                                targets.pos_mask[i] * targets.link_pos_mask[i_ee]
+                            )
+                            ik_state.jacobian_stacked[i_ee * 6 + i + 3, i_d_, i_b] = ik_state.jacobian[
+                                i + 3, i_d, i_b
+                            ] * (targets.rot_mask[i] * targets.link_rot_mask[i_ee])
 
                 # In-place Cholesky factorization of the damped Gram matrix, forming each entry when it reaches it.
                 # Each entry carries a rounding error of about n * eps * |J|^2, which damping^2 must dominate near a
@@ -565,13 +565,13 @@ def func_inverse_kinematics(
                     for j_x in range(i_x + 1):
                         L_ij = gs.qd_float(0.0)
                         for i_y in range(n_y):
-                            i_error = i_y if is_dof_space else i_x
-                            j_error = i_y if is_dof_space else j_x
+                            i_err = i_y if is_dof_space else i_x
+                            j_err = i_y if is_dof_space else j_x
                             i_d_ = i_x if is_dof_space else i_y
                             j_d_ = j_x if is_dof_space else i_y
                             L_ij = L_ij + (
-                                ik_state.jacobian_stacked[i_error, i_d_, i_b]
-                                * ik_state.jacobian_stacked[j_error, j_d_, i_b]
+                                ik_state.jacobian_stacked[i_err, i_d_, i_b]
+                                * ik_state.jacobian_stacked[j_err, j_d_, i_b]
                             )
                         for k_x in range(j_x):
                             L_ij = L_ij - ik_state.chol[i_x, k_x, i_b] * ik_state.chol[j_x, k_x, i_b]
@@ -584,73 +584,75 @@ def func_inverse_kinematics(
                 for i_x in range(n_x):
                     x_i = gs.qd_float(0.0)
                     if is_dof_space:
-                        for i_error in range(n_error_dims):
-                            x_i = x_i + ik_state.jacobian_stacked[i_error, i_x, i_b] * ik_state.err_pose[i_error, i_b]
+                        for i_err in range(n_errs):
+                            x_i = x_i + ik_state.jacobian_stacked[i_err, i_x, i_b] * ik_state.err_pose[i_err, i_b]
                     else:
                         x_i = ik_state.err_pose[i_x, i_b]
                     for k_x in range(i_x):
-                        x_i = x_i - ik_state.chol[i_x, k_x, i_b] * ik_state.vec[k_x, i_b]
-                    ik_state.vec[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
+                        x_i = x_i - ik_state.chol[i_x, k_x, i_b] * ik_state.x[k_x, i_b]
+                    ik_state.x[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
                 for i_x_ in range(n_x):
                     i_x = n_x - 1 - i_x_
-                    x_i = ik_state.vec[i_x, i_b]
+                    x_i = ik_state.x[i_x, i_b]
                     for k_x in range(i_x + 1, n_x):
-                        x_i = x_i - ik_state.chol[k_x, i_x, i_b] * ik_state.vec[k_x, i_b]
-                    ik_state.vec[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
+                        x_i = x_i - ik_state.chol[k_x, i_x, i_b] * ik_state.x[k_x, i_b]
+                    ik_state.x[i_x, i_b] = x_i / ik_state.chol[i_x, i_x, i_b]
 
                 # The joint-space step is the solution in the dof space, and J^T times it in the error space
                 for i_d_ in range(n_dofs_entity):
-                    ik_state.delta_qpos[i_d_, i_b] = 0.0
-                for i_d_ in range(n_dofs):
+                    ik_state.dq[i_d_, i_b] = 0.0
+                for i_d_ in range(n_dofs_moved):
                     i_d = targets.dofs_idx[i_d_]
-                    dq = gs.qd_float(0.0)
+                    dq_unclamped = gs.qd_float(0.0)
                     if is_dof_space:
-                        dq = ik_state.vec[i_d_, i_b]
+                        dq_unclamped = ik_state.x[i_d_, i_b]
                     else:
-                        for i_error in range(n_error_dims):
-                            dq = dq + ik_state.jacobian_stacked[i_error, i_d_, i_b] * ik_state.vec[i_error, i_b]
-                    ik_state.delta_qpos[i_d, i_b] = qd.math.clamp(dq, -max_step_size, max_step_size)
+                        for i_err in range(n_errs):
+                            dq_unclamped = (
+                                dq_unclamped + ik_state.jacobian_stacked[i_err, i_d_, i_b] * ik_state.x[i_err, i_b]
+                            )
+                    ik_state.dq[i_d, i_b] = qd.math.clamp(dq_unclamped, -max_step_size, max_step_size)
 
                 func_integrate_dq_scratch(
-                    i_b, i_e, i_q_start, ik_state.delta_qpos, fk.qpos, dyn_info, rigid_config, respect_joint_limit
+                    i_b, i_e, i_q_start, ik_state.dq, fk.qpos, dyn_info, rigid_config, respect_joint_limit
                 )
 
             if is_solved:
                 for i_q in range(n_qs):
                     ik_state.qpos_best[i_q, i_b] = fk.qpos[i_q, i_b]
-                for i_error in range(n_error_dims):
-                    ik_state.err_pose_best[i_error, i_b] = ik_state.err_pose[i_error, i_b]
+                for i_err in range(n_errs):
+                    ik_state.err_pose_best[i_err, i_b] = ik_state.err_pose[i_err, i_b]
                 break
 
             is_improved = True
             for i_ee in range(n_targets):
-                err_pos = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3)])
-                err_rot = qd.Vector([ik_state.err_pose[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
-                err_pos_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i_error, i_b] for i_error in range(3)])
-                err_rot_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i_error, i_b] for i_error in range(3, 6)])
+                err_pos = qd.Vector([ik_state.err_pose[i_ee * 6 + i, i_b] for i in range(3)])
+                err_rot = qd.Vector([ik_state.err_pose[i_ee * 6 + i, i_b] for i in range(3, 6)])
+                err_pos_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i, i_b] for i in range(3)])
+                err_rot_best = qd.Vector([ik_state.err_pose_best[i_ee * 6 + i, i_b] for i in range(3, 6)])
                 if err_pos.norm() > err_pos_best.norm() or err_rot.norm() > err_rot_best.norm():
                     is_improved = False
 
             if is_improved:
                 for i_q in range(n_qs):
                     ik_state.qpos_best[i_q, i_b] = fk.qpos[i_q, i_b]
-                for i_error in range(n_error_dims):
-                    ik_state.err_pose_best[i_error, i_b] = ik_state.err_pose[i_error, i_b]
+                for i_err in range(n_errs):
+                    ik_state.err_pose_best[i_err, i_b] = ik_state.err_pose[i_err, i_b]
 
             if respect_joint_limit and i_sample < max_samples - 1:
                 i_d_start = dyn_info.entities.dof_start[i_e]
                 for i_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
                     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
 
-                    is_resampled = False
-                    for i_d_ in range(n_dofs):
+                    has_dof_moved = False
+                    for i_d_ in range(n_dofs_moved):
                         i_d = targets.dofs_idx[i_d_]
                         i_d_link_start = dyn_info.links.dof_start[I_l] - i_d_start
                         i_d_link_end = dyn_info.links.dof_end[I_l] - i_d_start
                         if i_d_link_start <= i_d and i_d < i_d_link_end:
-                            is_resampled = True
+                            has_dof_moved = True
 
-                    if is_resampled:
+                    if has_dof_moved:
                         for i_j in range(dyn_info.links.joint_start[I_l], dyn_info.links.joint_end[I_l]):
                             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
                             i_d = dyn_info.joints.dof_start[I_j]
@@ -687,7 +689,7 @@ def kernel_inverse_kinematics_entity(
     n_qs: int,
     n_dofs_entity: int,
     n_targets: int,
-    n_dofs: int,
+    n_dofs_moved: int,
     n_envs: int,
     max_samples: int,
     max_solver_iters: int,
@@ -715,7 +717,7 @@ def kernel_inverse_kinematics_entity(
         n_qs,
         n_dofs_entity,
         n_targets,
-        n_dofs,
+        n_dofs_moved,
         n_envs,
         max_samples,
         max_solver_iters,
@@ -755,8 +757,8 @@ def kernel_set_ik_targets(
             targets.quat[i_ee, i_b] = qd.Vector(
                 [quats[i_ee, i_b_, 0], quats[i_ee, i_b_, 1], quats[i_ee, i_b_, 2], quats[i_ee, i_b_, 3]]
             )
-    for i_d in range(dofs_idx.shape[0]):
-        targets.dofs_idx[i_d] = dofs_idx[i_d]
+    for i_d_ in range(dofs_idx.shape[0]):
+        targets.dofs_idx[i_d_] = dofs_idx[i_d_]
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         targets.envs_idx[i_b_] = i_b

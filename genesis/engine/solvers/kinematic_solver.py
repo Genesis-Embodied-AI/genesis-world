@@ -938,9 +938,9 @@ class KinematicSolver(Solver):
         # the positions given and the state the others are read from (see 'kernel_set_dofs_position').
         dofs_pos = self._read_data(self.dyn_state.dofs.pos, envs_idx, None, copy=True)
         dofs_pos[:, dofs_idx] = position
-        is_dof_set = torch.zeros((self.n_dofs,), dtype=gs.tc_bool, device=gs.device)
-        is_dof_set[dofs_idx] = True
-        kernel_set_dofs_position(is_dof_set, envs_idx, dofs_pos, self.dyn_info, self.rigid_info, self.rigid_config)
+        set_dofs_mask = torch.zeros((self.n_dofs,), dtype=gs.tc_bool, device=gs.device)
+        set_dofs_mask[dofs_idx] = True
+        kernel_set_dofs_position(set_dofs_mask, envs_idx, dofs_pos, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def get_terrain_height(self, positions, link_idx, envs_idx=None):
         terrain = self._links[link_idx].entity
