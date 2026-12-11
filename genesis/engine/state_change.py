@@ -668,6 +668,10 @@ class ChangeLog:
         to the host does too, while a copy of an array only a mark leaves stale takes it as it stands. The arrays start
         as the function leaves them.
 
+        Cleaners read stored values without resolving dependencies. For example, a cleaner can read the contacts
+        retained from the last step after a link moves. A tracked refresh resolves stale inputs that have a cleaner
+        or refresh.
+
         Parameters
         ----------
         clean : Callable[[Any], None]
@@ -708,8 +712,7 @@ class ChangeLog:
         # its inputs before reading them.
         def read(envs_idx: IndexType | None = None) -> bool:
             log = log_ref()
-            # The cleaner reads the arrays it writes through views as well
-            if log is not None and _clean_depth == 0 and (not launch_tracker.is_suspended or _refresh_depth > 0):
+            if log is not None and (not launch_tracker.is_suspended or _refresh_depth > 0):
                 log._clean(clean)
             return True
 
@@ -1584,22 +1587,17 @@ def recorded_cleanings(
 # The depth of refreshes and cleaners, whose writes maintain the existing state (see 'ChangeLog._record_write').
 _refresh_depth = 0
 
-# Cleaners can read the fields they update. Suppress automatic cleanup within a cleaner to prevent reentry and keep
-# the active cleaner's inputs as they stand.
-_clean_depth = 0
-
 
 @contextmanager
 def _cleaning() -> Iterator[None]:
-    """Track a cleaner's writes as maintenance and suppress automatic cleanup while it runs."""
-    global _clean_depth, _refresh_depth
-    _clean_depth += 1
+    """Track maintenance writes while a cleaner reads the stored state."""
+    global _refresh_depth
     _refresh_depth += 1
     try:
-        yield
+        with no_read_guard():
+            yield
     finally:
         _refresh_depth -= 1
-        _clean_depth -= 1
 
 
 # The depth of the guarded methods running, whose launches are skipped once they read an array neither fresh nor
@@ -1769,8 +1767,8 @@ class _LaunchTracker:
 
         # A launch within a block lifting the read guard reads the arrays as they stand (see 'no_read_guard')
         is_read_guarded = _IS_READ_GUARDED.get()
-        # Refresh launches are tracked even inside an untracked block, and need current inputs before they run.
-        if is_read_guarded and _clean_depth == 0 and (not self.is_suspended or _refresh_depth > 0):
+        # With untracked_launches(refresh=True), refresh launches still resolve their inputs.
+        if is_read_guarded and (not self.is_suspended or _refresh_depth > 0):
             for log_ref, clean in effect.cleaners:
                 log = log_ref()
                 if log is not None:
@@ -2077,7 +2075,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             method_writes = owners_writes[self]
             # A call writing through views launches no kernel, whose writes its kernels stand for, so the arrays it may
             # write that a cleaner puts back are put back first, as before a launch writing them (see '_LaunchTracker')
-            if _clean_depth == 0 and _IS_READ_GUARDED.get():
+            if _IS_READ_GUARDED.get():
                 for log_ref, clean in method_writes.cleaners:
                     log = log_ref()
                     if log is not None:
