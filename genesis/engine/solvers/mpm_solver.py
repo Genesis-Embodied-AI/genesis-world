@@ -88,7 +88,7 @@ class MPMParticles(Data, kind=DataKind.STATE, shape=(PARTICLES, ENVS)):
     C: qd.Tensor = field((float, (3, 3)), grad=True)
     # The deformation gradient
     F: qd.Tensor = field((float, (3, 3)), grad=True)
-    # The state a substep integrates, which it copies to the state once over (see 'kernel_copy_next_to_curr')
+    # The state a substep integrates, which it copies to the state once over (see 'kernel_copy_next_to_state')
     pos_next: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, grad=True)
     vel_next: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH, grad=True)
     C_next: qd.Tensor = field((float, (3, 3)), kind=DataKind.SCRATCH, grad=True)
@@ -334,13 +334,13 @@ class MPMMaterials:
 
         The particle is of the material `i_mat`, the other arguments being those of 'MPM.Base.update_F_S_Jp'.
         """
-        F_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-        S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_new = gs.qd_float(1.0)
+        F_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+        Jp_projected = gs.qd_float(1.0)
         for j_mat in qd.static(range(len(self.materials))):
             if i_mat == j_mat:
-                F_new, S_new, Jp_new = self.materials[j_mat].update_F_S_Jp(J, F_tmp, U, S, V, Jp, eps)
-        return F_new, S_new, Jp_new
+                F_projected, S_projected, Jp_projected = self.materials[j_mat].update_F_S_Jp(J, F_tmp, U, S, V, Jp, eps)
+        return F_projected, S_projected, Jp_projected
 
     @qd.func
     def update_stress(
@@ -605,7 +605,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
             else:
                 kernel_clear_n_dirty_cells(self.mpm_state)
 
-        kernel_copy_next_to_curr(self.mpm_state, self._errno)
+        kernel_copy_next_to_state(self.mpm_state, self._errno)
 
     # ------------------------------------------------------------------------------------
     # ------------------------------------ gradient --------------------------------------
@@ -974,7 +974,7 @@ def kernel_transfer_particles_to_grid(
             else:
                 J = mpm_state.particles.F_tmp[i_p, i_b].determinant()
             i_mat = mpm_info.particles.material_idx[i_p]
-            F_new, S_new, Jp_new = mpm_materials.update_F_S_Jp(
+            F_projected, S_projected, Jp_projected = mpm_materials.update_F_S_Jp(
                 i_mat,
                 J,
                 mpm_state.particles.F_tmp[i_p, i_b],
@@ -984,8 +984,8 @@ def kernel_transfer_particles_to_grid(
                 mpm_state.particles.Jp[i_p, i_b],
                 mpm_info.EPS[None],
             )
-            mpm_state.particles.F_next[i_p, i_b] = F_new
-            mpm_state.particles.Jp_next[i_p, i_b] = Jp_new
+            mpm_state.particles.F_next[i_p, i_b] = F_projected
+            mpm_state.particles.Jp_next[i_p, i_b] = Jp_projected
 
             # The stress takes both the advected deformation gradient and the one once plasticity applies: the elastic
             # materials read the latter, while a viscous liquid reads the former, whose shear the plasticity removes.
@@ -993,10 +993,10 @@ def kernel_transfer_particles_to_grid(
             stress = mpm_materials.update_stress(
                 i_mat,
                 mpm_state.particles.U[i_p, i_b],
-                S_new,
+                S_projected,
                 mpm_state.particles.V[i_p, i_b],
                 mpm_state.particles.F_tmp[i_p, i_b],
-                F_new,
+                F_projected,
                 J,
                 mpm_state.particles.Jp[i_p, i_b],
                 mpm_state.particles.actu[i_p, i_b],
@@ -1225,28 +1225,28 @@ def func_point_vel_after_collision_with_rigid_geom(
     vel_rel_normal_magnitude = vel_rel.dot(normal_rigid)
 
     is_colliding = vel_rel_normal_magnitude < 0
-    vel_new = vel
+    vel_bounced = vel
     if is_colliding:
         # tangential component
         vel_rel_tan = vel_rel - vel_rel_normal_magnitude * normal_rigid
         vel_rel_tan_norm = vel_rel_tan.norm(rigid_info.EPS[None])
 
         # tangential component after friction
-        vel_rel_tan_new = (
+        vel_rel_tan_frictional = (
             vel_rel_tan
             / vel_rel_tan_norm
             * qd.max(0, vel_rel_tan_norm + vel_rel_normal_magnitude * geoms_info.coup_friction[i_g])
         )
 
         # normal component after collision
-        vel_rel_normal_new = -normal_rigid * vel_rel_normal_magnitude * geoms_info.coup_restitution[i_g]
+        vel_rel_normal_reflected = -normal_rigid * vel_rel_normal_magnitude * geoms_info.coup_restitution[i_g]
 
         # normal + tangential component
-        vel_rel_new = vel_rel_tan_new + vel_rel_normal_new
+        vel_rel_bounced = vel_rel_tan_frictional + vel_rel_normal_reflected
 
         # apply influence
-        vel_new = vel_rigid + vel_rel_new * influence + vel_rel * (1 - influence)
-    return vel_new, is_colliding
+        vel_bounced = vel_rigid + vel_rel_bounced * influence + vel_rel * (1 - influence)
+    return vel_bounced, is_colliding
 
 
 @qd.func
@@ -1270,11 +1270,11 @@ def func_point_vel_after_two_way_collision_with_rigid_geom(
     'func_point_vel_after_collision_with_rigid_geom').
     """
     vel_rigid = func_vel_at_point(geoms_info.link_idx[i_g], i_b, pos_world, links_state)
-    vel_new, is_colliding = func_point_vel_after_collision_with_rigid_geom(
+    vel_bounced, is_colliding = func_point_vel_after_collision_with_rigid_geom(
         i_g, vel, vel_rigid, normal_rigid, influence, geoms_info, rigid_info
     )
-    force = -mass * (vel_new - vel) / rigid_info.substep_dt[None]
-    return vel_new, force, is_colliding
+    force = -mass * (vel_bounced - vel) / rigid_info.substep_dt[None]
+    return vel_bounced, force, is_colliding
 
 
 @qd.func
@@ -1352,7 +1352,7 @@ def func_advect_particle(
     i_p: int, i_b: int, vel: qd.types.vector(3), mpm_state: MPMState, mpm_info: MPMInfo, errno: qd.Tensor
 ):
     """Advect an active particle by the velocity it gathered from the grid into the next state, within the boundary."""
-    # A velocity that is not finite flags its env, whose state kernel_copy_next_to_curr leaves as it was
+    # A velocity that is not finite flags its env, whose state kernel_copy_next_to_state leaves as it was
     if not qd_isfinite(vel):
         errno[i_b] = errno[i_b] | MPM_ERROR_CODE.INVALID_VELOCITY_NAN
 
@@ -1505,7 +1505,7 @@ def kernel_advect_particles(mpm_state: MPMState, mpm_info: MPMInfo, errno: qd.Te
 
 
 @qd.kernel(fastcache=True)
-def kernel_copy_next_to_curr(mpm_state: MPMState, errno: qd.Tensor):
+def kernel_copy_next_to_state(mpm_state: MPMState, errno: qd.Tensor):
     """
     Copy the state the substep integrated to the state of the particles, unless their velocities are not finite.
 

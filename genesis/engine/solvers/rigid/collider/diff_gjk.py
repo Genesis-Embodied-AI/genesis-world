@@ -417,10 +417,10 @@ def func_extended_epa(
         if i_f_nearest == -1:
             break
 
-        # Find a new support point v_new from the nearest face's normal
+        # Add to the polytope the support point v_added along the nearest face's normal
         depth_lo = qd.sqrt(depth_lo_sq)
         dir = gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
-        i_v_new = epa.func_epa_support(
+        i_v_added = epa.func_epa_support(
             i_ga,
             i_gb,
             i_wk,
@@ -438,10 +438,10 @@ def func_extended_epa(
             rigid_config,
             collider_config,
         )
-        v_new = gjk_state.polytope_verts.mink[i_v_new, i_wk]
+        v_added = gjk_state.polytope_verts.mink[i_v_added, i_wk]
 
         # The upper bound of depth at this iteration
-        depth_hi = v_new.dot(dir)
+        depth_hi = v_added.dot(dir)
 
         # If the upper bound and lower bound are close enough, we can stop the algorithm
         if (depth_hi - depth_lo) < tolerance:
@@ -451,25 +451,26 @@ def func_extended_epa(
         if is_discrete:
             is_repeated = False
             for i_v in range(gjk_state.polytope.n_verts[i_wk]):
-                if i_v == i_v_new:
+                if i_v == i_v_added:
                     continue
                 elif (
-                    gjk_state.polytope_verts.vert_a_idx[i_v, i_wk] == gjk_state.polytope_verts.vert_a_idx[i_v_new, i_wk]
+                    gjk_state.polytope_verts.vert_a_idx[i_v, i_wk]
+                    == gjk_state.polytope_verts.vert_a_idx[i_v_added, i_wk]
                     and gjk_state.polytope_verts.vert_b_idx[i_v, i_wk]
-                    == gjk_state.polytope_verts.vert_b_idx[i_v_new, i_wk]
+                    == gjk_state.polytope_verts.vert_b_idx[i_v_added, i_wk]
                 ):
-                    # The vertex v_new is already in the polytope, so we do not need to add it again.
+                    # The vertex v_added is already in the polytope, so we do not need to add it again.
                     is_repeated = True
                     break
             if is_repeated:
                 i_f_nearest = -1
                 break
 
-        gjk_state.polytope.horizon_v[i_wk] = v_new
+        gjk_state.polytope.horizon_v[i_wk] = v_added
 
         # Compute horizon
         horizon_status = epa.func_epa_horizon(
-            i_wk, i_f_nearest, i_v_new, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
+            i_wk, i_f_nearest, i_v_added, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
         )
 
         if horizon_status:
@@ -512,7 +513,7 @@ def func_extended_epa(
             i_f_prev = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
 
             attach_status = epa.func_safe_attach_face_to_polytope(
-                i_wk, i_v_new, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
+                i_wk, i_v_added, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
             )
             if attach_status != GJK.RETURN_CODE.SUCCESS:
                 # Unrecoverable numerical issue

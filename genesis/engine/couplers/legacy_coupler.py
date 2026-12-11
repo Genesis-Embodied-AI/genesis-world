@@ -1469,14 +1469,14 @@ def kernel_fem_surface_force(
                             mass = (
                                 fem_info.surface_vertices_tris_mass_scaled[i_f_start + i_f_] / fem_info.vol_scale[None]
                             )
-                            vel_new, is_colliding = func_point_vel_after_collision_with_rigid_geom(
+                            vel_bounced, is_colliding = func_point_vel_after_collision_with_rigid_geom(
                                 i_g, vel_fem_sv, vel_rigid, normal_rigid, influence, geoms_info, rigid_info
                             )
                             if is_colliding:
                                 # assume element mass uniformly distributed to vertices
-                                dmv = dmv + (mass / 3.0) * (vel_new - vel_fem_sv)
+                                dmv = dmv + (mass / 3.0) * (vel_bounced - vel_fem_sv)
                                 is_colliding_any = True
-                            vel_fem_sv = vel_new
+                            vel_fem_sv = vel_bounced
                         if is_colliding_any:
                             func_add_external_wrench(
                                 geoms_info.link_idx[i_g],
@@ -1511,7 +1511,7 @@ def kernel_fem_surface_force(
                     vel_mpm = qd.Vector.zero(gs.qd_float, 3)
                     mass_mpm = gs.qd_float(0.0)
                     mpm_base, _, mpm_w = func_quadratic_bspline_stencil(pos, mpm_info)
-                    vel_fem_sv_new = vel_fem_sv
+                    vel_fem_sv_coupled = vel_fem_sv
                     grid_shape = mpm_state.grid.mass.shape
                     grid_res = qd.Vector([grid_shape[0], grid_shape[1], grid_shape[2]])
                     dx = mpm_info.dx[None]
@@ -1543,11 +1543,11 @@ def kernel_fem_surface_force(
                                 # The full mass of the cell, whereas mass_mpm_at_cell carries the weight of the vertex
                                 dvel_mpm_at_cell = (vel_fem_sv * mpm_weight - vel_out) * (mpm_grid_mass / mass_fem_sv)
                                 qd.atomic_add(mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b], dvel_mpm_at_cell)
-                                vel_fem_sv_new -= dvel_mpm_at_cell * mass_mpm_at_cell / mass_fem_sv
+                                vel_fem_sv_coupled -= dvel_mpm_at_cell * mass_mpm_at_cell / mass_fem_sv
 
                     # MPM -> FEM
                     if mass_mpm > rigid_info.EPS[None]:
-                        vel_fem_sv = vel_fem_sv_new
+                        vel_fem_sv = vel_fem_sv_coupled
 
         # FEM <-> SPH, the vertex taking the impulses of the segments of its triangles by the barycentric weight of their
         # centroids
@@ -1600,14 +1600,14 @@ def func_pbd_collide_with_rigid_geom(
     contact_normal = sdf.func_normal_world(
         i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
     )
-    pos_new = pos_world
-    vel_new = vel
+    pos_projected = pos_world
+    vel_projected = vel
     particle_radius = pbd_info.particle_size[None] / 2
     if sd < particle_radius:
-        pos_new = pos_world + contact_normal * (particle_radius - sd)
-        vel_new = (pos_new - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
+        pos_projected = pos_world + contact_normal * (particle_radius - sd)
+        vel_projected = (pos_projected - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
 
-        dmv = mass * (vel_new - vel)
+        dmv = mass * (vel_projected - vel)
         force = -dmv / rigid_info.substep_dt[None]
         func_add_external_wrench(
             geoms_info.link_idx[i_g],
@@ -1619,7 +1619,7 @@ def func_pbd_collide_with_rigid_geom(
             is_exact=False,
         )
 
-    return pos_new, vel_new
+    return pos_projected, vel_projected
 
 
 @qd.kernel(fastcache=True)

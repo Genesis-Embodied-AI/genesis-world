@@ -770,9 +770,9 @@ def func_gjk_intersect(
         )
 
         # Check if the origin is strictly outside of the Minkowski difference (which means there is no collision)
-        mink_new = gjk_state.simplex_verts_intersect.mink[i_s_min, i_wk]
+        mink_added = gjk_state.simplex_verts_intersect.mink[i_s_min, i_wk]
 
-        is_no_collision = mink_new.dot(normal_min) < 0
+        is_no_collision = mink_added.dot(normal_min) < 0
         if is_no_collision:
             status = GJK_RETURN_CODE.SEPARATED
             break

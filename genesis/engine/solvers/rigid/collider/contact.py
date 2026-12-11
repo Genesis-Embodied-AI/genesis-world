@@ -985,13 +985,13 @@ def func_rotate_frame(
     Instead of modifying dyn_state.geoms in place, this function takes thread-local
     pos/quat and returns the updated values.
     """
-    quat_new = gu.qd_transform_quat_by_quat(quat, quat_rot)
+    quat_rotated = gu.qd_transform_quat_by_quat(quat, quat_rot)
 
     arm = contact_pos - pos
     vec = gu.qd_transform_by_quat(arm, quat_rot)
-    pos_new = pos - (vec - arm)
+    pos_rotated = pos - (vec - arm)
 
-    return pos_new, quat_new
+    return pos_rotated, quat_rotated
 
 
 @qd.func
@@ -1423,7 +1423,7 @@ def func_contact_support_hull(
         for i_step in range(n_contacts_patch if i_pass == 0 else n_contacts_patch - 1):
             j_c_ = i_c_start + i_step if i_pass == 0 else i_c_end - 2 - i_step
             i_c_ = collider_state.contact_lex_idx[j_c_, i_b]
-            pos_curr = qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
+            pos = qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
             while n_contacts_hull >= n_contacts_hull_base + 2 - i_pass:
                 pos_below = qd.Vector(
                     [collider_state.contact_sort_key[i_c_below_, i_b], collider_state.contact_proj_v[i_c_below_, i_b]]
@@ -1431,12 +1431,12 @@ def func_contact_support_hull(
                 pos_top = qd.Vector(
                     [collider_state.contact_sort_key[i_c_top_, i_b], collider_state.contact_proj_v[i_c_top_, i_b]]
                 )
-                dir_top, dir_curr = pos_top - pos_below, pos_curr - pos_below
+                dir_top, dir = pos_top - pos_below, pos - pos_below
                 # Under fused multiply-add contraction, the difference of two equal products evaluates to the rounding
                 # error of one of them, of either sign, so coincident and collinear points would turn either way
                 # depending on the compiler. A turn within the rounding error of its products counts as none.
-                cross_lhs = dir_top[0] * dir_curr[1]
-                cross_rhs = dir_top[1] * dir_curr[0]
+                cross_lhs = dir_top[0] * dir[1]
+                cross_rhs = dir_top[1] * dir[0]
                 if cross_lhs - cross_rhs <= 2.0 * eps * (qd.abs(cross_lhs) + qd.abs(cross_rhs)):
                     n_contacts_hull -= 1
                     i_c_top_ = i_c_below_
@@ -1463,11 +1463,11 @@ def func_contact_support_hull(
     penetration_max = gs.qd_float(-1.0)
     pos_prev = func_contact_hull_vertex_pos(i_b, i_c_start, n_contacts_hull - 1, n_contacts_hull, collider_state)
     for j_c_ in range(n_contacts_hull):
-        pos_curr = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_contacts_hull, collider_state)
+        pos = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_contacts_hull, collider_state)
         pos_next = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_ + 1, n_contacts_hull, collider_state)
-        hull_area_doubled += pos_curr[0] * pos_next[1] - pos_curr[1] * pos_next[0]
-        hull_perimeter += (pos_next - pos_curr).norm()
-        dir_in, dir_out = pos_curr - pos_prev, pos_next - pos_curr
+        hull_area_doubled += pos[0] * pos_next[1] - pos[1] * pos_next[0]
+        hull_perimeter += (pos_next - pos).norm()
+        dir_in, dir_out = pos - pos_prev, pos_next - pos
         area_corner = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
         if n_contacts_hull <= 2 or area_corner > rounding * (dir_in.norm() + dir_out.norm()):
             i_c_ = collider_state.contact_hull_idx[i_c_start + j_c_, i_b]
@@ -1476,7 +1476,7 @@ def func_contact_support_hull(
             if penetration > penetration_max:
                 penetration_max = penetration
                 i_c_deepest_ = i_c_
-        pos_prev = pos_curr
+        pos_prev = pos
     area_tol = tol * qd.abs(hull_area_doubled)
     # Near-equal area losses use the projected positions to keep corner selection stable under positional rounding.
     area_rounding = rounding * hull_perimeter

@@ -634,10 +634,10 @@ def func_factor_mass_tree_tiled(
                     # left-looking factor writes this block only after the call - and 'eps' is read per lane, so a
                     # per-lane value costs nothing.
                     i_d = k_blk_lo + tid
-                    diag_orig = gs.qd_float(1.0)
+                    M_ii = gs.qd_float(1.0)
                     if i_d < k_blk_hi:
-                        diag_orig = rigid_info.mass_mat_tiled_scratch[i_b, i_d, i_d]
-                    L_kk.cholesky_(EPS * qd.max(diag_orig, EPS))
+                        M_ii = rigid_info.mass_mat_tiled_scratch[i_b, i_d, i_d]
+                    L_kk.cholesky_(EPS * qd.max(M_ii, EPS))
 
                     for i_blk in range(k_blk + 1, n_blocks):
                         i_blk_lo = i_d_start + i_blk * TILE_DIM
@@ -2230,7 +2230,7 @@ def func_integrate(
     """Integrate the velocities and positions of the awake degrees of freedom over one substep, from dofs.acc.
 
     The damping is made implicit first (see func_implicit_damping), and the integrated state lands in vel_next and
-    qpos_next (see func_copy_next_to_curr). It is the last pass of the substep reading the mass matrix of the sleeping
+    qpos_next (see func_copy_next_to_state). It is the last pass of the substep reading the mass matrix of the sleeping
     trees, so it marks it updated (see is_hibernated_mass_mat_updated in rigid/data.py). `is_backward` selects the
     variant of the midpoint integration that autodiff reverses (see func_midpoint_free_link).
     """

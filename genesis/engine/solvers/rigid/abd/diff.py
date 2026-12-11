@@ -2,7 +2,7 @@
 State updates of the rigid body solver outside its dynamics, and the finiteness checks guarding them.
 
 These functions handle:
-- Copying the integrated state to the current one, and flagging the envs whose integration is not finite
+- Copying vel_next and qpos_next to the state, and flagging the envs whose integration is not finite
 """
 
 import quadrants as qd
@@ -16,7 +16,7 @@ from .forward_dynamics import func_clear_external_wrench
 
 
 @qd.func
-def func_copy_next_to_curr(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template(), errno: qd.Tensor):
+def func_copy_next_to_state(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template(), errno: qd.Tensor):
     """Copy the integrated velocities and positions of every env to its state, unless one of them is not finite.
 
     A 'nan' or an 'inf' raises INVALID_ACC_NAN for its env, which halts the simulation, and leaves the state of that env
@@ -51,9 +51,9 @@ def func_copy_next_to_curr(dyn_state: DynState, rigid_info: RigidInfo, rigid_con
 
 
 @qd.kernel(fastcache=True)
-def kernel_copy_next_to_curr_clear_coupling(
+def kernel_copy_next_to_state_clear_coupling(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template(), errno: qd.Tensor
 ):
-    """Copy the integrated state to the current one, then clear the external wrench (see func_clear_external_wrench)."""
-    func_copy_next_to_curr(dyn_state, rigid_info, rigid_config, errno)
+    """Copy vel_next and qpos_next to the state, then clear the external wrench (see func_clear_external_wrench)."""
+    func_copy_next_to_state(dyn_state, rigid_info, rigid_config, errno)
     func_clear_external_wrench(dyn_state, dyn_info, rigid_info, rigid_config)

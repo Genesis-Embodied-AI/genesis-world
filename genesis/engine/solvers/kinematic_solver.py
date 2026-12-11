@@ -840,10 +840,10 @@ class KinematicSolver(Solver):
         if relative:
             # Compose the link-frame offset onto the authored position while keeping the current orientation, then set
             # the resulting world position.
-            quat_curr = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
+            quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            world_pos = pos + _offset_world_shift(offset_pos, offset_quat, quat_curr)
+            world_pos = pos + _offset_world_shift(offset_pos, offset_quat, quat)
             relative = False
         else:
             world_pos = pos
@@ -875,11 +875,11 @@ class KinematicSolver(Solver):
             if not is_relative_pos_passthrough:
                 # The offset position rotates with the orientation, so keep the authored-frame position fixed by
                 # rewriting the world position from the current authored position and the new authored orientation.
-                pos_curr, quat_curr = self._read_data(
+                links_pos, links_quat = self._read_data(
                     (self.dyn_state.links.pos, self.dyn_state.links.quat), envs_idx, links_idx
                 )
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                authored_pos = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
+                authored_pos = links_pos - _offset_world_shift(offset_pos, offset_quat, links_quat)
                 world_pos = authored_pos + gu.transform_by_quat(offset_pos, quat)
                 kernel_set_links_pos(
                     links_idx, envs_idx, world_pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config

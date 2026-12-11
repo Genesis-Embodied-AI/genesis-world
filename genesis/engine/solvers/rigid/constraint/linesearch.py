@@ -551,14 +551,14 @@ def func_ls_state_advance(
             alpha_accepted = 0.0
             improvement = 0.0
         phase = 3
-    pt1_new = qd.Vector([pt1_alpha, pt1_cost, pt1_dcost, pt1_d2cost, pt1_kink])
-    pt2_new = qd.Vector([pt2_alpha, pt2_cost, pt2_dcost, pt2_d2cost, pt2_kink])
+    pt1_advanced = qd.Vector([pt1_alpha, pt1_cost, pt1_dcost, pt1_d2cost, pt1_kink])
+    pt2_advanced = qd.Vector([pt2_alpha, pt2_cost, pt2_dcost, pt2_d2cost, pt2_kink])
     return (
         phase,
         n_alphas,
         alphas_next,
-        pt1_new,
-        pt2_new,
+        pt1_advanced,
+        pt2_advanced,
         is_pt2_updated,
         direction,
         n_ls_iters,
@@ -1640,9 +1640,9 @@ def func_exit_islands_coop_per_env(
             i_b, tid, i_island_start, n_islands_chunk, i_d_start, i_d_end, constraint_state
         )
         i_island = i_island_start + tid
-        is_improved_curr = False
+        is_improved_prev = False
         if tid < n_islands_chunk:
-            is_improved_curr = constraint_state.island.is_improved[i_island, i_b]
+            is_improved_prev = constraint_state.island.is_improved[i_island, i_b]
         for i in qd.static(range(7)):
             sh_sums[i * BLOCK_DIM + tid] = 0.0
         qd.simt.block.sync()
@@ -1663,7 +1663,7 @@ def func_exit_islands_coop_per_env(
             qd.simt.block.sync()
         is_improved = False
         cg_beta = gs.qd_float(0.0)
-        if is_improved_curr:
+        if is_improved_prev:
             terms = qd.Vector.zero(gs.qd_float, 7)
             for i in qd.static(range(7)):
                 terms[i] = sh_sums[i * BLOCK_DIM + tid]

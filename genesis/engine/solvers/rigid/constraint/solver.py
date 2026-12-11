@@ -99,12 +99,12 @@ def _func_append_relevant_dof(
     chain of a row whose links share a kinematic root, so callers pass dedup=False everywhere else and the O(n) scan
     (which costs >10% on contact-heavy scenes of free links) is skipped.
     """
-    is_new = True
+    is_absent = True
     if dedup:
         for i_d_ in range(n):
             if constraint_state.jac_dofs_idx[i_row, i_d_, i_b] == i_d:
-                is_new = False
-    if is_new:
+                is_absent = False
+    if is_absent:
         constraint_state.jac_dofs_idx[i_row, n, i_b] = i_d
         n = n + 1
     return n
@@ -2988,10 +2988,10 @@ def func_assemble_factor_solve_tiled_per_island(
                         col_k = sh_L[i_tile_row_kj : i_tile_row_kj + n_dofs_k_blk, j_d_]
                         L_kk -= qd.outer(col_k, col_k)
                 # Reject any pivot below EPS * max(H_ii, EPS) and abort before panel updates (no flooring).
-                diag_orig = gs.qd_float(1.0)
+                H_ii = gs.qd_float(1.0)
                 if tid < n_dofs_k_blk:
-                    diag_orig = sh_L[i_tile_row_kk + tid, tid]
-                pivot_tol = EPS * qd.max(diag_orig, EPS)
+                    H_ii = sh_L[i_tile_row_kk + tid, tid]
+                pivot_tol = EPS * qd.max(H_ii, EPS)
                 L_kk.cholesky_(gs.qd_float(0.0))
                 sh_L[i_tile_row_kk : i_tile_row_kk + n_dofs_k_blk, 0:n_dofs_k_blk] = L_kk
                 L_diag = gs.qd_float(1.0)
@@ -3147,10 +3147,10 @@ def func_assemble_factor_solve_tiled_per_island(
                             col_k = constraint_state.nt_H[i_b, k_d, j_d]
                         L_kk -= qd.outer(col_k, col_k)
                 # Reject any pivot below EPS * max(H_ii, EPS) and abort before panel updates (no flooring).
-                diag_orig = gs.qd_float(1.0)
+                H_ii = gs.qd_float(1.0)
                 if tid < n_dofs_k_blk:
-                    diag_orig = constraint_state.nt_H[i_b, k_d, k_d]
-                pivot_tol = EPS * qd.max(diag_orig, EPS)
+                    H_ii = constraint_state.nt_H[i_b, k_d, k_d]
+                pivot_tol = EPS * qd.max(H_ii, EPS)
                 L_kk.cholesky_(gs.qd_float(0.0))
                 is_lane_indefinite = False
                 if tid < n_dofs_k_blk:
@@ -3934,15 +3934,15 @@ def func_apply_rank1_dense_block(
         # counts as reaching a pivot, and a downdate as cancelling it, by the same fraction at any scene scale.
         L_ii = constraint_state.nt_H[i_b, i_d, i_d]
         if qd.abs(constraint_state.nt_vec[i_d, i_b]) > EPS * L_ii:
-            L_ii_new_sq = L_ii**2 + sign * constraint_state.nt_vec[i_d, i_b] ** 2
-            if L_ii_new_sq < EPS * L_ii**2:
+            L_ii_updated_sq = L_ii**2 + sign * constraint_state.nt_vec[i_d, i_b] ** 2
+            if L_ii_updated_sq < EPS * L_ii**2:
                 is_degenerated = True
                 break
-            L_ii_new = qd.sqrt(L_ii_new_sq)
-            cos = L_ii_new / L_ii
+            L_ii_updated = qd.sqrt(L_ii_updated_sq)
+            cos = L_ii_updated / L_ii
             cos_inv = 1 / cos
             sin = constraint_state.nt_vec[i_d, i_b] / L_ii
-            constraint_state.nt_H[i_b, i_d, i_d] = L_ii_new
+            constraint_state.nt_H[i_b, i_d, i_d] = L_ii_updated
             for j_d in range(i_d + 1, i_d_start + n_dofs):
                 constraint_state.nt_H[i_b, j_d, i_d] = (
                     constraint_state.nt_H[i_b, j_d, i_d] + sin * constraint_state.nt_vec[j_d, i_b] * sign
@@ -4044,17 +4044,17 @@ def func_apply_staged_rank_updates_per_island(
             if i_u < n_updates and not is_degenerated:
                 vec_i = constraint_state.nt_vec[i_u_start + i_u, i_b]
                 if qd.abs(vec_i) > EPS * L_ii:
-                    L_ii_new_sq = L_ii**2 + signs[i_u] * vec_i**2
-                    if L_ii_new_sq < EPS * L_ii**2:
+                    L_ii_updated_sq = L_ii**2 + signs[i_u] * vec_i**2
+                    if L_ii_updated_sq < EPS * L_ii**2:
                         is_degenerated = True
                     else:
-                        L_ii_new = qd.sqrt(L_ii_new_sq)
-                        cos_inv[i_u] = L_ii / L_ii_new
-                        cos[i_u] = L_ii_new / L_ii
+                        L_ii_updated = qd.sqrt(L_ii_updated_sq)
+                        cos_inv[i_u] = L_ii / L_ii_updated
+                        cos[i_u] = L_ii_updated / L_ii
                         sin[i_u] = vec_i / L_ii
                         is_rotated[i_u] = 1
                         is_any_rotated = True
-                        L_ii = L_ii_new
+                        L_ii = L_ii_updated
         if is_degenerated:
             break
         constraint_state.nt_H[i_b, i_d, i_d] = L_ii
@@ -4214,18 +4214,18 @@ def func_cone_rank_update_per_island(
             i_row = constraint_state.island.rows_idx[i_row_start + i_row_, i_b]
             if i_row >= nef and i_row < nef + n_rows_cone and (i_row - nef) % CONE_DIM == 0:
                 i_cone_row = i_row - nef
-                rows_efc_D, rows_friction, mu, rows_jaref_curr, latch = _func_cone_head_load(
+                rows_efc_D, rows_friction, mu, rows_jaref, latch = _func_cone_head_load(
                     i_row, i_b, constraint_state, rigid_config
                 )
-                zone_curr, N_curr, T_curr = _func_cone_zone(rows_jaref_curr, mu, rows_friction, latch, rigid_config)
+                zone, N, T = _func_cone_zone(rows_jaref, mu, rows_friction, latch, rigid_config)
                 rows_jaref_prev = qd.Vector.zero(gs.qd_float, CONE_DIM)
                 for i in qd.static(range(CONE_DIM)):
                     rows_jaref_prev[i] = constraint_state.cone_Jaref_prev[i_cone_row + i, i_b]
                 zone_prev, N_prev, T_prev = _func_cone_zone(rows_jaref_prev, mu, rows_friction, latch, rigid_config)
 
-                if zone_curr == 2 or zone_prev == 2:
-                    cone_L_curr = _func_cone_block_chol(
-                        rows_jaref_curr, rows_efc_D, mu, rows_friction, zone_curr, N_curr, T_curr, rigid_config, EPS
+                if zone == 2 or zone_prev == 2:
+                    cone_L = _func_cone_block_chol(
+                        rows_jaref, rows_efc_D, mu, rows_friction, zone, N, T, rigid_config, EPS
                     )
                     cone_L_prev = _func_cone_block_chol(
                         rows_jaref_prev, rows_efc_D, mu, rows_friction, zone_prev, N_prev, T_prev, rigid_config, EPS
@@ -4240,16 +4240,16 @@ def func_cone_rank_update_per_island(
                             rows_jac[i] = constraint_state.jac[i_row + i, i_d, i_b]
                         for i in qd.static(range(CONE_DIM)):
                             vec_prev = gs.qd_float(0.0)
-                            vec_curr = gs.qd_float(0.0)
+                            vec = gs.qd_float(0.0)
                             for j in qd.static(range(i, CONE_DIM)):
                                 vec_prev = vec_prev + cone_L_prev[qd.static(_tri_idx(i, j, CONE_DIM))] * rows_jac[j]
-                                vec_curr = vec_curr + cone_L_curr[qd.static(_tri_idx(i, j, CONE_DIM))] * rows_jac[j]
+                                vec = vec + cone_L[qd.static(_tri_idx(i, j, CONE_DIM))] * rows_jac[j]
                             # Scaled coordinates, matching the maintained L; see nt_jacobi in constraint/data.py.
                             if qd.static(rigid_config.enable_jacobi_equilibration):
                                 vec_prev = vec_prev * constraint_state.nt_jacobi[i_d, i_b]
-                                vec_curr = vec_curr * constraint_state.nt_jacobi[i_d, i_b]
+                                vec = vec * constraint_state.nt_jacobi[i_d, i_b]
                             constraint_state.nt_vec[i_u_start + i, i_b] = vec_prev
-                            constraint_state.nt_vec[i_u_start + CONE_DIM + i, i_b] = vec_curr
+                            constraint_state.nt_vec[i_u_start + CONE_DIM + i, i_b] = vec
                         i_d_support_ = constraint_state.island.dofs_slot_idx[i_d, i_b]
                         if i_d_support_ < i_d_min_:
                             i_d_min_ = i_d_support_
@@ -4260,7 +4260,7 @@ def func_cone_rank_update_per_island(
                         is_degenerated = True
 
                 for i in qd.static(range(CONE_DIM)):
-                    constraint_state.cone_Jaref_prev[i_cone_row + i, i_b] = rows_jaref_curr[i]
+                    constraint_state.cone_Jaref_prev[i_cone_row + i, i_b] = rows_jaref[i]
     return is_degenerated
 
 
@@ -4289,18 +4289,18 @@ def func_cone_rank_update_per_env(
             if not is_degenerated:
                 i_row_start = nef + i_cone * CONE_DIM
                 i_cone_row = i_row_start - nef
-                rows_efc_D, rows_friction, mu, rows_jaref_curr, latch = _func_cone_head_load(
+                rows_efc_D, rows_friction, mu, rows_jaref, latch = _func_cone_head_load(
                     i_row_start, i_b, constraint_state, rigid_config
                 )
-                zone_curr, N_curr, T_curr = _func_cone_zone(rows_jaref_curr, mu, rows_friction, latch, rigid_config)
+                zone, N, T = _func_cone_zone(rows_jaref, mu, rows_friction, latch, rigid_config)
                 rows_jaref_prev = qd.Vector.zero(gs.qd_float, CONE_DIM)
                 for i in qd.static(range(CONE_DIM)):
                     rows_jaref_prev[i] = constraint_state.cone_Jaref_prev[i_cone_row + i, i_b]
                 zone_prev, N_prev, T_prev = _func_cone_zone(rows_jaref_prev, mu, rows_friction, latch, rigid_config)
 
-                if zone_curr == 2 or zone_prev == 2:
-                    cone_L_curr = _func_cone_block_chol(
-                        rows_jaref_curr, rows_efc_D, mu, rows_friction, zone_curr, N_curr, T_curr, rigid_config, EPS
+                if zone == 2 or zone_prev == 2:
+                    cone_L = _func_cone_block_chol(
+                        rows_jaref, rows_efc_D, mu, rows_friction, zone, N, T, rigid_config, EPS
                     )
                     cone_L_prev = _func_cone_block_chol(
                         rows_jaref_prev, rows_efc_D, mu, rows_friction, zone_prev, N_prev, T_prev, rigid_config, EPS
@@ -4312,7 +4312,7 @@ def func_cone_rank_update_per_env(
                     for i in qd.static(range(CONE_DIM)):
                         for j in qd.static(range(i, CONE_DIM)):
                             updates_coef[i, j] = cone_L_prev[qd.static(_tri_idx(i, j, CONE_DIM))]
-                            updates_coef[CONE_DIM + i, j] = cone_L_curr[qd.static(_tri_idx(i, j, CONE_DIM))]
+                            updates_coef[CONE_DIM + i, j] = cone_L[qd.static(_tri_idx(i, j, CONE_DIM))]
                     n_dofs_row = constraint_state.jac_n_dofs[i_row_start, i_b]
                     for i_u in range(2 * CONE_DIM):
                         if not is_degenerated:
@@ -4332,7 +4332,7 @@ def func_cone_rank_update_per_env(
                                 is_degenerated = True
 
                 for i in qd.static(range(CONE_DIM)):
-                    constraint_state.cone_Jaref_prev[i_cone_row + i, i_b] = rows_jaref_curr[i]
+                    constraint_state.cone_Jaref_prev[i_cone_row + i, i_b] = rows_jaref[i]
     return is_degenerated
 
 
@@ -4728,12 +4728,12 @@ def _func_cone_head_is_middle(
     i_cone_row = i_row - nef
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     rows_efc_D, rows_friction, mu, rows_jaref, latch = _func_cone_head_load(i_row, i_b, constraint_state, rigid_config)
-    zone_curr, N_curr, T_curr = _func_cone_zone(rows_jaref, mu, rows_friction, latch, rigid_config)
+    zone, N, T = _func_cone_zone(rows_jaref, mu, rows_friction, latch, rigid_config)
     rows_jaref_prev = qd.Vector.zero(gs.qd_float, CONE_DIM)
     for i in qd.static(range(CONE_DIM)):
         rows_jaref_prev[i] = constraint_state.cone_Jaref_prev[i_cone_row + i, i_b]
     zone_prev, N_prev, T_prev = _func_cone_zone(rows_jaref_prev, mu, rows_friction, latch, rigid_config)
-    return zone_curr == 2 or zone_prev == 2
+    return zone == 2 or zone_prev == 2
 
 
 @qd.func

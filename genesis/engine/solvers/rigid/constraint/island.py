@@ -398,12 +398,12 @@ def func_build_islands_per_env(
                 i_island = constraint_state.island.links_island_idx[i_l, i_b]
                 if i_island >= 0 and not dyn_state.links.is_hibernated[i_l, i_b]:
                     constraint_state.island.is_hibernated[i_island, i_b] = 0
-            n_awake_dofs_before = rigid_info.n_awake_dofs[i_b]
+            n_awake_dofs_prev = rigid_info.n_awake_dofs[i_b]
             for i_l in range(n_links):
                 i_island = constraint_state.island.links_island_idx[i_l, i_b]
                 if i_island >= 0 and constraint_state.island.is_hibernated[i_island, i_b] == 0:
                     func_wake_up_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
-            if rigid_info.n_awake_dofs[i_b] != n_awake_dofs_before:
+            if rigid_info.n_awake_dofs[i_b] != n_awake_dofs_prev:
                 func_promote_woken_contacts_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_config)
         else:
             for i_island in range(n_islands):
@@ -691,7 +691,7 @@ def func_build_islands_coop_per_env(
                     constraint_state.island.is_hibernated[i_island, i_b] = 0
                 i_l = i_l + BLOCK_DIM
             qd.simt.block.sync()
-            n_awake_dofs_before = rigid_info.n_awake_dofs[i_b]
+            n_awake_dofs_prev = rigid_info.n_awake_dofs[i_b]
             i_l = tid
             while i_l < n_links:
                 i_island = constraint_state.island.links_island_idx[i_l, i_b]
@@ -699,7 +699,7 @@ def func_build_islands_coop_per_env(
                     func_wake_up_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
                 i_l = i_l + BLOCK_DIM
             qd.simt.block.sync()
-            if tid == 0 and rigid_info.n_awake_dofs[i_b] != n_awake_dofs_before:
+            if tid == 0 and rigid_info.n_awake_dofs[i_b] != n_awake_dofs_prev:
                 func_promote_woken_contacts_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_config)
         else:
             i_island = tid
@@ -839,7 +839,7 @@ def func_reorder_island_dofs_per_env(
 
         # Cuthill-McKee: BFS from the lowest-degree unordered tree, appending each frontier sorted by degree
         n_trees_ordered = 0
-        i_t_curr = 0
+        n_trees_expanded = 0
         while n_trees_ordered < n_trees_island:
             i_t_seed_ = -1
             for i_t_ in range(n_trees_island):
@@ -852,8 +852,8 @@ def func_reorder_island_dofs_per_env(
             constraint_state.island.rcm_trees_sort_idx[i_t_start + n_trees_ordered, i_b] = i_t_seed_
             constraint_state.island.rcm_trees_is_ordered[i_t_start + i_t_seed_, i_b] = True
             n_trees_ordered = n_trees_ordered + 1
-            while i_t_curr < n_trees_ordered:
-                i_t_ = constraint_state.island.rcm_trees_sort_idx[i_t_start + i_t_curr, i_b]
+            while n_trees_expanded < n_trees_ordered:
+                i_t_ = constraint_state.island.rcm_trees_sort_idx[i_t_start + n_trees_expanded, i_b]
                 k_t_start = n_trees_ordered
                 for i_c_ in range(n_contacts_island):
                     i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
@@ -879,7 +879,7 @@ def func_reorder_island_dofs_per_env(
                         constraint_state.island.rcm_trees_sort_idx[i_t_start + k_t_, i_b] = j_t_
                         constraint_state.island.rcm_trees_is_ordered[i_t_start + j_t_, i_b] = True
                         n_trees_ordered = n_trees_ordered + 1
-                i_t_curr = i_t_curr + 1
+                n_trees_expanded = n_trees_expanded + 1
 
         # Rebuild dofs_idx with trees in REVERSE Cuthill-McKee order, each tree's dofs in ascending order. The per-slot
         # tree scan is O(n_trees_island * n_trees), dominated by the BFS neighbor sweep above (O(n_trees_island *

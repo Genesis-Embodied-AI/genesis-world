@@ -152,7 +152,7 @@ class FEMVertices(Data, kind=DataKind.STATE, shape=(VERTICES, ENVS)):
     Runtime state of the finite element method (FEM) vertices, one value per vertex and environment.
 
     A substep writes the positions and velocities it integrates in `pos_next` and `vel_next`, which it copies to the
-    state once over (see 'kernel_copy_next_to_curr').
+    state once over (see 'kernel_copy_next_to_state').
     """
 
     pos: qd.Tensor = field((float, 3), grad=True, change=StateChange.GEOMETRY)
@@ -951,7 +951,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 self.fem_state, self._sim.rigid_solver.dyn_state.links, self.vertex_constraints, self._errno
             )
         # A kernel rather than a zero-copy view, since the launch recorder replays kernels only
-        kernel_copy_next_to_curr(self.fem_state)
+        kernel_copy_next_to_state(self.fem_state)
 
     def _implicit_solve_grad(self) -> None:
         """
@@ -1154,12 +1154,12 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         # given (see 'drop_repeated_index') and repeated otherwise.
         vertices_constraint_idx = qd_to_torch(self.vertex_constraints.vertices_constraint_idx, transpose=True)
         envs_verts_idx = envs_idx[:, None].expand_as(verts_idx)
-        is_new = (verts_idx >= 0) & (vertices_constraint_idx[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
+        is_unconstrained = (verts_idx >= 0) & (vertices_constraint_idx[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
-        is_new_vert = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
-        is_new_vert.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
+        unconstrained_verts_mask = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
+        unconstrained_verts_mask.index_put_((rows_idx, verts_idx.clamp(min=0)), is_unconstrained, accumulate=True)
         n_constraints = qd_to_torch(self.vertex_constraints.n_constraints, transpose=True)[envs_idx]
-        if (n_constraints + is_new_vert.sum(dim=-1) > self._max_vertex_constraints).any():
+        if (n_constraints + unconstrained_verts_mask.sum(dim=-1) > self._max_vertex_constraints).any():
             gs.raise_exception(
                 "No room left for these vertex constraints. Please increase the value of "
                 f"{type(self).__name__}'s option 'max_vertex_constraints' ({self._options.max_vertex_constraints})."
@@ -2471,7 +2471,7 @@ def func_update_pcg_per_env(
     is_active = fem_state.envs_solve.is_pcg_active[i_b]
     rTz = fem_state.envs_solve.rTz[i_b]
 
-    # pTAp, then x, r, z and the new rTr, rTz
+    # pTAp, then x, r, z and the next rTr, rTz
     pTAp = gs.qd_float(0.0)
     if is_active:
         for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
@@ -2480,7 +2480,7 @@ def func_update_pcg_per_env(
                 pTAp = pTAp + fem_state.vertices_solve.p[i_v, i_b].dot(fem_state.vertices_solve.Ap[i_v, i_b])
     pTAp = func_block_sum(tid, values=qd.Vector([pTAp]), n_threads=n_threads)[0]
     alpha = gs.qd_float(0.0)
-    rTr_new = gs.qd_float(0.0)
+    rTr_next = gs.qd_float(0.0)
     if is_active:
         alpha = rTz / pTAp
         for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
@@ -2490,15 +2490,15 @@ def func_update_pcg_per_env(
                 r = fem_state.vertices_solve.r[i_v, i_b] - alpha * fem_state.vertices_solve.Ap[i_v, i_b]
                 fem_state.vertices_solve.x[i_v, i_b] = fem_state.vertices_solve.x[i_v, i_b] + alpha * p
                 fem_state.vertices_solve.r[i_v, i_b] = r
-                rTr_new = rTr_new + r.dot(r)
-    rTz_new = func_precondition_per_env(i_b, tid, is_active, fem_state, fem_info, vertex_constraints, n_threads)
-    rTr_new, rTz_new = func_block_sum(tid, values=qd.Vector([rTr_new, rTz_new]), n_threads=n_threads)
+                rTr_next = rTr_next + r.dot(r)
+    rTz_next = func_precondition_per_env(i_b, tid, is_active, fem_state, fem_info, vertex_constraints, n_threads)
+    rTr_next, rTz_next = func_block_sum(tid, values=qd.Vector([rTr_next, rTz_next]), n_threads=n_threads)
 
     # Convergence check, then the new search direction
-    is_still_active = is_active and rTr_new > fem_state.envs_solve.rTr_threshold[i_b]
+    is_still_active = is_active and rTr_next > fem_state.envs_solve.rTr_threshold[i_b]
     beta = gs.qd_float(0.0)
     if is_still_active:
-        beta = rTz_new / rTz
+        beta = rTz_next / rTz
         for i_chunk_ in range((n_vertices + n_threads - 1) // n_threads):
             i_v = i_chunk_ * n_threads + tid
             if i_v < n_vertices:
@@ -2507,8 +2507,8 @@ def func_update_pcg_per_env(
                 )
     if tid == 0:
         if is_still_active:
-            fem_state.envs_solve.rTr[i_b] = rTr_new
-            fem_state.envs_solve.rTz[i_b] = rTz_new
+            fem_state.envs_solve.rTr[i_b] = rTr_next
+            fem_state.envs_solve.rTz[i_b] = rTz_next
             if qd.static(update_loop_flag):
                 if fem_state.solve_loops.n_pcg_left[()] > 0:
                     is_pcg_looping[()] = 1
@@ -2988,7 +2988,7 @@ def kernel_set_vel_from_displacement(fem_state: FEMState, fem_info: FEMInfo):
 
 
 @qd.kernel(fastcache=True)
-def kernel_copy_next_to_curr(fem_state: FEMState):
+def kernel_copy_next_to_state(fem_state: FEMState):
     """Copy the positions and velocities the substep integrated to the state of the vertices."""
     for i_v, i_b in qd.ndrange(*fem_state.vertices.pos.shape, axes=qd.static(eoa(fem_state.vertices.pos))):
         fem_state.vertices.pos[i_v, i_b] = fem_state.vertices.pos_next[i_v, i_b]

@@ -1643,11 +1643,11 @@ class Scene(BuildableMixin, RBC):
         """
         N = len(qposs)
         density = np.clip(density, 0.0, 1.0)
-        N_new = int(N * density)
-        indices = torch.linspace(0, N - 2, N_new, dtype=int)
+        n_frames = int(N * density)
+        indices = torch.linspace(0, N - 2, n_frames, dtype=int)
 
-        Ts = np.zeros((N_new, 4, 4))
-        for i in range(N_new):
+        Ts = np.zeros((n_frames, 4, 4))
+        for i in range(n_frames):
             pos, quat = self.rigid_solver.forward_kinematics_query(entity, qposs[indices[i]])
             Ts[i] = tensor_to_array(gu.trans_quat_to_T(pos[link_idx], quat[link_idx]))
 

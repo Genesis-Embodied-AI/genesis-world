@@ -497,10 +497,10 @@ def func_box_box_contact(
                 ):
                     collider_state.box_points[n_points, i_b] = corner
                     n_points = n_points + 1
-            n_points_before = n_points
+            n_points_clipped = n_points
             n_points = 0
 
-            for i_point in range(n_points_before):
+            for i_point in range(n_points_clipped):
                 if collider_state.box_points[i_point, i_b][2] <= margin:
                     collider_state.box_points[n_points, i_b] = collider_state.box_points[i_point, i_b]
                     collider_state.box_dist[n_points, i_b] = collider_state.box_points[n_points, i_b][2]

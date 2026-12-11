@@ -38,28 +38,28 @@ class ElastoPlastic(Base):
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        F_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-        S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
+        F_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
         if qd.static(self.use_von_mises):
-            S_new = qd.max(S, 0.05)  # to prevent NaN
-            epsilon = qd.Vector([qd.log(S_new[0, 0]), qd.log(S_new[1, 1]), qd.log(S_new[2, 2])])
+            S_projected = qd.max(S, 0.05)  # to prevent NaN
+            epsilon = qd.Vector([qd.log(S_projected[0, 0]), qd.log(S_projected[1, 1]), qd.log(S_projected[2, 2])])
             epsilon_hat = epsilon - (epsilon.sum() / 3)
             epsilon_hat_norm = epsilon_hat.norm(eps)
             delta_gamma = epsilon_hat_norm - self.von_mises_yield_stress / (2 * self.mu)
 
             if delta_gamma > 0:  # Yields
                 epsilon -= (delta_gamma / epsilon_hat_norm) * epsilon_hat
-                S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
+                S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
                 for i in qd.static(range(3)):
-                    S_new[i, i] = qd.exp(epsilon[i])
-                F_new = U @ S_new @ V.transpose()
+                    S_projected[i, i] = qd.exp(epsilon[i])
+                F_projected = U @ S_projected @ V.transpose()
             else:
-                F_new = F_tmp
+                F_projected = F_tmp
 
         else:
-            S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
+            S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
             for i in qd.static(range(3)):
-                S_new[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
-            F_new = U @ S_new @ V.transpose()
+                S_projected[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
+            F_projected = U @ S_projected @ V.transpose()
 
-        return F_new, S_new, Jp
+        return F_projected, S_projected, Jp

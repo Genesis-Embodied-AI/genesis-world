@@ -758,7 +758,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 ref_dof_prev=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
                 qpos_stored=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
                 qpos_current=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
-                qpos_new=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
+                qpos_next=np.zeros((self.n_envs_, entity.n_qs), dtype=np.float64),
                 delta_theta_tilde=np.zeros((self.n_envs_, len(joints)), dtype=np.float64),
                 delta_theta_ipc=np.zeros((self.n_envs_, len(joints)), dtype=np.float64),
                 prev_links_transform=[[None for _ in range(self.n_envs_)] for _ in joints],
@@ -1057,20 +1057,20 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 delta_theta_attr = articulation_geo["joint"].find("delta_theta")
                 articulation_data.delta_theta_ipc[env_idx] = delta_theta_attr.view()
 
-            # Compute qpos_new: copy ref_dof_prev then scatter joint deltas
-            articulation_data.qpos_new[:] = articulation_data.ref_dof_prev
-            articulation_data.qpos_new[..., articulation_data.joints_q_idx_local] += articulation_data.delta_theta_ipc
+            # Compute qpos_next: copy ref_dof_prev then scatter joint deltas
+            articulation_data.qpos_next[:] = articulation_data.ref_dof_prev
+            articulation_data.qpos_next[..., articulation_data.joints_q_idx_local] += articulation_data.delta_theta_ipc
 
             # Set qpos for all DOFs.
             # For non-fixed base robots, apply base link transform from IPC.
-            qpos_new = articulation_data.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
+            qpos_next = articulation_data.qpos_next.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
             if not entity.base_link.is_fixed:
                 abd_entry = self._abd_data_by_link[entity.base_link]
                 for env_idx in range(self.n_envs_):
-                    qpos_new[env_idx, :3], qpos_new[env_idx, 3:7] = gu.T_to_trans_quat(abd_entry[env_idx].transform)
+                    qpos_next[env_idx, :3], qpos_next[env_idx, 3:7] = gu.T_to_trans_quat(abd_entry[env_idx].transform)
 
             self.rigid_solver.set_qpos(
-                qpos_new if self.n_envs > 0 else qpos_new[0],
+                qpos_next if self.n_envs > 0 else qpos_next[0],
                 qs_idx=slice(entity.q_start, entity.q_end),
             )
 
@@ -1079,7 +1079,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 self._apply_base_link_velocity_from_ipc(entity)
 
             # Update ref_dof_prev for next timestep
-            articulation_data.ref_dof_prev[:] = articulation_data.qpos_new
+            articulation_data.ref_dof_prev[:] = articulation_data.qpos_next
 
             # Store current link transforms to prev_links_transform
             for env_idx in range(self.n_envs_):

@@ -105,7 +105,7 @@ from .abd.accessor import (
     kernel_wake_up_entities_by_qs,
     kernel_wake_up_entities_held_by_links,
 )
-from .abd.diff import func_copy_next_to_curr, kernel_copy_next_to_curr_clear_coupling
+from .abd.diff import func_copy_next_to_state, kernel_copy_next_to_state_clear_coupling
 from .abd.forward_dynamics import (
     func_clear_external_wrench,
     func_forward_dynamics,
@@ -1461,7 +1461,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._compute_constraint_force()
             kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
-            kernel_copy_next_to_curr_clear_coupling(
+            kernel_copy_next_to_state_clear_coupling(
                 self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, self._errno
             )
             if not self._enable_mujoco_compatibility:
@@ -1884,11 +1884,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # in-place write below still applies, both for an environment-uniform and a per-environment offset. Multi-link
         # relative sets are composed in the kernel branch instead.
         if relative and isinstance(links_idx, int):
-            quat_curr = self.get_links_quat(links_idx, envs_idx, relative=False)[..., 0, :]
+            quat = self.get_links_quat(links_idx, envs_idx, relative=False)[..., 0, :]
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)[..., 0, :]
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)[..., 0, :]
             pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device) + _offset_world_shift(
-                offset_pos, offset_quat, quat_curr
+                offset_pos, offset_quat, quat
             )
             relative = False
 
@@ -1930,10 +1930,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if relative:
                 # Compose the link-frame offset onto the authored position, keeping the current orientation, then set
                 # the resulting world position absolutely.
-                quat_curr = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
+                quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
                 offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                pos = pos + _offset_world_shift(offset_pos, offset_quat, quat_curr)
+                pos = pos + _offset_world_shift(offset_pos, offset_quat, quat)
                 relative = False
 
             # Raise exception for fixed links with at least one geom and non-batched fixed vertices, except if setting
@@ -2020,11 +2020,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 if not is_relative_pos_passthrough:
                     # The offset position rotates with the orientation, so keep the authored-frame position fixed by
                     # rewriting the world position from the current authored position and the new authored orientation.
-                    pos_curr, quat_curr = self._read_data(
+                    links_pos, links_quat = self._read_data(
                         (self.dyn_state.links.pos, self.dyn_state.links.quat), envs_idx, links_idx
                     )
                     offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                    authored_pos = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
+                    authored_pos = links_pos - _offset_world_shift(offset_pos, offset_quat, links_quat)
                     world_pos = authored_pos + gu.transform_by_quat(offset_pos, quat)
                     kernel_set_links_pos(
                         links_idx,
@@ -3407,7 +3407,7 @@ def func_step_2(
     # 'RigidSolver.substep').
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=True, is_backward=False)
     func_integrate(dyn_state, dyn_info, rigid_info, rigid_config, is_backward=False)
-    func_copy_next_to_curr(dyn_state, rigid_info, rigid_config, errno)
+    func_copy_next_to_state(dyn_state, rigid_info, rigid_config, errno)
     func_clear_external_wrench(dyn_state, dyn_info, rigid_info, rigid_config)
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         func_update_cartesian_space(

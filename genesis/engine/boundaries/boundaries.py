@@ -17,7 +17,7 @@ def func_impose_cube_boundary(pos: qd.types.vector(3), vel: qd.types.vector(3), 
     lower = boundary.lower[None]
     upper = boundary.upper[None]
     is_bouncing = ((pos >= upper) & (vel >= 0)) | ((pos <= lower) & (vel <= 0))
-    vel_new = qd.select(is_bouncing, -boundary.restitution[None] * vel, vel)
-    pos_new = qd.math.clamp(pos, lower, upper)
+    vel_reflected = qd.select(is_bouncing, -boundary.restitution[None] * vel, vel)
+    pos_clamped = qd.math.clamp(pos, lower, upper)
 
-    return pos_new, vel_new
+    return pos_clamped, vel_reflected

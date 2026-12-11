@@ -44,31 +44,31 @@ class Sand(Base):
 
     @qd.func
     def _func_sand_projection(self, S, Jp, eps):
-        S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
+        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
         epsilon = qd.Vector.zero(gs.qd_float, 3)
         for i in qd.static(range(3)):
             epsilon[i] = qd.log(max(abs(S[i, i]), 1e-4))
-            S_new[i, i] = 1
+            S_projected[i, i] = 1
         tr = epsilon.sum() + Jp
         epsilon_hat = epsilon - tr / 3
         epsilon_hat_norm = epsilon_hat.norm(eps)
 
-        Jp_new = gs.qd_float(0.0)
+        Jp_projected = gs.qd_float(0.0)
         if tr >= 0.0:
-            Jp_new = tr
+            Jp_projected = tr
         else:
-            Jp_new = 0.0
+            Jp_projected = 0.0
             delta_gamma = epsilon_hat_norm + (3 * self.lam + 2 * self.mu) / (2 * self.mu) * tr * self.alpha
             for i in qd.static(range(3)):
-                S_new[i, i] = qd.exp(epsilon[i] - max(0, delta_gamma) / epsilon_hat_norm * epsilon_hat[i])
+                S_projected[i, i] = qd.exp(epsilon[i] - max(0, delta_gamma) / epsilon_hat_norm * epsilon_hat[i])
 
-        return S_new, Jp_new
+        return S_projected, Jp_projected
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        S_new, Jp_new = self._func_sand_projection(S, Jp, eps)
-        F_new = U @ S_new @ V.transpose()
-        return F_new, S_new, Jp_new
+        S_projected, Jp_projected = self._func_sand_projection(S, Jp, eps)
+        F_projected = U @ S_projected @ V.transpose()
+        return F_projected, S_projected, Jp_projected
 
     @qd.func
     def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):

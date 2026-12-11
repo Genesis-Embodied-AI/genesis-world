@@ -52,13 +52,13 @@ class Snow(ElastoPlastic):
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_new = Jp
+        S_projected = qd.Matrix.zero(gs.qd_float, 3, 3)
+        Jp_projected = Jp
         for i in qd.static(range(3)):
-            S_new[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
-            Jp_new *= S[i, i] / S_new[i, i]
-        F_new = U @ S_new @ V.transpose()
-        return F_new, S_new, Jp_new
+            S_projected[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
+            Jp_projected *= S[i, i] / S_projected[i, i]
+        F_projected = U @ S_projected @ V.transpose()
+        return F_projected, S_projected, Jp_projected
 
     @qd.func
     def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):

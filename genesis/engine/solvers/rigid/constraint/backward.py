@@ -116,12 +116,12 @@ def kernel_solve_adjoint_u(
                         )
 
             if is_cholesky:
-                r_sq_new = gs.qd_float(0.0)
+                r_sq_next = gs.qd_float(0.0)
                 for i_d in range(n_dofs):
                     r_i = constraint_state.qacc_grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
                     constraint_state.bw_r[i_d, i_b] = r_i
-                    r_sq_new = r_sq_new + r_i * r_i
-                if r_sq_new <= r_sq_target:
+                    r_sq_next = r_sq_next + r_i * r_i
+                if r_sq_next <= r_sq_target:
                     break
             else:
                 # alpha = (r, r) / (p, Ap); exit once p collapses to roundoff where p^T A p underflows for PSD A.
@@ -131,16 +131,16 @@ def kernel_solve_adjoint_u(
                 if pAp <= 0.0:
                     break
                 alpha = r_sq / pAp
-                r_sq_new = gs.qd_float(0.0)
+                r_sq_next = gs.qd_float(0.0)
                 for i_d in range(n_dofs):
                     constraint_state.bw_u[i_d, i_b] = (
                         constraint_state.bw_u[i_d, i_b] + alpha * constraint_state.bw_p[i_d, i_b]
                     )
                     r_i = constraint_state.bw_r[i_d, i_b] - alpha * constraint_state.bw_Ap[i_d, i_b]
                     constraint_state.bw_r[i_d, i_b] = r_i
-                    r_sq_new = r_sq_new + r_i * r_i
-                beta = r_sq_new / r_sq
-                r_sq = r_sq_new
+                    r_sq_next = r_sq_next + r_i * r_i
+                beta = r_sq_next / r_sq
+                r_sq = r_sq_next
                 for i_d in range(n_dofs):
                     constraint_state.bw_p[i_d, i_b] = (
                         constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
