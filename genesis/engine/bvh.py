@@ -711,7 +711,7 @@ def build_packed_instances(
     [instances_aabb_min[i_inst], instances_aabb_max[i_inst]] in the frame of the instance, an instance without element
     getting no tree.
     """
-    trees_key, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
+    trees_idx_by_key, trees_aabb_min, trees_aabb_max, trees_leaf_start = {}, [], [], [0]
     instances_tree_idx, instances_leaf_base = [], []
     for elem_start, aabb_min, aabb_max in zip(instances_elem_start, instances_aabb_min, instances_aabb_max):
         if len(aabb_min) == 0:
@@ -719,13 +719,13 @@ def build_packed_instances(
             instances_leaf_base.append(0)
             continue
         key = aabb_min.tobytes() + aabb_max.tobytes()
-        if key not in trees_key:
-            trees_key[key] = len(trees_aabb_min)
+        if key not in trees_idx_by_key:
+            trees_idx_by_key[key] = len(trees_aabb_min)
             trees_aabb_min.append(aabb_min)
             trees_aabb_max.append(aabb_max)
             trees_leaf_start.append(trees_leaf_start[-1] + len(aabb_min))
-        instances_tree_idx.append(trees_key[key])
-        instances_leaf_base.append(elem_start - trees_leaf_start[trees_key[key]])
+        instances_tree_idx.append(trees_idx_by_key[key])
+        instances_leaf_base.append(elem_start - trees_leaf_start[trees_idx_by_key[key]])
     packed_instances = build_packed_bvh(
         trees_aabb_min, trees_aabb_max, PackedInstances, bvh_instances=len(instances_tree_idx)
     )
