@@ -1054,6 +1054,8 @@ class Collider:
                     else None
                 )
 
+            # The counts cross to the host once, rather than once per environment and per field
+            envs_n_contacts = n_contacts.tolist() if n_envs > 0 and not as_tensor and not is_padded else ()
             for key, data in zip(keys, fields):
                 if not is_padded:
                     # data shape is (n_envs_, max_raw_contacts) for scalars, with a trailing 3 axis for vectors.
@@ -1069,11 +1071,11 @@ class Collider:
 
                 if n_envs > 0 and not as_tensor:
                     if is_padded:
-                        data = tuple(data[i : i + 1] if keep_batch_dim else data[i] for i in range(n_envs))
+                        data = tuple(data[i_b : i_b + 1] if keep_batch_dim else data[i_b] for i_b in range(n_envs))
                     elif keep_batch_dim:
-                        data = tuple(data[i_b : i_b + 1, :n] for i_b, n in enumerate(n_contacts.tolist()))
+                        data = tuple(data[i_b : i_b + 1, :n] for i_b, n in enumerate(envs_n_contacts))
                     else:
-                        data = tuple(data[i_b, :n] for i_b, n in enumerate(n_contacts.tolist()))
+                        data = tuple(data[i_b, :n] for i_b, n in enumerate(envs_n_contacts))
 
                 contact_data[key] = data
 
