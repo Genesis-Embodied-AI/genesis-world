@@ -610,16 +610,14 @@ def func_mpr_contact_from_centers(
             else:
                 is_portal_updated = False
 
-                d1 = mpr_state.simplex_support.v[1, i_wk].cross(v)
-                if d1.dot(mpr_state.simplex_support.v[0, i_wk]) < 0.0:
+                if mpr_state.simplex_support.v[1, i_wk].cross(v).dot(mpr_state.simplex_support.v[0, i_wk]) < 0.0:
                     mpr_state.simplex_support.v_a[2, i_wk] = v_a
                     mpr_state.simplex_support.v_b[2, i_wk] = v_b
                     mpr_state.simplex_support.v[2, i_wk] = v
                     is_portal_updated = True
 
                 if not is_portal_updated:
-                    d1 = v.cross(mpr_state.simplex_support.v[2, i_wk])
-                    if d1.dot(mpr_state.simplex_support.v[0, i_wk]) < 0.0:
+                    if v.cross(mpr_state.simplex_support.v[2, i_wk]).dot(mpr_state.simplex_support.v[0, i_wk]) < 0.0:
                         mpr_state.simplex_support.v_a[1, i_wk] = v_a
                         mpr_state.simplex_support.v_b[1, i_wk] = v_b
                         mpr_state.simplex_support.v[1, i_wk] = v
@@ -721,14 +719,11 @@ def func_mpr_contact_from_centers(
             if is_portal_expanded:
                 # The new support point replaces the portal vertex on the side of the origin it falls on
                 split_normal = v.cross(mpr_state.simplex_support.v[0, i_wk])
-                vertex_side = mpr_state.simplex_support.v[1, i_wk].dot(split_normal)
                 i_s = 0
-                if vertex_side > 0:
-                    vertex_side = mpr_state.simplex_support.v[2, i_wk].dot(split_normal)
-                    i_s = 1 if vertex_side > 0 else 3
+                if mpr_state.simplex_support.v[1, i_wk].dot(split_normal) > 0:
+                    i_s = 1 if mpr_state.simplex_support.v[2, i_wk].dot(split_normal) > 0 else 3
                 else:
-                    vertex_side = mpr_state.simplex_support.v[3, i_wk].dot(split_normal)
-                    i_s = 2 if vertex_side > 0 else 1
+                    i_s = 2 if mpr_state.simplex_support.v[3, i_wk].dot(split_normal) > 0 else 1
                 mpr_state.simplex_support.v_a[i_s, i_wk] = v_a
                 mpr_state.simplex_support.v_b[i_s, i_wk] = v_b
                 mpr_state.simplex_support.v[i_s, i_wk] = v

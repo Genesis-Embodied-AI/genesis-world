@@ -986,8 +986,7 @@ def func_rotate_frame(
 
     arm = contact_pos - pos
     vec = gu.qd_transform_by_quat(arm, quat_rot)
-    vec = vec - arm
-    pos_new = pos - vec
+    pos_new = pos - (vec - arm)
 
     return pos_new, quat_new
 
@@ -1545,9 +1544,9 @@ def func_contact_support_hull(
                     poss[i, 0], poss[i, 1] = poss[i + 1, 0], poss[i + 1, 1]
                 poss[3, 0], poss[3, 1] = pos_last[0], pos_last[1]
                 losses[0], losses[1] = losses[1], losses[2]
-                dir_in = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
-                dir_out = qd.Vector([poss[3, 0] - poss[2, 0], poss[3, 1] - poss[2, 1]])
-                losses[2] = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
+                dir_in_2 = qd.Vector([poss[2, 0] - poss[1, 0], poss[2, 1] - poss[1, 1]])
+                dir_out_2 = qd.Vector([poss[3, 0] - poss[2, 0], poss[3, 1] - poss[2, 1]])
+                losses[2] = qd.abs(dir_in_2[0] * dir_out_2[1] - dir_in_2[1] * dir_out_2[0])
             n_left = 0
             for j_c_ in range(n_kept):
                 i_c_ = collider_state.contact_hull_idx[i_c_start + j_c_, i_b]

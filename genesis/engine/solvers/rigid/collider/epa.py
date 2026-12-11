@@ -231,16 +231,16 @@ def func_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState):
     lambda_ = func_triangle_affine_coords(face_normal, face_v1, face_v2, face_v3)
 
     # Point on geom a
-    v1 = gjk_state.polytope_verts.pos_a[i_v1, i_wk]
-    v2 = gjk_state.polytope_verts.pos_a[i_v2, i_wk]
-    v3 = gjk_state.polytope_verts.pos_a[i_v3, i_wk]
-    witness_a = v1 * lambda_[0] + v2 * lambda_[1] + v3 * lambda_[2]
+    v1_a = gjk_state.polytope_verts.pos_a[i_v1, i_wk]
+    v2_a = gjk_state.polytope_verts.pos_a[i_v2, i_wk]
+    v3_a = gjk_state.polytope_verts.pos_a[i_v3, i_wk]
+    witness_a = v1_a * lambda_[0] + v2_a * lambda_[1] + v3_a * lambda_[2]
 
     # Point on geom b
-    v1 = gjk_state.polytope_verts.pos_b[i_v1, i_wk]
-    v2 = gjk_state.polytope_verts.pos_b[i_v2, i_wk]
-    v3 = gjk_state.polytope_verts.pos_b[i_v3, i_wk]
-    witness_b = v1 * lambda_[0] + v2 * lambda_[1] + v3 * lambda_[2]
+    v1_b = gjk_state.polytope_verts.pos_b[i_v1, i_wk]
+    v2_b = gjk_state.polytope_verts.pos_b[i_v2, i_wk]
+    v3_b = gjk_state.polytope_verts.pos_b[i_v3, i_wk]
+    witness_b = v1_b * lambda_[0] + v2_b * lambda_[1] + v3_b * lambda_[2]
 
     gjk_state.witness.point_a[0, i_wk] = witness_a
     gjk_state.witness.point_b[0, i_wk] = witness_b
@@ -1203,16 +1203,17 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
     lambda_ = func_triangle_affine_coords(proj_o, face_v1, face_v2, face_v3)
 
     # Check validity of affine coordinates through reprojection
-    v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
-    v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
-    v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
-
-    proj_o_lambda = v1 * lambda_[0] + v2 * lambda_[1] + v3 * lambda_[2]
+    proj_o_lambda = face_v1 * lambda_[0] + face_v2 * lambda_[1] + face_v3 * lambda_[2]
     reprojection_error = (proj_o - proj_o_lambda).norm()
 
     # Take into account the face magnitude, as the error is relative to the face size.
     max_edge_len_inv = qd.rsqrt(
-        max((v1 - v2).norm_sqr(), (v2 - v3).norm_sqr(), (v3 - v1).norm_sqr(), gjk_info.FLOAT_MIN_SQ[None])
+        max(
+            (face_v1 - face_v2).norm_sqr(),
+            (face_v2 - face_v3).norm_sqr(),
+            (face_v3 - face_v1).norm_sqr(),
+            gjk_info.FLOAT_MIN_SQ[None],
+        )
     )
     rel_reprojection_error = reprojection_error * max_edge_len_inv
     # For smooth geometries (e.g. spheres), polytope faces become extremely small near convergence,
@@ -1226,16 +1227,16 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
 
     if status == RETURN_CODE.SUCCESS:
         # Point on geom a
-        v1 = gjk_state.polytope_verts.pos_a[i_v1, i_wk]
-        v2 = gjk_state.polytope_verts.pos_a[i_v2, i_wk]
-        v3 = gjk_state.polytope_verts.pos_a[i_v3, i_wk]
-        witness_a = v1 * lambda_[0] + v2 * lambda_[1] + v3 * lambda_[2]
+        v1_a = gjk_state.polytope_verts.pos_a[i_v1, i_wk]
+        v2_a = gjk_state.polytope_verts.pos_a[i_v2, i_wk]
+        v3_a = gjk_state.polytope_verts.pos_a[i_v3, i_wk]
+        witness_a = v1_a * lambda_[0] + v2_a * lambda_[1] + v3_a * lambda_[2]
 
         # Point on geom b
-        v1 = gjk_state.polytope_verts.pos_b[i_v1, i_wk]
-        v2 = gjk_state.polytope_verts.pos_b[i_v2, i_wk]
-        v3 = gjk_state.polytope_verts.pos_b[i_v3, i_wk]
-        witness_b = v1 * lambda_[0] + v2 * lambda_[1] + v3 * lambda_[2]
+        v1_b = gjk_state.polytope_verts.pos_b[i_v1, i_wk]
+        v2_b = gjk_state.polytope_verts.pos_b[i_v2, i_wk]
+        v3_b = gjk_state.polytope_verts.pos_b[i_v3, i_wk]
+        witness_b = v1_b * lambda_[0] + v2_b * lambda_[1] + v3_b * lambda_[2]
 
         gjk_state.witness.point_a[0, i_wk] = witness_a
         gjk_state.witness.point_b[0, i_wk] = witness_b

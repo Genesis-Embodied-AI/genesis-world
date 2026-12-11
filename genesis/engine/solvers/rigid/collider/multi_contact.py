@@ -310,9 +310,9 @@ def func_potential_box_normals(
 
     """
     # Change to local vertex indices
-    i_v1 -= dyn_info.geoms.vert_start[i_g]
-    i_v2 -= dyn_info.geoms.vert_start[i_g]
-    i_v3 -= dyn_info.geoms.vert_start[i_g]
+    i_v1_ = i_v1 - dyn_info.geoms.vert_start[i_g]
+    i_v2_ = i_v2 - dyn_info.geoms.vert_start[i_g]
+    i_v3_ = i_v3 - dyn_info.geoms.vert_start[i_g]
 
     # Number of potential face normals
     n_normals = 0
@@ -326,7 +326,7 @@ def func_potential_box_normals(
         # 1 when every vertex has positive xyz coordinate,
         # -1 when every vertex has negative xyz coordinate,
         # 0 when vertices are mixed
-        xyz[i_axis] = func_cmp_bit(i_v1, i_v2, i_v3, dim, i_axis)
+        xyz[i_axis] = func_cmp_bit(i_v1_, i_v2_, i_v3_, dim, i_axis)
 
     for i_axis in range(1 if dim == 3 else 3):
         # Determine the normal vector in the local space
@@ -602,8 +602,7 @@ def func_potential_box_edge_normals(
     g_size_y = dyn_info.geoms.data[i_g][1] * 0.5
     g_size_z = dyn_info.geoms.data[i_g][2] * 0.5
 
-    i_v1 -= dyn_info.geoms.vert_start[i_g]
-    i_v2 -= dyn_info.geoms.vert_start[i_g]
+    i_v1_ = i_v1 - dyn_info.geoms.vert_start[i_g]
 
     n_normals = 0
 
@@ -615,9 +614,9 @@ def func_potential_box_edge_normals(
         n_normals = 1
     elif dim == 1:
         # If the nearest face is a point, consider three adjacent edges
-        x = g_size_x if (i_v1 & 1) else -g_size_x
-        y = g_size_y if (i_v1 & 2) else -g_size_y
-        z = g_size_z if (i_v1 & 4) else -g_size_z
+        x = g_size_x if (i_v1_ & 1) else -g_size_x
+        y = g_size_y if (i_v1_ & 2) else -g_size_y
+        z = g_size_z if (i_v1_ & 4) else -g_size_z
 
         for i_n in range(3):
             v_adj_local = gs.qd_vec3(-x, y, z)

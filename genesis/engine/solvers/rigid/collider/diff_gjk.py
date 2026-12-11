@@ -716,8 +716,7 @@ def func_contact_orthogonals(
         if axis_angle > axis_angle_max:
             axis_angle_max = axis_angle
             i_axis = i
-    i_axis = (i_axis + 1) % 3
-    axis_1 = rot[:, i_axis]
+    axis_1 = rot[:, (i_axis + 1) % 3]
     axis_1 = (axis_1 - normal.dot(axis_1) * normal).normalized()
     axis_2 = normal.cross(axis_1)
 

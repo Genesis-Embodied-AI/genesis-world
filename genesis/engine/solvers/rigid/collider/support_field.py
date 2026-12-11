@@ -86,7 +86,7 @@ class SupportField:
                 tables_geom.append(geom)
             geoms_table_idx[geom.idx] = table_idx
         n_support_cells = n_geom_cells * len(tables_geom)
-        tables = [geom.mesh.get_support_table(self._support_res) for geom in tables_geom]
+        tables = [table_geom.mesh.get_support_table(self._support_res) for table_geom in tables_geom]
         n_extras = sum([len(table_extras_verts_idx) for _, table_extras_verts_idx, _ in tables])
         self.support_field_info = SupportFieldInfo(
             sizes=dict(
@@ -110,7 +110,7 @@ class SupportField:
         _kernel_init_support(
             n_geom_cells * geoms_table_idx,
             support_list_start,
-            np.array([geom.vert_start for geom in tables_geom], dtype=gs.np_int),
+            np.array([table_geom.vert_start for table_geom in tables_geom], dtype=gs.np_int),
             records_verts_idx,
             np.concatenate(
                 [np.zeros((0,), dtype=gs.np_int), *[table_extras_verts_idx for _, table_extras_verts_idx, _ in tables]],

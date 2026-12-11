@@ -2297,16 +2297,17 @@ def func_contact_mpr_terrain(
                 normal_best = normal_lane
                 contact_pos_best = contact_pos_lane
                 plane_best = plane_lane
-                penetration_best = rank_lane
+                rank_best = rank_lane
                 if qd.static(block_dim > 1):
-                    penetration_best = su.qd_block_shuffle(rank_lane, i_lane)
+                    rank_best = su.qd_block_shuffle(rank_lane, i_lane)
                     normal_best = qd.Vector([su.qd_block_shuffle(normal_lane[i], i_lane) for i in qd.static(range(3))])
                     contact_pos_best = qd.Vector(
                         [su.qd_block_shuffle(contact_pos_lane[i], i_lane) for i in qd.static(range(3))]
                     )
                     plane_best = qd.Vector([su.qd_block_shuffle(plane_lane[i], i_lane) for i in qd.static(range(4))])
+                penetration_best = rank_best
                 if plane_best[0] ** 2 + plane_best[1] ** 2 + plane_best[2] ** 2 < 0.25:
-                    penetration_best = penetration_best + edge_rank_offset
+                    penetration_best = rank_best + edge_rank_offset
 
                 # The first contact on a face spans the patch of that face, the part of geom A under its plane over the
                 # prism tops in that plane, its corners standing for it. The samples follow directions fixed to geom A.
@@ -3575,11 +3576,11 @@ def func_contact_overlap_axes(
                             for j_edge in range(n_points):
                                 j_v1 = 8 * i_side + j_edge
                                 j_v2 = 8 * i_side + (j_edge + 1) % n_points
-                                edge_x = polygons[j_v2, 0] - polygons[j_v1, 0]
-                                edge_y = polygons[j_v2, 1] - polygons[j_v1, 1]
-                                side = edge_x * (corner[1] - polygons[j_v1, 1])
-                                side -= edge_y * (corner[0] - polygons[j_v1, 0])
-                                if side < 0.0:
+                                edge_x_j = polygons[j_v2, 0] - polygons[j_v1, 0]
+                                edge_y_j = polygons[j_v2, 1] - polygons[j_v1, 1]
+                                side_j = edge_x_j * (corner[1] - polygons[j_v1, 1])
+                                side_j -= edge_y_j * (corner[0] - polygons[j_v1, 0])
+                                if side_j < 0.0:
                                     edges_visible |= 1 << j_edge
                             i_v_kept_start = 0
                             i_v_kept_last = 0
@@ -3649,21 +3650,21 @@ def func_contact_overlap_axes(
                                 for i_v_ in range(n_points):
                                     if not is_closed:
                                         n_verts_hull = i_v_ + 1
-                                        i_v1 = 8 * i_side + i_v_
+                                        i_v = 8 * i_side + i_v_
                                         i_v_next_ = 1 if i_v_ == 0 and n_points > 1 else 0
                                         for j_v_ in range(i_v_ + 1, n_points):
-                                            i_v2 = 8 * i_side + i_v_next_
+                                            i_v_next = 8 * i_side + i_v_next_
                                             j_v = 8 * i_side + j_v_
-                                            edge_x = polygons[i_v2, 0] - polygons[i_v1, 0]
-                                            edge_y = polygons[i_v2, 1] - polygons[i_v1, 1]
-                                            delta_x = polygons[j_v, 0] - polygons[i_v1, 0]
-                                            delta_y = polygons[j_v, 1] - polygons[i_v1, 1]
-                                            side = edge_x * delta_y - edge_y * delta_x
+                                            edge_next_x = polygons[i_v_next, 0] - polygons[i_v, 0]
+                                            edge_next_y = polygons[i_v_next, 1] - polygons[i_v, 1]
+                                            delta_x = polygons[j_v, 0] - polygons[i_v, 0]
+                                            delta_y = polygons[j_v, 1] - polygons[i_v, 1]
+                                            side_j = edge_next_x * delta_y - edge_next_y * delta_x
                                             distance = delta_x**2 + delta_y**2
-                                            edge_length_sq = edge_x**2 + edge_y**2
+                                            edge_length_sq = edge_next_x**2 + edge_next_y**2
                                             side_tol = EPS * qd.sqrt(edge_length_sq * distance)
-                                            is_farther = qd.abs(side) <= side_tol and distance > edge_length_sq
-                                            if side < -side_tol or is_farther:
+                                            is_farther = qd.abs(side_j) <= side_tol and distance > edge_length_sq
+                                            if side_j < -side_tol or is_farther:
                                                 i_v_next_ = j_v_
                                         is_closed = i_v_next_ == 0
                                         if not is_closed:
