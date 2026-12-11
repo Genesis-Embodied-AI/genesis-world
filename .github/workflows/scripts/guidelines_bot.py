@@ -130,6 +130,13 @@ def is_collaborator(repo, login):
 
 
 @functools.cache
+def repo_full_name(name):
+    # The API redirects the name a repository had before a rename to the repository, and answers 404 for no repository.
+    repository = gh_unless([404], "api", f"repos/{name}")
+    return json.loads(repository)["full_name"] if repository is not None else None
+
+
+@functools.cache
 def bot_login():
     # An App installation token cannot read its own user, so the workflow passes the login of the App.
     return os.environ.get("GUIDELINES_BOT_LOGIN") or gh_json("api", "user")["login"]
@@ -159,11 +166,13 @@ def item_context(repo, number, kind):
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
     context["changed_files"] = [f"{f['filename']} (+{f['additions']} -{f['deletions']})" for f in files]
     # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
-    # of another repository says nothing about this one.
-    name = re.escape(repo)
-    link = rf"(?:(?<![\w/.-])|{name})#(\d+)|github\.com/{name}/issues/(\d+)"
-    links = re.findall(link, item["body"] or "", re.IGNORECASE)
-    issues_numbers = sorted({int(a or b) for a, b in links} - {number})
+    # of another repository says nothing about this one. A reference may name the repository before a rename.
+    name = r"([\w.-]+/[\w.-]+)"
+    link = rf"(?<![\w/.-]){name}?#(\d+)|github\.com/{name}/issues/(\d+)"
+    links = re.findall(link, item["body"] or "")
+    issues_numbers = sorted(
+        {int(a or b) for name_a, a, name_b, b in links if repo_full_name(name_a or name_b or repo) == repo} - {number}
+    )
     context["linked_issues"] = []
     for issue_number in issues_numbers:
         # A number naming no issue, or a deleted one, links nothing.
