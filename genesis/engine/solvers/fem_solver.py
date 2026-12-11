@@ -115,7 +115,7 @@ class FEMVerticesConstraint(NamedTuple):
     """Whether the target follows a rigid link."""
 
 
-class FEMErrorCode(ERROR_CODE):
+class FEM_ERROR_CODE(ERROR_CODE):
     """The error flags the finite element method (FEM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VERTEX_NAN = auto()
@@ -738,7 +738,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         self.register_errors(
             self.data_manager.errno,
             {
-                FEMErrorCode.INVALID_VERTEX_NAN: lambda: (
+                FEM_ERROR_CODE.INVALID_VERTEX_NAN: lambda: (
                     "NaN detected in FEM states. Try reducing the time step size or adjusting simulation parameters."
                 ),
             },
@@ -1760,7 +1760,7 @@ def kernel_compute_pos(fem_state: FEMState, fem_info: FEMInfo, errno: qd.Tensor)
         pos = fem_info.substep_dt[None] * fem_state.vertices.vel_next[i_v, i_b] + fem_state.vertices.pos[i_v, i_b]
         fem_state.vertices.pos_next[i_v, i_b] = pos
         if not qd_isfinite(pos):
-            errno[i_b] = errno[i_b] | FEMErrorCode.INVALID_VERTEX_NAN
+            errno[i_b] = errno[i_b] | FEM_ERROR_CODE.INVALID_VERTEX_NAN
 
 
 @qd.kernel(fastcache=True)
@@ -1777,7 +1777,7 @@ def kernel_apply_hard_constraints(
             fem_state.vertices.pos_next[i_v, i_b] = target_pos
             fem_state.vertices.vel_next[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
             if not qd_isfinite(target_pos):
-                errno[i_b] = errno[i_b] | FEMErrorCode.INVALID_VERTEX_NAN
+                errno[i_b] = errno[i_b] | FEM_ERROR_CODE.INVALID_VERTEX_NAN
 
 
 @qd.kernel(fastcache=True)

@@ -56,7 +56,7 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
 
 
-class MPMErrorCode(ERROR_CODE):
+class MPM_ERROR_CODE(ERROR_CODE):
     """The error flags the material point method (MPM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VELOCITY_NAN = auto()
@@ -459,7 +459,7 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
         self.register_errors(
             self.data_manager.errno,
             {
-                MPMErrorCode.INVALID_VELOCITY_NAN: lambda: (
+                MPM_ERROR_CODE.INVALID_VELOCITY_NAN: lambda: (
                     """Invalid MPM particle velocities causing 'nan' or 'inf'.
 Please decrease the simulation timestep or adjust the material parameters."""
                 ),
@@ -1352,7 +1352,7 @@ def func_advect_particle(
     """Advect an active particle by the velocity it gathered from the grid into the next state, within the boundary."""
     # A velocity that is not finite flags its env, whose state kernel_copy_next_to_curr leaves as it was
     if not qd_isfinite(vel):
-        errno[i_b] = errno[i_b] | MPMErrorCode.INVALID_VELOCITY_NAN
+        errno[i_b] = errno[i_b] | MPM_ERROR_CODE.INVALID_VELOCITY_NAN
 
     pos = mpm_state.particles.pos[i_p, i_b] + mpm_info.substep_dt[None] * vel
 
@@ -1512,7 +1512,7 @@ def kernel_copy_next_to_curr(mpm_state: MPMState, errno: qd.Tensor):
     the rest of its step, as in the rigid solver.
     """
     for i_p, i_b in qd.ndrange(*mpm_state.particles.pos.shape, axes=qd.static(eoa(mpm_state.particles.pos))):
-        if (errno[i_b] & MPMErrorCode.INVALID_VELOCITY_NAN) == 0:
+        if (errno[i_b] & MPM_ERROR_CODE.INVALID_VELOCITY_NAN) == 0:
             mpm_state.particles.pos[i_p, i_b] = mpm_state.particles.pos_next[i_p, i_b]
             mpm_state.particles.vel[i_p, i_b] = mpm_state.particles.vel_next[i_p, i_b]
             mpm_state.particles.C[i_p, i_b] = mpm_state.particles.C_next[i_p, i_b]
