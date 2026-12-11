@@ -702,8 +702,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        envs_idx = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=envs_idx, run_refresh=run_refresh)
+        self.changelog = ChangeLog(
+            self.n_envs_, envs_idx=(self._envs_idx, self._sim.sanitize_envs_idx(None)), run_refresh=run_refresh
+        )
         self.build_errno(self.n_envs_)
         if self._requires_grad:
             self._error_reports = {

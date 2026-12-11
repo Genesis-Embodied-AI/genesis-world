@@ -229,9 +229,7 @@ class KinematicSolver(Solver):
         description says the kind by its class, and creating from it reads no asset.
         """
         if desc is None:
-            EntityCls = next(
-                EntityCls for MorphCls, EntityCls in self._entity_classes if isinstance(spec.morphs[0], MorphCls)
-            )
+            EntityCls = next(Cls for MorphCls, Cls in self._entity_classes if isinstance(spec.morphs[0], MorphCls))
             desc = EntityCls._description_cls.resolve(spec, surface, self._options, self._enable_mujoco_compatibility)
         else:
             for _, EntityCls in self._entity_classes:

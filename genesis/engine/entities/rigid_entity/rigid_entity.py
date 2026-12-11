@@ -1793,12 +1793,14 @@ class RigidEntity(KinematicEntity):
             root_idx += self._link_start
         link_idx = self.n_links + self._link_start
         joint_start = self.n_joints + self._joint_start
+        geom_start = self._geom_start
         free_verts_start, fixed_verts_start = self._free_verts_state_start, self._fixed_verts_state_start
-        for link in self.links:
-            if link.is_fixed and not self._batch_fixed_verts:
-                fixed_verts_start += link.n_verts
+        for added_link in self.links:
+            geom_start += added_link.n_geoms
+            if added_link.is_fixed and not self._batch_fixed_verts:
+                fixed_verts_start += added_link.n_verts
             else:
-                free_verts_start += link.n_verts
+                free_verts_start += added_link.n_verts
 
         joints = self._create_joints(l_desc.joints, link_idx, joint_start)
 
@@ -1810,7 +1812,7 @@ class RigidEntity(KinematicEntity):
             root_idx=root_idx,
             joint_start=joint_start,
             n_joints=len(l_desc.joints),
-            geom_start=sum([link.n_geoms for link in self._links]) + self._geom_start,
+            geom_start=geom_start,
             vert_start=self.n_verts + self._vert_start,
             face_start=self.n_faces + self._face_start,
             edge_start=self.n_edges + self._edge_start,

@@ -346,13 +346,13 @@ class RigidJoint(BuildableMixin, RBC):
         def body_radius(per_geom_radius):
             if not has_heterogeneous_entities:
                 return max(per_geom_radius)
-            radius = np.zeros(n_envs, dtype=gs.np_float)
+            envs_radius = np.zeros(n_envs, dtype=gs.np_float)
             for value, mask in zip(per_geom_radius, masks):
                 if mask is None:
-                    radius = np.maximum(radius, value)
+                    envs_radius = np.maximum(envs_radius, value)
                 else:
-                    radius[mask] = np.maximum(radius[mask], value)
-            return radius
+                    envs_radius[mask] = np.maximum(envs_radius[mask], value)
+            return envs_radius
 
         if self._solver._enable_mujoco_compatibility:
             # MuJoCo's dof_length: one body radius shared by every rotational dof, the largest geom bounding radius
