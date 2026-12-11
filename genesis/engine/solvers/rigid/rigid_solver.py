@@ -3358,10 +3358,10 @@ def func_step_1(
     substep_status: qd.template(),
     is_backward: qd.template(),
 ):
-    IS_FIXED_POSE_STALE = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
+    is_fixed_pose_stale = qd.static(not (substep_status & FORWARD_STATUS.FIXED_POSES_UPDATED))
     ASSEMBLY = qd.static(get_mass_mat_assembly(rigid_config, substep_status))
     if qd.static(not (substep_status & FORWARD_STATUS.POS_UPDATED)):
-        func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, IS_FIXED_POSE_STALE, is_backward)
+        func_update_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config, is_fixed_pose_stale, is_backward)
     if qd.static(not (substep_status & FORWARD_STATUS.VEL_UPDATED)):
         func_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 

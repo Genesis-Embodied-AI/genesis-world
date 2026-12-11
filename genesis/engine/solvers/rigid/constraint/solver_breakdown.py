@@ -325,11 +325,11 @@ def _kernel_solve_graph(
         if qd.static(not rigid_config.enable_cooperative_constraint_kernels):
             _func_update_constraint_forces(constraint_state, rigid_config)
         # The tiled Newton factor below reads the gradient alone, so the thread of a dof forms it with its force
-        IS_TILED_NEWTON = qd.static(
+        is_tiled_newton = qd.static(
             rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.has_per_env_solve_seed
         )
-        _func_update_qfrc_constraint_per_dof(dyn_state, constraint_state, rigid_config, update_gradient=IS_TILED_NEWTON)
-        if qd.static(IS_TILED_NEWTON):
+        _func_update_qfrc_constraint_per_dof(dyn_state, constraint_state, rigid_config, update_gradient=is_tiled_newton)
+        if qd.static(is_tiled_newton):
             # Every island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
             # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,
             # the coupled elliptic-cone block bracketed around the factor (see func_wrap_cone_hessian).
