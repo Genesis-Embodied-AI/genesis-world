@@ -1439,8 +1439,8 @@ def kernel_fem_surface_force(
         i_v = fem_info.surface_vertices_idx[i_v_]
         pos = fem_state.vertices.pos[i_v, i_b]
         vel_fem_sv = fem_state.vertices.vel_next[i_v, i_b]
-        i_s_start = fem_info.surface_vertices_tri_start[i_v_]
-        n_tris = fem_info.surface_vertices_tri_start[i_v_ + 1] - i_s_start
+        i_s_start = fem_info.surface_vertices_tris_start[i_v_]
+        n_tris = fem_info.surface_vertices_tris_start[i_v_ + 1] - i_s_start
 
         # FEM <-> Rigid
         # NOTE: collision only on surface vertices
@@ -1467,7 +1467,7 @@ def kernel_fem_surface_force(
                         is_colliding_any = False
                         for i_s_ in range(n_tris):
                             mass = (
-                                fem_info.surface_vertices_tri_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
+                                fem_info.surface_vertices_tris_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
                             )
                             vel_new, is_colliding = func_point_vel_after_collision_with_rigid_geom(
                                 i_g, vel_fem_sv, vel_rigid, normal_rigid, influence, geoms_info, rigid_info
@@ -1490,8 +1490,8 @@ def kernel_fem_surface_force(
 
         if qd.static(legacy_coupler_config.has_fem_mpm):
             for i_s_ in range(n_tris):
-                i_s = fem_info.surface_vertices_tri_idx[i_s_start + i_s_]
-                mass = fem_info.surface_vertices_tri_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
+                i_s = fem_info.surface_vertices_tris_idx[i_s_start + i_s_]
+                mass = fem_info.surface_vertices_tris_mass_scaled[i_s_start + i_s_] / fem_info.vol_scale[None]
 
                 tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
                 surface_normal = triangle_face_normal(
@@ -1553,7 +1553,7 @@ def kernel_fem_surface_force(
         # centroids
         if qd.static(legacy_coupler_config.has_fem_sph):
             for i_s_ in range(n_tris):
-                i_s = fem_info.surface_vertices_tri_idx[i_s_start + i_s_]
+                i_s = fem_info.surface_vertices_tris_idx[i_s_start + i_s_]
                 tri2v_idx = fem_info.surfaces.tri2v_idx[i_s]
                 for i_corner in qd.static(range(3)):
                     if tri2v_idx[i_corner] == i_v:

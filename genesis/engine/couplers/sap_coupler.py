@@ -6793,7 +6793,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
                 self.contact_pairs.vertex_idx[i_c] = i_v
                 self.contact_pairs.contact_pos[i_c] = pos_v
                 self.contact_pairs.contact_info.stiffness[i_c] = (
-                    self.entities.stiffness[i_e] * fem_info.surface_vert_mass[i_v_]
+                    self.entities.stiffness[i_e] * fem_info.surface_vertices_mass[i_v_]
                 )
                 self.contact_pairs.contact_info.phi0[i_c] = distance
                 self.contact_pairs.contact_info.mu[i_c] = fem_info.vertices.friction_mu[i_v]
