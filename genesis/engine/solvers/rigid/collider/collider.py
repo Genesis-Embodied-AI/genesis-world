@@ -910,10 +910,10 @@ class Collider:
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-            fn = kernel_masked_collider_clear
+            kernel_clear = kernel_masked_collider_clear
         else:
-            fn = kernel_collider_clear
-        fn(
+            kernel_clear = kernel_collider_clear
+        kernel_clear(
             envs_idx,
             self._solver.dyn_state,
             self.collider_state,
