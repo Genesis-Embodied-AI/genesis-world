@@ -252,12 +252,12 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         for link in self._links:
             if link._variant_vgeom_ranges is None:
                 continue
-            variants_n_vgeoms = [end - start for start, end in link._variant_vgeom_ranges]
+            vgeom_counts = [end - start for start, end in link._variant_vgeom_ranges]
             vgeom_cursor = link.vgeoms[0].idx if link.vgeoms else 0
             link._variant_vgeom_ranges = []
-            for n_vgeoms in variants_n_vgeoms:
-                link._variant_vgeom_ranges.append((vgeom_cursor, vgeom_cursor + n_vgeoms))
-                vgeom_cursor += n_vgeoms
+            for count in vgeom_counts:
+                link._variant_vgeom_ranges.append((vgeom_cursor, vgeom_cursor + count))
+                vgeom_cursor += count
 
     def _load_model(self) -> None:
         """Create the links, joints and geoms the description holds (see 'KinematicEntityDescription')."""
@@ -1560,9 +1560,9 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         # pos and rot mask
         pos_mask = broadcast_tensor(pos_mask, gs.tc_bool, (3,)).contiguous()
         rot_mask = broadcast_tensor(rot_mask, gs.tc_bool, (3,)).contiguous()
-        if (n_axes := rot_mask.sum()) == 1:
+        if (num_axis := rot_mask.sum()) == 1:
             rot_mask = ~rot_mask if gs.tc_bool == torch.bool else 1 - rot_mask
-        elif n_axes == 2:
+        elif num_axis == 2:
             gs.raise_exception("You can only align 0, 1 axis or all 3 axes.")
 
         dofs_idx = self._get_global_idx(dofs_idx_local, self.n_dofs)
@@ -1685,12 +1685,12 @@ class RigidEntity(KinematicEntity):
         for link in self._links:
             if link._variant_geom_ranges is None:
                 continue
-            variants_n_geoms = [end - start for start, end in link._variant_geom_ranges]
+            geom_counts = [end - start for start, end in link._variant_geom_ranges]
             geom_cursor = link.geoms[0].idx if link.geoms else 0
             link._variant_geom_ranges = []
-            for n_geoms in variants_n_geoms:
-                link._variant_geom_ranges.append((geom_cursor, geom_cursor + n_geoms))
-                geom_cursor += n_geoms
+            for count in geom_counts:
+                link._variant_geom_ranges.append((geom_cursor, geom_cursor + count))
+                geom_cursor += count
 
     def _load_model(self) -> None:
         self._equalities = gs.List()

@@ -580,10 +580,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if envs_idx is None:
             envs_idx = self._envs_idx
         if envs_idx.dtype == torch.bool:
-            kernel_kinematics = kernel_masked_forward_kinematics_links_geoms
+            fn = kernel_masked_forward_kinematics_links_geoms
         else:
-            kernel_kinematics = kernel_forward_kinematics_links_geoms
-        kernel_kinematics(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+            fn = kernel_forward_kinematics_links_geoms
+        fn(envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
 
     def _resolve_broadphase_traversal(self):
         if self._options.broadphase_traversal is not None:
@@ -731,11 +731,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if link.n_dofs == 0:
                 continue
             root_link = link
-            ancestor_link = link
-            while ancestor_link.parent_idx != -1:
-                ancestor_link = links_by_idx[ancestor_link.parent_idx]
-                if ancestor_link.n_dofs > 0:
-                    root_link = ancestor_link
+            node = link
+            while node.parent_idx != -1:
+                node = links_by_idx[node.parent_idx]
+                if node.n_dofs > 0:
+                    root_link = node
             dofs_mass_block_start[link.dof_start : link.dof_end] = root_link.dof_start
         mass_blocks_end_by_start = np.empty(self.n_dofs_, dtype=gs.np_int)
         for i_d in range(self.n_dofs_):
@@ -755,10 +755,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # and a dynamic timer-based selection would be more accurate still.
             # Largest mass block in DOFs, the unit the per-block factor is sized for: merged entities can make a block
             # exceed any single entity (see attach).
-            n_dofs_block_max = int((dofs_mass_block_end - dofs_mass_block_start).max()) if self.n_dofs else 0
+            max_block_dofs = int((dofs_mass_block_end - dofs_mass_block_start).max()) if self.n_dofs else 0
             if gs.backend != gs.cpu:
                 max_tiled_envs = get_gpu_core_count()
-                is_gpu_undersaturated = self.n_envs <= max_tiled_envs
+                envs_undersaturate = self.n_envs <= max_tiled_envs
 
                 # Register tile of the mass-matrix Cholesky kernels and unit of the island tile caps, see
                 # cholesky_tile_size_for in constraint/solver.py.
@@ -768,9 +768,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # which bounds the sizes compiled while keeping the occupancy of the tightest fit. A mass block above
                 # the largest size factors outside the shared tile, which leaves the tile size unused.
                 shared_tile_sizes = get_gpu_shared_tile_sizes(2 if is_generic else 8)
-                is_mass_matrix_in_shared = n_dofs_block_max <= shared_tile_sizes[-1]
+                is_mass_matrix_in_shared = max_block_dofs <= shared_tile_sizes[-1]
                 tiled_n_dofs_per_block = min(
-                    (size for size in shared_tile_sizes if size >= n_dofs_block_max), default=shared_tile_sizes[-1]
+                    (size for size in shared_tile_sizes if size >= max_block_dofs), default=shared_tile_sizes[-1]
                 )
 
                 # The cooperative per-island solve stages one island's tile in shared memory, in size classes (see
@@ -780,9 +780,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 island_tile_cap_last = min(
                     (size for size in shared_tile_sizes if size >= self.n_dofs), default=shared_tile_sizes[-1]
                 )
-                n_dofs_tree_min = trees_n_dofs[trees_n_dofs > 0].min() if self.n_dofs else 0
+                min_tree_dofs = trees_n_dofs[trees_n_dofs > 0].min() if self.n_dofs else 0
                 island_tile_cap_first = cholesky_tile_size
-                while island_tile_cap_first < min(n_dofs_tree_min, island_tile_cap_last):
+                while island_tile_cap_first < min(min_tree_dofs, island_tile_cap_last):
                     island_tile_cap_first *= 2
                 island_tile_cap_first = min(island_tile_cap_first, island_tile_cap_last)
                 # An island holds at most every dof of the scene, so the first doubling that reaches the dof count is
@@ -797,9 +797,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # scalar O(n_dofs_block^3) per-(block, env) factor is always worse. Outside performance mode every scene
                 # holding dofs takes the tiled factor, whatever its block size and env count.
                 enable_tiled_cholesky_mass_matrix = (
-                    n_dofs_block_max > 0
+                    max_block_dofs > 0
                     if is_generic
-                    else n_dofs_block_max >= 8 and (not is_mass_matrix_in_shared or is_gpu_undersaturated)
+                    else max_block_dofs >= 8 and (not is_mass_matrix_in_shared or envs_undersaturate)
                 )
 
                 # Register-streaming tiled mass factor for the >shared-cap forward GPU path: factors each mass
@@ -957,77 +957,75 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             variants_lower, variants_upper = [], []
             for variant_default, variant_links in zip(variants_default, variants_links):
                 # The subtree of a link reaches the entities attached to it, which have no variants of their own
-                links_desc = {link.idx: link_desc for link, link_desc in zip(entity.links, variant_links)}
+                links_desc = {link.idx: l_desc for link, l_desc in zip(entity.links, variant_links)}
                 lower, upper = [], []
                 for link in entity.links:
                     if link.is_fixed:
                         continue
-                    link_desc = links_desc[link.idx]
+                    l_desc = links_desc[link.idx]
                     is_rotor = link in rotor_links
-                    for joint, joint_desc in zip(link.joints, link_desc.joints):
+                    for joint, j_desc in zip(link.joints, l_desc.joints):
                         if joint.type == gs.JOINT_TYPE.FIXED:
                             continue
-                        anchor = joint_desc.pos
+                        anchor = j_desc.pos
                         # Anchor-to-COM distance bound per subtree link (see the docstring); the carrying link's own
                         # term is exact only when this joint is its sole joint, since later chained joints re-rotate the
                         # link about their own anchors.
                         is_sole_joint = len(link.joints) == 1
                         if is_sole_joint:
-                            dist_com = {link.idx: np.linalg.norm(link_desc.inertial_pos - anchor)}
+                            dist_com = {link.idx: np.linalg.norm(l_desc.inertial_pos - anchor)}
                         else:
-                            dist_com = {link.idx: np.linalg.norm(anchor) + np.linalg.norm(link_desc.inertial_pos)}
+                            dist_com = {link.idx: np.linalg.norm(anchor) + np.linalg.norm(l_desc.inertial_pos)}
                         dist_origin = {link.idx: np.linalg.norm(anchor)}
-                        sub_links, stack = [], [link]
+                        sub, stack = [], [link]
                         while stack:
-                            link_curr = stack.pop()
-                            sub_links.append(link_curr)
-                            for child in children.get(link_curr.idx, []):
+                            cur = stack.pop()
+                            sub.append(cur)
+                            for child in children.get(cur.idx, []):
                                 child_desc = links_desc.get(child.idx, child.desc)
                                 hop = np.linalg.norm(child_desc.pos) + 2.0 * sum(
-                                    np.linalg.norm(child_joint.pos) for child_joint in child_desc.joints
+                                    np.linalg.norm(j.pos) for j in child_desc.joints
                                 )
                                 # A prismatic descendant carries the subtree outward by up to its full travel span
                                 # (which covers the offset from any zero configuration within limits); an unlimited
                                 # slide makes the upper bound infinite and the gate enables.
                                 hop += sum(
-                                    np.ptp(child_joint.dofs_limit)
-                                    for child_joint in child_desc.joints
-                                    if child_joint.type == gs.JOINT_TYPE.PRISMATIC
+                                    np.ptp(j.dofs_limit) for j in child_desc.joints if j.type == gs.JOINT_TYPE.PRISMATIC
                                 )
-                                dist_origin[child.idx] = dist_origin[link_curr.idx] + hop
+                                dist_origin[child.idx] = dist_origin[cur.idx] + hop
                                 dist_com[child.idx] = dist_origin[child.idx] + np.linalg.norm(child_desc.inertial_pos)
                                 stack.append(child)
-                        sub_desc = [links_desc.get(sub_link.idx, sub_link.desc) for sub_link in sub_links]
+                        sub_desc = [links_desc.get(sub_link.idx, sub_link.desc) for sub_link in sub]
                         sub_mass = sum(sub_link_desc.mass for sub_link_desc in sub_desc)
-                        eigvals = np.linalg.eigvalsh(link_desc.inertia)
+                        eigvals = np.linalg.eigvalsh(l_desc.inertia)
                         rot_desc_upper = sum(
                             np.linalg.eigvalsh(sub_link_desc.inertia)[-1]
                             + sub_link_desc.mass * dist_com[sub_link.idx] ** 2
-                            for sub_link, sub_link_desc in zip(sub_links, sub_desc)
+                            for sub_link, sub_link_desc in zip(sub, sub_desc)
                             if sub_link is not link
                         )
                         # Carrying link's inertia about the anchor: exact along a fixed axis, otherwise between its
                         # smallest and largest principal inertia.
                         if is_sole_joint:
-                            R_inertial = gu.quat_to_R(link_desc.inertial_quat)
-                            inertia_com = R_inertial @ link_desc.inertia @ R_inertial.T
-                            offset_com = link_desc.inertial_pos - anchor
+                            R_inertial = gu.quat_to_R(l_desc.inertial_quat)
+                            inertia_com = R_inertial @ l_desc.inertia @ R_inertial.T
+                            offset_com = l_desc.inertial_pos - anchor
                             rot_self_lower = eigvals[0]
-                            rot_self_upper = eigvals[-1] + link_desc.mass * np.dot(offset_com, offset_com)
+                            rot_self_upper = eigvals[-1] + l_desc.mass * np.dot(offset_com, offset_com)
                         else:
                             inertia_com = None
                             offset_com = None
                             rot_self_lower = eigvals[0]
-                            rot_self_upper = eigvals[-1] + link_desc.mass * dist_com[link.idx] ** 2
-                        for i_d, armature_d in enumerate(joint_desc.dofs_armature):
+                            rot_self_upper = eigvals[-1] + l_desc.mass * dist_com[link.idx] ** 2
+                        for i_d, armature_d in enumerate(j_desc.dofs_armature):
                             armature = variant_default if is_rotor and armature_d <= 0.0 else armature_d
                             if joint.type == gs.JOINT_TYPE.PRISMATIC or (joint.type == gs.JOINT_TYPE.FREE and i_d < 3):
                                 lower.append(armature + sub_mass)
                                 upper.append(armature + sub_mass)
                             elif joint.type == gs.JOINT_TYPE.REVOLUTE and is_sole_joint:
-                                axis = joint_desc.dofs_motion_ang[i_d]
+                                axis = j_desc.dofs_motion_ang[i_d]
                                 lever = np.cross(axis, offset_com)
-                                rot_self = axis @ inertia_com @ axis + link_desc.mass * np.dot(lever, lever)
+                                rot_self = axis @ inertia_com @ axis + l_desc.mass * np.dot(lever, lever)
                                 lower.append(armature + rot_self)
                                 upper.append(armature + rot_self + rot_desc_upper)
                             else:
@@ -1062,8 +1060,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return
 
         # Handling default arguments
-        is_batched = self._options.batch_dofs_info or self._options.batch_links_info
-        if not is_batched and envs_idx is not None:
+        batched = self._options.batch_dofs_info or self._options.batch_links_info
+        if not batched and envs_idx is not None:
             gs.raise_exception(
                 "Links and dofs must be batched to selectively update invweight and meaninertia for some environment."
             )
@@ -1302,8 +1300,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     frac = grid_pos - cell
                     corners = sdf_grid.value[cell[0] : cell[0] + 2, cell[1] : cell[1] + 2, cell[2] : cell[2] + 2]
                     weights_x, weights_y, weights_z = ([1.0 - frac[i], frac[i]] for i in range(3))
-                    sdf_center = np.einsum("i,j,k,ijk->", weights_x, weights_y, weights_z, corners)
-                    is_hollow = sdf_center > gs.EPS
+                    sd_center = np.einsum("i,j,k,ijk->", weights_x, weights_y, weights_z, corners)
+                    is_hollow = sd_center > gs.EPS
                 geoms_is_hollow.append(is_hollow)
 
             kernel_init_geom_fields(
@@ -1422,7 +1420,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         kernel_clear_hibernated_mass_mat_updated(envs_idx, self.rigid_info)
         if self._enable_mujoco_compatibility:
             substep_status &= ~FORWARD_UPDATED
-        is_constraint_enabled = not self._disable_constraint
+        enable_constraint = not self._disable_constraint
         is_noslip = self._options.noslip_iterations > 0
 
         # The wrenches the other solvers summed exactly over the previous substep join the external wrench of the links
@@ -1496,11 +1494,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_info,
                 self.rigid_config,
                 substep_status,
-                is_constraint_enabled,
+                enable_constraint,
             )
             if self._enable_collision:
                 collider.detection()
-            if is_constraint_enabled:
+            if enable_constraint:
                 kernel_substep_inequality(
                     self.dyn_state,
                     collider.collider_state,
@@ -1524,7 +1522,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.dyn_info,
                 self.rigid_info,
                 self.rigid_config,
-                is_constraint_enabled,
+                enable_constraint,
                 is_noslip,
                 self._errno,
             )
@@ -1545,13 +1543,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._detect_collision()
 
         collider_state = self.collider.collider_state
-        n_contacts = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
-        collision_pairs = np.empty((n_contacts, 2), dtype=np.int32)
+        n_collision = qd_to_numpy(collider_state.n_contacts, env_idx, keepdim=False, transpose=True)
+        collision_pairs = np.empty((n_collision, 2), dtype=np.int32)
         collision_pairs[:, 0] = qd_to_numpy(
-            collider_state.contact_data.geom_a_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
+            collider_state.contact_data.geom_a_idx, env_idx, slice(0, n_collision), keepdim=False, transpose=True
         )
         collision_pairs[:, 1] = qd_to_numpy(
-            collider_state.contact_data.geom_b_idx, env_idx, slice(0, n_contacts), keepdim=False, transpose=True
+            collider_state.contact_data.geom_b_idx, env_idx, slice(0, n_collision), keepdim=False, transpose=True
         )
 
         return collision_pairs
@@ -1828,10 +1826,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
         if self._use_hibernation and not gs.use_zerocopy:
             if envs_idx.dtype == torch.bool:
-                kernel_reset = kernel_masked_reset_hibernation
+                fn = kernel_masked_reset_hibernation
             else:
-                kernel_reset = kernel_reset_hibernation
-            kernel_reset(
+                fn = kernel_reset_hibernation
+            fn(
                 envs_idx,
                 self.dyn_state,
                 self.constraint_solver.constraint_state,
@@ -1886,11 +1884,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # in-place write below still applies, both for an environment-uniform and a per-environment offset. Multi-link
         # relative sets are composed in the kernel branch instead.
         if relative and isinstance(links_idx, int):
-            quat_curr = self.get_links_quat(links_idx, envs_idx, relative=False)[..., 0, :]
+            cur_quat = self.get_links_quat(links_idx, envs_idx, relative=False)[..., 0, :]
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)[..., 0, :]
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)[..., 0, :]
             pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device) + _offset_world_shift(
-                offset_pos, offset_quat, quat_curr
+                offset_pos, offset_quat, cur_quat
             )
             relative = False
 
@@ -1909,11 +1907,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # Fixed links with at least one geom and non-batched vertices cannot take env-specific positions
             if link.is_fixed and link.geoms and not link.entity._batch_fixed_verts:
                 pos = torch.as_tensor(pos, dtype=gs.tc_float, device=gs.device)
-                is_pos_uniform = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
-                has_all_envs = envs_idx is None or torch.equal(
+                same_pos = pos.ndim < 2 or len(pos) == 1 or (torch.diff(pos, dim=0).abs() < gs.EPS).all()
+                set_all_envs = envs_idx is None or torch.equal(
                     torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
-                if not (has_all_envs and is_pos_uniform):
+                if not (set_all_envs and same_pos):
                     gs.raise_exception(
                         "Specifying env-specific pos for fixed links with at least one geometry requires "
                         "setting morph option 'batch_fixed_verts=True'."
@@ -1932,20 +1930,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if relative:
                 # Compose the link-frame offset onto the authored position, keeping the current orientation, then set
                 # the resulting world position absolutely.
-                quat_curr = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
+                cur_quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
                 offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                pos = pos + _offset_world_shift(offset_pos, offset_quat, quat_curr)
+                pos = pos + _offset_world_shift(offset_pos, offset_quat, cur_quat)
                 relative = False
 
             # Raise exception for fixed links with at least one geom and non-batched fixed vertices, except if setting
             # same location for all envs at once
-            has_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
+            set_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
             has_fixed_verts = any(
                 link.is_fixed and link.geoms and not link.entity._batch_fixed_verts
                 for link in (self.links[i_l] for i_l in links_idx)
             )
-            if has_fixed_verts and not (has_all_envs and (torch.diff(pos, dim=0).abs() < gs.EPS).all()):
+            if has_fixed_verts and not (set_all_envs and (torch.diff(pos, dim=0).abs() < gs.EPS).all()):
                 gs.raise_exception(
                     "Specifying env-specific pos for fixed links with at least one geometry requires setting morph "
                     "option 'batch_fixed_verts=True'."
@@ -1972,13 +1970,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             relative = False
 
         # Reused by the int fast path and the kernel branch below.
-        is_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
+        relative_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
 
         # Compose a single base link's authored orientation to world here so the zero-copy in-place write below still
         # applies, both for an environment-uniform and a per-environment offset. This only preserves the authored-frame
         # position when the offset position is identity; a non-zero offset position rotates with the orientation and
         # is handled (together with multi-link relative sets) in the kernel branch instead.
-        if isinstance(links_idx, int) and is_pos_passthrough:
+        if isinstance(links_idx, int) and relative_pos_passthrough:
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)[..., 0, :]
             quat = gu.transform_quat_by_quat(offset_quat, torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device))
             relative = False
@@ -1998,11 +1996,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # Fixed links with at least one geom and non-batched vertices cannot take env-specific orientations
             if link.is_fixed and link.geoms and not link.entity._batch_fixed_verts:
                 quat = torch.as_tensor(quat, dtype=gs.tc_float, device=gs.device)
-                is_quat_uniform = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
-                has_all_envs = envs_idx is None or torch.equal(
+                same_quat = quat.ndim < 2 or len(quat) == 1 or (torch.diff(quat, dim=0).abs() < gs.EPS).all()
+                set_all_envs = envs_idx is None or torch.equal(
                     torch.sort(self._sim.sanitize_envs_idx(envs_idx)).values, self._envs_idx
                 )
-                if not (has_all_envs and is_quat_uniform):
+                if not (set_all_envs and same_quat):
                     gs.raise_exception(
                         "Impossible to set env-specific quat for fixed links with at least one geometry."
                     )
@@ -2019,19 +2017,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
             if relative:
                 offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                if not is_pos_passthrough:
+                if not relative_pos_passthrough:
                     # The offset position rotates with the orientation, so keep the authored-frame position fixed by
                     # rewriting the world position from the current authored position and the new authored orientation.
-                    pos_curr, quat_curr = self._read_data(
+                    cur_pos, cur_quat = self._read_data(
                         (self.dyn_state.links.pos, self.dyn_state.links.quat), envs_idx, links_idx
                     )
                     offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                    authored_pos = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
-                    pos_world = authored_pos + gu.transform_by_quat(offset_pos, quat)
+                    authored_pos = cur_pos - _offset_world_shift(offset_pos, offset_quat, cur_quat)
+                    world_pos = authored_pos + gu.transform_by_quat(offset_pos, quat)
                     kernel_set_links_pos(
                         links_idx,
                         envs_idx,
-                        pos_world,
+                        world_pos,
                         self.dyn_state,
                         self.dyn_info,
                         self.rigid_info,
@@ -2041,12 +2039,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 quat = gu.transform_quat_by_quat(offset_quat, quat)
                 relative = False
 
-            has_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
+            set_all_envs = torch.equal(torch.sort(envs_idx).values, self._envs_idx)
             has_fixed_verts = any(
                 link.is_fixed and link.geoms and not link.entity._batch_fixed_verts
                 for link in (self.links[i_l] for i_l in links_idx)
             )
-            if has_fixed_verts and not (has_all_envs and (torch.diff(quat, dim=0).abs() < gs.EPS).all()):
+            if has_fixed_verts and not (set_all_envs and (torch.diff(quat, dim=0).abs() < gs.EPS).all()):
                 gs.raise_exception("Impossible to set env-specific quat for fixed links with at least one geometry.")
 
             kernel_set_links_quat(
@@ -2070,17 +2068,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             gs.raise_exception(f"{name} is {shape} per link, and {np.shape(values)} cannot be read as that.")
         # The anchor check below reads the written indices as given, in any form the sanitizer accepts. A tensor on a
         # GPU device is read back in debug mode only, since that stalls the GPU.
-        links_idx_written = None
+        links_idx_ = None
         if links_idx is None:
-            links_idx_written = range(self.n_links)
+            links_idx_ = range(self.n_links)
         elif not isinstance(links_idx, torch.Tensor) or gs.debug or links_idx.device.type == "cpu":
-            (links_idx_written,) = indices_to_mask(links_idx, keepdim=False, to_torch=False, boolean_mask=False)
-            if isinstance(links_idx_written, slice):
-                links_idx_written = range(*links_idx_written.indices(self.n_links))
-            elif isinstance(links_idx_written, torch.Tensor):
-                links_idx_written = tensor_to_array(links_idx_written)
-            if np.ndim(links_idx_written) == 0:
-                links_idx_written = (links_idx_written,)
+            (links_idx_,) = indices_to_mask(links_idx, keepdim=False, to_torch=False, boolean_mask=False)
+            if isinstance(links_idx_, slice):
+                links_idx_ = range(*links_idx_.indices(self.n_links))
+            elif isinstance(links_idx_, torch.Tensor):
+                links_idx_ = tensor_to_array(links_idx_)
+            if np.ndim(links_idx_) == 0:
+                links_idx_ = (links_idx_,)
         values, links_idx, envs_idx = self._sanitize_io_variables(
             values,
             links_idx,
@@ -2091,10 +2089,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             is_batched=self._options.batch_links_info,
             skip_allocation=True,
         )
-        if links_idx_written is not None:
+        if links_idx_ is not None:
             # TODO: the anchor of an aligned root keeps its mass block diagonal (see _init_tree_fields). A center of
-            # mass or an inertia written on any link sharing the anchor moves it. A mass write keeps it only as one
-            # rescale of every link sharing it, inertia included. A frame move shifts the local pose of every geom
+            # mass or an inertia written on any link of the body moves the anchor. A mass write keeps it only as one
+            # rescale of every link of the body, inertia included. A frame move shifts the local pose of every geom
             # ('GeomsInfo.pos' / 'quat', one entry per geom for all environments). It also shifts 'qpos', quoted in the
             # anchored frame, and the origin a fixed child reports. A per-environment value has no frame to go to, so
             # the guard stays until 'GeomsInfo' gets a batch dimension.
@@ -2104,20 +2102,20 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 while anchor.parent_idx != -1 and all(joint.type == gs.JOINT_TYPE.FIXED for joint in anchor.joints):
                     anchor = self.links[anchor.parent_idx]
                 links_anchor.append(anchor if anchor.aligned else None)
-            values_idx_by_link = {i_l: i_l_ for i_l_, i_l in enumerate(links_idx_written)}
+            values_idx_by_link = {i_l: i_col for i_col, i_l in enumerate(links_idx_)}
             for i_l in values_idx_by_link:
                 anchor = links_anchor[i_l]
                 if anchor is None:
                     continue
-                links_idx_anchored = [link.idx for link in self.links if links_anchor[link.idx] is anchor]
-                if name == "mass" and len(links_idx_anchored) == 1:
+                links_idx_body = [link.idx for link in self.links if links_anchor[link.idx] is anchor]
+                if name == "mass" and len(links_idx_body) == 1:
                     continue
-                if name == "mass" and scale_inertia and all(j_l in values_idx_by_link for j_l in links_idx_anchored):
+                if name == "mass" and scale_inertia and all(j_l in values_idx_by_link for j_l in links_idx_body):
                     # The rescale check reads the values back and stalls the GPU, so it runs in debug mode only.
                     if not gs.debug:
                         continue
-                    ratios = values[..., [values_idx_by_link[j_l] for j_l in links_idx_anchored]]
-                    ratios = ratios / self.get_links_mass(links_idx_anchored, envs_idx)
+                    ratios = values[..., [values_idx_by_link[j_l] for j_l in links_idx_body]]
+                    ratios = ratios / self.get_links_mass(links_idx_body, envs_idx)
                     if torch.allclose(ratios, ratios[..., :1], rtol=gs.EPS, atol=gs.EPS):
                         continue
                 link = self.links[i_l]
@@ -2126,9 +2124,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     if isinstance(link.entity.main_morph, gs.options.morphs.FileMorph)
                     else "Writing the inertial properties of a primitive morph is not supported yet."
                 )
-                label = {"mass": "mass", "COM": "center of mass", "inertia": "inertia"}[name]
+                what = {"mass": "mass", "COM": "center of mass", "inertia": "inertia"}[name]
                 gs.raise_exception(
-                    f"Cannot set the {label} of link '{link.name}': the frame of its body is anchored on the center of "
+                    f"Cannot set the {what} of link '{link.name}': the frame of its body is anchored on the center of "
                     f"mass and principal axes of all its links. Set the mass of the whole entity instead. {remedy}"
                 )
 
@@ -2265,9 +2263,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             array of length 7 in which each element corresponds to
             (timeconst, dampratio, dmin, dmax, width, mid, power)
         """
-        sol_params = broadcast_tensor(sol_params, gs.tc_float, (7,), ("",))
-        sol_params = _sanitize_sol_params(sol_params.clone(), self._sol_min_timeconst)
-        kernel_set_global_sol_params(sol_params, self.dyn_info, self.rigid_config)
+        sol_params_ = broadcast_tensor(sol_params, gs.tc_float, (7,), ("",))
+        sol_params_ = _sanitize_sol_params(sol_params_.clone(), self._sol_min_timeconst)
+        kernel_set_global_sol_params(sol_params_, self.dyn_info, self.rigid_config)
 
     @mutates
     def set_sol_params(self, sol_params, geoms_idx=None, envs_idx=None, *, joints_idx=None, eqs_idx=None):
@@ -2294,38 +2292,38 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             constraint_type = CONSTRAINT_TYPE.EQUALITY
             idx_name = "eqs_idx"
             inputs_idx = eqs_idx
-            n_items = self.n_equalities
-            is_batched = True
+            inputs_length = self.n_equalities
+            batched = True
         elif joints_idx is not None:
             constraint_type = CONSTRAINT_TYPE.JOINT
             idx_name = "joints_idx"
             inputs_idx = joints_idx
-            n_items = self.n_joints
-            is_batched = self._options.batch_joints_info
+            inputs_length = self.n_joints
+            batched = self._options.batch_joints_info
         else:
             constraint_type = CONSTRAINT_TYPE.GEOM
             idx_name = "geoms_idx"
             inputs_idx = geoms_idx
-            n_items = self.n_geoms
-            is_batched = False
+            inputs_length = self.n_geoms
+            batched = False
 
         # Sanitize input arguments
-        sol_params, inputs_idx, envs_idx = self._sanitize_io_variables(
-            sol_params, inputs_idx, n_items, idx_name, envs_idx, (7,), is_batched=is_batched, skip_allocation=True
+        sol_params_, inputs_idx, envs_idx = self._sanitize_io_variables(
+            sol_params, inputs_idx, inputs_length, idx_name, envs_idx, (7,), is_batched=batched, skip_allocation=True
         )
         # Geom values resolve an unspecified time constant to the default, then defer the floor to contact
         # assembly, which floors the mixed pair value (see func_set_contact), mirroring the build-time
         # sanitization; joint and equality values are consumed unmixed, so they are floored here.
-        sol_params = _sanitize_sol_params(
-            sol_params.clone(),
+        sol_params_ = _sanitize_sol_params(
+            sol_params_.clone(),
             self._sol_min_timeconst,
             self._sol_default_timeconst if constraint_type == CONSTRAINT_TYPE.GEOM else None,
             floor_timeconst=constraint_type != CONSTRAINT_TYPE.GEOM,
         )
-        if self.n_envs == 0 and is_batched:
-            sol_params = sol_params[None]
+        if self.n_envs == 0 and batched:
+            sol_params_ = sol_params_[None]
 
-        kernel_set_sol_params(inputs_idx, envs_idx, sol_params, self.dyn_info, self.rigid_config, int(constraint_type))
+        kernel_set_sol_params(inputs_idx, envs_idx, sol_params_, self.dyn_info, self.rigid_config, int(constraint_type))
 
     @mutates
     def _set_dofs_info(self, tensor_list, dofs_idx, name, envs_idx=None):
@@ -2356,8 +2354,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 assign_indexed_tensor(bias, (*mask, ..., 2), -kv)
             else:
                 data = qd_to_torch(getattr(self.dyn_info.dofs, name), transpose=True, copy=False)
-                n_values = len(tensor_list)
-                for j, mask_j in enumerate(((*mask, ..., j) for j in range(n_values)) if n_values > 1 else (mask,)):
+                num_values = len(tensor_list)
+                for j, mask_j in enumerate(((*mask, ..., j) for j in range(num_values)) if num_values > 1 else (mask,)):
                     assign_indexed_tensor(data, mask_j, tensor_list[j])
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -2365,7 +2363,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         tensor_list = list(tensor_list)
         for j, tensor in enumerate(tensor_list):
-            tensor, dofs_idx, envs_idx_sanitized = self._sanitize_io_variables(
+            tensor, dofs_idx, envs_idx_ = self._sanitize_io_variables(
                 tensor,
                 dofs_idx,
                 self.n_dofs,
@@ -2378,26 +2376,26 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 tensor = tensor[None]
             tensor_list[j] = tensor
         if name == "kp":
-            kernel_set_dofs_kp(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_kp(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "kv":
-            kernel_set_dofs_kv(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_kv(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "force_range":
-            kernel_set_dofs_force_range(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_force_range(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "stiffness":
-            kernel_set_dofs_stiffness(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_stiffness(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "armature":
-            kernel_set_dofs_armature(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_armature(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
             self._refresh_invweight_and_meaninertia(envs_idx=envs_idx, force_update=True)
         elif name == "damping":
-            kernel_set_dofs_damping(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_damping(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "frictionloss":
-            kernel_set_dofs_frictionloss(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_frictionloss(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "limit":
-            kernel_set_dofs_limit(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_limit(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "act_gain":
-            kernel_set_dofs_act_gain(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_act_gain(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         elif name == "act_bias":
-            kernel_set_dofs_act_bias(dofs_idx, envs_idx_sanitized, *tensor_list, self.dyn_info, self.rigid_config)
+            kernel_set_dofs_act_bias(dofs_idx, envs_idx_, *tensor_list, self.dyn_info, self.rigid_config)
         else:
             gs.raise_exception(f"Invalid `name` {name}.")
 
@@ -2678,10 +2676,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             tensor = cd_vel + cd_ang.cross(delta, dim=-1)
             return tensor[0] if self.n_envs == 0 else tensor
 
-        _tensor, links_idx, envs_idx = self._sanitize_io_variables(
+        links_vel, links_idx, envs_idx = self._sanitize_io_variables(
             None, links_idx, self.n_links, "links_idx", envs_idx, (3,)
         )
-        tensor = _tensor[None] if self.n_envs == 0 else _tensor
+        tensor = links_vel[None] if self.n_envs == 0 else links_vel
         kernel_get_links_vel(
             links_idx,
             envs_idx,
@@ -2693,15 +2691,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             ref_frame,
             is_relative=is_relative,
         )
-        return _tensor
+        return links_vel
 
     @guard_reads
     def get_links_acc(self, links_idx=None, envs_idx=None, *, relative=False):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
-        _tensor, links_idx, envs_idx = self._sanitize_io_variables(
+        links_acc, links_idx, envs_idx = self._sanitize_io_variables(
             None, links_idx, self.n_links, "links_idx", envs_idx, (3,)
         )
-        tensor = _tensor[None] if self.n_envs == 0 else _tensor
+        tensor = links_acc[None] if self.n_envs == 0 else links_acc
         kernel_get_links_acc(
             links_idx,
             envs_idx,
@@ -2712,7 +2710,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self.rigid_config,
             is_relative=relative and not self._links_offset_pos_is_identity[idx].all(),
         )
-        return _tensor
+        return links_acc
 
     def get_links_acc_ang(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         tensor = qd_to_torch(self.dyn_state.links.cacc_ang, envs_idx, links_idx, transpose=True, copy=copy)
@@ -2993,10 +2991,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         cinr_inertial = qd_to_torch(self.dyn_state.links.cinr_inertial, envs_idx, links_idx, transpose=True)
         cinr_pos = qd_to_torch(self.dyn_state.links.cinr_pos, envs_idx, links_idx, transpose=True)
         cinr_mass = qd_to_torch(self.dyn_state.links.cinr_mass, envs_idx, links_idx, transpose=True)
-        term_translational = cinr_mass * torch.sum(cd_vel * cd_vel, dim=-1)
+        translational = cinr_mass * torch.sum(cd_vel * cd_vel, dim=-1)
         coupling = torch.sum(cd_vel * torch.cross(cd_ang, cinr_pos, dim=-1), dim=-1)
-        term_rotational = torch.sum(cd_ang * torch.matmul(cinr_inertial, cd_ang.unsqueeze(-1)).squeeze(-1), dim=-1)
-        kinetic_energy = torch.sum(0.5 * (term_translational + term_rotational) + coupling, dim=-1)
+        rotational = torch.sum(cd_ang * torch.matmul(cinr_inertial, cd_ang.unsqueeze(-1)).squeeze(-1), dim=-1)
+        kinetic_energy = torch.sum(0.5 * (translational + rotational) + coupling, dim=-1)
 
         dofs_vel = qd_to_torch(self.dyn_state.dofs.vel, envs_idx, dofs_idx, transpose=True)
         armature = self.get_dofs_armature(dofs_idx, envs_idx if self._options.batch_dofs_info else None)
@@ -3040,8 +3038,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         # PE_i = m_i * g^T * p_i => PE = sum_i(m_i * (g . p_i))
         # g is (..., 3), links_pos is (..., n_links, 3) -> broadcast g to (..., 1, 3)
-        gravity_dot_pos = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
-        potential_energy = -torch.sum(links_mass * gravity_dot_pos, dim=-1)
+        g_dot_p = torch.sum(gravity.unsqueeze(-2) * links_pos, dim=-1)  # (..., n_links)
+        potential_energy = -torch.sum(links_mass * g_dot_p, dim=-1)
 
         # `dofs.pos` holds the deflection `qpos - qpos0` that the spring force is proportional to, so the elastic
         # energy integrates directly against it whatever the neutral configuration.
@@ -3284,8 +3282,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The recording of a step needs the kernel, which the backward pass of the step reverses
         if gs.use_zerocopy and not is_recording_launches():
             for tensor in (self.dyn_state.links.cfrc_input_ang, self.dyn_state.links.cfrc_input_vel):
-                wrench = qd_to_torch(tensor, copy=False)
-                wrench.zero_()
+                out = qd_to_torch(tensor, copy=False)
+                out.zero_()
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
@@ -3553,7 +3551,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 [geom.desc.visualize_contact for geom in solver.geoms] + [False], dtype=torch.bool, device=gs.device
             )
         # The size of each link, which scales the arrows of its contacts, computed once they are first drawn
-        self._links_aabb0_size: torch.Tensor | None = None
+        self._links_init_aabb_size: torch.Tensor | None = None
         # The arrows of the external forces and torques, made once an external wrench is applied
         self._external_forces_marker: Arrows | None = None
         self._external_torques_marker: CircularArrows | None = None
@@ -3813,8 +3811,8 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 equalities = solver.get_equality_constraints()
                 objs_idx = torch.stack((equalities["obj_a"], equalities["obj_b"]), dim=-1)
                 objs_idx = objs_idx[envs_idx, solver.n_equalities :]
-                for i_l1, i_l2 in np.unique(tensor_to_array(objs_idx[(objs_idx >= 0).all(dim=-1)]), axis=0):
-                    marker = self._dynamic_constraints_marker.get((i_l1, i_l2))
+                for link_a, link_b in np.unique(tensor_to_array(objs_idx[(objs_idx >= 0).all(dim=-1)]), axis=0):
+                    marker = self._dynamic_constraints_marker.get((link_a, link_b))
                     if marker is None:
                         ends = torch.zeros((solver.n_envs_, 1, 3), dtype=gs.tc_float, device=gs.device)
                         marker = Lines(
@@ -3824,10 +3822,10 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                             CONSTRAINT_COLOR,
                             invalidated_by={solver: (StateChange.GEOMETRY, StateChange.MODEL)},
                         )
-                        self._dynamic_constraints_marker[(i_l1, i_l2)] = marker
-                    is_bound = (objs_idx == torch.tensor((i_l1, i_l2), device=gs.device)).all(dim=-1).any(dim=-1)
-                    marker.start[envs_idx, 0] = links_pos[:, i_l1]
-                    marker.end[envs_idx, 0] = torch.where(is_bound[:, None], links_pos[:, i_l2], links_pos[:, i_l1])
+                        self._dynamic_constraints_marker[(link_a, link_b)] = marker
+                    is_bound = (objs_idx == torch.tensor((link_a, link_b), device=gs.device)).all(dim=-1).any(dim=-1)
+                    marker.start[envs_idx, 0] = links_pos[:, link_a]
+                    marker.end[envs_idx, 0] = torch.where(is_bound[:, None], links_pos[:, link_b], links_pos[:, link_a])
                     markers.append(marker)
         else:
             markers += link_frames
@@ -3848,12 +3846,12 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             force = -qd_to_torch(links.cfrc_input_vel, envs_idx, transpose=True)
             torque = -qd_to_torch(links.cfrc_input_ang, envs_idx, transpose=True)
             torque = torque - torch.cross(links_pos - links_root_com, force, dim=-1)
-            force_sq = (force * force).sum(dim=-1, keepdim=True)
-            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sq, min=gs.EPS)
+            force_sqr = (force * force).sum(dim=-1, keepdim=True)
+            arm = torch.cross(force, torque, dim=-1) / torch.clamp(force_sqr, min=gs.EPS)
             torque_free = torque - torch.cross(arm, force, dim=-1)
-            torque_sq = (torque_free * torque_free).sum(dim=-1, keepdim=True)
-            is_force_active = force_sq[..., 0] > gs.EPS
-            is_torque_active = torque_sq[..., 0] > gs.EPS
+            torque_sqr = (torque_free * torque_free).sum(dim=-1, keepdim=True)
+            is_force_active = force_sqr[..., 0] > gs.EPS
+            is_torque_active = torque_sqr[..., 0] > gs.EPS
             axis_pos = links_pos + arm
             if self._external_forces_marker is None and is_force_active.any():
                 vec = torch.zeros((solver.n_envs_, solver.n_links, 3), dtype=gs.tc_float, device=gs.device)
@@ -3897,7 +3895,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
         if self._geoms_is_contact_shown is None:
             return tuple(markers)
 
-        if self._links_aabb0_size is None:
+        if self._links_init_aabb_size is None:
             # The arrows scale with the size of the link rather than of the contacting geom, so that they stay legible
             # on links made of many small convex pieces. The size of a link is the diagonal of its box once its longest
             # side is cut down to the middle one: the length of a slender link would oversize its arrows, while a
@@ -3905,7 +3903,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             # it touches. The box of each geom is in its own frame, so its corners are placed on the link first. The
             # last entry stands for no link.
             geoms_aabb = qd_to_numpy(solver.rigid_info.geoms_AABB0)
-            links_aabb0_size = np.zeros(solver.n_links + 1, dtype=gs.np_float)
+            links_init_aabb_size = np.zeros(solver.n_links + 1, dtype=gs.np_float)
             for link in solver.links:
                 if link.n_geoms > 0:
                     corners = np.concatenate(
@@ -3915,8 +3913,8 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                         ]
                     )
                     extent_min, extent_mid, _ = np.sort(corners.max(axis=0) - corners.min(axis=0))
-                    links_aabb0_size[link.idx] = np.sqrt(extent_min**2 + 2.0 * extent_mid**2)
-            self._links_aabb0_size = torch.as_tensor(links_aabb0_size, dtype=gs.tc_float, device=gs.device)
+                    links_init_aabb_size[link.idx] = np.sqrt(extent_min**2 + 2.0 * extent_mid**2)
+            self._links_init_aabb_size = torch.as_tensor(links_init_aabb_size, dtype=gs.tc_float, device=gs.device)
         is_created = self._contacts_markers is None
         if is_created:
             pos = torch.zeros((solver.n_envs_, 0, 3), dtype=gs.tc_float, device=gs.device)
@@ -3973,7 +3971,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
             self._contacts_markers = (normals_marker, forces_marker, torques_marker)
             if n_contacts > 0:
                 arrows_scale = torch.minimum(
-                    self._links_aabb0_size[contacts["link_a"]], self._links_aabb0_size[contacts["link_b"]]
+                    self._links_init_aabb_size[contacts["link_a"]], self._links_init_aabb_size[contacts["link_b"]]
                 )
                 radius = torch.clamp(arrows_scale * 0.04, max=0.005)
                 # Each arrow of a contact points along the vector at its geom A, and the opposite way at its geom B,
