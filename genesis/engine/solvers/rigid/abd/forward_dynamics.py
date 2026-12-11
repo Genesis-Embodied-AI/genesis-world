@@ -2065,13 +2065,14 @@ def func_midpoint_free_link(
         qf_ext = dyn_state.dofs.cdof_ang[i_d, i_b].dot(ext_ang) + dyn_state.dofs.cdof_vel[i_d, i_b].dot(ext_vel)
         tau_local[i] = dyn_state.dofs.force[i_d, i_b] + dyn_state.dofs.qf_bias[i_d, i_b] - qf_ext
     w = gu.qd_transform_by_quat(w_local, inertial_quat_inv)
-    tau_com = gu.qd_transform_by_quat(tau_local, inertial_quat_inv)
+    tau_origin = gu.qd_transform_by_quat(tau_local, inertial_quat_inv)
 
     # A center of mass at the joint origin decouples rotation from translation
     is_aligned = func_midpoint_is_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
     force = qd.Vector.zero(gs.qd_float, 3)
     com = qd.Vector.zero(gs.qd_float, 3)
+    tau_com = tau_origin
     if not is_aligned:
         force_world = qd.Vector.zero(gs.qd_float, 3)
         for i in qd.static(range(3)):
@@ -2080,7 +2081,7 @@ def func_midpoint_free_link(
             force_world[i] = dyn_state.dofs.force[i_d, i_b] + dyn_state.dofs.qf_bias[i_d, i_b] - qf_ext
         force = gu.qd_transform_by_quat(force_world, quat_x2i)
         com = gu.qd_transform_by_quat(inertial_pos, inertial_quat_inv)
-        tau_com = tau_com - com.cross(force)
+        tau_com = tau_origin - com.cross(force)
 
     # A linear augmentation on a link whose center of mass is off the joint origin couples the rotation to the
     # translation (see the residual below). Diagonal along the world axes, it is expressed in the inertial frame.
@@ -2090,16 +2091,18 @@ def func_midpoint_free_link(
     is_coupled = False
     if not is_aligned:
         i_e = dyn_info.links.entity_idx[I_l]
-        gravity = rigid_info.gravity[i_b] * (1.0 - dyn_info.entities.gravity_compensation[i_e])
-        gravity = gu.qd_transform_by_quat(gravity, quat_x2i)
+        gravity_world = rigid_info.gravity[i_b] * (1.0 - dyn_info.entities.gravity_compensation[i_e])
+        gravity = gu.qd_transform_by_quat(gravity_world, quat_x2i)
         is_coupled = aug_vel[0] > 0.0 or aug_vel[1] > 0.0 or aug_vel[2] > 0.0
         if is_coupled:
             R_x2i = gu.qd_quat_to_R(quat_x2i, EPS)
+            aug_vel_mat_world = qd.Matrix.zero(gs.qd_float, 3, 3)
+            mass_inv_mat_world = qd.Matrix.zero(gs.qd_float, 3, 3)
             for i in qd.static(range(3)):
-                aug_vel_mat[i, i] = aug_vel[i]
-                mass_inv_mat[i, i] = 1.0 / (mass + aug_vel[i])
-            aug_vel_mat = R_x2i @ aug_vel_mat @ R_x2i.transpose()
-            mass_inv_mat = R_x2i @ mass_inv_mat @ R_x2i.transpose()
+                aug_vel_mat_world[i, i] = aug_vel[i]
+                mass_inv_mat_world[i, i] = 1.0 / (mass + aug_vel[i])
+            aug_vel_mat = R_x2i @ aug_vel_mat_world @ R_x2i.transpose()
+            mass_inv_mat = R_x2i @ mass_inv_mat_world @ R_x2i.transpose()
     skew_com = gu.qd_vec_to_skew(com)
     identity = qd.Matrix.identity(gs.qd_float, 3)
     # Newton iteration with backtracking line search on the residual of the rotational midpoint equation. The residual
@@ -2301,9 +2304,9 @@ def func_integrate(
                     if is_midpoint_vel:
                         for i in qd.static(range(3)):
                             vel[i] = 0.5 * (vel[i] + dyn_state.dofs.vel[i_d_start + i, i_b])
-                    pos = pos + vel * rigid_info.substep_dt[None]
+                    pos_next = pos + vel * rigid_info.substep_dt[None]
                     for i in qd.static(range(3)):
-                        rigid_info.qpos_next[i_q_start + i, i_b] = pos[i]
+                        rigid_info.qpos_next[i_q_start + i, i_b] = pos_next[i]
                 if joint_type == gs.JOINT_TYPE.SPHERICAL or joint_type == gs.JOINT_TYPE.FREE:
                     rot_offset = 3 if joint_type == gs.JOINT_TYPE.FREE else 0
                     quat = qd.Vector(
@@ -2324,8 +2327,7 @@ def func_integrate(
                     if is_midpoint_ang:
                         for i in qd.static(range(3)):
                             ang[i] = 0.5 * (ang[i] + dyn_state.dofs.vel[i_d_start + rot_offset + i, i_b])
-                    ang = ang * rigid_info.substep_dt[None]
-                    dquat = gu.qd_rotvec_to_quat(ang)
+                    dquat = gu.qd_rotvec_to_quat(ang * rigid_info.substep_dt[None])
                     quat_next = gu.qd_transform_quat_by_quat(dquat, quat)
                     for i in qd.static(range(4)):
                         rigid_info.qpos_next[i_q_start + i + rot_offset, i_b] = quat_next[i]

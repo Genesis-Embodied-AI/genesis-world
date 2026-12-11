@@ -485,7 +485,7 @@ def func_mpr_contact_from_centers(
 ):
     ccd_tol = mpr_info.CCD_TOLERANCE[None]
     if qd.static(not rigid_config.enable_mujoco_compatibility):
-        ccd_tol = ccd_tol * func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
+        ccd_tol = mpr_info.CCD_TOLERANCE[None] * func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
 
     is_col = False
     pos = gs.qd_vec3([0.0, 0.0, 0.0])

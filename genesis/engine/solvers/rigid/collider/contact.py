@@ -757,13 +757,14 @@ def func_contact_orthogonals(
 
     if qd.static(rigid_config.enable_mujoco_compatibility):
         # Choose between world axes Y or Z to avoid colinearity issue
+        world_axis = qd.Vector.zero(gs.qd_float, 3)
         if qd.abs(normal[1]) < 0.5:
-            axis_1[1] = 1.0
+            world_axis[1] = 1.0
         else:
-            axis_1[2] = 1.0
+            world_axis[2] = 1.0
 
         # Project axis on orthogonal plane to contact normal
-        axis_1 = (axis_1 - normal.dot(axis_1) * normal).normalized()
+        axis_1 = (world_axis - normal.dot(world_axis) * normal).normalized()
 
         # Complete orthonormal frame (matching MuJoCo's mju_makeFrame)
         axis_2 = normal.cross(axis_1)
@@ -1368,9 +1369,8 @@ def func_contact_hull_vertex_pos(
 
     A removed vertex keeps its contact index encoded as negative (see func_contact_support_hull).
     """
-    i_c_ = collider_state.contact_hull_idx[i_c_start + (j_c_ + n_contacts_hull) % n_contacts_hull, i_b]
-    if i_c_ < 0:
-        i_c_ = -1 - i_c_
+    hull_entry = collider_state.contact_hull_idx[i_c_start + (j_c_ + n_contacts_hull) % n_contacts_hull, i_b]
+    i_c_ = hull_entry if hull_entry >= 0 else -1 - hull_entry
     return qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
 
 
@@ -1994,12 +1994,13 @@ def func_clamp_prune_contacts_coop(
             if i_warp == 0:
                 j_c_start = i_c_start
                 while j_c_start < n_contacts:
-                    j_c_end = func_contact_patch_end_coop(
+                    j_c_patch_end = func_contact_patch_end_coop(
                         i_lane, i_b, j_c_start, n_contacts, collider_state, cos_tol, is_patch=True
                     )
-                    if j_c_end < n_contacts:
+                    j_c_end = j_c_patch_end
+                    if j_c_patch_end < n_contacts:
                         i_c_head = collider_state.contact_sort_idx[j_c_start, i_b]
-                        i_c_after = collider_state.contact_sort_idx[j_c_end, i_b]
+                        i_c_after = collider_state.contact_sort_idx[j_c_patch_end, i_b]
                         i_la_head = collider_state.contact_data.link_a_idx[i_c_head, i_b]
                         i_lb_head = collider_state.contact_data.link_b_idx[i_c_head, i_b]
                         i_la_after = collider_state.contact_data.link_a_idx[i_c_after, i_b]
@@ -2008,7 +2009,7 @@ def func_clamp_prune_contacts_coop(
                             i_la_after, i_lb_after
                         ) == qd.max(i_la_head, i_lb_head):
                             j_c_end = func_contact_patch_end_coop(
-                                i_lane, i_b, j_c_end, n_contacts, collider_state, cos_tol, is_patch=False
+                                i_lane, i_b, j_c_patch_end, n_contacts, collider_state, cos_tol, is_patch=False
                             )
                             if i_lane == 0:
                                 func_contact_group_by_normal(i_b, j_c_start, j_c_end, collider_state, cos_tol)

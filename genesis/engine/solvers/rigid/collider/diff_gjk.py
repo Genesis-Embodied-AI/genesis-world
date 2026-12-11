@@ -716,8 +716,8 @@ def func_contact_orthogonals(
         if axis_angle > axis_angle_max:
             axis_angle_max = axis_angle
             i_axis = i
-    axis_1 = rot[:, (i_axis + 1) % 3]
-    axis_1 = (axis_1 - normal.dot(axis_1) * normal).normalized()
+    principal_axis = rot[:, (i_axis + 1) % 3]
+    axis_1 = (principal_axis - normal.dot(principal_axis) * normal).normalized()
     axis_2 = normal.cross(axis_1)
 
     return axis_1, axis_2
@@ -847,12 +847,14 @@ def func_differentiable_contact(
 @qd.func
 def func_plane_contact_frame(i_b: int, i_ga: int, i_gb: int, dyn_state: DynState, dyn_info: DynInfo):
     """World contact normal and convex-side radius of a plane [i_ga] vs convex [i_gb] pair: normal =
-    -normalize(R(quat_a) @ plane_local_dir), radius = data[0] for SPHERE / CAPSULE and 0 otherwise.
+    -normalize(R(quat_a) @ plane_dir_local), radius = data[0] for SPHERE / CAPSULE and 0 otherwise.
 
     Both the forward witness capture and the differentiable reconstruction share this frame (and the convention
     contact_pos = v - 0.5 * penetration * normal built on it)."""
-    plane_dir = gs.qd_vec3(dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2])
-    plane_dir = gu.qd_transform_by_quat(plane_dir, dyn_state.geoms.quat[i_ga, i_b])
+    plane_dir_local = gs.qd_vec3(
+        dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2]
+    )
+    plane_dir = gu.qd_transform_by_quat(plane_dir_local, dyn_state.geoms.quat[i_ga, i_b])
     normal = -plane_dir.normalized()
 
     radius = gs.qd_float(0.0)
@@ -875,7 +877,7 @@ def func_differentiable_plane_contact(
     """Differentiable plane-convex contact reconstruction.
 
     Mirrors the analytic plane branch of func_convex_convex_contact:
-        normal      = -normalize(R(quat_a) @ plane_local_dir)
+        normal      = -normalize(R(quat_a) @ plane_dir_local)
         v_world     = R(quat_b) @ core_local + pos_b + radius * normal
         penetration = normal . (v_world - pos_a)
         contact_pos = v_world - 0.5 * penetration * normal

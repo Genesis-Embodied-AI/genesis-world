@@ -1224,13 +1224,14 @@ def func_point_vel_after_collision_with_rigid_geom(
     vel_rel_normal_magnitude = vel_rel.dot(normal_rigid)
 
     is_colliding = vel_rel_normal_magnitude < 0
+    vel_new = vel
     if is_colliding:
         # tangential component
         vel_rel_tan = vel_rel - vel_rel_normal_magnitude * normal_rigid
         vel_rel_tan_norm = vel_rel_tan.norm(rigid_info.EPS[None])
 
         # tangential component after friction
-        vel_rel_tan = (
+        vel_rel_tan_new = (
             vel_rel_tan
             / vel_rel_tan_norm
             * qd.max(0, vel_rel_tan_norm + vel_rel_normal_magnitude * geoms_info.coup_friction[i_g])
@@ -1240,11 +1241,11 @@ def func_point_vel_after_collision_with_rigid_geom(
         vel_rel_normal = -normal_rigid * vel_rel_normal_magnitude * geoms_info.coup_restitution[i_g]
 
         # normal + tangential component
-        vel_rel_new = vel_rel_tan + vel_rel_normal
+        vel_rel_new = vel_rel_tan_new + vel_rel_normal
 
         # apply influence
-        vel = vel_rigid + vel_rel_new * influence + vel_rel * (1 - influence)
-    return vel, is_colliding
+        vel_new = vel_rigid + vel_rel_new * influence + vel_rel * (1 - influence)
+    return vel_new, is_colliding
 
 
 @qd.func
@@ -1357,10 +1358,10 @@ def func_advect_particle(
     pos = mpm_state.particles.pos[i_p, i_b] + mpm_info.substep_dt[None] * vel
 
     # The boundary keeps an exploding simulation from reading cells out of the grid
-    pos, vel = func_impose_cube_boundary(pos, vel, mpm_info.boundary)
+    pos_next, vel_next = func_impose_cube_boundary(pos, vel, mpm_info.boundary)
 
-    mpm_state.particles.vel_next[i_p, i_b] = vel
-    mpm_state.particles.pos_next[i_p, i_b] = pos
+    mpm_state.particles.vel_next[i_p, i_b] = vel_next
+    mpm_state.particles.pos_next[i_p, i_b] = pos_next
 
 
 @qd.kernel(fastcache=True)

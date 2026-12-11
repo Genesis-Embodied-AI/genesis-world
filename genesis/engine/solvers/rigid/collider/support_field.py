@@ -358,8 +358,8 @@ def _func_support_capsule(
 
     if shrink:
         d_local = gu.qd_transform_by_quat(d, gu.qd_inv_quat(quat))
-        v[2] = capsule_half_length if d_local[2] >= 0.0 else -capsule_half_length
-        v = gu.qd_transform_by_trans_quat(v, capsule_center, quat)
+        v_local = gs.qd_vec3(0.0, 0.0, capsule_half_length if d_local[2] >= 0.0 else -capsule_half_length)
+        v = gu.qd_transform_by_trans_quat(v_local, capsule_center, quat)
     else:
         capsule_axis = gu.qd_transform_by_quat(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat)
         capsule_endpoint_side = -1.0 if d.dot(capsule_axis) < 0.0 else 1.0

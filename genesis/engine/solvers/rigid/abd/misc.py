@@ -1017,33 +1017,36 @@ def func_apply_link_external_wrench(
     # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going from
     # the root COM to its application point, while a torque is a free couple.
     arm = qd.Vector.zero(gs.qd_float, 3)
+    force_world = force
+    torque_world = torque
+    offset_world = pos
     if qd.static(ref == gs.link_ref_frame.link_COM):
         if qd.static(is_local):
             inertial_quat = dyn_state.links.inertial_quat[i_l, i_b]
-            force = gu.qd_transform_by_quat(force, inertial_quat)
-            torque = gu.qd_transform_by_quat(torque, inertial_quat)
+            force_world = gu.qd_transform_by_quat(force, inertial_quat)
+            torque_world = gu.qd_transform_by_quat(torque, inertial_quat)
             if qd.static(has_pos):
-                pos = gu.qd_transform_by_quat(pos, inertial_quat)
+                offset_world = gu.qd_transform_by_quat(pos, inertial_quat)
         arm = dyn_state.links.inertial_pos[i_l, i_b]
     if qd.static(ref == gs.link_ref_frame.link_origin):
         if qd.static(is_local):
             quat = dyn_state.links.quat[i_l, i_b]
-            force = gu.qd_transform_by_quat(force, quat)
-            torque = gu.qd_transform_by_quat(torque, quat)
+            force_world = gu.qd_transform_by_quat(force, quat)
+            torque_world = gu.qd_transform_by_quat(torque, quat)
             if qd.static(has_pos):
-                pos = gu.qd_transform_by_quat(pos, quat)
+                offset_world = gu.qd_transform_by_quat(pos, quat)
         arm = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
     if qd.static(has_pos):
         # A local point is an offset from the reference frame origin, whose own arm has just been computed, while a
         # world point already locates the application point and makes the reference frame irrelevant.
         if qd.static(is_local):
-            arm = arm + pos
+            arm = arm + offset_world
         else:
             arm = pos - dyn_state.links.root_COM[i_l, i_b]
 
     # The same link may come several times in one call, the wrenches then adding up
-    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, i_b], force)
-    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, i_b], torque + arm.cross(force))
+    qd.atomic_sub(dyn_state.links.cfrc_input_vel[i_l, i_b], force_world)
+    qd.atomic_sub(dyn_state.links.cfrc_input_ang[i_l, i_b], torque_world + arm.cross(force_world))
 
 
 @qd.func

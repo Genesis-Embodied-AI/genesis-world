@@ -530,9 +530,8 @@ def func_potential_mesh_normals(
             v3 = dyn_info.verts.init_pos[face[2]]
 
             # Compute the face normal
-            normal = (v2 - v1).cross(v3 - v1)
-            normal = normal.normalized()
-            normal = gu.qd_transform_by_quat(normal, quat)
+            normal_local = (v2 - v1).cross(v3 - v1).normalized()
+            normal = gu.qd_transform_by_quat(normal_local, quat)
 
             gjk_state.contact_normals.normal[n_normals, i_wk] = normal
             gjk_state.contact_normals.face_idx[n_normals, i_wk] = i_f
@@ -693,8 +692,8 @@ def func_potential_mesh_edge_normals(
                 i_v2 = face[i_v2_]
 
                 # Compute the edge normal
-                v2_pos = dyn_info.verts.init_pos[i_v2]
-                v2_pos = gu.qd_transform_by_trans_quat(v2_pos, pos, quat)
+                v2_pos_local = dyn_info.verts.init_pos[i_v2]
+                v2_pos = gu.qd_transform_by_trans_quat(v2_pos_local, pos, quat)
                 d = func_safe_normalize(v2_pos - v1, gjk_info)
 
                 gjk_state.contact_normals.normal[n_normals, i_wk] = d
@@ -810,8 +809,8 @@ def func_box_face(
 
     # Transform the vertices to the global coordinates
     for i_v in range(n_verts):
-        v = gs.qd_vec3(verts[3 * i_v + 0], verts[3 * i_v + 1], verts[3 * i_v + 2]) * 0.5
-        v = gu.qd_transform_by_trans_quat(v, pos, quat)
+        v_local = gs.qd_vec3(verts[3 * i_v + 0], verts[3 * i_v + 1], verts[3 * i_v + 2]) * 0.5
+        v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
         if i_side == 0:
             gjk_state.contact_faces.pos_a[i_v, i_wk] = v
         else:
@@ -836,8 +835,8 @@ def func_mesh_face(
     n_verts = 3
     for i_v_ in range(n_verts):
         i_v = dyn_info.faces.verts_idx[i_f][i_v_]
-        v = dyn_info.verts.init_pos[i_v]
-        v = gu.qd_transform_by_trans_quat(v, pos, quat)
+        v_local = dyn_info.verts.init_pos[i_v]
+        v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
         if i_side == 0:
             gjk_state.contact_faces.pos_a[i_v_, i_wk] = v
         else:
