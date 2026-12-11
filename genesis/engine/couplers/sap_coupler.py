@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
 
 
-class SAPErrorCode(ErrorCode):
+class SAP_ERROR_CODE(ErrorCode):
     """The error flags the SAP coupler writes in its errno (see 'ErrnoMixin.register_errors')."""
 
     OVERFLOW_CONTACT_CANDIDATES = auto()
@@ -186,7 +186,7 @@ CONVERGENCE_RTOL_DEFAULT = {np.float64: 1e-4, np.float32: 1e-3}
 # solve is reproducible bitwise: the lanes of a GPU subgroup take one item each and sum them along a fixed tree, a CPU
 # thread takes them in a row. The vertices, dofs, elements and constraints of each environment split into chunks.
 CHUNK_SIZE = 32
-# The sums a chunk of FEM vertices or rigid dofs holds, and a chunk of constraints (see VertexDofSum, ConstraintSum).
+# The sums a chunk of FEM vertices or rigid dofs holds, and a chunk of constraints (see VERTEX_DOF_SUM, CONSTRAINT_SUM).
 N_VERTEX_DOF_SUMS = 8
 N_CONSTRAINT_SUMS = 3
 # The shares of the contacts of a rigid link that the subgroups of a link sum apart on GPU, so that a link with many
@@ -196,7 +196,7 @@ N_LINK_WRENCH_SHARES = 2
 CHAIN_DOFS_SIZES = (16, 64)
 
 
-class ConstraintOp(IntEnum):
+class CONSTRAINT_OP(IntEnum):
     """Enum for the operations of the SAP solve on its constraints, the contact pairs and the equality constraints."""
 
     GRADIENT_HESSIAN = auto()
@@ -211,7 +211,7 @@ class ConstraintOp(IntEnum):
     """Cost of the constraints at the start of the line search."""
 
 
-class VertexDofOp(IntEnum):
+class VERTEX_DOF_OP(IntEnum):
     """Enum for the operations of the SAP solve on the FEM vertices and the rigid dofs."""
 
     GRADIENT = auto()
@@ -234,7 +234,7 @@ class VertexDofOp(IntEnum):
     """Velocities at the current step size, and the free motion part of the slope of the cost."""
 
 
-class VertexDofSum(IntEnum):
+class VERTEX_DOF_SUM(IntEnum):
     """
     The sums of the chunks of vertices and dofs (see func_compute_vertices_dofs).
 
@@ -257,29 +257,29 @@ class VertexDofSum(IntEnum):
     D_ELL_D_ALPHA = 3
 
     @staticmethod
-    def of_op(op: VertexDofOp) -> tuple[int, ...]:
-        """Return the sums an operation writes (see VertexDofOp)."""
-        coarse_rhs = tuple(range(VertexDofSum.COARSE_RHS, VertexDofSum.COARSE_RHS + 6))
+    def of_op(op: VERTEX_DOF_OP) -> tuple[int, ...]:
+        """Return the sums an operation writes (see VERTEX_DOF_OP)."""
+        coarse_rhs = tuple(range(VERTEX_DOF_SUM.COARSE_RHS, VERTEX_DOF_SUM.COARSE_RHS + 6))
         match op:
-            case VertexDofOp.GRADIENT:
-                return (VertexDofSum.GRADIENT_NORM, VertexDofSum.MOMENTUM_NORM, VertexDofSum.IMPULSE_NORM)
-            case VertexDofOp.PCG_INIT | VertexDofOp.PCG_UPDATE:
-                return (VertexDofSum.RTZ, *coarse_rhs)
-            case VertexDofOp.PCG_SEARCH_DIRECTION:
+            case VERTEX_DOF_OP.GRADIENT:
+                return (VERTEX_DOF_SUM.GRADIENT_NORM, VERTEX_DOF_SUM.MOMENTUM_NORM, VERTEX_DOF_SUM.IMPULSE_NORM)
+            case VERTEX_DOF_OP.PCG_INIT | VERTEX_DOF_OP.PCG_UPDATE:
+                return (VERTEX_DOF_SUM.RTZ, *coarse_rhs)
+            case VERTEX_DOF_OP.PCG_SEARCH_DIRECTION:
                 return ()
-            case VertexDofOp.PCG_PTAP:
-                return (VertexDofSum.PTAP,)
-            case VertexDofOp.LINESEARCH_INIT:
-                return (VertexDofSum.SLOPE,)
-            case VertexDofOp.ENERGY:
-                return (VertexDofSum.ENERGY, VertexDofSum.ENERGY_SCALE)
-            case VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2:
-                return (VertexDofSum.D2_ELLA_D_ALPHA2,)
-            case VertexDofOp.LINESEARCH_VELOCITY:
-                return (VertexDofSum.D_ELL_D_ALPHA,)
+            case VERTEX_DOF_OP.PCG_PTAP:
+                return (VERTEX_DOF_SUM.PTAP,)
+            case VERTEX_DOF_OP.LINESEARCH_INIT:
+                return (VERTEX_DOF_SUM.SLOPE,)
+            case VERTEX_DOF_OP.ENERGY:
+                return (VERTEX_DOF_SUM.ENERGY, VERTEX_DOF_SUM.ENERGY_SCALE)
+            case VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2:
+                return (VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2,)
+            case VERTEX_DOF_OP.LINESEARCH_VELOCITY:
+                return (VERTEX_DOF_SUM.D_ELL_D_ALPHA,)
 
 
-class ConstraintSum(IntEnum):
+class CONSTRAINT_SUM(IntEnum):
     """
     The sums of the chunks of constraints (see func_compute_constraints): the first and second derivatives of their cost
     along the Newton step, and their cost at its start.
@@ -290,14 +290,14 @@ class ConstraintSum(IntEnum):
     ENERGY = 2
 
     @staticmethod
-    def of_op(op: ConstraintOp) -> tuple[int, ...]:
-        """Return the sums an operation writes (see ConstraintOp)."""
+    def of_op(op: CONSTRAINT_OP) -> tuple[int, ...]:
+        """Return the sums an operation writes (see CONSTRAINT_OP)."""
         match op:
-            case ConstraintOp.LINE_DERIVATIVES:
-                return (ConstraintSum.D_ELL_D_ALPHA, ConstraintSum.D2_ELL_D_ALPHA2)
-            case ConstraintOp.ENERGY:
-                return (ConstraintSum.ENERGY,)
-            case ConstraintOp.GRADIENT_HESSIAN | ConstraintOp.MATRIX_VECTOR_PRODUCT | ConstraintOp.SEARCH_DIRECTION:
+            case CONSTRAINT_OP.LINE_DERIVATIVES:
+                return (CONSTRAINT_SUM.D_ELL_D_ALPHA, CONSTRAINT_SUM.D2_ELL_D_ALPHA2)
+            case CONSTRAINT_OP.ENERGY:
+                return (CONSTRAINT_SUM.ENERGY,)
+            case CONSTRAINT_OP.GRADIENT_HESSIAN | CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT | CONSTRAINT_OP.SEARCH_DIRECTION:
                 return ()
 
 
@@ -946,7 +946,7 @@ class ContactIncidence(NamedTuple):
     is_fem: bool
 
 
-class ChainStorage(IntEnum):
+class CHAIN_STORAGE(IntEnum):
     """
     Enum for where the kinematic chains of a contact live while its Delassus operator is computed.
     """
@@ -972,7 +972,7 @@ class SAPConfig(Config):
     enable_cooperative_kernels: bool
     # Where the kinematic chains of a contact live while its Delassus operator is computed, and the most dofs a chain
     # holds in registers or in shared memory (see func_link_point_delassus)
-    chain_storage: ChainStorage
+    chain_storage: CHAIN_STORAGE
     max_chain_dofs: int
     # Key bits the device radix sort orders, and the base-256 logarithm of the key count
     constraints_sort_end_bit: int
@@ -1231,7 +1231,7 @@ def func_flag_broad_pairs_overflow(broad_pairs: BVHQueryResults, errno: qd.Tenso
     max_broad_pairs_tree = broad_pairs.triplets_idx.shape[0] // broad_pairs.trees_count.shape[0]
     for i_b in range(broad_pairs.trees_count.shape[0]):
         if broad_pairs.trees_count[i_b] > max_broad_pairs_tree:
-            errno[i_b] = errno[i_b] | SAPErrorCode.OVERFLOW_BROAD_PAIRS
+            errno[i_b] = errno[i_b] | SAP_ERROR_CODE.OVERFLOW_BROAD_PAIRS
 
 
 @qd.func
@@ -1544,13 +1544,13 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             n_chain_dofs = max(n_chain_dofs, n_dofs_chain)
         max_chain_dofs = CHAIN_DOFS_SIZES[-1]
         if gs.backend == gs.cpu:
-            chain_storage = ChainStorage.SCRATCH
+            chain_storage = CHAIN_STORAGE.SCRATCH
         elif n_chain_dofs <= CHAIN_DOFS_SIZES[-1]:
-            chain_storage = ChainStorage.REGISTERS
+            chain_storage = CHAIN_STORAGE.REGISTERS
             if not gs.use_ndarray:
                 max_chain_dofs = min([size for size in CHAIN_DOFS_SIZES if size >= n_chain_dofs])
         else:
-            chain_storage = ChainStorage.SHARED
+            chain_storage = CHAIN_STORAGE.SHARED
             # Each dof of the two chains takes its index and its row of L^-T J^T
             n_bytes_chain_dof = 2 * (np.dtype(gs.np_int).itemsize + 3 * np.dtype(gs.np_float).itemsize)
             max_chain_dofs = get_gpu_block_shared_memory_bytes() // n_bytes_chain_dof
@@ -1687,7 +1687,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 host_sort=is_device_sort,
                 device_sort=not is_device_sort,
                 lagged_friction=not self._enable_lagged_friction,
-                scratch_chain_storage=chain_storage != ChainStorage.SCRATCH,
+                scratch_chain_storage=chain_storage != CHAIN_STORAGE.SCRATCH,
             ),
         )
         self.sap_state, self.sap_info = self.sap_data.sap_state, self.sap_data.sap_info
@@ -1743,18 +1743,18 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # The errors of each env, raised at the beginning of the next step (see 'ErrnoMixin.register_errors')
         self.build_errno(self.n_envs_)
 
-        def report_overflow(code: SAPErrorCode) -> str:
+        def report_overflow(code: SAP_ERROR_CODE) -> str:
             # One error flag serves every handler of a kind of contact, so the message reads the counts of the last
             # detection to name the handler and the environment past their capacity.
-            option = "max_contacts" if code == SAPErrorCode.OVERFLOW_CONTACTS else "max_collision_pairs"
+            option = "max_contacts" if code == SAP_ERROR_CODE.OVERFLOW_CONTACTS else "max_collision_pairs"
             for handler in self.handlers.contacts:
-                if code == SAPErrorCode.OVERFLOW_BROAD_PAIRS:
+                if code == SAP_ERROR_CODE.OVERFLOW_BROAD_PAIRS:
                     if not handler.has_query:
                         continue
                     n_items = handler.broad_pairs.trees_count
                     max_items = handler.broad_pairs.triplets_idx.shape[0] // self.n_envs_
                     items_name = "broad pairs in its query"
-                elif code == SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES:
+                elif code == SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES:
                     if not handler.has_candidates:
                         continue
                     n_items, max_items = (
@@ -1781,14 +1781,14 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self.register_errors(
             self.sap_data.errno,
             {
-                SAPErrorCode.OVERFLOW_BROAD_PAIRS: functools.partial(
-                    report_overflow, SAPErrorCode.OVERFLOW_BROAD_PAIRS
+                SAP_ERROR_CODE.OVERFLOW_BROAD_PAIRS: functools.partial(
+                    report_overflow, SAP_ERROR_CODE.OVERFLOW_BROAD_PAIRS
                 ),
-                SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES: functools.partial(
-                    report_overflow, SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES
+                SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES: functools.partial(
+                    report_overflow, SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES
                 ),
-                SAPErrorCode.OVERFLOW_CONTACTS: functools.partial(report_overflow, SAPErrorCode.OVERFLOW_CONTACTS),
-                SAPErrorCode.INVALID_SOLVE: lambda: (
+                SAP_ERROR_CODE.OVERFLOW_CONTACTS: functools.partial(report_overflow, SAP_ERROR_CODE.OVERFLOW_CONTACTS),
+                SAP_ERROR_CODE.INVALID_SOLVE: lambda: (
                     "SAP solve stopped at its Newton iteration cap with a residual |gradient| / max(|momentum|, "
                     f"|impulse|) of {CAP_RESIDUAL_MAX} or more on a kinematic tree or FEM entity, which leaves its "
                     f"velocities meaningless. Please increase the value of {type(self).__name__}'s option "
@@ -2719,7 +2719,7 @@ def kernel_update_vel(
     contact_handlers = qd.static(handlers.contacts)
     for i_b in range(errno.shape[0]):
         if sap_state.envs.is_active[i_b] and sap_state.envs.relative_residual[i_b] >= sap_info.cap_residual_max[None]:
-            errno[i_b] = errno[i_b] | SAPErrorCode.INVALID_SOLVE
+            errno[i_b] = errno[i_b] | SAP_ERROR_CODE.INVALID_SOLVE
     if qd.static(sap_config.has_fem):
         for i_v, i_b in qd.ndrange(*sap_state.fem_vertices.v.shape, axes=qd.static(eoa(fem_state.vertices.vel))):
             fem_state.vertices.vel_next[i_v, i_b] = sap_state.fem_vertices.v[i_v, i_b]
@@ -3017,7 +3017,7 @@ def func_gather_fem_vertex(
         n_corners = fem_info.vertices_corners_start[i_v + 1] - i_corner_start
         n_contacts = 0
         i_entry_start = 0
-        if qd.static(sap_config.has_fem_contacts and op != VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2):
+        if qd.static(sap_config.has_fem_contacts and op != VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
             i_entry_start = sap_state.constraint_order.fem_incidence_start[i_v, i_b]
             if is_free:
                 n_contacts = sap_state.constraint_order.fem_incidence_start[i_v + 1, i_b] - i_entry_start
@@ -3035,20 +3035,20 @@ def func_gather_fem_vertex(
                             i_con_ = i_con - sap_info.handlers_slot_start[i_h]
                             w = handler.func_fem_corner_weight(i_con_, i_corner)
                             Jtx = Jtx + w * handler.func_contact_impulse(i_con_, op=op)
-                            if qd.static(op == VertexDofOp.GRADIENT):
+                            if qd.static(op == VERTEX_DOF_OP.GRADIENT):
                                 JtGJ = JtGJ + w**2 * handler.func_contact_hessian(i_con_)
     if qd.static(N_LANES > 1):
         for i in qd.static(range(3)):
             elastic_force[i] = su.qd_block_sum(elastic_force[i], LOG2_GATHER_LANES)
-            if qd.static(op != VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2):
+            if qd.static(op != VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
                 Jtx[i] = su.qd_block_sum(Jtx[i], LOG2_GATHER_LANES)
-            if qd.static(op == VertexDofOp.GRADIENT):
+            if qd.static(op == VERTEX_DOF_OP.GRADIENT):
                 for j in qd.static(range(3)):
                     JtGJ[i, j] = su.qd_block_sum(JtGJ[i, j], LOG2_GATHER_LANES)
     if not is_free:
         elastic_force = qd.Vector.zero(gs.qd_float, 3)
     if i_lane == 0 and envs_is_active[i_b]:
-        if qd.static(op == VertexDofOp.GRADIENT):
+        if qd.static(op == VERTEX_DOF_OP.GRADIENT):
             sap_state.fem_vertices.gradient[i_v, i_b] = (
                 sap_state.fem_vertices.gradient[i_v, i_b]
                 + sap_state.fem_vertices.gradient_ref[i_v, i_b]
@@ -3059,9 +3059,9 @@ def func_gather_fem_vertex(
             diag3x3 = sap_state.fem_vertices.diag3x3[i_v, i_b] + JtGJ
             sap_state.fem_vertices.diag3x3[i_v, i_b] = diag3x3
             sap_state.fem_vertices.prec[i_v, i_b] = diag3x3.inverse()
-        if qd.static(op == VertexDofOp.PCG_PTAP):
+        if qd.static(op == VERTEX_DOF_OP.PCG_PTAP):
             sap_state.fem_vertices.Ap[i_v, i_b] = sap_state.fem_vertices.Ap[i_v, i_b] + elastic_force + Jtx
-        if qd.static(op == VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2):
+        if qd.static(op == VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
             sap_state.fem_vertices.dp[i_v, i_b] = sap_state.fem_vertices.dp[i_v, i_b] + elastic_force
 
 
@@ -3082,8 +3082,8 @@ def func_compute_link_wrench(
     The thread i_flat takes a lane of a share of a link of an environment. The wrench holds the force and the torque
     about the root of the kinematic tree. The shares of a link (see N_LINK_WRENCH_SHARES) take its contacts in turn by
     chunks (see CHUNK_SIZE), the lanes of each summing theirs along a fixed tree into one wrench per share. The force of
-    a contact is its impulse for the gradient (op VertexDofOp.GRADIENT), and the product of its Hessian with the
-    Jacobian of the search direction for the conjugate gradient (op VertexDofOp.PCG_PTAP). The dofs add up the wrenches
+    a contact is its impulse for the gradient (VERTEX_DOF_OP.GRADIENT), and the product of its Hessian with the
+    Jacobian of the search direction for the conjugate gradient (VERTEX_DOF_OP.PCG_PTAP). The dofs add up the wrenches
     of the links of their subtree (see func_gather_rigid_dof). The gradient also sums the Hessians of the contacts with
     respect to the spatial velocity of the link, which precondition the rigid dofs (see func_invert_rigid_hessian).
     """
@@ -3114,18 +3114,18 @@ def func_compute_link_wrench(
                             f, torque = handler.func_side_wrench(i_con_, i_side, links_state.root_COM[i_l, i_b], op=op)
                             wrench[:3] = wrench[:3] + f
                             wrench[3:] = wrench[3:] + torque
-                            if qd.static(op == VertexDofOp.GRADIENT):
+                            if qd.static(op == VERTEX_DOF_OP.GRADIENT):
                                 hessian = hessian + handler.func_side_hessian(i_con_, links_state.root_COM[i_l, i_b])
     if qd.static(N_LANES > 1):
         for i in qd.static(range(6)):
             wrench[i] = su.qd_block_sum(wrench[i])
-        if qd.static(op == VertexDofOp.GRADIENT):
+        if qd.static(op == VERTEX_DOF_OP.GRADIENT):
             for i in qd.static(range(6)):
                 for j in qd.static(range(i, 6)):
                     hessian[i, j] = su.qd_block_sum(hessian[i, j])
                     if qd.static(j > i):
                         hessian[j, i] = hessian[i, j]
-    if qd.static(op == VertexDofOp.GRADIENT):
+    if qd.static(op == VERTEX_DOF_OP.GRADIENT):
         if i_lane == 0 and envs_is_active[i_b]:
             sap_state.constraint_order.links_wrench_hessian[i_l * N_SHARES + i_share_, i_b] = hessian
     if i_lane == 0 and envs_is_active[i_b]:
@@ -3230,7 +3230,7 @@ def func_update_envs_active(
                             i_b,
                             sap_info.entities_chunk_start[i_e],
                             sap_info.entities_chunk_start[i_e + 1],
-                            VertexDofSum.GRADIENT_NORM,
+                            VERTEX_DOF_SUM.GRADIENT_NORM,
                             i_lane,
                             sap_state,
                             n_lanes=N_LANES,
@@ -3241,8 +3241,8 @@ def func_update_envs_active(
                             norms = norms + body_norms
                 # The momentum and the impulses of a body scale its own tolerance, so that a light body next to a large
                 # correction converges as well. The sums are squared norms, compared as norms like the tolerances.
-                gradient_norm = body_norms[VertexDofSum.GRADIENT_NORM]
-                scale_norm = qd.max(body_norms[VertexDofSum.MOMENTUM_NORM], body_norms[VertexDofSum.IMPULSE_NORM])
+                gradient_norm = body_norms[VERTEX_DOF_SUM.GRADIENT_NORM]
+                scale_norm = qd.max(body_norms[VERTEX_DOF_SUM.MOMENTUM_NORM], body_norms[VERTEX_DOF_SUM.IMPULSE_NORM])
                 if qd.sqrt(gradient_norm) > atol + rtol * qd.sqrt(scale_norm):
                     is_body_active = True
                 residual_max = qd.max(
@@ -3256,8 +3256,8 @@ def func_update_envs_active(
             # The tolerance of the environment scales with its momentum alone: the impulses holding a resting body
             # against gravity would otherwise dominate it, leaving the slow motions of that body under the threshold so
             # that they never damp out.
-            norm_threshold = atol + rtol * qd.sqrt(norms[VertexDofSum.MOMENTUM_NORM])
-            is_active = is_body_active or qd.sqrt(norms[VertexDofSum.GRADIENT_NORM]) >= norm_threshold
+            norm_threshold = atol + rtol * qd.sqrt(norms[VERTEX_DOF_SUM.MOMENTUM_NORM])
+            is_active = is_body_active or qd.sqrt(norms[VERTEX_DOF_SUM.GRADIENT_NORM]) >= norm_threshold
             if i_lane == 0:
                 sap_state.envs.is_active[i_b] = is_active
                 sap_state.envs.relative_residual[i_b] = residual_max
@@ -3466,11 +3466,11 @@ def func_link_point_delassus(
 
     The dofs of the chains and their rows of L^-T J^T take the `max_dofs` slots of each chain from i_d_start in
     `chains_dof_idx` and `chains_w`: registers of the thread, shared memory of its block, or the scratch of its CPU
-    thread (see ChainStorage). The rows are flat, three entries each, as a local matrix of the registers takes no row
+    thread (see CHAIN_STORAGE). The rows are flat, three entries each, as a local matrix of the registers takes no row
     access. In shared memory, the i_lane-th lane of the block sums its share of each row and of the cross terms, which
     the block then adds up.
     """
-    N_LANES = qd.static(32 if sap_config.chain_storage == ChainStorage.SHARED else 1)
+    N_LANES = qd.static(32 if sap_config.chain_storage == CHAIN_STORAGE.SHARED else 1)
     W = qd.Matrix.zero(gs.qd_float, 3, 3)
     n_dofs_a = 0
     n_dofs_b = 0
@@ -3658,7 +3658,7 @@ def kernel_sap_solve(
             sap_config,
             constraint_handlers,
             joint_equality_handler,
-            op=ConstraintOp.GRADIENT_HESSIAN,
+            op=CONSTRAINT_OP.GRADIENT_HESSIAN,
         )
         func_gather_constraints(
             sap_state.envs.is_active,
@@ -3676,7 +3676,7 @@ def kernel_sap_solve(
             sap_config,
             constraint_handlers,
             joint_equality_handler,
-            op=VertexDofOp.GRADIENT,
+            op=VERTEX_DOF_OP.GRADIENT,
         )
         func_compute_vertices_dofs(
             sap_state.envs.is_active,
@@ -3693,7 +3693,7 @@ def kernel_sap_solve(
             sap_config,
             constraint_handlers,
             joint_equality_handler,
-            op=VertexDofOp.GRADIENT,
+            op=VERTEX_DOF_OP.GRADIENT,
         )
         func_update_envs_active(
             newton_counter, sap_state, fem_info, rigid_info, sap_info, sap_config, constraint_handlers
@@ -3852,7 +3852,7 @@ def func_compute_vertices_dofs(
     """
     Run an operation of the solve on the FEM vertices and the rigid dofs of the active environments, in one loop.
 
-    `envs_is_active` holds the flags of the environments it runs on, and `op` is the operation, see VertexDofOp. Each
+    `envs_is_active` holds the flags of the environments it runs on, and `op` is the operation, see VERTEX_DOF_OP. Each
     chunk of the vertices of an entity or of the dofs (see CHUNK_SIZE) sums the values of its items into its partials,
     in a fixed order. The step size of the conjugate gradient update reads p^T A p from the partials of the previous
     operation, which every lane of a chunk adds up alike (see func_chunks_total_per_env).
@@ -3862,22 +3862,22 @@ def func_compute_vertices_dofs(
     # The items of a chunk (see CHUNK_SIZE)
     CHUNK_DIM = qd.static(32)
     N_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
-    SUMS_IDX = qd.static(VertexDofSum.of_op(op))
+    SUMS_IDX = qd.static(VERTEX_DOF_SUM.of_op(op))
     for i_b, i_u, i_lane in qd.ndrange(
         sap_state.vertices_dofs_partials.shape[2], sap_state.vertices_dofs_partials.shape[0], N_LANES
     ):
         n_vertex_chunks = sap_info.n_vertex_chunks[None]
         n_chunks = sap_state.vertices_dofs_partials.shape[0]
-        if qd.static(op == VertexDofOp.PCG_SEARCH_DIRECTION):
+        if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
             if i_b == 0 and i_u == 0 and i_lane == 0:
                 sap_state.loops.n_pcg_next[()] = sap_state.loops.pcg_counter[()] - 1
                 sap_state.loops.pcg_counter[()] = 0
-        if qd.static(op == VertexDofOp.LINESEARCH_VELOCITY):
+        if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
             if i_b == 0 and i_u == 0 and i_lane == 0:
                 sap_state.loops.n_linesearch_next[()] = sap_state.loops.linesearch_counter[()] - 1
                 sap_state.loops.linesearch_counter[()] = 0
         alpha = gs.qd_float(0.0)
-        if qd.static(op == VertexDofOp.PCG_UPDATE):
+        if qd.static(op == VERTEX_DOF_OP.PCG_UPDATE):
             # p^T A p of the FEM vertices then of the rigid dofs
             pTAp_fem = gs.qd_float(0.0)
             pTAp_rigid = gs.qd_float(0.0)
@@ -3886,7 +3886,14 @@ def func_compute_vertices_dofs(
                 if i_part == 1:
                     i_u_start, i_u_end = n_vertex_chunks, n_chunks
                 pTAp_part = func_chunks_total_per_env(
-                    i_b, i_u_start, i_u_end, qd.static(VertexDofSum.PTAP), i_lane, sap_state, n_lanes=N_LANES, n_sums=1
+                    i_b,
+                    i_u_start,
+                    i_u_end,
+                    qd.static(VERTEX_DOF_SUM.PTAP),
+                    i_lane,
+                    sap_state,
+                    n_lanes=N_LANES,
+                    n_sums=1,
                 )[0]
                 if i_part == 0:
                     pTAp_fem = pTAp_part
@@ -4003,12 +4010,14 @@ def func_compute_constraint_chunk(
                             sap_config,
                             op=op,
                         )
-                        if qd.static(op == ConstraintOp.LINE_DERIVATIVES):
-                            sums[ConstraintSum.D_ELL_D_ALPHA] = sums[ConstraintSum.D_ELL_D_ALPHA] + d_ell_d_alpha
-                            sums[ConstraintSum.D2_ELL_D_ALPHA2] = sums[ConstraintSum.D2_ELL_D_ALPHA2] + d2_ell_d_alpha2
-                        if qd.static(op == ConstraintOp.ENERGY):
-                            sums[ConstraintSum.ENERGY] = sums[ConstraintSum.ENERGY] + energy
-    for i_sum in qd.static(ConstraintSum.of_op(op)):
+                        if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
+                            sums[CONSTRAINT_SUM.D_ELL_D_ALPHA] = sums[CONSTRAINT_SUM.D_ELL_D_ALPHA] + d_ell_d_alpha
+                            sums[CONSTRAINT_SUM.D2_ELL_D_ALPHA2] = (
+                                sums[CONSTRAINT_SUM.D2_ELL_D_ALPHA2] + d2_ell_d_alpha2
+                            )
+                        if qd.static(op == CONSTRAINT_OP.ENERGY):
+                            sums[CONSTRAINT_SUM.ENERGY] = sums[CONSTRAINT_SUM.ENERGY] + energy
+    for i_sum in qd.static(CONSTRAINT_SUM.of_op(op)):
         if qd.static(N_LANES > 1):
             sums[i_sum] = su.qd_block_sum(sums[i_sum])
         if i_lane == 0 and is_active:
@@ -4037,7 +4046,7 @@ def func_compute_constraints(
     """
     Run an operation of the solve on the constraints of every handler whose environment is active.
 
-    `envs_is_active` holds the flags of the environments it runs on, and `op` is the operation, see ConstraintOp. The
+    `envs_is_active` holds the flags of the environments it runs on, and `op` is the operation, see CONSTRAINT_OP. The
     constraints of each environment run in their sorted order (see kernel_order_constraints) by chunks, each summing the
     values of its constraints into its partials in a fixed order, and each handler running its own branch, so that the
     operation takes one launch whatever the number of handlers. The matrix-vector product also computes the elastic
@@ -4052,7 +4061,7 @@ def func_compute_constraints(
         n_units = sap_state.constraint_order.n_units[None]
     # A loop bound reassigned under a static condition is read on the device, which launches a full grid, where a bound
     # assigned once is a compile-time constant on fields, so that each static branch takes a loop of its own.
-    if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT and sap_config.has_fem):
+    if qd.static(op == CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT and sap_config.has_fem):
         n_elements = fem_info.elements.V.shape[0]
         n_corner_threads = (envs_is_active.shape[0] * n_elements + N_LANES - 1) // N_LANES * N_LANES
         for i_flat in range(n_corner_threads + n_units * N_LANES):
@@ -4123,11 +4132,11 @@ def func_gather_constraints(
     """
     Gather the constraints into the wrench of each rigid link and into each FEM vertex.
 
-    See func_compute_link_wrench and func_gather_fem_vertex. `op` is the operation, see VertexDofOp.
+    See func_compute_link_wrench and func_gather_fem_vertex. `op` is the operation, see VERTEX_DOF_OP.
     """
     # The lanes gathering a vertex (see func_gather_fem_vertex)
     LOG2_GATHER_LANES = qd.static(3)
-    HAS_LINKS = qd.static(sap_config.has_link_constraints and op != VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2)
+    HAS_LINKS = qd.static(sap_config.has_link_constraints and op != VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2)
     # The wrenches hold a row per share of each link, which the lanes of a chunk take together
     N_LINK_LANES = qd.static(32 if sap_config.enable_cooperative_kernels else 1)
     N_VERTEX_LANES = qd.static(2**LOG2_GATHER_LANES if sap_config.enable_cooperative_kernels else 1)
@@ -4189,7 +4198,7 @@ def func_compute_fem_vertex(
     """
     Run an operation of the solve on a FEM vertex, and return its share of the sums of the operation.
 
-    The vertex is i_v of the environment i_b, and the sums those of func_compute_vertices_dofs (see VertexDofSum). The
+    The vertex is i_v of the environment i_b, and the sums those of func_compute_vertices_dofs (see VERTEX_DOF_SUM). The
     preconditioned residual z adds the rigid motion of the entity of each free vertex solving the residual restricted to
     the rigid motions (see SAPFEMCoarse), which the per-environment loops solve between the loops computing r and those
     using z. `alpha` is the step size of the conjugate gradient update.
@@ -4202,7 +4211,7 @@ def func_compute_fem_vertex(
     offset = fem_state.vertices.pos[i_v, i_b] - sap_state.fem_coarse.x_ref[i_e, i_b]
     dt_sq = fem_info.dt_sq[None]
     inertia = fem_info.vertices.mass_over_dt_sq[i_v] * dt_sq * (fem_info.damping_alpha_dt[None] + 1.0)
-    if qd.static(op == VertexDofOp.GRADIENT):
+    if qd.static(op == VERTEX_DOF_OP.GRADIENT):
         # The norms weigh each vertex by the diagonal block diag3x3 of the Hessian of its free motion, so that the
         # residual left on a stiff entity counts by the velocity error it leaves.
         diag3x3 = fem_state.vertices_solve.diag3x3[i_v, i_b] * dt_sq
@@ -4210,18 +4219,18 @@ def func_compute_fem_vertex(
         gradient = sap_state.fem_vertices.gradient[i_v, i_b]
         impulse = sap_state.fem_vertices.impulse[i_v, i_b]
         v = sap_state.fem_vertices.v[i_v, i_b]
-        sums[VertexDofSum.GRADIENT_NORM] = gradient.dot(prec @ gradient)
-        sums[VertexDofSum.MOMENTUM_NORM] = v.dot(diag3x3 @ v)
-        sums[VertexDofSum.IMPULSE_NORM] = impulse.dot(prec @ impulse)
-    if qd.static(op == VertexDofOp.PCG_INIT):
+        sums[VERTEX_DOF_SUM.GRADIENT_NORM] = gradient.dot(prec @ gradient)
+        sums[VERTEX_DOF_SUM.MOMENTUM_NORM] = v.dot(diag3x3 @ v)
+        sums[VERTEX_DOF_SUM.IMPULSE_NORM] = impulse.dot(prec @ impulse)
+    if qd.static(op == VERTEX_DOF_OP.PCG_INIT):
         r = -sap_state.fem_vertices.gradient[i_v, i_b]
         z = sap_state.fem_vertices.prec[i_v, i_b] @ r
         sap_state.fem_vertices.x[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
         sap_state.fem_vertices.r[i_v, i_b] = r
         sap_state.fem_vertices.z[i_v, i_b] = z
         sap_state.fem_vertices.p[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        sums[VertexDofSum.RTZ] = r.dot(z)
-    if qd.static(op == VertexDofOp.PCG_SEARCH_DIRECTION):
+        sums[VERTEX_DOF_SUM.RTZ] = r.dot(z)
+    if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
         z = sap_state.fem_vertices.z[i_v, i_b]
         if is_free:
             sol = sap_state.fem_coarse.sol[i_e, i_b]
@@ -4231,9 +4240,9 @@ def func_compute_fem_vertex(
         p = z + sap_state.envs.beta[i_b] * sap_state.fem_vertices.p[i_v, i_b]
         sap_state.fem_vertices.p[i_v, i_b] = p
         sap_state.fem_vertices.Ap[i_v, i_b] = inertia * p
-    if qd.static(op == VertexDofOp.PCG_PTAP):
-        sums[VertexDofSum.PTAP] = sap_state.fem_vertices.p[i_v, i_b].dot(sap_state.fem_vertices.Ap[i_v, i_b])
-    if qd.static(op == VertexDofOp.PCG_UPDATE):
+    if qd.static(op == VERTEX_DOF_OP.PCG_PTAP):
+        sums[VERTEX_DOF_SUM.PTAP] = sap_state.fem_vertices.p[i_v, i_b].dot(sap_state.fem_vertices.Ap[i_v, i_b])
+    if qd.static(op == VERTEX_DOF_OP.PCG_UPDATE):
         r = sap_state.fem_vertices.r[i_v, i_b] - alpha * sap_state.fem_vertices.Ap[i_v, i_b]
         z = sap_state.fem_vertices.prec[i_v, i_b] @ r
         sap_state.fem_vertices.x[i_v, i_b] = (
@@ -4241,33 +4250,33 @@ def func_compute_fem_vertex(
         )
         sap_state.fem_vertices.r[i_v, i_b] = r
         sap_state.fem_vertices.z[i_v, i_b] = z
-        sums[VertexDofSum.RTZ] = r.dot(z)
-    if qd.static(op == VertexDofOp.PCG_INIT or op == VertexDofOp.PCG_UPDATE):
+        sums[VERTEX_DOF_SUM.RTZ] = r.dot(z)
+    if qd.static(op == VERTEX_DOF_OP.PCG_INIT or op == VERTEX_DOF_OP.PCG_UPDATE):
         # The residual restricted to the rigid motions, P^T r = (sum r, sum offset x r) over the free vertices
         if is_free:
             r = sap_state.fem_vertices.r[i_v, i_b]
             moment = offset.cross(r)
             for i in qd.static(range(3)):
-                sums[VertexDofSum.COARSE_RHS + i] = r[i]
-                sums[VertexDofSum.COARSE_RHS + 3 + i] = moment[i]
-    if qd.static(op == VertexDofOp.LINESEARCH_INIT):
-        sums[VertexDofSum.SLOPE] = sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.gradient[i_v, i_b])
+                sums[VERTEX_DOF_SUM.COARSE_RHS + i] = r[i]
+                sums[VERTEX_DOF_SUM.COARSE_RHS + 3 + i] = moment[i]
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_INIT):
+        sums[VERTEX_DOF_SUM.SLOPE] = sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.gradient[i_v, i_b])
         sap_state.fem_vertices.v_prev[i_v, i_b] = sap_state.fem_vertices.v[i_v, i_b]
-    if qd.static(op == VertexDofOp.ENERGY):
+    if qd.static(op == VERTEX_DOF_OP.ENERGY):
         v_diff = sap_state.fem_vertices.v[i_v, i_b] - fem_state.vertices.vel_next[i_v, i_b]
         sap_state.fem_vertices.v_diff[i_v, i_b] = v_diff
         gradient_ref = sap_state.fem_vertices.gradient_ref[i_v, i_b]
-        sums[VertexDofSum.ENERGY] = 0.5 * inertia * v_diff.norm_sqr() + gradient_ref.dot(v_diff)
-        sums[VertexDofSum.ENERGY_SCALE] = 0.5 * inertia * v_diff.norm_sqr() + qd.abs(gradient_ref.dot(v_diff))
-    if qd.static(op == VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2):
-        sums[VertexDofSum.D2_ELLA_D_ALPHA2] = sap_state.fem_vertices.x[i_v, i_b].dot(
+        sums[VERTEX_DOF_SUM.ENERGY] = 0.5 * inertia * v_diff.norm_sqr() + gradient_ref.dot(v_diff)
+        sums[VERTEX_DOF_SUM.ENERGY_SCALE] = 0.5 * inertia * v_diff.norm_sqr() + qd.abs(gradient_ref.dot(v_diff))
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
+        sums[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2] = sap_state.fem_vertices.x[i_v, i_b].dot(
             sap_state.fem_vertices.dp[i_v, i_b]
         )
-    if qd.static(op == VertexDofOp.LINESEARCH_VELOCITY):
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
         v = sap_state.fem_vertices.v_prev[i_v, i_b] + sap_state.envs.step_size[i_b] * sap_state.fem_vertices.x[i_v, i_b]
         sap_state.fem_vertices.v[i_v, i_b] = v
         v_ref = fem_state.vertices.vel_next[i_v, i_b]
-        sums[VertexDofSum.D_ELL_D_ALPHA] = sap_state.fem_vertices.dp[i_v, i_b].dot(
+        sums[VERTEX_DOF_SUM.D_ELL_D_ALPHA] = sap_state.fem_vertices.dp[i_v, i_b].dot(
             v - v_ref
         ) + sap_state.fem_vertices.x[i_v, i_b].dot(sap_state.fem_vertices.gradient_ref[i_v, i_b])
     return sums
@@ -4395,7 +4404,7 @@ def func_compute_rigid_dof(
     """
     Run an operation of the solve on a rigid dof, and return its share of the sums of the operation.
 
-    The dof is i_d of the environment i_b, and the sums those of func_compute_vertices_dofs (see VertexDofSum). The
+    The dof is i_d of the environment i_b, and the sums those of func_compute_vertices_dofs (see VERTEX_DOF_SUM). The
     inverse of the Hessian of each mass block, the mass matrix plus the Hessians of its constraints, preconditions the
     dofs (see func_invert_rigid_hessian). The Hessian applies the mass matrix itself, as M p = M z + beta M p_prev: the
     product reads z, which no dof writes there, so that each dof updates its own share of M p without the search
@@ -4404,24 +4413,24 @@ def func_compute_rigid_dof(
     # The sums of a chunk of vertices or dofs (see N_VERTEX_DOF_SUMS)
     N_SUMS = qd.static(8)
     sums = qd.Vector.zero(gs.qd_float, N_SUMS)
-    if qd.static(op == VertexDofOp.GRADIENT):
+    if qd.static(op == VERTEX_DOF_OP.GRADIENT):
         Jt_gamma = func_gather_rigid_dof(
             i_d, i_b, dofs_state, sap_state, sap_info, sap_config, joint_equality_handler, op=op
         )
         gradient = sap_state.rigid_dofs.gradient[i_d, i_b] - Jt_gamma
         sap_state.rigid_dofs.gradient[i_d, i_b] = gradient
         sap_state.rigid_dofs.impulse[i_d, i_b] = Jt_gamma
-    if qd.static(op == VertexDofOp.PCG_INIT or op == VertexDofOp.PCG_UPDATE):
+    if qd.static(op == VERTEX_DOF_OP.PCG_INIT or op == VERTEX_DOF_OP.PCG_UPDATE):
         # z = H^-1 r takes the row of the dof in the inverse of its mass block, which multiplies vectors that no dof
         # writes in this loop: the gradient, the opposite of r, then A p, along which the update steps r and z alike.
         hessian_inv_vec = gs.qd_float(0.0)
         for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
             vec = sap_state.rigid_dofs.Ap[j_d, i_b]
-            if qd.static(op == VertexDofOp.PCG_INIT):
+            if qd.static(op == VERTEX_DOF_OP.PCG_INIT):
                 vec = sap_state.rigid_dofs.gradient[j_d, i_b]
             i_inv_j = sap_info.dofs_hessian_inv_start[j_d]
             hessian_inv_vec = hessian_inv_vec + sap_state.rigid_hessian_inv[i_inv_j + i_d, i_b] * vec
-        if qd.static(op == VertexDofOp.PCG_INIT):
+        if qd.static(op == VERTEX_DOF_OP.PCG_INIT):
             sap_state.rigid_dofs.r[i_d, i_b] = -sap_state.rigid_dofs.gradient[i_d, i_b]
             sap_state.rigid_dofs.z[i_d, i_b] = -hessian_inv_vec
             sap_state.rigid_dofs.x[i_d, i_b] = 0.0
@@ -4435,34 +4444,34 @@ def func_compute_rigid_dof(
             sap_state.rigid_dofs.x[i_d, i_b] = (
                 sap_state.rigid_dofs.x[i_d, i_b] + alpha * sap_state.rigid_dofs.p[i_d, i_b]
             )
-        sums[VertexDofSum.RTZ] = sap_state.rigid_dofs.r[i_d, i_b] * sap_state.rigid_dofs.z[i_d, i_b]
-    if qd.static(op == VertexDofOp.PCG_SEARCH_DIRECTION):
+        sums[VERTEX_DOF_SUM.RTZ] = sap_state.rigid_dofs.r[i_d, i_b] * sap_state.rigid_dofs.z[i_d, i_b]
+    if qd.static(op == VERTEX_DOF_OP.PCG_SEARCH_DIRECTION):
         beta = sap_state.envs.beta_rigid[i_b]
         Mz = gs.qd_float(0.0)
         for j_d in range(rigid_info.dofs_mass_block_start[i_d], rigid_info.dofs_mass_block_end[i_d]):
             Mz = Mz + rigid_info.mass_mat[i_d, j_d, i_b] * sap_state.rigid_dofs.z[j_d, i_b]
         sap_state.rigid_dofs.p[i_d, i_b] = sap_state.rigid_dofs.z[i_d, i_b] + beta * sap_state.rigid_dofs.p[i_d, i_b]
         sap_state.rigid_dofs.Mp[i_d, i_b] = Mz + beta * sap_state.rigid_dofs.Mp[i_d, i_b]
-    if qd.static(op == VertexDofOp.PCG_PTAP):
+    if qd.static(op == VERTEX_DOF_OP.PCG_PTAP):
         Ap = sap_state.rigid_dofs.Mp[i_d, i_b] + func_gather_rigid_dof(
             i_d, i_b, dofs_state, sap_state, sap_info, sap_config, joint_equality_handler, op=op
         )
         sap_state.rigid_dofs.Ap[i_d, i_b] = Ap
-        sums[VertexDofSum.PTAP] = sap_state.rigid_dofs.p[i_d, i_b] * Ap
-    if qd.static(op == VertexDofOp.LINESEARCH_INIT):
-        sums[VertexDofSum.SLOPE] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.gradient[i_d, i_b]
+        sums[VERTEX_DOF_SUM.PTAP] = sap_state.rigid_dofs.p[i_d, i_b] * Ap
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_INIT):
+        sums[VERTEX_DOF_SUM.SLOPE] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.gradient[i_d, i_b]
         sap_state.rigid_dofs.v_prev[i_d, i_b] = sap_state.rigid_dofs.v[i_d, i_b]
-    if qd.static(op == VertexDofOp.ENERGY):
-        sums[VertexDofSum.ENERGY] = (
+    if qd.static(op == VERTEX_DOF_OP.ENERGY):
+        sums[VERTEX_DOF_SUM.ENERGY] = (
             0.5 * sap_state.rigid_dofs.v_diff[i_d, i_b] * sap_state.rigid_dofs.mass_v_diff[i_d, i_b]
         )
-        sums[VertexDofSum.ENERGY_SCALE] = sums[VertexDofSum.ENERGY]
-    if qd.static(op == VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2):
-        sums[VertexDofSum.D2_ELLA_D_ALPHA2] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.dp[i_d, i_b]
-    if qd.static(op == VertexDofOp.LINESEARCH_VELOCITY):
+        sums[VERTEX_DOF_SUM.ENERGY_SCALE] = sums[VERTEX_DOF_SUM.ENERGY]
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2):
+        sums[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2] = sap_state.rigid_dofs.x[i_d, i_b] * sap_state.rigid_dofs.dp[i_d, i_b]
+    if qd.static(op == VERTEX_DOF_OP.LINESEARCH_VELOCITY):
         v = sap_state.rigid_dofs.v_prev[i_d, i_b] + sap_state.envs.step_size[i_b] * sap_state.rigid_dofs.x[i_d, i_b]
         sap_state.rigid_dofs.v[i_d, i_b] = v
-        sums[VertexDofSum.D_ELL_D_ALPHA] = sap_state.rigid_dofs.dp[i_d, i_b] * (v - dofs_state.vel[i_d, i_b])
+        sums[VERTEX_DOF_SUM.D_ELL_D_ALPHA] = sap_state.rigid_dofs.dp[i_d, i_b] * (v - dofs_state.vel[i_d, i_b])
     return sums
 
 
@@ -4523,7 +4532,7 @@ def func_init_pcg_solve(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.PCG_INIT,
+        op=VERTEX_DOF_OP.PCG_INIT,
     )
     for i_b, i_lane in qd.ndrange(sap_state.envs.is_active.shape[0], N_LANES):
         is_active = sap_state.envs.is_pcg_active[i_b]
@@ -4560,7 +4569,7 @@ def func_pcg_residuals_per_env(
         i_b,
         0,
         sap_info.n_vertex_chunks[None],
-        qd.static(VertexDofSum.RTZ),
+        qd.static(VERTEX_DOF_SUM.RTZ),
         i_lane,
         sap_state,
         n_lanes=N_LANES,
@@ -4572,7 +4581,7 @@ def func_pcg_residuals_per_env(
                 i_b,
                 sap_info.entities_chunk_start[i_e],
                 sap_info.entities_chunk_start[i_e + 1],
-                qd.static(VertexDofSum.COARSE_RHS),
+                qd.static(VERTEX_DOF_SUM.COARSE_RHS),
                 i_lane,
                 sap_state,
                 n_lanes=N_LANES,
@@ -4587,7 +4596,7 @@ def func_pcg_residuals_per_env(
         i_b,
         sap_info.n_vertex_chunks[None],
         sap_state.vertices_dofs_partials.shape[0],
-        qd.static(VertexDofSum.RTZ),
+        qd.static(VERTEX_DOF_SUM.RTZ),
         i_lane,
         sap_state,
         n_lanes=N_LANES,
@@ -4640,7 +4649,7 @@ def func_one_pcg_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.PCG_SEARCH_DIRECTION,
+        op=VERTEX_DOF_OP.PCG_SEARCH_DIRECTION,
     )
     func_compute_constraints(
         sap_state.envs.is_pcg_active,
@@ -4658,7 +4667,7 @@ def func_one_pcg_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=ConstraintOp.MATRIX_VECTOR_PRODUCT,
+        op=CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT,
     )
     func_gather_constraints(
         sap_state.envs.is_pcg_active,
@@ -4676,7 +4685,7 @@ def func_one_pcg_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.PCG_PTAP,
+        op=VERTEX_DOF_OP.PCG_PTAP,
     )
     func_compute_vertices_dofs(
         sap_state.envs.is_pcg_active,
@@ -4693,7 +4702,7 @@ def func_one_pcg_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.PCG_PTAP,
+        op=VERTEX_DOF_OP.PCG_PTAP,
     )
     func_compute_vertices_dofs(
         sap_state.envs.is_pcg_active,
@@ -4710,7 +4719,7 @@ def func_one_pcg_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.PCG_UPDATE,
+        op=VERTEX_DOF_OP.PCG_UPDATE,
     )
     for i_b, i_lane in qd.ndrange(sap_state.envs.is_active.shape[0], N_LANES):
         is_active = sap_state.envs.is_pcg_active[i_b]
@@ -4797,7 +4806,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.LINESEARCH_INIT,
+        op=VERTEX_DOF_OP.LINESEARCH_INIT,
     )
     # The shares of the cost of the solve at the start of the line search
     if qd.static(sap_config.has_rigid):
@@ -4829,7 +4838,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.ENERGY,
+        op=VERTEX_DOF_OP.ENERGY,
     )
     if qd.static(sap_config.has_fem):
         # The elastic energy of the FEM elements of each environment, summed by chunks in a fixed order
@@ -4870,7 +4879,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=ConstraintOp.ENERGY,
+        op=CONSTRAINT_OP.ENERGY,
     )
     # The product of the Hessian of the free motion with the Newton step
     if qd.static(sap_config.has_fem):
@@ -4904,7 +4913,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=ConstraintOp.SEARCH_DIRECTION,
+        op=CONSTRAINT_OP.SEARCH_DIRECTION,
     )
     func_gather_constraints(
         sap_state.envs.is_linesearch_active,
@@ -4922,7 +4931,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2,
+        op=VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2,
     )
     func_compute_vertices_dofs(
         sap_state.envs.is_linesearch_active,
@@ -4939,7 +4948,7 @@ def func_init_exact_linesearch(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.LINESEARCH_D2_ELLA_D_ALPHA2,
+        op=VERTEX_DOF_OP.LINESEARCH_D2_ELLA_D_ALPHA2,
     )
 
 
@@ -4988,7 +4997,7 @@ def func_one_exact_linesearch_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=VertexDofOp.LINESEARCH_VELOCITY,
+        op=VERTEX_DOF_OP.LINESEARCH_VELOCITY,
     )
     func_compute_constraints(
         sap_state.envs.is_linesearch_active,
@@ -5006,7 +5015,7 @@ def func_one_exact_linesearch_iter(
         sap_config,
         constraint_handlers,
         joint_equality_handler,
-        op=ConstraintOp.LINE_DERIVATIVES,
+        op=CONSTRAINT_OP.LINE_DERIVATIVES,
     )
     for i_b in range(sap_state.envs.is_active.shape[0]):
         if not sap_state.envs.is_linesearch_active[i_b]:
@@ -5020,27 +5029,27 @@ def func_one_exact_linesearch_iter(
                 i_b,
                 0,
                 sap_state.vertices_dofs_partials.shape[0],
-                qd.static(VertexDofSum.SLOPE),
+                qd.static(VERTEX_DOF_SUM.SLOPE),
                 0,
                 sap_state,
                 n_lanes=1,
                 n_sums=3,
             )
-            sap_state.envs.m[i_b] = totals[VertexDofSum.SLOPE]
+            sap_state.envs.m[i_b] = totals[VERTEX_DOF_SUM.SLOPE]
             # The cost and the magnitude of its terms, whose round-off its changes are compared to, the cost of the
             # FEM vertices being known up to a constant (see kernel_init_sap_solve).
             energy_elastic = gs.qd_float(0.0)
             if qd.static(sap_config.has_fem):
                 for i_u in range(sap_info.n_element_chunks[None]):
                     energy_elastic = energy_elastic + sap_state.elements_partials[i_u, i_b]
-            energy_constraints = func_constraints_total_per_env(i_b, qd.static(ConstraintSum.ENERGY), sap_state)
-            energy = totals[VertexDofSum.ENERGY] + energy_elastic + energy_constraints
+            energy_constraints = func_constraints_total_per_env(i_b, qd.static(CONSTRAINT_SUM.ENERGY), sap_state)
+            energy = totals[VERTEX_DOF_SUM.ENERGY] + energy_elastic + energy_constraints
             energy_scale = (
                 func_chunks_total_per_env(
                     i_b,
                     0,
                     sap_state.vertices_dofs_partials.shape[0],
-                    qd.static(VertexDofSum.ENERGY_SCALE),
+                    qd.static(VERTEX_DOF_SUM.ENERGY_SCALE),
                     0,
                     sap_state,
                     n_lanes=1,
@@ -5058,22 +5067,22 @@ def func_one_exact_linesearch_iter(
             sap_state.envs.energy_newton_prev[i_b] = energy
             cost_tol = sap_info.linesearch_cost_atol[None] + sap_info.linesearch_cost_rtol[None] * energy_scale
             is_stagnating = energy_decrease < cost_tol
-            sap_state.envs.d2_ellA_d_alpha2[i_b] = totals[VertexDofSum.D2_ELLA_D_ALPHA2]
+            sap_state.envs.d2_ellA_d_alpha2[i_b] = totals[VERTEX_DOF_SUM.D2_ELLA_D_ALPHA2]
         d_ell_d_alpha = func_chunks_total_per_env(
             i_b,
             0,
             sap_state.vertices_dofs_partials.shape[0],
-            qd.static(VertexDofSum.D_ELL_D_ALPHA),
+            qd.static(VERTEX_DOF_SUM.D_ELL_D_ALPHA),
             0,
             sap_state,
             n_lanes=1,
             n_sums=1,
         )[0]
         sap_state.envs.d_ell_d_alpha[i_b] = d_ell_d_alpha + func_constraints_total_per_env(
-            i_b, qd.static(ConstraintSum.D_ELL_D_ALPHA), sap_state
+            i_b, qd.static(CONSTRAINT_SUM.D_ELL_D_ALPHA), sap_state
         )
         sap_state.envs.d2_ell_d_alpha2[i_b] = sap_state.envs.d2_ellA_d_alpha2[i_b] + func_constraints_total_per_env(
-            i_b, qd.static(ConstraintSum.D2_ELL_D_ALPHA2), sap_state
+            i_b, qd.static(CONSTRAINT_SUM.D2_ELL_D_ALPHA2), sap_state
         )
         if is_first_pass:
             sap_state.envs.is_linesearch_active[i_b] = sap_state.envs.d_ell_d_alpha[i_b] > 0.0
@@ -5162,8 +5171,8 @@ class DelassusRegularizationMixin:
     """The regularization of the constraints of a handler from their Delassus operator.
 
     The handler computes the Delassus operator of a constraint with `func_compute_delassus`, the kinematic chains of its
-    rigid sides in the storage the configuration picks (see ChainStorage), and sets the regularization of the constraint
-    from it with `func_regularize`.
+    rigid sides in the storage the configuration picks (see CHAIN_STORAGE), and sets the regularization of the
+    constraint from it with `func_regularize`.
     """
 
     @qd.func
@@ -5185,7 +5194,7 @@ class DelassusRegularizationMixin:
         MAX_CHAIN_DOFS = qd.static(sap_config.max_chain_dofs if self.n_rigid_sides > 0 else 1)
         # The chains of a contact of a rigid handler in shared memory take a group of lanes, one block per contact (see
         # func_link_point_delassus)
-        N_LANES = qd.static(32 if sap_config.chain_storage == ChainStorage.SHARED and self.n_rigid_sides > 0 else 1)
+        N_LANES = qd.static(32 if sap_config.chain_storage == CHAIN_STORAGE.SHARED and self.n_rigid_sides > 0 else 1)
         N_ROWS = qd.static(self.n_delassus_rows)
         if qd.static(N_LANES > 1):
             qd.loop_config(block_dim=N_LANES)
@@ -5210,7 +5219,7 @@ class DelassusRegularizationMixin:
                     sap_config=sap_config,
                     max_chain_dofs=MAX_CHAIN_DOFS,
                 )
-            elif qd.static(sap_config.chain_storage == ChainStorage.SCRATCH):
+            elif qd.static(sap_config.chain_storage == CHAIN_STORAGE.SCRATCH):
                 n_chain_dofs = sap_info.n_chain_dofs[None]
                 # FIXME: quadrants#1097 - the thread index is a raw expression until bound to a local, which costs
                 # nothing but this extra line.
@@ -5392,14 +5401,14 @@ class JointEqualityHandler(RBC):
         Return the share of a rigid dof of the impulses of the constraints of an environment, J^T gamma.
 
         Past the gradient, the impulses are the products of the Hessians of the constraints with the Jacobian of the
-        search direction (see VertexDofOp).
+        search direction (see VERTEX_DOF_OP).
         """
         n_equalities = self.joint_equalities.joint_equalities_idx.shape[0]
         Jtx = gs.qd_float(0.0)
         for i_con_ in range(n_equalities):
             i_con = i_b * n_equalities + i_con_
             x = self.joint_equalities.constraints.constraint_info.gamma[i_con]
-            if qd.static(op != VertexDofOp.GRADIENT):
+            if qd.static(op != VERTEX_DOF_OP.GRADIENT):
                 x = self.joint_equalities.constraints.constraint_info.GJp[i_con]
             if self.joint_equalities.constraints.dof_1_idx[i_con] == i_d:
                 Jtx = Jtx + x
@@ -5432,17 +5441,17 @@ class JointEqualityHandler(RBC):
     ):
         """Run an operation of the solve on a constraint, and return its share of the sums of the operation.
 
-        The shares are the cost and its first and second derivatives along the Newton step (see ConstraintOp).
+        The shares are the cost and its first and second derivatives along the Newton step (see CONSTRAINT_OP).
         """
         d_ell_d_alpha = gs.qd_float(0.0)
         d2_ell_d_alpha2 = gs.qd_float(0.0)
         energy = gs.qd_float(0.0)
-        if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
+        if qd.static(op == CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT):
             self.joint_equalities.constraints.constraint_info.GJp[i_con] = (
                 self.joint_equalities.constraints.constraint_info.G[i_con]
                 * self.func_compute_Jx(i_con, sap_state.rigid_dofs.p)
             )
-        elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
+        elif qd.static(op == CONSTRAINT_OP.SEARCH_DIRECTION):
             self.joint_equalities.constraints.constraint_info.dvc[i_con] = self.func_compute_Jx(
                 i_con, sap_state.rigid_dofs.x
             )
@@ -5451,14 +5460,14 @@ class JointEqualityHandler(RBC):
                 self.joint_equalities.constraints.constraint_info.v_hat[i_con]
                 - self.func_compute_Jx(i_con, sap_state.rigid_dofs.v)
             ) * self.joint_equalities.constraints.constraint_info.R_inv[i_con]
-            if qd.static(op == ConstraintOp.ENERGY):
+            if qd.static(op == CONSTRAINT_OP.ENERGY):
                 energy = 0.5 * y**2 * self.joint_equalities.constraints.constraint_info.R[i_con]
             else:
                 self.joint_equalities.constraints.constraint_info.gamma[i_con] = y
                 self.joint_equalities.constraints.constraint_info.G[i_con] = (
                     self.joint_equalities.constraints.constraint_info.R_inv[i_con]
                 )
-                if qd.static(op == ConstraintOp.LINE_DERIVATIVES):
+                if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
                     dvc = self.joint_equalities.constraints.constraint_info.dvc[i_con]
                     d_ell_d_alpha = -dvc * y
                     d2_ell_d_alpha2 = dvc**2 * self.joint_equalities.constraints.constraint_info.R_inv[i_con]
@@ -5717,10 +5726,10 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         """Return the force and the torque about a point that a constraint applies to the link at one of its sides.
 
         The impulse of the rows is gamma, or past the gradient the product of their Hessian with the Jacobian of the
-        search direction (see VertexDofOp).
+        search direction (see VERTEX_DOF_OP).
         """
         x = self.link_equalities.constraints.gamma[i_con]
-        if qd.static(op != VertexDofOp.GRADIENT):
+        if qd.static(op != VERTEX_DOF_OP.GRADIENT):
             x = self.link_equalities.constraints.GJp[i_con]
         f = self.link_equalities.constraints.lin_dirs[i_con].transpose() @ x
         torque = self.link_equalities.constraints.ang_dirs[i_con].transpose() @ x
@@ -5775,16 +5784,16 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
     ):
         """Run an operation of the solve on a constraint, and return its share of the sums of the operation.
 
-        The shares are the cost and its first and second derivatives along the Newton step (see ConstraintOp).
+        The shares are the cost and its first and second derivatives along the Newton step (see CONSTRAINT_OP).
         """
         d_ell_d_alpha = gs.qd_float(0.0)
         d2_ell_d_alpha2 = gs.qd_float(0.0)
         energy = gs.qd_float(0.0)
         # Each operation takes one product with the Hessian, the line search reading the one of the search direction
-        if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
+        if qd.static(op == CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT):
             Jp = self.func_compute_Jx(i_con, sap_state.rigid_dofs.p, dofs_state, links_state, links_info, sap_config)
             self.link_equalities.constraints.GJp[i_con] = self.link_equalities.constraints.G[i_con] @ Jp
-        elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
+        elif qd.static(op == CONSTRAINT_OP.SEARCH_DIRECTION):
             dvc = self.func_compute_Jx(i_con, sap_state.rigid_dofs.x, dofs_state, links_state, links_info, sap_config)
             self.link_equalities.constraints.dvc[i_con] = dvc
             self.link_equalities.constraints.G_dvc[i_con] = self.link_equalities.constraints.G[i_con] @ dvc
@@ -5792,19 +5801,19 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             vc = self.func_compute_Jx(i_con, sap_state.rigid_dofs.v, dofs_state, links_state, links_info, sap_config)
             dv_hat = self.link_equalities.constraints.v_hat[i_con] - vc
             y = self.link_equalities.constraints.G[i_con] @ dv_hat
-            if qd.static(op == ConstraintOp.ENERGY):
+            if qd.static(op == CONSTRAINT_OP.ENERGY):
                 # 0.5 y^T R y with R y = dv_hat on the range of the regularization
                 energy = 0.5 * y.dot(dv_hat)
             else:
                 self.link_equalities.constraints.gamma[i_con] = y
-                if qd.static(op == ConstraintOp.LINE_DERIVATIVES):
+                if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
                     dvc = self.link_equalities.constraints.dvc[i_con]
                     d_ell_d_alpha = -dvc.dot(y)
                     d2_ell_d_alpha2 = dvc.dot(self.link_equalities.constraints.G_dvc[i_con])
         return d_ell_d_alpha, d2_ell_d_alpha2, energy
 
 
-class ContactMode(IntEnum):
+class CONTACT_MODE(IntEnum):
     STICK = 0
     SLIDE = 1
     NO_CONTACT = 2
@@ -5900,10 +5909,10 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
         Return the impulse of a contact pair in the world frame for an operation of the solve.
 
         Past the gradient, the impulse is the product of the Hessian of the pair with the Jacobian of the search
-        direction (see VertexDofOp).
+        direction (see VERTEX_DOF_OP).
         """
         x = self.contact_pairs.contact_info.gamma[i_con]
-        if qd.static(op != VertexDofOp.GRADIENT):
+        if qd.static(op != VERTEX_DOF_OP.GRADIENT):
             x = self.contact_pairs.contact_info.GJp[i_con]
         return self.func_contact_frame(i_con) @ x
 
@@ -5958,12 +5967,12 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     ):
         """Run an operation of the solve on a contact pair, and return its share of the sums of the operation.
 
-        The shares are the cost and its first and second derivatives along the Newton step (see ConstraintOp).
+        The shares are the cost and its first and second derivatives along the Newton step (see CONSTRAINT_OP).
         """
         d_ell_d_alpha = gs.qd_float(0.0)
         d2_ell_d_alpha2 = gs.qd_float(0.0)
         energy = gs.qd_float(0.0)
-        if qd.static(op == ConstraintOp.MATRIX_VECTOR_PRODUCT):
+        if qd.static(op == CONSTRAINT_OP.MATRIX_VECTOR_PRODUCT):
             Jp = self.func_compute_Jx(
                 i_con,
                 sap_state.fem_vertices.p,
@@ -5975,7 +5984,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 sap_config,
             )
             self.contact_pairs.contact_info.GJp[i_con] = self.contact_pairs.contact_info.G[i_con] @ Jp
-        elif qd.static(op == ConstraintOp.SEARCH_DIRECTION):
+        elif qd.static(op == CONSTRAINT_OP.SEARCH_DIRECTION):
             self.contact_pairs.contact_info.dvc[i_con] = self.func_compute_Jx(
                 i_con,
                 sap_state.fem_vertices.x,
@@ -5998,12 +6007,12 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
                 sap_config,
             )
             cost, gamma, G = self.func_compute_contact_cost_gamma_G(i_con, vc, sap_info, sap_config)
-            if qd.static(op == ConstraintOp.ENERGY):
+            if qd.static(op == CONSTRAINT_OP.ENERGY):
                 energy = cost
             else:
                 self.contact_pairs.contact_info.gamma[i_con] = gamma
                 self.contact_pairs.contact_info.G[i_con] = G
-                if qd.static(op == ConstraintOp.LINE_DERIVATIVES):
+                if qd.static(op == CONSTRAINT_OP.LINE_DERIVATIVES):
                     dvc = self.contact_pairs.contact_info.dvc[i_con]
                     d_ell_d_alpha = -dvc.dot(gamma)
                     d2_ell_d_alpha2 = dvc.dot(G @ dvc)
@@ -6496,7 +6505,7 @@ class FEMSelfContactHandler(BaseContactHandler):
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_batch,
                 max_slots=self.contact_candidates.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
             if i_cand >= 0:
@@ -6580,7 +6589,7 @@ class FEMSelfContactHandler(BaseContactHandler):
                 self.contact_pairs.n_pairs,
                 self.contact_pairs.n_pairs_batch,
                 max_slots=self.contact_pairs.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACTS,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACTS,
                 errno=errno,
             )
             if i_c >= 0:
@@ -6765,7 +6774,7 @@ class FEMFloorContactHandler(FloorContactMixin, BaseContactHandler):
                 self.contact_pairs.n_pairs,
                 self.contact_pairs.n_pairs_batch,
                 max_slots=self.contact_pairs.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACTS,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACTS,
                 errno=errno,
             )
             if i_c >= 0:
@@ -6911,7 +6920,7 @@ class RigidFloorContactHandler(FloorContactMixin, RigidContactHandler):
                 self.contact_pairs.n_pairs,
                 self.contact_pairs.n_pairs_batch,
                 max_slots=self.contact_pairs.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACTS,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACTS,
                 errno=errno,
             )
             if i_c >= 0:
@@ -7053,7 +7062,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_batch,
                 max_slots=self.contact_candidates.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
             if i_cand >= 0:
@@ -7116,7 +7125,7 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_pairs.n_pairs,
                 self.contact_pairs.n_pairs_batch,
                 max_slots=self.contact_pairs.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACTS,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACTS,
                 errno=errno,
             )
             if i_c >= 0:
@@ -7404,7 +7413,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_candidates.n_candidates,
                 self.contact_candidates.n_candidates_batch,
                 max_slots=self.contact_candidates.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACT_CANDIDATES,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACT_CANDIDATES,
                 errno=errno,
             )
             if i_cand >= 0:
@@ -7478,7 +7487,7 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 self.contact_pairs.n_pairs,
                 self.contact_pairs.n_pairs_batch,
                 max_slots=self.contact_pairs.env_idx.shape[0] // n_envs,
-                code=SAPErrorCode.OVERFLOW_CONTACTS,
+                code=SAP_ERROR_CODE.OVERFLOW_CONTACTS,
                 errno=errno,
             )
             if i_c >= 0:
