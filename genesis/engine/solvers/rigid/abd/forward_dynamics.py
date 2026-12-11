@@ -2120,7 +2120,7 @@ def func_midpoint_free_link(
     delta = qd.Vector.zero(gs.qd_float, 3)
     step = gs.qd_float(1.0)
     r_norm = gs.qd_float(-1.0)
-    n_newton = 0
+    n_newton_iters = 0
     n_backtracks = 0
     for _ in range(1 if qd.static(is_backward) else 100 * 21):
         momentum = inertia @ w_try
@@ -2150,14 +2150,14 @@ def func_midpoint_free_link(
                     J = J - skew_com @ aug_vel_mat @ ((mass_inv_mat @ aug_vel_mat - identity) @ d_a_rel_d_w)
                 delta = J.inverse() @ (-r)
                 step = gs.qd_float(1.0)
-                n_newton += 1
+                n_newton_iters += 1
                 n_backtracks = 0
         else:
             step = 0.5 * step
             n_backtracks += 1
         w_try = w_mid + step * delta
         if qd.static(not is_backward):
-            if is_converged or n_newton == 100 or n_backtracks == 20:
+            if is_converged or n_newton_iters == 100 or n_backtracks == 20:
                 break
     if qd.static(is_backward):
         w_mid = w_try
