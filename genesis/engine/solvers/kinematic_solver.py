@@ -837,15 +837,16 @@ class KinematicSolver(Solver):
         if self.n_envs == 0:
             pos = pos[None]
 
-        world_pos = pos
         if relative:
             # Compose the link-frame offset onto the authored position while keeping the current orientation, then set
             # the resulting world position.
-            cur_quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
+            quat_curr = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            world_pos = pos + _offset_world_shift(offset_pos, offset_quat, cur_quat)
+            world_pos = pos + _offset_world_shift(offset_pos, offset_quat, quat_curr)
             relative = False
+        else:
+            world_pos = pos
 
         kernel_set_links_pos(
             links_idx, envs_idx, world_pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
@@ -862,24 +863,23 @@ class KinematicSolver(Solver):
             self._links_offset_quat_is_identity[idx].all() and self._links_offset_pos_is_identity[idx].all()
         ):
             relative = False
-        relative_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
+        is_relative_pos_passthrough = relative and self._links_offset_pos_is_identity[idx].all()
         quat, links_idx, envs_idx = self._sanitize_io_variables(
             quat, links_idx, self.n_links, "links_idx", envs_idx, (4,), skip_allocation=True
         )
         if self.n_envs == 0:
             quat = quat[None]
 
-        world_quat = quat
         if relative:
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            if not relative_pos_passthrough:
+            if not is_relative_pos_passthrough:
                 # The offset position rotates with the orientation, so keep the authored-frame position fixed by
                 # rewriting the world position from the current authored position and the new authored orientation.
-                cur_pos, cur_quat = self._read_data(
+                pos_curr, quat_curr = self._read_data(
                     (self.dyn_state.links.pos, self.dyn_state.links.quat), envs_idx, links_idx
                 )
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
-                authored_pos = cur_pos - _offset_world_shift(offset_pos, offset_quat, cur_quat)
+                authored_pos = pos_curr - _offset_world_shift(offset_pos, offset_quat, quat_curr)
                 world_pos = authored_pos + gu.transform_by_quat(offset_pos, quat)
                 kernel_set_links_pos(
                     links_idx, envs_idx, world_pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
@@ -887,6 +887,8 @@ class KinematicSolver(Solver):
             # Compose the offset onto the authored orientation, then set the resulting world orientation.
             world_quat = gu.transform_quat_by_quat(offset_quat, quat)
             relative = False
+        else:
+            world_quat = quat
 
         kernel_set_links_quat(
             links_idx, envs_idx, world_quat, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
@@ -895,9 +897,9 @@ class KinematicSolver(Solver):
     @mutates
     def set_qpos(self, qpos, qs_idx=None, envs_idx=None):
         if gs.use_zerocopy:
-            data = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
+            qpos_t = qd_to_torch(self.rigid_info.qpos, transpose=True, copy=False)
             mask = (0, *indices_to_mask(qs_idx)) if self.n_envs == 0 else indices_to_mask(envs_idx, qs_idx)
-            assign_indexed_tensor(data, mask, qpos)
+            assign_indexed_tensor(qpos_t, mask, qpos)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
@@ -987,49 +989,53 @@ class KinematicSolver(Solver):
             _, links_idx, envs_idx = self._sanitize_io_variables(
                 None, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True
             )
-        pos = self._read_data(self.dyn_state.links.pos, envs_idx, links_idx, copy=copy)
-        tensor = pos
+        world_pos = self._read_data(self.dyn_state.links.pos, envs_idx, links_idx, copy=copy)
         if relative and not self._links_offset_pos_is_identity[idx].all():
-            quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
+            world_quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
-        return tensor[0] if self.n_envs == 0 else tensor
+            pos = world_pos - _offset_world_shift(offset_pos, offset_quat, world_quat)
+        else:
+            pos = world_pos
+        return pos[0] if self.n_envs == 0 else pos
 
     def get_links_quat(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx, copy=copy)
+        world_quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx, copy=copy)
         idx = links_idx if isinstance(links_idx, int) else slice(None)
-        tensor = quat
         if relative and not self._links_offset_quat_is_identity[idx].all():
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
-        return tensor[0] if self.n_envs == 0 else tensor
+            quat = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), world_quat)
+        else:
+            quat = world_quat
+        return quat[0] if self.n_envs == 0 else quat
 
     def get_joints_anchor_pos(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = qd_to_torch(self.dyn_state.joints.xanchor, envs_idx, joints_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        xanchor = qd_to_torch(self.dyn_state.joints.xanchor, envs_idx, joints_idx, transpose=True, copy=copy)
+        return xanchor[0] if self.n_envs == 0 else xanchor
 
     def get_joints_anchor_axis(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = qd_to_torch(self.dyn_state.joints.xaxis, envs_idx, joints_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        xaxis = qd_to_torch(self.dyn_state.joints.xaxis, envs_idx, joints_idx, transpose=True, copy=copy)
+        return xaxis[0] if self.n_envs == 0 else xaxis
 
     def get_vgeoms_pos(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        pos = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=False, copy=copy)
-        tensor = pos
+        world_pos = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=False, copy=copy)
         if relative and self._vgeoms_offset_pos is not None:
-            quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=None)
+            world_quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=None)
             offset_pos = self._vgeoms_offset_pos if vgeoms_idx is None else self._vgeoms_offset_pos[vgeoms_idx]
             offset_quat = self._vgeoms_offset_quat if vgeoms_idx is None else self._vgeoms_offset_quat[vgeoms_idx]
-            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
-        return tensor[0] if self.n_envs == 0 else tensor
+            pos = world_pos - _offset_world_shift(offset_pos, offset_quat, world_quat)
+        else:
+            pos = world_pos
+        return pos[0] if self.n_envs == 0 else pos
 
     def get_vgeoms_quat(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=copy)
-        tensor = quat
+        world_quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=copy)
         if relative and self._vgeoms_offset_quat is not None:
             offset_quat = self._vgeoms_offset_quat if vgeoms_idx is None else self._vgeoms_offset_quat[vgeoms_idx]
-            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
-        return tensor[0] if self.n_envs == 0 else tensor
+            quat = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), world_quat)
+        else:
+            quat = world_quat
+        return quat[0] if self.n_envs == 0 else quat
 
     def get_links_vel(self, links_idx=None, envs_idx=None, *, relative=False):
         idx = links_idx if isinstance(links_idx, int) else slice(None)
@@ -1042,14 +1048,15 @@ class KinematicSolver(Solver):
                 (links_state.cd_vel, links_state.cd_ang, links_state.pos, links_state.root_COM), envs_idx, links_idx
             )
             cpos = pos - root_COM
-            delta = cpos
             if is_relative:
                 quat = self._read_data(links_state.quat, envs_idx, links_idx)
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
                 offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                delta = cpos - _offset_world_shift(offset_pos, offset_quat, quat)
-            tensor = cd_vel + cd_ang.cross(delta, dim=-1)
-            return tensor[0] if self.n_envs == 0 else tensor
+                lever_arm = cpos - _offset_world_shift(offset_pos, offset_quat, quat)
+            else:
+                lever_arm = cpos
+            vel = cd_vel + cd_ang.cross(lever_arm, dim=-1)
+            return vel[0] if self.n_envs == 0 else vel
 
         links_vel, links_idx, envs_idx = self._sanitize_io_variables(
             None, links_idx, self.n_links, "links_idx", envs_idx, (3,)
@@ -1070,29 +1077,29 @@ class KinematicSolver(Solver):
         return links_vel
 
     def get_links_ang(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = self._read_data(self.dyn_state.links.cd_ang, envs_idx, links_idx, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        ang = self._read_data(self.dyn_state.links.cd_ang, envs_idx, links_idx, copy=copy)
+        return ang[0] if self.n_envs == 0 else ang
 
     def get_qpos(self, qs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = self._read_data(self.qpos, envs_idx, qs_idx, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        qpos = self._read_data(self.qpos, envs_idx, qs_idx, copy=copy)
+        return qpos[0] if self.n_envs == 0 else qpos
 
     def get_dofs_velocity(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
-        tensor = self._read_data(self.dyn_state.dofs.vel, envs_idx, dofs_idx, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        vel = self._read_data(self.dyn_state.dofs.vel, envs_idx, dofs_idx, copy=copy)
+        return vel[0] if self.n_envs == 0 else vel
 
     def get_dofs_position(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
         """Read current DOF positions."""
-        tensor = self._read_data(self.dyn_state.dofs.pos, envs_idx, dofs_idx, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        pos = self._read_data(self.dyn_state.dofs.pos, envs_idx, dofs_idx, copy=copy)
+        return pos[0] if self.n_envs == 0 else pos
 
     def get_dofs_limit(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
         if not self._options.batch_dofs_info and envs_idx is not None:
             gs.raise_exception("`envs_idx` cannot be specified for non-batched dofs info.")
-        tensor = qd_to_torch(self.dyn_info.dofs.limit, envs_idx, dofs_idx, transpose=True, copy=copy)
+        limit = qd_to_torch(self.dyn_info.dofs.limit, envs_idx, dofs_idx, transpose=True, copy=copy)
         if self.n_envs == 0 and self._options.batch_dofs_info:
-            tensor = tensor[0]
-        return tensor[..., 0], tensor[..., 1]
+            limit = limit[0]
+        return limit[..., 0], limit[..., 1]
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- Jacobian & IK ------------------------------------

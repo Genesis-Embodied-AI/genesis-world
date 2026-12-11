@@ -1320,7 +1320,7 @@ def kernel_mpm_grid_update(
 
             # External force fields, each one integrated on its own
             for i_ff in qd.static(range(len(force_fields.fields))):
-                acc = force_fields.fields[i_ff].get_acc(pos, vel_mpm, sim_state.t[i_b], -1)
+                acc = force_fields.fields[i_ff].func_get_acc(pos, vel_mpm, sim_state.t[i_b], -1)
                 vel_mpm += acc * mpm_info.substep_dt[None]
 
             #################### MPM <-> Rigid ####################
@@ -1605,7 +1605,7 @@ def func_pbd_collide_with_rigid_geom(
     particle_radius = pbd_info.particle_size[None] / 2
     if signed_dist < particle_radius:
         pos_new = pos_world + contact_normal * (particle_radius - signed_dist)
-        vel_new = (pos_new - pbd_state.particles_reordered.ipos[i_p_, i_b]) / pbd_info.substep_dt[None]
+        vel_new = (pos_new - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
 
         dmv = mass * (vel_new - vel)
         force = -dmv / rigid_info.substep_dt[None]

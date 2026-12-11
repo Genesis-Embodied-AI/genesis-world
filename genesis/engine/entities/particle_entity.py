@@ -269,9 +269,10 @@ class ParticleEntity(Entity):
         """
         # A value without one entry per particle places the center of mass, each particle keeping its initial offset
         shape = np.shape(value)
-        particles_pos = value
         if len(shape) == 1 or (len(shape) == 2 and shape[0] != self._n_particles):
             particles_pos = self._init_particles_offset + broadcast_tensor(value, gs.tc_float, (*shape[:-1], 1, 3))
+        else:
+            particles_pos = value
         self.set_particles_pos(particles_pos, envs_idx=envs_idx)
 
     @gs.assert_built

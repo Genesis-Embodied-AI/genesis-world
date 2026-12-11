@@ -901,7 +901,7 @@ def kernel_compute_non_pressure_forces(
             for i in qd.static(range(3)):
                 ret.acc[i] = qd_block_sum(ret.acc[i], sph_config.log2_n_neighbor_lanes)
         if is_active and i_lane == 0:
-            sph_state.particles_reordered.acc[i_p_, i_b] = force_fields.add_acc(
+            sph_state.particles_reordered.acc[i_p_, i_b] = force_fields.func_add_acc(
                 sph_info.gravity[i_b] + ret.acc,
                 sph_state.particles_reordered.pos[i_p_, i_b],
                 sph_state.particles_reordered.vel[i_p_, i_b],

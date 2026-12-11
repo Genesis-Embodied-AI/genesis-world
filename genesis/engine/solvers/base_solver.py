@@ -551,8 +551,8 @@ class GravityMixin(BuildableMixin):
         """
         if self._gravity is None:
             gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
-        tensor = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+        gravity = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
+        return gravity[0] if self.n_envs == 0 else gravity
 
 
 class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
@@ -701,8 +701,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        envs_idx = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=envs_idx, run_refresh=run_refresh)
+        full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        self.changelog = ChangeLog(self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh)
         self.build_errno(self.n_envs_)
         if self._requires_grad:
             self._error_reports = {
@@ -936,12 +936,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
+def kernel_set_gravity(values: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
     # The qd.Tensor annotation accepts both forms the buffer is allocated in: a field, for a solver whose kernels
     # reach gravity through the solver itself, and an ndarray for every other one (see _build_gravity).
     for i_b_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_b_]
         for i in qd.static(range(3)):
-            gravity[envs_idx[i_b_]][i] = tensor[i_b_, i]
+            gravity[i_b][i] = values[i_b_, i]
 
 
 # The accessors of a solver tell a vector from a scalar by 'is_tensor', a compile-time query of the element type of the
@@ -950,7 +951,10 @@ def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(),
 
 @qd.kernel(fastcache=True)
 def kernel_set_values(
-    items_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor
+    items_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    values: qd.types.ndarray(),
+    items_values: qd.Tensor,
 ):
     """Set a 3D vector or a scalar of some items of a solver, such as the velocity of its particles or vertices."""
     for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
@@ -968,7 +972,10 @@ def kernel_set_values(
 
 @qd.kernel(fastcache=True)
 def kernel_get_values(
-    items_idx: qd.types.ndarray(), envs_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor
+    items_idx: qd.types.ndarray(),
+    envs_idx: qd.types.ndarray(),
+    values: qd.types.ndarray(),
+    items_values: qd.Tensor,
 ):
     """Get a 3D vector or a scalar of some items of a solver (see 'kernel_set_values')."""
     for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):

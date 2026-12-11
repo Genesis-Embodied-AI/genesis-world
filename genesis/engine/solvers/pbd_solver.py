@@ -54,13 +54,13 @@ class PBDParticles(ParticlesState):
     """
     Runtime state of the position-based dynamics (PBD) particles, one value per particle and environment.
 
-    `ipos` is the position at the start of the substep, `dpos` the correction of the position a constraint projection
-    accumulates, and `lam` the Lagrange multiplier of the density constraint. A particle that is not free takes no
+    `pos_prev` is the position at the start of the substep, `dpos` the correction of the position a constraint
+    projection accumulates, and `lam` the Lagrange multiplier of the density constraint. A particle that is not free takes no
     correction, and follows what the user or a rigid link imposes.
     """
 
     # The positions the substep starts from, which it moves afterward
-    ipos: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
+    pos_prev: qd.Tensor = field((float, 3), kind=DataKind.SCRATCH)
     dpos: qd.Tensor = field((float, 3))
     lam: qd.Tensor = field(float)
     is_free: qd.Tensor = field(bool, change=StateChange.DYNAMICS)
@@ -136,8 +136,8 @@ class PBDInfo(Data, kind=DataKind.CONSTANT):
     Model parameters of the position-based dynamics (PBD) solver.
 
     The smoothing kernels of the density and viscosity constraints take the distances between particles divided by
-    `dist_scale`, which gives them a support radius of one, and `poly6_coef` and `spiky_coef` normalize them.
-    `lambda_eps` regularizes the Lagrange multiplier of the density constraint, and `s_corr_delta_q` and `s_corr_k`
+    `dist_scale`, which gives them a support radius of one, and `POLY6_COEF` and `SPIKY_COEF` normalize them.
+    `LAM_EPS` regularizes the Lagrange multiplier of the density constraint, and `S_CORR_DELTA_Q` and `S_CORR_K`
     shape its artificial pressure.
     """
 
@@ -151,11 +151,11 @@ class PBDInfo(Data, kind=DataKind.CONSTANT):
     substep_dt_sq: qd.Tensor = field(float, shape=())
     particle_size: qd.Tensor = field(float, shape=())
     dist_scale: qd.Tensor = field(float, shape=())
-    poly6_coef: qd.Tensor = field(float, shape=())
-    spiky_coef: qd.Tensor = field(float, shape=())
-    lambda_eps: qd.Tensor = field(float, shape=())
-    s_corr_delta_q: qd.Tensor = field(float, shape=())
-    s_corr_k: qd.Tensor = field(float, shape=())
+    POLY6_COEF: qd.Tensor = field(float, shape=())
+    SPIKY_COEF: qd.Tensor = field(float, shape=())
+    LAM_EPS: qd.Tensor = field(float, shape=())
+    S_CORR_DELTA_Q: qd.Tensor = field(float, shape=())
+    S_CORR_K: qd.Tensor = field(float, shape=())
     EPS: qd.Tensor = field(float, shape=())
 
 
@@ -234,11 +234,11 @@ class PBDSolver(ParticleSolver):
                 substep_dt_sq=self.substep_dt**2,
                 particle_size=self._particle_size,
                 dist_scale=self.particle_radius / 0.4,
-                poly6_coef=315.0 / (64 * math.pi),
-                spiky_coef=-45.0 / math.pi,
-                lambda_eps=100.0,
-                s_corr_delta_q=0.3,
-                s_corr_k=0.0001,
+                POLY6_COEF=315.0 / (64 * math.pi),
+                SPIKY_COEF=-45.0 / math.pi,
+                LAM_EPS=100.0,
+                S_CORR_DELTA_Q=0.3,
+                S_CORR_K=0.0001,
                 EPS=gs.EPS,
             )
         self.pbd_info = PBDInfo(
@@ -538,19 +538,19 @@ def func_poly6(dist: float, pbd_info: PBDInfo):
     result = gs.qd_float(0.0)
     if 0 < dist < 1.0:
         falloff = (1.0 - dist * dist) * (1.0 - dist * dist) * (1.0 - dist * dist)
-        result = pbd_info.poly6_coef[None] * falloff
+        result = pbd_info.POLY6_COEF[None] * falloff
     return result
 
 
 @qd.func
-def func_spiky(offset: qd.types.vector(3), pbd_info: PBDInfo):
+def func_spiky_grad(offset: qd.types.vector(3), pbd_info: PBDInfo):
     """Return the gradient of the spiky smoothing kernel at a vector (see PBDInfo)."""
     result = qd.Vector.zero(gs.qd_float, 3)
     dist_scale = pbd_info.dist_scale[None]
     dist = offset.norm() / dist_scale
     if 0 < dist < 1.0:
         falloff = (1.0 - dist) * (1.0 - dist)
-        result = (pbd_info.spiky_coef[None] * falloff / dist) * offset / dist_scale
+        result = (pbd_info.SPIKY_COEF[None] * falloff / dist) * offset / dist_scale
     return result
 
 
@@ -562,7 +562,7 @@ def func_s_corr(offset: qd.types.vector(3), poly6_ref: float, pbd_info: PBDInfo)
     `poly6_ref` is the poly6 smoothing kernel at the reference distance of the artificial pressure (see PBDInfo).
     """
     ratio = func_poly6(offset.norm() / pbd_info.dist_scale[None], pbd_info) / poly6_ref
-    return -1.0 * pbd_info.s_corr_k[None] * ratio * ratio * ratio * ratio
+    return -1.0 * pbd_info.S_CORR_K[None] * ratio * ratio * ratio * ratio
 
 
 @qd.func
@@ -582,12 +582,12 @@ def kernel_apply_external_force(
     The particles that are not free still move by their velocity, which carries those attached to a rigid link.
     """
     dt = pbd_info.substep_dt[None]
-    for i_p, i_b in qd.ndrange(*pbd_state.particles.pos.shape, axes=qd.static(eoa(pbd_state.particles.ipos))):
-        pbd_state.particles.ipos[i_p, i_b] = pbd_state.particles.pos[i_p, i_b]
+    for i_p, i_b in qd.ndrange(*pbd_state.particles.pos.shape, axes=qd.static(eoa(pbd_state.particles.pos_prev))):
+        pbd_state.particles.pos_prev[i_p, i_b] = pbd_state.particles.pos[i_p, i_b]
         if pbd_state.particles.is_free[i_p, i_b]:
             vel = pbd_state.particles.vel[i_p, i_b] + pbd_info.gravity[i_b] * dt
             pos = pbd_state.particles.pos[i_p, i_b]
-            acc = force_fields.add_acc(
+            acc = force_fields.func_add_acc(
                 acc=qd.Vector.zero(gs.qd_float, 3), pos=pos, vel=vel, t=sim_state.t[i_b], i_p=i_p
             )
             vel = vel + acc * dt
@@ -607,13 +607,14 @@ def kernel_solve_stretch(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
             pbd_state.particles.pos.shape[1],
             axes=qd.static(eoa(pbd_state.particles.pos)),
         ):
+            EPS = pbd_info.EPS[None]
             i_p1, i_p2 = pbd_info.edges.particles_idx[i_edge]
             w1 = pbd_state.particles.is_free[i_p1, i_b] / pbd_info.particles.mass[i_p1]
             w2 = pbd_state.particles.is_free[i_p2, i_b] / pbd_info.particles.mass[i_p2]
-            n = pbd_state.particles.pos[i_p1, i_b] - pbd_state.particles.pos[i_p2, i_b]
-            C = n.norm() - pbd_info.edges.len0[i_edge]
+            offset_12 = pbd_state.particles.pos[i_p1, i_b] - pbd_state.particles.pos[i_p2, i_b]
+            C = offset_12.norm() - pbd_info.edges.len0[i_edge]
             alpha = pbd_info.edges.stretch_compliance[i_edge] / pbd_info.substep_dt_sq[None]
-            dp = -C / (w1 + w2 + alpha) * n / n.norm(pbd_info.EPS[None]) * pbd_info.edges.stretch_relaxation[i_edge]
+            dp = -C / (w1 + w2 + alpha) * offset_12 / offset_12.norm(EPS) * pbd_info.edges.stretch_relaxation[i_edge]
             qd.atomic_add(pbd_state.particles.dpos[i_p1, i_b], dp * w1)
             qd.atomic_add(pbd_state.particles.dpos[i_p2, i_b], -dp * w2)
         func_apply_topology_dpos(pbd_state, pbd_info)
@@ -657,14 +658,14 @@ def kernel_solve_bending(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                     - (p4.cross(n1) + n2.cross(p4) * cos_angle) / n2_norm
                 )
                 q1 = -q2 - q3 - q4
-                sum_wq = w[0] * q1.norm_sqr() + w[1] * q2.norm_sqr() + w[2] * q3.norm_sqr() + w[3] * q4.norm_sqr()
+                sum_wq_sq = w[0] * q1.norm_sqr() + w[1] * q2.norm_sqr() + w[2] * q3.norm_sqr() + w[3] * q4.norm_sqr()
                 C = qd.acos(cos_angle) - qd.acos(-1.0)
 
                 alpha = pbd_info.inner_edges.bending_compliance[i_inner_edge] / pbd_info.substep_dt_sq[None]
                 dlam = (
                     -qd.sqrt(1 - cos_angle**2)
                     * C
-                    / (sum_wq + alpha)
+                    / (sum_wq_sq + alpha)
                     * pbd_info.inner_edges.bending_relaxation[i_inner_edge]
                 )
 
@@ -697,7 +698,7 @@ def kernel_solve_volume(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.t
                     (p2 - p1).cross(p3 - p1) / 6.0,
                 ]
             )
-            w = qd.Vector(
+            wq_sq = qd.Vector(
                 [
                     pbd_state.particles.is_free[particles_idx[i_p_], i_b]
                     / pbd_info.particles.mass[particles_idx[i_p_]]
@@ -705,12 +706,12 @@ def kernel_solve_volume(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.t
                     for i_p_ in qd.static(range(4))
                 ]
             )
-            if w.sum() > 0.0:
+            if wq_sq.sum() > 0.0:
                 C = gu.qd_tet_vol(p1, p2, p3, p4) - pbd_info.elems.vol0[i_el]
                 alpha = pbd_info.elems.volume_compliance[i_el] / pbd_info.substep_dt_sq[None]
-                dlam = -C / (w.sum() + alpha) * pbd_info.elems.volume_relaxation[i_el]
+                dlam = -C / (wq_sq.sum() + alpha) * pbd_info.elems.volume_relaxation[i_el]
                 for i_p_ in qd.static(range(4)):
-                    qd.atomic_add(pbd_state.particles.dpos[particles_idx[i_p_], i_b], dlam * w[i_p_] * qs[:, i_p_])
+                    qd.atomic_add(pbd_state.particles.dpos[particles_idx[i_p_], i_b], dlam * wq_sq[i_p_] * qs[:, i_p_])
         func_apply_topology_dpos(pbd_state, pbd_info)
 
 
@@ -730,7 +731,7 @@ def func_copy_particle(i_p_src: int, i_p_dst: int, i_b: int, particles_src: PBDP
     """Copy the state of a particle onto a slot of the same environment, its activity aside."""
     particles_dst.pos[i_p_dst, i_b] = particles_src.pos[i_p_src, i_b]
     particles_dst.vel[i_p_dst, i_b] = particles_src.vel[i_p_src, i_b]
-    particles_dst.ipos[i_p_dst, i_b] = particles_src.ipos[i_p_src, i_b]
+    particles_dst.pos_prev[i_p_dst, i_b] = particles_src.pos_prev[i_p_src, i_b]
     particles_dst.dpos[i_p_dst, i_b] = particles_src.dpos[i_p_src, i_b]
     particles_dst.lam[i_p_dst, i_b] = particles_src.lam[i_p_src, i_b]
     particles_dst.is_free[i_p_dst, i_b] = particles_src.is_free[i_p_src, i_b]
@@ -768,31 +769,31 @@ def func_solve_collision(i_p_: int, j_p_: int, i_b: int, pbd_state: PBDState, pb
     """Accumulate the correction of a sorted particle colliding with another one, friction included."""
     i_p = pbd_state.hash_grid.particles_idx[i_p_, i_b]
     j_p = pbd_state.hash_grid.particles_idx[j_p_, i_b]
-    eps = pbd_info.EPS[None]
+    EPS = pbd_info.EPS[None]
     offset_ij = pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.pos[j_p_, i_b]
-    dist_curr = offset_ij.norm(eps)
-    dist0 = (pbd_info.particles.pos0[i_p] - pbd_info.particles.pos0[j_p]).norm(eps)
+    dist = offset_ij.norm(EPS)
+    dist0 = (pbd_info.particles.pos0[i_p] - pbd_info.particles.pos0[j_p]).norm(EPS)
     # The particles touch at twice their radius
-    target_dist = pbd_info.particle_size[None]
-    if dist_curr < target_dist and dist0 > target_dist:
+    dist_ref = pbd_info.particle_size[None]
+    if dist < dist_ref and dist0 > dist_ref:
         w_i = pbd_state.particles_reordered.is_free[i_p_, i_b] / pbd_info.particles.mass[i_p]
         w_j = pbd_state.particles_reordered.is_free[j_p_, i_b] / pbd_info.particles.mass[j_p]
-        n = offset_ij / dist_curr
-        dpos = pbd_state.particles_reordered.dpos[i_p_, i_b] + w_i / (w_i + w_j) * (target_dist - dist_curr) * n
+        n = offset_ij / dist
+        dpos_i = pbd_state.particles_reordered.dpos[i_p_, i_b] + w_i / (w_i + w_j) * (dist_ref - dist) * n
 
         # Friction of unified particle physics, from the tangential displacements of the particles over the substep
-        dpos_rel = (pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.ipos[i_p_, i_b]) - (
-            pbd_state.particles_reordered.pos[j_p_, i_b] - pbd_state.particles_reordered.ipos[j_p_, i_b]
-        )
-        dpos_tan = -(dpos_rel - n * n.dot(dpos_rel))
-        depth = target_dist - dist_curr
+        pos_delta_i = pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.pos_prev[i_p_, i_b]
+        pos_delta_j = pbd_state.particles_reordered.pos[j_p_, i_b] - pbd_state.particles_reordered.pos_prev[j_p_, i_b]
+        pos_delta_ij = pos_delta_i - pos_delta_j
+        dpos_tan = -(pos_delta_ij - n * n.dot(pos_delta_ij))
+        depth = dist_ref - dist
         mu_s = qd.max(pbd_info.particles.mu_s[i_p], pbd_info.particles.mu_s[j_p])
         mu_k = qd.max(pbd_info.particles.mu_k[i_p], pbd_info.particles.mu_k[j_p])
         if dpos_tan.norm() < mu_s * depth:
-            dpos = dpos + w_i / (w_i + w_j) * dpos_tan
+            dpos_i = dpos_i + w_i / (w_i + w_j) * dpos_tan
         else:
-            dpos = dpos + w_i / (w_i + w_j) * dpos_tan * qd.min(1.0, mu_k * depth / dpos_tan.norm(eps))
-        pbd_state.particles_reordered.dpos[i_p_, i_b] = dpos
+            dpos_i = dpos_i + w_i / (w_i + w_j) * dpos_tan * qd.min(1.0, mu_k * depth / dpos_tan.norm(EPS))
+        pbd_state.particles_reordered.dpos[i_p_, i_b] = dpos_i
 
 
 @qd.kernel(fastcache=True)
@@ -867,12 +868,12 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 and pbd_info.particles.material_type[i_p] == PBDSolver.MATERIAL.LIQUID
             ):
                 pos_i = pbd_state.particles_reordered.pos[i_p_, i_b]
-                rho0 = pbd_info.particles.rho0[i_p]
+                rho0_i = pbd_info.particles.rho0[i_p]
                 dist_scale = pbd_info.dist_scale[None]
                 base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
-                lower_sum = gs.qd_float(0.0)
-                rho = gs.qd_float(0.0)
-                spiky_i = qd.Vector.zero(gs.qd_float, 3)
+                sum_q_sq = gs.qd_float(0.0)
+                rho_i = gs.qd_float(0.0)
+                q_i = qd.Vector.zero(gs.qd_float, 3)
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
@@ -880,13 +881,13 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                     for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
                         j_p = pbd_state.hash_grid.particles_idx[j_p_, i_b]
                         offset_ij = pos_i - pbd_state.particles_reordered.pos[j_p_, i_b]
-                        rho += func_poly6(offset_ij.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_p]
-                        grad_j = func_spiky(offset_ij, pbd_info) / rho0
-                        spiky_i += grad_j
-                        lower_sum += grad_j.dot(grad_j)
-                C = (rho / rho0) - 1.0
-                lower_sum += spiky_i.dot(spiky_i)
-                pbd_state.particles_reordered.lam[i_p_, i_b] = -1.0 * (C / (lower_sum + pbd_info.lambda_eps[None]))
+                        rho_i += func_poly6(offset_ij.norm() / dist_scale, pbd_info) * pbd_info.particles.mass[j_p]
+                        q_j = func_spiky_grad(offset_ij, pbd_info) / rho0_i
+                        q_i += q_j
+                        sum_q_sq += q_j.dot(q_j)
+                C = (rho_i / rho0_i) - 1.0
+                sum_q_sq += q_i.dot(q_i)
+                pbd_state.particles_reordered.lam[i_p_, i_b] = -1.0 * (C / (sum_q_sq + pbd_info.LAM_EPS[None]))
 
         for i_p_, i_b in qd.ndrange(
             *pbd_state.particles_reordered.pos.shape, axes=qd.static(eoa(pbd_state.particles_reordered.pos))
@@ -899,12 +900,12 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                 # What the particle contributes to the correction it takes from each neighbor, read once for all of them
                 pos_i = pbd_state.particles_reordered.pos[i_p_, i_b]
                 lam_i = pbd_state.particles_reordered.lam[i_p_, i_b]
-                rho0 = pbd_info.particles.rho0[i_p]
+                rho0_i = pbd_info.particles.rho0[i_p]
                 dist_scale = pbd_info.dist_scale[None]
-                density_relaxation = pbd_info.particles.density_relaxation[i_p]
-                poly6_ref = func_poly6(pbd_info.s_corr_delta_q[None], pbd_info)
+                relaxation_i = pbd_info.particles.density_relaxation[i_p]
+                poly6_ref = func_poly6(pbd_info.S_CORR_DELTA_Q[None], pbd_info)
                 base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
-                dpos = pbd_state.particles_reordered.dpos[i_p_, i_b]
+                dpos_i = pbd_state.particles_reordered.dpos[i_p_, i_b]
                 n_cells = func_hash_n_cells(3, pbd_state.hash_grid)
                 for offset in qd.grouped(qd.ndrange(n_cells[0], n_cells[1], n_cells[2])):
                     i_s = func_hash_cell_to_slot(base + offset, pbd_state.hash_grid)
@@ -917,11 +918,11 @@ def kernel_solve_density(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: qd.
                                 + pbd_state.particles_reordered.lam[j_p_, i_b]
                                 + func_s_corr(offset_ij, poly6_ref, pbd_info)
                             )
-                            dpos = (
-                                dpos
-                                + lam_sum * func_spiky(offset_ij, pbd_info) / rho0 * dist_scale * density_relaxation
+                            dpos_i = (
+                                dpos_i
+                                + lam_sum * func_spiky_grad(offset_ij, pbd_info) / rho0_i * dist_scale * relaxation_i
                             )
-                pbd_state.particles_reordered.dpos[i_p_, i_b] = dpos
+                pbd_state.particles_reordered.dpos[i_p_, i_b] = dpos_i
 
         func_apply_liquid_dpos(pbd_state, pbd_info)
 
@@ -940,7 +941,7 @@ def kernel_solve_viscosity(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: q
             ):
                 # The displacement of the particle over the substep, read once for all its neighbors
                 pos_i = pbd_state.particles_reordered.pos[i_p_, i_b]
-                dpos_i = pos_i - pbd_state.particles_reordered.ipos[i_p_, i_b]
+                pos_delta_i = pos_i - pbd_state.particles_reordered.pos_prev[i_p_, i_b]
                 dist_scale = pbd_info.dist_scale[None]
                 base = func_hash_wrap_cell(func_hash_pos_to_grid(pos_i, pbd_state.hash_grid) - 1, pbd_state.hash_grid)
                 xsph_sum = qd.Vector.zero(gs.qd_float, 3)
@@ -950,8 +951,8 @@ def kernel_solve_viscosity(pbd_state: PBDState, pbd_info: PBDInfo, pbd_config: q
                     j_p_start = pbd_state.hash_grid.slot_start[i_s, i_b]
                     for j_p_ in range(j_p_start, pbd_state.hash_grid.slot_size[i_s, i_b] + j_p_start):
                         pos_j = pbd_state.particles_reordered.pos[j_p_, i_b]
-                        dpos_ji = (pos_j - pbd_state.particles_reordered.ipos[j_p_, i_b]) - dpos_i
-                        xsph_sum += func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * dpos_ji
+                        pos_delta_ji = (pos_j - pbd_state.particles_reordered.pos_prev[j_p_, i_b]) - pos_delta_i
+                        xsph_sum += func_poly6((pos_i - pos_j).norm() / dist_scale, pbd_info) * pos_delta_ji
                 pbd_state.particles_reordered.dpos[i_p_, i_b] = (
                     pbd_state.particles_reordered.dpos[i_p_, i_b]
                     + xsph_sum * pbd_info.particles.viscosity_relaxation[i_p]
@@ -983,7 +984,7 @@ def kernel_compute_velocity(pbd_state: PBDState, pbd_info: PBDInfo):
     ):
         if pbd_state.particles_reordered.is_active[i_p_, i_b]:
             pbd_state.particles_reordered.vel[i_p_, i_b] = (
-                pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.ipos[i_p_, i_b]
+                pbd_state.particles_reordered.pos[i_p_, i_b] - pbd_state.particles_reordered.pos_prev[i_p_, i_b]
             ) / pbd_info.substep_dt[None]
 
 
@@ -1004,13 +1005,15 @@ def kernel_add_particles(
     air_resistance: float,
     density_relaxation: float,
     viscosity_relaxation: float,
-    particles: qd.types.ndarray(),
+    particles_pos: qd.types.ndarray(),
     pbd_state: PBDState,
     pbd_info: PBDInfo,
 ):
-    for i_p_ in range(particles.shape[0]):
+    for i_p_ in range(particles_pos.shape[0]):
         i_p = i_p_ + i_p_start
-        pbd_info.particles.pos0[i_p] = qd.Vector([particles[i_p_, 0], particles[i_p_, 1], particles[i_p_, 2]])
+        pbd_info.particles.pos0[i_p] = qd.Vector(
+            [particles_pos[i_p_, 0], particles_pos[i_p_, 1], particles_pos[i_p_, 2]]
+        )
         pbd_info.particles.material_type[i_p] = material_type
         pbd_info.particles.mass[i_p] = mass
         pbd_info.particles.rho0[i_p] = rho0
@@ -1021,10 +1024,12 @@ def kernel_add_particles(
         pbd_info.particles.viscosity_relaxation[i_p] = viscosity_relaxation
 
     for i_p_, i_b in qd.ndrange(
-        particles.shape[0], pbd_state.particles.pos.shape[1], axes=qd.static(eoa(pbd_state.particles.pos))
+        particles_pos.shape[0], pbd_state.particles.pos.shape[1], axes=qd.static(eoa(pbd_state.particles.pos))
     ):
         i_p = i_p_ + i_p_start
-        pbd_state.particles.pos[i_p, i_b] = qd.Vector([particles[i_p_, 0], particles[i_p_, 1], particles[i_p_, 2]])
+        pbd_state.particles.pos[i_p, i_b] = qd.Vector(
+            [particles_pos[i_p_, 0], particles_pos[i_p_, 1], particles_pos[i_p_, 2]]
+        )
         pbd_state.particles.vel[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
         pbd_state.particles.dpos[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
         pbd_state.particles.is_free[i_p, i_b] = True
