@@ -1386,9 +1386,9 @@ def func_contact_support_hull(
     eps: float,
     sort_positions: bool,
 ):
-    """Find the support polygon of a bucket of coplanar contacts, as the vertices of their convex hull in the plane.
+    """Find the support polygon of a patch of coplanar contacts, as the vertices of their convex hull in the plane.
 
-    The contacts of the bucket, identified by their bucket-logical indices in [i_c_start, i_c_end), are projected
+    The contacts of the patch, identified by their bucket-logical indices in [i_c_start, i_c_end), are projected
     beforehand on the plane, with their coordinates in 'contact_sort_key' and 'contact_proj_v'. They are sorted
     lexicographically in 'contact_lex_idx' (see func_contact_heapsort), unless 'sort_positions' is unset because the
     caller sorted them already, and Andrew's monotone chain keeps the vertices of their exact convex hull. A single pass
@@ -1398,8 +1398,8 @@ def func_contact_support_hull(
     chain itself would drop a corner in place of a point of the edge. Every step is linear in the number of contacts
     but the sort, which is linearithmic.
 
-    'rounding' is the length within which points of the bucket count as lying on one line, relative to the size of the
-    bucket so that the outcome does not depend on where it stands. 'eps' bounds the relative rounding error of the float
+    'rounding' is the length within which points of the patch count as lying on one line, relative to the size of the
+    patch so that the outcome does not depend on where it stands. 'eps' bounds the relative rounding error of the float
     type (see gs.EPS).
 
     Return the simplified hull size and the deepest original corner's bucket-logical index (-1 if absent). Hull
@@ -1411,7 +1411,7 @@ def func_contact_support_hull(
     # Track the top two hull-stack entries in locals rather than re-reading the just-written contact_hull_idx slots.
     # On Apple Metal, reading a slot written in the previous iteration can return a stale value (a compiler bug), so
     # the re-read is avoided and only the deeper entry is reloaded.
-    n_contacts_bucket = i_c_end - i_c_start
+    n_contacts_patch = i_c_end - i_c_start
     n_contacts_hull = 0
     i_c_top_ = qd.i32(-1)
     i_c_below_ = qd.i32(-1)
@@ -1419,7 +1419,7 @@ def func_contact_support_hull(
         # The lower chain walks the sorted contacts forward, the upper one backward from the second to last, down to
         # the leftmost one, which already sits at the bottom of the stack
         n_contacts_hull_base = 0 if i_pass == 0 else n_contacts_hull
-        for i_step in range(n_contacts_bucket if i_pass == 0 else n_contacts_bucket - 1):
+        for i_step in range(n_contacts_patch if i_pass == 0 else n_contacts_patch - 1):
             j_c_ = i_c_start + i_step if i_pass == 0 else i_c_end - 2 - i_step
             i_c_ = collider_state.contact_lex_idx[j_c_, i_b]
             pos_curr = qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
@@ -1444,9 +1444,9 @@ def func_contact_support_hull(
                 else:
                     break
             # The upper chain ends at the leftmost point, which opens the lower one, so that it only pops the points
-            # its return makes redundant, its duplicates included. The n_contacts_hull < n_contacts_bucket guard bounds
-            # the stack to the bucket size.
-            if (i_pass == 0 or i_step < n_contacts_bucket - 2) and n_contacts_hull < n_contacts_bucket:
+            # its return makes redundant, its duplicates included. The n_contacts_hull < n_contacts_patch guard bounds
+            # the stack to the patch size.
+            if (i_pass == 0 or i_step < n_contacts_patch - 2) and n_contacts_hull < n_contacts_patch:
                 collider_state.contact_hull_idx[i_c_start + n_contacts_hull, i_b] = i_c_
                 i_c_below_ = i_c_top_
                 i_c_top_ = i_c_
@@ -1717,7 +1717,7 @@ def func_clamp_prune_contacts(
                             # normal. No per-contact normal check: a contact whose normal is diagonal (e.g. an
                             # edge-vs-edge contact at a corner of the contact patch) still participates in the 2D hull
                             # because its position is a vertex of the patch. Dropping a collinear-edge contact in the
-                            # same bucket is justified by the positional support polygon regardless of that contact's
+                            # same patch is justified by the positional support polygon regardless of that contact's
                             # normal direction.
                             depth_max = gs.qd_float(0.0)
                             for j_c_ in range(j_c_start, j_c_end):
@@ -1736,7 +1736,7 @@ def func_clamp_prune_contacts(
                         if is_coplanar:
                             axis_u, axis_v = func_contact_patch_basis(mean_normal)
 
-                            # Project bucket contacts to (u, v). contact_sort_key holds u, contact_proj_v holds v. Both
+                            # Project patch contacts to (u, v). contact_sort_key holds u, contact_proj_v holds v. Both
                             # are indexed by bucket-logical position so the (u, v) sort below reads them without another
                             # indirection. The projections are taken relative to the centroid, so that their rounding
                             # scales with the patch rather than with its distance to the origin, which the area of the
