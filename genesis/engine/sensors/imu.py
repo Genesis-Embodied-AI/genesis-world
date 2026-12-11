@@ -54,10 +54,10 @@ def _kernel_update_imu_raw_data(
         # Spatial velocity and acceleration are expressed at the root of the kinematic tree, hence the transport to the
         # link origin before converting the spatial acceleration to the classical one.
         pos, quat = func_sensor_link_pose(i_l, i_b, dyn_state.links)
-        cd_vel, ang, cacc_lin, acc_ang, root_com = func_sensor_link_motion(i_l, i_b, dyn_state.links)
+        cd_vel, ang, cacc_vel, acc_ang, root_com = func_sensor_link_motion(i_l, i_b, dyn_state.links)
         cpos = pos - root_com
         vel = cd_vel + ang.cross(cpos)
-        acc = cacc_lin + acc_ang.cross(cpos) + ang.cross(vel)
+        acc = cacc_vel + acc_ang.cross(cpos) + ang.cross(vel)
 
         # Rigid-body transport from the link origin to the measurement point: a_imu = a + alpha x r + w x (w x r). A
         # zero mounting offset contributes nothing, so this stays unconditional.
