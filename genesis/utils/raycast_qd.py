@@ -38,11 +38,12 @@ class RaycastInfo(Data, kind=DataKind.INFO):
 
 class RaycastResult(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
     """
-    The nearest hit of a ray cast against the rigid geoms in each environment: its distance, geom, point and normal.
+    The nearest hit of a ray cast against the meshes of a target in each environment: its distance, mesh (its position
+    in the target, see RaycastTarget), point and normal.
     """
 
     distance: qd.Tensor = field(float)
-    geom_idx: qd.Tensor = field(int)
+    mesh_idx: qd.Tensor = field(int)
     hit_point: qd.Tensor = field((float, 3))
     normal: qd.Tensor = field((float, 3))
 
@@ -56,8 +57,8 @@ class WorldFaces(Data, kind=DataKind.CONSTANT, shape=(WORLD_FACES,)):
     """The faces of the meshes whose vertices are placed per environment in the world (see DynamicMesh)."""
 
     # Vertices of each face among those of the array holding the meshes, and its mesh
-    faces_verts_idx: qd.Tensor = field((int, 3))
-    faces_mesh_idx: qd.Tensor = field(int)
+    verts_idx: qd.Tensor = field((int, 3))
+    mesh_idx: qd.Tensor = field(int)
 
 
 class WorldMeshes(Data, kind=DataKind.CONSTANT, shape=(WORLD_MESHES, ENVS)):
@@ -320,24 +321,24 @@ def kernel_cast_ray(
     ray_direction: qd.types.ndarray(ndim=1),
     target: qd.template(),
 ):
-    """Cast one ray of common direction against the target of each environment in parallel (see RaycastTarget.cast).
+    """Cast one ray of common direction against the target of each environment in parallel (see func_cast).
 
     rays_start[i_b] is the start of the ray in the coordinates of environment i_b, and the closest hit of that
     environment is written to the result of the target (see RaycastResult), the environments outside envs_idx being
-    left without hit (geom_idx -1, distance +inf). The viewer alone aggregates across environments.
+    left without hit (mesh_idx -1, distance +inf). The viewer alone aggregates across environments.
     """
     ray_dir = qd.Vector([ray_direction[0], ray_direction[1], ray_direction[2]], dt=gs.qd_float)
-    for i_b in range(target.hits.geom_idx.shape[0]):
+    for i_b in range(target.hits.mesh_idx.shape[0]):
         target.hits.distance[i_b] = qd.math.inf
-        target.hits.geom_idx[i_b] = -1
+        target.hits.mesh_idx[i_b] = -1
         target.hits.hit_point[i_b] = qd.Vector.zero(gs.qd_float, 3)
         target.hits.normal[i_b] = qd.Vector.zero(gs.qd_float, 3)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         ray_start = qd.Vector([rays_start[i_b, 0], rays_start[i_b, 1], rays_start[i_b, 2]], dt=gs.qd_float)
-        # The target records the geom and the normal of the closest hit (see RaycastTarget)
-        distance = target.cast(i_b, i_b, ray_start, ray_dir, max_range)
-        if target.hits.geom_idx[i_b] >= 0:
+        # The target records the mesh and the normal of the closest hit (see RaycastTarget)
+        distance = target.func_cast(i_b, i_b, ray_start, ray_dir, max_range)
+        if target.hits.mesh_idx[i_b] >= 0:
             target.hits.distance[i_b] = distance
             target.hits.hit_point[i_b] = ray_start + distance * ray_dir
 
@@ -345,27 +346,27 @@ def kernel_cast_ray(
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def kernel_cast_rays(
-    points_to_sensor_idx: qd.types.ndarray(ndim=1),
-    links_pos: qd.types.ndarray(ndim=3),
-    links_quat: qd.types.ndarray(ndim=3),
-    ray_starts: qd.types.ndarray(ndim=2),
-    ray_directions: qd.types.ndarray(ndim=2),
-    max_ranges: qd.types.ndarray(ndim=1),
-    no_hit_values: qd.types.ndarray(ndim=1),
-    is_world_frame: qd.types.ndarray(ndim=1),
-    sensor_cache_offsets: qd.types.ndarray(ndim=1),
-    sensor_point_offsets: qd.types.ndarray(ndim=1),
-    sensor_point_counts: qd.types.ndarray(ndim=1),
-    sensor_return_points: qd.types.ndarray(ndim=1),
+    rays_sensor_idx: qd.types.ndarray(ndim=1),
+    sensors_link_pos: qd.types.ndarray(ndim=3),
+    sensors_link_quat: qd.types.ndarray(ndim=3),
+    rays_start: qd.types.ndarray(ndim=2),
+    rays_dir: qd.types.ndarray(ndim=2),
+    sensors_max_range: qd.types.ndarray(ndim=1),
+    sensors_no_hit_value: qd.types.ndarray(ndim=1),
+    sensors_return_world_frame: qd.types.ndarray(ndim=1),
+    sensors_cache_start: qd.types.ndarray(ndim=1),
+    sensors_ray_start: qd.types.ndarray(ndim=1),
+    sensors_n_rays: qd.types.ndarray(ndim=1),
+    sensors_return_points: qd.types.ndarray(ndim=1),
     output_hits: qd.types.ndarray(ndim=2),
     target: qd.template(),
     eps: float,
     is_merge: qd.template(),
     is_last: qd.template(),
 ):
-    """Cast every ray of every sensor in every environment against a target (see RaycastTarget.cast).
+    """Cast every ray of every sensor in every environment against a target (see RaycastTarget.func_cast).
 
-    The output holds per environment, for each sensor at its cache offset, the hit points of its rays when it returns
+    The output holds per environment, for each sensor from its cache start, the hit points of its rays when it returns
     them (three values per ray), then the distances of its rays.
 
     `is_merge` and `is_last` chain the launches over several targets into one output: the first writes every slot and
@@ -374,45 +375,43 @@ def kernel_cast_rays(
     the slot with the range, which every hit lies strictly below, and the last launch alone stamps `no_hit_value` on
     the slots still holding the range.
     """
-    n_envs = output_hits.shape[-1]
+    B = output_hits.shape[-1]
     # The environment varies fastest, so that the threads of a warp read the same trees of the meshes
-    for i_p, i_b in qd.ndrange(ray_starts.shape[0], n_envs):
-        i_s = points_to_sensor_idx[i_p]
-        link_pos = qd.Vector([links_pos[i_b, i_s, 0], links_pos[i_b, i_s, 1], links_pos[i_b, i_s, 2]])
-        link_quat = qd.Vector(
-            [links_quat[i_b, i_s, 0], links_quat[i_b, i_s, 1], links_quat[i_b, i_s, 2], links_quat[i_b, i_s, 3]]
-        )
+    for i_ray, i_b in qd.ndrange(rays_start.shape[0], B):
+        i_s = rays_sensor_idx[i_ray]
+        link_pos = qd.Vector([sensors_link_pos[i_b, i_s, i] for i in qd.static(range(3))])
+        link_quat = qd.Vector([sensors_link_quat[i_b, i_s, i] for i in qd.static(range(4))])
         ray_start = gu.qd_transform_by_trans_quat(
-            qd.Vector([ray_starts[i_p, 0], ray_starts[i_p, 1], ray_starts[i_p, 2]]), link_pos, link_quat
+            qd.Vector([rays_start[i_ray, 0], rays_start[i_ray, 1], rays_start[i_ray, 2]]), link_pos, link_quat
         )
-        ray_dir_local = qd.Vector([ray_directions[i_p, 0], ray_directions[i_p, 1], ray_directions[i_p, 2]])
+        ray_dir_local = qd.Vector([rays_dir[i_ray, 0], rays_dir[i_ray, 1], rays_dir[i_ray, 2]])
         ray_dir = gu.qd_normalize(gu.qd_transform_by_quat(ray_dir_local, link_quat), eps)
-        max_range = max_ranges[i_s]
-        distance = target.cast(i_b, i_p, ray_start, ray_dir, max_range)
+        max_range = sensors_max_range[i_s]
+        distance = target.func_cast(i_b, i_ray, ray_start, ray_dir, max_range)
         is_hit = distance < max_range
 
-        i_p_sensor = i_p - sensor_point_offsets[i_s]
-        i_p_offset = sensor_cache_offsets[i_s]
+        i_ray_ = i_ray - sensors_ray_start[i_s]
+        i_cache_start = sensors_cache_start[i_s]
         # The distances follow the block of the points when the sensor returns them
-        i_p_dist = i_p_offset + i_p_sensor
-        if sensor_return_points[i_s]:
-            i_p_dist += sensor_point_counts[i_s] * 3
-        if is_hit and (not is_merge or distance < output_hits[i_p_dist, i_b]):
-            output_hits[i_p_dist, i_b] = distance
-            if sensor_return_points[i_s]:
+        i_cache_dist = i_cache_start + i_ray_
+        if sensors_return_points[i_s]:
+            i_cache_dist += sensors_n_rays[i_s] * 3
+        if is_hit and (not is_merge or distance < output_hits[i_cache_dist, i_b]):
+            output_hits[i_cache_dist, i_b] = distance
+            if sensors_return_points[i_s]:
                 hit_point = distance * gu.qd_normalize(ray_dir_local, eps)
-                if is_world_frame[i_s]:
+                if sensors_return_world_frame[i_s]:
                     hit_point = ray_start + distance * ray_dir
-                for j in qd.static(range(3)):
-                    output_hits[i_p_offset + i_p_sensor * 3 + j, i_b] = hit_point[j]
+                for i in qd.static(range(3)):
+                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = hit_point[i]
         elif not is_merge:
-            if sensor_return_points[i_s]:
-                for j in qd.static(range(3)):
-                    output_hits[i_p_offset + i_p_sensor * 3 + j, i_b] = 0.0
-            output_hits[i_p_dist, i_b] = no_hit_values[i_s] if is_last else max_range
+            if sensors_return_points[i_s]:
+                for i in qd.static(range(3)):
+                    output_hits[i_cache_start + i_ray_ * 3 + i, i_b] = 0.0
+            output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s] if is_last else max_range
         elif is_last:
-            if output_hits[i_p_dist, i_b] >= max_range:
-                output_hits[i_p_dist, i_b] = no_hit_values[i_s]
+            if output_hits[i_cache_dist, i_b] >= max_range:
+                output_hits[i_cache_dist, i_b] = sensors_no_hit_value[i_s]
 
 
 @qd.kernel(fastcache=True)
@@ -469,10 +468,10 @@ def kernel_fit_world_faces(
     for i_f, i_b in qd.ndrange(bvh_state.leaves.aabbs_min.shape[1], bvh_state.leaves.aabbs_min.shape[0]):
         aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
         aabb_max = -aabb_min
-        i_m = faces.faces_mesh_idx[i_f]
+        i_m = faces.mesh_idx[i_f]
         if meshes.is_active[i_m, i_b]:
             for i_v_ in qd.static(range(3)):
-                i_v = faces.faces_verts_idx[i_f][i_v_]
+                i_v = faces.verts_idx[i_f][i_v_]
                 aabb_min = qd.min(aabb_min, verts_pos[i_v, i_b])
                 aabb_max = qd.max(aabb_max, verts_pos[i_v, i_b])
         bvh_state.leaves.aabbs_min[i_b, i_f] = aabb_min
@@ -562,9 +561,9 @@ class RayTriangles:
             if qd.static(self.is_recording_hits):
                 normal = triangle_face_normal(v1, v2, v3, self.eps[None])
                 if qd.static(self.is_world_verts):
-                    self.hits.geom_idx[i_query] = self.faces_mesh_idx[i_elem]
+                    self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
                 else:
-                    self.hits.geom_idx[i_query] = i_inst
+                    self.hits.mesh_idx[i_query] = i_inst
                     normal = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
                 self.hits.normal[i_query] = normal
         return bound
@@ -652,7 +651,7 @@ class ClosestQuery:
         self.bvh_state = bvh_state
 
     @qd.func
-    def closest(self, i_b: int, i_query: int, point: qd.types.vector(3), radius: float):
+    def func_closest(self, i_b: int, i_query: int, point: qd.types.vector(3), radius: float):
         """Return the triangle closest to the point of query i_query in environment i_b within a radius.
 
         The result is the signed distance (negative when the point lies behind the face of the triangle), the geom and
@@ -786,7 +785,7 @@ class RaycastTarget:
         return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.bvh_state)
 
     @qd.func
-    def cast(
+    def func_cast(
         self, i_b: int, i_query: int, ray_start: qd.types.vector(3), ray_dir: qd.types.vector(3), max_range: float
     ) -> float:
         """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
@@ -840,8 +839,8 @@ class RaycastWorldTarget(RaycastTarget):
                 meshes_is_active[i_m] = tensor_to_array(mesh.is_active, dtype=gs.np_bool)
         faces_verts_idx = np.concatenate(faces_verts_idx, dtype=gs.np_int)
         self.faces = WorldFaces(sizes=dict(world_faces=len(faces_verts_idx)))
-        self.faces.faces_verts_idx.from_numpy(faces_verts_idx)
-        self.faces.faces_mesh_idx.from_numpy(np.concatenate(faces_mesh_idx))
+        self.faces.verts_idx.from_numpy(faces_verts_idx)
+        self.faces.mesh_idx.from_numpy(np.concatenate(faces_mesh_idx))
         self.meshes = WorldMeshes(sizes=dict(world_meshes=len(dynamic_meshes), envs=n_envs))
         self.meshes.is_active.from_numpy(meshes_is_active)
         bvh = get_bvh_data(n_envs, len(faces_verts_idx))
@@ -849,10 +848,10 @@ class RaycastWorldTarget(RaycastTarget):
         self.bvh_config = bvh.config
         self.ray_query = RayTriangles(
             self.verts_pos,
-            self.faces.faces_verts_idx,
+            self.faces.verts_idx,
             None,
             self.eps,
-            faces_mesh_idx=self.faces.faces_mesh_idx,
+            faces_mesh_idx=self.faces.mesh_idx,
             hits=hits,
         )
 

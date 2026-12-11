@@ -1074,7 +1074,7 @@ def _kernel_elastomer_probe_depth_bvh(
         link_pos = dyn_state.links.pos[i_l_sensor, i_b]
         link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_world = link_pos + gu.qd_transform_by_quat(func_vec3_at(i_p, probe_positions_local), link_quat)
-        signed_dist, _geom, _normal = closest_query.closest(i_b, i_p, probe_world, max_query_dist)
+        signed_dist, _geom, _normal = closest_query.func_closest(i_b, i_p, probe_world, max_query_dist)
         probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -signed_dist)
 
 
@@ -1269,7 +1269,7 @@ class SurfacePoints:
             self.surface.pos_sensor[i_elem, i_b] = point_sensor
             min_sdf = gs.qd_float(0.0)
             if qd.static(self.is_raycast):
-                min_sdf, _geom, _normal = self.closest_query.closest(i_b, i_elem, point_world, radius=query.radius)
+                min_sdf, _geom, _normal = self.closest_query.func_closest(i_b, i_elem, point_world, radius=query.radius)
             else:
                 min_sdf = _func_elastomer_min_sdf_over_active_geoms(
                     i_b,

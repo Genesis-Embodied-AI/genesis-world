@@ -32,7 +32,7 @@ class BVH_SORT_KIND(IntEnum):
     DEVICE_RADIX = 0
     # The rank of each leaf among the keys of its tree (small trees)
     RANK = 1
-    # A radix sort per tree, its chunks in parallel (CPU, large trees)
+    # A radix sort per tree, its units in parallel (CPU, large trees)
     PER_TREE_RADIX = 2
 
 
@@ -63,12 +63,12 @@ class BVHConfig(Config):
     sort_kind: int
     # BVH_FIT_KIND
     fit_kind: int
-    # SORT_MAX_CHUNKS capped by the CPU threads of quadrants
-    sort_max_chunks: int
+    # SORT_MAX_UNITS capped by the CPU threads of quadrants
+    sort_max_units: int
 
 
 # Sizes of a set of linear bounding volume hierarchies (LBVH): its trees, the leaves of each tree, the slots of its
-# device-wide radix sort, the rows of chunk histograms of its host radix sort and the lanes of its extent reduction.
+# device-wide radix sort, the rows of unit histograms of its host radix sort and the lanes of its extent reduction.
 BVH_TREES = Size("bvh_trees")
 BVH_LEAVES = Size("bvh_leaves")
 # The nodes of each tree, 2 * n_leaves - 1 for a set and the sum of those of its trees for packed trees
@@ -77,7 +77,7 @@ BVH_NODES = Size("bvh_nodes")
 BVH_PACKED_TREES = Size("bvh_packed_trees")
 BVH_INSTANCES = Size("bvh_instances")
 SORT_SLOTS = Size("sort_slots")
-SORT_CHUNKS = Size("sort_chunks")
+SORT_UNITS = Size("sort_units")
 EXTENT_LANES = Size("extent_lanes")
 # The (tree, leaf, query) triplets a box query of a BVH holds
 QUERY_RESULTS = Size("query_results")
@@ -118,10 +118,10 @@ class BVHState(Data, kind=DataKind.SCRATCH):
     leaves_keys: qd.Tensor = field(qd.u64, shape=(BVH_TREES * BVH_LEAVES,))
     keys_scratch: qd.Tensor = field(qd.u64, shape=(BVH_TREES * BVH_LEAVES,))
     sort_scratch: qd.Tensor = field(qd.u32, shape=(SORT_SLOTS,), labels=DEVICE_RADIX_SORT)
-    sort_hist: qd.Tensor = field(int, shape=(SORT_CHUNKS, 256), labels=PER_TREE_RADIX_SORT)
+    sort_hist: qd.Tensor = field(int, shape=(SORT_UNITS, 256), labels=PER_TREE_RADIX_SORT)
     n_keys: qd.Tensor = field(int, shape=())
     nodes_parent_idx: qd.Tensor = field(int, shape=(BVH_TREES, BVH_NODES))
-    nodes_fitted: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
+    nodes_n_arrivals: qd.Tensor = field(int, shape=(BVH_TREES, BVH_LEAVES - 1))
     frontier_nodes_idx: qd.Tensor = field(int, shape=(BVH_TREES, 2, BVH_LEAVES - 1), labels=BLOCK_SWEEP_FIT)
     lanes_min: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
     lanes_max: qd.Tensor = field((float, 3), shape=(BVH_TREES, EXTENT_LANES))
@@ -136,8 +136,8 @@ class BVHQueryResults(Data, kind=DataKind.SCRATCH):
     """
 
     triplets_idx: qd.Tensor = field((int, 3), shape=(QUERY_RESULTS,))
-    count: qd.Tensor = field(int, shape=(1,))
-    trees_count: qd.Tensor = field(int, shape=(BVH_TREES,))
+    n_results: qd.Tensor = field(int, shape=(1,))
+    trees_n_results: qd.Tensor = field(int, shape=(BVH_TREES,))
 
 
 class BVHPackedTrees(Data, kind=DataKind.CONSTANT):
@@ -171,10 +171,10 @@ RANK_SORT_MAX_LEAVES_CPU = 256
 RANK_SORT_LEAVES_PER_CORE = 0.75
 # Lanes reducing the extent of one tree, each over a strided slice of its leaves, folded by one thread per tree.
 TREE_EXTENT_LANES = 64
-# Most chunks of the leaves of one tree the host radix sort counts and scatters in parallel (see func_build_bvh). The
-# chunks bring parallelism to a build of few trees, a build of many trees being parallel over its trees already, and
-# every chunk costs a histogram of 256 bins per pass.
-SORT_MAX_CHUNKS = 64
+# Most units, the slices of the leaves of one tree that the host radix sort counts and scatters in parallel (see
+# func_build_bvh). The units bring parallelism to a build of few trees, a build of many trees being parallel over its
+# trees already, and every unit costs a histogram of 256 bins per pass.
+SORT_MAX_UNITS = 64
 
 
 class BVHData(NamedTuple):
@@ -241,7 +241,7 @@ def get_bvh_config(n_trees: int, n_leaves: int, n_trees_built: int | None = None
         log256_max_n=log256_max_n,
         sort_kind=sort_kind,
         fit_kind=fit_kind,
-        sort_max_chunks=min(SORT_MAX_CHUNKS, qd.cfg.cpu_max_num_threads),
+        sort_max_units=min(SORT_MAX_UNITS, qd.cfg.cpu_max_num_threads),
     )
 
 
@@ -257,7 +257,7 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
     bvh_config = get_bvh_config(n_trees, n_leaves)
 
     # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
-    # hold the chunks of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
+    # hold the units of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
     n_sort_scratch = 0
     if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
         n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
@@ -267,7 +267,7 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
             bvh_leaves=n_leaves,
             bvh_nodes=2 * n_leaves - 1,
             sort_slots=n_sort_scratch,
-            sort_chunks=n_trees * max(1, bvh_config.sort_max_chunks // n_trees),
+            sort_units=n_trees * max(1, bvh_config.sort_max_units // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
         # A set switched off leaves every array unused, else the scratch of the sort and the fit it runs alone
@@ -330,7 +330,7 @@ def _func_fit_ancestors(
         # on each side of the relaxed atomic of the GPU, the sequentially consistent atomic alone on the CPU
         if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
             qd.simt.grid.mem_fence()
-        n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, i_node_parent], 1)
+        n_arrived = qd.atomic_add(bvh_state.nodes_n_arrivals[i_t, i_node_parent], 1)
         if qd.static(bvh_config.fit_kind == BVH_FIT_KIND.FENCED_LEAF_WALK):
             qd.simt.grid.mem_fence()
         if n_arrived == 0:
@@ -362,7 +362,7 @@ def _func_push_fit_parent(
     if is_active:
         i_node_parent = bvh_state.nodes_parent_idx[i_t, i_node]
     n_arrivals = qd.i32(i_node_parent >= 0)
-    n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_node_parent, 0)], n_arrivals)
+    n_arrived = qd.atomic_add(bvh_state.nodes_n_arrivals[i_t, qd.max(i_node_parent, 0)], n_arrivals)
     n_pushes = qd.i32(n_arrivals == 1 and n_arrived == 1)
     i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_pushes)
     if n_pushes == 1:
@@ -517,21 +517,19 @@ def func_build_bvh(
             bvh_state.leaves_keys[i_t * n_leaves + i_leaf_] = bvh_state.keys_scratch[i_t * n_leaves + i_leaf_]
     else:
         # A least-significant-digit radix sort of eight bits per pass on the host backend, the leaves of each tree
-        # split over chunks: the chunks count their digits and scatter their keys in parallel, one thread per tree
+        # split over units: the units count their digits and scatter their keys in parallel, one thread per tree
         # turning the counts into offsets in between. The passes ping-pong between the keys and the scratch and end
         # in the keys. The passes unroll statically: a loop of the kernel is parallel at its top level alone, so a
-        # runtime loop over the passes would serialize the chunks. Row i_h of sort_hist holds the histogram of chunk i_c
-        # of tree i_t, and a build of fewer trees than the set splits the same rows into more chunks.
-        n_sort_chunks = qd.max(
-            1, qd.min(qd.static(bvh_config.sort_max_chunks), bvh_state.sort_hist.shape[0] // n_trees)
-        )
+        # runtime loop over the passes would serialize the units. Row i_h of sort_hist holds the histogram of unit
+        # i_unit of tree i_t, and a build of fewer trees than the set splits the same rows into more units.
+        n_sort_units = qd.max(1, qd.min(qd.static(bvh_config.sort_max_units), bvh_state.sort_hist.shape[0] // n_trees))
         for i_pass in qd.static(range(qd.static(bvh_config.end_bit) // 8)):
             shift = 8 * i_pass
-            for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
-                i_h = i_t * n_sort_chunks + i_c
+            for i_t, i_unit in qd.ndrange(n_trees, n_sort_units):
+                i_h = i_t * n_sort_units + i_unit
                 for i_digit in range(256):
                     bvh_state.sort_hist[i_h, i_digit] = 0
-                for i_leaf_src_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
+                for i_leaf_src_ in range(i_unit * n_leaves // n_sort_units, (i_unit + 1) * n_leaves // n_sort_units):
                     key = qd.u64(0)
                     if qd.static(i_pass % 2 == 0):
                         key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
@@ -542,14 +540,14 @@ def func_build_bvh(
             for i_t in range(n_trees):
                 i_leaf_dst_start = 0
                 for i_digit in range(256):
-                    for i_c in range(n_sort_chunks):
-                        i_h = i_t * n_sort_chunks + i_c
+                    for i_unit in range(n_sort_units):
+                        i_h = i_t * n_sort_units + i_unit
                         n_keys_digit = bvh_state.sort_hist[i_h, i_digit]
                         bvh_state.sort_hist[i_h, i_digit] = i_leaf_dst_start
                         i_leaf_dst_start += n_keys_digit
-            for i_t, i_c in qd.ndrange(n_trees, n_sort_chunks):
-                i_h = i_t * n_sort_chunks + i_c
-                for i_leaf_src_ in range(i_c * n_leaves // n_sort_chunks, (i_c + 1) * n_leaves // n_sort_chunks):
+            for i_t, i_unit in qd.ndrange(n_trees, n_sort_units):
+                i_h = i_t * n_sort_units + i_unit
+                for i_leaf_src_ in range(i_unit * n_leaves // n_sort_units, (i_unit + 1) * n_leaves // n_sort_units):
                     key = qd.u64(0)
                     if qd.static(i_pass % 2 == 0):
                         key = bvh_state.leaves_keys[i_t * n_leaves + i_leaf_src_]
@@ -570,8 +568,8 @@ def func_build_bvh(
         bvh_state.tree.leaves_idx[i_t, i_leaf_] = qd.i32(bvh_state.leaves_keys[i_t * n_leaves + i_leaf_] & leaf_mask)
         bvh_state.tree.nodes_left_idx[i_t, n_leaves - 1 + i_leaf_] = -1
         bvh_state.tree.nodes_right_idx[i_t, n_leaves - 1 + i_leaf_] = -1
-    for i_t, i_node in qd.ndrange(n_trees, bvh_state.nodes_fitted.shape[1]):
-        bvh_state.nodes_fitted[i_t, i_node] = 0
+    for i_t, i_node in qd.ndrange(n_trees, bvh_state.nodes_n_arrivals.shape[1]):
+        bvh_state.nodes_n_arrivals[i_t, i_node] = 0
     for i_t in range(n_trees):
         bvh_state.nodes_parent_idx[i_t, 0] = -1
 
@@ -906,8 +904,8 @@ class BoxQuery:
 
     The query is the box (see Query). Each environment holds an equal share of the results, its count growing past
     that share, the pairs beyond it dropped, so that a count above the share reports the overflow of that environment
-    while the others keep theirs. The caller zeroes `count` and `trees_count` before every query. A subclass drops some
-    elements or instances through `func_is_kept` and `func_is_instance_kept`.
+    while the others keep theirs. The caller zeroes `n_results` and `trees_n_results` before every query. A subclass
+    drops some elements or instances through `func_is_kept` and `func_is_instance_kept`.
     """
 
     is_instance_level = False
@@ -948,10 +946,10 @@ class BoxQuery:
     @qd.func
     def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
         if self.func_is_kept(i_b, i_query, i_inst, i_elem):
-            n_results_tree = qd.atomic_add(self.results.trees_count[i_b], 1)
-            if n_results_tree < self.results.triplets_idx.shape[0] // self.results.trees_count.shape[0]:
-                i_r = qd.atomic_add(self.results.count[0], 1)
-                self.results.triplets_idx[i_r] = gs.qd_ivec3(i_b, i_elem, i_query)
+            n_results_tree = qd.atomic_add(self.results.trees_n_results[i_b], 1)
+            if n_results_tree < self.results.triplets_idx.shape[0] // self.results.trees_n_results.shape[0]:
+                i_result = qd.atomic_add(self.results.n_results[0], 1)
+                self.results.triplets_idx[i_result] = gs.qd_ivec3(i_b, i_elem, i_query)
         return bound
 
 

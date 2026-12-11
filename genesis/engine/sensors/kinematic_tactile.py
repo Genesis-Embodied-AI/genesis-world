@@ -585,7 +585,7 @@ def _kernel_contact_depth_probe_bvh(
             else probe_radius
         )
 
-        signed_dist, _contact_geom, _contact_normal = closest_query.closest(
+        signed_dist, _contact_geom, _contact_normal = closest_query.func_closest(
             i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
         )
         # The penetration keeps growing as the probe goes in, matching the pen = R - sd of the SDF path
@@ -657,7 +657,7 @@ def _kernel_kinematic_taxel_bvh(
             func_noised_probe_radius(probe_radius, probe_radius_noise, eps) if use_noised_radius else probe_radius
         )
 
-        signed_dist, contact_geom, contact_normal = closest_query.closest(
+        signed_dist, contact_geom, contact_normal = closest_query.func_closest(
             i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
         )
         # The penetration keeps growing as the probe goes in, matching the pen = R - sd of the SDF path
