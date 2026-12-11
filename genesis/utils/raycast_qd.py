@@ -499,14 +499,14 @@ class RayTriangles:
         verts: qd.Tensor,
         faces_verts_idx: qd.Tensor,
         poses: "MeshesPoses | None",
-        eps: qd.Tensor,
+        EPS: qd.Tensor,
         faces_mesh_idx: qd.Tensor | None,
         hits: RaycastResult | None,
     ) -> None:
         self.verts = verts
         self.faces_verts_idx = faces_verts_idx
         self.poses = poses
-        self.eps = eps
+        self.EPS = EPS
         self.faces_mesh_idx = faces_mesh_idx
         self.hits = hits
         self.is_world_verts = faces_mesh_idx is not None
@@ -530,7 +530,7 @@ class RayTriangles:
         query,
         bound: float,
     ) -> bool:
-        aabb_t = ray_aabb_intersection(query.start, query.dir, node_min, node_max, self.eps[None])
+        aabb_t = ray_aabb_intersection(query.start, query.dir, node_min, node_max, self.EPS[None])
         return aabb_t >= 0.0 and aabb_t < bound
 
     @qd.func
@@ -540,7 +540,7 @@ class RayTriangles:
     @qd.func
     def func_to_frame(self, query, pos: qd.types.vector(3), quat: qd.types.vector(4)):
         ray_dir = gu.qd_inv_transform_by_quat(query.dir, quat)
-        axes, shear, _is_valid = ray_projection(ray_dir, self.eps[None])
+        axes, shear, _is_valid = ray_projection(ray_dir, self.EPS[None])
         return self.Query(
             start=gu.qd_inv_transform_by_trans_quat(query.start, pos, quat), dir=ray_dir, shear=shear, axes=axes
         )
@@ -555,11 +555,11 @@ class RayTriangles:
             else:
                 tri_verts[:, i_v_] = self.verts[i_v]
         v1, v2, v3 = tri_verts[:, 0], tri_verts[:, 1], tri_verts[:, 2]
-        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.eps[None])
+        distance = ray_triangle_intersection(query.axes, query.start, query.shear, v1, v2, v3, self.EPS[None])
         if distance >= 0.0 and distance < bound:
             bound = distance
             if qd.static(self.is_recording_hits):
-                normal = triangle_face_normal(v1, v2, v3, self.eps[None])
+                normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
                 if qd.static(self.is_world_verts):
                     self.hits.mesh_idx[i_query] = self.faces_mesh_idx[i_elem]
                 else:
@@ -587,7 +587,7 @@ class ClosestTriangles:
         verts_init_pos: qd.Tensor,
         faces_verts_idx: qd.Tensor,
         poses: "MeshesPoses",
-        eps: qd.Tensor,
+        EPS: qd.Tensor,
         queries: ClosestQueries,
         candidate_geoms: CandidateGeoms,
         hits: ClosestHits,
@@ -595,7 +595,7 @@ class ClosestTriangles:
         self.verts_init_pos = verts_init_pos
         self.faces_verts_idx = faces_verts_idx
         self.poses = poses
-        self.eps = eps
+        self.EPS = EPS
         self.queries = queries
         self.candidate_geoms = candidate_geoms
         self.hits = hits
@@ -634,7 +634,7 @@ class ClosestTriangles:
         dist_sq = diff.norm_sqr()
         if dist_sq < bound:
             bound = dist_sq
-            normal = triangle_face_normal(v1, v2, v3, self.eps[None])
+            normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
             self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
             self.hits.geom_idx[i_query, i_b] = i_inst
             self.hits.normal[i_query, i_b] = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
@@ -724,7 +724,6 @@ class RaycastTarget:
         self.meshes_is_active = refs["pos"].array if is_active_ref is None else is_active_ref.array
         self.meshes_aabb = None if aabb_min_ref is None else (aabb_min_ref.array, aabb_max_ref.array)
         self.info = RaycastInfo(values=dict(EPS=gs.EPS))
-        self.eps = self.info.EPS
         first_geometry = next(geometry for geometry in geometries if geometry is not None)
         self.verts_init_pos = first_geometry.verts_ref.array
         self.faces_verts_idx = first_geometry.faces_ref.array
@@ -738,7 +737,7 @@ class RaycastTarget:
         self.bvh_config = bvh.config
         self.ray_query = InstancesQuery(
             RayTriangles(
-                self.verts_init_pos, self.faces_verts_idx, self.poses, self.eps, faces_mesh_idx=None, hits=hits
+                self.verts_init_pos, self.faces_verts_idx, self.poses, self.info.EPS, faces_mesh_idx=None, hits=hits
             ),
             self.meshes,
             self.poses,
@@ -780,7 +779,7 @@ class RaycastTarget:
         queries.sensor_idx.from_numpy(queries_sensor_idx)
         hits = ClosestHits(sizes=dict(closest_queries=len(queries_sensor_idx), envs=self.poses.pos.shape[1]))
         closest_triangles = ClosestTriangles(
-            self.verts_init_pos, self.faces_verts_idx, self.poses, self.eps, queries, candidate_geoms, hits
+            self.verts_init_pos, self.faces_verts_idx, self.poses, self.info.EPS, queries, candidate_geoms, hits
         )
         return ClosestQuery(InstancesQuery(closest_triangles, self.meshes, self.poses), self.bvh_state)
 
@@ -791,7 +790,7 @@ class RaycastTarget:
         """Cast ray i_query against the meshes of environment i_b, and return the distance of its closest hit,
         `max_range` without hit or for a direction too short to define a ray."""
         distance = max_range
-        axes, shear, is_valid = ray_projection(ray_dir, self.eps[None])
+        axes, shear, is_valid = ray_projection(ray_dir, self.info.EPS[None])
         if is_valid:
             distance = func_bvh_traverse(
                 i_b,
@@ -825,7 +824,6 @@ class RaycastWorldTarget(RaycastTarget):
         self.geometry_tracker = scoped_context.changelog.track(StateChange.GEOMETRY)
         self.meshes_seg_keys = tuple(mesh.seg_keys for mesh in dynamic_meshes)
         self.info = RaycastInfo(values=dict(EPS=gs.EPS))
-        self.eps = self.info.EPS
         # The meshes of a scoped context view the same array, as vertices of each environment in the world
         self.verts_pos = dynamic_meshes[0].refs["verts"].array
         n_envs = len(dynamic_meshes[0].envs)
@@ -850,7 +848,7 @@ class RaycastWorldTarget(RaycastTarget):
             self.verts_pos,
             self.faces.verts_idx,
             None,
-            self.eps,
+            self.info.EPS,
             faces_mesh_idx=self.faces.mesh_idx,
             hits=hits,
         )

@@ -25,7 +25,7 @@ from .base_sensor import (
 
 @qd.kernel(fastcache=True)
 def _kernel_update_imu_raw_data(
-    links_idx: qd.types.ndarray(),
+    sensors_link_idx: qd.types.ndarray(),
     offsets_pos: qd.types.ndarray(),
     offsets_quat: qd.types.ndarray(),
     magnetic_field_vector: qd.types.ndarray(),
@@ -39,17 +39,17 @@ def _kernel_update_imu_raw_data(
     Reading the link state directly keeps the whole per-step update to a single launch, which is what the cost of the
     sensor is made of: the arithmetic itself is negligible next to a simulation step.
     """
-    for i_s, i_b in qd.ndrange(links_idx.shape[0], raw_data_T.shape[-1]):
-        i_l = links_idx[i_s]
+    for i_s, i_b in qd.ndrange(sensors_link_idx.shape[0], raw_data_T.shape[-1]):
+        i_l = sensors_link_idx[i_s]
 
         offset_pos = qd.Vector.zero(gs.qd_float, 3)
         mag = qd.Vector.zero(gs.qd_float, 3)
-        for j in qd.static(range(3)):
-            offset_pos[j] = offsets_pos[i_b, i_s, j]
-            mag[j] = magnetic_field_vector[i_b, i_s, j]
+        for i in qd.static(range(3)):
+            offset_pos[i] = offsets_pos[i_b, i_s, i]
+            mag[i] = magnetic_field_vector[i_b, i_s, i]
         offset_quat = qd.Vector.zero(gs.qd_float, 4)
-        for j in qd.static(range(4)):
-            offset_quat[j] = offsets_quat[i_b, i_s, j]
+        for i in qd.static(range(4)):
+            offset_quat[i] = offsets_quat[i_b, i_s, i]
 
         # Spatial velocity and acceleration are expressed at the root of the kinematic tree, hence the transport to the
         # link origin before converting the spatial acceleration to the classical one.
@@ -62,20 +62,20 @@ def _kernel_update_imu_raw_data(
         # Rigid-body transport from the link origin to the measurement point: a_imu = a + alpha x r + w x (w x r). A
         # zero mounting offset contributes nothing, so this stays unconditional.
         offset_pos_world = gu.qd_transform_by_quat(offset_pos, quat)
-        acc = acc + acc_ang.cross(offset_pos_world) + ang.cross(ang.cross(offset_pos_world))
+        acc_imu = acc + acc_ang.cross(offset_pos_world) + ang.cross(ang.cross(offset_pos_world))
 
         # An accelerometer measures proper acceleration, so gravity is subtracted before rotating into the sensor frame
         sensor_quat = gu.qd_transform_quat_by_quat(quat, offset_quat)
-        local_acc = gu.qd_inv_transform_by_quat(acc - rigid_info.gravity[i_b], sensor_quat)
+        local_acc = gu.qd_inv_transform_by_quat(acc_imu - rigid_info.gravity[i_b], sensor_quat)
         local_ang = gu.qd_inv_transform_by_quat(ang, sensor_quat)
         local_mag = gu.qd_inv_transform_by_quat(mag, sensor_quat)
 
         # Raw buffer layout: (n_imus * 9, B), one contiguous (acc, ang, mag) triplet per sensor
         i_cache_start = i_s * 9
-        for j in qd.static(range(3)):
-            raw_data_T[i_cache_start + j, i_b] = local_acc[j]
-            raw_data_T[i_cache_start + 3 + j, i_b] = local_ang[j]
-            raw_data_T[i_cache_start + 6 + j, i_b] = local_mag[j]
+        for i in qd.static(range(3)):
+            raw_data_T[i_cache_start + i, i_b] = local_acc[i]
+            raw_data_T[i_cache_start + 3 + i, i_b] = local_ang[i]
+            raw_data_T[i_cache_start + 6 + i, i_b] = local_mag[i]
 
 
 def _get_cross_axis_coupling_to_alignment_matrix(

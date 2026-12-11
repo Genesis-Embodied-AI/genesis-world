@@ -27,14 +27,14 @@ if TYPE_CHECKING:
 
 
 @qd.func
-def _func_link_is_filtered(i_s: int, i_l: int, filter_links_idx: qd.types.ndarray()):
-    """Whether ``link`` is in sensor ``i_s``'s filter row.
+def _func_is_link_filtered(i_s: int, i_l: int, filter_links_idx: qd.types.ndarray()):
+    """Whether link ``i_l`` is in the filter row of sensor ``i_s``.
 
     The -1 padding never matches a real (non-negative) link, so every column can be scanned unconditionally.
     """
     is_filtered = False
-    for i_f in range(filter_links_idx.shape[-1]):
-        if filter_links_idx[i_s, i_f] == i_l:
+    for j_l_ in range(filter_links_idx.shape[-1]):
+        if filter_links_idx[i_s, j_l_] == i_l:
             is_filtered = True
             break
     return is_filtered
@@ -66,37 +66,37 @@ def _kernel_get_contacts_forces(
     sensors_link_idx: qd.types.ndarray(),
     filter_links_idx: qd.types.ndarray(),
     contact_forces: qd.types.ndarray(),
-    link_a: qd.types.ndarray(),
-    link_b: qd.types.ndarray(),
+    contacts_link_a_idx: qd.types.ndarray(),
+    contacts_link_b_idx: qd.types.ndarray(),
     links_quat: qd.types.ndarray(),
     output: qd.types.ndarray(),
 ):
-    for i_c, i_s, i_b in qd.ndrange(link_a.shape[-1], sensors_link_idx.shape[-1], output.shape[-1]):
-        i_la = link_a[i_b, i_c]
-        i_lb = link_b[i_b, i_c]
+    for i_c, i_s, i_b in qd.ndrange(contacts_link_a_idx.shape[-1], sensors_link_idx.shape[-1], output.shape[-1]):
+        i_la = contacts_link_a_idx[i_b, i_c]
+        i_lb = contacts_link_b_idx[i_b, i_c]
         if i_la == sensors_link_idx[i_s] or i_lb == sensors_link_idx[i_s]:
-            j_s = i_s * 3  # per-sensor output dimension is 3
+            i_cache_start = i_s * 3
 
             quat_a = qd.Vector.zero(gs.qd_float, 4)
             quat_b = qd.Vector.zero(gs.qd_float, 4)
-            for j in qd.static(range(4)):
-                quat_a[j] = links_quat[i_b, i_la, j]
-                quat_b[j] = links_quat[i_b, i_lb, j]
+            for i in qd.static(range(4)):
+                quat_a[i] = links_quat[i_b, i_la, i]
+                quat_b[i] = links_quat[i_b, i_lb, i]
 
             force_vec = qd.Vector.zero(gs.qd_float, 3)
-            for j in qd.static(range(3)):
-                force_vec[j] = contact_forces[i_b, i_c, j]
+            for i in qd.static(range(3)):
+                force_vec[i] = contact_forces[i_b, i_c, i]
 
             force_a = qd_inv_transform_by_quat(-force_vec, quat_a)
             force_b = qd_inv_transform_by_quat(force_vec, quat_b)
 
             # Accumulate the force on whichever side is the sensor link, dropping it when the counterpart is filtered.
-            if i_la == sensors_link_idx[i_s] and not _func_link_is_filtered(i_s, i_lb, filter_links_idx):
-                for j in qd.static(range(3)):
-                    qd.atomic_add(output[j_s + j, i_b], force_a[j])
-            if i_lb == sensors_link_idx[i_s] and not _func_link_is_filtered(i_s, i_la, filter_links_idx):
-                for j in qd.static(range(3)):
-                    qd.atomic_add(output[j_s + j, i_b], force_b[j])
+            if i_la == sensors_link_idx[i_s] and not _func_is_link_filtered(i_s, i_lb, filter_links_idx):
+                for i in qd.static(range(3)):
+                    qd.atomic_add(output[i_cache_start + i, i_b], force_a[i])
+            if i_lb == sensors_link_idx[i_s] and not _func_is_link_filtered(i_s, i_la, filter_links_idx):
+                for i in qd.static(range(3)):
+                    qd.atomic_add(output[i_cache_start + i, i_b], force_b[i])
 
 
 @dataclass

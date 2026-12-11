@@ -665,15 +665,12 @@ class RasterizerCameraSensor(
         lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
-        # If attached to a link, pos is relative to link frame
-        pos_world = pos
-        if self.link is not None:
-            # Convert pos from link-relative to world coordinates
-            link_pos = self.link.get_pos(relative=False)
-            link_quat = self.link.get_quat(relative=False)
-
-            # Apply pos directly as offset from link
-            pos_world = transform_by_quat(pos, link_quat) + link_pos
+        # If attached to a link, pos is an offset from the link origin in the link frame
+        pos_world = (
+            pos
+            if self.link is None
+            else transform_by_quat(pos, self.link.get_quat(relative=False)) + self.link.get_pos(relative=False)
+        )
 
         transform = pos_lookat_up_to_T(pos_world, lookat, up)
         self._camera_wrapper.transform = tensor_to_array(transform)
