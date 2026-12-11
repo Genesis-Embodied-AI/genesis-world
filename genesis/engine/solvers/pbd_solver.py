@@ -394,8 +394,8 @@ class PBDSolver(ParticleSolver):
                 desc = PBDEntityDescription.resolve(
                     spec, surface, self._particle_size, self.boundary_lower, self.boundary_upper
                 )
-            entity_cls = PBDParticleEntity if isinstance(material, PBD.Liquid) else PBDFreeParticleEntity
-            entity = entity_cls(
+            EntityCls = PBDParticleEntity if isinstance(material, PBD.Liquid) else PBDFreeParticleEntity
+            entity = EntityCls(
                 scene=self._sim.scene,
                 solver=self,
                 desc=desc,

@@ -639,7 +639,7 @@ def kernel_build_bvh(bvh_state: BVHState, bvh_config: qd.template(), eps: float,
 def build_packed_bvh(
     trees_aabb_min: list[np.ndarray],
     trees_aabb_max: list[np.ndarray],
-    packed_cls: type[BVHPackedTrees] = BVHPackedTrees,
+    PackedCls: type[BVHPackedTrees] = BVHPackedTrees,
     **sizes: int,
 ) -> BVHPackedTrees:
     """Build one tree over each set of boxes, once, and pack the trees in one row.
@@ -647,12 +647,12 @@ def build_packed_bvh(
     Tree i_t spans the boxes [trees_aabb_min[i_t], trees_aabb_max[i_t]], at least one, and its leaves hold the indices
     of its boxes among the boxes of every tree in order. The trees of one leaf count are built together, each at its
     exact size. Without tree, the trees are placeholders, which no query reaches. The packed set is an instance of
-    `packed_cls`, a subclass whose other sizes `sizes` gives.
+    `PackedCls`, a subclass whose other sizes `sizes` gives.
     """
     trees_n_leaves = np.array([len(aabb_min) for aabb_min in trees_aabb_min], dtype=gs.np_int)
     n_trees, n_leaves = len(trees_n_leaves), trees_n_leaves.sum()
     if n_trees == 0:
-        return packed_cls(
+        return PackedCls(
             sizes=dict(bvh_trees=1, bvh_nodes=0, bvh_leaves=0, bvh_packed_trees=0, **sizes),
             unused={(BVHPackedTrees.tree, BVHPackedTrees.trees_root_idx, BVHPackedTrees.trees_leaf_offset): True},
         )
@@ -689,7 +689,7 @@ def build_packed_bvh(
         leaves_idx[trees_leaf_start[trees_idx, None] + np.arange(n_leaves_tree)] = (
             trees_leaves_idx + trees_leaf_start[trees_idx, None]
         )
-    packed_trees = packed_cls(
+    packed_trees = PackedCls(
         sizes=dict(bvh_trees=1, bvh_nodes=len(nodes_left_idx), bvh_leaves=n_leaves, bvh_packed_trees=n_trees, **sizes)
     )
     packed_trees.tree.nodes_left_idx.from_numpy(nodes_left_idx[None])
