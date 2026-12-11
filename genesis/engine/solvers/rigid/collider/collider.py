@@ -335,9 +335,11 @@ class Collider:
         else:
             options.max_contacts = min(options.max_contacts, max_raw_contacts)
 
-        terrain_hf_shape = next(
-            (geom.entity.terrain_hf.shape for geom in self._solver.geoms if geom.type == gs.GEOM_TYPE.TERRAIN), (1, 1)
-        )
+        terrain_hf_shape = (1, 1)
+        for geom in self._solver.geoms:
+            if geom.type == gs.GEOM_TYPE.TERRAIN:
+                terrain_hf_shape = geom.entity.terrain_hf.shape
+                break
 
         # Initialize [info], which stores every data that must be considered mutable from Quadrants's perspective,
         # i.e. unknown at compile time, but IMMUTABLE from Genesis scene's perspective after build.
@@ -654,7 +656,7 @@ class Collider:
 
         # Emit warning for self-collision pairs
         if self_colliding_pairs:
-            pairs = ", ".join((f"({geom_a_idx}, {geom_b_idx})") for geom_a_idx, geom_b_idx in self_colliding_pairs)
+            pairs = ", ".join((f"({i_ga}, {i_gb})") for i_ga, i_gb in self_colliding_pairs)
             gs.logger.warning(
                 f"Filtered out geometry pairs causing self-collision for the neutral configuration (qpos0): {pairs}. "
                 "Consider tuning Morph option 'decompose_robot_error_threshold' or specify dedicated collision meshes. "

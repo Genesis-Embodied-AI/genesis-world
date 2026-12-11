@@ -698,13 +698,12 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         def run_refresh(refresh: Callable[[torch.Tensor | None], None], envs_idx: torch.Tensor | None) -> None:
             solver = solver_ref()
             if solver.is_recording:
-                solver._rollout_graph.run_call(solver, lambda owner, *args: refresh(*args), (envs_idx,), {})
+                solver._rollout_graph.run_call(solver, lambda solver, envs_idx: refresh(envs_idx), (envs_idx,), {})
             else:
                 refresh(envs_idx)
 
-        self.changelog = ChangeLog(
-            self.n_envs_, envs_idx=(self._envs_idx, self._sim.sanitize_envs_idx(None)), run_refresh=run_refresh
-        )
+        envs_idx = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        self.changelog = ChangeLog(self.n_envs_, envs_idx=envs_idx, run_refresh=run_refresh)
         self.build_errno(self.n_envs_)
         if self._requires_grad:
             self._error_reports = {
