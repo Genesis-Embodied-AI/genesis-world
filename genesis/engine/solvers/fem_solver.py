@@ -1153,10 +1153,10 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         envs_verts_idx = envs_idx[:, None].expand_as(verts_idx)
         is_new = (verts_idx >= 0) & (vertices_constraint_idx[envs_verts_idx, verts_idx.clamp(min=0)] < 0)
         rows_idx = torch.arange(len(envs_idx), device=gs.device)[:, None].expand_as(verts_idx)
-        vertices_is_new = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
-        vertices_is_new.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
+        verts_is_new = torch.zeros((len(envs_idx), self.n_vertices), dtype=torch.bool, device=gs.device)
+        verts_is_new.index_put_((rows_idx, verts_idx.clamp(min=0)), is_new, accumulate=True)
         n_constraints = qd_to_torch(self.vertex_constraints.n_constraints, transpose=True)[envs_idx]
-        if (n_constraints + vertices_is_new.sum(dim=-1) > self._max_vertex_constraints).any():
+        if (n_constraints + verts_is_new.sum(dim=-1) > self._max_vertex_constraints).any():
             gs.raise_exception(
                 "No room left for these vertex constraints. Please increase the value of "
                 f"{type(self).__name__}'s option 'max_vertex_constraints' ({self._options.max_vertex_constraints})."
