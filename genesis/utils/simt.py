@@ -271,9 +271,9 @@ def qd_is_lane_slot_seen(values: qd.template(), n_values: int, value: int, tid: 
     The first n_values slots are searched. See qd_lane_vector_get for the layout. Every lane of the block must call it
     with the same arguments but tid.
     """
-    n_slots = qd.static(values.n)
+    N_SLOTS = qd.static(values.n)
     is_seen = False
-    for i_chunk_ in range(n_slots):
+    for i_chunk_ in range(N_SLOTS):
         if i_chunk_ * block_dim + tid < n_values and qd_lane_local_get(values, i_chunk_, block_dim) == value:
             is_seen = True
     if qd.static(block_dim > 1):
