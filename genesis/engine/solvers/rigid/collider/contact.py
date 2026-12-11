@@ -1152,22 +1152,22 @@ def func_contact_heapsort(i_b: int, i_c_start: int, i_c_end: int, collider_state
     # rounds move its root behind the shrinking heap and sift the new root down. A single sift serves both.
     for i_round in range(n_contacts // 2 + n_contacts - 1):
         i_c_ = n_contacts // 2 - 1 - i_round
-        n_heap = n_contacts
+        n_contacts_heap = n_contacts
         if i_round >= n_contacts // 2:
             i_c_ = 0
-            n_heap = n_contacts - 1 - (i_round - n_contacts // 2)
+            n_contacts_heap = n_contacts - 1 - (i_round - n_contacts // 2)
             i_c_top = func_contact_order_get(i_b, i_c_start, collider_state, order)
-            i_c_last = func_contact_order_get(i_b, i_c_start + n_heap, collider_state, order)
+            i_c_last = func_contact_order_get(i_b, i_c_start + n_contacts_heap, collider_state, order)
             func_contact_order_set(i_b, i_c_start, i_c_last, collider_state, order)
-            func_contact_order_set(i_b, i_c_start + n_heap, i_c_top, collider_state, order)
+            func_contact_order_set(i_b, i_c_start + n_contacts_heap, i_c_top, collider_state, order)
         i_c = func_contact_order_get(i_b, i_c_start + i_c_, collider_state, order)
-        while 2 * i_c_ + 1 < n_heap:
+        while 2 * i_c_ + 1 < n_contacts_heap:
             # Each step compares the later child with the earlier one, then the larger child with the node, both in
             # one loop so that the comparison is inlined once
             j_c_ = 2 * i_c_ + 1
             j_c = func_contact_order_get(i_b, i_c_start + j_c_, collider_state, order)
             k_c = j_c
-            if j_c_ + 1 < n_heap:
+            if j_c_ + 1 < n_contacts_heap:
                 k_c = func_contact_order_get(i_b, i_c_start + j_c_ + 1, collider_state, order)
             is_after = False
             for i_cmp in range(2):
@@ -1175,7 +1175,7 @@ def func_contact_heapsort(i_b: int, i_c_start: int, i_c_end: int, collider_state
                 if i_cmp == 1:
                     i_c_lhs, i_c_rhs = j_c, i_c
                 is_after = False
-                if i_cmp == 1 or j_c_ + 1 < n_heap:
+                if i_cmp == 1 or j_c_ + 1 < n_contacts_heap:
                     is_after = func_contact_is_after(i_b, i_c_lhs, i_c_rhs, collider_state, order)
                 if i_cmp == 0 and is_after:
                     j_c_ += 1
@@ -1362,12 +1362,14 @@ def func_contact_group_by_normal(i_b: int, i_c_start: int, i_c_end: int, collide
 
 
 @qd.func
-def func_contact_hull_vertex_pos(i_b: int, i_c_start: int, j_c_: int, n_hull: int, collider_state: ColliderState):
+def func_contact_hull_vertex_pos(
+    i_b: int, i_c_start: int, j_c_: int, n_contacts_hull: int, collider_state: ColliderState
+):
     """Projected position of the hull vertex 'j_c_', counted cyclically, whether removed or not.
 
     A removed vertex keeps its contact index encoded as negative (see func_contact_support_hull).
     """
-    i_c_ = collider_state.contact_hull_idx[i_c_start + (j_c_ + n_hull) % n_hull, i_b]
+    i_c_ = collider_state.contact_hull_idx[i_c_start + (j_c_ + n_contacts_hull) % n_contacts_hull, i_b]
     if i_c_ < 0:
         i_c_ = -1 - i_c_
     return qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
@@ -1410,18 +1412,18 @@ def func_contact_support_hull(
     # On Apple Metal, reading a slot written in the previous iteration can return a stale value (a compiler bug), so
     # the re-read is avoided and only the deeper entry is reloaded.
     n_contacts_bucket = i_c_end - i_c_start
-    n_hull = 0
+    n_contacts_hull = 0
     i_c_top_ = qd.i32(-1)
     i_c_below_ = qd.i32(-1)
     for i_pass in range(2):
         # The lower chain walks the sorted contacts forward, the upper one backward from the second to last, down to
         # the leftmost one, which already sits at the bottom of the stack
-        n_hull_base = 0 if i_pass == 0 else n_hull
+        n_contacts_hull_base = 0 if i_pass == 0 else n_contacts_hull
         for i_step in range(n_contacts_bucket if i_pass == 0 else n_contacts_bucket - 1):
             j_c_ = i_c_start + i_step if i_pass == 0 else i_c_end - 2 - i_step
             i_c_ = collider_state.contact_lex_idx[j_c_, i_b]
             pos_curr = qd.Vector([collider_state.contact_sort_key[i_c_, i_b], collider_state.contact_proj_v[i_c_, i_b]])
-            while n_hull >= n_hull_base + 2 - i_pass:
+            while n_contacts_hull >= n_contacts_hull_base + 2 - i_pass:
                 pos_below = qd.Vector(
                     [collider_state.contact_sort_key[i_c_below_, i_b], collider_state.contact_proj_v[i_c_below_, i_b]]
                 )
@@ -1435,20 +1437,20 @@ def func_contact_support_hull(
                 cross_lhs = dir_top[0] * dir_curr[1]
                 cross_rhs = dir_top[1] * dir_curr[0]
                 if cross_lhs - cross_rhs <= 2.0 * eps * (qd.abs(cross_lhs) + qd.abs(cross_rhs)):
-                    n_hull -= 1
+                    n_contacts_hull -= 1
                     i_c_top_ = i_c_below_
-                    if n_hull >= 2:
-                        i_c_below_ = collider_state.contact_hull_idx[i_c_start + n_hull - 2, i_b]
+                    if n_contacts_hull >= 2:
+                        i_c_below_ = collider_state.contact_hull_idx[i_c_start + n_contacts_hull - 2, i_b]
                 else:
                     break
             # The upper chain ends at the leftmost point, which opens the lower one, so that it only pops the points
-            # its return makes redundant, its duplicates included. The n_hull < n_contacts_bucket guard bounds the
-            # stack to the bucket size.
-            if (i_pass == 0 or i_step < n_contacts_bucket - 2) and n_hull < n_contacts_bucket:
-                collider_state.contact_hull_idx[i_c_start + n_hull, i_b] = i_c_
+            # its return makes redundant, its duplicates included. The n_contacts_hull < n_contacts_bucket guard bounds
+            # the stack to the bucket size.
+            if (i_pass == 0 or i_step < n_contacts_bucket - 2) and n_contacts_hull < n_contacts_bucket:
+                collider_state.contact_hull_idx[i_c_start + n_contacts_hull, i_b] = i_c_
                 i_c_below_ = i_c_top_
                 i_c_top_ = i_c_
-                n_hull = n_hull + 1
+                n_contacts_hull = n_contacts_hull + 1
 
     # Area-based removal limits each lost triangle to 'tol' of the original hull area. Removing local minima keeps
     # adjacent corners for the next pass. Projected positions order near-equal losses (see area_rounding below).
@@ -1458,15 +1460,15 @@ def func_contact_support_hull(
     # Collinear edge points follow the deep-interior rule. Preserve the deepest corner during area simplification
     i_c_deepest_ = -1
     penetration_max = gs.qd_float(-1.0)
-    pos_prev = func_contact_hull_vertex_pos(i_b, i_c_start, n_hull - 1, n_hull, collider_state)
-    for j_c_ in range(n_hull):
-        pos_curr = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_hull, collider_state)
-        pos_next = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_ + 1, n_hull, collider_state)
+    pos_prev = func_contact_hull_vertex_pos(i_b, i_c_start, n_contacts_hull - 1, n_contacts_hull, collider_state)
+    for j_c_ in range(n_contacts_hull):
+        pos_curr = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_contacts_hull, collider_state)
+        pos_next = func_contact_hull_vertex_pos(i_b, i_c_start, j_c_ + 1, n_contacts_hull, collider_state)
         hull_area_doubled += pos_curr[0] * pos_next[1] - pos_curr[1] * pos_next[0]
         hull_perimeter += (pos_next - pos_curr).norm()
         dir_in, dir_out = pos_curr - pos_prev, pos_next - pos_curr
         area_corner = qd.abs(dir_in[0] * dir_out[1] - dir_in[1] * dir_out[0])
-        if n_hull <= 2 or area_corner > rounding * (dir_in.norm() + dir_out.norm()):
+        if n_contacts_hull <= 2 or area_corner > rounding * (dir_in.norm() + dir_out.norm()):
             i_c_ = collider_state.contact_hull_idx[i_c_start + j_c_, i_b]
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
             penetration = collider_state.contact_data.penetration[i_c, i_b]
@@ -1481,16 +1483,16 @@ def func_contact_support_hull(
     # A hull whose doubled area is within 'rounding' times its perimeter is a segment, every point within rounding of
     # one line. Its support is its two ends, the two vertices farthest apart, which a sweep to the farthest vertex from
     # any one, then from that one, finds. The turns along it, all of rounding size, would decide nothing.
-    is_hull_segment = n_hull > 2 and qd.abs(hull_area_doubled) <= rounding * hull_perimeter
+    is_hull_segment = n_contacts_hull > 2 and qd.abs(hull_area_doubled) <= rounding * hull_perimeter
     if is_hull_segment:
         j_c1_ = 0
         j_c2_ = 0
         for i_sweep in qd.static(range(2)):
-            pos_from = func_contact_hull_vertex_pos(i_b, i_c_start, j_c1_, n_hull, collider_state)
+            pos_from = func_contact_hull_vertex_pos(i_b, i_c_start, j_c1_, n_contacts_hull, collider_state)
             dist_sq_max = gs.qd_float(-1.0)
-            for j_c_ in range(n_hull):
+            for j_c_ in range(n_contacts_hull):
                 dist_sq = (
-                    func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_hull, collider_state) - pos_from
+                    func_contact_hull_vertex_pos(i_b, i_c_start, j_c_, n_contacts_hull, collider_state) - pos_from
                 ).norm_sqr()
                 if dist_sq > dist_sq_max:
                     dist_sq_max = dist_sq
@@ -1501,16 +1503,16 @@ def func_contact_support_hull(
         i_c2_ = collider_state.contact_hull_idx[i_c_start + j_c2_, i_b]
         collider_state.contact_hull_idx[i_c_start, i_b] = i_c1_
         collider_state.contact_hull_idx[i_c_start + 1, i_b] = i_c2_
-        n_hull = 2
+        n_contacts_hull = 2
     # A vertex turning by less than 'rounding' along its edges is collinear with its neighbours and goes whatever the
     # area it carries, while a genuine triangle keeps its three vertices, each carrying its whole area. Collinear
     # vertices obey the rule that spares one of two neighbours too: copies of one point a few roundings apart, which
     # overlapping geoms report, are each collinear with the other, and removing both would remove their corner. The
     # pass repeats until it removes nothing, each pass taking its losses on the hull as it found it, through a window
     # sliding along the hull over the vertex, its two neighbours and the next one, and the losses of the first three.
-    n_kept = n_hull
+    n_kept = n_contacts_hull
     is_converged = False
-    for i_pass in range(n_hull):
+    for i_pass in range(n_contacts_hull):
         if not is_converged and n_kept > 2:
             poss = qd.Matrix.zero(gs.qd_float, 5, 2)
             losses = qd.Vector.zero(gs.qd_float, 3)
@@ -1747,7 +1749,7 @@ def func_clamp_prune_contacts(
 
                             for j_c_ in range(j_c_start, j_c_end):
                                 collider_state.contact_lex_idx[j_c_, i_b] = j_c_
-                            n_hull, j_c_deepest_ = func_contact_support_hull(
+                            n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
                                 i_b,
                                 j_c_start,
                                 j_c_end,
@@ -1762,7 +1764,7 @@ def func_clamp_prune_contacts(
                             # everything, then mark hull vertices keep.
                             for j_c_ in range(j_c_start, j_c_end):
                                 collider_state.contact_is_kept[j_c_, i_b] = 0
-                            for k_c_ in range(n_hull):
+                            for k_c_ in range(n_contacts_hull):
                                 j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
                                 collider_state.contact_is_kept[j_c_, i_b] = 1
 
@@ -1777,7 +1779,7 @@ def func_clamp_prune_contacts(
                             # seen when a non-flat geom rests inside its convex envelope (so genuine deep supports are
                             # restored).
                             hull_penetration_max = gs.qd_float(0.0)
-                            for k_c_ in range(n_hull):
+                            for k_c_ in range(n_contacts_hull):
                                 j_c_ = collider_state.contact_hull_idx[j_c_start + k_c_, i_b]
                                 i_c = collider_state.contact_sort_idx[j_c_, i_b]
                                 penetration = collider_state.contact_data.penetration[i_c, i_b]
@@ -1901,11 +1903,11 @@ def func_clamp_prune_contacts_coop(
             # order keys once into shared memory, sorts them there, then writes the permutation back. The intrinsic
             # order of tied keys reads the contact data still. A larger capacity measured slower on phase 2, whose
             # reads go through the cache.
-            n_live = n_contacts - i_c_start
-            is_staged = n_live <= MAX_STAGED and _B > 1
-            for i_chunk_ in range((n_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
+            n_contacts_live = n_contacts - i_c_start
+            is_staged = n_contacts_live <= MAX_STAGED and _B > 1
+            for i_chunk_ in range((n_contacts_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
                 i_c_ = i_chunk_ * _K * N_WARPS + i_thread
-                if i_c_ < n_live:
+                if i_c_ < n_contacts_live:
                     i_c = i_c_start + i_c_
                     frame_key = func_contact_frame_order_key(i_c, i_b, dyn_state, collider_state)
                     collider_state.contact_proj_v[i_c, i_b] = frame_key
@@ -1915,11 +1917,11 @@ def func_clamp_prune_contacts_coop(
                         sh_sort_v[i_c_] = frame_key
                         sh_sort_idx[i_c_] = i_c
             qd.simt.block.sync()
-            n_level = 0
+            n_levels = 0
             for i_bit in range(31):
-                if (1 << i_bit) < n_live:
-                    n_level = i_bit + 1
-            for i_level in range(n_level):
+                if (1 << i_bit) < n_contacts_live:
+                    n_levels = i_bit + 1
+            for i_level in range(n_levels):
                 for i_step in range(i_level + 1):
                     slot_mask = 1 << (i_level - i_step)
                     if i_step == 0:
@@ -1927,11 +1929,11 @@ def func_clamp_prune_contacts_coop(
                     # The lower slot of each pair has the bit of the pair distance cleared, so that the threads take
                     # the pairs directly by inserting a cleared bit at that position into their comparator index
                     i_bit_pair = i_level - i_step
-                    for i_chunk_ in range(((1 << (n_level - 1)) + _K * N_WARPS - 1) // (_K * N_WARPS)):
+                    for i_chunk_ in range(((1 << (n_levels - 1)) + _K * N_WARPS - 1) // (_K * N_WARPS)):
                         i_cmp = i_chunk_ * _K * N_WARPS + i_thread
                         i_c_ = ((i_cmp >> i_bit_pair) << (i_bit_pair + 1)) | (i_cmp & ((1 << i_bit_pair) - 1))
                         j_c_ = i_c_ ^ slot_mask
-                        if j_c_ < n_live:
+                        if j_c_ < n_contacts_live:
                             i_c = 0
                             j_c = 0
                             key_i = qd.Vector.zero(gs.qd_float, 5)
@@ -1981,9 +1983,9 @@ def func_clamp_prune_contacts_coop(
                                     collider_state.contact_sort_idx[i_c_start + j_c_, i_b] = i_c
                     qd.simt.block.sync()
             if is_staged:
-                for i_chunk_ in range((n_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
+                for i_chunk_ in range((n_contacts_live + _K * N_WARPS - 1) // (_K * N_WARPS)):
                     i_c_ = i_chunk_ * _K * N_WARPS + i_thread
-                    if i_c_ < n_live:
+                    if i_c_ < n_contacts_live:
                         collider_state.contact_sort_idx[i_c_start + i_c_, i_b] = sh_sort_idx[i_c_]
                 qd.simt.block.sync()
 
@@ -2169,7 +2171,7 @@ def func_clamp_prune_contacts_coop(
                     is_hull_lane = sh_is_hull[i_patch_hull] != 0
                     radius_sq_max_patch = sh_radius_sq_max[i_patch_hull]
                 if is_hull_lane:
-                    n_hull, j_c_deepest_ = func_contact_support_hull(
+                    n_contacts_hull, j_c_deepest_ = func_contact_support_hull(
                         i_b,
                         j_c_start_lane,
                         j_c_end_lane,
@@ -2180,7 +2182,7 @@ def func_clamp_prune_contacts_coop(
                         sort_positions=False,
                     )
 
-                    for k_c_ in range(n_hull):
+                    for k_c_ in range(n_contacts_hull):
                         j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
                         i_c = collider_state.contact_sort_idx[j_c_, i_b]
                         collider_state.contact_is_kept[i_c, i_b] = 1
@@ -2189,7 +2191,7 @@ def func_clamp_prune_contacts_coop(
                     # orig-space because the cycle-permute is fused into phase 3 below (contact_data is still in
                     # pre-sort order, so we translate sort-space hull/bucket indices through contact_sort_idx).
                     hull_penetration_max = gs.qd_float(0.0)
-                    for k_c_ in range(n_hull):
+                    for k_c_ in range(n_contacts_hull):
                         j_c_ = collider_state.contact_hull_idx[j_c_start_lane + k_c_, i_b]
                         i_c = collider_state.contact_sort_idx[j_c_, i_b]
                         penetration = collider_state.contact_data.penetration[i_c, i_b]

@@ -988,7 +988,7 @@ def func_clip_polygon(
         if n_verts_clipped >= 1:
             if max_contacts < 5 and n_verts_clipped > 4:
                 # Approximate the clipped polygon with a convex quadrilateral
-                gjk_state.n_witness[i_wk] = 4
+                gjk_state.n_witnesses[i_wk] = 4
                 rect = func_approximate_polygon_with_quad(i_wk, i_poly, n_verts_clipped, gjk_state)
 
                 for i_witness in range(4):
@@ -997,7 +997,7 @@ def func_clip_polygon(
 
             elif n_verts_clipped > max_contacts:
                 # If the number of contacts exceeds the budget, only use the first [max_contacts] contacts.
-                gjk_state.n_witness[i_wk] = max_contacts
+                gjk_state.n_witnesses[i_wk] = max_contacts
 
                 for i_v in range(max_contacts):
                     witness = gjk_state.contact_clipped_polygons[i_poly, i_v, i_wk]
@@ -1019,7 +1019,7 @@ def func_clip_polygon(
                             dist_max = dist_sq
                             i_v_best = i_v
                             j_v_best = j_v
-                gjk_state.n_witness[i_wk] = 2
+                gjk_state.n_witnesses[i_wk] = 2
                 func_set_witness_pair(
                     i_wk,
                     0,
@@ -1039,7 +1039,7 @@ def func_clip_polygon(
 
             else:
                 # Every clipped vertex is a contact, in polygon order, duplicates included, like the reference.
-                gjk_state.n_witness[i_wk] = n_verts_clipped
+                gjk_state.n_witnesses[i_wk] = n_verts_clipped
                 for i_v in range(n_verts_clipped):
                     witness = gjk_state.contact_clipped_polygons[i_poly, i_v, i_wk]
                     func_set_witness_pair(i_wk, i_v, witness, approx_dir, gjk_state, is_edge_a)

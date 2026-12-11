@@ -62,7 +62,7 @@ def func_gjk_contact(
     # Clear the cache to prepare for this GJK-EPA run.
     GJK.func_clear_cache(i_b, gjk_state)
 
-    gjk_state.n_diff_contact_input[i_b] = 0
+    gjk_state.n_diff_contact_inputs[i_b] = 0
 
     # Thread-local copies for perturbation (stored in registers, not global state)
     pos_a_local = pos_a
@@ -202,9 +202,9 @@ def func_gjk_contact(
 
                     # The faces coplanar with the deepest one tie with it, and only the one holding the projection of
                     # the origin yields a contact on both geometries, so an invalid face gives way to the next one.
-                    i_c_added = gjk_state.n_diff_contact_input[i_b] - 1
+                    i_c_added = gjk_state.n_diff_contact_inputs[i_b] - 1
                     if gjk_state.diff_contact_input.is_valid[i_c_added, i_b] == 0:
-                        gjk_state.n_diff_contact_input[i_b] = i_c_added
+                        gjk_state.n_diff_contact_inputs[i_b] = i_c_added
                         continue
 
                     if not has_default_contact:
@@ -228,7 +228,7 @@ def func_gjk_contact(
                     # Break the loop if we found enough contact points for default configuration. As we can find at most
                     # 8 contact points for perturbed configurations, we can find at most max_contacts_per_pair - 8
                     # contact points for default configuration.
-                    if gjk_state.n_diff_contact_input[i_b] >= (gjk_info.max_contacts_per_pair[None] - n_perturbations):
+                    if gjk_state.n_diff_contact_inputs[i_b] >= (gjk_info.max_contacts_per_pair[None] - n_perturbations):
                         break
 
                 # If we failed to find the default contact point, we do not add any contact point.
@@ -281,7 +281,7 @@ def func_gjk_contact(
 
     # Compute the differentiable contact data from the non-differentiable data.
     n_contacts = 0
-    for i_c in range(gjk_state.n_diff_contact_input[i_b]):
+    for i_c in range(gjk_state.n_diff_contact_inputs[i_b]):
         # We ignore the contact point if it is not numerically stable.
         if gjk_state.diff_contact_input.is_valid[i_c, i_b] == 0:
             continue
@@ -551,16 +551,16 @@ def func_extended_epa(
         dist_sq = gjk_state.polytope_faces.dist_sq[i_f_nearest, i_wk]
         status = epa.func_safe_epa_witness(i_wk, i_f_nearest, gjk_state, gjk_info)
         if status == GJK.RETURN_CODE.SUCCESS:
-            gjk_state.n_witness[i_wk] = 1
+            gjk_state.n_witnesses[i_wk] = 1
             gjk_state.distance[i_wk] = -qd.sqrt(dist_sq)
         else:
             # Failed to compute witness points, so the geoms are not colliding
-            gjk_state.n_witness[i_wk] = 0
+            gjk_state.n_witnesses[i_wk] = 0
             gjk_state.distance[i_wk] = 0.0
             i_f_nearest = -1
     else:
         # No face found, so the geoms are not colliding
-        gjk_state.n_witness[i_wk] = 0
+        gjk_state.n_witnesses[i_wk] = 0
         gjk_state.distance[i_wk] = 0.0
 
     return i_f_nearest, n_iters
@@ -589,7 +589,7 @@ def func_add_diff_contact_input(
     Prepare the (non-differentiable) contact data that can be used for computing the differentiable contact data later.
     Therefore, this function is not differentiable.
     """
-    i_c = gjk_state.n_diff_contact_input[i_wk]
+    i_c = gjk_state.n_diff_contact_inputs[i_wk]
 
     i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][0]
     i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][1]
@@ -677,7 +677,7 @@ def func_add_diff_contact_input(
     gjk_state.diff_contact_input.support_local_pos_a[i_c, i_wk] = v_a_local
     gjk_state.diff_contact_input.support_local_pos_b[i_c, i_wk] = v_b_local
     gjk_state.diff_contact_input.is_valid[i_c, i_wk] = not (is_face_degenerate or is_origin_outside_face)
-    gjk_state.n_diff_contact_input[i_wk] += 1
+    gjk_state.n_diff_contact_inputs[i_wk] += 1
 
 
 @qd.func
