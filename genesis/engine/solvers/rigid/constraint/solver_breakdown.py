@@ -18,10 +18,10 @@ LS_ALPHA_MAX = 1e4
 
 
 @qd.func
-def _func_update_constraint_forces_body(
+def _func_update_constraint_forces_per_row(
     i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    """Update the active flag and the force of one row, the shared body of _func_update_constraint_forces."""
+    """Update the active flag and the force of one row (see _func_update_moving_constraint_forces_per_row)."""
     ne = constraint_state.n_rows_equality[i_b]
     nef = ne + constraint_state.n_rows_frictionloss[i_b]
     ncone = nef
@@ -61,12 +61,12 @@ def _func_update_constraint_forces_body(
 
 
 @qd.func
-def _func_update_constraint_forces_row(
+def _func_update_moving_constraint_forces_per_row(
     i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Update the active flag and the force of one row of an iterating env, a row standing still keeping both."""
     if solver.func_is_row_moving(i_row, i_b, constraint_state, skip_settled_islands=True):
-        _func_update_constraint_forces_body(i_row, i_b, constraint_state, rigid_config)
+        _func_update_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
     ):
@@ -94,32 +94,32 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b in qd.ndrange(max_rows, B, axes=qd.static(eoa(constraint_state.is_active))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
-            _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
+            _func_update_moving_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
 
 
 @qd.func
 def _func_update_constraint_forces_per_env(
     i_b: int, tid: int, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
-    """Compute the active flags and efc_force of the rows of one env that moved, by the _K lanes of its block.
+    """Compute the active flags and efc_force of the rows of one env that moved, by the BLOCK_DIM lanes of its block.
 
     The lanes stride over the rows of the env, which fills a small share of the row capacity. The block waits
     for the step applied to every row first, and under the elliptic cone the previous active flags are all captured
     before any is recomputed, see _func_update_constraint_forces.
     """
-    _K = qd.static(32)
+    BLOCK_DIM = qd.static(32)
     n_rows = constraint_state.n_rows[i_b]
     qd.simt.block.sync()
     if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton and rigid_config.enable_elliptic_friction):
-        for i_chunk_ in range((n_rows + _K - 1) // _K):
-            i_row = i_chunk_ * _K + tid
+        for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+            i_row = i_chunk_ * BLOCK_DIM + tid
             if i_row < n_rows:
                 constraint_state.was_active[i_row, i_b] = constraint_state.is_active[i_row, i_b]
         qd.simt.block.sync()
-    for i_chunk_ in range((n_rows + _K - 1) // _K):
-        i_row = i_chunk_ * _K + tid
+    for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_row = i_chunk_ * BLOCK_DIM + tid
         if i_row < n_rows:
-            _func_update_constraint_forces_row(i_row, i_b, constraint_state, rigid_config)
+            _func_update_moving_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
 
 
 @qd.func
@@ -208,10 +208,10 @@ def _func_islands_linesearch_and_apply(
     The first lane opens the iteration of the graph loop: it counts the iteration and ends the loop, which the search
     direction of any env that iterates on resumes (see _func_islands_update_search_direction).
     """
-    _K = qd.static(32)
+    BLOCK_DIM = qd.static(32)
     B = constraint_state.grad.shape[1]
-    qd.loop_config(name="islands_linesearch", block_dim=_K)
-    for i_b, tid in qd.ndrange(B, _K):
+    qd.loop_config(name="islands_linesearch", block_dim=BLOCK_DIM)
+    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
         if i_b == 0 and tid == 0:
             constraint_state.n_solver_iters[()] = constraint_state.n_solver_iters[()] + 1
             constraint_state.n_iters_left_next[()] = n_iters_left[()] - 1
@@ -220,23 +220,23 @@ def _func_islands_linesearch_and_apply(
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
                 is_moved = linesearch.func_search_single_island_per_env(
-                    i_b, tid, _K, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
+                    i_b, tid, BLOCK_DIM, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
                     _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((10 * _K,), gs.qd_float)
+                sh_sums = qd.simt.block.SharedArray((10 * BLOCK_DIM,), gs.qd_float)
                 # The regime changes of the 'signorini' cost alone, a single slot otherwise (see func_cone_head_kinks in
                 # linesearch.py)
                 sh_kinks = qd.simt.block.SharedArray(
-                    (qd.static(3 * _K if rigid_config.enable_signorini_contact else 1),), gs.qd_float
+                    (qd.static(3 * BLOCK_DIM if rigid_config.enable_signorini_contact else 1),), gs.qd_float
                 )
-                sh_alphas = qd.simt.block.SharedArray((3 * _K,), gs.qd_float)
-                sh_n_alphas = qd.simt.block.SharedArray((_K,), gs.qd_int)
-                sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
-                sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
+                sh_alphas = qd.simt.block.SharedArray((3 * BLOCK_DIM,), gs.qd_float)
+                sh_n_alphas = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
+                sh_is_pending = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
+                sh_alpha_accepted = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_moved = linesearch.func_linesearch_islands_coop_per_env(
                     i_b,
                     tid,
@@ -244,8 +244,8 @@ def _func_islands_linesearch_and_apply(
                     sh_kinks,
                     sh_alphas,
                     sh_n_alphas,
-                    sh_pending,
-                    sh_alpha,
+                    sh_is_pending,
+                    sh_alpha_accepted,
                     dyn_state,
                     constraint_state,
                     rigid_info,
@@ -274,25 +274,33 @@ def _func_islands_update_search_direction(
 
     An env that iterates on resumes the graph loop with the iterations left, every such env writing the same count.
     """
-    _K = qd.static(32)
+    BLOCK_DIM = qd.static(32)
     B = constraint_state.grad.shape[1]
-    qd.loop_config(name="islands_update_search_direction", block_dim=_K)
-    for i_b, tid in qd.ndrange(B, _K):
+    qd.loop_config(name="islands_update_search_direction", block_dim=BLOCK_DIM)
+    for i_b, tid in qd.ndrange(B, BLOCK_DIM):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 is_improved = linesearch.func_exit_single_island_per_env(
-                    i_b, tid, _K, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
+                    i_b, tid, BLOCK_DIM, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_improved
                     if is_improved:
                         n_iters_left[()] = constraint_state.n_iters_left_next[()]
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
-                sh_sums = qd.simt.block.SharedArray((7 * _K,), gs.qd_float)
-                sh_pending = qd.simt.block.SharedArray((_K,), gs.qd_int)
-                sh_alpha = qd.simt.block.SharedArray((_K,), gs.qd_float)
+                sh_sums = qd.simt.block.SharedArray((7 * BLOCK_DIM,), gs.qd_float)
+                sh_is_improved = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
+                sh_cg_beta = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
                 is_improved = linesearch.func_exit_islands_coop_per_env(
-                    i_b, tid, sh_sums, sh_pending, sh_alpha, constraint_state, rigid_info, rigid_config, certify=False
+                    i_b,
+                    tid,
+                    sh_sums,
+                    sh_is_improved,
+                    sh_cg_beta,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    certify=False,
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_improved
