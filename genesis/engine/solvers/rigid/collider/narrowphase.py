@@ -5412,7 +5412,6 @@ def func_narrowphase_contact_0(
 ):
     n_envs = collider_state.n_broad_pairs.shape[0]
     n_chunks = (collider_config.gpu_cores + n_envs - 1) // n_envs
-    n_threads = n_envs * n_chunks
     max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
     # The queue the loop below fills is emptied first. The top-level loops of a kernel run in order, so the reset
@@ -5422,9 +5421,8 @@ def func_narrowphase_contact_0(
         collider_state.work_queue.n_claimed_batch[0] = 0
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_flat in range(n_threads):
-        i_b = i_flat // n_chunks
-        i_chunk = i_flat % n_chunks
+    for i_b, i_chunk in qd.ndrange(n_envs, n_chunks):
+        i_wk = i_b * n_chunks + i_chunk
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
         i_pair_start = i_chunk * n_pairs // n_chunks
         i_pair_end = (i_chunk + 1) * n_pairs // n_chunks
@@ -5508,11 +5506,11 @@ def func_narrowphase_contact_0(
                     )
                 else:
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.GJK, CCD_ALGORITHM_CODE.MJ_GJK)):
-                        gjk.func_clear_cache(i_flat, gjk_state)
+                        gjk.func_clear_cache(i_wk, gjk_state)
                         distance = gjk.func_gjk(
                             i_ga,
                             i_gb,
-                            i_flat,
+                            i_wk,
                             pos_a,
                             quat_a,
                             pos_b,
@@ -5551,7 +5549,7 @@ def func_narrowphase_contact_0(
                                 is_col, normal, penetration, contact_pos = mpr.func_mpr_contact(
                                     i_ga,
                                     i_gb,
-                                    i_flat,
+                                    i_wk,
                                     normal_ws,
                                     pos_a,
                                     quat_a,
@@ -5574,8 +5572,8 @@ def func_narrowphase_contact_0(
                                 i_gb,
                                 i_pair,
                                 i_b,
-                                i_flat,
-                                mpr_state.portal_status[i_flat],
+                                i_wk,
+                                mpr_state.portal_status[i_wk],
                                 penetration,
                                 pos_a,
                                 quat_a,

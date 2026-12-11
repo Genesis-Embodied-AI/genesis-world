@@ -97,9 +97,7 @@ def func_collision_clear(
     # as in func_narrowphase_contact_0, the first chunk clearing the contacts of the env
     n_chunks = qd.max((collider_config.gpu_cores + _B - 1) // _B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_flat in range(_B * n_chunks):
-        i_b = i_flat // n_chunks
-        i_chunk_ = i_flat % n_chunks
+    for i_b, i_chunk_ in qd.ndrange(_B, n_chunks):
         if i_chunk_ == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0

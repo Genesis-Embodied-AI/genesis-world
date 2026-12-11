@@ -435,9 +435,7 @@ def kernel_manual_add_contact_constraints_bw(
         # per-contact assembly in solver.py.
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
-    for i_flat in range(max_raw_contacts * _B):
-        i_b = i_flat % _B
-        i_c_ = i_flat // _B
+    for i_c_, i_b in qd.ndrange(max_raw_contacts, _B):
         i_c_start = collider_state.n_contacts_hibernated[i_b]
         if i_c_ < collider_state.n_contacts[i_b] - i_c_start:
             # The forward assembles the contact rows in logical (sorted) order of the live contacts: row group i_c_
