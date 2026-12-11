@@ -1107,6 +1107,12 @@ class ChangeLog:
                 is_refreshing = True
         if not is_refreshing:
             return
+        # Run pending item updates before entering the refresh, where launches do not run cleaners.
+        if self._items_writes:
+            clean = self._items_cleaner
+            assert clean is not None
+            if not self._refreshes_roots[refresh].isdisjoint(self._cleaners_entries[clean]):
+                self._clean(clean)
         # A launch another tape records, such as the recorder of a differentiable rollout, is reversed by the autodiff
         # of its kernel, which only the kernels running over every environment allow.
         if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER):
