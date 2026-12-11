@@ -1177,11 +1177,11 @@ def func_rigid_geom_influence(
     With `skip_weak_normal`, the normal is left zero where the influence is too weak to matter (see
     'LegacyCouplerInfo'), which spares its evaluation.
     """
-    signed_dist = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
+    sd = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
 
     # bigger coup_softness implies that the coupling influence extends further away from the object.
     softness = qd.max(legacy_coupler_info.SOFTNESS_MIN[None], geoms_info.coup_softness[i_g])
-    influence = qd.min(qd.exp(-signed_dist / softness), 1)
+    influence = qd.min(qd.exp(-sd / softness), 1)
 
     normal_rigid = qd.Vector.zero(gs.qd_float, 3)
     is_normal_needed = True
@@ -1191,7 +1191,7 @@ def func_rigid_geom_influence(
         normal_rigid = sdf.func_normal_world(
             i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
         )
-    return signed_dist, influence, normal_rigid
+    return sd, influence, normal_rigid
 
 
 @qd.func
@@ -1532,8 +1532,8 @@ def kernel_fem_surface_force(
 
                         # FEM -> MPM, within one cell of the surface
                         mpm_grid_pos = (cell + mpm_info.grid_offset[None]) * dx
-                        signed_dist = (mpm_grid_pos - pos).dot(surface_normal)
-                        if is_cell_in_grid and signed_dist <= dx:
+                        sd = (mpm_grid_pos - pos).dot(surface_normal)
+                        if is_cell_in_grid and sd <= dx:
                             vel_out = mpm_state.grid.vel_out[cell[0], cell[1], cell[2], i_b]
                             mass_mpm_at_cell = mpm_weight * mpm_grid_mass
                             vel_mpm += mpm_weight * vel_out
@@ -1596,15 +1596,15 @@ def func_pbd_collide_with_rigid_geom(
 
     The particle takes the velocity of its displacement over the substep, friction left out.
     """
-    signed_dist = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
+    sd = sdf.func_world(i_g, i_b, pos_world, geoms_state, geoms_info, sdf_info)
     contact_normal = sdf.func_normal_world(
         i_g, i_b, pos_world, geoms_state, geoms_info, rigid_info, sdf_info, collider_config
     )
     pos_new = pos_world
     vel_new = vel
     particle_radius = pbd_info.particle_size[None] / 2
-    if signed_dist < particle_radius:
-        pos_new = pos_world + contact_normal * (particle_radius - signed_dist)
+    if sd < particle_radius:
+        pos_new = pos_world + contact_normal * (particle_radius - sd)
         vel_new = (pos_new - pbd_state.particles_reordered.pos_prev[i_p_, i_b]) / pbd_info.substep_dt[None]
 
         dmv = mass * (vel_new - vel)

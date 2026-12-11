@@ -807,7 +807,7 @@ def _func_elastomer_min_sdf_over_active_geoms(
     dyn_info: DynInfo,
     sdf_info: SDFInfo,
 ) -> float:
-    signed_dist_min = float(1.0e6)
+    sd_min = float(1.0e6)
     i_g_end = i_g_start + n_geoms
     for i_g_ in range(i_g_start, i_g_end):
         if not geoms_is_active[i_g_, i_b]:
@@ -815,7 +815,7 @@ def _func_elastomer_min_sdf_over_active_geoms(
         i_g = geoms_idx[i_g_]
         # AABB pre-cull: the geom is fully contained in its world AABB, so a point strictly outside
         # the AABB has sdf > 0 and can't be the min when any other geom contains the point. If no
-        # geom contains the point, signed_dist_min stays at 1.0e6 -- callers map that to depth=0 and the
+        # geom contains the point, sd_min stays at 1.0e6 -- callers map that to depth=0 and the
         # surface-state "exit" branch (sdf > sdf_exit), both correct.
         amin = dyn_state.geoms.aabb_min[i_g, i_b]
         amax = dyn_state.geoms.aabb_max[i_g, i_b]
@@ -828,10 +828,10 @@ def _func_elastomer_min_sdf_over_active_geoms(
             or point_world[2] > amax[2]
         ):
             continue
-        signed_dist = sdf.func_world(i_g, i_b, point_world, dyn_state.geoms, dyn_info.geoms, sdf_info)
-        if signed_dist < signed_dist_min:
-            signed_dist_min = signed_dist
-    return signed_dist_min
+        sd = sdf.func_world(i_g, i_b, point_world, dyn_state.geoms, dyn_info.geoms, sdf_info)
+        if sd < sd_min:
+            sd_min = sd
+    return sd_min
 
 
 @qd.func
@@ -843,16 +843,16 @@ def _func_elastomer_tangent(vec: qd.types.vector(3), normal: qd.types.vector(3))
 def _func_elastomer_update_surface_anchor(
     i_b: int,
     i_o: int,
-    signed_dist: float,
+    sd: float,
     point_sensor: qd.types.vector(3),
     sd_enter: float,
     sd_exit: float,
     surface: SurfaceState,
 ):
-    if signed_dist > sd_exit:
+    if sd > sd_exit:
         surface.is_anchored[i_o, i_b] = False
         surface.anchor_pos_sensor[i_o, i_b] = qd.Vector.zero(gs.qd_float, 3)
-    elif (not surface.is_anchored[i_o, i_b]) and signed_dist < -sd_enter:
+    elif (not surface.is_anchored[i_o, i_b]) and sd < -sd_enter:
         surface.is_anchored[i_o, i_b] = True
         surface.anchor_pos_sensor[i_o, i_b] = point_sensor
 
@@ -1078,8 +1078,8 @@ def _kernel_elastomer_probe_depth_bvh(
         link_pos = dyn_state.links.pos[i_l_sensor, i_b]
         link_quat = dyn_state.links.quat[i_l_sensor, i_b]
         probe_pos = link_pos + gu.qd_transform_by_quat(func_vec3_at(i_p, probes_pos_local), link_quat)
-        signed_dist, _i_g_closest, _normal_closest = closest_query.func_closest(i_b, i_p, probe_pos, query_dist_max)
-        probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -signed_dist)
+        sd, _i_g_closest, _normal_closest = closest_query.func_closest(i_b, i_p, probe_pos, query_dist_max)
+        probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -sd)
 
 
 @qd.kernel(fastcache=True)
@@ -1117,7 +1117,7 @@ def _kernel_elastomer_probe_depth(
         probe_pos_local = func_vec3_at(i_p, probes_pos_local)
         probe_pos = link_pos + gu.qd_transform_by_quat(probe_pos_local, link_quat)
 
-        signed_dist_min = _func_elastomer_min_sdf_over_active_geoms(
+        sd_min = _func_elastomer_min_sdf_over_active_geoms(
             i_b,
             sensors_track_geom_start[i_s],
             track_geoms_idx,
@@ -1129,7 +1129,7 @@ def _kernel_elastomer_probe_depth(
             sdf_info,
         )
 
-        probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -signed_dist_min)
+        probe_depth_buf[i_b, i_p] = qd.max(gs.qd_float(0.0), -sd_min)
 
 
 @qd.kernel(fastcache=True)
@@ -1271,13 +1271,13 @@ class SurfacePoints:
             point_world = gu.qd_transform_by_trans_quat(self.points.pos_link[i_elem], query.track_pos, query.track_quat)
             point_sensor = gu.qd_inv_transform_by_trans_quat(point_world, query.sensor_pos, query.sensor_quat)
             self.surface.pos_sensor[i_elem, i_b] = point_sensor
-            signed_dist_min = gs.qd_float(0.0)
+            sd_min = gs.qd_float(0.0)
             if qd.static(self.is_raycast):
-                signed_dist_min, _i_g_closest, _normal_closest = self.closest_query.func_closest(
+                sd_min, _i_g_closest, _normal_closest = self.closest_query.func_closest(
                     i_b, i_elem, point_world, radius=query.radius
                 )
             else:
-                signed_dist_min = _func_elastomer_min_sdf_over_active_geoms(
+                sd_min = _func_elastomer_min_sdf_over_active_geoms(
                     i_b,
                     self.elastomer_geoms.sensors_geom_start[i_query],
                     self.elastomer_geoms.geoms_idx,
@@ -1288,11 +1288,11 @@ class SurfacePoints:
                     self.dyn_info,
                     self.sdf_info,
                 )
-            self.surface.depth[i_elem, i_b] = qd.max(0.0, -signed_dist_min)
+            self.surface.depth[i_elem, i_b] = qd.max(0.0, -sd_min)
             _func_elastomer_update_surface_anchor(
                 i_b,
                 i_elem,
-                signed_dist_min,
+                sd_min,
                 point_sensor,
                 self.elastomer_geoms.sensors_sd_enter[i_query],
                 self.elastomer_geoms.sensors_sd_exit[i_query],

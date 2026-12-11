@@ -71,11 +71,11 @@ def _func_query_contact_depth_penetration(
         i_g = sensors_geoms_idx[i_b, i_s, i_g_]
         g_pos = dyn_state.geoms.pos[i_g, i_b]
         g_quat = dyn_state.geoms.quat[i_g, i_b]
-        signed_dist = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
-        penetration_gt = probe_radius_gt - signed_dist
+        sd = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
+        penetration_gt = probe_radius_gt - sd
         if penetration_gt > penetration_gt_max:
             penetration_gt_max = penetration_gt
-        penetration_m = probe_radius_m - signed_dist
+        penetration_m = probe_radius_m - sd
         if penetration_m > penetration_m_max:
             penetration_m_max = penetration_m
 
@@ -222,9 +222,9 @@ def _func_query_contact_depth(
         if func_is_point_in_geom_aabb(i_g, i_b, probe_pos, aabb_expansion, dyn_state):
             g_pos = dyn_state.geoms.pos[i_g, i_b]
             g_quat = dyn_state.geoms.quat[i_g, i_b]
-            signed_dist = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
-            penetration_gt = probe_radius_gt - signed_dist
-            penetration_m = probe_radius_m - signed_dist
+            sd = sdf.func_world_local(i_g, probe_pos, g_pos, g_quat, dyn_info.geoms, sdf_info)
+            penetration_gt = probe_radius_gt - sd
+            penetration_m = probe_radius_m - sd
             # Compute the SDF normal at most once across both branches.
             is_normal_needed = (penetration_gt > penetration_gt_max and penetration_gt > eps) or (
                 penetration_m > penetration_m_max and penetration_m > eps
@@ -584,12 +584,12 @@ def _kernel_contact_depth_probe_bvh(
             else probe_radius
         )
 
-        signed_dist, _i_g_closest, _normal_closest = closest_query.func_closest(
+        sd, _i_g_closest, _normal_closest = closest_query.func_closest(
             i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
         )
-        # The penetration keeps growing as the probe goes in, matching the R - signed_dist of the SDF path
-        penetration_gt = qd.max(0.0, probe_radius - signed_dist)
-        penetration_m = qd.max(0.0, probe_radius_m - signed_dist)
+        # The penetration keeps growing as the probe goes in, matching the R - sd of the SDF path
+        penetration_gt = qd.max(0.0, probe_radius - sd)
+        penetration_m = qd.max(0.0, probe_radius_m - sd)
         penetration_m_gained = penetration_m * probes_gain[i_b, i_p]
         i_cache = sensors_cache_start[i_s] + i_p - sensors_probe_start[i_s]
         output_gt[i_cache, i_b] = penetration_gt
@@ -654,12 +654,12 @@ def _kernel_kinematic_taxel_bvh(
             func_noised_probe_radius(probe_radius, probe_radius_noise, eps) if has_noised_radius else probe_radius
         )
 
-        signed_dist, i_g_closest, normal_closest = closest_query.func_closest(
+        sd, i_g_closest, normal_closest = closest_query.func_closest(
             i_b, i_p, probe_pos, radius=qd.max(probe_radius, probe_radius_m)
         )
-        # The penetration keeps growing as the probe goes in, matching the R - signed_dist of the SDF path
-        penetration_gt = qd.max(0.0, probe_radius - signed_dist)
-        penetration_m = qd.max(0.0, probe_radius_m - signed_dist)
+        # The penetration keeps growing as the probe goes in, matching the R - sd of the SDF path
+        penetration_gt = qd.max(0.0, probe_radius - sd)
+        penetration_m = qd.max(0.0, probe_radius_m - sd)
         # The link and the normal are meaningful only for a branch reporting contact
         i_l_closest = dyn_info.geoms.link_idx[qd.max(i_g_closest, 0)]
         i_l_contact_gt = i_l_closest if penetration_gt > 0.0 else -1

@@ -92,7 +92,7 @@ class ClosestQueries(Data, kind=DataKind.CONSTANT, shape=(CLOSEST_QUERIES,)):
 class ClosestHits(Data, kind=DataKind.SCRATCH, shape=(CLOSEST_QUERIES, ENVS)):
     """The closest triangle of each closest-point query: its signed distance, geom and outward normal in the world."""
 
-    signed_dist: qd.Tensor = field(float)
+    sd: qd.Tensor = field(float)
     geom_idx: qd.Tensor = field(int)
     normal: qd.Tensor = field((float, 3))
 
@@ -635,7 +635,7 @@ class ClosestTriangles:
         if dist_sq < bound:
             bound = dist_sq
             normal = triangle_face_normal(v1, v2, v3, self.EPS[None])
-            self.hits.signed_dist[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
+            self.hits.sd[i_query, i_b] = qd.select(diff.dot(normal) >= 0.0, 1.0, -1.0) * qd.sqrt(dist_sq)
             self.hits.geom_idx[i_query, i_b] = i_inst
             self.hits.normal[i_query, i_b] = gu.qd_transform_by_quat(normal, self.poses.quat[i_inst, i_b])
         return bound
@@ -657,7 +657,7 @@ class ClosestQuery:
         The result is the signed distance (negative when the point lies behind the face of the triangle), the geom and
         the outward normal in the world, `radius`, -1 and zero without triangle within the radius.
         """
-        self.instances_query.inner.hits.signed_dist[i_query, i_b] = radius
+        self.instances_query.inner.hits.sd[i_query, i_b] = radius
         self.instances_query.inner.hits.geom_idx[i_query, i_b] = -1
         self.instances_query.inner.hits.normal[i_query, i_b] = qd.Vector.zero(gs.qd_float, 3)
         func_bvh_traverse(
@@ -672,7 +672,7 @@ class ClosestQuery:
             visitor=self.instances_query,
         )
         return (
-            self.instances_query.inner.hits.signed_dist[i_query, i_b],
+            self.instances_query.inner.hits.sd[i_query, i_b],
             self.instances_query.inner.hits.geom_idx[i_query, i_b],
             self.instances_query.inner.hits.normal[i_query, i_b],
         )

@@ -46,8 +46,9 @@ The public API (options, methods and attributes users call, keys of the dicts th
 |---|---|
 | `i`, `j`, `k` | a component of a fixed-size vector or matrix |
 | `n` | a count, in a short scope making plain what it counts |
-| `s`, `t` | the parameter of a point along a segment, a ray or an edge (0 at its first end), `s` a second one |
+| `s`, `t` | the parameter of a point along a segment, a ray or an edge (0 at its first end), `s` a second one, and `t` the time in the force fields |
 | `dt` | a time step, the substep unless qualified (`step_dt`) |
+| `sd` | a signed distance, negative inside (`sd_center_a`) |
 | `q` | the generalized coordinates (`qpos`) |
 | `v` | a velocity, a vertex in the collider |
 | `w` | an angular velocity in the rigid kinematics, a weight elsewhere |
@@ -61,7 +62,7 @@ The public API (options, methods and attributes users call, keys of the dicts th
 | `J` | a Jacobian, the determinant of the deformation gradient in FEM and MPM |
 | `B`, `C` | the inverse rest-shape matrix of an element in FEM, the affine velocity matrix of a particle in MPM |
 | `U`, `S`, `V` | the factors of a singular value decomposition, in FEM the shape mapping matrix `S` and the volume `V` of an element |
-| `N`, `T` | the normal component of a friction cone and the norm of its tangential components |
+| `N`, `T` | the normal component of a friction cone and the norm of its tangential components, and `T` a homogeneous transform outside the constraint solver (`T_mesh_to_sdf`) |
 | `mu` | a friction coefficient, the Lame shear modulus in FEM, the viscosity in SPH |
 | `kp`, `kv` | the position and velocity gains of a PD controller |
 | `op` | the operation a template func dispatches on |
