@@ -95,6 +95,25 @@ def box_plan():
 
 
 @pytest.fixture(scope="session")
+def geoms_across_groups():
+    """Generate an MJCF model of a free box holding a colliding and a non-colliding geom in group 2, which MuJoCo
+    renders by default, and the same pair in group 3, which MuJoCo hides by default."""
+    mjcf = ET.Element("mujoco", model="geoms_across_groups")
+    box = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="box")
+    ET.SubElement(box, "freejoint")
+    for name, group, contype in (
+        ("shown_collision", "2", "1"),
+        ("shown_visual", "2", "0"),
+        ("hidden_collision", "3", "1"),
+        ("hidden_visual", "3", "0"),
+    ):
+        ET.SubElement(
+            box, "geom", name=name, type="box", size="0.1 0.1 0.1", group=group, contype=contype, conaffinity=contype
+        )
+    return ET.tostring(mjcf, encoding="unicode")
+
+
+@pytest.fixture(scope="session")
 def free_boxes_and_slider():
     """Generate an MJCF model for two free boxes a thousandfold apart in mass resting on a plane, each with an off-
     center inertial frame, and a box sliding on the world along one axis with a rotor armature.
