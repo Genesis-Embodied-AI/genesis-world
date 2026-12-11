@@ -1572,3 +1572,28 @@ def stiff_contact_chain():
             )
         parent = body
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def neutral_self_collision_assets(asset_tmp_path):
+    outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
+    inner_mesh = trimesh.creation.box(extents=(0.24, 0.24, 0.24))
+    inner_mesh.invert()
+    hollow_path = asset_tmp_path / "neutral_hollow.obj"
+    trimesh.util.concatenate([outer_mesh, inner_mesh]).export(hollow_path)
+
+    multi_path = asset_tmp_path / "neutral_multi.obj"
+    shell_a = trimesh.creation.box(extents=(0.06, 0.06, 0.06))
+    shell_b = trimesh.creation.box(extents=(0.06, 0.06, 0.06)).apply_translation([0.5, 0.0, 0.0])
+    trimesh.util.concatenate([shell_a, shell_b]).export(multi_path)
+
+    arm_mjcf = ET.Element("mujoco", model="arm")
+    worldbody = ET.SubElement(arm_mjcf, "worldbody")
+    body_mid = ET.SubElement(worldbody, "body", name="mid", pos="0 0 1")
+    ET.SubElement(body_mid, "joint", name="j1", type="hinge", axis="0 0 1")
+    ET.SubElement(body_mid, "geom", type="sphere", size="0.01")
+    body_tip = ET.SubElement(body_mid, "body", name="tip", pos="0 0 -1")
+    ET.SubElement(body_tip, "joint", name="j2", type="slide", axis="1 0 0")
+    ET.SubElement(body_tip, "geom", type="sphere", size="0.05")
+    arm_xml = ET.tostring(arm_mjcf, encoding="unicode")
+    return str(hollow_path), str(multi_path), arm_xml

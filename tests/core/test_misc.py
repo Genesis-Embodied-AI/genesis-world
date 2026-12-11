@@ -7,6 +7,7 @@ import os
 import numpy as np
 import pytest
 import torch
+
 import trimesh
 
 import genesis as gs
@@ -92,8 +93,11 @@ def test_rebuild_cache_persistence():
 
 @pytest.mark.required
 @pytest.mark.parametrize("performance_mode", [False])
-def test_interactive_scene_rebuild_add_remove(show_viewer, tol):
+def test_interactive_scene_rebuild(show_viewer, tol):
     scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, 2.0, 1.5),
             camera_lookat=(0.5, 0.0, 0.5),
@@ -106,76 +110,70 @@ def test_interactive_scene_rebuild_add_remove(show_viewer, tol):
     )
     parent_a = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.5),
+            size=(0.2, 0.2, 0.2),
         ),
         name="parent_a",
     )
     child_a = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.8),
+            size=(0.1, 0.1, 0.1),
         ),
         name="child_a",
     )
     child_a.attach(parent_a, parent_a.base_link.name)
     parent_b = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
             pos=(0.0, 1.0, 0.5),
+            size=(0.2, 0.2, 0.2),
         ),
         name="parent_b",
     )
     child_b = scene.add_entity(
         morph=gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
             pos=(0.0, 1.0, 0.8),
+            size=(0.1, 0.1, 0.1),
         ),
         name="child_b",
     )
     child_b.attach(parent_b, parent_b.base_link.name)
     scene.build()
-    rigid_config = scene.rigid_solver.rigid_config
-    collider_config = scene.rigid_solver.collider.collider_config
-    force_fields = scene.rigid_solver.force_fields
-    interactive = InteractiveScene(scene)
+    interactive_scene = InteractiveScene(scene)
     scene.step()
 
-    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and static kernel configs
-    interactive.rebuild()
+    # Rebuilding without entities_kwargs preserves the existing entities and attachments
+    interactive_scene.rebuild()
     scene.step()
-    assert [e.name for e in scene.entities] == ["plane", "parent_a", "child_a", "parent_b", "child_b"]
-    assert scene.rigid_solver.rigid_config is rigid_config
-    assert scene.rigid_solver.collider.collider_config is collider_config
-    assert scene.rigid_solver.force_fields is force_fields
+    assert [entity.name for entity in scene.entities] == ["plane", "parent_a", "child_a", "parent_b", "child_b"]
 
     # Stepping with lateral velocity on parent_a carries attached child_a along at a constant relative offset
     parent_a_rebuilt = scene.get_entity("parent_a")
     child_a_rebuilt = scene.get_entity("child_a")
-    rel_offset_before = child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    rel_offset_init = child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
     parent_a_rebuilt.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
     for _ in range(5):
         scene.step()
     assert parent_a_rebuilt.get_pos()[0] > 0.01
-    assert_allclose(child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_before, tol=tol)
+    assert_allclose(child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_init, tol=tol)
 
-    # Removing child_a and parent_b leaves parent_a and child_b as independent free bodies; adding parent_copy places
-    # it at the requested pose
-    interactive.rebuild(
+    # Removing child_a and parent_b leaves parent_a and child_b as independent free entities. Adding parent_copy places
+    # it at the requested pose.
+    interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
             "parent_a": {"spec": parent_a_rebuilt.spec},
             "child_b": {"spec": scene.get_entity("child_b").spec},
             "parent_copy": {
                 "morph": gs.morphs.Box(
-                    size=(0.2, 0.2, 0.2),
                     pos=(1.0, 0.0, 0.5),
+                    size=(0.2, 0.2, 0.2),
                 ),
             },
         }
     )
     scene.step()
-    assert [e.name for e in scene.entities] == ["plane", "parent_a", "child_b", "parent_copy"]
+    assert [entity.name for entity in scene.entities] == ["plane", "parent_a", "child_b", "parent_copy"]
     parent_a_solo = scene.get_entity("parent_a")
     child_b_solo = scene.get_entity("child_b")
     parent_copy = scene.get_entity("parent_copy")

@@ -582,9 +582,9 @@ class Collider:
 
         # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes and
         # connected-shell representative vertices computed lazily for geoms that enter an AABB-overlapping pair.
-        geoms_world: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
-        geoms_inflated: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
-        geoms_shells: dict[int, tuple[int, np.ndarray]] = {}
+        geoms_world_verts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
+        geoms_inflated_mesh: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        geoms_shells_verts: dict[int, tuple[int, np.ndarray]] = {}
         if needs_neutral_check:
             self_root_indices = np.where(valid & same_root)[0]
             self_root_geom_idxs = np.unique(np.concatenate([row[self_root_indices], col[self_root_indices]]))
@@ -603,9 +603,9 @@ class Collider:
                     gu.transform_by_trans_quat(geom.init_verts, geoms_pos[i_b, i_g], geoms_quat[i_b, i_g]),
                     dtype=np.float64,
                 )
-                min_v, max_v = verts.min(axis=0), verts.max(axis=0)
-                delta = min(1e-4, 1e-3 * (max_v - min_v).max())
-                geoms_world[i_g] = (verts, min_v - delta, max_v + delta, delta)
+                verts_min, verts_max = verts.min(axis=0), verts.max(axis=0)
+                inflation = min(1e-4, 1e-3 * (verts_max - verts_min).max())
+                geoms_world_verts[i_g] = (verts, verts_min - inflation, verts_max + inflation, inflation)
 
         if needs_self_check:
             self_root_indices = np.where(valid & same_root)[0]
@@ -632,61 +632,57 @@ class Collider:
 
                 # active in neutral configuration (qpos0)
                 if needs_neutral_check:
-                    if i_ga not in geoms_world or i_gb not in geoms_world:
+                    if i_ga not in geoms_world_verts or i_gb not in geoms_world_verts:
                         continue
-                    _, min_a, max_a, _ = geoms_world[i_ga]
-                    _, min_b, max_b, _ = geoms_world[i_gb]
-                    if (max_a < min_b).any() or (max_b < min_a).any():
+                    _, aabb_min_a, aabb_max_a, _ = geoms_world_verts[i_ga]
+                    _, aabb_min_b, aabb_max_b, _ = geoms_world_verts[i_gb]
+                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
                         continue
-                    # Inflate vertices slightly outward along angle-weighted outward normals to avoid false negatives
-                    # on grazing or near-touching neutral pairs while handling cavities and multi-volume shells cleanly.
+                    # Inflate vertices slightly outward along angle-weighted outward normals to catch grazing or
+                    # near-touching neutral pairs while handling cavities and multi-volume shells cleanly.
                     for i_g in (i_ga, i_gb):
-                        if i_g not in geoms_inflated:
-                            v, _, _, delta = geoms_world[i_g]
-                            f = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
-                            normals = np.nan_to_num(
-                                igl.per_vertex_normals(v, f, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE), nan=0.0
-                            )
-                            v_inflated = v + delta * normals
-                            geoms_inflated[i_g] = (v_inflated, f, v_inflated.min(axis=0), v_inflated.max(axis=0))
-                    verts_a, faces_a, min_a, max_a = geoms_inflated[i_ga]
-                    verts_b, faces_b, min_b, max_b = geoms_inflated[i_gb]
-                    if (max_a < min_b).any() or (max_b < min_a).any():
+                        if i_g not in geoms_inflated_mesh:
+                            verts, _, _, inflation = geoms_world_verts[i_g]
+                            faces = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
+                            normals = igl.per_vertex_normals(verts, faces, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE)
+                            verts_inflated = verts + inflation * normals
+                            aabb_min, aabb_max = verts_inflated.min(axis=0), verts_inflated.max(axis=0)
+                            geoms_inflated_mesh[i_g] = (verts_inflated, faces, aabb_min, aabb_max)
+                    verts_a, faces_a, aabb_min_a, aabb_max_a = geoms_inflated_mesh[i_ga]
+                    verts_b, faces_b, aabb_min_b, aabb_max_b = geoms_inflated_mesh[i_gb]
+                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
                         continue
                     # Exact surface intersection via CGAL, followed by an exact winding-number check on one vertex per
                     # connected shell in each direction for disjoint containment. Assumes closed, watertight, manifold
                     # meshes (including multi-volume and hollow ones with inward-oriented cavities).
-                    is_overlapping = (
-                        len(
-                            igl.copyleft.cgal.intersect_other(
-                                verts_a, faces_a, verts_b, faces_b, detect_only=True, first_only=True
-                            )[0]
-                        )
-                        > 0
+                    intersect_pairs, *_ = igl.copyleft.cgal.intersect_other(
+                        verts_a, faces_a, verts_b, faces_b, detect_only=True, first_only=True
                     )
+                    is_overlapping = len(intersect_pairs) > 0
                     if not is_overlapping:
-                        for i_src, i_dst in ((i_ga, i_gb), (i_gb, i_ga)):
-                            if geoms[i_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
+                        for i_g_src, i_g_dst in ((i_ga, i_gb), (i_gb, i_ga)):
+                            if geoms[i_g_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
                                 continue
-                            va, fa, min_src, max_src = geoms_inflated[i_src]
-                            vb, fb, min_dst, max_dst = geoms_inflated[i_dst]
-                            if i_src not in geoms_shells:
-                                n_comp, face_comp = igl.facet_components(fa)
-                                if n_comp == 1:
-                                    v0 = fa[0, 0]
-                                    geoms_shells[i_src] = (1, va[v0 : v0 + 1])
+                            verts_src, faces_src, aabb_min_src, aabb_max_src = geoms_inflated_mesh[i_g_src]
+                            verts_dst, faces_dst, aabb_min_dst, aabb_max_dst = geoms_inflated_mesh[i_g_dst]
+                            if i_g_src not in geoms_shells_verts:
+                                n_shells, faces_shell_idx = igl.facet_components(faces_src)
+                                if n_shells == 1:
+                                    i_v = faces_src[0, 0]
+                                    geoms_shells_verts[i_g_src] = (1, verts_src[i_v : i_v + 1])
                                 else:
-                                    _, first_faces = np.unique(face_comp, return_index=True)
-                                    geoms_shells[i_src] = (n_comp, va[fa[first_faces, 0]])
-                            n_comp, rep_verts = geoms_shells[i_src]
-                            if n_comp == 1:
-                                if not ((min_src >= min_dst).all() and (max_src <= max_dst).all()):
+                                    _, shells_face_idx = np.unique(faces_shell_idx, return_index=True)
+                                    geoms_shells_verts[i_g_src] = (n_shells, verts_src[faces_src[shells_face_idx, 0]])
+                            n_shells, shells_verts = geoms_shells_verts[i_g_src]
+                            if n_shells == 1:
+                                if not ((aabb_min_src >= aabb_min_dst).all() and (aabb_max_src <= aabb_max_dst).all()):
                                     continue
                             else:
-                                rep_verts = rep_verts[((rep_verts >= min_dst) & (rep_verts <= max_dst)).all(axis=1)]
-                                if len(rep_verts) == 0:
+                                inside_mask = (shells_verts >= aabb_min_dst) & (shells_verts <= aabb_max_dst)
+                                shells_verts = shells_verts[inside_mask.all(axis=1)]
+                                if len(shells_verts) == 0:
                                     continue
-                            if (np.abs(igl.winding_number(vb, fb, rep_verts)) > 0.5).any():
+                            if (np.abs(igl.winding_number(verts_dst, faces_dst, shells_verts)) > 0.5).any():
                                 is_overlapping = True
                                 break
                     if is_overlapping:

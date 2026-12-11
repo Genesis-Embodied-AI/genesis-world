@@ -275,7 +275,7 @@ def change_scene(args: list[str]):
     _initialize_genesis(backend=args.backend)
 
     kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
-    n_materialized = {}
+    kernels_n_materialized = {}
     for i_build in range(2):
         scene = gs.Scene(
             rigid_options=gs.options.RigidOptions(
@@ -322,7 +322,7 @@ def change_scene(args: list[str]):
             for kernel in kernels:
                 assert kernel.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
                 assert kernel.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
-            n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+            kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
             disable_owned_cache_release()
 
         scene.destroy()
@@ -331,7 +331,7 @@ def change_scene(args: list[str]):
 
     # Rebuilding with owned-cache release disabled (as InteractiveScene does) keeps the in-process kernel cache hot
     for kernel in kernels:
-        assert len(kernel.materialized_kernels) == n_materialized[kernel]
+        assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
 
     sys.exit(RET_SUCCESS)
 

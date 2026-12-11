@@ -50,7 +50,8 @@ def V(*args, **kwargs):
     return qd.tensor(*args, backend=qd.Backend.NDARRAY if gs.use_ndarray else qd.Backend.FIELD, **kwargs)
 
 
-# Static configs shared across scenes while owned by a scene namespace, surviving rebuilds when release is disabled
+# Static configs shared across scenes while owned by a scene namespace, keeping Quadrants' weakref-keyed kernel cache
+# hot across interactive rebuilds when owned-cache release is disabled.
 _CONFIGS_CACHE = OwnedCache()
 
 
@@ -76,10 +77,9 @@ class Config(metaclass=_ConfigMeta):
     Base of the static configs, the compile-time switches kernels take as `qd.template()`.
 
     A subclass declares its fields as annotations of type bool, int, IntEnum, StrEnum or another static config, an
-    optional default as their value. Instances built inside a scene namespace are shared via 'OwnedCache' for the
-    lifetime of the scene, so a rebuilt scene with the same values receives the same object and keeps Quadrants'
-    weakref-keyed kernel cache hot. A config is immutable, since a write would change the key under which its kernels
-    are stored and leave them unreachable.
+    optional default as their value. Kernels key their compiled instances on the configs they take, by equality, so a
+    rebuilt scene with the same values reuses its kernels. A config is immutable, since a write would change the key
+    under which its kernels are stored and leave them unreachable.
     """
 
     def __init_subclass__(cls, **kwargs):
