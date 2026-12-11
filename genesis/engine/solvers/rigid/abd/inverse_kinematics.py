@@ -79,7 +79,7 @@ class IKTargets(Data, kind=DataKind.SCRATCH):
     pos: qd.Tensor = field((float, 3), shape=(IK_TARGETS, ENVS))
     quat: qd.Tensor = field((float, 4), shape=(IK_TARGETS, ENVS))
     local_point: qd.Tensor = field((float, 3), shape=(IK_TARGETS,))
-    # Initial configuration per column, read when custom_init_qpos is set
+    # Initial configuration per column, read when has_custom_init_qpos is set
     init_qpos: qd.Tensor = field(float, shape=(ENTITY_QS, ENVS))
     # The position and rotation axes to solve for all links, and the position and rotation switches of each link
     pos_mask: qd.Tensor = field(float, shape=(3,))
@@ -439,7 +439,7 @@ def func_inverse_kinematics(
     pos_tol: float,
     rot_tol: float,
     max_step_size: float,
-    custom_init_qpos: bool,
+    has_custom_init_qpos: bool,
     respect_joint_limit: bool,
 ):
     """Damped-least-squares inverse kinematics for the target links.
@@ -469,7 +469,7 @@ def func_inverse_kinematics(
 
         # Seed the working configuration from the requested initial guess or the live solver configuration.
         for i_q in range(n_qs):
-            if custom_init_qpos:
+            if has_custom_init_qpos:
                 fk.qpos[i_q, i_b] = targets.init_qpos[i_q, i_b]
             else:
                 fk.qpos[i_q, i_b] = rigid_info.qpos[i_q + i_q_start, i_b]
@@ -695,7 +695,7 @@ def kernel_inverse_kinematics_entity(
     pos_tol: float,
     rot_tol: float,
     max_step_size: float,
-    custom_init_qpos: bool,
+    has_custom_init_qpos: bool,
     respect_joint_limit: bool,
 ):
     """Entity-facing launch wrapper forwarding the IK scratch and model scalars to func_inverse_kinematics."""
@@ -723,7 +723,7 @@ def kernel_inverse_kinematics_entity(
         pos_tol,
         rot_tol,
         max_step_size,
-        custom_init_qpos,
+        has_custom_init_qpos,
         respect_joint_limit,
     )
 

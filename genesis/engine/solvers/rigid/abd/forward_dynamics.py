@@ -86,11 +86,11 @@ def func_forward_dynamics(
 
     assembly selects what is computed of the mass matrix and of its factor (see MASS_MAT_ASSEMBLY).
     """
-    has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+    HAS_IMPLICIT_DAMPING = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
     func_torque_and_passive_force(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, is_backward)
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=False, is_backward=is_backward)
     func_compute_mass_matrix_and_link_force(
-        dyn_state, dyn_info, rigid_info, rigid_config, assembly, has_implicit_damping, is_backward
+        dyn_state, dyn_info, rigid_info, rigid_config, assembly, HAS_IMPLICIT_DAMPING, is_backward
     )
     # The fused solve needs the forces, and the force passes never read the factor, so it runs after them. It runs in
     # the factor pass, which every assembly but NONE computes (see get_mass_mat_assembly).
@@ -2434,9 +2434,9 @@ def kernel_forward_dynamics_without_qacc(
     """
     func_torque_and_passive_force(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, is_backward)
     func_update_acc(dyn_state, dyn_info, rigid_info, rigid_config, update_cacc=False, is_backward=is_backward)
-    has_implicit_damping = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
+    HAS_IMPLICIT_DAMPING = qd.static(rigid_config.integrator == gs.integrator.approximate_implicitfast)
     func_compute_mass_matrix_and_link_force(
-        dyn_state, dyn_info, rigid_info, rigid_config, MASS_MAT_ASSEMBLY.ASSEMBLE, has_implicit_damping, is_backward
+        dyn_state, dyn_info, rigid_info, rigid_config, MASS_MAT_ASSEMBLY.ASSEMBLE, HAS_IMPLICIT_DAMPING, is_backward
     )
     func_bias_force(dyn_state, dyn_info, rigid_config)
 

@@ -1552,7 +1552,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         poss = torch.stack(poss, dim=0)
         quats = torch.stack(quats, dim=0)
 
-        custom_init_qpos = init_qpos is not None
+        has_custom_init_qpos = init_qpos is not None
         init_qpos = broadcast_tensor(
             init_qpos, gs.tc_float, (len(envs_idx), self.n_qs), ("envs_idx", "qs_idx")
         ).contiguous()
@@ -1590,7 +1590,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             link_rot_mask,
             self.n_qs,
             self.n_dofs,
-            custom_init_qpos,
+            has_custom_init_qpos,
             max_samples,
             max_solver_iters,
             damping,

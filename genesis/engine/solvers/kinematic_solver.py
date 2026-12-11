@@ -1175,7 +1175,7 @@ class KinematicSolver(Solver):
         link_rot_mask,
         n_qs,
         n_dofs,
-        custom_init_qpos,
+        has_custom_init_qpos,
         max_samples,
         max_solver_iters,
         damping,
@@ -1288,7 +1288,7 @@ class KinematicSolver(Solver):
             pos_tol,
             rot_tol,
             max_step_size,
-            custom_init_qpos,
+            has_custom_init_qpos,
             respect_joint_limit,
         )
 

@@ -234,13 +234,13 @@ def func_cone_head_kinks(
     between such crossings and its curvature jumps across them, so a trial step past one lands on a piece whose Newton
     model has no bearing on the current one. Returns the three steps, infinite where no change lies ahead.
     """
-    friction_blocks = qd.static(constraint_solver._friction_blocks(rigid_config))
+    FRICTION_BLOCKS = qd.static(constraint_solver._friction_blocks(rigid_config))
     # The steps of every regime change along the direction: the root of the normal row, then the two roots of each
     # friction block, infinite where the row or block never crosses
-    roots = qd.Vector([qd.math.inf] * qd.static(1 + 2 * len(friction_blocks)), dt=gs.qd_float)
+    roots = qd.Vector([qd.math.inf] * qd.static(1 + 2 * len(FRICTION_BLOCKS)), dt=gs.qd_float)
     if qd.abs(rows_jv[0]) > 0.0:
         roots[0] = -rows_jaref[0] / rows_jv[0]
-    for i_row_start, width in qd.static(friction_blocks):
+    for i_row_start, width in qd.static(FRICTION_BLOCKS):
         # D^2 T(alpha)^2 = radius^2 with T(alpha)^2 = coef_2 alpha^2 + 2 coef_1 alpha + coef_0
         coef_2 = gs.qd_float(0.0)
         coef_1 = gs.qd_float(0.0)
@@ -257,7 +257,7 @@ def func_cone_head_kinks(
             # (2 coef_1) as the second root instead of losing both
             root_factor = -(coef_1 + qd.sqrt(discriminant)) if coef_1 >= 0.0 else -(coef_1 - qd.sqrt(discriminant))
             if qd.abs(root_factor) > 0.0:
-                i = qd.static(1 + 2 * friction_blocks.index((i_row_start, width)))
+                i = qd.static(1 + 2 * FRICTION_BLOCKS.index((i_row_start, width)))
                 roots[i] = root_factor / coef_2
                 roots[i + 1] = coef_0 / root_factor
     kinks = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)

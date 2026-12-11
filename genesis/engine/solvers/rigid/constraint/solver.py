@@ -1607,7 +1607,7 @@ def _func_sort_contacts_and_build_islands(
     """
     _B = constraint_state.jac.shape[2]
     # Under hibernation the trivial partition serves the envs where nothing sleeps, the full build the others
-    has_trivial_partition = qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve)
+    HAS_TRIVIAL_PARTITION = qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve)
     if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
         # Reset the per-class (env, island) work-list counters before the per-env builds append to them
         N_CLASSES = qd.static(
@@ -1620,7 +1620,7 @@ def _func_sort_contacts_and_build_islands(
         _K = qd.static(32)
         qd.loop_config(name="sort_contacts_and_build_islands", block_dim=_K)
         for i_b, tid in qd.ndrange(_B, _K):
-            if qd.static(has_trivial_partition):
+            if qd.static(HAS_TRIVIAL_PARTITION):
                 is_partition_trivial = True
                 if qd.static(rigid_config.use_hibernation):
                     is_partition_trivial = rigid_info.n_awake_dofs[i_b] >= dyn_state.dofs.is_hibernated.shape[0]
@@ -1648,7 +1648,7 @@ def _func_sort_contacts_and_build_islands(
             name="sort_contacts_and_build_islands", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL)
         )
         for i_b in range(_B):
-            if qd.static(has_trivial_partition):
+            if qd.static(HAS_TRIVIAL_PARTITION):
                 is_partition_trivial = True
                 if qd.static(rigid_config.use_hibernation):
                     is_partition_trivial = rigid_info.n_awake_dofs[i_b] >= dyn_state.dofs.is_hibernated.shape[0]
@@ -1670,7 +1670,7 @@ def _func_sort_contacts_and_build_islands(
                 dyn_state,
                 collider_state,
             )
-            if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
+            if qd.static(rigid_config.sparse_solve and not HAS_TRIVIAL_PARTITION):
                 func_reorder_island_dofs_per_env(i_b, collider_state, constraint_state, rigid_info)
             if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
                 for i_island in range(constraint_state.island.n_islands[i_b]):

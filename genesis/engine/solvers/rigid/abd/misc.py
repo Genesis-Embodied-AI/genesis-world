@@ -23,8 +23,8 @@ def func_linear_to_lower_tri(i_tri: qd.i32, is_strict: qd.template() = False):
     squares (observed on Apple Metal where e.g. sqrt(11881) returns ~108.999 instead of 109). Without it the row index
     lands one short on every j=0 boundary, silently dropping those matrix entries.
     """
-    offset = qd.static(1.0 if is_strict else -1.0)
-    i_d = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_tri + 1, gs.qd_float)) + offset) / 2.0), qd.i32)
+    OFFSET = qd.static(1.0 if is_strict else -1.0)
+    i_d = qd.cast(qd.floor((qd.sqrt(qd.cast(8 * i_tri + 1, gs.qd_float)) + OFFSET) / 2.0), qd.i32)
     j_d = qd.i32(0)
     if qd.static(is_strict):
         if (i_d + 1) * i_d // 2 <= i_tri:
