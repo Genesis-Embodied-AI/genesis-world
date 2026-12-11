@@ -203,8 +203,9 @@ def func_box_box_contact(
 
     https://github.com/google-deepmind/mujoco/blob/main/src/engine/engine_collision_box.c
     """
-    # The locals mirror the MuJoCo routine this ports. The edge-axis block stores its axis in the contact counter 'n':
-    # a local of its own changes the code generated for CUDA, and with it the rounding of the contacts.
+    # The locals mirror the MuJoCo routine this ports. The edge-axis search stores the row and column of the rotation
+    # entry it tests in the counters 'm' and 'n', which each contact branch resets before counting: locals of their own
+    # change the code generated for CUDA, and with it the rounding of the contacts.
     EPS = rigid_info.EPS[None]
 
     n = 0
