@@ -1071,9 +1071,9 @@ class Collider:
                     if is_padded:
                         data = tuple(data[i : i + 1] if keep_batch_dim else data[i] for i in range(n_envs))
                     elif keep_batch_dim:
-                        data = tuple(data[i : i + 1, :j] for i, j in enumerate(n_contacts.tolist()))
+                        data = tuple(data[i_b : i_b + 1, :n] for i_b, n in enumerate(n_contacts.tolist()))
                     else:
-                        data = tuple(data[i, :j] for i, j in enumerate(n_contacts.tolist()))
+                        data = tuple(data[i_b, :n] for i_b, n in enumerate(n_contacts.tolist()))
 
                 contact_data[key] = data
 
