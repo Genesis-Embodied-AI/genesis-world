@@ -196,9 +196,11 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     scene_ana.backward(sum(_losses(scene_ana, entities_ana)))
     ana = forces.grad
     # A capsule has the same shape whichever way its axis points, so that both capsules lying on the fixed capsules
-    # respond to their forces alike
+    # respond to their forces alike. In fp32, their gradients differ by the rounding of the backward pass, which scales
+    # with their largest component.
     if shape == "ground_box":
-        assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 5e-13)
+        grad_scale = tensor_to_array(ana[:, 2:].abs().max())
+        assert_allclose(ana[:, 2], ana[:, 3], atol=2e-20 if precision == "64" else 1e-4 * grad_scale)
 
     # The FD reference must also run in diff mode: differentiable scenes route contacts through diff_gjk, whose
     # contact set and forces differ slightly from the production narrowphase, so a production-mode reference would
