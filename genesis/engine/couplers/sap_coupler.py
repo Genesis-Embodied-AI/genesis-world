@@ -412,12 +412,12 @@ class SAPEnvs(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
     d2_ell_d_alpha2: qd.Tensor = field(float)
     d_ell_d_alpha_scale: qd.Tensor = field(float)
     # Bracket of the step size and its tolerance
-    alpha_min: qd.Tensor = field(float)
-    alpha_max: qd.Tensor = field(float)
+    alpha_lo: qd.Tensor = field(float)
+    alpha_hi: qd.Tensor = field(float)
     alpha_tol: qd.Tensor = field(float)
     # Scaled derivative of the cost at the bounds of the bracket and at the step, and the last two bracket widths
-    f_lower: qd.Tensor = field(float)
-    f_upper: qd.Tensor = field(float)
+    f_lo: qd.Tensor = field(float)
+    f_hi: qd.Tensor = field(float)
     f: qd.Tensor = field(float)
     df: qd.Tensor = field(float)
     minus_dalpha: qd.Tensor = field(float)
@@ -4977,7 +4977,7 @@ def func_one_exact_linesearch_iter(
     step f and its own derivative df there. The first pass evaluates the largest step size. An environment whose slope
     along the Newton step is round-off takes the full step, or the largest step size where its cost still decreases, and
     stops its solve when its last Newton iteration decreased its cost by no more than its round-off too. One whose cost
-    still decreases at the largest step size takes it, and the others start the bracket [alpha_min, alpha_max] holding
+    still decreases at the largest step size takes it, and the others start the bracket [alpha_lo, alpha_hi] holding
     the root of f. The next passes shrink the bracket to the step size on the side where f has the sign it has at that
     end, and the next step size takes a Newton step on f, or bisects the bracket when the Newton step leaves it or
     reduces f too slowly.
@@ -5109,30 +5109,28 @@ def func_one_exact_linesearch_iter(
                 sap_state.envs.step_size[i_b] = qd.min(
                     -sap_state.envs.m[i_b] / sap_state.envs.d2_ell_d_alpha2[i_b], max_step_size
                 )
-                sap_state.envs.alpha_min[i_b] = 0.0
-                sap_state.envs.alpha_max[i_b] = max_step_size
-                sap_state.envs.f_lower[i_b] = -1.0
-                sap_state.envs.f_upper[i_b] = (
-                    sap_state.envs.d_ell_d_alpha[i_b] / sap_state.envs.d_ell_d_alpha_scale[i_b]
-                )
+                sap_state.envs.alpha_lo[i_b] = 0.0
+                sap_state.envs.alpha_hi[i_b] = max_step_size
+                sap_state.envs.f_lo[i_b] = -1.0
+                sap_state.envs.f_hi[i_b] = sap_state.envs.d_ell_d_alpha[i_b] / sap_state.envs.d_ell_d_alpha_scale[i_b]
                 sap_state.envs.alpha_tol[i_b] = sap_info.linesearch_ftol[None] * sap_state.envs.step_size[i_b]
-                sap_state.envs.minus_dalpha[i_b] = sap_state.envs.alpha_min[i_b] - sap_state.envs.alpha_max[i_b]
+                sap_state.envs.minus_dalpha[i_b] = sap_state.envs.alpha_lo[i_b] - sap_state.envs.alpha_hi[i_b]
                 sap_state.envs.minus_dalpha_prev[i_b] = sap_state.envs.minus_dalpha[i_b]
-                if qd.abs(sap_state.envs.f_lower[i_b]) < sap_info.linesearch_ftol[None]:
+                if qd.abs(sap_state.envs.f_lo[i_b]) < sap_info.linesearch_ftol[None]:
                     sap_state.envs.is_linesearch_active[i_b] = False
-                    sap_state.envs.step_size[i_b] = sap_state.envs.alpha_min[i_b]
-                if qd.abs(sap_state.envs.f_upper[i_b]) < sap_info.linesearch_ftol[None]:
+                    sap_state.envs.step_size[i_b] = sap_state.envs.alpha_lo[i_b]
+                if qd.abs(sap_state.envs.f_hi[i_b]) < sap_info.linesearch_ftol[None]:
                     sap_state.envs.is_linesearch_active[i_b] = False
-                    sap_state.envs.step_size[i_b] = sap_state.envs.alpha_max[i_b]
+                    sap_state.envs.step_size[i_b] = sap_state.envs.alpha_hi[i_b]
         else:
             sap_state.envs.f[i_b] = sap_state.envs.d_ell_d_alpha[i_b] / sap_state.envs.d_ell_d_alpha_scale[i_b]
             sap_state.envs.df[i_b] = sap_state.envs.d2_ell_d_alpha2[i_b] / sap_state.envs.d_ell_d_alpha_scale[i_b]
-            if qd.math.sign(sap_state.envs.f[i_b]) != qd.math.sign(sap_state.envs.f_upper[i_b]):
-                sap_state.envs.alpha_min[i_b] = sap_state.envs.step_size[i_b]
-                sap_state.envs.f_lower[i_b] = sap_state.envs.f[i_b]
+            if qd.math.sign(sap_state.envs.f[i_b]) != qd.math.sign(sap_state.envs.f_hi[i_b]):
+                sap_state.envs.alpha_lo[i_b] = sap_state.envs.step_size[i_b]
+                sap_state.envs.f_lo[i_b] = sap_state.envs.f[i_b]
             else:
-                sap_state.envs.alpha_max[i_b] = sap_state.envs.step_size[i_b]
-                sap_state.envs.f_upper[i_b] = sap_state.envs.f[i_b]
+                sap_state.envs.alpha_hi[i_b] = sap_state.envs.step_size[i_b]
+                sap_state.envs.f_hi[i_b] = sap_state.envs.f[i_b]
             if qd.abs(sap_state.envs.f[i_b]) < sap_info.linesearch_ftol[None]:
                 sap_state.envs.is_linesearch_active[i_b] = False
                 continue
@@ -5147,12 +5145,12 @@ def func_one_exact_linesearch_iter(
                 sap_state.envs.minus_dalpha[i_b] = sap_state.envs.f[i_b] / sap_state.envs.df[i_b]
                 sap_state.envs.step_size[i_b] = sap_state.envs.step_size[i_b] - sap_state.envs.minus_dalpha[i_b]
                 is_bisected = (
-                    sap_state.envs.step_size[i_b] <= sap_state.envs.alpha_min[i_b]
-                    or sap_state.envs.step_size[i_b] >= sap_state.envs.alpha_max[i_b]
+                    sap_state.envs.step_size[i_b] <= sap_state.envs.alpha_lo[i_b]
+                    or sap_state.envs.step_size[i_b] >= sap_state.envs.alpha_hi[i_b]
                 )
             if is_bisected:
-                sap_state.envs.minus_dalpha[i_b] = 0.5 * (sap_state.envs.alpha_min[i_b] - sap_state.envs.alpha_max[i_b])
-                sap_state.envs.step_size[i_b] = sap_state.envs.alpha_min[i_b] - sap_state.envs.minus_dalpha[i_b]
+                sap_state.envs.minus_dalpha[i_b] = 0.5 * (sap_state.envs.alpha_lo[i_b] - sap_state.envs.alpha_hi[i_b])
+                sap_state.envs.step_size[i_b] = sap_state.envs.alpha_lo[i_b] - sap_state.envs.minus_dalpha[i_b]
             if qd.abs(sap_state.envs.minus_dalpha[i_b]) < sap_state.envs.alpha_tol[i_b]:
                 sap_state.envs.is_linesearch_active[i_b] = False
         if sap_state.envs.is_linesearch_active[i_b]:
