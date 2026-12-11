@@ -203,9 +203,7 @@ def func_box_box_contact(
 
     https://github.com/google-deepmind/mujoco/blob/main/src/engine/engine_collision_box.c
     """
-    # The locals mirror the MuJoCo routine this ports. The edge-axis search stores the row and column of the rotation
-    # entry it tests in the counters 'm' and 'n', which each contact branch resets before counting: locals of their own
-    # change the code generated for CUDA, and with it the rounding of the contacts.
+    # The short locals mirror the MuJoCo routine this ports.
     EPS = rigid_info.EPS[None]
 
     n = 0
@@ -214,7 +212,7 @@ def func_box_box_contact(
     is_return = False
     cle1, cle2 = 0, 0
     in_ = 0
-    tmp2 = qd.Vector.zero(gs.qd_float, 3)
+    axis = qd.Vector.zero(gs.qd_float, 3)
     rotmore = qd.Matrix.zero(gs.qd_float, 3, 3)
 
     ga_pos = dyn_state.geoms.pos[i_ga, i_b]
@@ -238,11 +236,8 @@ def func_box_box_contact(
     pos1, pos2 = ga_pos, gb_pos
     mat1, mat2 = gu.qd_quat_to_R(ga_quat, EPS), gu.qd_quat_to_R(gb_quat, EPS)
 
-    tmp1 = pos2 - pos1
-    pos21 = mat1.transpose() @ tmp1
-
-    tmp1 = pos1 - pos2
-    pos12 = mat2.transpose() @ tmp1
+    pos21 = mat1.transpose() @ (pos2 - pos1)
+    pos12 = mat2.transpose() @ (pos1 - pos2)
 
     rot = mat1.transpose() @ mat2
     rott = rot.transpose()
@@ -275,23 +270,23 @@ def func_box_box_contact(
         rj1 = rott[j, 1]
         rj2 = rott[j, 2]
         if i == 0:
-            tmp2 = qd.Vector([0.0, -rj2, +rj1], dt=gs.qd_float)
+            axis = qd.Vector([0.0, -rj2, +rj1], dt=gs.qd_float)
         elif i == 1:
-            tmp2 = qd.Vector([+rj2, 0.0, -rj0], dt=gs.qd_float)
+            axis = qd.Vector([+rj2, 0.0, -rj0], dt=gs.qd_float)
         else:
-            tmp2 = qd.Vector([-rj1, +rj0, 0.0], dt=gs.qd_float)
+            axis = qd.Vector([-rj1, +rj0, 0.0], dt=gs.qd_float)
 
-        c1 = tmp2.norm()
-        tmp2 = tmp2 / c1
+        c1 = axis.norm()
+        axis = axis / c1
         if c1 >= EPS:
-            c2 = pos21.dot(tmp2)
+            c2 = pos21.dot(axis)
 
             # The overlap is computed by projecting both boxes on the normalized axis. Deriving it from the rotation
             # instead divides its rounding errors by the norm of a nearly vanishing cross product, which lets a
             # nearly parallel edge pair report less overlap than a face normal and win the separating axis test.
             c3 = gs.qd_float(0.0)
             for k in qd.static(range(3)):
-                c3 = c3 + size1[k] * qd.abs(tmp2[k]) + size2[k] * qd.abs(tmp2.dot(rot[:, k]))
+                c3 = c3 + size1[k] * qd.abs(axis[k]) + size2[k] * qd.abs(axis.dot(rot[:, k]))
             c3 = c3 - qd.abs(c2)
 
             if c3 < -margin:
@@ -301,22 +296,22 @@ def func_box_box_contact(
                 penetration = c3
                 cle1 = 0
                 for k in qd.static(range(3)):
-                    if (k != i) and ((tmp2[k] > 0) ^ (c2 < 0)):
+                    if (k != i) and ((axis[k] > 0) ^ (c2 < 0)):
                         cle1 = cle1 + (1 << k)
 
                 cle2 = 0
                 for k in qd.static(range(3)):
                     if k != j:
-                        m = i
-                        n = 3 - k - j
+                        i_axis1 = i
+                        i_axis2 = 3 - k - j
                         if k - j > 3:
-                            m = m - 1
-                            n = n + 3
-                        if (rot[m, n] > 0) ^ (c2 < 0) ^ (qd.raw_mod(k - j + 3, 3) == 1):
+                            i_axis1 = i_axis1 - 1
+                            i_axis2 = i_axis2 + 3
+                        if (rot[i_axis1, i_axis2] > 0) ^ (c2 < 0) ^ (qd.raw_mod(k - j + 3, 3) == 1):
                             cle2 = cle2 + (1 << k)
 
                 code = 12 + i * 3 + j
-                clnorm = tmp2
+                clnorm = axis
                 in_ = c2 < 0
     if code == -1:
         is_return = True
@@ -378,19 +373,20 @@ def func_box_box_contact(
             r = qd.Matrix.zero(gs.qd_float, 3, 3)
             p = qd.Vector.zero(gs.qd_float, 3)
             s = qd.Vector.zero(gs.qd_float, 3)
+            size_ref = qd.Vector.zero(gs.qd_float, 3)
             if q2:
                 r = rotmore @ rot.transpose()
                 p = func_rotaxis(i0, i1, i2, pos12, f0, f1, f2)
-                tmp1 = func_rotaxis(i0, i1, i2, size2, f0, f1, f2)
+                size_ref = func_rotaxis(i0, i1, i2, size2, f0, f1, f2)
                 s = size1
             else:
                 r = func_rotmatx(i0, i1, i2, rot, f0, f1, f2)
                 p = func_rotaxis(i0, i1, i2, pos21, f0, f1, f2)
-                tmp1 = func_rotaxis(i0, i1, i2, size1, f0, f1, f2)
+                size_ref = func_rotaxis(i0, i1, i2, size1, f0, f1, f2)
                 s = size2
 
             rt = r.transpose()
-            ss = qd.abs(tmp1)
+            ss = qd.abs(size_ref)
             lx = ss[0]
             ly = ss[1]
             hz = ss[2]
@@ -488,11 +484,11 @@ def func_box_box_contact(
             # The deepest corner of the incident box is the sole candidate of a vertex lying on the face. Otherwise a
             # corner is a patch vertex only inside the reference face, as exactly aligned faces tie all their corners.
             for i in range(1 << (m - 1)):
-                tmp1 = collider_state.box_pts[0 if i == 0 else i + 2, i_b]
-                if m == 1 or not (tmp1[0] <= -lx or tmp1[0] >= lx or tmp1[1] <= -ly or tmp1[1] >= ly):
-                    collider_state.box_points[n, i_b] = tmp1
+                corner = collider_state.box_pts[0 if i == 0 else i + 2, i_b]
+                if m == 1 or not (corner[0] <= -lx or corner[0] >= lx or corner[1] <= -ly or corner[1] >= ly):
+                    collider_state.box_points[n, i_b] = corner
                     n = n + 1
-            m = n
+            n_points_found = n
             n = 0
 
             for i in range(m):
@@ -501,12 +497,9 @@ def func_box_box_contact(
                     collider_state.box_depth[n, i_b] = collider_state.box_points[n, i_b][2]
                     collider_state.box_points[n, i_b][2] = collider_state.box_points[n, i_b][2] * 0.5
                     n = n + 1
-            r = (mat2 if q2 else mat1) @ rotmore.transpose()
-            p = pos2 if q2 else pos1
-            tmp2 = qd.Vector(
-                [(-1 if q2 else 1) * r[0, 2], (-1 if q2 else 1) * r[1, 2], (-1 if q2 else 1) * r[2, 2]], dt=gs.qd_float
-            )
-            normal_0 = tmp2
+            mat_face = (mat2 if q2 else mat1) @ rotmore.transpose()
+            pos_face = pos2 if q2 else pos1
+            normal_0 = (-1 if q2 else 1) * mat_face[:, 2]
 
             n_added = 0
             n_start = collider_state.n_contacts[i_b]
@@ -514,7 +507,7 @@ def func_box_box_contact(
                 if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
                     dist = collider_state.box_depth[i, i_b]
                     collider_state.box_points[i, i_b][2] = collider_state.box_points[i, i_b][2] + hz
-                    contact_pos = p + r @ collider_state.box_points[i, i_b]
+                    contact_pos = pos_face + mat_face @ collider_state.box_points[i, i_b]
 
                     # Filter out redundant contact points
                     is_valid = True
@@ -542,10 +535,8 @@ def func_box_box_contact(
                         )
                         n_added = n_added + 1
         else:
-            code = code - 12
-
-            q1 = code // 3
-            q2 = code % 3
+            q1 = (code - 12) // 3
+            q2 = (code - 12) % 3
 
             ax1, ax2 = 0, 0
             pax1, pax2 = 0, 0
@@ -610,46 +601,39 @@ def func_box_box_contact(
             r = func_rotmatx(i0, i1, i2, rot, f0, f1, f2)
 
             # TODO
-            tmp1 = rotmore.transpose() @ size1
-
-            s = qd.abs(tmp1)
+            s = qd.abs(rotmore.transpose() @ size1)
             rt = r.transpose()
 
             lx, ly, hz = s[0], s[1], s[2]
             p[2] = p[2] - hz
 
-            n = 0
-            collider_state.box_points[n, i_b] = p
+            collider_state.box_points[0, i_b] = p
 
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[ax1, :] * size2[ax1] * (
+            collider_state.box_points[0, i_b] = collider_state.box_points[0, i_b] + rt[ax1, :] * size2[ax1] * (
                 1 if (cle2 & (1 << ax1)) else -1
             )
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[ax2, :] * size2[ax2] * (
+            collider_state.box_points[0, i_b] = collider_state.box_points[0, i_b] + rt[ax2, :] * size2[ax2] * (
                 1 if (cle2 & (1 << ax2)) else -1
             )
 
-            collider_state.box_points[n + 1, i_b] = collider_state.box_points[n, i_b]
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[q2, :] * size2[q2]
+            collider_state.box_points[1, i_b] = collider_state.box_points[0, i_b]
+            collider_state.box_points[0, i_b] = collider_state.box_points[0, i_b] + rt[q2, :] * size2[q2]
 
-            n = 1
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] - rt[q2, :] * size2[q2]
+            collider_state.box_points[1, i_b] = collider_state.box_points[1, i_b] - rt[q2, :] * size2[q2]
 
-            n = 2
-            collider_state.box_points[n, i_b] = p
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[ax1, :] * size2[ax1] * (
+            collider_state.box_points[2, i_b] = p
+            collider_state.box_points[2, i_b] = collider_state.box_points[2, i_b] + rt[ax1, :] * size2[ax1] * (
                 -1 if (cle2 & (1 << ax1)) else 1
             )
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[ax2, :] * size2[ax2] * (
+            collider_state.box_points[2, i_b] = collider_state.box_points[2, i_b] + rt[ax2, :] * size2[ax2] * (
                 1 if (cle2 & (1 << ax2)) else -1
             )
 
-            collider_state.box_points[n + 1, i_b] = collider_state.box_points[n, i_b]
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] + rt[q2, :] * size2[q2]
+            collider_state.box_points[3, i_b] = collider_state.box_points[2, i_b]
+            collider_state.box_points[2, i_b] = collider_state.box_points[2, i_b] + rt[q2, :] * size2[q2]
 
-            n = 3
-            collider_state.box_points[n, i_b] = collider_state.box_points[n, i_b] - rt[q2, :] * size2[q2]
+            collider_state.box_points[3, i_b] = collider_state.box_points[3, i_b] - rt[q2, :] * size2[q2]
 
-            n = 4
             collider_state.box_axi[0, i_b] = collider_state.box_points[0, i_b]
             collider_state.box_axi[1, i_b] = collider_state.box_points[1, i_b] - collider_state.box_points[0, i_b]
             collider_state.box_axi[2, i_b] = collider_state.box_points[2, i_b] - collider_state.box_points[0, i_b]
@@ -765,29 +749,29 @@ def func_box_box_contact(
                     v = (y * a - x * c) / c1
 
                     if 0 <= u and u <= 1 and 0 <= v and v <= 1:
-                        tmp1 = (
+                        pu = (
                             collider_state.box_pu[0, i_b] * (1 - u - v)
                             + collider_state.box_pu[1, i_b] * u
                             + collider_state.box_pu[2, i_b] * v
                         )
-                        if tmp1[2] <= margin:
-                            tmp2 = qd.Vector([llx, lly, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n, i_b] = 0.5 * (tmp2 + tmp1)
-                            collider_state.box_depth[n, i_b] = -(tmp2 - tmp1).norm()
+                        if pu[2] <= margin:
+                            corner = qd.Vector([llx, lly, 0.0], dt=gs.qd_float)
+                            collider_state.box_points[n, i_b] = 0.5 * (corner + pu)
+                            collider_state.box_depth[n, i_b] = -(corner - pu).norm()
                             n = n + 1
 
                 for i in range(4):
                     x, y = collider_state.box_ppts2[i, 0, i_b], collider_state.box_ppts2[i, 1, i_b]
                     if -lx <= x and x <= lx and -ly <= y and y <= ly:
                         if collider_state.box_pu[i, i_b][2] <= margin:
-                            tmp1 = qd.Vector([x, y, 0.0], dt=gs.qd_float)
-                            collider_state.box_points[n, i_b] = 0.5 * (tmp1 + collider_state.box_pu[i, i_b])
+                            point_proj = qd.Vector([x, y, 0.0], dt=gs.qd_float)
+                            collider_state.box_points[n, i_b] = 0.5 * (point_proj + collider_state.box_pu[i, i_b])
                             collider_state.box_depth[n, i_b] = collider_state.box_pu[i, i_b][2] / qd.abs(rnorm[2])
                             n = n + 1
 
-                r = mat1 @ rotmore.transpose()
+                mat_face = mat1 @ rotmore.transpose()
 
-                normal_0 = (-1 if in_ else 1) * (r @ rnorm)
+                normal_0 = (-1 if in_ else 1) * (mat_face @ rnorm)
 
                 n_added = 0
                 n_start = collider_state.n_contacts[i_b]
@@ -795,7 +779,7 @@ def func_box_box_contact(
                     if n_added < qd.static(collider_config.max_contacts_per_nonconvex_pair):
                         dist = collider_state.box_depth[i, i_b]
                         collider_state.box_points[i, i_b][2] = collider_state.box_points[i, i_b][2] + hz
-                        contact_pos = pos1 + (r @ collider_state.box_points[i, i_b])
+                        contact_pos = pos1 + (mat_face @ collider_state.box_points[i, i_b])
 
                         # Filter out redundant contact points
                         is_valid = True
