@@ -69,8 +69,8 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, 0.5, 0.2),
             size=(0.2, 0.2, 0.2),
+            pos=(0.5, 0.5, 0.2),
             euler=(30, 40, 0),
             fixed=True,
         ),
@@ -110,8 +110,8 @@ def test_batch_deformable_render(monkeypatch, png_snapshot):
     liquid = scene.add_entity(
         spec=gs.entities.SPH(
             morph=gs.morphs.Box(
-                pos=(0.0, 0.0, 0.65),
                 size=(0.4, 0.4, 0.4),
+                pos=(0.0, 0.0, 0.65),
             ),
             material=gs.materials.SPH.Liquid(
                 sampler="random",
@@ -284,8 +284,8 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
     # lying in a single layer. Turning the bunny about the vertical axis leaves rounding noise across its vertical layers.
     bunny_aligned = scene.add_entity(
         morph=gs.morphs.Mesh(
-            pos=(-0.3, 0.0, 0.3),
             file="meshes/bunny.obj",
+            pos=(-0.3, 0.0, 0.3),
             scale=0.15,
         ),
         material=gs.materials.MPM.Elastic(
@@ -294,9 +294,9 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
     )
     bunny_turned = scene.add_entity(
         morph=gs.morphs.Mesh(
+            file="meshes/bunny.obj",
             pos=(0.3, 0.0, 0.3),
             euler=(0.0, 0.0, -8.0),
-            file="meshes/bunny.obj",
             scale=0.15,
         ),
         material=gs.materials.MPM.Elastic(

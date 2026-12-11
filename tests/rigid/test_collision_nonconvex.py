@@ -31,8 +31,8 @@ def test_collision(show_viewer):
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             euler=(100, -10, 0),
+            fixed=True,
             convexify=False,
         ),
     )
@@ -266,9 +266,9 @@ def test_smooth_primitive_rest_depth(show_viewer):
     for z in (FLOOR_Z, 0.0):
         sphere = scene.add_entity(
             gs.morphs.Sphere(
+                radius=0.1,
                 pos=(0.0, 0.0, z + 0.1),
                 euler=(17.0, 23.0, 31.0),
-                radius=0.1,
             ),
         )
         capsule = scene.add_entity(
@@ -281,10 +281,10 @@ def test_smooth_primitive_rest_depth(show_viewer):
         )
         cylinder = scene.add_entity(
             gs.morphs.Cylinder(
+                radius=0.05,
+                height=0.2,
                 pos=(0.8, 0.0, z + 0.05),
                 euler=(90.0, 11.0, 17.0),
-                height=0.2,
-                radius=0.05,
             ),
         )
         entities.append((sphere, capsule, cylinder))
@@ -538,8 +538,8 @@ def test_concentric_contact(direction, show_viewer):
     scene.add_entity(
         gs.morphs.Mesh(
             # Head bottom rests on the plane (z = 0), head top at z = 11 mm, shaft tip at z = 43 mm.
-            pos=(0.0, 0.0, 0.011),
             file="meshes/bolt_nut/bolt.stl",
+            pos=(0.0, 0.0, 0.011),
             decimate=False,
             convexify=False,
             fixed=True,
@@ -549,8 +549,8 @@ def test_concentric_contact(direction, show_viewer):
     nut = scene.add_entity(
         gs.morphs.Mesh(
             # Pre-engaged near the top of the shaft (base ~24 mm) so it has the whole thread to travel.
-            pos=(0.0, 0.0, 0.024),
             file="meshes/bolt_nut/nut.stl",
+            pos=(0.0, 0.0, 0.024),
             decimate=False,
             convexify=False,
         ),
@@ -808,17 +808,17 @@ def test_convexify(euler, show_viewer, gjk_collision):
     box = scene.add_entity(
         gs.morphs.URDF(
             file="urdf/blue_box/model.urdf",
-            fixed=True,
             pos=(0.0, 1.0, 0.0),
+            fixed=True,
         ),
     )
     scene.add_entity(
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             pos=(0.05, -0.05, 0.0),
             euler=euler,
+            fixed=True,
             # coacd_options=gs.options.CoacdOptions(
             #     threshold=0.08,
             # ),
@@ -967,8 +967,8 @@ def test_many_objects_collision(convexify, show_viewer, tol):
         gs.morphs.Mesh(
             file="meshes/tank.obj",
             scale=5.0,
-            fixed=True,
             euler=(90, 0, 90),
+            fixed=True,
             convexify=convexify,
         ),
     )

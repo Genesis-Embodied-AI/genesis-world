@@ -26,22 +26,22 @@ def test_liquid_removal_inside_entities(n_envs):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
             size=(0.4, 0.3, 0.3),
+            pos=(0.0, 0.0, 0.15),
         ),
         material=gs.materials.SPH.Liquid(),
     )
     ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.1, 0.0, 0.15),
             radius=BALL_RADIUS,
+            pos=(-0.1, 0.0, 0.15),
         ),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
+            size=BOX_SIZE,
             pos=(0.1, 0.0, 0.15),
             euler=(30.0, 0.0, 0.0),
-            size=BOX_SIZE,
         ),
     )
     scene.build(n_envs=n_envs)
@@ -115,8 +115,8 @@ def test_flotation(n_envs, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.25),
             size=(0.5, 0.5, 0.5),
+            pos=(0.0, 0.0, 0.25),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -124,8 +124,8 @@ def test_flotation(n_envs, show_viewer):
     )
     light_ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.12, 0.0, 0.25),
             radius=BALL_RADIUS,
+            pos=(-0.12, 0.0, 0.25),
         ),
         material=gs.materials.Rigid(
             rho=200.0,
@@ -133,8 +133,8 @@ def test_flotation(n_envs, show_viewer):
     )
     heavy_ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.12, 0.0, 0.25),
             radius=BALL_RADIUS,
+            pos=(0.12, 0.0, 0.25),
         ),
         material=gs.materials.Rigid(
             rho=1500.0,
@@ -143,8 +143,8 @@ def test_flotation(n_envs, show_viewer):
     # This ball starts above the liquid, falls into it and comes to rest on the plane, pressing the liquid under it
     dropped_ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.13, -0.13, 0.5 + BALL_RADIUS + PARTICLE_SIZE),
             radius=BALL_RADIUS,
+            pos=(-0.13, -0.13, 0.5 + BALL_RADIUS + PARTICLE_SIZE),
         ),
         material=gs.materials.Rigid(
             rho=1500.0,
@@ -153,8 +153,8 @@ def test_flotation(n_envs, show_viewer):
     # This ball starts just above the plane and is thrown down onto it, squeezing a particle placed under it
     pressing_ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=PRESSING_BALL_POS,
             radius=BALL_RADIUS,
+            pos=PRESSING_BALL_POS,
         ),
         material=gs.materials.Rigid(
             rho=1500.0,
@@ -162,8 +162,8 @@ def test_flotation(n_envs, show_viewer):
     )
     raft = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.12, 0.25),
             size=RAFT_SIZE,
+            pos=(0.0, 0.12, 0.25),
             euler=(30.0, 0.0, 0.0),
         ),
         material=gs.materials.Rigid(
@@ -172,8 +172,8 @@ def test_flotation(n_envs, show_viewer):
     )
     floating_raft = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.15, 0.505 + 0.5 * RAFT_SIZE[2]),
             size=RAFT_SIZE,
+            pos=(0.15, 0.15, 0.505 + 0.5 * RAFT_SIZE[2]),
         ),
         material=gs.materials.Rigid(
             rho=RAFT_DENSITY_RATIO * gs.materials.SPH.Liquid().rho,
@@ -181,8 +181,8 @@ def test_flotation(n_envs, show_viewer):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.13, 0.51 + 0.5 * BLOCK_SIZE),
             size=(BLOCK_SIZE, BLOCK_SIZE, BLOCK_SIZE),
+            pos=(0.0, -0.13, 0.51 + 0.5 * BLOCK_SIZE),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -192,9 +192,9 @@ def test_flotation(n_envs, show_viewer):
     # This pillar stands outside of the domain at build, and is moved into the liquid at a corner of the domain after it
     pillar = scene.add_entity(
         morph=gs.morphs.Box(
+            size=PILLAR_SIZE,
             pos=(1.0, 0.0, 0.5),
             fixed=True,
-            size=PILLAR_SIZE,
         ),
     )
     scene.build(n_envs=n_envs)
@@ -328,8 +328,8 @@ def test_hibernation(n_envs, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.35, 0.0, 0.15),
             size=(0.3, 0.4, 0.3),
+            pos=(-0.35, 0.0, 0.15),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -337,8 +337,8 @@ def test_hibernation(n_envs, show_viewer):
     )
     ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.35, 0.0, 0.06),
             radius=0.06,
+            pos=(0.35, 0.0, 0.06),
         ),
         material=gs.materials.Rigid(
             rho=200.0,
@@ -348,8 +348,8 @@ def test_hibernation(n_envs, show_viewer):
     # bodies; this bystander rests dry on the floor for the whole scenario.
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.06),
             radius=0.06,
+            pos=(0.0, 0.0, 0.06),
         ),
         material=gs.materials.Rigid(
             rho=2000.0,

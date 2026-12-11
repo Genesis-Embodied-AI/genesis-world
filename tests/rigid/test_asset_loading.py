@@ -134,10 +134,10 @@ def test_urdf_parsing(show_viewer, tol):
         entity = scene.add_entity(
             morph=gs.morphs.URDF(
                 file=f"{asset_path}/microwave/microwave.urdf",
-                fixed=fixed,
-                merge_fixed_links=merge_fixed_links,
                 pos=(0.0, (i - 1.5) * POS_OFFSET, 0.0),
+                merge_fixed_links=merge_fixed_links,
                 quat=tuple(WOLRD_QUAT / np.linalg.norm(WOLRD_QUAT)),
+                fixed=fixed,
             ),
         )
         entities[(fixed, merge_fixed_links)] = entity
@@ -1432,18 +1432,18 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     )
     entity_aligned = scene.add_entity(
         morph=gs.morphs.URDF(
-            pos=(0.0, 0.0, 0.5),
-            offset_euler=OFFSET_EULER,
             file=aligned_link_frame_urdfs[1],
+            offset_euler=OFFSET_EULER,
+            pos=(0.0, 0.0, 0.5),
             align=True,
             merge_fixed_links=False,
         ),
     )
     entity_unaligned = scene.add_entity(
         morph=gs.morphs.URDF(
-            pos=(1.0, 0.0, 0.5),
-            offset_euler=OFFSET_EULER,
             file=aligned_link_frame_urdfs[1],
+            offset_euler=OFFSET_EULER,
+            pos=(1.0, 0.0, 0.5),
             align=False,
             merge_fixed_links=False,
         ),
@@ -1451,9 +1451,9 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     entity_heterogeneous_aligned = scene.add_entity(
         morph=tuple(
             gs.morphs.URDF(
-                pos=(2.0, 0.0, 0.5),
-                offset_euler=OFFSET_EULER,
                 file=file,
+                offset_euler=OFFSET_EULER,
+                pos=(2.0, 0.0, 0.5),
                 align=True,
                 merge_fixed_links=False,
             )
@@ -1464,9 +1464,9 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     entity_heterogeneous_unaligned = scene.add_entity(
         morph=tuple(
             gs.morphs.URDF(
-                pos=(3.0, 0.0, 0.5),
-                offset_euler=OFFSET_EULER,
                 file=file,
+                offset_euler=OFFSET_EULER,
+                pos=(3.0, 0.0, 0.5),
                 align=False,
                 merge_fixed_links=False,
             )

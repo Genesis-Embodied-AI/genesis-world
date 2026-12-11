@@ -263,8 +263,8 @@ def test_franka_panda_grasp_fem_entity(primitive_type, show_viewer):
     if primitive_type == "sphere":
         obj = scene.add_entity(
             morph=gs.morphs.Sphere(
-                pos=(0.65, 0.0, 0.02),
                 radius=0.02,
+                pos=(0.65, 0.0, 0.02),
             ),
             material=gs.materials.FEM.Elastic(
                 E=1e5,

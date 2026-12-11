@@ -39,8 +39,8 @@ def test_muscle(n_envs, muscle_material, use_implicit_solver, show_viewer):
     # well-shaped tetrahedra keep the explicit FEM integration stable at the substep MPM needs.
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.05),
             size=(0.1, 0.5, 0.1),
+            pos=(0.0, 0.0, 0.05),
             nobisect=False,
             maxvolume=2e-5,
         ),

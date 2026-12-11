@@ -778,8 +778,8 @@ def test_per_solver_gravity():
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.5),
             radius=0.1,
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.MPM.Liquid(),
     )
@@ -888,8 +888,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -929,8 +929,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene_from_substeps.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -988,7 +988,7 @@ def test_derived_substeps(show_viewer, tol):
             show_viewer=False,
         )
         scene.add_entity(gs.morphs.Sphere(pos=(0.0, 0.0, 1.0)))
-        scene.add_entity(gs.morphs.Box(pos=(1.0, 0.0, 1.0), size=(0.02, 0.02, 0.02)), gs.materials.PBD.Particle())
+        scene.add_entity(gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(1.0, 0.0, 1.0)), gs.materials.PBD.Particle())
         scene.build()
 
     # A rate is settled for the solvers the entities made active, and only for those: what an interval would imply for
@@ -1044,8 +1044,8 @@ def test_warn_solver_numerical_stability(boxes_size, caplog):
     for i, size in enumerate(boxes_size):
         scene.add_entity(
             gs.morphs.Box(
-                pos=(float(i), 0.0, 0.5 * size),
                 size=(size, size, size),
+                pos=(float(i), 0.0, 0.5 * size),
             ),
         )
     with caplog.at_level("WARNING"):

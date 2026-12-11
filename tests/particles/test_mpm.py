@@ -37,8 +37,8 @@ def test_particle_constraints(show_viewer, tol):
     scene.add_entity(gs.morphs.Plane())
     rigid_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0, 0, 0.55),
             size=(0.12, 0.12, 0.05),
+            pos=(0, 0, 0.55),
             fixed=True,
         ),
     )
@@ -49,8 +49,8 @@ def test_particle_constraints(show_viewer, tol):
             rho=RHO,
         ),
         morph=gs.morphs.Box(
-            pos=(0, 0, 0.35),
             size=(0.15, 0.15, 0.15),
+            pos=(0, 0, 0.35),
         ),
     )
     # Two copies of one box offset along its local y axis, each placed with its own member pose
@@ -69,8 +69,8 @@ def test_particle_constraints(show_viewer, tol):
     )
     moving_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.85),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.85),
         ),
         material=gs.materials.Rigid(
             gravity_compensation=1.0,
@@ -78,16 +78,16 @@ def test_particle_constraints(show_viewer, tol):
     )
     mpm_follower = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.7),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.7),
         ),
         material=gs.materials.MPM.Elastic(),
     )
     # A block held by its middle slab, the particles on either side mirroring each other about it
     mpm_held_block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, -0.5, 0.3),
             size=(0.1, 0.05, 0.05),
+            pos=(0.5, -0.5, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             sampler="regular",
@@ -203,8 +203,8 @@ def test_perf_dispatch(variant, show_viewer):
     )
     elastic = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.1, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             E=3e5,
@@ -215,8 +215,8 @@ def test_perf_dispatch(variant, show_viewer):
     )
     elastic_twin = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.1, 0.2, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.2, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             E=3e5,
@@ -227,8 +227,8 @@ def test_perf_dispatch(variant, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(0.15, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Liquid(
             viscous=liquid_viscous,
@@ -277,8 +277,8 @@ def test_nan_halt(show_viewer):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.3),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             E=1e9,

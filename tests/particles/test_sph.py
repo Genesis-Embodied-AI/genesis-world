@@ -46,8 +46,8 @@ def create_sph_scene(show_viewer, particle_size=0.01, gravity=-9.81, mu=0.005):
             sampler="regular",
         ),
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.65),
             size=(0.4, 0.4, 0.4),
+            pos=(0.0, 0.0, 0.65),
         ),
         surface=gs.surfaces.Default(
             color=(0.4, 0.8, 1.0),
@@ -274,8 +274,8 @@ def test_pickle_resume(show_viewer):
     )
     sph_liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.25, 0.0, 0.2),
             size=LIQUID_SIZE,
+            pos=(-0.25, 0.0, 0.2),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -283,8 +283,8 @@ def test_pickle_resume(show_viewer):
     )
     pbd_liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.25, 0.0, 0.2),
             size=LIQUID_SIZE,
+            pos=(0.25, 0.0, 0.2),
         ),
         material=gs.materials.PBD.Liquid(
             sampler="regular",
@@ -332,8 +332,8 @@ def test_dfsph_resting_liquid_stability(show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5 * LIQUID_HEIGHT),
             size=(0.2, 0.2, LIQUID_HEIGHT),
+            pos=(0.0, 0.0, 0.5 * LIQUID_HEIGHT),
         ),
         material=gs.materials.SPH.Liquid(),
     )
@@ -376,8 +376,8 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5 * LIQUID_SIZE[2]),
             size=LIQUID_SIZE,
+            pos=(0.0, 0.0, 0.5 * LIQUID_SIZE[2]),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -515,8 +515,8 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
     )
     scene_pools.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
             size=(0.3, 0.3, 0.3),
+            pos=(0.0, 0.0, 0.15),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -524,8 +524,8 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
     )
     wrapped_pool = scene_pools.add_entity(
         morph=gs.morphs.Box(
-            pos=(6.0, 0.0, 0.03),
             size=(0.3, 0.3, 0.06),
+            pos=(6.0, 0.0, 0.03),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -533,8 +533,8 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
     )
     isolated_pool = scene_pools.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 1.0, 0.03),
             size=(0.3, 0.3, 0.06),
+            pos=(0.0, 1.0, 0.03),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",

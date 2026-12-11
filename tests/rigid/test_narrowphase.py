@@ -587,41 +587,41 @@ def test_capsule_analytical_accuracy(show_viewer: bool, precision: str, tol: flo
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 10.0, 0.35),
             radius=0.3,
+            pos=(0.0, 10.0, 0.35),
         ),
     )
 
     # Sphere on an upright cylinder's flat cap (y = 11)
     cyl_flat = scene.add_entity(
         gs.morphs.Cylinder(
-            pos=(0.0, 11.0, 0.0),
-            height=0.4,
             radius=0.1,
+            height=0.4,
+            pos=(0.0, 11.0, 0.0),
         ),
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 11.0, 0.28),
             radius=0.1,
+            pos=(0.0, 11.0, 0.28),
         ),
     )
 
     # Crossed horizontal cylinders with unequal radii exercising two-sided smooth refinement through MPR/GJK (y = 12)
     cyl_cross_a = scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.1,
+            height=0.4,
             pos=(0.0, 12.0, 0.0),
             quat=quat_x_pos,
-            height=0.4,
-            radius=0.1,
         ),
     )
     scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.15,
+            height=0.4,
             pos=(0.0, 12.0, 0.23),
             quat=quat_y_pos,
-            height=0.4,
-            radius=0.15,
         ),
     )
 

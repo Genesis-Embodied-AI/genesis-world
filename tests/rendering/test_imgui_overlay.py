@@ -334,15 +334,15 @@ def test_scene_rebuild():
     scene.add_entity(
         morph=(
             gs.morphs.Box(
+                size=(0.2, 0.2, 0.2),
                 pos=(-0.8, 0.8, 0.1),
                 fixed=True,
-                size=(0.2, 0.2, 0.2),
             ),
             gs.morphs.Cylinder(
+                radius=0.05,
+                height=0.2,
                 pos=(-0.8, 0.8, 0.1),
                 fixed=True,
-                height=0.2,
-                radius=0.05,
             ),
         ),
         name="heterogeneous",

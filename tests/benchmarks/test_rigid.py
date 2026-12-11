@@ -534,8 +534,8 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
     # Table
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0, 0, TABLE_Z / 2),
             size=(0.5, 0.5, TABLE_Z / 2),
+            pos=(0, 0, TABLE_Z / 2),
             fixed=True,
         )
     )
@@ -549,8 +549,8 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
                 friction=0.8,
             ),
             morph=gs.morphs.Box(
-                pos=(x, y, TABLE_Z + 0.01),
                 size=(0.02, 0.02, 0.02),
+                pos=(x, y, TABLE_Z + 0.01),
             ),
         )
 
@@ -725,7 +725,7 @@ def make_convexify(n_envs, solver=None, gjk=None, **scene_kwargs):
     )
 
     scene.add_entity(
-        gs.morphs.Mesh(file="meshes/tank.obj", scale=5.0, fixed=True, euler=(90, 0, 90)),
+        gs.morphs.Mesh(file="meshes/tank.obj", scale=5.0, euler=(90, 0, 90), fixed=True),
     )
     # 80 auto-decomposed objects (mug/donut/cup/apple, CoACD) stacked in a 4x4x5 staggered grid that collapses
     # into the tank -- exercises the convex-decomposition collision path at a high contact count.

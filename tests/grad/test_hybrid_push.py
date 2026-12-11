@@ -152,8 +152,8 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
     )
     fem_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.3, 0.0, 0.3),
             size=(0.1, 0.1, 0.1),
+            pos=(0.3, 0.0, 0.3),
         ),
         material=gs.materials.FEM.Muscle(
             E=5e4,
@@ -287,14 +287,14 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.01, 0.0),
             size=(0.08, 0.08, 0.08),
+            pos=(0.0, 0.01, 0.0),
         ),
     )
     fem_block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.0, 0.0),
             size=(0.1, 0.05, 0.05),
+            pos=(0.15, 0.0, 0.0),
         ),
         material=gs.materials.FEM.Elastic(
             E=5e4,

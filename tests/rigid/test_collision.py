@@ -46,8 +46,8 @@ def test_plane_convex(show_viewer, tol):
     for morph in (
         gs.morphs.Plane(),
         gs.morphs.Box(
-            pos=(0.5, 0.0, -0.5),
             size=(1.0, 1.0, 1.0),
+            pos=(0.5, 0.0, -0.5),
             fixed=True,
         ),
     ):
@@ -238,9 +238,9 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
     else:  # if ground_type == "prim":
         scene.add_entity(
             morph=gs.morphs.Box(
+                size=(2.0 * BOX_HALF_EXTENT, 2.0 * BOX_HALF_EXTENT, HEIGHT),
                 pos=box_pos_world,
                 quat=tilt_quat,
-                size=(2.0 * BOX_HALF_EXTENT, 2.0 * BOX_HALF_EXTENT, HEIGHT),
                 fixed=True,
             ),
             visualize_contact=True,
@@ -387,19 +387,19 @@ def test_convex_primitive_rest(show_viewer, tol):
     )
     scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.05,
+            height=0.008,
             pos=(0.0, 0.0, 0.1),
             quat=tilt_quat,
             fixed=True,
-            height=0.008,
-            radius=0.05,
         ),
     )
     scene.add_entity(
         gs.morphs.Box(
+            size=(0.1, 0.1, 0.008),
             pos=(0.2, 0.0, 0.1),
             quat=tilt_quat,
             fixed=True,
-            size=(0.1, 0.1, 0.008),
         ),
     )
     entity_on_cylinder = scene.add_entity(
@@ -464,8 +464,8 @@ def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
     )
     cylinder = scene.add_entity(
         gs.morphs.Cylinder(
-            height=0.08,
             radius=RADIUS,
+            height=0.08,
             pos=(0.0, 0.0, 0.5),
             euler=(0.0, 90.0, 0.0),
         ),
@@ -567,9 +567,9 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
         (
             0.6,
             gs.morphs.Cylinder(
-                euler=(0.0, 90.0, 0.0),
-                height=2.0 * cylinder_half_height,
                 radius=cylinder_radius,
+                height=2.0 * cylinder_half_height,
+                euler=(0.0, 90.0, 0.0),
             ),
             tan_angle * cylinder_half_height + cylinder_radius,
         ),
@@ -585,9 +585,9 @@ def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
         (
             1.8,
             gs.morphs.Cylinder(
-                euler=(90.0, 0.0, 0.0),
-                height=2.0 * cylinder_half_height,
                 radius=cylinder_radius,
+                height=2.0 * cylinder_half_height,
+                euler=(90.0, 0.0, 0.0),
             ),
             cylinder_radius / np.cos(ANGLE),
         ),
@@ -632,8 +632,8 @@ def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
     )
     scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.005),
             size=(0.002, 0.02, 0.01),
+            pos=(0.0, 0.0, 0.005),
             fixed=True,
         ),
         surface=gs.surfaces.Default(
@@ -642,8 +642,8 @@ def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.01495),
             size=(0.002, 0.0199, 0.01),
+            pos=(0.0, 0.0, 0.01495),
         ),
         surface=gs.surfaces.Default(
             color=(1, 0, 0),
@@ -717,7 +717,7 @@ def test_box_contact_minimal_separation(detection, show_viewer, tol):
             [
                 scene.add_entity(
                     morph=[
-                        gs.morphs.Box(pos=pair_pos + (0.0, 0.0, 3.0 * scale * i_box), size=scale * box_size)
+                        gs.morphs.Box(size=scale * box_size, pos=pair_pos + (0.0, 0.0, 3.0 * scale * i_box))
                         for box_size in boxes_size[i_box]
                     ],
                 )
@@ -1008,15 +1008,15 @@ def test_box_stacks_stability(detection, show_viewer, tol):
         pile_pos = 5.0 * scale * np.array((view_x, 1.0, -0.1)) + (0.0, 0.0, scale * BASE_SIZE[2])
         base = scene.add_entity(
             gs.morphs.Box(
-                pos=pile_pos - (0.0, 0.0, 0.5 * scale * BASE_SIZE[2]),
                 size=scale * BASE_SIZE,
+                pos=pile_pos - (0.0, 0.0, 0.5 * scale * BASE_SIZE[2]),
                 fixed=True,
             ),
         )
         boxes = [
             scene.add_entity(
                 morph=[
-                    gs.morphs.Box(pos=(*pile_pos[:2], pile_pos[2] + (i_b + 1) * scale), size=scale * box_size)
+                    gs.morphs.Box(size=scale * box_size, pos=(*pile_pos[:2], pile_pos[2] + (i_b + 1) * scale))
                     for box_size in np.random.permutation(BOXES_SIZE)
                 ],
                 visualize_contact=True,
@@ -1292,23 +1292,23 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     )
     box = scene.add_entity(
         gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.5 * BOX_SIZE),
             euler=(0.0, 0.0, math.degrees(YAW)),
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             fixed=True,
         ),
     )
     geom_grazing = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 2.0 * BOX_SIZE),
             size=(GEOM_SIZE, GEOM_SIZE, GEOM_SIZE),
+            pos=(0.0, 0.0, 2.0 * BOX_SIZE),
         ),
         visualize_contact=True,
     )
     geom_pressed = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 3.0 * BOX_SIZE),
             size=(GEOM_SIZE, GEOM_SIZE, GEOM_SIZE),
+            pos=(0.0, 0.0, 3.0 * BOX_SIZE),
         ),
         visualize_contact=True,
     )
@@ -1537,8 +1537,8 @@ def test_contact_pruning(gjk_collision, show_viewer):
     # box comes after a sphere apart from everything and two walls come after the box
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(10.0, 10.0, 10.0),
             radius=0.01,
+            pos=(10.0, 10.0, 10.0),
             fixed=True,
         ),
     )
@@ -1960,8 +1960,8 @@ def test_num_contact_overflow(
         for i in range(2):
             scene.add_entity(
                 morph=gs.morphs.Sphere(
-                    pos=(0.5 * i, 0.0, 0.0999),
                     radius=0.1,
+                    pos=(0.5 * i, 0.0, 0.0999),
                 ),
             )
 
@@ -2130,7 +2130,7 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
             decimate=False,
         ),
     )
-    multi_shell.attach(arm_multi, "tip")
+    multi_shell.attach(arm_multi, parent_link_name="tip")
 
     # Grazing neutral pair (two boxes touching face-to-face at qpos0) is filtered out by normal inflation
     grazing_box = scene.add_entity(
@@ -2152,7 +2152,7 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
             size=(0.1, 0.1, 0.1),
         ),
     )
-    grazing_tip.attach(arm_grazing, "tip")
+    grazing_tip.attach(arm_grazing, parent_link_name="tip")
 
     scene.build()
     eq_type = scene.rigid_solver.dyn_info.equalities.eq_type.to_numpy()[: scene.rigid_solver.n_equalities, 0]

@@ -80,8 +80,8 @@ def test_frictionloss_advanced(show_viewer, tol):
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.1, 0.0, 0.62),
             size=(0.025, 0.025, 0.025),
+            pos=(0.1, 0.0, 0.62),
         ),
     )
     scene.build()
@@ -827,8 +827,8 @@ def test_elliptic_cone_push_isotropy(is_box_mesh, scale, precision, show_viewer,
         )
     else:
         box_morph = gs.morphs.Box(
-            pos=BOX_POS,
             size=BOX_SIZE,
+            pos=BOX_POS,
         )
     box = scene.add_entity(
         box_morph,
@@ -1035,8 +1035,8 @@ def test_kinetic_friction(n_envs, show_viewer):
     boxes = [
         scene.add_entity(
             gs.morphs.Box(
-                pos=(0.0, 4.0 * SIZE * i_box, 0.5 * SIZE),
                 size=(SIZE, SIZE, SIZE),
+                pos=(0.0, 4.0 * SIZE * i_box, 0.5 * SIZE),
             ),
             material=gs.materials.Rigid(
                 friction=friction,
