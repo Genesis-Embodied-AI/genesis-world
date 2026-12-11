@@ -2946,7 +2946,7 @@ def kernel_sph_boundaries_impulse(
                         n_particles_lane = qd_block_shuffle(n_particles_cell, j_lane)
                         i_p_ = qd_block_shuffle(j_p_start, j_lane) + j_p_ - (n_particles_incl_lane - n_particles_lane)
                     if j_p_ < n_particles_chunk:
-                        seg_volume, seg_volume_grad, seg_moment_gravity = func_segment_volume(
+                        segment_volume, segment_volume_grad, segment_moment_gravity = func_segment_volume(
                             sph_state.particles_reordered.pos[i_p_, i_b],
                             gravity,
                             corners,
@@ -2958,7 +2958,7 @@ def kernel_sph_boundaries_impulse(
                             support_radius,
                             w_norm,
                         )
-                        if seg_volume_grad.norm_sqr() > 0.0:
+                        if segment_volume_grad.norm_sqr() > 0.0:
                             n_particles_wet = n_particles_wet + 1
                             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
                             # The impulse of the bound of the boundary of the segment, or of the merged boundaries
@@ -2973,8 +2973,8 @@ def kernel_sph_boundaries_impulse(
                                 impulse_coef = impulse_coef + boundaries_impulse_coef[i_bd_]
                             impulse = (
                                 impulse
-                                + impulse_coef * seg_volume_grad
-                                + sph_state.boundary.impulse_gravity_coef[i_p, i_b] * seg_moment_gravity
+                                + impulse_coef * segment_volume_grad
+                                + sph_state.boundary.impulse_gravity_coef[i_p, i_b] * segment_moment_gravity
                             )
         if qd.static(N_SEGMENT_LANES > 1):
             # The lanes sum scalars alone
