@@ -1,3 +1,4 @@
+import functools
 from collections.abc import Iterator, Sequence
 from enum import auto
 from typing import TYPE_CHECKING, ClassVar
@@ -31,6 +32,7 @@ from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.grad.bridge import no_grad, register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
+from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     ENVS,
     Config,
@@ -368,6 +370,10 @@ class MPMMaterials:
         return stress
 
 
+# MPMMaterials containers shared across solvers while owned, surviving interactive rebuilds when release is disabled
+_MPM_MATERIALS_CACHE = OwnedCache()
+
+
 class MPMSolver(ParticleSolver):
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.MPM
 
@@ -445,7 +451,8 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
             is_cpic=self._enable_CPIC and self._sim.rigid_solver.is_active,
             is_deterministic=requires_deterministic_accumulation(),
         )
-        self._mpm_materials = MPMMaterials(tuple(self._materials_idx))
+        materials = tuple(self._materials_idx)
+        self._mpm_materials = _MPM_MATERIALS_CACHE.get(self, materials, functools.partial(MPMMaterials, materials))
 
         self.data_manager = MPMData(self)
         self.mpm_state = self.data_manager.mpm_state

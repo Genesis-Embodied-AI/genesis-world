@@ -435,6 +435,10 @@ class KinematicEntityDescription(EntityDescription):
     variants: list[KinematicVariantDescription] = field(default_factory=list)
     attachment: KinematicAttachmentDescription | None = None
 
+    @property
+    def coupled_entities(self) -> tuple[str, ...]:
+        return () if self.attachment is None else (self.attachment.entity_name,)
+
     @classmethod
     def resolve(
         cls,

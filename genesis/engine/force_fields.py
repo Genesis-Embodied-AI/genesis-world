@@ -445,8 +445,8 @@ class Custom(ForceField):
 class ForceFields:
     """The force fields acting on the entities of a solver, which its kernels take as a template."""
 
-    def __init__(self) -> None:
-        self.fields: list[ForceField] = []
+    def __init__(self, fields: tuple[ForceField, ...] = ()) -> None:
+        self.fields: tuple[ForceField, ...] = tuple(fields)
 
     @qd.func
     def add_acc(self, acc: qd.types.vector(3), pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i_p: int):

@@ -12,6 +12,7 @@ import trimesh
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
+from genesis.engine.interactive_scene import InteractiveScene
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
 
@@ -62,6 +63,9 @@ def test_rebuild_cache_persistence():
     )
     scene.build()
     duck_verts = scene.entities[0].vgeoms[0].trimesh.vertices
+    rigid_config = scene.rigid_solver.rigid_config
+    collider_config = scene.rigid_solver.collider.collider_config
+    force_fields = scene.rigid_solver.force_fields
 
     # A rebuilt scene shares the data of the destroyed one while its release is disabled, and loads it anew otherwise.
     # The destroyed scene sits in reference cycles, which only a garbage collection frees.
@@ -77,8 +81,112 @@ def test_rebuild_cache_persistence():
                 scale=0.001,
             ),
         )
+        scene.build()
         enable_owned_cache_release()
         assert np.shares_memory(scene.entities[0].vgeoms[0].trimesh.vertices, duck_verts) == is_release_disabled
+        assert (scene.rigid_solver.rigid_config is rigid_config) == is_release_disabled
+        assert (scene.rigid_solver.collider.collider_config is collider_config) == is_release_disabled
+        assert (scene.rigid_solver.force_fields is force_fields) == is_release_disabled
+    scene.destroy()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("performance_mode", [False])
+def test_interactive_scene_rebuild_add_remove(show_viewer, tol):
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, 2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+        name="plane",
+    )
+    parent_a = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        name="parent_a",
+    )
+    child_a = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        name="child_a",
+    )
+    child_a.attach(parent_a, parent_a.base_link.name)
+    parent_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 1.0, 0.5),
+        ),
+        name="parent_b",
+    )
+    child_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 1.0, 0.8),
+        ),
+        name="child_b",
+    )
+    child_b.attach(parent_b, parent_b.base_link.name)
+    scene.build()
+    rigid_config = scene.rigid_solver.rigid_config
+    collider_config = scene.rigid_solver.collider.collider_config
+    force_fields = scene.rigid_solver.force_fields
+    interactive = InteractiveScene(scene)
+    scene.step()
+
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and static kernel configs
+    interactive.rebuild()
+    scene.step()
+    assert [e.name for e in scene.entities] == ["plane", "parent_a", "child_a", "parent_b", "child_b"]
+    assert scene.rigid_solver.rigid_config is rigid_config
+    assert scene.rigid_solver.collider.collider_config is collider_config
+    assert scene.rigid_solver.force_fields is force_fields
+
+    # Stepping with lateral velocity on parent_a carries attached child_a along at a constant relative offset
+    parent_a_rebuilt = scene.get_entity("parent_a")
+    child_a_rebuilt = scene.get_entity("child_a")
+    rel_offset_before = child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    parent_a_rebuilt.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_rebuilt.get_pos()[0] > 0.01
+    assert_allclose(child_a_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_before, tol=tol)
+
+    # Removing child_a and parent_b leaves parent_a and child_b as independent free bodies; adding parent_copy places
+    # it at the requested pose
+    interactive.rebuild(
+        entities_kwargs={
+            "plane": {"spec": scene.get_entity("plane").spec},
+            "parent_a": {"spec": parent_a_rebuilt.spec},
+            "child_b": {"spec": scene.get_entity("child_b").spec},
+            "parent_copy": {
+                "morph": gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                    pos=(1.0, 0.0, 0.5),
+                ),
+            },
+        }
+    )
+    scene.step()
+    assert [e.name for e in scene.entities] == ["plane", "parent_a", "child_b", "parent_copy"]
+    parent_a_solo = scene.get_entity("parent_a")
+    child_b_solo = scene.get_entity("child_b")
+    parent_copy = scene.get_entity("parent_copy")
+    assert parent_a_solo.n_dofs == 6
+    assert child_b_solo.n_dofs == 6
+    assert_allclose(parent_copy.get_pos(), (1.0, 0.0, 0.5), tol=tol)
+    for _ in range(5):
+        scene.step()
+    assert parent_a_solo.get_pos()[2] < 0.5
+    assert child_b_solo.get_pos()[2] < 0.8
+    assert parent_copy.get_pos()[2] < 0.5
 
 
 @pytest.mark.required

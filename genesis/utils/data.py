@@ -24,6 +24,7 @@ from quadrants.lang.util import to_numpy_type
 
 import genesis as gs
 from genesis.typing import StrictBool, StrictInt, ValidFloat
+from genesis.utils.cache import OwnedCache
 from genesis.utils.misc import data_to_array, get_own_annotations
 
 
@@ -49,20 +50,40 @@ def V(*args, **kwargs):
     return qd.tensor(*args, backend=qd.Backend.NDARRAY if gs.use_ndarray else qd.Backend.FIELD, **kwargs)
 
 
+# Static configs shared across scenes while owned by a scene namespace, surviving rebuilds when release is disabled
+_CONFIGS_CACHE = OwnedCache()
+
+
+class _ConfigMeta(type):
+    def __call__(cls, *args, **kwargs):
+        instance = super().__call__(*args, **kwargs)
+        owner = _ACTIVE_NAMESPACE.get()
+        if owner is None:
+            return instance
+        while owner.parent is not None:
+            owner = owner.parent
+        return _CONFIGS_CACHE.own(owner, instance, instance)
+
+
+def _reconstruct_config(cls: type["Config"], values: dict[str, Any]) -> "Config":
+    return cls(**values)
+
+
 @qd.data_oriented
 @dataclass_transform(eq_default=True, kw_only_default=True, frozen_default=True)
-class Config:
+class Config(metaclass=_ConfigMeta):
     """
     Base of the static configs, the compile-time switches kernels take as `qd.template()`.
 
     A subclass declares its fields as annotations of type bool, int, IntEnum, StrEnum or another static config, an
-    optional default as their value. Kernels key their compiled instances on the configs they take, by equality, so a
-    rebuilt scene with the same values reuses its kernels. A config is immutable, since a write would change the key
-    under which its kernels are stored and leave them unreachable.
+    optional default as their value. Instances built inside a scene namespace are shared via 'OwnedCache' for the
+    lifetime of the scene, so a rebuilt scene with the same values receives the same object and keeps Quadrants'
+    weakref-keyed kernel cache hot. A config is immutable, since a write would change the key under which its kernels
+    are stored and leave them unreachable.
     """
 
     def __init_subclass__(cls, **kwargs):
-        """Generate the keyword-only constructor, the equality and the hash of the config from its annotations.
+        """Generate the keyword-only constructor, equality and hash of the config from its annotations.
 
         A frozen dataclass would generate them, but Quadrants expands a dataclass passed as a template into its fields.
         """
@@ -97,13 +118,23 @@ class Config:
             raise AttributeError(f"{name} is immutable.")
 
         def __eq__(self, other):
-            return type(other) is type(self) and vars(other) == vars(self)
+            # Compare declared fields alone: Quadrants caches private metadata (e.g. _qd_nd_paths) in __dict__
+            return type(other) is type(self) and all(vars(other)[key] == vars(self)[key] for key in validators)
 
         def __hash__(self):
             return hash((type(self), *[vars(self)[key] for key in validators]))
 
+        def __copy__(self):
+            return self
+
+        def __deepcopy__(self, memo):
+            return self
+
+        def __reduce__(self):
+            return (_reconstruct_config, (type(self), {key: vars(self)[key] for key in validators}))
+
         if annotations:
-            for method in (__init__, __setattr__, __eq__, __hash__):
+            for method in (__init__, __setattr__, __eq__, __hash__, __copy__, __deepcopy__, __reduce__):
                 setattr(cls, method.__name__, method)
 
 

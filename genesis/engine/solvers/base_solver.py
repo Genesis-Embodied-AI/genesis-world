@@ -18,6 +18,7 @@ from genesis.engine.state_change import ChangeLog, TrackableMixin, mutates, no_r
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import RolloutGraph, no_grad
 from genesis.repr_base import RBC
+from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     CHECKPOINT_KINDS,
     ENVS,
@@ -555,6 +556,10 @@ class GravityMixin(BuildableMixin):
         return tensor[0] if self.n_envs == 0 else tensor
 
 
+# ForceFields containers shared across solvers while owned, surviving interactive rebuilds when release is disabled
+_FORCE_FIELDS_CACHE = OwnedCache()
+
+
 class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
     # Whether the solver supports a scene with `requires_grad`, which every active solver of such a scene must
     is_differentiable: bool = False
@@ -573,8 +578,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self._requires_grad: bool = sim.options.requires_grad
         self._rollout_graph: RolloutGraph = sim._rollout_graph
 
-        # The force fields acting on the entities of the solver, which its kernels take as a template
-        self._force_fields = ForceFields()
+        # Force fields added before build, frozen into a ForceFields container at build time for kernels to take as a
+        # template. Shared via OwnedCache across live solvers and interactive rebuilds.
+        self._added_force_fields: list[ForceField] = []
+        self._force_fields: ForceFields | None = None
 
         # The part of the render context the solver draws, set as it builds
         self.render_context: "ScopedRenderContext | None" = None
@@ -593,8 +600,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         self.changelog.add(*[item.array for item in items if isinstance(item, ArrayItem)], envs_idx=envs_idx)
         return items
 
+    @gs.assert_unbuilt
     def _add_force_field(self, force_field: ForceField) -> None:
-        self._force_fields.fields.append(force_field)
+        self._added_force_fields.append(force_field)
 
     def _sanitize_io_variables(
         self,
@@ -688,6 +696,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         calls it first, then sets `_is_built` once its own data is valid, and registers its arrays in its change log.
         """
         super().build(n_envs)
+
+        fields = tuple(self._added_force_fields)
+        self._force_fields = _FORCE_FIELDS_CACHE.get(self, fields, functools.partial(ForceFields, fields))
 
         solver_ref = weakref.ref(self)
 
@@ -925,6 +936,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     def n_entities(self):
         return len(self._entities)
 
+    @gs.assert_built
     @property
     def force_fields(self) -> ForceFields:
         """The force fields acting on the entities of the solver, in the container its kernels take as a template."""

@@ -10,8 +10,77 @@ from genesis.utils.misc import with_lock
 from genesis.vis.viewer_plugins.plugins import DefaultControlsPlugin
 
 if TYPE_CHECKING:
+    from genesis.engine.entities.base_entity import Entity, EntityDescription
     from genesis.engine.scene import Scene
     from genesis.options.sensors.options import SensorOptions
+
+
+def _is_unchanged_spec(spec: gs.entities.Spec, prev_spec: gs.entities.Spec) -> bool:
+    if spec is prev_spec:
+        return True
+    # The fields compared by identity, and the name, which the entity records into its spec. The other fields compare
+    # with what was given explicitly, since a patch field given as None differs from unset.
+    objects_fields = {"morph", "material", "surface", "name"}
+    return (
+        len(spec.morphs) == len(prev_spec.morphs)
+        and all(morph is prev_morph for morph, prev_morph in zip(spec.morphs, prev_spec.morphs))
+        and spec.material is prev_spec.material
+        and spec.surface is prev_spec.surface
+        and spec.model_dump(exclude=objects_fields, exclude_unset=True)
+        == prev_spec.model_dump(exclude=objects_fields, exclude_unset=True)
+    )
+
+
+def _plan_entities_rebuild(
+    prev_entities: Iterable["Entity"],
+    entities_spec: dict[str, gs.entities.Spec],
+    *,
+    allow_reuse: bool,
+) -> tuple[dict[str, "EntityDescription"], set[str]]:
+    prev_descs = {entity.name: entity.desc for entity in prev_entities}
+    reusable_descs = (
+        {
+            name: prev_descs[name]
+            for name, spec in entities_spec.items()
+            if name in prev_descs
+            and not (isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None)
+            and _is_unchanged_spec(spec, prev_descs[name].spec)
+        }
+        if allow_reuse
+        else {}
+    )
+    entities_order = {name: i for i, name in enumerate(entities_spec)}
+    coupled_pairs = [(parent, name) for name, desc in prev_descs.items() for parent in desc.coupled_entities]
+    owned_pairs = [(part, name) for name, desc in prev_descs.items() for part in desc.owned_entities]
+    for parent, child in (*coupled_pairs, *owned_pairs):
+        if parent in reusable_descs and child in reusable_descs and entities_order[parent] >= entities_order[child]:
+            gs.raise_exception(f"Entity '{child}' depends on '{parent}' and must appear after it.")
+
+    # Drop descriptions whose cross-entity links broke: a coupled pair loses either side (e.g. removing an attached
+    # child leaves its parent's cached alignment cleared), or a composite entity loses one of its owned parts.
+    while True:
+        broken_names = {
+            member
+            for parent, child in coupled_pairs
+            if parent not in reusable_descs or child not in reusable_descs
+            for member in (parent, child)
+            if member in reusable_descs
+        }
+        broken_names.update(
+            child for part, child in owned_pairs if child in reusable_descs and part not in reusable_descs
+        )
+        if not broken_names:
+            break
+        for name in broken_names:
+            del reusable_descs[name]
+
+    # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries
+    skipped_names = {
+        part
+        for part, owner in owned_pairs
+        if owner in entities_spec and owner not in reusable_descs and part in entities_spec
+    }
+    return reusable_descs, skipped_names
 
 
 class InteractiveFeature(Enum):
@@ -48,7 +117,9 @@ class InteractiveScene:
         self._rebuild_pending: bool = False
         self._reset_pending: bool = False
         self._has_new_scene_kwargs: bool = False
-        self._entities_kwargs: dict[str, dict[str, Any]] = {}
+        self._entities_kwargs: dict[str, dict[str, Any]] = {
+            entity.name: {"spec": entity.spec} for entity in scene.entities
+        }
         self._sensors_kwargs: list["SensorOptions"] = []
         scene.register_pre_step_callback(self._pre_step)
         # Capture the wrapped scene's construction so rebuild() can reconstruct it identically. The stored options
@@ -233,11 +304,19 @@ class InteractiveScene:
 
         is_debug = scene.sim.render_context.debug
         is_link_frames_shown = scene.visualizer.link_frames
-        solvers = (scene.sim.kinematic_solver, scene.sim.rigid_solver)
-        links_frame_size = [solver.render_context.link_frame_size if solver.is_active else None for solver in solvers]
+        links_frame_size = [
+            solver.render_context.link_frame_size if solver.is_active else None
+            for solver in (scene.sim.kinematic_solver, scene.sim.rigid_solver)
+        ]
 
+        entities_spec = {
+            name: kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
+            for name, kwargs in self._entities_kwargs.items()
+        }
         # The scene options take part in resolving a description, so new ones leave none of the previous ones valid
-        entities_desc = {} if self._has_new_scene_kwargs else {entity.name: entity.desc for entity in scene.entities}
+        reusable_descs, skipped_names = _plan_entities_rebuild(
+            scene.entities, entities_spec, allow_reuse=not self._has_new_scene_kwargs
+        )
         self._has_new_scene_kwargs = False
 
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock
@@ -258,28 +337,16 @@ class InteractiveScene:
                 scene.__dict__.pop("_desc_digest", None)
                 # Re-register the pre-step callback: the in-place re-init cleared Scene's callback list.
                 scene.register_pre_step_callback(self._pre_step)
-                # The fields compared by identity, and the name, which the entity records into its spec. The other
-                # fields compare with what was given explicitly, since a patch field given as None differs from unset.
-                objects_fields = {"morph", "material", "surface", "name"}
-                for name, kwargs in self._entities_kwargs.items():
-                    spec = kwargs["spec"] if "spec" in kwargs else get_entity_spec(**kwargs)
-                    desc = entities_desc.get(name)
-                    # A USD morph describes a whole stage (potentially many bodies); add_stage parses and adds them and
-                    # takes no name. Every other morph is a single entity added by name.
-                    if isinstance(spec.morph, gs.morphs.USD):
+                for name, spec in entities_spec.items():
+                    if name in skipped_names:
+                        continue
+                    desc = reusable_descs.get(name)
+                    # A stage-level USD morph (no prim_path) describes a whole stage (potentially many bodies);
+                    # add_stage parses and adds them without a name. Every other morph is a single entity added by name.
+                    if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
                         # A stage names each entity it adds, so the spec of an entity of a stage drops its name
                         scene.add_stage(spec=spec.model_copy(update={"name": None}))
-                    # An entity handed the spec, or the morphs, material and surface, its description was resolved
-                    # from is unchanged, so it reuses that description without reading its asset again.
-                    elif desc is not None and (
-                        spec is desc.spec
-                        or len(spec.morphs) == len(desc.spec.morphs)
-                        and all(morph is desc_morph for morph, desc_morph in zip(spec.morphs, desc.spec.morphs))
-                        and spec.material is desc.spec.material
-                        and spec.surface is desc.spec.surface
-                        and spec.model_dump(exclude=objects_fields, exclude_unset=True)
-                        == desc.spec.model_dump(exclude=objects_fields, exclude_unset=True)
-                    ):
+                    elif desc is not None:
                         scene.sim.add_entity(desc=desc)
                     else:
                         scene.add_entity(spec=spec.model_copy(update={"name": name}))
