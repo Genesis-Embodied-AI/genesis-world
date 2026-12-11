@@ -135,14 +135,14 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
 
     `momentum` holds what the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
     Without gradient, the cells touched by a substep are zeroed right after it, listed once across the environments:
-    `dirty_flag` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
+    `is_dirty` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
     With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
     """
 
     mass: qd.Tensor = field(float, grad=True)
     momentum: qd.Tensor = field((float, 3), grad=True)
     vel_out: qd.Tensor = field((float, 3), grad=True)
-    dirty_flag: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
+    is_dirty: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
     dirty_cells_idx: qd.Tensor = field(int, shape=(GRID_X * GRID_Y * GRID_Z,), labels=SPARSE_GRID_RESET)
     n_dirty_cells: qd.Tensor = field(int, shape=(1,), labels=SPARSE_GRID_RESET)
 
@@ -1040,7 +1040,7 @@ def kernel_transfer_particles_to_grid(
                             # in the dirty flag shared by the envs, and the first env claiming it lists it (see MPMGrid)
                             if qd.static(not mpm_config.requires_grad):
                                 if mass_prev <= 0.0 and mass_contrib > 0.0:
-                                    if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
+                                    if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
                                         i_cell_next = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
                                         grid_y, grid_z = mpm_state.grid.mass.shape[1], mpm_state.grid.mass.shape[2]
                                         i_cell = (cell[0] * grid_y + cell[1]) * grid_z + cell[2]
@@ -1196,7 +1196,7 @@ def func_gather_particles(
                 # The first env holding mass in a cell lists it (see MPMGrid)
                 if qd.static(not mpm_config.requires_grad):
                     if mass_cell > 0.0:
-                        if qd.atomic_or(mpm_state.grid.dirty_flag[cell[0], cell[1], cell[2]], 1) == 0:
+                        if qd.atomic_or(mpm_state.grid.is_dirty[cell[0], cell[1], cell[2]], 1) == 0:
                             i_cell_next = qd.atomic_add(mpm_state.grid.n_dirty_cells[0], 1)
                             i_cell = (cell[0] * grid_res[1] + cell[1]) * grid_res[2] + cell[2]
                             mpm_state.grid.dirty_cells_idx[i_cell_next] = i_cell
@@ -1554,7 +1554,7 @@ def kernel_reset_dirty_cells(mpm_state: MPMState):
             mpm_state.grid.momentum[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
             mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
             if i_b == 0:
-                mpm_state.grid.dirty_flag[i_x, i_y, i_z] = 0
+                mpm_state.grid.is_dirty[i_x, i_y, i_z] = 0
 
 
 @qd.kernel(fastcache=True)
