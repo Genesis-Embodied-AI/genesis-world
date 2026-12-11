@@ -4425,21 +4425,21 @@ def func_update_bracket_no_eval_local(
         pt_alpha, pt_cost, pt_grad, pt_hess, pt_kink: current bracket point (scalar), with the regime change past it.
         alphas, costs, grads, hess, kinks: qd.Vector(3) of candidate values.
     """
-    flag = 0
+    status = 0
 
     for i in qd.static(range(3)):
         if pt_grad < 0 and grads[i] < 0 and pt_grad < grads[i]:
             pt_alpha, pt_cost, pt_grad, pt_hess, pt_kink = alphas[i], costs[i], grads[i], hess[i], kinks[i]
-            flag = 1
+            status = 1
         elif pt_grad > 0 and grads[i] > 0 and pt_grad > grads[i]:
             pt_alpha, pt_cost, pt_grad, pt_hess, pt_kink = alphas[i], costs[i], grads[i], hess[i], kinks[i]
-            flag = 2
+            status = 2
 
     pt_alpha_next = pt_alpha
-    if flag > 0:
+    if status > 0:
         pt_alpha_next = pt_alpha - pt_grad / pt_hess
 
-    return flag, pt_alpha, pt_cost, pt_grad, pt_hess, pt_kink, pt_alpha_next
+    return status, pt_alpha, pt_cost, pt_grad, pt_hess, pt_kink, pt_alpha_next
 
 
 # =====================================================================================================================
