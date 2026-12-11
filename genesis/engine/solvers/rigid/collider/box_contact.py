@@ -118,10 +118,10 @@ def func_plane_box_contact(
     pos_a, quat_a = dyn_state.geoms.pos[i_ga, i_b], dyn_state.geoms.quat[i_ga, i_b]
     pos_b, quat_b = dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
 
-    plane_dir = qd.Vector(
+    plane_dir_local = qd.Vector(
         [dyn_info.geoms.data[i_ga][0], dyn_info.geoms.data[i_ga][1], dyn_info.geoms.data[i_ga][2]], dt=gs.qd_float
     )
-    plane_dir = gu.qd_transform_by_quat_fast(plane_dir, quat_a)
+    plane_dir = gu.qd_transform_by_quat_fast(plane_dir_local, quat_a)
     normal = -plane_dir.normalized()
 
     v, _, _ = support_field._func_support_box(i_gb, normal, pos_b, quat_b, dyn_info)
