@@ -704,12 +704,12 @@ class ChangeLog:
             )
         log_ref, launch_tracker = weakref.ref(self), _LAUNCH_TRACKER
 
-        # A read within a block of untracked launches finds the arrays as the block left them, as it finds the derived
-        # arrays (see '_reader')
+        # A direct read in an untracked block takes the arrays as they stand. A tracked refresh in that block cleans
+        # its inputs before reading them.
         def read(envs_idx: IndexType | None = None) -> bool:
             log = log_ref()
             # The cleaner reads the arrays it writes through views as well
-            if log is not None and not launch_tracker.is_suspended and _refresh_depth == 0:
+            if log is not None and _clean_depth == 0 and (not launch_tracker.is_suspended or _refresh_depth > 0):
                 log._clean(clean)
             return True
 
@@ -856,7 +856,7 @@ class ChangeLog:
 
     def _clean(self, clean: Callable[[torch.Tensor | None], None]) -> None:
         """Run a cleaner in the environments where one of its arrays is stale, if any."""
-        global _refresh_depth
+        global _clean_depth, _refresh_depth
         entries = self._cleaners_entries[clean]
         # The replay of a recorded operation runs the cleaners the operation ran, in the same environments, whatever the
         # change log tells of the state the replay restored (see 'recorded_cleanings')
@@ -865,11 +865,13 @@ class ChangeLog:
             # The block ran each cleaner once at most (see 'clean'), which its replay runs as many times
             clean_args = recorded_cleanings.envs_by_cleaner.pop(clean, None)
             if clean_args is not None:
+                _clean_depth += 1
                 _refresh_depth += 1
                 try:
                     recorded_cleanings.run_replayed(clean, clean_args)
                 finally:
                     _refresh_depth -= 1
+                    _clean_depth -= 1
             return
         if clean is self._items_cleaner:
             if not self._items_writes:
@@ -916,6 +918,7 @@ class ChangeLog:
             torch.mps.synchronize()
         # The cleaner records no change of the state, as a refresh normalizing it (see '_record_write'). Within an
         # operation a differentiable rollout records, it belongs to the operation, whose replay runs it again.
+        _clean_depth += 1
         _refresh_depth += 1
         try:
             # A cleaner of the arrays only a mark leaves stale puts them back in every environment
@@ -929,6 +932,7 @@ class ChangeLog:
                 self._run_refresh(lambda envs_idx: clean(*clean_args), None)
         finally:
             _refresh_depth -= 1
+            _clean_depth -= 1
         # The warm starts are as valid in every environment as computed from the state as it stands
         if clean is not self._items_cleaner and clean not in self._cleaners_marked_only:
             self._produce(clean, entries, {self: self._root_entries}, None)
@@ -1107,12 +1111,6 @@ class ChangeLog:
                 is_refreshing = True
         if not is_refreshing:
             return
-        # Run pending item updates before entering the refresh, where launches do not run cleaners.
-        if self._items_writes:
-            clean = self._items_cleaner
-            assert clean is not None
-            if not self._refreshes_roots[refresh].isdisjoint(self._cleaners_entries[clean]):
-                self._clean(clean)
         # A launch another tape records, such as the recorder of a differentiable rollout, is reversed by the autodiff
         # of its kernel, which only the kernels running over every environment allow.
         if impl.get_runtime().target_tape not in (None, _LAUNCH_TRACKER):
@@ -1599,6 +1597,10 @@ def recorded_cleanings(
 # The depth of the refreshes running, whose productions leave no environment pending (see 'ChangeLog._refresh')
 _refresh_depth = 0
 
+# Cleaners can read the fields they update. Suppress automatic cleanup within a cleaner to prevent reentry and keep
+# the active cleaner's inputs as they stand.
+_clean_depth = 0
+
 # The depth of the guarded methods running, whose launches are skipped once they read an array neither fresh nor
 # refreshable (see 'guard_reads')
 _guard_depth = 0
@@ -1766,9 +1768,8 @@ class _LaunchTracker:
 
         # A launch within a block lifting the read guard reads the arrays as they stand (see 'no_read_guard')
         is_read_guarded = _IS_READ_GUARDED.get()
-        # An array of the state that a cleaner puts back is read as an array a refresh computes (see 'register_cleaner'),
-        # while the launches of an untracked block run none, its reader putting the arrays back first (see 'clean')
-        if is_read_guarded and _refresh_depth == 0 and not self.is_suspended:
+        # Refresh launches are tracked even inside an untracked block, and need current inputs before they run.
+        if is_read_guarded and _clean_depth == 0 and (not self.is_suspended or _refresh_depth > 0):
             for log_ref, clean in effect.cleaners:
                 log = log_ref()
                 if log is not None:
@@ -2075,7 +2076,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             method_writes = owners_writes[self]
             # A call writing through views launches no kernel, whose writes its kernels stand for, so the arrays it may
             # write that a cleaner puts back are put back first, as before a launch writing them (see '_LaunchTracker')
-            if _refresh_depth == 0 and _IS_READ_GUARDED.get():
+            if _clean_depth == 0 and _IS_READ_GUARDED.get():
                 for log_ref, clean in method_writes.cleaners:
                     log = log_ref()
                     if log is not None:

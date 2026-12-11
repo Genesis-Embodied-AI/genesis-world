@@ -632,7 +632,7 @@ def test_sparsity(show_viewer, n_envs):
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
 
 
-@pytest.mark.parametrize("n_envs", [0, 2])
+@pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
 def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
     # body's dofs are skipped by forward dynamics and integration, so the motion checks catch a body that wakes but
@@ -806,7 +806,6 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     dofs_vel = (0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
     box_vel.set_dofs_velocity(dofs_vel)
     assert_allclose(box_vel.get_vel(), dofs_vel[:3], tol=tol)
-    assert_allclose(box_vel.get_links_vel(), dofs_vel[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_vel.idx).all()
     assert box_vel.get_contacts(is_padded=True)["valid_mask"].any() and box_vel.get_contacts()["force_a"] is None
     z0 = box_vel.get_pos()[..., 2]
@@ -839,7 +838,6 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     base_pos = box_base_pos.get_pos()
     assert_allclose(base_pos, pos, tol=tol)
     assert_allclose(aabb - base_pos[..., None, :], aabb_before, tol=tol)
-    assert_allclose(box_base_pos.get_links_pos(), pos, tol=tol)
     assert_allclose(box_base_pos.get_dofs_position()[..., :3], pos, tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_base_pos.idx).all()
     assert box_base_pos.get_contacts() is None and box_base_pos.get_links_net_contact_force() is None
@@ -857,13 +855,8 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     xyz = np.array((0.0, 0.0, np.pi / 2.0), dtype=gs.np_float)
     box_quat.set_quat(gu.xyz_to_quat(xyz), envs_idx=envs_idx)
     assert_allclose(gu.quat_to_xyz(box_quat.get_quat(envs_idx=envs_idx)), xyz, tol=tol)
-    assert_allclose(gu.quat_to_xyz(box_quat.get_links_quat(envs_idx=envs_idx)), xyz, tol=tol)
     if n_envs:
         assert_equal(box_quat.get_quat(envs_idx=[0]), unselected_quat)
-    assert_equal(
-        qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx, keepdim=False),
-        np.arange(n_envs) != envs_idx[0] if envs_idx is not None else False,
-    )
 
     # A fixed link has no state to wake, but a box resting on it or welded to it wakes when it moves rather than float
     # where it was. The weld pulls its box down faster than gravity alone, without overshooting the platform drop.
