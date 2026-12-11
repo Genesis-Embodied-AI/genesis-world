@@ -284,16 +284,26 @@ class InteractiveScene:
             ):
                 gs.raise_exception(f"Entity '{child_name}' depends on '{parent_name}' and must appear after it.")
 
-        # Drop descriptions whose cross-entity links broke: a coupled pair loses either side (e.g. removing an attached
-        # child clears its parent's cached alignment), or a composite entity loses one of its owned parts.
+        # Drop descriptions whose cross-entity links broke. A coupled child is invalidated when its parent is not
+        # reusable, and a root coupled parent is invalidated once none of its coupled children remain reusable (so its
+        # alignment is recomputed cleanly while preserving surviving sibling attachments). A composite entity is
+        # invalidated when any of its owned parts is not reusable.
         while True:
-            broken_entity_names = {
-                entity_name
-                for parent_name, child_name in coupled_pairs
-                if parent_name not in entities_desc_reusable or child_name not in entities_desc_reusable
-                for entity_name in (parent_name, child_name)
-                if entity_name in entities_desc_reusable
+            active_coupled_parents = {
+                parent_name for parent_name, child_name in coupled_pairs if child_name in entities_desc_reusable
             }
+            broken_entity_names = {
+                child_name
+                for parent_name, child_name in coupled_pairs
+                if child_name in entities_desc_reusable and parent_name not in entities_desc_reusable
+            }
+            broken_entity_names.update(
+                parent_name
+                for parent_name, _ in coupled_pairs
+                if parent_name in entities_desc_reusable
+                and not entities_desc_prev[parent_name].coupled_entities
+                and parent_name not in active_coupled_parents
+            )
             broken_entity_names.update(
                 owner_name
                 for part_name, owner_name in owned_pairs
@@ -304,7 +314,9 @@ class InteractiveScene:
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
 
-        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries
+        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries.
+        # FIXME: Editing an owned part spec directly while keeping its composite entity's spec unchanged drops the part
+        # edit because the composite entity recreates its owned parts from its own spec.
         skipped_entity_names = {
             part_name
             for part_name, owner_name in owned_pairs

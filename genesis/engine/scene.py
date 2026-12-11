@@ -972,7 +972,6 @@ class Scene(BuildableMixin, RBC):
         force_field : gs.force_fields.ForceField
             The added force field.
         """
-        force_field.scene = self
         self._sim.add_force_field(force_field)
         return force_field
 
