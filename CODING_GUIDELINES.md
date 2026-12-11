@@ -26,7 +26,7 @@ Every addition is a cost before it is a benefit: a new algorithm adds maintenanc
 
 Two principles guide every rule below. One concept takes one term in all the code these rules govern. A name is as short as its scope allows without confusion.
 
-A short name may break a rule only where necessary to keep the code compact and readable: the compliant name would wrap expressions throughout its scope. A single wrapped statement never justifies it. The short name then compacts the compliant name (`ne` for `n_rows_equality`) and is never an unrelated name. Its meaning is stated where it is computed, or here when several modules use it: `BW` is the static backward flag, `B` the size of the environment axis of the arrays a kernel walks, and `nef` the count of the equality and frictionloss rows.
+A short name may break a rule only where necessary to keep the code compact and readable: the compliant name would wrap expressions throughout its scope. A single wrapped statement never justifies it. The short name then compacts the compliant name (`ne` for `n_rows_equality`) and is never an unrelated name. Its meaning is stated where it is computed, or here when several modules use it: `BW` is the static backward flag, `B` the size of the environment axis of the arrays a kernel walks, `nef` the count of the equality and frictionloss rows, and in the line search `dX` and `d2X` the first and second derivatives of X along the step `alpha` (`dcost`, `dT`).
 
 The rules aim never to contradict each other, without a guarantee of it. Of two contradicting rules, the more specific one prevails. Two equally specific ones leave the case undefined, which is a defect to fix.
 

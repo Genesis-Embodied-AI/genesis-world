@@ -17,9 +17,6 @@ machine (phase, literal in the code): 0 evaluates the first trial step, 1 walks 
 refines with three candidates at once, 3 is done, -1 marks an island that stands still this iteration (converged or
 asleep), its statistics of the iteration that converged it left untouched. A round evaluates the pending candidates and
 advances the island by one transition, until it is done. The scalar functions below are shared by both arms.
-
-Along the search direction, dcost and d2cost compact d_cost_d_alpha and d2_cost_d_alpha2, the first and second
-derivatives of the cost with respect to the step alpha.
 """
 
 import quadrants as qd
