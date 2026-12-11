@@ -2358,7 +2358,7 @@ def func_boundary_walk(
     sph_info: SPHInfo,
     legacy_coupler_info: LegacyCouplerInfo,
     legacy_coupler_config: qd.template(),
-    task: qd.template(),
+    func_task: qd.template(),
     n_lanes: qd.template(),
 ):
     """
@@ -2366,8 +2366,8 @@ def func_boundary_walk(
     point.
 
     The segments come from the hash grid of the segments placed in the world frame, then from the grid of each fixed
-    geom near the domain, in the frame of the geom. `task` takes the environment, the source of the segment (0 for the
-    world frame), the index of the segment in the world frame (-1 for a fixed geom), its boundary, its kernel volume
+    geom near the domain, in the frame of the geom. `func_task` takes the environment, the source of the segment (0 for
+    the world frame), the index of the segment in the world frame (-1 for a fixed geom), its boundary, its kernel volume
     around the point, the gradient and the first moment applied to the gravity of the volume in the world frame, the
     velocity of the segment dotted with the gradient, the distance from the point to the segment, `ret` and the
     boundaries, in this order, and accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup
@@ -2490,7 +2490,7 @@ def func_boundary_walk(
                                 seg_dist = func_segment_dist(pos_src, corners, eps)
                                 seg_volume_grad_world = rot @ seg_volume_grad
                                 seg_moment_gravity_world = rot @ seg_moment_gravity
-                                task(
+                                func_task(
                                     i_b,
                                     i_src,
                                     i_sg,

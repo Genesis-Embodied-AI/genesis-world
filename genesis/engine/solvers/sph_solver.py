@@ -751,13 +751,13 @@ def func_for_all_neighbors(
     ret: qd.template(),
     sph_state: SPHState,
     sph_info: SPHInfo,
-    task: qd.template(),
+    func_task: qd.template(),
     n_lanes: qd.template(),
 ):
     """
     Run a task on every sorted particle within the support radius of a sorted particle, the particle itself excluded.
 
-    `task` takes the indices of both particles, the environment, `ret`, the state and the info, in this order, and
+    `func_task` takes the indices of both particles, the environment, `ret`, the state and the info, in this order, and
     accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup tile take the particle together,
     lane `i_lane` taking every `n_lanes`-th neighbor of each cell, and their shares of `ret` sum up after.
     """
@@ -787,7 +787,7 @@ def func_for_all_neighbors(
             if j_p_ < j_p_start + slot_size:
                 offset_ij = pos_i - sph_state.particles_reordered.pos[j_p_, i_b]
                 if i_p_ != j_p_ and offset_ij.norm() < sph_info.support_radius[None]:
-                    task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
+                    func_task(i_p_, j_p_, i_b, ret, sph_state, sph_info)
 
 
 @qd.func
