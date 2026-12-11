@@ -187,10 +187,10 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # ==== IPC Constitutions ====
         self._ipc_abd: AffineBodyConstitution | None = None
         self._ipc_stable_neo_hookean: StableNeoHookean | None = None
-        self._ipc_stc: SoftTransformConstraint | None = None
+        self._ipc_soft_transform_constraint: SoftTransformConstraint | None = None
         self._ipc_strain_limiting_shell: StrainLimitingBaraffWitkinShell | None = None
-        self._ipc_dsb: DiscreteShellBending | None = None
-        self._ipc_eac: ExternalArticulationConstraint | None = None
+        self._ipc_shell_bending: DiscreteShellBending | None = None
+        self._ipc_articulation: ExternalArticulationConstraint | None = None
 
         # ==== IPC Contact Elements ====
         self._ipc_no_collision_contact: ContactElement | None = None
@@ -459,11 +459,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
                     # Apply bending stiffness if specified
                     if entity.material.bending_stiffness is not None:
-                        if self._ipc_dsb is None:
-                            self._ipc_dsb = DiscreteShellBending()
-                            self._ipc_constitution_tabular.insert(self._ipc_dsb)
+                        if self._ipc_shell_bending is None:
+                            self._ipc_shell_bending = DiscreteShellBending()
+                            self._ipc_constitution_tabular.insert(self._ipc_shell_bending)
 
-                        self._ipc_dsb.apply_to(mesh, bending_stiffness=entity.material.bending_stiffness)
+                        self._ipc_shell_bending.apply_to(mesh, bending_stiffness=entity.material.bending_stiffness)
                 else:
                     if self._ipc_stable_neo_hookean is None:
                         self._ipc_stable_neo_hookean = StableNeoHookean()
@@ -627,15 +627,15 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
                 # Apply SoftTransformConstraint and animator for coupled links
                 if is_soft_constraint_target:
-                    if self._ipc_stc is None:
-                        self._ipc_stc = SoftTransformConstraint()
-                        self._ipc_constitution_tabular.insert(self._ipc_stc)
+                    if self._ipc_soft_transform_constraint is None:
+                        self._ipc_soft_transform_constraint = SoftTransformConstraint()
+                        self._ipc_constitution_tabular.insert(self._ipc_soft_transform_constraint)
 
                     constraint_strength = np.array(
                         [self.options.constraint_strength_translation, self.options.constraint_strength_rotation],
                         dtype=np.float64,
                     )
-                    self._ipc_stc.apply_to(rigid_link_geo, constraint_strength)
+                    self._ipc_soft_transform_constraint.apply_to(rigid_link_geo, constraint_strength)
                     self._ipc_animator.insert(
                         abd_obj, partial(_animate_rigid_link, weakref.ref(self), target_link, env_idx)
                     )
@@ -677,8 +677,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         if COUPLING_TYPE.EXTERNAL_ARTICULATION not in self._coup_type_by_entity.values():
             return
 
-        self._ipc_eac = ExternalArticulationConstraint()
-        self._ipc_constitution_tabular.insert(self._ipc_eac)
+        self._ipc_articulation = ExternalArticulationConstraint()
+        self._ipc_constitution_tabular.insert(self._ipc_articulation)
 
         # Process each rigid entity with external_articulation coupling type
         for i_e, entity in enumerate(cast(list["RigidEntity"], self.rigid_solver.entities)):
@@ -740,7 +740,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     joint_geo_slot, _ = joint_obj.geometries().create(joint_geo)
                     joint_geo_slots.append(joint_geo_slot)
 
-                articulation_geo = self._ipc_eac.create_geometry(joint_geo_slots, [0] * len(joint_geo_slots))
+                articulation_geo = self._ipc_articulation.create_geometry(joint_geo_slots, [0] * len(joint_geo_slots))
                 if self.n_envs > 0:
                     self._ipc_subscenes[env_idx].apply_to(articulation_geo)
 
@@ -1003,23 +1003,26 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
         mass_matrix = qd_to_numpy(self.rigid_solver.mass_mat, transpose=True)
 
-        for entity, ad in self._articulation_data_by_entity.items():
+        for entity, articulation_data in self._articulation_data_by_entity.items():
             # Copy stored qpos to articulation_data.qpos_current
-            ad.qpos_current[:] = ad.qpos_stored
+            articulation_data.qpos_current[:] = articulation_data.qpos_stored
 
             # Compute delta_theta_tilde = qpos_current - ref_dof_prev (per joint)
-            ad.delta_theta_tilde[:] = (
-                ad.qpos_current[..., ad.joints_q_idx_local] - ad.ref_dof_prev[..., ad.joints_q_idx_local]
+            articulation_data.delta_theta_tilde[:] = (
+                articulation_data.qpos_current[..., articulation_data.joints_q_idx_local]
+                - articulation_data.ref_dof_prev[..., articulation_data.joints_q_idx_local]
             )
 
             # Update IPC geometry for each articulated entity
             for env_idx in range(self.n_envs_):
-                articulation_slot = ad.articulation_slots[env_idx]
+                articulation_slot = articulation_data.articulation_slots[env_idx]
                 articulation_geo = articulation_slot.geometry()
 
                 # Update ref_dof_prev on all ABD instances
                 if self.options.enable_rigid_dofs_sync:
-                    for child_link, prev_link_transform in zip(ad.joints_child_link, ad.prev_links_transform):
+                    for child_link, prev_link_transform in zip(
+                        articulation_data.joints_child_link, articulation_data.prev_links_transform
+                    ):
                         link_transform = prev_link_transform[env_idx]
                         if link_transform is None:
                             link_transform = self._abd_transforms_by_link[child_link][env_idx]
@@ -1031,7 +1034,7 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
 
                 # Set delta_theta_tilde to IPC geometry
                 delta_theta_tilde_attr = articulation_geo["joint"].find("delta_theta_tilde")
-                uipc.view(delta_theta_tilde_attr)[:] = ad.delta_theta_tilde[env_idx]
+                uipc.view(delta_theta_tilde_attr)[:] = articulation_data.delta_theta_tilde[env_idx]
 
                 # Extract and transfer mass matrix from Genesis to IPC
                 dofs_idx = slice(entity.dof_start, entity.dof_end)
@@ -1046,19 +1049,19 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         if COUPLING_TYPE.EXTERNAL_ARTICULATION not in self._entities_by_coup_type:
             return
 
-        for entity, ad in self._articulation_data_by_entity.items():
+        for entity, articulation_data in self._articulation_data_by_entity.items():
             # Read 'delta_theta_ipc' from IPC
             for env_idx in range(self.n_envs_):
-                articulation_geo = ad.articulation_slots[env_idx].geometry()
+                articulation_geo = articulation_data.articulation_slots[env_idx].geometry()
                 delta_theta_attr = articulation_geo["joint"].find("delta_theta")
-                ad.delta_theta_ipc[env_idx] = delta_theta_attr.view()
+                articulation_data.delta_theta_ipc[env_idx] = delta_theta_attr.view()
 
             # Compute qpos_new: copy ref_dof_prev then scatter joint deltas
-            ad.qpos_new[:] = ad.ref_dof_prev
-            ad.qpos_new[..., ad.joints_q_idx_local] += ad.delta_theta_ipc
+            articulation_data.qpos_new[:] = articulation_data.ref_dof_prev
+            articulation_data.qpos_new[..., articulation_data.joints_q_idx_local] += articulation_data.delta_theta_ipc
 
             # Set qpos for all DOFs. For non-fixed base robots, apply base link transform from IPC.
-            qpos_new = ad.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
+            qpos_new = articulation_data.qpos_new.astype(dtype=gs.np_float, copy=(not entity.base_link.is_fixed))
             if not entity.base_link.is_fixed:
                 abd_entry = self._abd_data_by_link[entity.base_link]
                 for env_idx in range(self.n_envs_):
@@ -1073,11 +1076,13 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                 self._apply_base_link_velocity_from_ipc(entity)
 
             # Update ref_dof_prev for next timestep
-            ad.ref_dof_prev[:] = ad.qpos_new
+            articulation_data.ref_dof_prev[:] = articulation_data.qpos_new
 
             # Store current link transforms to prev_links_transform
             for env_idx in range(self.n_envs_):
-                for child_link, prev_link_transform in zip(ad.joints_child_link, ad.prev_links_transform):
+                for child_link, prev_link_transform in zip(
+                    articulation_data.joints_child_link, articulation_data.prev_links_transform
+                ):
                     link_transform = self._abd_transforms_by_link[child_link][env_idx]
                     prev_link_transform[env_idx] = link_transform.copy()
 
