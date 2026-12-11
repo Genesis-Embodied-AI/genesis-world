@@ -119,53 +119,53 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     )
     parent_a = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
         ),
         name="parent_a",
     )
     child_a1 = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.8),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.8),
         ),
         name="child_a1",
     )
     child_a1.attach(parent_a, parent_a.base_link.name)
     child_a2 = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.3, 0.8),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.3, 0.8),
         ),
         name="child_a2",
     )
     child_a2.attach(parent_a, parent_a.base_link.name)
     parent_b = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 1.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 1.0, 0.5),
         ),
         name="parent_b",
     )
     child_b = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 1.0, 0.8),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 1.0, 0.8),
         ),
         name="child_b",
     )
     child_b.attach(parent_b, parent_b.base_link.name)
     parent_c = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 2.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 2.0, 0.5),
         ),
         name="parent_c",
     )
     child_c = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 2.0, 0.8),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 2.0, 0.8),
         ),
         name="child_c",
     )
@@ -212,8 +212,8 @@ def test_interactive_scene_rebuild(show_viewer, tol):
             "parent_c": {"spec": scene.get_entity("parent_c").spec},
             "parent_copy": {
                 "morph": gs.morphs.Box(
-                    pos=(1.0, 0.0, 0.5),
                     size=(0.2, 0.2, 0.2),
+                    pos=(1.0, 0.0, 0.5),
                 ),
             },
         }

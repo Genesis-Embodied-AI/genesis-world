@@ -2082,11 +2082,11 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
     # filtered out in the neutral configuration.
     hollow_box = scene.add_entity(
         gs.morphs.Mesh(
-            pos=(2.0, 0.0, 0.5),
             file=hollow_path,
-            decimate=False,
-            convexify=False,
+            pos=(2.0, 0.0, 0.5),
             fixed=True,
+            convexify=False,
+            decimate=False,
         ),
     )
     arm_cavity = scene.add_entity(
@@ -2098,9 +2098,9 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
 
     solid_box = scene.add_entity(
         gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
             pos=(3.5, 0.0, 0.5),
             fixed=True,
-            size=(0.4, 0.4, 0.4),
         ),
     )
     arm_inside = scene.add_entity(
@@ -2112,9 +2112,9 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
 
     enclosing_box = scene.add_entity(
         gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
             pos=(5.0, 0.0, 0.5),
             fixed=True,
-            size=(0.4, 0.4, 0.4),
         ),
     )
     arm_multi = scene.add_entity(
@@ -2126,8 +2126,8 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
     multi_shell = scene.add_entity(
         gs.morphs.Mesh(
             file=multi_path,
-            decimate=False,
             convexify=False,
+            decimate=False,
         ),
     )
     multi_shell.attach(arm_multi, "tip")
@@ -2135,15 +2135,15 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
     # Grazing neutral pair (two boxes touching face-to-face at qpos0) is filtered out by normal inflation
     grazing_box = scene.add_entity(
         gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
             pos=(6.5, 0.0, 0.5),
             fixed=True,
-            size=(0.4, 0.4, 0.4),
         ),
     )
     arm_grazing = scene.add_entity(
         gs.morphs.MJCF(
-            pos=(0.25, 0.0, 0.0),
             file=arm_xml,
+            pos=(0.25, 0.0, 0.0),
         ),
     )
     arm_grazing.attach(grazing_box, grazing_box.base_link.name)
