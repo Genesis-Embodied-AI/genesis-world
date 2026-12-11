@@ -33,7 +33,6 @@ class Muscle(Elastic):
     @qd.func
     def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
         # The fibers pull along their direction with the stiffness of the material
-        stress = self._update_stress_elastic(U, S, V, F_tmp, F_new, J)
-        AAt = m_dir.outer_product(m_dir)
-        stress += self.E * actu * F_tmp @ AAt @ F_tmp.transpose()
+        stress = self._func_update_stress_elastic(U, S, V, F_tmp, F_new, J)
+        stress += self.E * actu * F_tmp @ m_dir.outer_product(m_dir) @ F_tmp.transpose()
         return stress

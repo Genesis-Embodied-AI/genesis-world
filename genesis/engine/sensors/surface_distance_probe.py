@@ -26,26 +26,21 @@ from .base_sensor import (
     func_sensor_link_pose,
 )
 from .probe import ProbeSensorMetadataMixin, ProbeSensorMixin, func_noised_probe_radius, get_measured_bufs
-from .tactile_shared import (
-    BVHMetadata,
-    ChunkedBVHData,
-    func_vec3_at,
-    get_mesh_geom_chunks,
-)
+from .tactile_shared import BVHMetadata, SensorTrees, func_vec3_at, get_geoms_mesh
 
 if TYPE_CHECKING:
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
     from genesis.utils.ring_buffer import TensorRingBuffer
 
 
-# The triangles of the chunks of a surface distance probe class
-CHUNK_TRIANGLES = Size("chunk_triangles")
+# The triangles of the trees of a surface distance probe class
+TREE_TRIANGLES = Size("tree_triangles")
 
 
-class ChunkTriangles(Data, kind=DataKind.CONSTANT, shape=(CHUNK_TRIANGLES,)):
-    """The triangles of the chunks of a sensor class, as their three vertices in the frame of their tracked link."""
+class TreeTriangles(Data, kind=DataKind.CONSTANT, shape=(TREE_TRIANGLES,)):
+    """The triangles of the trees of a sensor class, as their three vertices in the frame of their tracked link."""
 
-    verts: qd.Tensor = field((float, 3), shape=(CHUNK_TRIANGLES, 3))
+    verts: qd.Tensor = field((float, 3), shape=(TREE_TRIANGLES, 3))
 
 
 # The probes of a surface distance probe class
@@ -53,33 +48,33 @@ SURFACE_PROBES = Size("surface_probes")
 
 
 class ClosestPoints(Data, kind=DataKind.SCRATCH, shape=(SURFACE_PROBES, ENVS)):
-    """The closest point of the triangles of a chunk to each probe, in the frame of the chunk."""
+    """The closest point of the triangles of a tree to each probe, in the frame of the tree."""
 
     point: qd.Tensor = field((float, 3))
 
 
 @qd.data_oriented
 class ClosestTriangle:
-    """The visitor of the triangles of a chunk within a radius of a probe, its bound being the squared distance of the
+    """The visitor of the triangles of a tree within a radius of a probe, its bound being the squared distance of the
     closest one.
 
-    The query is the probe in the frame of the chunk, the query index being the probe. It reads the triangles of the
-    chunks (see ChunkTriangles) and records the closest point of each probe in each environment (see ClosestPoints).
+    The query is the probe in the frame of the tree, the query index being the probe. It reads the triangles of the
+    trees (see TreeTriangles) and records the closest point of each probe in each environment (see ClosestPoints).
     """
 
     is_instance_level = False
 
-    def __init__(self, triangles: ChunkTriangles, points: ClosestPoints) -> None:
+    def __init__(self, triangles: TreeTriangles, points: ClosestPoints) -> None:
         self.triangles = triangles
         self.points = points
         self.Query = qd.types.struct(probe=qd.types.vector(3, gs.qd_float))
 
     @qd.func
-    def is_node_hit(
+    def func_is_node_hit(
         self,
-        i_t: int,
-        i_q: int,
-        i_n: int,
+        i_b: int,
+        i_query: int,
+        i_node: int,
         node_min: qd.types.vector(3),
         node_max: qd.types.vector(3),
         query,
@@ -88,14 +83,17 @@ class ClosestTriangle:
         return func_sphere_intersects_aabb(query.probe, bound, node_min, node_max)
 
     @qd.func
-    def visit_leaf(self, i_t: int, i_q: int, i_k: int, i_a: int, query, bound: float) -> float:
-        closest = closest_point_on_triangle(
-            query.probe, self.triangles.verts[i_a, 0], self.triangles.verts[i_a, 1], self.triangles.verts[i_a, 2]
+    def func_visit_leaf(self, i_b: int, i_query: int, i_inst: int, i_elem: int, query, bound: float) -> float:
+        closest_point = closest_point_on_triangle(
+            query.probe,
+            self.triangles.verts[i_elem, 0],
+            self.triangles.verts[i_elem, 1],
+            self.triangles.verts[i_elem, 2],
         )
-        dist_sq = (closest - query.probe).norm_sqr()
+        dist_sq = (closest_point - query.probe).norm_sqr()
         if dist_sq < bound:
             bound = dist_sq
-            self.points.point[i_q, i_t] = closest
+            self.points.point[i_query, i_b] = closest_point
         return bound
 
 
@@ -104,37 +102,37 @@ class TriangleMeshBVH(BVHMetadata):
     """
     BVH over tracked mesh triangles for one sensor class.
 
-    The triangles follow the chunks in order, as their link-local vertices (see ChunkTriangles). See ``BVHMetadata``
+    The triangles follow the trees in order, as their link-local vertices (see TreeTriangles). See ``BVHMetadata``
     for the shared scaffolding semantics. Rigid-link assumption: built once at scene init, never rebuilt.
     """
 
-    # The vertices of the triangles of every chunk, until the triangles are built
-    chunks_tri_verts: list[np.ndarray] = dataclasses.field(default_factory=list)
+    # The vertices of the triangles of every tree, until the triangles are built
+    trees_tri_verts: list[np.ndarray] = dataclasses.field(default_factory=list)
     # The closest-point query of the probes of the class, built with the trees
     closest_query: ClosestTriangle | None = None
 
     def append_sensor(self, track_link_idx: np.ndarray, solver: "RigidSolver") -> None:
-        """Append the chunks of one sensor, one per tracked link with triangles, in the frame of that link."""
-        links_idx, chunks_aabb_min, chunks_aabb_max = [], [], []
+        """Append the trees of one sensor, one per tracked link with triangles, in the frame of that link."""
+        links_idx, trees_aabb_min, trees_aabb_max = [], [], []
         for link_idx in track_link_idx.tolist():
-            geom_chunks = get_mesh_geom_chunks(solver.links[link_idx], prefer_visual=False)
-            if not geom_chunks:
+            geoms_mesh = get_geoms_mesh(solver.links[link_idx], prefer_visual=False)
+            if not geoms_mesh:
                 continue
-            # The triangles of every geom of the link in one chunk, as their three vertices
-            tri_verts = np.concatenate([verts_link[faces] for _, verts_link, faces in geom_chunks])
+            # The triangles of every geom of the link in one tree, as their three vertices
+            tri_verts = np.concatenate([verts_link[faces] for _, verts_link, faces in geoms_mesh])
             links_idx.append(link_idx)
-            chunks_aabb_min.append(tri_verts.min(axis=1))
-            chunks_aabb_max.append(tri_verts.max(axis=1))
-            self.chunks_tri_verts.append(tri_verts)
-        self.append_chunks(links_idx, chunks_aabb_min, chunks_aabb_max)
+            trees_aabb_min.append(tri_verts.min(axis=1))
+            trees_aabb_max.append(tri_verts.max(axis=1))
+            self.trees_tri_verts.append(tri_verts)
+        self.append_trees(links_idx, trees_aabb_min, trees_aabb_max)
 
     def build_closest_query(self, n_probes: int, n_envs: int) -> None:
-        """Build the trees and the triangles of the chunks and the closest-point query of the probes of the class."""
+        """Build the trees and their triangles and the closest-point query of the probes of the class."""
         self.build()
-        triangles = ChunkTriangles(sizes=dict(chunk_triangles=sum([len(verts) for verts in self.chunks_tri_verts])))
-        if self.chunks_tri_verts:
-            triangles.verts.from_numpy(np.concatenate(self.chunks_tri_verts))
-        self.chunks_tri_verts.clear()
+        triangles = TreeTriangles(sizes=dict(tree_triangles=sum([len(verts) for verts in self.trees_tri_verts])))
+        if self.trees_tri_verts:
+            triangles.verts.from_numpy(np.concatenate(self.trees_tri_verts))
+        self.trees_tri_verts.clear()
         points = ClosestPoints(sizes=dict(surface_probes=n_probes, envs=n_envs))
         self.closest_query = ClosestTriangle(triangles, points)
 
@@ -142,14 +140,14 @@ class TriangleMeshBVH(BVHMetadata):
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
 @qd.kernel
 def _kernel_surface_distance_probe_bvh(
-    probe_sensor_idx: qd.types.ndarray(),
-    links_idx: qd.types.ndarray(),
-    sensor_cache_start: qd.types.ndarray(),
-    sensor_probe_start: qd.types.ndarray(),
-    probe_positions_local: qd.types.ndarray(),
-    probe_radii: qd.types.ndarray(),
-    probe_radii_noise: qd.types.ndarray(),
-    bvh: ChunkedBVHData,
+    probes_sensor_idx: qd.types.ndarray(),
+    sensors_link_idx: qd.types.ndarray(),
+    sensors_cache_start: qd.types.ndarray(),
+    sensors_probe_start: qd.types.ndarray(),
+    probes_pos_local: qd.types.ndarray(),
+    probes_radius: qd.types.ndarray(),
+    probes_radius_noise: qd.types.ndarray(),
+    bvh: SensorTrees,
     closest_query: qd.template(),
     positions_gt: qd.types.ndarray(),
     positions_measured: qd.types.ndarray(),
@@ -160,61 +158,61 @@ def _kernel_surface_distance_probe_bvh(
 ):
     """Find the closest point of the tracked triangles to each probe in every environment, within its radius.
 
-    The probe goes into the frame of the tracked link of each chunk of its sensor, whose tree the search walks (see
+    The probe goes into the frame of the tracked link of each tree of its sensor, which the search walks (see
     ClosestTriangle). A single search within the larger of the nominal radius and the noised one serves both: a branch
     whose radius holds no triangle reads its radius as distance and the probe as closest point. The closest points
     in the world are written to `positions_*` and the distances to `output_*`.
     """
-    for i_p, i_b in qd.ndrange(probe_positions_local.shape[0], output_gt.shape[-1]):
-        i_s = probe_sensor_idx[i_p]
-        i_l_sensor = links_idx[i_s]
+    for i_p, i_b in qd.ndrange(probes_pos_local.shape[0], output_gt.shape[-1]):
+        i_s = probes_sensor_idx[i_p]
+        i_l_sensor = sensors_link_idx[i_s]
         link_pos, link_quat = func_sensor_link_pose(i_l_sensor, i_b, dyn_state.links)
-        probe_world = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probe_positions_local), link_pos, link_quat)
+        probe_pos = gu.qd_transform_by_trans_quat(func_vec3_at(i_p, probes_pos_local), link_pos, link_quat)
 
-        radius_gt = probe_radii[i_p]
+        radius_gt = probes_radius[i_p]
         radius_m = radius_gt
-        if probe_radii_noise[i_p] > eps:
-            radius_m = func_noised_probe_radius(radius_gt, probe_radii_noise[i_p], eps)
+        if probes_radius_noise[i_p] > eps:
+            radius_m = func_noised_probe_radius(radius_gt, probes_radius_noise[i_p], eps)
         radius = qd.max(radius_gt, radius_m)
 
-        point = probe_world
+        point = probe_pos
         dist_sq = radius * radius
-        for i_c in range(bvh.sensor_chunk_start[i_s], bvh.sensor_chunk_start[i_s] + bvh.sensor_chunk_count[i_s]):
-            i_l_track = bvh.chunk_link_idx[i_c]
+        for i_tree in range(bvh.sensors_tree_start[i_s], bvh.sensors_tree_start[i_s] + bvh.sensors_n_trees[i_s]):
+            i_l_track = bvh.trees_link_idx[i_tree]
             track_pos = dyn_state.links.pos[i_l_track, i_b]
             track_quat = dyn_state.links.quat[i_l_track, i_b]
-            # The tree of the chunk lives in the frame of its tracked link
-            probe = gu.qd_inv_transform_by_trans_quat(probe_world, track_pos, track_quat)
-            i_root = bvh.trees.trees_root[i_c]
-            leaf_offset = bvh.trees.trees_leaf_offset[i_c]
-            dist_sq_chunk = func_bvh_traverse(
+            # The tree lives in the frame of its tracked link
+            probe_pos_track = gu.qd_inv_transform_by_trans_quat(probe_pos, track_pos, track_quat)
+            i_node_root = bvh.trees.trees_root_idx[i_tree]
+            leaf_offset = bvh.trees.trees_leaf_offset[i_tree]
+            dist_sq_tree = func_bvh_traverse(
                 i_b,
                 i_p,
-                i_root,
+                i_node_root,
                 leaf_offset,
                 leaf_base=0,
-                query=closest_query.Query(probe=probe),
+                query=closest_query.Query(probe=probe_pos_track),
                 bound=dist_sq,
                 tree=bvh.trees.tree,
                 visitor=closest_query,
             )
-            # The visits record the closest point in the frame of the chunk, a closer one than the chunks before
-            if dist_sq_chunk < dist_sq:
-                dist_sq = dist_sq_chunk
+            # The visits record the closest point in the frame of the tree, a closer one than the trees before
+            if dist_sq_tree < dist_sq:
+                dist_sq = dist_sq_tree
                 point = gu.qd_transform_by_trans_quat(closest_query.points.point[i_p, i_b], track_pos, track_quat)
 
-        i_cache = sensor_cache_start[i_s] + i_p - sensor_probe_start[i_s]
-        point_gt = probe_world
+        i_cache = sensors_cache_start[i_s] + i_p - sensors_probe_start[i_s]
+        point_gt = probe_pos
         if dist_sq < radius_gt * radius_gt:
             point_gt = point
-        point_m = probe_world
+        point_m = probe_pos
         if dist_sq < radius_m * radius_m:
             point_m = point
         output_gt[i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_gt * radius_gt))
         output_measured[i_cache, i_b] = qd.sqrt(qd.min(dist_sq, radius_m * radius_m))
-        for j in qd.static(range(3)):
-            positions_gt[i_b, i_p, j] = point_gt[j]
-            positions_measured[i_b, i_p, j] = point_m[j]
+        for i in qd.static(range(3)):
+            positions_gt[i_b, i_p, i] = point_gt[i]
+            positions_measured[i_b, i_p, i] = point_m[i]
 
 
 @dataclass
@@ -330,7 +328,7 @@ class SurfaceDistanceProbeSensor(
             shared_metadata.probe_positions,
             shared_metadata.probe_radii,
             shared_metadata.probe_radii_noise,
-            bvh.kernel_bvh,
+            bvh.sensor_trees,
             bvh.closest_query,
             shared_metadata.nearest_positions,
             shared_metadata.nearest_positions_measured,

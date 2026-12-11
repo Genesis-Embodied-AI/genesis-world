@@ -40,9 +40,9 @@ def next_pow2(n: int) -> int:
 # ==================== BVH helpers (shared by point-cloud and triangle-mesh sensors) ====================
 
 
-def get_mesh_geom_chunks(link, prefer_visual: bool) -> list[tuple[object, np.ndarray, np.ndarray]]:
+def get_geoms_mesh(link, prefer_visual: bool) -> list[tuple[object, np.ndarray, np.ndarray]]:
     """
-    Return per-geom mesh chunks ``(geom, verts_link, faces)`` in link-local frame.
+    Return the mesh of each geom of a link, ``(geom, verts_link, faces)`` in link-local frame.
 
     ``prefer_visual`` picks vgeoms over geoms when both exist; falls back to the other type when the
     preferred one is absent. Empty meshes are dropped from the list.
@@ -54,7 +54,7 @@ def get_mesh_geom_chunks(link, prefer_visual: bool) -> list[tuple[object, np.nda
         geoms = list(link.geoms) if link.geoms else list(link.vgeoms)
         use_vverts = not bool(link.geoms) and bool(link.vgeoms)
 
-    chunks: list[tuple[object, np.ndarray, np.ndarray]] = []
+    geoms_mesh: list[tuple[object, np.ndarray, np.ndarray]] = []
     for geom in geoms:
         # init_*verts / init_*faces come from loaded mesh data whose dtype is not under our control, so coerce here.
         if use_vverts:
@@ -66,73 +66,73 @@ def get_mesh_geom_chunks(link, prefer_visual: bool) -> list[tuple[object, np.nda
         if verts.size == 0 or faces.size == 0:
             continue
         verts_link = gu.transform_by_trans_quat(verts, geom.init_pos, geom.init_quat)
-        chunks.append((geom, verts_link.astype(gs.np_float, copy=False), faces))
-    return chunks
+        geoms_mesh.append((geom, verts_link.astype(gs.np_float, copy=False), faces))
+    return geoms_mesh
 
 
 @qd.func
-def func_vec3_at(i: int, values: qd.types.ndarray()) -> qd.types.vector(3):
-    return qd.Vector([values[i, 0], values[i, 1], values[i, 2]], dt=float)
+def func_vec3_at(i_item: int, values: qd.types.ndarray()) -> qd.types.vector(3):
+    return qd.Vector([values[i_item, 0], values[i_item, 1], values[i_item, 2]], dt=float)
 
 
 @dataclass(eq=True, kw_only=False, frozen=True)
-class ChunkedBVHData:
-    """The chunks of a sensor class and their trees, as one traversal-kernel argument (see BVHMetadata)."""
+class SensorTrees:
+    """The trees of the sensors of a class, as one traversal-kernel argument (see BVHMetadata)."""
 
-    sensor_chunk_start: qd.types.ndarray()
-    sensor_chunk_count: qd.types.ndarray()
-    chunk_link_idx: qd.types.ndarray()
+    sensors_tree_start: qd.types.ndarray()
+    sensors_n_trees: qd.types.ndarray()
+    trees_link_idx: qd.types.ndarray()
     trees: BVHPackedTrees
 
 
 @dataclass
 class BVHMetadata:
     """
-    The chunks of the static elements of one sensor class, each over the elements of a tracked link in its local frame.
+    The trees over the static elements of one sensor class, each over the elements of a tracked link in its local frame.
 
-    One chunk per (sensor, tracked_link) holds a tree of its elements, built once with the trees of every chunk (see
+    One tree per (sensor, tracked_link) holds its elements, built once with the trees of every sensor (see
     BVHPackedTrees) and never rebuilt. Subclasses (PointCloudBVH, TriangleMeshBVH) hold the payload tables of their
-    elements, whose rows follow the chunks in order, so that leaf i_a of any chunk tree holds row i_a of those tables.
+    elements, whose rows follow the trees in order, so that leaf i_leaf of any tree holds row i_leaf of them.
 
-    Per-sensor slice into the chunks: ``chunks[sensor_chunk_start[s] : sensor_chunk_start[s] + sensor_chunk_count[s]]``
+    Per-sensor slice into the trees: ``trees[sensors_tree_start[s] : sensors_tree_start[s] + sensors_n_trees[s]]``
     """
 
-    sensor_chunk_start: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    sensor_chunk_count: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    chunk_link_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
-    # The boxes of the elements of every chunk in the order of the rows of the payload tables, until the trees are built
-    chunks_aabb_min: list[np.ndarray] = field(default_factory=list)
-    chunks_aabb_max: list[np.ndarray] = field(default_factory=list)
-    # The chunks as one traversal-kernel argument, built with their trees once the last sensor of the class is built
-    kernel_bvh: ChunkedBVHData | None = None
+    sensors_tree_start: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
+    sensors_n_trees: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
+    trees_link_idx: torch.Tensor = make_tensor_field((0,), dtype_factory=lambda: gs.tc_int)
+    # The boxes of the elements of every tree in the order of the rows of the payload tables, until the trees are built
+    trees_aabb_min: list[np.ndarray] = field(default_factory=list)
+    trees_aabb_max: list[np.ndarray] = field(default_factory=list)
+    # The trees as one traversal-kernel argument, built once the last sensor of the class is built
+    sensor_trees: SensorTrees | None = None
 
-    def append_chunks(
-        self, links_idx: list[int], chunks_aabb_min: list[np.ndarray], chunks_aabb_max: list[np.ndarray]
+    def append_trees(
+        self, links_idx: list[int], trees_aabb_min: list[np.ndarray], trees_aabb_max: list[np.ndarray]
     ) -> None:
-        """Append the chunks of one sensor, one per tracked link, over the next rows of the payload tables in order.
+        """Append the trees of one sensor, one per tracked link, over the next rows of the payload tables in order.
 
-        The elements of chunk i span the boxes [chunks_aabb_min[i], chunks_aabb_max[i]] in the local frame of the link
-        links_idx[i]. A sensor without chunks still takes its empty slice.
+        The elements of tree i span the boxes [trees_aabb_min[i], trees_aabb_max[i]] in the local frame of the link
+        links_idx[i]. A sensor without trees still takes its empty slice.
         """
-        self.sensor_chunk_start = concat_with_tensor(self.sensor_chunk_start, self.chunk_link_idx.shape[0], expand=(1,))
-        self.sensor_chunk_count = concat_with_tensor(self.sensor_chunk_count, len(links_idx), expand=(1,))
+        self.sensors_tree_start = concat_with_tensor(self.sensors_tree_start, self.trees_link_idx.shape[0], expand=(1,))
+        self.sensors_n_trees = concat_with_tensor(self.sensors_n_trees, len(links_idx), expand=(1,))
         if not links_idx:
             return
         links_idx_t = torch.tensor(links_idx, dtype=gs.tc_int, device=gs.device)
-        self.chunk_link_idx = concat_with_tensor(self.chunk_link_idx, links_idx_t, expand=(len(links_idx),))
-        self.chunks_aabb_min.extend(chunks_aabb_min)
-        self.chunks_aabb_max.extend(chunks_aabb_max)
+        self.trees_link_idx = concat_with_tensor(self.trees_link_idx, links_idx_t, expand=(len(links_idx),))
+        self.trees_aabb_min.extend(trees_aabb_min)
+        self.trees_aabb_max.extend(trees_aabb_max)
 
     def build(self) -> None:
-        """Build the trees of the chunks of every sensor of the class at once."""
-        self.kernel_bvh = ChunkedBVHData(
-            sensor_chunk_start=self.sensor_chunk_start,
-            sensor_chunk_count=self.sensor_chunk_count,
-            chunk_link_idx=self.chunk_link_idx,
-            trees=build_packed_bvh(self.chunks_aabb_min, self.chunks_aabb_max),
+        """Build the trees of every sensor of the class at once."""
+        self.sensor_trees = SensorTrees(
+            sensors_tree_start=self.sensors_tree_start,
+            sensors_n_trees=self.sensors_n_trees,
+            trees_link_idx=self.trees_link_idx,
+            trees=build_packed_bvh(self.trees_aabb_min, self.trees_aabb_max),
         )
-        self.chunks_aabb_min.clear()
-        self.chunks_aabb_max.clear()
+        self.trees_aabb_min.clear()
+        self.trees_aabb_max.clear()
 
 
 # ============================ FFT helpers ============================
@@ -172,7 +172,7 @@ def register_grid_fft_sensor(
     metadata: GridFFTConvMetadataMixin,
     meta_entry: NamedTuple,
     this_fft_n: tuple[int, int],
-    kernel_builder: Callable[[NamedTuple, tuple[int, int]], torch.Tensor],
+    conv_kernel_builder: Callable[[NamedTuple, tuple[int, int]], torch.Tensor],
     n_buffer_channels: int,
     batch_size: int,
 ) -> None:
@@ -188,8 +188,8 @@ def register_grid_fft_sensor(
         The ``(ny, nx)`` FFT size this sensor needs. The shared ``grid_fft_max_n`` grows to the elementwise max;
         when it grows, every prior sensor's kernel is recomputed at the new size (frequency-domain padding is not
         equivalent to spatial zero-padding).
-    kernel_builder : callable
-        ``kernel_builder(meta_entry, fft_n) -> (n_planes, fft_ny, fft_nx // 2 + 1)`` complex tensor (an ``rfft2``
+    conv_kernel_builder : callable
+        ``conv_kernel_builder(meta_entry, fft_n) -> (n_planes, fft_ny, fft_nx // 2 + 1)`` complex tensor (an ``rfft2``
         half spectrum). Must be deterministic from the meta record, since it is re-invoked whenever the FFT size grows.
     n_buffer_channels : int
         When ``> 0``, allocate a 5D ``(B, n_grid, n_buffer_channels, ny, nx)`` per-step buffer; else a 4D
@@ -200,7 +200,9 @@ def register_grid_fft_sensor(
     new_n = (max(cur[0], this_fft_n[0]), max(cur[1], this_fft_n[1]))
     metadata.grid_fft_max_n = new_n
     n_grid = len(metadata.grid_fft_meta)
-    metadata.grid_fft_kernels_stacked = torch.stack([kernel_builder(m, new_n) for m in metadata.grid_fft_meta], dim=0)
+    metadata.grid_fft_kernels_stacked = torch.stack(
+        [conv_kernel_builder(m, new_n) for m in metadata.grid_fft_meta], dim=0
+    )
     buffer_shape = (
         (batch_size, n_grid, n_buffer_channels, new_n[0], new_n[1])
         if n_buffer_channels > 0
@@ -343,8 +345,8 @@ class ContactPrefilterMetadataMixin:
     Per-(env, sensor) prefilter buffers shared by tactile sensors whose kernels query the collider's contacts per
     probe (KinematicTaxel, ContactDepthProbe), populated each step in ``kinematic_tactile.py``:
 
-    - ``sensor_contacts_idx`` / ``sensor_n_contacts``: compact list of contact indices whose ``link_a`` or
-      ``link_b`` matches the sensor's tracked link (``_kernel_build_sensor_contact_idx``). Feeds the raycast
+    - ``sensor_contacts_idx`` / ``sensor_n_contacts``: compact list of contact indices whose ``link_a_idx`` or
+      ``link_b_idx`` matches the sensor's tracked link (``_kernel_build_sensor_contact_idx``). Feeds the raycast
       path's BVH-mask builder. Shape ``(B, n_sensors, max_contacts)`` / ``(B, n_sensors)``; the per-sensor cap
       (``_MAX_CONTACTS_PER_SENSOR``) is read off ``sensor_contacts_idx.shape[2]``.
     - ``sensor_geoms_idx`` / ``sensor_n_geoms``: compact *deduplicated* list of the opposing contacting geoms
@@ -635,11 +637,15 @@ def apply_spatial_crosstalk(
     B = cache_data.shape[0]
     for meta, kernels, normal in zip(crosstalk_meta, crosstalk_kernels, crosstalk_normals):
         n_probes = meta.g_ny * meta.g_nx
-        f0 = meta.cache_start
-        t0 = f0 + n_probes * 3
+        force_start = meta.cache_start
+        torque_start = force_start + n_probes * 3
         # Cache is probe-major (iy * nx + ix) with 3 inner cols; reshape to (B, ny, nx, 3) -> (B, 3, ny, nx).
-        force = cache_data[:, f0:t0].view(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
-        torque = cache_data[:, t0 : t0 + n_probes * 3].view(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
+        force = cache_data[:, force_start:torque_start].view(B, meta.g_ny, meta.g_nx, 3).permute(0, 3, 1, 2)
+        torque = (
+            cache_data[:, torque_start : torque_start + n_probes * 3]
+            .view(B, meta.g_ny, meta.g_nx, 3)
+            .permute(0, 3, 1, 2)
+        )
 
         if meta.n_groups == 1:
             field_in = torch.cat((force, torque), dim=1).contiguous()  # (B, 6, ny, nx)
@@ -666,8 +672,10 @@ def apply_spatial_crosstalk(
         torque_out = torque_out * active
 
         # Inverse of the build permute: (B, 3, ny, nx) -> (B, ny, nx, 3) -> flat (B, ny*nx*3).
-        cache_data[:, f0:t0] = force_out.permute(0, 2, 3, 1).reshape(B, n_probes * 3)
-        cache_data[:, t0 : t0 + n_probes * 3] = torque_out.permute(0, 2, 3, 1).reshape(B, n_probes * 3)
+        cache_data[:, force_start:torque_start] = force_out.permute(0, 2, 3, 1).reshape(B, n_probes * 3)
+        cache_data[:, torque_start : torque_start + n_probes * 3] = torque_out.permute(0, 2, 3, 1).reshape(
+            B, n_probes * 3
+        )
 
 
 class SpatialCrosstalkMixin[SpatialCrosstalkSharedMetadataT: SpatialCrosstalkMetadataMixin]:

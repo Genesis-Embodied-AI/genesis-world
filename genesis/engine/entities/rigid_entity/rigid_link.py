@@ -185,16 +185,16 @@ class KinematicLink(BuildableMixin, RBC):
             gs.raise_exception("Link has no visual geometries.")
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for vgeom in self.vgeoms:
                 vgeom_aabb = vgeom.get_vAABB(envs_idx)
-                active_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], vgeom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], vgeom_aabb[active_mask, 1])
+                active_envs_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], vgeom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], vgeom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         aabbs = torch.stack([vgeom.get_vAABB(envs_idx) for vgeom in self._vgeoms], dim=-3)
@@ -521,7 +521,7 @@ class RigidLink(KinematicLink):
         """
         Get the vertices of the link's collision body (concatenation of all `link.geoms`) in the world frame.
         """
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             gs.raise_exception("This method is not supported for heterogeneous entity.")
 
         geoms_idx = slice(self.geom_start, self.geom_end)
@@ -529,12 +529,12 @@ class RigidLink(KinematicLink):
 
         verts_idx = slice(self._verts_state_start, self._verts_state_start + self.n_verts)
         if self.is_fixed and not self._entity._batch_fixed_verts:
-            tensor = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
         else:
-            tensor = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
             if self._solver.n_envs == 0:
-                tensor = tensor[0]
-        return tensor
+                verts_pos = verts_pos[0]
+        return verts_pos
 
     @gs.assert_built
     def get_AABB(self):
@@ -547,15 +547,15 @@ class RigidLink(KinematicLink):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
-        if self.entity._enable_heterogeneous and self._solver.n_envs > 0:
+        if self.entity._is_heterogeneous and self._solver.n_envs > 0:
             aabb_min = torch.full((self._solver.n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((self._solver.n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for geom in self.geoms:
                 # A fixed geom without batched fixed vertices holds a single copy of them for every environment
                 geom_aabb = geom.get_AABB().expand((self._solver.n_envs, 2, 3))
-                active_mask = geom.active_envs_mask if geom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], geom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], geom_aabb[active_mask, 1])
+                active_envs_mask = geom.active_envs_mask if geom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], geom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], geom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         verts = self.get_verts()

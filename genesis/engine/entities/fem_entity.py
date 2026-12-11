@@ -351,9 +351,12 @@ class FEMEntity(DynamicTextureMixin, Entity):
         """
         # A value without one entry per vertex places the center of mass, each vertex keeping its initial offset
         shape = np.shape(pos)
-        if len(shape) == 1 or (len(shape) == 2 and shape[0] != self.n_vertices):
-            pos = self.init_positions_COM_offset + broadcast_tensor(pos, gs.tc_float, (*shape[:-1], 1, 3))
-        self.set_verts_pos(pos)
+        verts_pos = (
+            self.init_positions_COM_offset + broadcast_tensor(pos, gs.tc_float, (*shape[:-1], 1, 3))
+            if len(shape) == 1 or (len(shape) == 2 and shape[0] != self.n_vertices)
+            else pos
+        )
+        self.set_verts_pos(verts_pos)
 
     def set_velocity(self, vel):
         """
@@ -446,8 +449,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
                 v_start=self._v_start,
                 s_start=self._s_start,
                 verts=self._desc.init_positions,
-                tri2v=self._surface_tri_np,
-                tri2el=self._surface_el_np,
+                tri2v_idx=self._surface_tri_np,
+                tri2el_idx=self._surface_el_np,
             )
         else:
             self._solver.add_elements(
@@ -457,8 +460,8 @@ class FEMEntity(DynamicTextureMixin, Entity):
                 s_start=self._s_start,
                 verts=self._desc.init_positions,
                 elems=self.elems,
-                tri2v=self._surface_tri_np,
-                tri2el=self._surface_el_np,
+                tri2v_idx=self._surface_tri_np,
+                tri2el_idx=self._surface_el_np,
             )
 
         self._is_built = True

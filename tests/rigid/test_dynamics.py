@@ -1271,9 +1271,9 @@ def test_cholesky_tiling(monkeypatch, tol):
 
         scene.step()
         assert not scene.get_error_envs_mask().any()
-        assert (scene.rigid_solver.constraint_solver.constraint_state.n_constraints.to_numpy() > 0).all()
+        assert (qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.n_rows) > 0).all()
 
-        Mgrad = scene.rigid_solver.constraint_solver.constraint_state.Mgrad.to_numpy()
+        Mgrad = qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.Mgrad)
         assert np.linalg.norm(Mgrad) > 5.0
         values.append(Mgrad)
 
@@ -1358,14 +1358,14 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
     solve_inputs = (
         constraint_state.qacc_ws,
         constraint_state.is_warmstart,
-        constraint_state.active,
-        constraint_state.prev_active,
+        constraint_state.is_active,
+        constraint_state.was_active,
         constraint_state.incr_changed_idx,
-        constraint_state.incr_n_changed,
+        constraint_state.n_incr_changed,
         constraint_state.nt_H,
         constraint_state.nt_jacobi,
-        constraint_state.solver_iter_counter,
-        constraint_state.improved,
+        constraint_state.n_solver_iters,
+        constraint_state.is_improved,
         dofs.force,
     )
 
@@ -1381,10 +1381,10 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         for selected in (1, 0):
             for tensor, value in zip(solve_inputs, inputs):
                 tensor.from_numpy(value)
-            constraint_solver.func_solve_body(*args)
+            constraint_solver.solve_body(*args)
             accelerations.append(qd_to_numpy(constraint_state.qacc, copy=True))
 
-    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.func_solve_body", solve_compared)
+    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_compared)
 
     # Every box is pushed and twisted by a new random wrench each step, a fraction of what tips or slides it, so that no
     # solve starts from a warm start that already resolves it: resting boxes would leave both implementations returning
@@ -1396,7 +1396,7 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         scene.step()
         assert not solver.get_error_envs_mask().any()
         # Neither implementation may be compared on a solve that had nothing to resolve
-        assert (qd_to_numpy(constraint_state.n_constraints) >= 16 * len(positions)).all()
+        assert (qd_to_numpy(constraint_state.n_rows) >= 16 * len(positions)).all()
 
         compared, reference = accelerations
         assert not np.allclose(reference, *warmstarts, rtol=0.0, atol=tol)

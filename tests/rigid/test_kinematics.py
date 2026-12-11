@@ -144,7 +144,7 @@ def test_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[2], np.array([-np.sin(theta) * g, 0.0, 0.0]), tol=tol)
         # Linear spatial acceleration:
         # * acc_spatial_lin_y = sin(theta) * g
-        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_lin.to_numpy()
+        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()
         assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
         R = np.array(
             [
@@ -204,7 +204,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[-1], [theta_ddot[0] + theta_ddot[1], 0.0, 0.0], tol=tol)
 
         # Linear spatial acceleration
-        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_lin.to_numpy()[[0, 2, 4], 0]
+        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()[[0, 2, 4], 0]
         com = tensor_to_array(robot.get_links_pos(ref=gs.link_ref_frame.root_COM))[-1]
         pos = tensor_to_array(robot.get_links_pos())[[0, 2, 4]]
         assert_allclose(cacc_spatial_lin_world[1], np.cross(acc_ang[2], com), tol=tol)
@@ -767,8 +767,8 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
             n_contacts = collider_state.n_contacts.to_numpy()
             for i_b in range(max(scene.n_envs, 1)):
                 for i_c in range(n_contacts[i_b]):
-                    contact_link_a = collider_state.contact_data.link_a[i_c, i_b]
-                    contact_link_b = collider_state.contact_data.link_b[i_c, i_b]
+                    contact_link_a = collider_state.contact_data.link_a_idx[i_c, i_b]
+                    contact_link_b = collider_state.contact_data.link_b_idx[i_c, i_b]
                     penetration = collider_state.contact_data.penetration[i_c, i_b]
                     if any(i_g < len(cubes) for i_g in (contact_link_a, contact_link_b)):
                         max_penetration = max(max_penetration, penetration)

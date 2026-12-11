@@ -143,19 +143,19 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     # the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds exactly
     # the lone box's dofs.
     n_islands = qd_to_numpy(island_state.n_islands)
-    island_dof_n = qd_to_numpy(island_state.dof_slices.n)
+    island_dof_n = qd_to_numpy(island_state.dof_slices.n_items)
     island_dof_start = qd_to_numpy(island_state.dof_slices.start)
-    dof_id = qd_to_numpy(island_state.dof_id)
-    island_constraint_n = qd_to_numpy(island_state.constraint_slices.n)
-    n_constraints = qd_to_numpy(solver.constraint_solver.constraint_state.n_constraints)
+    dofs_idx = qd_to_numpy(island_state.dofs_idx)
+    island_row_n = qd_to_numpy(island_state.row_slices.n_items)
+    n_rows = qd_to_numpy(solver.constraint_solver.constraint_state.n_rows)
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
     for i_env in range(island_idx.shape[1]):
         n = n_islands[i_env]
         assert sorted(island_dof_n[:n, i_env].tolist()) == [6, 6, 6, 7, 12, 12]
-        assert island_constraint_n[:n, i_env].sum() == n_constraints[i_env]
-        assert island_constraint_n[island_of["weld_a"][i_env], i_env] >= 1
+        assert island_row_n[:n, i_env].sum() == n_rows[i_env]
+        assert island_row_n[island_of["weld_a"][i_env], i_env] >= 1
         k = island_of["alone"][i_env]
-        seg = dof_id[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
+        seg = dofs_idx[island_dof_start[k, i_env] : island_dof_start[k, i_env] + island_dof_n[k, i_env], i_env]
         assert sorted(seg.tolist()) == alone_dofs
 
     # The per-component solve keeps the free bodies stable: they settle on the plane (half-extent 0.05) rather than
@@ -516,7 +516,7 @@ def test_hibernation_with_pruning(show_viewer, n_envs):
     # and never be resimulated. After reset the ducks are awake again, with their flags cleared and awake counter zeroed.
     scene.reset()
     assert not any(qd_to_numpy(solver.dyn_state.entities.is_hibernated, duck.idx).any() for duck in ducks)
-    assert (qd_to_numpy(solver.dyn_state.links.awake_steps) == 0).all()
+    assert (qd_to_numpy(solver.dyn_state.links.n_settled_steps) == 0).all()
 
 
 @pytest.mark.required

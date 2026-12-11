@@ -1556,7 +1556,7 @@ class RenderContext:
         # items going back and forth reallocates seldom.
         storage = self._markers_storage.get(marker)
         items = marker.start if isinstance(marker, Lines) else marker.pos
-        n_items_before = items.shape[1] if storage is None else storage.n_items
+        n_items_prev = items.shape[1] if storage is None else storage.n_items
         capacity = 0 if storage is None else storage.capacity
         # The rows past the number of items are hidden through the flags, which a resized marker is made with
         assert marker.is_active is not None
@@ -1566,7 +1566,7 @@ class RenderContext:
             for field in dataclasses.fields(marker)
             if isinstance(value := getattr(marker, field.name), torch.Tensor)
             and value.ndim >= 2
-            and value.shape[1] == n_items_before
+            and value.shape[1] == n_items_prev
         ]
         if storage is None or n_items > capacity or n_items < capacity // 4:
             if n_items > capacity:
@@ -1574,7 +1574,7 @@ class RenderContext:
             while n_items < capacity // 4:
                 capacity //= 2
             arrays = {}
-            n_kept = min(n_items_before, n_items)
+            n_kept = min(n_items_prev, n_items)
             for name in names:
                 value = getattr(marker, name)
                 array = torch.zeros((value.shape[0], capacity, *value.shape[2:]), dtype=value.dtype, device=gs.device)
@@ -1586,7 +1586,7 @@ class RenderContext:
                 self._shapes_record.pop(storage.static, None)
             storage = self._markers_storage[marker] = _MarkerStorage(marker, static, capacity, n_items)
         is_active = storage.static.is_active
-        is_active[:, n_items_before:n_items] = True
+        is_active[:, n_items_prev:n_items] = True
         is_active[:, n_items:] = False
         storage.n_items = n_items
         storage.marker = marker.fork(**{name: getattr(storage.static, name)[:, :n_items] for name in names})

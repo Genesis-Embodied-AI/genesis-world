@@ -443,7 +443,7 @@ def make_double_smplx(n_envs, solver=None, gjk=None, **scene_kwargs):
             dt=STEP_DT,
         ),
         rigid_options=gs.options.RigidOptions(
-            # Cap the reserved contacts so the self-colliding 318-DOF Jacobian (n_constraints * n_dofs * n_envs) stays
+            # Cap the reserved contacts so the self-colliding 318-DOF Jacobian (n_rows * n_dofs * n_envs) stays
             # within int32 at n_envs=4096.
             max_collision_pairs=40,
             **(dict(constraint_solver=solver) if solver is not None else {}),

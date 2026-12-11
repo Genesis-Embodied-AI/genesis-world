@@ -59,26 +59,26 @@ if TYPE_CHECKING:
 ERRNO_BITS = 31
 
 
-class BackwardErrorCode(IntFlag):
+class BACKWARD_ERROR_CODE(IntFlag):
     """The error flags every solver tracking gradients holds in its errno beside its own, which the backward pass writes.
 
-    They take the lowest bits, those of each solver starting above them (see ErrorCode).
+    They take the lowest bits, those of each solver starting above them (see ERROR_CODE).
     """
 
     INVALID_GRAD_NAN = 0b00000000000000000000000000000001
 
 
-class ErrorCode(IntFlag):
-    """Base of the error flags of one solver, whose members take successive bits above those of BackwardErrorCode.
+class ERROR_CODE(IntFlag):
+    """Base of the error flags of one solver, whose members take successive bits above those of BACKWARD_ERROR_CODE.
 
     Each solver declares its own flags in a subclass with auto(), in declaration order, the subclass raising at
     creation past the bits of an errno (see ERRNO_BITS). Python refuses to subclass an enum that holds members, so the
-    flags of the backward pass stay apart in BackwardErrorCode rather than in this base.
+    flags of the backward pass stay apart in BACKWARD_ERROR_CODE rather than in this base.
     """
 
     @staticmethod
     def _generate_next_value_(name: str, start: int, count: int, last_values: list[int]) -> int:
-        bit = max(BackwardErrorCode).bit_length() + count
+        bit = max(BACKWARD_ERROR_CODE).bit_length() + count
         if bit >= ERRNO_BITS:
             raise TypeError(f"'{name}' exceeds the {ERRNO_BITS} bits of an errno.")
         return 1 << bit
@@ -510,7 +510,7 @@ class GravityMixin(BuildableMixin):
     @mutates
     def set_gravity(self, gravity, envs_idx=None):
         """
-        Set the gravity acting on the bodies of this solver, in m/s^2.
+        Set the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -520,7 +520,7 @@ class GravityMixin(BuildableMixin):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
         # Indices are not checked on purpose: deciding to raise means reading a comparison back from the device, which
         # syncs, and this may run every step.
         if gs.use_zerocopy:
@@ -537,7 +537,7 @@ class GravityMixin(BuildableMixin):
 
     def get_gravity(self, envs_idx=None, *, copy: bool | None = True):
         """
-        Get the gravity acting on the bodies of this solver, in m/s^2.
+        Get the gravity acting on the entities of this solver, in m/s^2.
 
         Parameters
         ----------
@@ -550,9 +550,9 @@ class GravityMixin(BuildableMixin):
             The gravity vector of each environment.
         """
         if self._gravity is None:
-            gs.raise_exception(f"{type(self).__name__} holds no body for a gravity to act on.")
-        tensor = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
-        return tensor[0] if self.n_envs == 0 else tensor
+            gs.raise_exception(f"{type(self).__name__} holds no entity for a gravity to act on.")
+        gravity = qd_to_torch(self._gravity, envs_idx, transpose=True, copy=copy)
+        return gravity[0] if self.n_envs == 0 else gravity
 
 
 class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC):
@@ -606,7 +606,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         element_shape=(),
         *,
         dtype=None,
-        batched=True,
+        is_batched=True,
         batched_idx=False,
         skip_allocation=False,
         accumulate=False,
@@ -629,9 +629,9 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             dtype = gs.tc_float
         n_envs = self.n_envs
         is_overwrite = tensor is not None and not accumulate
-        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if batched else self._envs_idx[:0]
+        envs_idx_ = self._sim.sanitize_envs_idx(envs_idx) if is_batched else self._envs_idx[:0]
 
-        if batched and batched_idx and np.ndim(inputs_idx) == 2:
+        if is_batched and batched_idx and np.ndim(inputs_idx) == 2:
             dim_names = ("envs_idx", idx_name, *["" for _ in element_shape])
             inputs_idx_ = broadcast_tensor(inputs_idx, gs.tc_int, (len(envs_idx_), -1), dim_names[:2]).contiguous()
             # Negative indices wrap as in sanitize_index, before the repeated ones are dropped
@@ -648,7 +648,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), 1, input_size)
             return tensor_, inputs_idx_, envs_idx_
 
-        if n_envs == 0 or not batched:
+        if n_envs == 0 or not is_batched:
             tensor_, (inputs_idx_,) = sanitize_indexed_tensor(
                 tensor,
                 dtype,
@@ -671,7 +671,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             if is_overwrite:
                 envs_idx_, (tensor_,) = drop_repeated_index(envs_idx, envs_idx_, (tensor_,), axis=0, max_size=n_envs)
         if is_overwrite:
-            axis = 1 if n_envs > 0 and batched else 0
+            axis = 1 if n_envs > 0 and is_batched else 0
             inputs_idx_, (tensor_,) = drop_repeated_index(inputs_idx, inputs_idx_, (tensor_,), axis, input_size)
 
         if batched_idx:
@@ -701,13 +701,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             else:
                 refresh(envs_idx)
 
-        envs_idx = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=envs_idx, run_refresh=run_refresh)
+        full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
+        self.changelog = ChangeLog(self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh)
         self.build_errno(self.n_envs_)
         if self._requires_grad:
             self._error_reports = {
                 **self._error_reports,
-                BackwardErrorCode.INVALID_GRAD_NAN: lambda: (
+                BACKWARD_ERROR_CODE.INVALID_GRAD_NAN: lambda: (
                     "The backward pass produced a 'nan' or 'inf' gradient of the state. The rollout is likely too stiff "
                     "to differentiate over this horizon: shorten it, or decrease the simulation timestep."
                 ),
@@ -868,7 +868,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
             envs_idx,
             element_shape,
             dtype=dtype,
-            batched=is_batched,
+            is_batched=is_batched,
             batched_idx=is_batched,
         )
         if is_batched:
@@ -936,12 +936,13 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
 
 @qd.kernel(fastcache=True)
-def kernel_set_gravity(tensor: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
+def kernel_set_gravity(values: qd.types.ndarray(), envs_idx: qd.types.ndarray(), gravity: qd.Tensor):
     # The qd.Tensor annotation accepts both forms the buffer is allocated in: a field, for a solver whose kernels
     # reach gravity through the solver itself, and an ndarray for every other one (see _build_gravity).
     for i_b_ in range(envs_idx.shape[0]):
-        for j in qd.static(range(3)):
-            gravity[envs_idx[i_b_]][j] = tensor[i_b_, j]
+        i_b = envs_idx[i_b_]
+        for i in qd.static(range(3)):
+            gravity[i_b][i] = values[i_b_, i]
 
 
 # The accessors of a solver tell a vector from a scalar by 'is_tensor', a compile-time query of the element type of the
@@ -956,17 +957,17 @@ def kernel_set_values(
     items_values: qd.Tensor,
 ):
     """Set a 3D vector or a scalar of some items of a solver, such as the velocity of its particles or vertices."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # The earlier occurrences of a repeated item are -1 (see 'drop_repeated_index')
-        if i_i >= 0:
-            if qd.static(items_values[i_i, i_b].is_tensor()):
-                items_values[i_i, i_b] = qd.Vector(
-                    [values[i_b_, i_i_, 0], values[i_b_, i_i_, 1], values[i_b_, i_i_, 2]]
+        if i_item >= 0:
+            if qd.static(items_values[i_item, i_b].is_tensor()):
+                items_values[i_item, i_b] = qd.Vector(
+                    [values[i_b_, i_item_, 0], values[i_b_, i_item_, 1], values[i_b_, i_item_, 2]]
                 )
             else:
-                items_values[i_i, i_b] = values[i_b_, i_i_]
+                items_values[i_item, i_b] = values[i_b_, i_item_]
 
 
 @qd.kernel(fastcache=True)
@@ -977,14 +978,14 @@ def kernel_get_values(
     items_values: qd.Tensor,
 ):
     """Get a 3D vector or a scalar of some items of a solver (see 'kernel_set_values')."""
-    for i_i_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_b_ in qd.ndrange(items_idx.shape[1], envs_idx.shape[0], axes=qd.static(eoa(items_values))):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
-        if qd.static(items_values[i_i, i_b].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_b_, i_i_, k] = items_values[i_i, i_b][k]
+        if qd.static(items_values[i_item, i_b].is_tensor()):
+            for i in qd.static(range(3)):
+                values[i_b_, i_item_, i] = items_values[i_item, i_b][i]
         else:
-            values[i_b_, i_i_] = items_values[i_i, i_b]
+            values[i_b_, i_item_] = items_values[i_item, i_b]
 
 
 @qd.kernel(fastcache=True)
@@ -996,48 +997,48 @@ def kernel_set_actu(
     items_actu: qd.Tensor,
 ):
     """Set the actuation of some items of a solver between two steps, each one taking that of its muscle group."""
-    for i_i_, i_g, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
-        i_i = items_idx[i_b_, i_i_]
+    for i_item_, i_group, i_b_ in qd.ndrange(items_idx.shape[1], actus.shape[2], envs_idx.shape[0]):
+        i_item = items_idx[i_b_, i_item_]
         i_b = envs_idx[i_b_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if items_muscle_group[i_i] == i_g:
-                items_actu[i_i, i_b] = actus[i_b_, i_i_, i_g]
+        if i_item >= 0:
+            if items_muscle_group[i_item] == i_group:
+                items_actu[i_item, i_b] = actus[i_b_, i_item_, i_group]
 
 
 @qd.kernel(fastcache=True)
 def kernel_set_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Set a 3D vector or a scalar parameter of some items of a solver, shared by every environment."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
         # See 'kernel_set_values'
-        if i_i >= 0:
-            if qd.static(items_values[i_i].is_tensor()):
-                items_values[i_i] = qd.Vector([values[i_i_, 0], values[i_i_, 1], values[i_i_, 2]])
+        if i_item >= 0:
+            if qd.static(items_values[i_item].is_tensor()):
+                items_values[i_item] = qd.Vector([values[i_item_, 0], values[i_item_, 1], values[i_item_, 2]])
             else:
-                items_values[i_i] = values[i_i_]
+                items_values[i_item] = values[i_item_]
 
 
 @qd.kernel(fastcache=True)
 def kernel_get_info(items_idx: qd.types.ndarray(), values: qd.types.ndarray(), items_values: qd.Tensor):
     """Get a 3D vector or a scalar parameter of some items of a solver (see 'kernel_set_info')."""
-    for i_i_ in range(items_idx.shape[0]):
-        i_i = items_idx[i_i_]
-        if qd.static(items_values[i_i].is_tensor()):
-            for k in qd.static(range(3)):
-                values[i_i_, k] = items_values[i_i][k]
+    for i_item_ in range(items_idx.shape[0]):
+        i_item = items_idx[i_item_]
+        if qd.static(items_values[i_item].is_tensor()):
+            for i in qd.static(range(3)):
+                values[i_item_, i] = items_values[i_item][i]
         else:
-            values[i_i_] = items_values[i_i]
+            values[i_item_] = items_values[i_item]
 
 
 @no_grad
 @qd.kernel(fastcache=True)
 def kernel_set_time(
-    i_substep: int, steps: qd.types.ndarray(), sim_state: SimulatorState, substeps: int, substep_dt: float
+    i_substep: int, n_steps: qd.types.ndarray(), sim_state: SimulatorState, n_substeps: int, substep_dt: float
 ):
     """Set the time of the given substep of the step being run in each environment, from the steps it counted.
 
-    `substeps` is the number of substeps of a step and `substep_dt` their interval.
+    `n_substeps` is the number of substeps of a step and `substep_dt` their interval.
     """
-    for i_b in range(steps.shape[0]):
-        sim_state.t[i_b] = ((steps[i_b] - 1) * substeps + i_substep) * substep_dt
+    for i_b in range(n_steps.shape[0]):
+        sim_state.t[i_b] = ((n_steps[i_b] - 1) * n_substeps + i_substep) * substep_dt

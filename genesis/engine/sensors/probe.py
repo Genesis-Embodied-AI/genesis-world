@@ -229,10 +229,10 @@ class ProbeSensorMixin[ProbeSensorSharedMetadataT: ProbeSensorMetadataMixin](Bui
         # Resample per-(env, probe) gain for probes whose sensor configured a resample range.
         if shared_metadata.any_gain_resample and shared_metadata.probe_gains.numel() > 0:
             mask = shared_metadata.probe_has_gain_resample.unsqueeze(0)  # (1, total_n_probes)
-            low = shared_metadata.probe_gain_resample_low.unsqueeze(0)
-            high = shared_metadata.probe_gain_resample_high.unsqueeze(0)
+            gain_low = shared_metadata.probe_gain_resample_low.unsqueeze(0)
+            gain_high = shared_metadata.probe_gain_resample_high.unsqueeze(0)
             sub = shared_metadata.probe_gains[envs_idx]
-            new_gain = torch.rand_like(sub) * (high - low) + low
+            new_gain = torch.rand_like(sub) * (gain_high - gain_low) + gain_low
             shared_metadata.probe_gains[envs_idx] = torch.where(mask, new_gain, sub)
         # Resample dead mask + values per env for affected probes.
         if shared_metadata.any_dead_taxel and shared_metadata.dead_taxel_mask.numel() > 0:

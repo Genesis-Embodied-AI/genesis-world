@@ -35,20 +35,17 @@ class Elastic(Base):
 
     @qd.func
     def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
-        F_new = F_tmp
-        S_new = S
-        Jp_new = Jp
-        return F_new, S_new, Jp_new
+        return F_tmp, S, Jp
 
     @qd.func
     def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
-        return self._update_stress_elastic(U, S, V, F_tmp, F_new, J)
+        return self._func_update_stress_elastic(U, S, V, F_tmp, F_new, J)
 
     @qd.func
-    def _update_stress_elastic(self, U, S, V, F_tmp, F_new, J):
+    def _func_update_stress_elastic(self, U, S, V, F_tmp, F_proj, J):
         stress = qd.Matrix.zero(gs.qd_float, 3, 3)
         if qd.static(self.model == "corotation"):
-            stress = 2 * self.mu * (F_new - U @ V.transpose()) @ F_new.transpose() + qd.Matrix.identity(
+            stress = 2 * self.mu * (F_proj - U @ V.transpose()) @ F_proj.transpose() + qd.Matrix.identity(
                 gs.qd_float, 3
             ) * self.lam * J * (J - 1)
         else:

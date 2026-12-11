@@ -11,7 +11,7 @@ import scipy.sparse.csgraph
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.solvers.rigid.constraint.solver import func_solve_body
+from genesis.engine.solvers.rigid.constraint.solver import solve_body
 from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
@@ -535,15 +535,15 @@ def _pair_constraint_rows(gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, *, qvel_prev
     a friction pyramid whichever tangent the engines label first, and the limit rows. The reference acceleration and
     the row velocity separate rows sharing a jacobian, such as the two sides of a bilateral constraint.
     """
-    gs_n_constraints = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_constraints)[0]
-    mj_n_constraints = mj_sim.data.nefc
-    assert gs_n_constraints == mj_n_constraints
-    gs_jac = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.jac)[:gs_n_constraints, :, 0]
-    mj_jac = mj_sim.data.efc_J.reshape([mj_n_constraints, -1])
+    gs_n_rows = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_rows)[0]
+    mj_n_rows = mj_sim.data.nefc
+    assert gs_n_rows == mj_n_rows
+    gs_jac = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.jac)[:gs_n_rows, :, 0]
+    mj_jac = mj_sim.data.efc_J.reshape([mj_n_rows, -1])
     gs_jac_dofs, mj_jac_dofs = gs_jac[:, gs_dofs_idx], mj_jac[:, mj_dofs_idx]
-    gs_efc_D = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_D)[:gs_n_constraints, 0]
+    gs_efc_D = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_D)[:gs_n_rows, 0]
     mj_efc_D = mj_sim.data.efc_D
-    gs_efc_aref = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.aref)[:gs_n_constraints, 0]
+    gs_efc_aref = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.aref)[:gs_n_rows, 0]
     mj_efc_aref = mj_sim.data.efc_aref
 
     cost = np.abs(gs_jac_dofs[:, None] - mj_jac_dofs[None]).max(axis=-1) / tol
@@ -616,13 +616,13 @@ def check_mujoco_data_consistency(
     gs_n_contacts = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.n_contacts)[0]
     mj_n_contacts = mj_sim.data.ncon
     assert gs_n_contacts == mj_n_contacts, f"contact count differs: gs={gs_n_contacts} mj={mj_n_contacts}"
-    gs_n_constraints = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_constraints)[0]
-    mj_n_constraints = mj_sim.data.nefc
-    assert gs_n_constraints == mj_n_constraints
+    gs_n_rows = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.n_rows)[0]
+    mj_n_rows = mj_sim.data.nefc
+    assert gs_n_rows == mj_n_rows
 
     efc_atol, qvel_atol = _compute_efc_tolerances(mj_sim, tol)
 
-    if gs_n_constraints and not ignore_constraints:
+    if gs_n_rows and not ignore_constraints:
         gs_contact_pos = qd_to_numpy(gs_sim.rigid_solver.collider.collider_state.contact_data.pos)[:gs_n_contacts, 0]
         mj_contact_pos = mj_sim.data.contact.pos
         # Sort based on the axis with the largest variation
@@ -653,7 +653,7 @@ def check_mujoco_data_consistency(
             gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, qvel_prev=qvel_prev, tol=tol, efc_atol=efc_atol
         )
 
-        gs_efc_force = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_force)[:gs_n_constraints, 0]
+        gs_efc_force = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.efc_force)[:gs_n_rows, 0]
         mj_efc_force = mj_sim.data.efc_force
         assert_allclose(gs_efc_force[gs_sidx], mj_efc_force[mj_sidx], atol=efc_atol, rtol=tol)
 
@@ -667,12 +667,12 @@ def check_mujoco_data_consistency(
         gs_islands_ls_improvement = qd_to_numpy(gs_island_state.ls_improvement, transpose=True)[0]
         gs_n_islands = qd_to_numpy(gs_island_state.n_islands)[0]
         gs_dofs_island = qd_to_numpy(gs_island_state.dofs_island_idx, transpose=True)[0]
-        gs_constraints_island = qd_to_numpy(gs_island_state.constraint_island_idx, transpose=True)[0, :gs_n_constraints]
+        gs_rows_island = qd_to_numpy(gs_island_state.rows_island_idx, transpose=True)[0, :gs_n_rows]
         gs_to_mj_dof = dict(zip(gs_dofs_idx, mj_dofs_idx))
         for gs_island in range(gs_n_islands):
             gs_island_dofs = np.flatnonzero(gs_dofs_island == gs_island)
             mj_island = mj_sim.data.dof_island[gs_to_mj_dof[gs_island_dofs[0]]]
-            if mj_island < 0 or not gs_n_constraints:
+            if mj_island < 0 or not gs_n_rows:
                 continue
             mj_iter = mj_sim.data.solver_niter[mj_island] - 1
             if mj_iter < 0:
@@ -685,25 +685,25 @@ def check_mujoco_data_consistency(
             gs_improvement = gs_scale * gs_islands_ls_improvement[gs_island]
             mj_improvement = mj_sim.data.solver.improvement[mj_stat]
 
-            # Note that 'constraint_solver.active' refers to whether the quadratic part of a constraint is active,
+            # Note that 'constraint_solver.is_active' refers to whether the quadratic part of a constraint is active,
             # unlike Mujoco that defines 'nactive' as the number of active constraints regardless of its type.
             # In practice, this only makes a difference if frictionloss is enabled. Middle-zone (slipping) elliptic
             # cone rows are excluded from the per-row quadratic (handled as a coupled block) yet count as active in
             # Mujoco's stat, which engages a cone as a whole; counting every row of a cone that carries any force
             # translates Genesis's convention into Mujoco's.
-            gs_counted = qd_to_numpy(gs_constraint_solver.active)[:gs_n_constraints, 0].copy()
-            gs_n_cone = qd_to_numpy(gs_constraint_solver.n_constraints_cone)[0]
-            if gs_n_cone:
+            gs_counted = qd_to_numpy(gs_constraint_solver.is_active)[:gs_n_rows, 0].copy()
+            gs_n_rows_cone = qd_to_numpy(gs_constraint_solver.n_rows_cone)[0]
+            if gs_n_rows_cone:
                 gs_nef = (
-                    qd_to_numpy(gs_constraint_solver.n_constraints_equality)[0]
-                    + qd_to_numpy(gs_constraint_solver.n_constraints_frictionloss)[0]
+                    qd_to_numpy(gs_constraint_solver.n_rows_equality)[0]
+                    + qd_to_numpy(gs_constraint_solver.n_rows_frictionloss)[0]
                 )
                 rows_per_contact = gs_sim.rigid_solver.rigid_config.rows_per_contact
-                gs_cone_rows = slice(gs_nef, gs_nef + gs_n_cone)
+                gs_cone_rows = slice(gs_nef, gs_nef + gs_n_rows_cone)
                 gs_cone_rows_counted = gs_counted[gs_cone_rows] | (np.abs(gs_efc_force[gs_cone_rows]) > 0.0)
                 gs_cones_counted = gs_cone_rows_counted.reshape(-1, rows_per_contact).any(axis=1)
                 gs_counted[gs_cone_rows] = np.repeat(gs_cones_counted, rows_per_contact)
-            gs_nactive = gs_counted[gs_constraints_island == gs_island].sum()
+            gs_nactive = gs_counted[gs_rows_island == gs_island].sum()
             mj_native = mj_sim.data.solver.nactive[mj_stat]
             if not (qd_to_numpy(gs_sim.rigid_solver.dyn_info.dofs.frictionloss) > gs.EPS).any():
                 assert mj_native == gs_nactive
@@ -745,7 +745,7 @@ def check_mujoco_data_consistency(
     assert_allclose(gs_qacc_smooth[gs_dofs_idx], mj_qacc_smooth[mj_dofs_idx], atol=qacc_smooth_atol, rtol=tol)
 
     # Acceleration pre- VS post-implicit damping
-    if gs_n_constraints:
+    if gs_n_rows:
         gs_qacc_pre = qd_to_numpy(gs_sim.rigid_solver.constraint_solver.qacc)[:, 0]
     else:
         gs_qacc_pre = gs_qacc_smooth
@@ -787,7 +787,7 @@ def check_mujoco_data_consistency(
     mj_root_idx = np.unique(mj_sim.model.body_rootid[mj_bodies_idx])
     assert_allclose(gs_com[gs_root_idx], mj_com[mj_root_idx], tol=tol)
 
-    gs_xipos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.i_pos)[:, 0]
+    gs_xipos = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.inertial_pos)[:, 0]
     mj_xipos = mj_sim.data.xipos - mj_sim.data.subtree_com[mj_sim.model.body_rootid]
     assert_allclose(gs_xipos[gs_bodies_idx], mj_xipos[mj_bodies_idx], tol=tol)
 
@@ -872,7 +872,7 @@ def simulate_and_check_mujoco_consistency(
     constraint_solver = gs_sim.rigid_solver.constraint_solver
 
     def solve_on_mujoco_aref(*args):
-        if qd_to_numpy(constraint_solver.n_constraints)[0]:
+        if qd_to_numpy(constraint_solver.n_rows)[0]:
             efc_atol, _ = _compute_efc_tolerances(mj_sim, tol)
             gs_sidx, mj_sidx = _pair_constraint_rows(
                 gs_sim, mj_sim, gs_dofs_idx, mj_dofs_idx, qvel_prev=qvel_prev, tol=tol, efc_atol=efc_atol
@@ -880,11 +880,11 @@ def simulate_and_check_mujoco_consistency(
             aref_rows = qd_to_numpy(constraint_solver.constraint_state.aref)
             aref_rows[gs_sidx, 0] = mj_sim.data.efc_aref[mj_sidx]
             constraint_solver.constraint_state.aref.from_numpy(aref_rows)
-        func_solve_body(*args)
+        solve_body(*args)
 
     with pytest.MonkeyPatch.context() as mp:
         if gs.np_float == np.float32 and not ignore_constraints:
-            mp.setattr("genesis.engine.solvers.rigid.rigid_solver.func_solve_body", solve_on_mujoco_aref)
+            mp.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_on_mujoco_aref)
 
         for i in range(num_steps):
             # Make sure that all "dynamic" quantities are matching before stepping

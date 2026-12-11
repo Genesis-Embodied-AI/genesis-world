@@ -10,11 +10,11 @@ from genesis.engine.bvh import (
     BVHPackedTrees,
     BVHQueryResults,
     BVHTreeState,
-    build_bvh,
     build_packed_bvh,
     func_bvh_query_leaves,
     func_bvh_traverse,
     get_bvh_data,
+    kernel_build_bvh,
 )
 from genesis.utils.misc import qd_to_numpy
 
@@ -34,7 +34,7 @@ def bvh(n_leaves, n_trees, boxes_layout):
         leaves_max[:] = leaves_max[:, :1]
     bvh_state.leaves.aabbs_min.from_numpy(leaves_min)
     bvh_state.leaves.aabbs_max.from_numpy(leaves_max)
-    build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
+    kernel_build_bvh(bvh_state, bvh_config, eps=gs.EPS, node_fit=None)
     return bvh_state, bvh_config
 
 
@@ -55,8 +55,8 @@ def test_build_tree(bvh):
     n_trees, n_leaves = bvh_state.leaves.aabbs_min.shape
     n_internal = n_leaves - 1
     leaves_idx = qd_to_numpy(bvh_state.tree.leaves_idx)
-    left = qd_to_numpy(bvh_state.tree.nodes_left)
-    right = qd_to_numpy(bvh_state.tree.nodes_right)
+    left = qd_to_numpy(bvh_state.tree.nodes_left_idx)
+    right = qd_to_numpy(bvh_state.tree.nodes_right_idx)
 
     # The leaf nodes hold a permutation of the leaves
     for i_t in range(n_trees):
@@ -96,9 +96,9 @@ def test_query(bvh):
 
     @qd.kernel
     def query_leaves(leaves: BVHLeaves, tree: BVHTreeState, visitor: qd.template()):
-        visitor.results.count[0] = 0
-        for i_t in range(visitor.results.trees_count.shape[0]):
-            visitor.results.trees_count[i_t] = 0
+        visitor.results.n_results[0] = 0
+        for i_t in range(visitor.results.trees_n_results.shape[0]):
+            visitor.results.trees_n_results[i_t] = 0
         func_bvh_query_leaves(leaves, tree, visitor)
 
     leaves_min = qd_to_numpy(bvh_state.leaves.aabbs_min)
@@ -108,11 +108,11 @@ def test_query(bvh):
 
     # Every leaf queried against its own tree finds exactly the leaves its box meets, itself included
     query_leaves(bvh_state.leaves, bvh_state.tree, box_query)
-    assert_equal(qd_to_numpy(box_query.results.trees_count), is_hit.sum(axis=(1, 2)))
-    count = qd_to_numpy(box_query.results.count)[0]
-    triplets = qd_to_numpy(box_query.results.triplets)[:count]
+    assert_equal(qd_to_numpy(box_query.results.trees_n_results), is_hit.sum(axis=(1, 2)))
+    count = qd_to_numpy(box_query.results.n_results)[0]
+    triplets_idx = qd_to_numpy(box_query.results.triplets_idx)[:count]
     is_found = np.zeros((n_trees, n_leaves, n_leaves), dtype=bool)
-    is_found[triplets[:, 0], triplets[:, 1], triplets[:, 2]] = True
+    is_found[triplets_idx[:, 0], triplets_idx[:, 1], triplets_idx[:, 2]] = True
     assert_equal(is_found, is_hit)
 
     # Trees of unequal leaf counts packed in one set, over the first leaves of each tree, each of these leaves queried
@@ -132,12 +132,12 @@ def test_query(bvh):
         trees: BVHPackedTrees,
         visitor: qd.template(),
     ):
-        visitor.results.count[0] = 0
-        for i_t in range(visitor.results.trees_count.shape[0]):
-            visitor.results.trees_count[i_t] = 0
+        visitor.results.n_results[0] = 0
+        for i_t in range(visitor.results.trees_n_results.shape[0]):
+            visitor.results.trees_n_results[i_t] = 0
         for i_t, i_q in qd.ndrange(leaves.aabbs_min.shape[0], leaves.aabbs_min.shape[1]):
             if i_q < trees_n_leaves[i_t]:
-                i_root = trees.trees_root[i_t]
+                i_root = trees.trees_root_idx[i_t]
                 leaf_offset = trees.trees_leaf_offset[i_t]
                 func_bvh_traverse(
                     i_t,
@@ -154,18 +154,18 @@ def test_query(bvh):
     is_packed = np.arange(n_leaves) < trees_n_leaves[:, None]
     is_hit_packed = is_hit & is_packed[:, :, None] & is_packed[:, None]
     query_packed_leaves(trees_n_leaves, trees_leaf_start, bvh_state.leaves, trees, box_query)
-    assert_equal(qd_to_numpy(box_query.results.trees_count), is_hit_packed.sum(axis=(1, 2)))
-    count = qd_to_numpy(box_query.results.count)[0]
-    triplets = qd_to_numpy(box_query.results.triplets)[:count]
+    assert_equal(qd_to_numpy(box_query.results.trees_n_results), is_hit_packed.sum(axis=(1, 2)))
+    count = qd_to_numpy(box_query.results.n_results)[0]
+    triplets_idx = qd_to_numpy(box_query.results.triplets_idx)[:count]
     is_found[:] = False
-    is_found[triplets[:, 0], triplets[:, 1], triplets[:, 2]] = True
+    is_found[triplets_idx[:, 0], triplets_idx[:, 1], triplets_idx[:, 2]] = True
     assert_equal(is_found, is_hit_packed)
 
     # A result list holding one pair per tree keeps the first pair of every tree, a genuine one, and reports the
     # overflow of each tree with more.
     short_box_query = BoxQuery(BVHQueryResults(sizes=dict(query_results=n_trees, bvh_trees=n_trees)))
     query_leaves(bvh_state.leaves, bvh_state.tree, short_box_query)
-    assert_equal(qd_to_numpy(short_box_query.results.trees_count), is_hit.sum(axis=(1, 2)))
-    triplets = qd_to_numpy(short_box_query.results.triplets)
-    assert_equal(np.sort(triplets[:, 0]), np.arange(n_trees))
-    assert is_hit[triplets[:, 0], triplets[:, 1], triplets[:, 2]].all()
+    assert_equal(qd_to_numpy(short_box_query.results.trees_n_results), is_hit.sum(axis=(1, 2)))
+    triplets_idx = qd_to_numpy(short_box_query.results.triplets_idx)
+    assert_equal(np.sort(triplets_idx[:, 0]), np.arange(n_trees))
+    assert is_hit[triplets_idx[:, 0], triplets_idx[:, 1], triplets_idx[:, 2]].all()

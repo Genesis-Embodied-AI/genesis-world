@@ -257,9 +257,9 @@ def parse_xml(morph, surface, rigid_options=None):
     # Every body pair excluded from collision is recorded on the link of its first body, naming the second. A body
     # without geometry has nothing to collide, and leaving it out spares the geometry-less world link removed later on.
     for exclude_signature in mj.exclude_signature:
-        i_b_1, i_b_2 = exclude_signature >> 16, exclude_signature & 0xFFFF
-        if mj.body_geomnum[i_b_1] and mj.body_geomnum[i_b_2]:
-            l_infos[i_b_1].setdefault("contact_exclusions", []).append(l_infos[i_b_2]["name"])
+        i_l1, i_l2 = exclude_signature >> 16, exclude_signature & 0xFFFF
+        if mj.body_geomnum[i_l1] and mj.body_geomnum[i_l2]:
+            l_infos[i_l1].setdefault("contact_exclusions", []).append(l_infos[i_l2]["name"])
 
     # Re-order kinematic tree info
     l_infos, links_j_infos, links_g_infos, _ = uu.order_links_depth_first(l_infos, links_j_infos, links_g_infos)
@@ -781,16 +781,16 @@ def parse_geoms(mj, scale, surface, xml_path):
 
 def parse_equalities(mj, scale):
     eqs_info = []
-    for i_e in range(mj.neq):
-        mj_equality = mj.equality(i_e)
+    for i_eq in range(mj.neq):
+        mj_equality = mj.equality(i_eq)
 
         eq_info = dict()
         eq_info["name"] = mj_equality.name
-        eq_info["data"] = mj.eq_data[i_e]
-        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_e], mj.eq_solimp[i_e]))
+        eq_info["data"] = mj.eq_data[i_eq]
+        eq_info["sol_params"] = np.concatenate((mj.eq_solref[i_eq], mj.eq_solimp[i_eq]))
 
-        objs_idx = [mj.eq_obj1id[i_e], mj.eq_obj2id[i_e]]
-        if mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_SITE:
+        objs_idx = [mj.eq_obj1id[i_eq], mj.eq_obj2id[i_eq]]
+        if mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_SITE:
             # Must convert site into relative link position because Genesis does not implement site abstraction
             name_objadr = mj.name_bodyadr
             sites_pos, sites_quat = [], []
@@ -798,25 +798,25 @@ def parse_equalities(mj, scale):
                 objs_idx[i] = mj.site_bodyid[site_idx]
                 sites_pos.append(mj.site_pos[site_idx])
                 sites_quat.append(mj.site_quat[site_idx])
-            if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+            if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[1], sites_pos[0])
                 eq_info["data"][6:10] = gu.transform_quat_by_quat(gu.inv_quat(sites_quat[1]), sites_quat[0])
             else:
                 eq_info["data"][:3], eq_info["data"][3:6] = (sites_pos[0], sites_pos[1])
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             name_objadr = mj.name_jntadr
-        elif mj.eq_objtype[i_e] == mujoco.mjtObj.mjOBJ_BODY:
+        elif mj.eq_objtype[i_eq] == mujoco.mjtObj.mjOBJ_BODY:
             name_objadr = mj.name_bodyadr
         else:
-            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality object type: {mj.eq_objtype[i_eq]}")
 
-        if mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_CONNECT:
+        if mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_CONNECT:
             eq_info["type"] = gs.EQUALITY_TYPE.CONNECT
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_WELD:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_WELD:
             eq_info["type"] = gs.EQUALITY_TYPE.WELD
             eq_info["data"][:6] *= scale
-        elif mj.eq_type[i_e] == mujoco.mjtEq.mjEQ_JOINT:
+        elif mj.eq_type[i_eq] == mujoco.mjtEq.mjEQ_JOINT:
             eq_info["type"] = gs.EQUALITY_TYPE.JOINT
             follower_scale = scale if mj.jnt_type[objs_idx[0]] == mujoco.mjtJoint.mjJNT_SLIDE else 1.0
             driver_scale = (
@@ -828,7 +828,7 @@ def parse_equalities(mj, scale):
             # coordinates and 1.0 for revolute coordinates.
             eq_info["data"][:5] *= follower_scale / driver_scale ** np.arange(5)
         else:
-            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_e]}")
+            gs.raise_exception(f"Unsupported MJCF equality type: {mj.eq_type[i_eq]}")
 
         objs_name = []
         for obj_idx in objs_idx:

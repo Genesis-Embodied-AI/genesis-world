@@ -195,7 +195,7 @@ class FieldRef:
     """
     A reference to a field of a struct, through the class attribute of the same name (see Data).
 
-    A reference to a member reaches its fields as attributes in turn, `ConstraintState.island.link_id`, and selects
+    A reference to a member reaches its fields as attributes in turn, `ConstraintState.island.links_idx`, and selects
     every array of the member in the property tables of the constructor.
     """
 
@@ -293,7 +293,7 @@ def field(
 def opt_in(target: "FieldRef | type[Data]", *, cond: "Callable[[], bool] | None" = None, **sizes: Any) -> None:
     """Opt in a field declared `opt_in` (see 'field'), or a whole struct, for those built in the entered namespace.
 
-    The target is a field by reference from the struct holding it, `opt_in(GJKScratch.contact0, workers=n_threads)`,
+    The target is a field by reference from the struct holding it, `opt_in(GJKScratch.contact_0, workers=n_threads)`,
     with the sizes of its arrays, which add to those its struct is built with, or a struct class, which its builder
     checks with 'is_opted_in'. `cond` defers the decision to the moment the struct is built, the opt-in holding if it
     returns true then, so that a component asks before it knows. It holds in the children of the namespace too, and must

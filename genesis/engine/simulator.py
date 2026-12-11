@@ -8,7 +8,7 @@ import numpy as np
 import torch
 
 import genesis as gs
-from genesis.engine.solvers.base_solver import BackwardErrorCode
+from genesis.engine.solvers.base_solver import BACKWARD_ERROR_CODE
 from genesis.grad.bridge import LaunchRecorder, Operation, ReplayRecord, RolloutGraph
 from genesis.options.solvers import IPCCouplerOptions, LegacyCouplerOptions, SAPCouplerOptions
 from genesis.repr_base import RBC
@@ -285,7 +285,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # IPCCoupler needs full substep flow for pre/post coupling phases
         self._rigid_only = self.rigid_solver.is_active and not isinstance(self._coupler, (SAPCoupler, IPCCoupler))
         # The SAP coupler solves every FEM vertex from its momentum residual, which the quadratic energy of the models
-        # of the implicit solver makes exact (see func_init_fem_reference_gradient in sap_coupler.py).
+        # of the implicit solver makes exact (see grad_ref in kernel_init_sap_solve of sap_coupler.py).
         self.fem_solver._is_free_solve_skipped = isinstance(self._coupler, SAPCoupler)
         for solver in self._solvers:
             solver.build(n_envs)
@@ -907,7 +907,7 @@ class StepOperation(Operation):
             ]
             if grads:
                 envs_finite = torch.stack([grad.isfinite().all(dim=tuple(range(1, grad.ndim))) for grad in grads])
-                solver.flag_errno(BackwardErrorCode.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
+                solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
             solver.update_errno()
             solver.check_errno(
                 blocking=False, context=f"Backward pass of step {self._substep_start // self._sim._substeps}"

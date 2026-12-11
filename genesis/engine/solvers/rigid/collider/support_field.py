@@ -33,8 +33,8 @@ class SupportFieldInfo(Data, kind=DataKind.CONSTANT):
     # Mesh-frame position and index of each candidate vertex, among the vertices of its geom: the record of every cell
     # at twice the index of the cell, holding the first two candidates of the cell (a single candidate twice), then the
     # extra candidates of all cells
-    support_v: qd.Tensor = field((float, 3), shape=(SUPPORT_CANDIDATES,))
-    support_vid: qd.Tensor = field(int, shape=(SUPPORT_CANDIDATES,))
+    support_verts_pos: qd.Tensor = field((float, 3), shape=(SUPPORT_CANDIDATES,))
+    support_verts_idx: qd.Tensor = field(int, shape=(SUPPORT_CANDIDATES,))
     support_res: qd.Tensor = field(int, shape=())
 
 
@@ -81,10 +81,10 @@ class SupportField:
             # read. Its vertex count (one per height field sample) would make it the costliest table to build.
             if geom.type == gs.GEOM_TYPE.TERRAIN:
                 continue
-            i_t = tables_idx_by_hash.setdefault(geom.mesh.tmesh_hash, len(tables_geom))
-            if i_t == len(tables_geom):
+            table_idx = tables_idx_by_hash.setdefault(geom.mesh.tmesh_hash, len(tables_geom))
+            if table_idx == len(tables_geom):
                 tables_geom.append(geom)
-            geoms_table_idx[geom.idx] = i_t
+            geoms_table_idx[geom.idx] = table_idx
         n_support_cells = n_geom_cells * len(tables_geom)
         tables = [geom.mesh.get_support_table(self._support_res) for geom in tables_geom]
         n_extras = sum([len(table_extras_vid) for _, table_extras_vid, _ in tables])
@@ -101,8 +101,8 @@ class SupportField:
         # of every cell start past the records of all cells, in cell order
         records_vid = np.empty((n_support_cells, 2), dtype=gs.np_int)
         support_list_start = np.empty((n_support_cells + 1,), dtype=gs.np_int)
-        for i_t, (slots_vid, _, cells_n_extras) in enumerate(tables):
-            cell_start = i_t * n_geom_cells
+        for table_idx, (slots_vid, _, cells_n_extras) in enumerate(tables):
+            cell_start = table_idx * n_geom_cells
             records_vid[cell_start : cell_start + n_geom_cells] = slots_vid
             support_list_start[cell_start + 1 : cell_start + n_geom_cells + 1] = cells_n_extras
         support_list_start[0] = 2 * n_support_cells
@@ -128,20 +128,20 @@ def _kernel_init_support(
     support_cell_start: qd.types.ndarray(),
     support_list_start: qd.types.ndarray(),
     tables_vert_start: qd.types.ndarray(),
-    records_vid: qd.types.ndarray(),
-    extras_vid: qd.types.ndarray(),
+    records_verts_idx: qd.types.ndarray(),
+    extras_vert_idx: qd.types.ndarray(),
     dyn_info: DynInfo,
     support_field_info: SupportFieldInfo,
     rigid_config: qd.template(),
-    n_geom_cells: int,
+    n_cells_table: int,
 ):
     """Fill the support table from the vertex indices of its records and extra candidates, along with their positions.
 
     The records of the cells come first, two per cell, then the extra candidates of all cells (see SupportFieldInfo).
-    Every table spans 'n_geom_cells' cells. Its vertex indices are local to its geoms, which all have the same
+    Every table spans 'n_cells_table' cells. Its vertex indices are local to its geoms, which all have the same
     vertices, so their positions are read from the first of them, which starts at 'tables_vert_start'.
     """
-    n_records = records_vid.shape[0]
+    n_records = records_verts_idx.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g in range(support_cell_start.shape[0]):
@@ -153,21 +153,21 @@ def _kernel_init_support(
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_cell in range(n_records):
-        i_v_start = tables_vert_start[i_cell // n_geom_cells]
-        for i_k in qd.static(range(2)):
-            i_v = records_vid[i_cell, i_k]
-            support_field_info.support_vid[2 * i_cell + i_k] = i_v
-            support_field_info.support_v[2 * i_cell + i_k] = dyn_info.verts.init_pos[i_v_start + i_v]
+        i_v_start = tables_vert_start[i_cell // n_cells_table]
+        for i in qd.static(range(2)):
+            i_v_ = records_verts_idx[i_cell, i]
+            support_field_info.support_verts_idx[2 * i_cell + i] = i_v_
+            support_field_info.support_verts_pos[2 * i_cell + i] = dyn_info.verts.init_pos[i_v_start + i_v_]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_t in range(tables_vert_start.shape[0]):
-        i_v_start = tables_vert_start[i_t]
-        i_s_start = support_list_start[i_t * n_geom_cells]
-        i_s_end = support_list_start[(i_t + 1) * n_geom_cells]
-        for i_s in range(i_s_start, i_s_end):
-            i_v = extras_vid[i_s - 2 * n_records]
-            support_field_info.support_vid[i_s] = i_v
-            support_field_info.support_v[i_s] = dyn_info.verts.init_pos[i_v_start + i_v]
+    for i_table in range(tables_vert_start.shape[0]):
+        i_v_start = tables_vert_start[i_table]
+        i_cand_start = support_list_start[i_table * n_cells_table]
+        i_cand_end = support_list_start[(i_table + 1) * n_cells_table]
+        for i_cand in range(i_cand_start, i_cand_end):
+            i_v_ = extras_vert_idx[i_cand - 2 * n_records]
+            support_field_info.support_verts_idx[i_cand] = i_v_
+            support_field_info.support_verts_pos[i_cand] = dyn_info.verts.init_pos[i_v_start + i_v_]
 
 
 @qd.func
@@ -178,27 +178,27 @@ def _func_support_world(
     quat: qd.types.vector(4),
     dyn_info: DynInfo,
     support_field_info: SupportFieldInfo,
-    exhaustive: qd.template() = False,
+    scan_all: qd.template() = False,
 ):
     """Support position for a world direction.
 
     The vertex comes from the precomputed support table, or from an exhaustive scan of the mesh vertices when
-    'exhaustive' is set. The scan is exact and returns the first of tied vertices at a cost linear in the vertex count,
+    'scan_all' is set. The scan is exact and returns the first of tied vertices at a cost linear in the vertex count,
     while the table is exact up to the angle error of its binning in single precision (see _func_direction_cell) and
     returns any of them.
     """
     v = qd.Vector.zero(gs.qd_float, 3)
-    v_ = qd.Vector.zero(gs.qd_float, 3)
-    vid = 0
-    if qd.static(exhaustive):
+    v_local = qd.Vector.zero(gs.qd_float, 3)
+    i_v = 0
+    if qd.static(scan_all):
         d_mesh = gu.qd_transform_by_quat(d, gu.qd_inv_quat(quat))
-        v_, vid = _func_support_mesh_exhaustive(i_g, d_mesh, dyn_info)
-        v = gu.qd_transform_by_trans_quat(v_, pos, quat)
+        v_local, i_v = _func_support_mesh_exhaustive(i_g, d_mesh, dyn_info)
+        v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
     else:
         d_mesh = gu.qd_transform_by_quat_fast(d, gu.qd_inv_quat(quat))
-        v_, vid = _func_support_mesh(i_g, d_mesh, dyn_info, support_field_info)
-        v = gu.qd_transform_by_trans_quat_fast(v_, pos, quat)
-    return v, v_, vid
+        v_local, i_v = _func_support_mesh(i_g, d_mesh, dyn_info, support_field_info)
+        v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
+    return v, v_local, i_v
 
 
 @qd.func
@@ -214,7 +214,7 @@ def _func_direction_cell(i_g: int, d_mesh: qd.types.vector(3), support_field_inf
     """
     # Band of cells of each chart: see SupportField
     support_res = support_field_info.support_res[None]
-    band_start, band_rows = support_res // 4, support_res // 2
+    band_start, n_band_rows = support_res // 4, support_res // 2
 
     i_chart = gs.qd_int(0)
     d_chart = d_mesh
@@ -238,13 +238,13 @@ def _func_direction_cell(i_g: int, d_mesh: qd.types.vector(3), support_field_inf
         phi = qd.acos(d_chart[2])
     # The azimuth wraps around once at most, past either end of [-pi, pi]: the arctangent of a direction along -x whose
     # second component is a vanishing negative rounds below -pi on some backends
-    i = gs.qd_int(qd.math.floor((theta + math.pi) / math.pi / 2 * support_res))
-    if i >= support_res:
-        i = i - support_res
-    elif i < 0:
-        i = i + support_res
-    j = gs.qd_int(qd.math.clamp(qd.math.floor(phi / math.pi * support_res) - band_start, 0, band_rows - 1))
-    return support_field_info.support_cell_start[i_g] + (i_chart * support_res + i) * band_rows + j
+    i_theta = gs.qd_int(qd.math.floor((theta + math.pi) / math.pi / 2 * support_res))
+    if i_theta >= support_res:
+        i_theta = i_theta - support_res
+    elif i_theta < 0:
+        i_theta = i_theta + support_res
+    i_phi = gs.qd_int(qd.math.clamp(qd.math.floor(phi / math.pi * support_res) - band_start, 0, n_band_rows - 1))
+    return support_field_info.support_cell_start[i_g] + (i_chart * support_res + i_theta) * n_band_rows + i_phi
 
 
 @qd.func
@@ -253,31 +253,31 @@ def _func_support_mesh(i_g: int, d_mesh: qd.types.vector(3), dyn_info: DynInfo, 
     i_v_start = dyn_info.geoms.vert_start[i_g]
     i_cell = _func_direction_cell(i_g, d_mesh, support_field_info)
     # Record of the cell (see SupportField)
-    v = support_field_info.support_v[2 * i_cell]
-    vid = support_field_info.support_vid[2 * i_cell]
-    pos = support_field_info.support_v[2 * i_cell + 1]
+    v = support_field_info.support_verts_pos[2 * i_cell]
+    i_v_ = support_field_info.support_verts_idx[2 * i_cell]
+    pos = support_field_info.support_verts_pos[2 * i_cell + 1]
     dot_max = v.dot(d_mesh)
     dot = pos.dot(d_mesh)
     if dot > dot_max:
         v = pos
         dot_max = dot
-        vid = support_field_info.support_vid[2 * i_cell + 1]
+        i_v_ = support_field_info.support_verts_idx[2 * i_cell + 1]
     # The other candidates are read four at a time, so that the reads of a chunk issue together. The index is clamped to
     # the end of the list, which repeats its last candidate, unable to win twice.
-    i_s_start = support_field_info.support_list_start[i_cell]
-    i_s_end = support_field_info.support_list_start[i_cell + 1]
-    for i_chunk_ in range((i_s_end - i_s_start + 3) // 4):
-        for i_k in qd.static(range(4)):
-            i_s = qd.min(i_s_start + 4 * i_chunk_ + i_k, i_s_end - 1)
-            pos = support_field_info.support_v[i_s]
+    i_cand_start = support_field_info.support_list_start[i_cell]
+    i_cand_end = support_field_info.support_list_start[i_cell + 1]
+    for i_chunk_ in range((i_cand_end - i_cand_start + 3) // 4):
+        for i_cand_ in qd.static(range(4)):
+            i_cand = qd.min(i_cand_start + 4 * i_chunk_ + i_cand_, i_cand_end - 1)
+            pos = support_field_info.support_verts_pos[i_cand]
             dot = pos.dot(d_mesh)
             if dot > dot_max:
                 v = pos
                 dot_max = dot
-                vid = support_field_info.support_vid[i_s]
+                i_v_ = support_field_info.support_verts_idx[i_cand]
 
     # The table numbers the vertices of its geom from zero (see SupportFieldInfo)
-    return v, i_v_start + vid
+    return v, i_v_start + i_v_
 
 
 @qd.func
@@ -285,83 +285,79 @@ def _func_support_mesh_exhaustive(i_g: int, d_mesh: qd.types.vector(3), dyn_info
     """Support vertex by exhaustive scan in the mesh frame, the first maximum winning, like the scan the reference
     engine's fallback collision pipeline runs below its hill-climb threshold."""
     dot_max = gs.qd_float(-1e20)
-    i_max = dyn_info.geoms.vert_start[i_g]
+    i_v_max = dyn_info.geoms.vert_start[i_g]
     for i_v in range(dyn_info.geoms.vert_start[i_g], dyn_info.geoms.vert_end[i_g]):
-        vdot = d_mesh.dot(dyn_info.verts.init_pos[i_v])
-        if vdot > dot_max:
-            dot_max = vdot
-            i_max = i_v
-    return dyn_info.verts.init_pos[i_max], i_max
+        dot = d_mesh.dot(dyn_info.verts.init_pos[i_v])
+        if dot > dot_max:
+            dot_max = dot
+            i_v_max = i_v
+    return dyn_info.verts.init_pos[i_v_max], i_v_max
 
 
 @qd.func
 def _func_support_sphere(
     i_g: int, d: qd.types.vector(3), pos: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo, shrink: bool
 ):
-    sphere_center = pos
     sphere_radius = dyn_info.geoms.data[i_g][0]
 
     # Shrink the sphere to a point
-    v = sphere_center
-    v_ = qd.Vector.zero(gs.qd_float, 3)
-    vid = -1
+    v = pos
+    v_local = qd.Vector.zero(gs.qd_float, 3)
+    i_v = -1
     if not shrink:
         v += d * sphere_radius
 
         # Local position of the support point
-        local_d = gu.qd_inv_transform_by_quat(d, quat)
-        v_ = local_d * sphere_radius
+        d_local = gu.qd_inv_transform_by_quat(d, quat)
+        v_local = d_local * sphere_radius
 
-    return v, v_, vid
+    return v, v_local, i_v
 
 
 @qd.func
 def _func_support_ellipsoid(
     i_g: int, d: qd.types.vector(3), pos: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo
 ):
-    a = dyn_info.geoms.data[i_g][0]
-    b = dyn_info.geoms.data[i_g][1]
-    c = dyn_info.geoms.data[i_g][2]
+    radius_x = dyn_info.geoms.data[i_g][0]
+    radius_y = dyn_info.geoms.data[i_g][1]
+    radius_z = dyn_info.geoms.data[i_g][2]
 
     # Transform direction to ellipsoid local frame
     d_local = gu.qd_inv_transform_by_quat(d, quat)
 
-    # Support point in local frame: diag(a^2, b^2, c^2) * d_local / |diag(a, b, c) * d_local|
-    sx = a * a * d_local[0]
-    sy = b * b * d_local[1]
-    sz = c * c * d_local[2]
-    norm = qd.sqrt(a * a * d_local[0] ** 2 + b * b * d_local[1] ** 2 + c * c * d_local[2] ** 2)
-    s_local = qd.Vector([sx / norm, sy / norm, sz / norm], dt=gs.qd_float)
+    # Support point in local frame: diag(radius^2) * d_local / |diag(radius) * d_local|
+    x = radius_x * radius_x * d_local[0]
+    y = radius_y * radius_y * d_local[1]
+    z = radius_z * radius_z * d_local[2]
+    norm = qd.sqrt(
+        radius_x * radius_x * d_local[0] ** 2
+        + radius_y * radius_y * d_local[1] ** 2
+        + radius_z * radius_z * d_local[2] ** 2
+    )
+    v_local = qd.Vector([x / norm, y / norm, z / norm], dt=gs.qd_float)
 
-    return pos + gu.qd_transform_by_quat(s_local, quat)
+    return pos + gu.qd_transform_by_quat(v_local, quat)
 
 
 @qd.func
 def _func_support_capsule(
     i_g: int, d: qd.types.vector(3), pos: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo, shrink: bool
 ):
-    """
-    Support function for capsule geometry.
-
-    Thread-safety note: Fully migrated to use explicit pos/quat parameters.
-    The i_g parameter is only used for read-only metadata access (radius, halflength)
-    from geoms_info, which is thread-safe. Does not access geoms_state.
-    """
-    res = gs.qd_vec3(0, 0, 0)
-    capsule_center = pos
+    """Support function for capsule geometry."""
+    v = gs.qd_vec3(0, 0, 0)
     capsule_radius = dyn_info.geoms.data[i_g][0]
-    capsule_halflength = 0.5 * dyn_info.geoms.data[i_g][1]
+    capsule_half_length = 0.5 * dyn_info.geoms.data[i_g][1]
 
     if shrink:
-        local_dir = gu.qd_transform_by_quat(d, gu.qd_inv_quat(quat))
-        res[2] = capsule_halflength if local_dir[2] >= 0.0 else -capsule_halflength
-        res = gu.qd_transform_by_trans_quat(res, capsule_center, quat)
+        d_local = gu.qd_transform_by_quat(d, gu.qd_inv_quat(quat))
+        v_local = gs.qd_vec3(0.0, 0.0, capsule_half_length if d_local[2] >= 0.0 else -capsule_half_length)
+        v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
     else:
         capsule_axis = gu.qd_transform_by_quat(qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float), quat)
         capsule_endpoint_side = -1.0 if d.dot(capsule_axis) < 0.0 else 1.0
-        capsule_endpoint = capsule_center + capsule_halflength * capsule_endpoint_side * capsule_axis
-        res = capsule_endpoint + d * capsule_radius
-    return res
+        capsule_endpoint = pos + capsule_half_length * capsule_endpoint_side * capsule_axis
+        v = capsule_endpoint + d * capsule_radius
+    return v
 
 
 @qd.func
@@ -377,55 +373,55 @@ def _func_support_cylinder(
     With 'shrink', the support is the cap centre for any d.
     """
     radius = dyn_info.geoms.data[i_g][0]
-    halflength = 0.5 * dyn_info.geoms.data[i_g][1]
+    half_length = 0.5 * dyn_info.geoms.data[i_g][1]
     # The point is built in the frame of the cylinder, where the radial part of d has no axial component. Removing the
     # axial component in world frame leaves its rounding, which the division by the radial norm amplifies as d aligns
     # with the axis, lifting the point off the cap by the radius times the ratio of that rounding to the radial part.
     d_local = gu.qd_inv_transform_by_quat(d, quat)
-    v_ = qd.Vector([0.0, 0.0, -halflength if d_local[2] < 0.0 else halflength], dt=gs.qd_float)
+    v_local = qd.Vector([0.0, 0.0, -half_length if d_local[2] < 0.0 else half_length], dt=gs.qd_float)
     if not shrink:
         d_radial_norm = qd.sqrt(d_local[0] ** 2 + d_local[1] ** 2)
         if d_radial_norm > 0.0:
-            v_[0] = radius * d_local[0] / d_radial_norm
-            v_[1] = radius * d_local[1] / d_radial_norm
-    return gu.qd_transform_by_trans_quat_fast(v_, pos, quat)
+            v_local[0] = radius * d_local[0] / d_radial_norm
+            v_local[1] = radius * d_local[1] / d_radial_norm
+    return gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
 
 
 @qd.func
-def _func_support_prism(i_b: int, d: qd.types.vector(3), collider_state: ColliderState):
-    istart = 3
+def _func_support_prism(i_wk: int, d: qd.types.vector(3), collider_state: ColliderState):
+    i_v_start = 3
     if d[2] < 0:
-        istart = 0
+        i_v_start = 0
 
-    ibest = istart
-    best = collider_state.prism[istart, i_b].dot(d)
-    for i in range(istart + 1, istart + 3):
-        dot = collider_state.prism[i, i_b].dot(d)
-        if dot > best:
-            ibest = i
-            best = dot
+    i_v_max = i_v_start
+    dot_max = collider_state.prism[i_v_start, i_wk].dot(d)
+    for i_v in range(i_v_start + 1, i_v_start + 3):
+        dot = collider_state.prism[i_v, i_wk].dot(d)
+        if dot > dot_max:
+            i_v_max = i_v
+            dot_max = dot
 
-    return collider_state.prism[ibest, i_b], ibest
+    return collider_state.prism[i_v_max, i_wk], i_v_max
 
 
 @qd.func
 def _func_support_box(
     i_g: int, d: qd.types.vector(3), pos: qd.types.vector(3), quat: qd.types.vector(4), dyn_info: DynInfo
 ):
-    d_box = gu.qd_inv_transform_by_quat(d, quat)
+    d_local = gu.qd_inv_transform_by_quat(d, quat)
 
-    v_ = qd.Vector(
+    v_local = qd.Vector(
         [
-            (-1.0 if d_box[0] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][0] * 0.5,
-            (-1.0 if d_box[1] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][1] * 0.5,
-            (-1.0 if d_box[2] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][2] * 0.5,
+            (-1.0 if d_local[0] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][0] * 0.5,
+            (-1.0 if d_local[1] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][1] * 0.5,
+            (-1.0 if d_local[2] < 0.0 else 1.0) * dyn_info.geoms.data[i_g][2] * 0.5,
         ],
         dt=gs.qd_float,
     )
-    vid = (v_[0] > 0.0) * 1 + (v_[1] > 0.0) * 2 + (v_[2] > 0.0) * 4
-    vid += dyn_info.geoms.vert_start[i_g]
-    v = gu.qd_transform_by_trans_quat_fast(v_, pos, quat)
-    return v, v_, vid
+    i_v_ = (v_local[0] > 0.0) * 1 + (v_local[1] > 0.0) * 2 + (v_local[2] > 0.0) * 4
+    i_v = dyn_info.geoms.vert_start[i_g] + i_v_
+    v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
+    return v, v_local, i_v
 
 
 @qd.func
@@ -444,26 +440,26 @@ def _func_count_supports_world(
 def _func_count_supports_mesh(i_g: int, d_mesh: qd.types.vector(3), support_field_info: SupportFieldInfo):
     """Count the vertices tied for the support of a mesh-frame direction, all of them listed by the cell holding it."""
     i_cell = _func_direction_cell(i_g, d_mesh, support_field_info)
-    dot_max = support_field_info.support_v[2 * i_cell].dot(d_mesh)
-    count = gs.qd_int(1)
+    dot_max = support_field_info.support_verts_pos[2 * i_cell].dot(d_mesh)
+    n_supports = gs.qd_int(1)
     # A cell with a single candidate holds it twice in its record (see SupportFieldInfo)
-    if support_field_info.support_vid[2 * i_cell + 1] != support_field_info.support_vid[2 * i_cell]:
-        dot = support_field_info.support_v[2 * i_cell + 1].dot(d_mesh)
+    if support_field_info.support_verts_idx[2 * i_cell + 1] != support_field_info.support_verts_idx[2 * i_cell]:
+        dot = support_field_info.support_verts_pos[2 * i_cell + 1].dot(d_mesh)
         if dot > dot_max:
             dot_max = dot
         elif dot == dot_max:
-            count += 1
-    i_s_start = support_field_info.support_list_start[i_cell]
-    i_s_end = support_field_info.support_list_start[i_cell + 1]
-    for i_s in range(i_s_start, i_s_end):
-        dot = support_field_info.support_v[i_s].dot(d_mesh)
+            n_supports += 1
+    i_cand_start = support_field_info.support_list_start[i_cell]
+    i_cand_end = support_field_info.support_list_start[i_cell + 1]
+    for i_cand in range(i_cand_start, i_cand_end):
+        dot = support_field_info.support_verts_pos[i_cand].dot(d_mesh)
         if dot > dot_max:
-            count = 1
+            n_supports = 1
             dot_max = dot
         elif dot == dot_max:
-            count += 1
+            n_supports += 1
 
-    return count
+    return n_supports
 
 
 @qd.func
@@ -476,6 +472,6 @@ def _func_count_supports_box(d: qd.types.vector(3), quat: qd.types.vector(4)):
     If the direction has 1 zero component, there are 2 possible support points. If the direction has 2 zero
     components, there are 4 possible support points.
     """
-    d_box = gu.qd_inv_transform_by_quat(d, quat)
+    d_local = gu.qd_inv_transform_by_quat(d, quat)
 
-    return 2 ** (d_box == 0.0).cast(gs.qd_int).sum()
+    return 2 ** (d_local == 0.0).cast(gs.qd_int).sum()

@@ -316,80 +316,83 @@ class RigidJoint(BuildableMixin, RBC):
         Shape is (n_dofs,), or (n_dofs, n_envs) for a heterogeneous entity whose variants differ per environment.
 
         A translational dof has length 1, so its velocity is already a linear speed. A rotational dof has the swept
-        radius of the body as its length, so that multiplying it by an angular velocity gives the linear surface speed
+        radius of the link as its length, so that multiplying it by an angular velocity gives the linear surface speed
         that rotation produces; this makes a single velocity tolerance meaningful across mixed dofs (e.g. for
         hibernation). By default the radius is per-axis: the largest perpendicular distance from that dof's own
         rotation axis (through the joint anchor) to the geometry. With MuJoCo compatibility it is instead MuJoCo's
-        dof_length: a single bounding-sphere radius about the body COM, shared by every rotational dof. For a
+        dof_length: a single bounding-sphere radius about the link COM, shared by every rotational dof. For a
         heterogeneous entity each variant's geoms are active in their own environments, so the radius is per env.
         """
         n_dofs = self.n_dofs
-        enable_heterogeneous = self._solver._enable_heterogeneous
+        has_heterogeneous_entities = self._solver._has_heterogeneous_entities
         n_envs = self._solver.n_envs_
-        shape = (n_dofs, n_envs) if enable_heterogeneous else (n_dofs,)
-        lengths = np.ones(shape, dtype=gs.np_float)
+        shape = (n_dofs, n_envs) if has_heterogeneous_entities else (n_dofs,)
+        dofs_length = np.ones(shape, dtype=gs.np_float)
         if n_dofs == 0:
-            return lengths
+            return dofs_length
 
         # A kinematic/avatar link has no collision geometry to size against.
         if not isinstance(self.link, RigidLink):
-            return lengths
+            return dofs_length
 
         geoms = self.link.geoms
         if not geoms:
-            return lengths
+            return dofs_length
 
-        # Reduce a per-geom radius to the body radius: one value, or one per env (maxing over the geoms active in each
+        # Reduce a per-geom radius to the link radius: one value, or one per env (maxing over the geoms active in each
         # env, which for a heterogeneous entity are only its own variant's).
-        masks = [None if geom.active_envs_mask is None else tensor_to_array(geom.active_envs_mask) for geom in geoms]
+        geoms_active_envs_mask = [
+            None if geom.active_envs_mask is None else tensor_to_array(geom.active_envs_mask) for geom in geoms
+        ]
 
-        def body_radius(per_geom_radius):
-            if not enable_heterogeneous:
-                return max(per_geom_radius)
+        def link_radius(geoms_radius):
+            if not has_heterogeneous_entities:
+                return max(geoms_radius)
             radius = np.zeros(n_envs, dtype=gs.np_float)
-            for value, mask in zip(per_geom_radius, masks):
-                if mask is None:
-                    radius = np.maximum(radius, value)
+            for geom_radius, active_envs_mask in zip(geoms_radius, geoms_active_envs_mask):
+                if active_envs_mask is None:
+                    radius = np.maximum(radius, geom_radius)
                 else:
-                    radius[mask] = np.maximum(radius[mask], value)
+                    radius[active_envs_mask] = np.maximum(radius[active_envs_mask], geom_radius)
             return radius
 
         if self._solver._enable_mujoco_compatibility:
-            # MuJoCo's dof_length: one body radius shared by every rotational dof, the largest geom bounding radius
+            # MuJoCo's dof_length: one link radius shared by every rotational dof, the largest geom bounding radius
             # plus its COM-to-geom-origin distance.
             com = self.link.desc.inertial_pos
-            radii = [
+            geoms_radius = [
                 np.linalg.norm(geom.init_verts, axis=1).max() + np.linalg.norm(com - geom.init_pos) for geom in geoms
             ]
-            radius = body_radius(radii)
+            radius = link_radius(geoms_radius)
             for i_d in range(n_dofs):
                 if np.linalg.norm(self.desc.dofs_motion_ang[i_d]) >= gs.EPS:  # rotational dof
-                    lengths[i_d] = radius
+                    dofs_length[i_d] = radius
         else:
             # Per rotational dof, the largest perpendicular distance from its rotation axis (through the joint anchor)
-            # to the geometry. Tighter than one shared sphere, and correct for an offset hinge (where the body rotates
+            # to the geometry. Tighter than one shared sphere, and correct for an offset hinge (where the link rotates
             # about one end rather than its COM).
-            geoms_joint = [self.desc] * len(geoms)
+            geoms_joint_desc = [self.desc] * len(geoms)
             if self.link._variant_geom_ranges is not None:
-                i_link, i_joint = self.link.idx - self._entity.link_start, self.idx - self.link.joint_start
+                i_l_, i_j_ = self.link.idx - self._entity.link_start, self.idx - self.link.joint_start
                 for i_variant, (geom_start, geom_end) in enumerate(self.link._variant_geom_ranges[1:], start=1):
-                    v_joint = self._entity.desc.variants[i_variant].links[i_link].joints[i_joint]
-                    for i_g, geom in enumerate(geoms):
+                    variant_joint_desc = self._entity.desc.variants[i_variant].links[i_l_].joints[i_j_]
+                    for i_g_, geom in enumerate(geoms):
                         if geom_start <= geom.idx < geom_end:
-                            geoms_joint[i_g] = v_joint
-            verts = [
+                            geoms_joint_desc[i_g_] = variant_joint_desc
+            # The vertices of each geom in the link frame, relative to the anchor of the joint
+            geoms_verts = [
                 gu.transform_by_trans_quat(geom.init_verts, geom.init_pos, geom.init_quat) - j_desc.pos
-                for geom, j_desc in zip(geoms, geoms_joint)
+                for geom, j_desc in zip(geoms, geoms_joint_desc)
             ]
             for i_d in range(n_dofs):
                 if np.linalg.norm(self.desc.dofs_motion_ang[i_d]) < gs.EPS:
                     continue  # translational dof, length stays 1
-                perp = []
-                for geom_verts, j_desc in zip(verts, geoms_joint):
+                geoms_radius = []
+                for geom_verts, j_desc in zip(geoms_verts, geoms_joint_desc):
                     axis = j_desc.dofs_motion_ang[i_d] / np.linalg.norm(j_desc.dofs_motion_ang[i_d])
-                    perp.append(np.linalg.norm(geom_verts - np.outer(geom_verts @ axis, axis), axis=1).max())
-                lengths[i_d] = body_radius(perp)
-        return lengths
+                    geoms_radius.append(np.linalg.norm(geom_verts - np.outer(geom_verts @ axis, axis), axis=1).max())
+                dofs_length[i_d] = link_radius(geoms_radius)
+        return dofs_length
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- repr ----------------------------------------

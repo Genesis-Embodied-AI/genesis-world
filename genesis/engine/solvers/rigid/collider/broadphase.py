@@ -11,10 +11,10 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, EqualitiesInfo, RigidErrorCode, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, EqualitiesInfo, RigidInfo
 from genesis.utils.data import eoa
 
-from .contact import func_collider_clear_env, func_is_link_pair_hibernated
+from .contact import func_collider_clear_per_env, func_is_link_pair_hibernated
 from .data import ColliderInfo, ColliderState
 from .utils import func_is_geom_boxes_overlap
 
@@ -33,18 +33,18 @@ def func_is_link_pair_bound(
     The geometries of two links held that way may overlap by design (a nut on its bolt), so that they do not collide.
     """
     is_bound = False
-    for i_eq in range(rigid_info.n_equalities[None], constraint_state.qd_n_equalities[i_b]):
+    for i_eq in range(rigid_info.n_equalities[None], constraint_state.n_equalities[i_b]):
         eq_type = equalities_info.eq_type[i_eq, i_b]
         if eq_type == gs.EQUALITY_TYPE.WELD or eq_type == gs.EQUALITY_TYPE.SCREW:
-            i_leqa = equalities_info.eq_obj1id[i_eq, i_b]
-            i_leqb = equalities_info.eq_obj2id[i_eq, i_b]
-            if (i_leqa == i_la and i_leqb == i_lb) or (i_leqa == i_lb and i_leqb == i_la):
+            i_l1 = equalities_info.eq_obj1id[i_eq, i_b]
+            i_l2 = equalities_info.eq_obj2id[i_eq, i_b]
+            if (i_l1 == i_la and i_l2 == i_lb) or (i_l1 == i_lb and i_l2 == i_la):
                 is_bound = True
     return is_bound
 
 
 @qd.func
-def func_check_links_collision_valid(
+def func_is_link_pair_collidable(
     i_la: int,
     i_lb: int,
     i_b: int,
@@ -54,14 +54,14 @@ def func_check_links_collision_valid(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Check whether the geoms of two links of a valid link pair may collide in an environment at this step.
+    """Return whether the geoms of two links of a valid link pair may collide in an environment at this step.
 
     The link pair is dropped when a dynamic weld or screw constraint holds the two links (see func_is_link_pair_bound),
     and with hibernation when both links stand still.
     """
     is_valid = not func_is_link_pair_bound(i_la, i_lb, i_b, constraint_state, dyn_info.equalities, rigid_info)
 
-    # A pair standing still keeps its contacts from the last awake solve (see func_collider_clear_env), and an awake
+    # A pair standing still keeps its contacts from the last awake solve (see func_collider_clear_per_env), and an awake
     # link striking either one is the only motion that reaches them.
     if qd.static(rigid_config.use_hibernation):
         if rigid_info.n_awake_dofs[i_b] < dyn_state.dofs.is_hibernated.shape[0]:
@@ -81,55 +81,53 @@ def func_collision_clear(
     rigid_config: qd.template(),
     collider_config: qd.template(),
 ):
-    """Clear the contacts and the candidate link pairs of every environment, and fit the bounding box of every link.
+    """Clear the contacts and the broad link pairs of every environment, and fit the bounding box of every link.
 
-    The contact cache of the candidate pairs of the last broad phase whose bounding boxes no longer overlap is cleared
-    too. The narrow phase writes the cache of the candidate pairs alone, so a pair holding a cached normal was a
-    candidate of the last broad phase. Clearing those that left the overlap makes a later re-contact cold, at a cost
-    scaling with the candidate count instead of the valid pair count. Every chunk of an environment reads its candidate
-    geom pairs, so their count is reset by the link sweep that follows.
+    The contact cache of the broad pairs of the last broad phase whose bounding boxes no longer overlap is cleared too.
+    The narrow phase writes the cache of the broad pairs alone, so a pair holding a cached normal was a broad pair of
+    the last broad phase. Clearing those that left the overlap makes a later re-contact cold, at a cost scaling with the
+    broad pair count instead of the valid pair count. Every split of an environment reads its broad pairs, so their
+    count is reset by the link sweep that follows.
     """
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     n_links = dyn_info.links.geom_start.shape[0]
-    max_broad_pairs = collider_state.broad_collision_pairs.shape[0]
+    max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
 
-    # The pairs and links of an env are split over chunks so that the GPU cores are kept busy whatever the env count,
-    # as in func_narrowphase_contact0, the first chunk clearing the contacts of the env
-    n_chunks = qd.max((collider_config.gpu_cores + _B - 1) // _B, 1)
+    # The pairs and links of an env are shared out over splits so that the GPU cores are kept busy whatever the env
+    # count, as in func_narrowphase_contact_0, the first split clearing the contacts of the env
+    n_splits = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b_chunk in range(_B * n_chunks):
-        i_b = i_b_chunk // n_chunks
-        i_chunk = i_b_chunk % n_chunks
-        if i_chunk == 0:
-            func_collider_clear_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
+    for i_b, i_split in qd.ndrange(B, n_splits):
+        if i_split == 0:
+            func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
         if qd.static(not rigid_config.enable_mujoco_compatibility):
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
-            for i_pair_ in range(i_chunk * n_pairs // n_chunks, (i_chunk + 1) * n_pairs // n_chunks):
-                i_ga = collider_state.broad_collision_pairs[i_pair_, i_b][0]
-                i_gb = collider_state.broad_collision_pairs[i_pair_, i_b][1]
+            for i_pair_ in range(i_split * n_pairs // n_splits, (i_split + 1) * n_pairs // n_splits):
+                i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
+                i_gb = collider_state.broad_pairs_idx[i_pair_, i_b][1]
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
-                    i_pair = collider_info.collision_pair_idx[i_ga, i_gb]
+                    i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
                     collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
 
         # The box of a link is the box of the link frame moved with the link, which bounds its geoms since their pose
         # in the link is fixed. A link carrying no geom in an environment gets an empty box, which overlaps nothing.
-        for i_l in range(i_chunk * n_links // n_chunks, (i_chunk + 1) * n_links // n_chunks):
+        for i_l in range(i_split * n_links // n_splits, (i_split + 1) * n_links // n_splits):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            lower = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
-            upper = qd.Vector([-qd.math.inf, -qd.math.inf, -qd.math.inf], dt=gs.qd_float)
+            aabb_min = qd.Vector([qd.math.inf, qd.math.inf, qd.math.inf], dt=gs.qd_float)
+            aabb_max = qd.Vector([-qd.math.inf, -qd.math.inf, -qd.math.inf], dt=gs.qd_float)
             if dyn_info.links.geom_start[I_l] < dyn_info.links.geom_end[I_l]:
                 # The bounding box of a rotated box spans its moved center plus or minus its half sizes rotated by |R|
                 l_quat = dyn_state.links.quat[i_l, i_b]
-                aabb_center = 0.5 * (collider_info.links_init_aabb_max[i_l] + collider_info.links_init_aabb_min[i_l])
-                aabb_half_size = 0.5 * (collider_info.links_init_aabb_max[i_l] - collider_info.links_init_aabb_min[i_l])
-                center = gu.qd_transform_by_trans_quat(aabb_center, dyn_state.links.pos[i_l, i_b], l_quat)
-                half_size = qd.abs(gu.qd_quat_to_R(l_quat, rigid_info.EPS[None])) @ aabb_half_size
-                lower = center - half_size
-                upper = center + half_size
-            collider_state.links_aabb_min[i_l, i_b] = lower
-            collider_state.links_aabb_max[i_l, i_b] = upper
+                aabb0_center = 0.5 * (collider_info.links_aabb0_max[i_l] + collider_info.links_aabb0_min[i_l])
+                aabb0_half_size = 0.5 * (collider_info.links_aabb0_max[i_l] - collider_info.links_aabb0_min[i_l])
+                center = gu.qd_transform_by_trans_quat(aabb0_center, dyn_state.links.pos[i_l, i_b], l_quat)
+                half_size = qd.abs(gu.qd_quat_to_R(l_quat, rigid_info.EPS[None])) @ aabb0_half_size
+                aabb_min = center - half_size
+                aabb_max = center + half_size
+            collider_state.links_aabb_min[i_l, i_b] = aabb_min
+            collider_state.links_aabb_max[i_l, i_b] = aabb_max
 
 
 @qd.func
@@ -145,7 +143,7 @@ def func_add_broad_link_pair(
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
 ):
-    """Record a link pair as a candidate of an environment when it is valid and the boxes of its links overlap."""
+    """Record a link pair as a broad link pair of an environment when it is valid and the boxes of its links overlap."""
     i_lp = collider_info.link_pair_idx[i_la, i_lb]
     if i_lp != -1:
         is_link_aabbs_overlapping = not (
@@ -153,12 +151,12 @@ def func_add_broad_link_pair(
             or (collider_state.links_aabb_min[i_la, i_b] >= collider_state.links_aabb_max[i_lb, i_b]).any()
         )
         if is_link_aabbs_overlapping:
-            if func_check_links_collision_valid(
+            if func_is_link_pair_collidable(
                 i_la, i_lb, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
             ):
                 # The list holds every valid link pair, so it cannot overflow
                 i_lp_ = qd.atomic_add(collider_state.n_broad_link_pairs[i_b], 1)
-                collider_state.broad_link_pairs[i_lp_, i_b] = i_lp
+                collider_state.broad_link_pairs_idx[i_lp_, i_b] = i_lp
 
 
 @qd.func
@@ -175,54 +173,54 @@ def _func_broad_phase_links_sap(
 
     The link boxes are kept sorted from one call to the next, so the insertion sort runs in near linear time.
     """
-    n_links, _B = collider_state.active_buffer.shape
+    n_links, B = collider_state.active_links_idx.shape
 
     qd.loop_config(name="sweep_links", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(_B):
+    for i_b in range(B):
         # See func_collision_clear
         collider_state.n_broad_pairs[i_b] = 0
-        if collider_state.first_time[i_b]:
+        if collider_state.is_first_time[i_b]:
             for i_l in range(n_links):
-                collider_state.sort_buffer.i_l[2 * i_l, i_b] = i_l
+                collider_state.sort_buffer.link_idx[2 * i_l, i_b] = i_l
                 collider_state.sort_buffer.is_max[2 * i_l, i_b] = False
-                collider_state.sort_buffer.i_l[2 * i_l + 1, i_b] = i_l
+                collider_state.sort_buffer.link_idx[2 * i_l + 1, i_b] = i_l
                 collider_state.sort_buffer.is_max[2 * i_l + 1, i_b] = True
-            collider_state.first_time[i_b] = False
+            collider_state.is_first_time[i_b] = False
 
-        for i in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i, i_b]
-            if collider_state.sort_buffer.is_max[i, i_b]:
-                collider_state.sort_buffer.value[i, i_b] = collider_state.links_aabb_max[i_l, i_b][0]
+        for i_l_ in range(2 * n_links):
+            i_l = collider_state.sort_buffer.link_idx[i_l_, i_b]
+            if collider_state.sort_buffer.is_max[i_l_, i_b]:
+                collider_state.sort_buffer.value[i_l_, i_b] = collider_state.links_aabb_max[i_l, i_b][0]
             else:
-                collider_state.sort_buffer.value[i, i_b] = collider_state.links_aabb_min[i_l, i_b][0]
+                collider_state.sort_buffer.value[i_l_, i_b] = collider_state.links_aabb_min[i_l, i_b][0]
 
         # Insertion sort, whose complexity is near linear on the nearly sorted boxes of the last call
-        for i in range(1, 2 * n_links):
-            key_value = collider_state.sort_buffer.value[i, i_b]
-            key_is_max = collider_state.sort_buffer.is_max[i, i_b]
-            key_i_l = collider_state.sort_buffer.i_l[i, i_b]
-            j = i
-            for k in range(i):
-                if key_value >= collider_state.sort_buffer.value[i - 1 - k, i_b]:
+        for i_l_ in range(1, 2 * n_links):
+            key_value = collider_state.sort_buffer.value[i_l_, i_b]
+            is_key_max = collider_state.sort_buffer.is_max[i_l_, i_b]
+            i_l_key = collider_state.sort_buffer.link_idx[i_l_, i_b]
+            j_l_ = i_l_
+            for _ in range(i_l_):
+                if key_value >= collider_state.sort_buffer.value[j_l_ - 1, i_b]:
                     break
-                collider_state.sort_buffer.value[i - k, i_b] = collider_state.sort_buffer.value[i - 1 - k, i_b]
-                collider_state.sort_buffer.is_max[i - k, i_b] = collider_state.sort_buffer.is_max[i - 1 - k, i_b]
-                collider_state.sort_buffer.i_l[i - k, i_b] = collider_state.sort_buffer.i_l[i - 1 - k, i_b]
-                j = i - 1 - k
-            collider_state.sort_buffer.value[j, i_b] = key_value
-            collider_state.sort_buffer.is_max[j, i_b] = key_is_max
-            collider_state.sort_buffer.i_l[j, i_b] = key_i_l
+                collider_state.sort_buffer.value[j_l_, i_b] = collider_state.sort_buffer.value[j_l_ - 1, i_b]
+                collider_state.sort_buffer.is_max[j_l_, i_b] = collider_state.sort_buffer.is_max[j_l_ - 1, i_b]
+                collider_state.sort_buffer.link_idx[j_l_, i_b] = collider_state.sort_buffer.link_idx[j_l_ - 1, i_b]
+                j_l_ = j_l_ - 1
+            collider_state.sort_buffer.value[j_l_, i_b] = key_value
+            collider_state.sort_buffer.is_max[j_l_, i_b] = is_key_max
+            collider_state.sort_buffer.link_idx[j_l_, i_b] = i_l_key
 
         # Sweep the sorted boxes, an opening box being tested against every box still open
         n_active = 0
-        for i in range(2 * n_links):
-            i_l = collider_state.sort_buffer.i_l[i, i_b]
-            if not collider_state.sort_buffer.is_max[i, i_b]:
-                for j in range(n_active):
-                    i_l_active = collider_state.active_buffer[j, i_b]
+        for i_l_ in range(2 * n_links):
+            i_l = collider_state.sort_buffer.link_idx[i_l_, i_b]
+            if not collider_state.sort_buffer.is_max[i_l_, i_b]:
+                for j_l_ in range(n_active):
+                    j_l = collider_state.active_links_idx[j_l_, i_b]
                     func_add_broad_link_pair(
                         i_l,
-                        i_l_active,
+                        j_l,
                         i_b,
                         dyn_state,
                         collider_state,
@@ -232,15 +230,15 @@ def _func_broad_phase_links_sap(
                         collider_info,
                         rigid_config,
                     )
-                collider_state.active_buffer[n_active, i_b] = i_l
+                collider_state.active_links_idx[n_active, i_b] = i_l
                 n_active = n_active + 1
             else:
                 # The empty box of a link carrying no geom closes before it opens, so it is never found open
                 is_removed = False
-                for j in range(n_active):
+                for j_l_ in range(n_active):
                     if is_removed:
-                        collider_state.active_buffer[j - 1, i_b] = collider_state.active_buffer[j, i_b]
-                    elif collider_state.active_buffer[j, i_b] == i_l:
+                        collider_state.active_links_idx[j_l_ - 1, i_b] = collider_state.active_links_idx[j_l_, i_b]
+                    elif collider_state.active_links_idx[j_l_, i_b] == i_l:
                         is_removed = True
                 if is_removed:
                     n_active = n_active - 1
@@ -257,15 +255,15 @@ def _func_broad_phase_links_all_vs_all(
     rigid_config: qd.template(),
 ):
     """Find the link pairs of every environment whose boxes overlap by testing every valid link pair in parallel."""
-    _B = collider_state.n_contacts.shape[0]
+    B = collider_state.n_contacts.shape[0]
     n_valid_link_pairs = collider_info.n_valid_link_pairs[None]
 
     qd.loop_config(name="traverse_valid_links", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_lp, i_b in qd.ndrange(n_valid_link_pairs, _B, axes=qd.static(eoa(dyn_state.geoms.pos))):
-        # See func_collision_clear. No geom pair is ever a candidate when no link pair is valid.
+    for i_lp, i_b in qd.ndrange(n_valid_link_pairs, B, axes=qd.static(eoa(dyn_state.geoms.pos))):
+        # See func_collision_clear. No geom pair is ever a broad pair when no link pair is valid.
         if i_lp == 0:
             collider_state.n_broad_pairs[i_b] = 0
-        link_pair = collider_info.valid_link_pairs[i_lp]
+        link_pair = collider_info.valid_link_pairs_idx[i_lp]
         func_add_broad_link_pair(
             link_pair[0],
             link_pair[1],
@@ -290,42 +288,40 @@ def func_broad_phase_geoms(
     rigid_config: qd.template(),
     errno: qd.Tensor,
 ):
-    """Find the geom pairs whose boxes overlap under the candidate link pairs of every environment.
+    """Find the geom pairs whose boxes overlap under the broad link pairs of every environment.
 
-    Each geom of the outer link of a candidate pair, the link holding the most geoms, is tested against the box of the
+    Each geom of the outer link of a broad link pair, the link holding the most geoms, is tested against the box of the
     inner link first, then against each geom of the inner link, so the work spreads over the geoms of the larger link.
     """
     qd.loop_config(name="traverse_link_pairs_geoms", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_g, i_b in qd.ndrange(
-        *dyn_state.geoms.aabb_min.shape, axes=qd.static(eoa(collider_state.broad_collision_pairs))
-    ):
+    for i_g, i_b in qd.ndrange(*dyn_state.geoms.aabb_min.shape, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         i_l = dyn_info.geoms.link_idx[i_g]
         for i_lp_ in range(collider_state.n_broad_link_pairs[i_b]):
-            i_lp = collider_state.broad_link_pairs[i_lp_, i_b]
-            link_pair = collider_info.valid_link_pairs[i_lp]
+            i_lp = collider_state.broad_link_pairs_idx[i_lp_, i_b]
+            link_pair = collider_info.valid_link_pairs_idx[i_lp]
             if link_pair[0] == i_l:
-                i_l_inner = link_pair[1]
+                j_l = link_pair[1]
                 is_overlapping_inner = not (
-                    (dyn_state.geoms.aabb_max[i_g, i_b] <= collider_state.links_aabb_min[i_l_inner, i_b]).any()
-                    or (dyn_state.geoms.aabb_min[i_g, i_b] >= collider_state.links_aabb_max[i_l_inner, i_b]).any()
+                    (dyn_state.geoms.aabb_max[i_g, i_b] <= collider_state.links_aabb_min[j_l, i_b]).any()
+                    or (dyn_state.geoms.aabb_min[i_g, i_b] >= collider_state.links_aabb_max[j_l, i_b]).any()
                 )
                 if is_overlapping_inner:
-                    I_l_inner = [i_l_inner, i_b] if qd.static(rigid_config.batch_links_info) else i_l_inner
-                    for i_g_inner in range(dyn_info.links.geom_start[I_l_inner], dyn_info.links.geom_end[I_l_inner]):
-                        i_ga = qd.min(i_g, i_g_inner)
-                        i_gb = qd.max(i_g, i_g_inner)
-                        if collider_info.collision_pair_idx[i_ga, i_gb] != -1:
+                    J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+                    for j_g in range(dyn_info.links.geom_start[J_l], dyn_info.links.geom_end[J_l]):
+                        i_ga = qd.min(i_g, j_g)
+                        i_gb = qd.max(i_g, j_g)
+                        if collider_info.geom_pair_idx[i_ga, i_gb] != -1:
                             # A pair is stored by increasing geom type, then by index, the order every narrow phase
                             # detection reads it in
                             if dyn_info.geoms.type[i_ga] > dyn_info.geoms.type[i_gb]:
                                 i_ga, i_gb = i_gb, i_ga
                             if func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
-                                n_broad = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
-                                if n_broad < collider_info.max_collision_pairs_broad[None]:
-                                    collider_state.broad_collision_pairs[n_broad, i_b][0] = i_ga
-                                    collider_state.broad_collision_pairs[n_broad, i_b][1] = i_gb
+                                i_pair_ = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
+                                if i_pair_ < collider_info.max_broad_pairs[None]:
+                                    collider_state.broad_pairs_idx[i_pair_, i_b][0] = i_ga
+                                    collider_state.broad_pairs_idx[i_pair_, i_b][1] = i_gb
                                 else:
-                                    errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_CANDIDATE_CONTACTS
+                                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_BROAD_PAIRS
 
 
 @qd.func

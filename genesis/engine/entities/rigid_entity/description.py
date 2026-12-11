@@ -1276,43 +1276,43 @@ class KinematicEntityDescription(EntityDescription):
         links = self.links
         variants = self.variants
         links_alignment_inv = {}
-        for i_root, root in enumerate(links):
-            if root.parent_idx != -1 or not root.is_aligned:
+        for i_rl, root_link in enumerate(links):
+            if root_link.parent_idx != -1 or not root_link.is_aligned:
                 continue
 
             # Gather the fixed subtree (root + transitive n_dofs == 0 descendants); links are in build order so a
             # parent is always visited before its children. A DOF-bearing descendant makes the root an articulated
             # chain rather than a single rigid body: its joint-space mass is not diagonal and the frames of its moving
             # children are not re-expressed here, so such roots are skipped.
-            subtree = [i_root]
+            subtree_links_idx = [i_rl]
             is_articulated = False
             for i_l, l_desc in enumerate(links):
-                if i_l == i_root or l_desc.parent_idx not in subtree:
+                if i_l == i_rl or l_desc.parent_idx not in subtree_links_idx:
                     continue
                 if any(j_desc.n_dofs for j_desc in l_desc.joints):
                     is_articulated = True
                     break
-                subtree.append(i_l)
+                subtree_links_idx.append(i_l)
             if is_articulated:
-                root.is_aligned = False
+                root_link.is_aligned = False
                 continue
 
             # Each variant anchors on its own resolved inertia and geoms, which kinematic and rigid entities both
             # have. The anchor composes the fixed subtree's inertia and moves the body frame to its center of mass
             # and principal axes. It re-expresses the variant geoms, so the geometry keeps its world pose, and folds
             # into the variant offset and init_qpos.
-            for i_v in range(len(resolution.links_inertial_info[i_root])):
-                variant_links = links if i_v == 0 else variants[i_v].links
-                pose_in_root = {i_root: (gu.zero_pos(), gu.identity_quat())}
-                for i_l in subtree[1:]:
+            for i_variant in range(len(resolution.links_inertial_info[i_rl])):
+                variant_links = links if i_variant == 0 else variants[i_variant].links
+                pose_in_root = {i_rl: (gu.zero_pos(), gu.identity_quat())}
+                for i_l in subtree_links_idx[1:]:
                     pose_in_root[i_l] = gu.transform_pos_quat_by_trans_quat(
                         variant_links[i_l].pos, variant_links[i_l].quat, *pose_in_root[links[i_l].parent_idx]
                     )
 
                 inertial_info = []
                 explicit_mass_flags = set()
-                for i_l in subtree:
-                    props, is_mass_explicit, _, _ = resolution.links_inertial_info[i_l][i_v]
+                for i_l in subtree_links_idx:
+                    props, is_mass_explicit, _, _ = resolution.links_inertial_info[i_l][i_variant]
                     # The stash holds the unit-density estimate, so a mass however small is a body of the composite, and
                     # only a link without geometry or authored mass is left out.
                     if props.mass <= 0.0:
@@ -1333,72 +1333,78 @@ class KinematicEntityDescription(EntityDescription):
                 # all-or-none and raise otherwise.
                 if None in explicit_mass_flags:
                     gs.raise_exception(
-                        f"Link '{root.name}': a link of its aligned free body mixes geoms with and without an "
+                        f"Link '{root_link.name}': a link of its aligned free body mixes geoms with and without an "
                         "authored density. Author a density on all of its geoms or none of them."
                     )
                 if len(explicit_mass_flags) > 1:
                     gs.raise_exception(
-                        f"Link '{root.name}': its aligned free body mixes explicit (mass or authored per-geom "
+                        f"Link '{root_link.name}': its aligned free body mixes explicit (mass or authored per-geom "
                         "densities) and geometry-estimated link masses. Specify the mass or density of all of its "
                         "links or none of them."
                     )
                 # A body without inertia gets no anchor and keeps its frame, like the articulated body above. The solver
-                # and the setters then read it as unaligned (see 'func_midpoint_is_aligned' and '_init_tree_fields').
+                # and the setters then read it as unaligned (see 'func_is_midpoint_aligned' and '_init_tree_fields').
                 if not inertial_info:
-                    root.is_aligned = False
+                    root_link.is_aligned = False
                     continue
                 mass_total, com_root, inertia_root = compose_inertial_properties(inertial_info)
                 if mass_total <= 0.0:
-                    root.is_aligned = False
+                    root_link.is_aligned = False
                     continue
                 principal_quat = gu.R_to_quat(uu.principal_axes_rot(inertia_root))
 
                 # Re-express the variant's visual geoms across the subtree so the body frame can move to (com_root,
                 # principal axes) while the world geometry stays fixed. The anchoring is undone by a transform
                 # conjugated into each link frame of the variant.
-                for i_l in subtree:
+                for i_l in subtree_links_idx:
                     link_pos, link_quat = pose_in_root[i_l]
-                    pos, quat = gu.inv_transform_pos_quat_by_trans_quat(link_pos, link_quat, com_root, principal_quat)
-                    pos, quat = gu.inv_transform_pos_quat_by_trans_quat(pos, quat, link_pos, link_quat)
-                    links_alignment_inv[(i_v, i_l)] = (pos, quat)
+                    anchor_pos, anchor_quat = gu.inv_transform_pos_quat_by_trans_quat(
+                        link_pos, link_quat, com_root, principal_quat
+                    )
+                    alignment_inv = gu.inv_transform_pos_quat_by_trans_quat(
+                        anchor_pos, anchor_quat, link_pos, link_quat
+                    )
+                    links_alignment_inv[(i_variant, i_l)] = alignment_inv
                     for geom in variant_links[i_l].vgeoms:
-                        geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, pos, quat)
+                        geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, *alignment_inv)
 
                 # Fold the anchoring into the offset (relative getters keep reporting the authored frame) and the root
                 # free-joint init_qpos (the body frame moves to old_pose o (com_root, principal), keeping the
                 # re-expressed geoms in world).
                 if variants:
-                    off_pos, off_quat = variants[i_v].offset_pos, variants[i_v].offset_quat
-                    variants[i_v].offset_pos = gu.transform_by_trans_quat(com_root, off_pos, off_quat)
-                    variants[i_v].offset_quat = gu.transform_quat_by_quat(principal_quat, off_quat)
+                    off_pos, off_quat = variants[i_variant].offset_pos, variants[i_variant].offset_quat
+                    variants[i_variant].offset_pos = gu.transform_by_trans_quat(com_root, off_pos, off_quat)
+                    variants[i_variant].offset_quat = gu.transform_quat_by_quat(principal_quat, off_quat)
                     # The solver broadcasts '_links_offset_*' (not '_variant_offset_*') when all variants share an
                     # offset, so keep the base link offset in sync with the primary variant's aligned offset.
-                    if i_v == 0:
-                        root.offset_pos = variants[0].offset_pos
-                        root.offset_quat = variants[0].offset_quat
-                    qpos = variants[i_v].init_qpos
+                    if i_variant == 0:
+                        root_link.offset_pos = variants[0].offset_pos
+                        root_link.offset_quat = variants[0].offset_quat
+                    qpos = variants[i_variant].init_qpos
                     new_pos = gu.transform_by_trans_quat(com_root, qpos[:3], qpos[3:7])
                     new_quat = gu.transform_quat_by_quat(principal_quat, qpos[3:7])
                     qpos[:3], qpos[3:7] = new_pos, new_quat
                 else:
-                    root.offset_pos = gu.transform_by_trans_quat(com_root, root.offset_pos, root.offset_quat)
-                    root.offset_quat = gu.transform_quat_by_quat(principal_quat, root.offset_quat)
-                    for j_desc in root.joints:
+                    root_link.offset_pos = gu.transform_by_trans_quat(
+                        com_root, root_link.offset_pos, root_link.offset_quat
+                    )
+                    root_link.offset_quat = gu.transform_quat_by_quat(principal_quat, root_link.offset_quat)
+                    for j_desc in root_link.joints:
                         if j_desc.type == gs.JOINT_TYPE.FREE:
                             init_qpos = j_desc.init_qpos
                             new_pos = gu.transform_by_trans_quat(com_root, init_qpos[:3], init_qpos[3:7])
                             new_quat = gu.transform_quat_by_quat(principal_quat, init_qpos[3:7])
                             j_desc.init_qpos = np.concatenate([new_pos, new_quat])
-                    root.pos = gu.transform_by_trans_quat(com_root, root.pos, root.quat)
-                    root.quat = gu.transform_quat_by_quat(principal_quat, root.quat)
+                    root_link.pos = gu.transform_by_trans_quat(com_root, root_link.pos, root_link.quat)
+                    root_link.quat = gu.transform_quat_by_quat(principal_quat, root_link.quat)
 
             # Densities set on links or geoms may move the center of mass off the anchor, so the body is unaligned
-            if any(info.has_set_density for i_l in subtree for info in resolution.links_inertial_info[i_l]):
-                root.is_aligned = False
+            if any(info.has_set_density for i_l in subtree_links_idx for info in resolution.links_inertial_info[i_l]):
+                root_link.is_aligned = False
                 gs.logger.warning(
-                    f"A density set on links or geoms of the body of link '{root.name}' may move its center of mass "
-                    "off its frame. The body is simulated unaligned, its frame staying where 'align' puts it from the "
-                    "densities of the asset."
+                    f"A density set on links or geoms of the body of link '{root_link.name}' may move its center of "
+                    "mass off its frame. The body is simulated unaligned, its frame staying where 'align' puts it from "
+                    "the densities of the asset."
                 )
 
         # Only the estimates and the anchors need the inertial info. The alignment now lives in the persistent
@@ -1607,10 +1613,10 @@ class KinematicEntityDescription(EntityDescription):
         if is_mass_given:
             is_mass_explicit = True
         else:
-            geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
-            if geoms_with_density == 0:
+            n_geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
+            if n_geoms_with_density == 0:
                 is_mass_explicit = False
-            elif geoms_with_density == len(cg_infos):
+            elif n_geoms_with_density == len(cg_infos):
                 is_mass_explicit = True
             else:
                 is_mass_explicit = None
@@ -1665,11 +1671,11 @@ class KinematicEntityDescription(EntityDescription):
             # Auto: True for basic rigid objects (root with free joint only, no articulated descendants). A link
             # mixing geoms with and without an authored density (see 'LinkInertialInfo.is_mass_explicit') quietly
             # declines auto-alignment; asking for it with an explicit align=True raises at build instead.
-            geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
+            n_geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
             is_aligned = (
                 not bool(l_info["is_robot"])
                 and all(j_info["type"] == gs.JOINT_TYPE.FREE for j_info in j_infos)
-                and geoms_with_density in (0, len(cg_infos))
+                and n_geoms_with_density in (0, len(cg_infos))
             )
 
         # A free body opting into alignment (or any primitive, which is inherently principal-axis and COM-centered) has
@@ -1755,8 +1761,8 @@ class RigidEntityDescription(KinematicEntityDescription):
         # anchored frame. Getters and wrenches read the inertial frame as 'link_COM', and the inverse weight derives
         # from it. The solver composes the body from its links each step, so the composite is diagonal there, see
         # '_init_tree_fields'.
-        for (i_v, i_l), alignment_inv in links_alignment_inv.items():
-            link_desc = (self.links if i_v == 0 else self.variants[i_v].links)[i_l]
+        for (i_variant, i_l), alignment_inv in links_alignment_inv.items():
+            link_desc = (self.links if i_variant == 0 else self.variants[i_variant].links)[i_l]
             for geom in link_desc.geoms:
                 geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, *alignment_inv)
             link_desc.inertial_pos, link_desc.inertial_quat = gu.transform_pos_quat_by_trans_quat(
@@ -1764,23 +1770,24 @@ class RigidEntityDescription(KinematicEntityDescription):
             )
 
         # The anchors and the relative orientation of a connect or a weld are stated in the authored frames of its
-        # links, which the anchoring moves (see 'func_equality_links' for the data layout).
+        # links, which the anchoring moves (see 'func_equality_link_rows' for the data layout).
         transform_identity = (gu.zero_pos(), gu.identity_quat())
         links_idx = {link_desc.name: i_l for i_l, link_desc in enumerate(self.links)}
         for eq_desc in self.equalities:
             if eq_desc.type == EQUALITY_TYPE.JOINT:
                 continue
-            (pos1, quat1), (pos2, quat2) = [
+            alignment1_inv, alignment2_inv = [
                 links_alignment_inv.get((0, links_idx.get(name)), transform_identity) for name in eq_desc.objs_name
             ]
             data = eq_desc.data
             if eq_desc.type == EQUALITY_TYPE.CONNECT:
-                data[:3] = gu.transform_by_trans_quat(data[:3], pos1, quat1)
-                data[3:6] = gu.transform_by_trans_quat(data[3:6], pos2, quat2)
+                data[:3] = gu.transform_by_trans_quat(data[:3], *alignment1_inv)
+                data[3:6] = gu.transform_by_trans_quat(data[3:6], *alignment2_inv)
             else:
-                data[:3] = gu.transform_by_trans_quat(data[:3], pos2, quat2)
-                data[3:6] = gu.transform_by_trans_quat(data[3:6], pos1, quat1)
-                data[6:10] = gu.transform_quat_by_quat(gu.transform_quat_by_quat(gu.inv_quat(quat2), data[6:10]), quat1)
+                data[:3] = gu.transform_by_trans_quat(data[:3], *alignment2_inv)
+                data[3:6] = gu.transform_by_trans_quat(data[3:6], *alignment1_inv)
+                quat_rel = gu.transform_quat_by_quat(gu.inv_quat(alignment2_inv[1]), data[6:10])
+                data[6:10] = gu.transform_quat_by_quat(quat_rel, alignment1_inv[1])
 
     def _resolve_geoms_values(
         self,

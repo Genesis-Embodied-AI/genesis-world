@@ -288,8 +288,11 @@ class RaycasterSensor(
         link_quat = self.link.get_quat(envs_idx, relative=False)[..., None, :]
         if self._options.return_points:
             points = data.points.reshape((*link_pos.shape[:-2], -1, 3))
-            if not self._options.return_world_frame:
-                points = transform_by_trans_quat(pos=points + self.ray_starts, trans=link_pos, quat=link_quat)
+            hit_points = (
+                points
+                if self._options.return_world_frame
+                else transform_by_trans_quat(pos=points + self.ray_starts, trans=link_pos, quat=link_quat)
+            )
         else:
             # Reconstruct the local-frame hit points as distance * unit ray_dir. Missed rays carry exactly
             # no_hit_value as distance (which may lie below max_range, so an ordering test cannot discriminate) and
@@ -298,8 +301,8 @@ class RaycasterSensor(
             hit_points_local = torch.where(
                 distances != self._options.no_hit_value, distances * normalize(self.ray_dirs), 0.0
             )
-            points = transform_by_trans_quat(pos=hit_points_local + self.ray_starts, trans=link_pos, quat=link_quat)
+            hit_points = transform_by_trans_quat(pos=hit_points_local + self.ray_starts, trans=link_pos, quat=link_quat)
         starts_pos, hits_pos = markers[0].pos, markers[1].pos
         starts_pos[envs_idx] = transform_by_trans_quat(self.ray_starts, link_pos, link_quat)
-        hits_pos[envs_idx] = points
+        hits_pos[envs_idx] = hit_points
         return markers

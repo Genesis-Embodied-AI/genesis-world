@@ -635,12 +635,12 @@ def _collapse_safe(
             tri[0] = verts[a]
             tri[1] = verts[b_]
             tri[2] = verts[c]
-            normal_before = np.empty(3, dtype=verts.dtype)
+            normal = np.empty(3, dtype=verts.dtype)
             edge1 = tri[1] - tri[0]
             edge2 = tri[2] - tri[0]
-            normal_before[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
-            normal_before[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
-            normal_before[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
+            normal[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
+            normal[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
+            normal[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
             if a == replaced:
                 tri[0] = target
             if b_ == replaced:
@@ -649,11 +649,11 @@ def _collapse_safe(
                 tri[2] = target
             edge1 = tri[1] - tri[0]
             edge2 = tri[2] - tri[0]
-            normal_after = np.empty(3, dtype=verts.dtype)
-            normal_after[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
-            normal_after[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
-            normal_after[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
-            if normal_before @ normal_after <= 0.0:
+            normal_collapsed = np.empty(3, dtype=verts.dtype)
+            normal_collapsed[0] = edge1[1] * edge2[2] - edge1[2] * edge2[1]
+            normal_collapsed[1] = edge1[2] * edge2[0] - edge1[0] * edge2[2]
+            normal_collapsed[2] = edge1[0] * edge2[1] - edge1[1] * edge2[0]
+            if normal @ normal_collapsed <= 0.0:
                 return False
     return True
 

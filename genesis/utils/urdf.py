@@ -641,9 +641,9 @@ def compose_inertial_properties(mass1, com1, inertia1, mass2, com2, inertia2):
     combined_mass = mass1 + mass2
     # Two massless bodies have no center of mass, the one of the first body standing for it
     combined_com = (mass1 * com1 + mass2 * com2) / combined_mass if combined_mass > 0.0 else com1
-    inertia1_new = translate_inertia(inertia1, mass1, combined_com - com1)
-    inertia2_new = translate_inertia(inertia2, mass2, combined_com - com2)
-    combined_inertia = inertia1_new + inertia2_new
+    inertia1_translated = translate_inertia(inertia1, mass1, combined_com - com1)
+    inertia2_translated = translate_inertia(inertia2, mass2, combined_com - com2)
+    combined_inertia = inertia1_translated + inertia2_translated
     return combined_mass, combined_com, combined_inertia
 
 

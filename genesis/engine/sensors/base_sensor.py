@@ -728,22 +728,22 @@ def func_sensor_link_pose(i_l: int, i_b: int, links_state: LinksState):
 @qd.func
 def func_sensor_link_motion(i_l: int, i_b: int, links_state: LinksState):
     """Return the spatial velocity and acceleration of the link a sensor is attached to, as the kinematic tree states
-    them at the center of mass of its root: (cd_vel, cd_ang, cacc_lin, cacc_ang, root_COM).
+    them at the center of mass of its root: (cd_vel, cd_ang, cacc_vel, cacc_ang, root_COM).
 
     A sensor attached to no entity (link -1) is at rest in the world frame, every term being zero.
     """
     cd_vel = qd.Vector.zero(gs.qd_float, 3)
     cd_ang = qd.Vector.zero(gs.qd_float, 3)
-    cacc_lin = qd.Vector.zero(gs.qd_float, 3)
+    cacc_vel = qd.Vector.zero(gs.qd_float, 3)
     cacc_ang = qd.Vector.zero(gs.qd_float, 3)
     root_com = qd.Vector.zero(gs.qd_float, 3)
     if i_l >= 0:
         cd_vel = links_state.cd_vel[i_l, i_b]
         cd_ang = links_state.cd_ang[i_l, i_b]
-        cacc_lin = links_state.cacc_lin[i_l, i_b]
+        cacc_vel = links_state.cacc_vel[i_l, i_b]
         cacc_ang = links_state.cacc_ang[i_l, i_b]
         root_com = links_state.root_COM[i_l, i_b]
-    return cd_vel, cd_ang, cacc_lin, cacc_ang, root_com
+    return cd_vel, cd_ang, cacc_vel, cacc_ang, root_com
 
 
 class LinkAttachedSensorMixin:

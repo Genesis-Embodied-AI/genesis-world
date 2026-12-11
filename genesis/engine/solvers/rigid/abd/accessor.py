@@ -21,10 +21,10 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.utils.data import eoa
 
 from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
-from .misc import func_apply_link_external_wrench, func_equality_links, func_wakeup_island
+from .misc import func_apply_link_external_wrench, func_equality_links, func_wake_up_island
 
 
-class ConstraintType(IntEnum):
+class CONSTRAINT_TYPE(IntEnum):
     """Which sol_params table a solver-parameter setter targets."""
 
     GEOM = 0
@@ -50,12 +50,12 @@ def kernel_set_links_pos(
 
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
-            for j in qd.static(range(3)):
-                dyn_state.fixed_roots.pos[i_fr, i_b][j] = pos[i_b_, i_l_, j]
+            for i in qd.static(range(3)):
+                dyn_state.fixed_roots.pos[i_fr, i_b][i] = pos[i_b_, i_l_, i]
         else:
-            q_start = dyn_info.links.q_start[I_l]
-            for j in qd.static(range(3)):
-                rigid_info.qpos[q_start + j, i_b] = pos[i_b_, i_l_, j]
+            i_q_start = dyn_info.links.q_start[I_l]
+            for i in qd.static(range(3)):
+                rigid_info.qpos[i_q_start + i, i_b] = pos[i_b_, i_l_, i]
 
 
 @qd.kernel(fastcache=True)
@@ -79,7 +79,7 @@ def kernel_wake_up_entities_by_links(
         i_b = envs_idx[i_b_]
         i_l = links_idx[i_l_]
         if dyn_state.links.is_hibernated[i_l, i_b]:
-            func_wakeup_island(
+            func_wake_up_island(
                 constraint_state.island.links_island_idx[i_l, i_b],
                 i_b,
                 dyn_state,
@@ -112,26 +112,28 @@ def kernel_wake_up_entities_held_by_links(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         n_contacts_hibernated = collider_state.n_contacts_hibernated[i_b]
-        for i_e in range(n_contacts_hibernated + constraint_state.qd_n_equalities[i_b]):
-            i_la = -1
-            i_lb = -1
-            if i_e < n_contacts_hibernated:
-                i_c = collider_state.contact_sort_idx[i_e, i_b]
-                i_la = collider_state.contact_data.link_a[i_c, i_b]
-                i_lb = collider_state.contact_data.link_b[i_c, i_b]
+        for i_edge in range(n_contacts_hibernated + constraint_state.n_equalities[i_b]):
+            i_l1 = -1
+            i_l2 = -1
+            if i_edge < n_contacts_hibernated:
+                i_c = collider_state.contact_sort_idx[i_edge, i_b]
+                i_l1 = collider_state.contact_data.link_a_idx[i_c, i_b]
+                i_l2 = collider_state.contact_data.link_b_idx[i_c, i_b]
             else:
-                i_la, i_lb = func_equality_links(i_e - n_contacts_hibernated, i_b, n_links, dyn_info, rigid_config)
+                i_l1, i_l2 = func_equality_links(i_edge - n_contacts_hibernated, i_b, n_links, dyn_info, rigid_config)
             for i_l_ in range(links_idx.shape[0]):
                 i_l = links_idx[i_l_]
-                i_sleeper = -1
-                if i_la == i_l:
-                    i_sleeper = i_lb
-                elif i_lb == i_l:
-                    i_sleeper = i_la
-                if i_sleeper >= 0:
-                    if dyn_state.links.is_hibernated[i_sleeper, i_b]:
-                        i_is = constraint_state.island.links_island_idx[i_sleeper, i_b]
-                        func_wakeup_island(i_is, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                i_l_sleeper = -1
+                if i_l1 == i_l:
+                    i_l_sleeper = i_l2
+                elif i_l2 == i_l:
+                    i_l_sleeper = i_l1
+                if i_l_sleeper >= 0:
+                    if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
+                        i_island = constraint_state.island.links_island_idx[i_l_sleeper, i_b]
+                        func_wake_up_island(
+                            i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
+                        )
 
 
 @qd.kernel(fastcache=True)
@@ -144,7 +146,7 @@ def kernel_wake_up_entities_by_dofs(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake up the component-island owning each specified DOF, so writing a sleeping body's position or velocity
+    """Wake up the component-island owning each specified DOF, so writing a sleeping link's position or velocity
     revives it (and clears its daisy chain) rather than being silently dropped. The by-DOF analogue of
     kernel_wake_up_entities_by_links, used by the DOF-level state setters."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
@@ -155,7 +157,7 @@ def kernel_wake_up_entities_by_dofs(
         i_d = dofs_idx[i_d_]
 
         if dyn_state.dofs.is_hibernated[i_d, i_b]:
-            func_wakeup_island(
+            func_wake_up_island(
                 constraint_state.island.dofs_island_idx[i_d, i_b],
                 i_b,
                 dyn_state,
@@ -189,7 +191,7 @@ def kernel_wake_up_entities_by_qs(
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
                 if dyn_state.links.is_hibernated[i_l, i_b]:
-                    func_wakeup_island(
+                    func_wake_up_island(
                         constraint_state.island.links_island_idx[i_l, i_b],
                         i_b,
                         dyn_state,
@@ -218,12 +220,12 @@ def kernel_set_links_quat(
 
         i_fr = dyn_info.links.fixed_root_idx[I_l]
         if i_fr != -1:
-            for j in qd.static(range(4)):
-                dyn_state.fixed_roots.quat[i_fr, i_b][j] = quat[i_b_, i_l_, j]
+            for i in qd.static(range(4)):
+                dyn_state.fixed_roots.quat[i_fr, i_b][i] = quat[i_b_, i_l_, i]
         else:
-            q_start = dyn_info.links.q_start[I_l]
-            for j in qd.static(range(4)):
-                rigid_info.qpos[q_start + j + 3, i_b] = quat[i_b_, i_l_, j]
+            i_q_start = dyn_info.links.q_start[I_l]
+            for i in qd.static(range(4)):
+                rigid_info.qpos[i_q_start + i + 3, i_b] = quat[i_b_, i_l_, i]
 
 
 @qd.func
@@ -233,19 +235,19 @@ def func_set_link_mass(
     inertial_mass: float,
     dyn_info: DynInfo,
     rigid_config: qd.template(),
-    is_inertia_scaled: qd.template(),
+    scale_inertia: qd.template(),
 ):
     """Set the mass of one link, scaling its inertia by the same factor if requested."""
     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-    if qd.static(is_inertia_scaled):
+    if qd.static(scale_inertia):
         ratio = inertial_mass / dyn_info.links.inertial_mass[I_l]
-        for j1, j2 in qd.static(qd.ndrange(3, 3)):
-            dyn_info.links.inertial_i[I_l][j1, j2] = dyn_info.links.inertial_i[I_l][j1, j2] * ratio
+        for i, j in qd.static(qd.ndrange(3, 3)):
+            dyn_info.links.inertial_i[I_l][i, j] = dyn_info.links.inertial_i[I_l][i, j] * ratio
     dyn_info.links.inertial_mass[I_l] = inertial_mass
 
 
 @qd.func
-def func_wakeup_links_island(
+def func_wake_up_links_island(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
@@ -263,8 +265,8 @@ def func_wakeup_links_island(
             i_b = envs_idx[i_b_]
             i_l = links_idx[i_l_]
             if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_is = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wakeup_island(i_is, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                i_island = constraint_state.island.links_island_idx[i_l, i_b]
+                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -277,11 +279,11 @@ def kernel_set_links_mass(
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_inertia_scaled: qd.template(),
+    scale_inertia: qd.template(),
 ):
-    # Waking here rather than from a kernel of its own: a setter that reaches a sleeping body is one launch, and the
-    # weighing below reads the tree at its neutral configuration, which the sleeping bodies are not carried to.
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    # Waking here rather than from a kernel of its own: a setter that reaches a sleeping link is one launch, and the
+    # inverse weights below are computed at the neutral configuration, which a sleeping link is not carried to.
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once: scaling what is already there is
     # not idempotent, and a loop over the batch would apply the ratio once per environment.
@@ -290,13 +292,11 @@ def kernel_set_links_mass(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.links.inertial_mass))
         ):
-            func_set_link_mass(
-                links_idx[i_l_], envs_idx[i_b_], mass[i_b_, i_l_], dyn_info, rigid_config, is_inertia_scaled
-            )
+            func_set_link_mass(links_idx[i_l_], envs_idx[i_b_], mass[i_b_, i_l_], dyn_info, rigid_config, scale_inertia)
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_l_ in range(links_idx.shape[0]):
-            func_set_link_mass(links_idx[i_l_], 0, mass[0, i_l_], dyn_info, rigid_config, is_inertia_scaled)
+            func_set_link_mass(links_idx[i_l_], 0, mass[0, i_l_], dyn_info, rigid_config, scale_inertia)
 
     # Each row and its solve are held as in kernel_refresh_invweight_and_meaninertia
     func_refresh_links_invweight_and_meaninertia(
@@ -323,7 +323,7 @@ def kernel_set_links_COM(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -331,13 +331,13 @@ def kernel_set_links_COM(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.links.inertial_pos))
         ):
-            for j in qd.static(range(3)):
-                dyn_info.links.inertial_pos[links_idx[i_l_], envs_idx[i_b_]][j] = com[i_b_, i_l_, j]
+            for i in qd.static(range(3)):
+                dyn_info.links.inertial_pos[links_idx[i_l_], envs_idx[i_b_]][i] = com[i_b_, i_l_, i]
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_l_ in range(links_idx.shape[0]):
-            for j in qd.static(range(3)):
-                dyn_info.links.inertial_pos[links_idx[i_l_]][j] = com[0, i_l_, j]
+            for i in qd.static(range(3)):
+                dyn_info.links.inertial_pos[links_idx[i_l_]][i] = com[0, i_l_, i]
 
     func_refresh_links_invweight_and_meaninertia(
         links_idx,
@@ -363,7 +363,7 @@ def kernel_set_links_inertia(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -371,13 +371,13 @@ def kernel_set_links_inertia(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.links.inertial_i))
         ):
-            for j1, j2 in qd.static(qd.ndrange(3, 3)):
-                dyn_info.links.inertial_i[links_idx[i_l_], envs_idx[i_b_]][j1, j2] = inertia[i_b_, i_l_, j1, j2]
+            for i, j in qd.static(qd.ndrange(3, 3)):
+                dyn_info.links.inertial_i[links_idx[i_l_], envs_idx[i_b_]][i, j] = inertia[i_b_, i_l_, i, j]
     else:
         qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
         for i_l_ in range(links_idx.shape[0]):
-            for j1, j2 in qd.static(qd.ndrange(3, 3)):
-                dyn_info.links.inertial_i[links_idx[i_l_]][j1, j2] = inertia[0, i_l_, j1, j2]
+            for i, j in qd.static(qd.ndrange(3, 3)):
+                dyn_info.links.inertial_i[links_idx[i_l_]][i, j] = inertia[0, i_l_, i, j]
 
     func_refresh_links_invweight_and_meaninertia(
         links_idx,
@@ -425,24 +425,24 @@ def kernel_set_qpos(
 def kernel_set_global_sol_params(sol_params: qd.types.ndarray(), dyn_info: DynInfo, rigid_config: qd.template()):
     n_geoms = dyn_info.geoms.sol_params.shape[0]
     n_joints = dyn_info.joints.sol_params.shape[0]
-    n_equalities = dyn_info.equalities.sol_params.shape[0]
-    _B = dyn_info.equalities.sol_params.shape[1]
+    max_equalities = dyn_info.equalities.sol_params.shape[0]
+    B = dyn_info.equalities.sol_params.shape[1]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_g in range(n_geoms):
-        for j in qd.static(range(7)):
-            dyn_info.geoms.sol_params[i_g][j] = sol_params[j]
+        for i in qd.static(range(7)):
+            dyn_info.geoms.sol_params[i_g][i] = sol_params[i]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_j, i_b in qd.ndrange(n_joints, _B, axes=qd.static(eoa(dyn_info.joints.sol_params))):
+    for i_j, i_b in qd.ndrange(n_joints, B, axes=qd.static(eoa(dyn_info.joints.sol_params))):
         I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
-        for j in qd.static(range(7)):
-            dyn_info.joints.sol_params[I_j][j] = sol_params[j]
+        for i in qd.static(range(7)):
+            dyn_info.joints.sol_params[I_j][i] = sol_params[i]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    for i_eq, i_b in qd.ndrange(n_equalities, _B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
-        for j in qd.static(range(7)):
-            dyn_info.equalities.sol_params[i_eq, i_b][j] = sol_params[j]
+    for i_eq, i_b in qd.ndrange(max_equalities, B, axes=qd.static(eoa(dyn_info.equalities.sol_params))):
+        for i in qd.static(range(7)):
+            dyn_info.equalities.sol_params[i_eq, i_b][i] = sol_params[i]
 
 
 @qd.kernel(fastcache=True)
@@ -454,30 +454,30 @@ def kernel_set_sol_params(
     rigid_config: qd.template(),
     constraint_type: qd.template(),
 ):
-    if qd.static(constraint_type == ConstraintType.GEOM):
+    if qd.static(constraint_type == CONSTRAINT_TYPE.GEOM):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_g_ in range(inputs_idx.shape[0]):
-            for j in qd.static(range(7)):
-                dyn_info.geoms.sol_params[inputs_idx[i_g_]][j] = sol_params[i_g_, j]
-    if qd.static(constraint_type == ConstraintType.JOINT):
+            for i in qd.static(range(7)):
+                dyn_info.geoms.sol_params[inputs_idx[i_g_]][i] = sol_params[i_g_, i]
+    if qd.static(constraint_type == CONSTRAINT_TYPE.JOINT):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         if qd.static(rigid_config.batch_joints_info):
             for i_j_, i_b_ in qd.ndrange(
                 inputs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.joints.sol_params))
             ):
-                for j in qd.static(range(7)):
-                    dyn_info.joints.sol_params[inputs_idx[i_j_], envs_idx[i_b_]][j] = sol_params[i_b_, i_j_, j]
+                for i in qd.static(range(7)):
+                    dyn_info.joints.sol_params[inputs_idx[i_j_], envs_idx[i_b_]][i] = sol_params[i_b_, i_j_, i]
         else:
             for i_j_ in range(inputs_idx.shape[0]):
-                for j in qd.static(range(7)):
-                    dyn_info.joints.sol_params[inputs_idx[i_j_]][j] = sol_params[i_j_, j]
-    if qd.static(constraint_type == ConstraintType.EQUALITY):
+                for i in qd.static(range(7)):
+                    dyn_info.joints.sol_params[inputs_idx[i_j_]][i] = sol_params[i_j_, i]
+    if qd.static(constraint_type == CONSTRAINT_TYPE.EQUALITY):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_eq_, i_b_ in qd.ndrange(
             inputs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_info.equalities.sol_params))
         ):
-            for j in qd.static(range(7)):
-                dyn_info.equalities.sol_params[inputs_idx[i_eq_], envs_idx[i_b_]][j] = sol_params[i_b_, i_eq_, j]
+            for i in qd.static(range(7)):
+                dyn_info.equalities.sol_params[inputs_idx[i_eq_], envs_idx[i_b_]][i] = sol_params[i_b_, i_eq_, i]
 
 
 @qd.kernel(fastcache=True)
@@ -696,7 +696,7 @@ def kernel_set_dofs_zero_velocity(
 
 @qd.kernel(fastcache=True)
 def kernel_set_dofs_position(
-    is_dof_set: qd.types.ndarray(),
+    set_dofs_mask: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     position: qd.types.ndarray(),
     dyn_info: DynInfo,
@@ -716,48 +716,44 @@ def kernel_set_dofs_position(
     ):
         i_b = envs_idx[i_b_]
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-        dof_start = dyn_info.links.dof_start[I_l]
-        dof_end = dyn_info.links.dof_end[I_l]
+        i_d_start = dyn_info.links.dof_start[I_l]
+        i_d_end = dyn_info.links.dof_end[I_l]
         has_dof_set = False
-        for i_d in range(dof_start, dof_end):
-            if is_dof_set[i_d]:
+        for i_d in range(i_d_start, i_d_end):
+            if set_dofs_mask[i_d]:
                 has_dof_set = True
         if has_dof_set:
-            q_start = dyn_info.links.q_start[I_l]
+            i_q_start = dyn_info.links.q_start[I_l]
             i_j = dyn_info.links.joint_start[I_l]
             I_j = [i_j, i_b] if qd.static(rigid_config.batch_joints_info) else i_j
             joint_type = dyn_info.joints.type[I_j]
             if joint_type == gs.JOINT_TYPE.FREE:
                 xyz = qd.Vector(
                     [
-                        position[i_b_, dof_start + 3 + 0],
-                        position[i_b_, dof_start + 3 + 1],
-                        position[i_b_, dof_start + 3 + 2],
+                        position[i_b_, i_d_start + 3 + 0],
+                        position[i_b_, i_d_start + 3 + 1],
+                        position[i_b_, i_d_start + 3 + 2],
                     ],
                     dt=gs.qd_float,
                 )
                 quat = gu.qd_xyz_to_quat(xyz)
-                for j in qd.static(range(3)):
-                    rigid_info.qpos[q_start + j, i_b] = position[i_b_, dof_start + j]
-                for j in qd.static(range(4)):
-                    rigid_info.qpos[q_start + 3 + j, i_b] = quat[j]
+                for i in qd.static(range(3)):
+                    rigid_info.qpos[i_q_start + i, i_b] = position[i_b_, i_d_start + i]
+                for i in qd.static(range(4)):
+                    rigid_info.qpos[i_q_start + 3 + i, i_b] = quat[i]
             elif joint_type == gs.JOINT_TYPE.SPHERICAL:
                 xyz = qd.Vector(
-                    [
-                        position[i_b_, dof_start + 0],
-                        position[i_b_, dof_start + 1],
-                        position[i_b_, dof_start + 2],
-                    ],
+                    [position[i_b_, i_d_start + 0], position[i_b_, i_d_start + 1], position[i_b_, i_d_start + 2]],
                     dt=gs.qd_float,
                 )
                 quat = gu.qd_xyz_to_quat(xyz)
-                for j in qd.static(range(4)):
-                    rigid_info.qpos[q_start + j, i_b] = quat[j]
+                for i in qd.static(range(4)):
+                    rigid_info.qpos[i_q_start + i, i_b] = quat[i]
             else:
                 # (gs.JOINT_TYPE.REVOLUTE, gs.JOINT_TYPE.PRISMATIC)
-                for i_d_ in range(dof_end - dof_start):
-                    i_q = q_start + i_d_
-                    rigid_info.qpos[i_q, i_b] = rigid_info.qpos0[i_q, i_b] + position[i_b_, dof_start + i_d_]
+                for i_d_ in range(i_d_end - i_d_start):
+                    i_q = i_q_start + i_d_
+                    rigid_info.qpos[i_q, i_b] = rigid_info.qpos0[i_q, i_b] + position[i_b_, i_d_start + i_d_]
 
 
 @qd.kernel(fastcache=True)
@@ -838,11 +834,11 @@ def func_link_offset_shift(
     """
     I_l = [i_b, i_l] if qd.static(len(links_offset_pos.shape) == 3) else i_l
     offset_pos = qd.Vector.zero(gs.qd_float, 3)
-    for j in qd.static(range(3)):
-        offset_pos[j] = links_offset_pos[I_l, j]
+    for i in qd.static(range(3)):
+        offset_pos[i] = links_offset_pos[I_l, i]
     offset_quat = qd.Vector.zero(gs.qd_float, 4)
-    for j in qd.static(range(4)):
-        offset_quat[j] = links_offset_quat[I_l, j]
+    for i in qd.static(range(4)):
+        offset_quat[i] = links_offset_quat[I_l, i]
     authored_quat = gu.qd_transform_quat_by_quat(gu.qd_inv_quat(offset_quat), dyn_state.links.quat[i_l, i_b])
     return gu.qd_transform_by_quat(offset_pos, authored_quat)
 
@@ -869,15 +865,15 @@ def kernel_get_links_vel(
 
         # Translate to get the velocity expressed at a different position if necessary link-position
         if qd.static(ref == gs.link_ref_frame.link_COM):
-            vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(dyn_state.links.i_pos[i_l, i_b])
+            vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(dyn_state.links.inertial_pos[i_l, i_b])
         if qd.static(ref == gs.link_ref_frame.link_origin):
             cpos = dyn_state.links.pos[i_l, i_b] - dyn_state.links.root_COM[i_l, i_b]
             if qd.static(is_relative):
                 cpos = cpos - func_link_offset_shift(i_l, i_b, links_offset_pos, links_offset_quat, dyn_state)
             vel = vel + dyn_state.links.cd_ang[i_l, i_b].cross(cpos)
 
-        for j in qd.static(range(3)):
-            tensor[i_b_, i_l_, j] = vel[j]
+        for i in qd.static(range(3)):
+            tensor[i_b_, i_l_, i] = vel[i]
 
 
 @qd.kernel(fastcache=True)
@@ -901,15 +897,15 @@ def kernel_get_links_acc(
         if qd.static(is_relative):
             cpos = cpos - func_link_offset_shift(i_l, i_b, links_offset_pos, links_offset_quat, dyn_state)
         acc_ang = dyn_state.links.cacc_ang[i_l, i_b]
-        acc_lin = dyn_state.links.cacc_lin[i_l, i_b] + acc_ang.cross(cpos)
+        acc_lin = dyn_state.links.cacc_vel[i_l, i_b] + acc_ang.cross(cpos)
 
         # Compute links classical linear acceleration expressed at links origin in world coordinates
-        ang = dyn_state.links.cd_ang[i_l, i_b]
-        vel = dyn_state.links.cd_vel[i_l, i_b] + ang.cross(cpos)
-        acc_classic_lin = acc_lin + ang.cross(vel)
+        cd_ang = dyn_state.links.cd_ang[i_l, i_b]
+        vel = dyn_state.links.cd_vel[i_l, i_b] + cd_ang.cross(cpos)
+        acc_classic_lin = acc_lin + cd_ang.cross(vel)
 
-        for j in qd.static(range(3)):
-            tensor[i_b_, i_l_, j] = acc_classic_lin[j]
+        for i in qd.static(range(3)):
+            tensor[i_b_, i_l_, i] = acc_classic_lin[i]
 
 
 @qd.kernel(fastcache=True)
@@ -938,32 +934,34 @@ def kernel_get_terrain_height(
         local_pos = gu.qd_inv_transform_by_trans_quat(query_pos, link_pos, link_quat)
         hf_x = local_pos[0] / xy_scale
         hf_y = local_pos[1] / xy_scale
-        i_hf_x_end = height_field.shape[0] - 1
-        i_hf_y_end = height_field.shape[1] - 1
+        i_hf_x_last = height_field.shape[0] - 1
+        i_hf_y_last = height_field.shape[1] - 1
 
         is_valid = (
             link_quat[1] * link_quat[1] + link_quat[2] * link_quat[2] <= tilt_sin_half_sq
             and hf_x >= -1.0
-            and hf_x <= i_hf_x_end + 1
+            and hf_x <= i_hf_x_last + 1
             and hf_y >= -1.0
-            and hf_y <= i_hf_y_end + 1
+            and hf_y <= i_hf_y_last + 1
         )
         if is_valid:
-            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_end, gs.qd_float))
-            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_end, gs.qd_float))
-            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_end - 1)
-            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_end - 1)
+            hf_x = qd.math.clamp(hf_x, 0.0, qd.cast(i_hf_x_last, gs.qd_float))
+            hf_y = qd.math.clamp(hf_y, 0.0, qd.cast(i_hf_y_last, gs.qd_float))
+            i_hf_x = qd.min(qd.cast(qd.floor(hf_x), gs.qd_int), i_hf_x_last - 1)
+            i_hf_y = qd.min(qd.cast(qd.floor(hf_y), gs.qd_int), i_hf_y_last - 1)
             frac_x = hf_x - i_hf_x
             frac_y = hf_y - i_hf_y
 
-            h00 = height_field[i_hf_x, i_hf_y]
-            h10 = height_field[i_hf_x + 1, i_hf_y]
-            h01 = height_field[i_hf_x, i_hf_y + 1]
-            h11 = height_field[i_hf_x + 1, i_hf_y + 1]
+            h_00 = height_field[i_hf_x, i_hf_y]
+            h_10 = height_field[i_hf_x + 1, i_hf_y]
+            h_01 = height_field[i_hf_x, i_hf_y + 1]
+            h_11 = height_field[i_hf_x + 1, i_hf_y + 1]
             if frac_x + frac_y <= 1.0:
-                heights[i_b_, i_p] = h00 + frac_x * (h10 - h00) + frac_y * (h01 - h00) + link_pos[2]
+                heights[i_b_, i_p] = h_00 + frac_x * (h_10 - h_00) + frac_y * (h_01 - h_00) + link_pos[2]
             else:
-                heights[i_b_, i_p] = h11 + (1.0 - frac_y) * (h10 - h11) + (1.0 - frac_x) * (h01 - h11) + link_pos[2]
+                heights[i_b_, i_p] = (
+                    h_11 + (1.0 - frac_y) * (h_10 - h_11) + (1.0 - frac_x) * (h_01 - h_11) + link_pos[2]
+                )
         else:
             heights[i_b_, i_p] = qd.math.nan
 
@@ -985,10 +983,10 @@ def kernel_set_drone_rpm(
     This method should only be called by drone entities.
     """
     n_propellers = propellers_link_idx.shape[0]
-    _B = propellers_rpm.shape[0]
+    B = propellers_rpm.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-    for i_b in range(_B):
+    for i_b in range(B):
         for i_prop in range(n_propellers):
             i_l = propellers_link_idx[i_prop]
 
