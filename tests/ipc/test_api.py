@@ -167,8 +167,8 @@ def test_find_target_links(coup_type, merge_fixed_links, show_viewer):
         morph=gs.morphs.URDF(
             file="urdf/panda_bullet/panda_nohand.urdf",
             pos=(0, 0, 1),
-            fixed=True,
             merge_fixed_links=merge_fixed_links,
+            fixed=True,
         ),
         material=gs.materials.Rigid(
             coup_type=coup_type,

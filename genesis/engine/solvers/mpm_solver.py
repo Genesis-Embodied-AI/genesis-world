@@ -370,7 +370,8 @@ class MPMMaterials:
         return stress
 
 
-# MPMMaterials containers shared across solvers while owned, surviving interactive rebuilds when release is disabled
+# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
+# MPMMaterials containers are shared via OwnedCache to keep the in-process kernel cache hot across interactive rebuilds.
 _MPM_MATERIALS_CACHE = OwnedCache()
 
 

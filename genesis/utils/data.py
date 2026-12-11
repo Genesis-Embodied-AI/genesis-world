@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import functools
 import math
 import operator
 import sys
@@ -50,8 +51,8 @@ def V(*args, **kwargs):
     return qd.tensor(*args, backend=qd.Backend.NDARRAY if gs.use_ndarray else qd.Backend.FIELD, **kwargs)
 
 
-# Static configs shared across scenes while owned by a scene namespace, keeping Quadrants' weakref-keyed kernel cache
-# hot across interactive rebuilds when owned-cache release is disabled.
+# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
+# rebuilding a scene drops the in-process kernel cache unless Config instances are shared via OwnedCache.
 _CONFIGS_CACHE = OwnedCache()
 
 
@@ -64,10 +65,6 @@ class _ConfigMeta(type):
         while owner.parent is not None:
             owner = owner.parent
         return _CONFIGS_CACHE.own(owner, instance, instance)
-
-
-def _reconstruct_config(cls: type["Config"], values: dict[str, Any]) -> "Config":
-    return cls(**values)
 
 
 @qd.data_oriented
@@ -131,7 +128,7 @@ class Config(metaclass=_ConfigMeta):
             return self
 
         def __reduce__(self):
-            return (_reconstruct_config, (type(self), {key: vars(self)[key] for key in validators}))
+            return (functools.partial(type(self), **{key: vars(self)[key] for key in validators}), ())
 
         if annotations:
             for method in (__init__, __setattr__, __eq__, __hash__, __copy__, __deepcopy__, __reduce__):

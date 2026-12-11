@@ -583,8 +583,8 @@ class Collider:
         # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes,
         # triangle BVHs, and connected-shell representative vertices computed lazily for AABB-overlapping pairs.
         geoms_world_verts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
-        geoms_inflated_mesh: dict[int, tuple[np.ndarray, np.ndarray, mu.TrisBVH]] = {}
-        geoms_shells_verts: dict[int, tuple[int, np.ndarray]] = {}
+        geoms_inflated_meshes: dict[int, tuple[np.ndarray, np.ndarray, mu.TrisBVH]] = {}
+        geoms_shells_verts: dict[int, np.ndarray] = {}
         if needs_neutral_check:
             self_root_indices = np.where(valid & same_root)[0]
             self_root_geom_idxs = np.unique(np.concatenate([row[self_root_indices], col[self_root_indices]]))
@@ -641,17 +641,21 @@ class Collider:
                     # Inflate vertices slightly outward along angle-weighted outward normals to catch grazing or
                     # near-touching neutral pairs while handling cavities and multi-volume shells cleanly.
                     for i_g in (i_ga, i_gb):
-                        if i_g not in geoms_inflated_mesh:
+                        if i_g not in geoms_inflated_meshes:
                             verts, _, _, inflation = geoms_world_verts[i_g]
                             faces = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
                             normals = igl.per_vertex_normals(verts, faces, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE)
                             verts_inflated = verts + inflation * normals
-                            geoms_inflated_mesh[i_g] = (verts_inflated, faces, mu.build_tris_bvh(verts_inflated[faces]))
-                    _, _, bvh_a = geoms_inflated_mesh[i_ga]
-                    _, _, bvh_b = geoms_inflated_mesh[i_gb]
-                    if (bvh_a.nodes_upper[-1] < bvh_b.nodes_lower[-1]).any() or (
-                        bvh_b.nodes_upper[-1] < bvh_a.nodes_lower[-1]
-                    ).any():
+                            geoms_inflated_meshes[i_g] = (
+                                verts_inflated,
+                                faces,
+                                mu.build_tris_bvh(verts_inflated[faces]),
+                            )
+                    _, _, bvh_a = geoms_inflated_meshes[i_ga]
+                    _, _, bvh_b = geoms_inflated_meshes[i_gb]
+                    aabb_min_a, aabb_max_a = bvh_a.nodes_lower[-1], bvh_a.nodes_upper[-1]
+                    aabb_min_b, aabb_max_b = bvh_b.nodes_lower[-1], bvh_b.nodes_upper[-1]
+                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
                         continue
                     # Dual-BVH triangle-triangle intersection, followed by an exact winding-number check on one vertex
                     # per connected shell in each direction for disjoint containment. Assumes closed, watertight,
@@ -661,19 +665,19 @@ class Collider:
                         for i_g_src, i_g_dst in ((i_ga, i_gb), (i_gb, i_ga)):
                             if geoms[i_g_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
                                 continue
-                            verts_src, faces_src, bvh_src = geoms_inflated_mesh[i_g_src]
-                            verts_dst, faces_dst, bvh_dst = geoms_inflated_mesh[i_g_dst]
+                            verts_src, faces_src, bvh_src = geoms_inflated_meshes[i_g_src]
+                            verts_dst, faces_dst, bvh_dst = geoms_inflated_meshes[i_g_dst]
                             aabb_min_dst, aabb_max_dst = bvh_dst.nodes_lower[-1], bvh_dst.nodes_upper[-1]
                             if i_g_src not in geoms_shells_verts:
                                 n_shells, faces_shell_idx = igl.facet_components(faces_src)
                                 if n_shells == 1:
                                     i_v = faces_src[0, 0]
-                                    geoms_shells_verts[i_g_src] = (1, verts_src[i_v : i_v + 1])
+                                    geoms_shells_verts[i_g_src] = verts_src[i_v : i_v + 1]
                                 else:
                                     _, shells_face_idx = np.unique(faces_shell_idx, return_index=True)
-                                    geoms_shells_verts[i_g_src] = (n_shells, verts_src[faces_src[shells_face_idx, 0]])
-                            n_shells, shells_verts = geoms_shells_verts[i_g_src]
-                            if n_shells == 1:
+                                    geoms_shells_verts[i_g_src] = verts_src[faces_src[shells_face_idx, 0]]
+                            shells_verts = geoms_shells_verts[i_g_src]
+                            if len(shells_verts) == 1:
                                 aabb_min_src, aabb_max_src = bvh_src.nodes_lower[-1], bvh_src.nodes_upper[-1]
                                 if not ((aabb_min_src >= aabb_min_dst).all() and (aabb_max_src <= aabb_max_dst).all()):
                                     continue

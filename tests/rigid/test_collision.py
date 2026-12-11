@@ -2037,9 +2037,7 @@ def test_num_contact_overflow(
 
 
 @pytest.mark.required
-def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_assets):
-    hollow_path, multi_path, arm_xml = neutral_self_collision_assets
-
+def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_mjcf):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_self_collision=True,
@@ -2076,83 +2074,17 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
             color=(1.0, 0.0, 0.0, 1.0),
         ),
     )
-    sphere.attach(robot, "hand")
+    sphere.attach(robot, parent_link_name="hand")
 
-    # Links inside a hollow cavity stay active. Links contained in a solid box (single-shell or multi-volume) are
-    # filtered out in the neutral configuration.
-    hollow_box = scene.add_entity(
-        gs.morphs.Mesh(
-            file=hollow_path,
-            pos=(2.0, 0.0, 0.5),
-            fixed=True,
+    # Single MJCF covering a link inside a hollow cavity (kept active), links contained in a solid box (single-shell
+    # and multi-volume, filtered), and a face-to-face grazing box pair (filtered by normal inflation).
+    cases = scene.add_entity(
+        gs.morphs.MJCF(
+            file=neutral_self_collision_mjcf,
             convexify=False,
             decimate=False,
         ),
     )
-    arm_cavity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=arm_xml,
-        ),
-    )
-    arm_cavity.attach(hollow_box, hollow_box.base_link.name)
-
-    solid_box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.4, 0.4, 0.4),
-            pos=(3.5, 0.0, 0.5),
-            fixed=True,
-        ),
-    )
-    arm_inside = scene.add_entity(
-        gs.morphs.MJCF(
-            file=arm_xml,
-        ),
-    )
-    arm_inside.attach(solid_box, solid_box.base_link.name)
-
-    enclosing_box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.4, 0.4, 0.4),
-            pos=(5.0, 0.0, 0.5),
-            fixed=True,
-        ),
-    )
-    arm_multi = scene.add_entity(
-        gs.morphs.MJCF(
-            file=arm_xml,
-        ),
-    )
-    arm_multi.attach(enclosing_box, enclosing_box.base_link.name)
-    multi_shell = scene.add_entity(
-        gs.morphs.Mesh(
-            file=multi_path,
-            convexify=False,
-            decimate=False,
-        ),
-    )
-    multi_shell.attach(arm_multi, parent_link_name="tip")
-
-    # Grazing neutral pair (two boxes touching face-to-face at qpos0) is filtered out by normal inflation
-    grazing_box = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.4, 0.4, 0.4),
-            pos=(6.5, 0.0, 0.5),
-            fixed=True,
-        ),
-    )
-    arm_grazing = scene.add_entity(
-        gs.morphs.MJCF(
-            file=arm_xml,
-            pos=(0.25, 0.0, 0.0),
-        ),
-    )
-    arm_grazing.attach(grazing_box, grazing_box.base_link.name)
-    grazing_tip = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-        ),
-    )
-    grazing_tip.attach(arm_grazing, parent_link_name="tip")
 
     scene.build()
     eq_type = scene.rigid_solver.dyn_info.equalities.eq_type.to_numpy()[: scene.rigid_solver.n_equalities, 0]
@@ -2167,21 +2099,24 @@ def test_filter_neutral_self_collisions(show_viewer, neutral_self_collision_asse
     contact_pairs = {
         frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
     }
-    assert {solid_box.base_link.idx, arm_inside.get_link("tip").idx} not in contact_pairs
-    assert {enclosing_box.base_link.idx, multi_shell.base_link.idx} not in contact_pairs
-    assert {hollow_box.base_link.idx, arm_cavity.get_link("tip").idx} not in contact_pairs
+    assert {cases.get_link("solid_box").idx, cases.get_link("solid_tip").idx} not in contact_pairs
+    assert {cases.get_link("enclosing_box").idx, cases.get_link("enclosing_tip").idx} not in contact_pairs
+    assert {cases.get_link("hollow_box").idx, cases.get_link("hollow_tip").idx} not in contact_pairs
 
     # Displacing the cavity link into the hollow wall detects contact, while pushing the grazing box into its partner
     # produces no contact because the grazing neutral pair was filtered.
-    arm_cavity.set_dofs_position([0.0, 0.10])
-    arm_grazing.set_dofs_position([0.0, -0.05])
+    slide_dofs = [
+        cases.get_joint("hollow_j2").dofs_idx_local[0],
+        cases.get_joint("grazing_j2").dofs_idx_local[0],
+    ]
+    cases.set_dofs_position([0.10, -0.05], dofs_idx_local=slide_dofs)
     scene.rigid_solver.collider.detection()
     contacts_data = scene.rigid_solver.collider.get_contacts()
     contact_pairs = {
         frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
     }
-    assert {hollow_box.base_link.idx, arm_cavity.get_link("tip").idx} in contact_pairs
-    assert {grazing_box.base_link.idx, grazing_tip.base_link.idx} not in contact_pairs
+    assert {cases.get_link("hollow_box").idx, cases.get_link("hollow_tip").idx} in contact_pairs
+    assert {cases.get_link("grazing_box").idx, cases.get_link("grazing_tip").idx} not in contact_pairs
 
     for i in range(2):
         for i_ga in range(robot.geom_start, box.geom_start):

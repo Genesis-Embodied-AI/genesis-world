@@ -256,14 +256,14 @@ class InteractiveScene:
                     continue
                 if isinstance(spec.morph, gs.morphs.USD) and spec.morph.prim_path is None:
                     continue
-                prev_spec = entities_desc_prev[name].spec
-                is_unchanged_spec = spec is prev_spec or (
-                    len(spec.morphs) == len(prev_spec.morphs)
-                    and all(morph is prev_morph for morph, prev_morph in zip(spec.morphs, prev_spec.morphs))
-                    and spec.material is prev_spec.material
-                    and spec.surface is prev_spec.surface
+                spec_prev = entities_desc_prev[name].spec
+                is_unchanged_spec = spec is spec_prev or (
+                    len(spec.morphs) == len(spec_prev.morphs)
+                    and all(morph is morph_prev for morph, morph_prev in zip(spec.morphs, spec_prev.morphs))
+                    and spec.material is spec_prev.material
+                    and spec.surface is spec_prev.surface
                     and spec.model_dump(exclude=objects_fields, exclude_unset=True)
-                    == prev_spec.model_dump(exclude=objects_fields, exclude_unset=True)
+                    == spec_prev.model_dump(exclude=objects_fields, exclude_unset=True)
                 )
                 if is_unchanged_spec:
                     entities_desc_reusable[name] = entities_desc_prev[name]
@@ -314,13 +314,13 @@ class InteractiveScene:
             for name in broken_entity_names:
                 del entities_desc_reusable[name]
 
-        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries.
+        # A composite entity resolved from its spec creates its owned parts anew, so skip its old part entries
         # FIXME: Editing an owned part spec directly while keeping its composite entity's spec unchanged drops the part
         # edit because the composite entity recreates its owned parts from its own spec.
         skipped_entity_names = {
             part_name
             for part_name, owner_name in owned_pairs
-            if owner_name in entities_spec and owner_name not in entities_desc_reusable and part_name in entities_spec
+            if owner_name in entities_spec and owner_name not in entities_desc_reusable
         }
 
         # Serialize against a threaded render loop (run_in_thread=True): holding the preserved window's render_lock

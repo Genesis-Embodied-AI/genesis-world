@@ -172,17 +172,29 @@ def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
 
 
+class TrisBVH(NamedTuple):
+    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
+
+    tris: np.ndarray
+    """Triangle vertices of shape (n_tris, 3, 3)."""
+    leaves_tris_idx: np.ndarray
+    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
+    nodes_children_idx: np.ndarray
+    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
+    nodes_lower: np.ndarray
+    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+    nodes_upper: np.ndarray
+    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+
+
 @nb.jit(nopython=True, cache=True)
 def _cast_rays_bvh(
     rays_start: np.ndarray,
     rays_dir: np.ndarray,
     rays_tri_idx_skip: np.ndarray,
-    tris: np.ndarray,
-    leaves_tris_idx: np.ndarray,
-    nodes_children_idx: np.ndarray,
-    nodes_lower: np.ndarray,
-    nodes_upper: np.ndarray,
+    bvh: TrisBVH,
 ) -> np.ndarray:
+    tris, leaves_tris_idx, nodes_children_idx, nodes_lower, nodes_upper = bvh
     eps = np.finfo(np.float64).eps
     n_leaves, n_nodes = len(leaves_tris_idx), len(nodes_lower)
     rays_dist = np.full(len(rays_start), np.inf)
@@ -259,21 +271,6 @@ def _cast_rays_bvh(
     return rays_dist
 
 
-class TrisBVH(NamedTuple):
-    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
-
-    tris: np.ndarray
-    """Triangle vertices of shape (n_tris, 3, 3)."""
-    leaves_tris_idx: np.ndarray
-    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
-    nodes_children_idx: np.ndarray
-    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
-    nodes_lower: np.ndarray
-    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
-    nodes_upper: np.ndarray
-    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
-
-
 def build_tris_bvh(tris: np.ndarray) -> TrisBVH:
     """Build a Morton-ordered bounding volume hierarchy over a set of triangles."""
     n_tris = len(tris)
@@ -333,17 +330,7 @@ def cast_rays(
     alone. A ray crossing an edge or a vertex shared by several triangles crosses all of them, so it never slips through
     a closed surface.
     """
-    bvh = build_tris_bvh(tris)
-    return _cast_rays_bvh(
-        rays_start,
-        rays_dir,
-        rays_tri_idx_skip,
-        bvh.tris,
-        bvh.leaves_tris_idx,
-        bvh.nodes_children_idx,
-        bvh.nodes_lower,
-        bvh.nodes_upper,
-    )
+    return _cast_rays_bvh(rays_start, rays_dir, rays_tri_idx_skip, build_tris_bvh(tris))
 
 
 @nb.jit(nopython=True, cache=True)
@@ -425,32 +412,24 @@ def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
 
 
 @nb.jit(nopython=True, cache=True)
-def _check_bvh_intersection(
-    tris_a: np.ndarray,
-    leaves_tris_idx_a: np.ndarray,
-    nodes_children_idx_a: np.ndarray,
-    nodes_lower_a: np.ndarray,
-    nodes_upper_a: np.ndarray,
-    tris_b: np.ndarray,
-    leaves_tris_idx_b: np.ndarray,
-    nodes_children_idx_b: np.ndarray,
-    nodes_lower_b: np.ndarray,
-    nodes_upper_b: np.ndarray,
-) -> bool:
+def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
+    """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
+    tris_a, leaves_tris_idx_a, nodes_children_idx_a, nodes_lower_a, nodes_upper_a = bvh_a
+    tris_b, leaves_tris_idx_b, nodes_children_idx_b, nodes_lower_b, nodes_upper_b = bvh_b
     n_leaves_a, n_nodes_a = len(leaves_tris_idx_a), len(nodes_lower_a)
     n_leaves_b, n_nodes_b = len(leaves_tris_idx_b), len(nodes_lower_b)
-    # Each descent replaces one pair by two pairs one level deeper, so DFS stack depth is bounded by h_a + h_b + 2
-    max_depth = int(math.ceil(math.log2(max(n_leaves_a, 1)))) + int(math.ceil(math.log2(max(n_leaves_b, 1)))) + 4
-    stack_a = np.empty(max_depth, dtype=np.int64)
-    stack_b = np.empty(max_depth, dtype=np.int64)
-    stack_a[0] = n_nodes_a - 1
-    stack_b[0] = n_nodes_b - 1
+    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b + 2
+    max_depth = int(np.ceil(np.log2(n_leaves_a))) + int(np.ceil(np.log2(n_leaves_b))) + 2
+    nodes_stack_a = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_b = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_a[0] = n_nodes_a - 1
+    nodes_stack_b[0] = n_nodes_b - 1
     n_stack = 1
 
     while n_stack > 0:
         n_stack -= 1
-        i_n_a = stack_a[n_stack]
-        i_n_b = stack_b[n_stack]
+        i_n_a = nodes_stack_a[n_stack]
+        i_n_b = nodes_stack_b[n_stack]
         if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
             continue
 
@@ -474,30 +453,14 @@ def _check_bvh_intersection(
             is_split_a = extent_a >= extent_b
 
         if is_split_a:
-            stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
-            stack_b[n_stack : n_stack + 2] = i_n_b
+            nodes_stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
+            nodes_stack_b[n_stack : n_stack + 2] = i_n_b
         else:
-            stack_a[n_stack : n_stack + 2] = i_n_a
-            stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
+            nodes_stack_a[n_stack : n_stack + 2] = i_n_a
+            nodes_stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
         n_stack += 2
 
     return False
-
-
-def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
-    """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
-    return _check_bvh_intersection(
-        bvh_a.tris,
-        bvh_a.leaves_tris_idx,
-        bvh_a.nodes_children_idx,
-        bvh_a.nodes_lower,
-        bvh_a.nodes_upper,
-        bvh_b.tris,
-        bvh_b.leaves_tris_idx,
-        bvh_b.nodes_children_idx,
-        bvh_b.nodes_lower,
-        bvh_b.nodes_upper,
-    )
 
 
 def get_convex_width(verts: np.ndarray, faces: np.ndarray) -> float:

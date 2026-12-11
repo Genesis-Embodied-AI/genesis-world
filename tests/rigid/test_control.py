@@ -278,8 +278,8 @@ def test_drone_advanced(show_viewer):
         drone = scene.add_entity(
             morph=gs.morphs.Drone(
                 file=f"{asset_path}/drone_sus/drone_sus.urdf",
-                merge_fixed_links=merge_fixed_links,
                 pos=(0.0, offset, 1.5),
+                merge_fixed_links=merge_fixed_links,
             ),
             visualize_contact=True,
         )

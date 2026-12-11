@@ -556,7 +556,8 @@ class GravityMixin(BuildableMixin):
         return tensor[0] if self.n_envs == 0 else tensor
 
 
-# ForceFields containers shared across solvers while owned, surviving interactive rebuilds when release is disabled
+# FIXME: quadrants#1222 - Quadrants keys @qd.data_oriented template arguments on weakref rather than value equality, so
+# ForceFields containers are shared via OwnedCache to keep the in-process kernel cache hot across interactive rebuilds.
 _FORCE_FIELDS_CACHE = OwnedCache()
 
 

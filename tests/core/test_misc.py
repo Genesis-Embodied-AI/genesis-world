@@ -15,6 +15,8 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
 from genesis.engine.interactive_scene import InteractiveScene
+from genesis.engine.solvers.rigid.collider.collider import kernel_detection
+from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
 
@@ -66,13 +68,13 @@ def test_rebuild_cache_persistence():
     )
     scene.add_force_field(force_field)
     scene.build()
+    scene.step()
     duck_verts = scene.entities[0].vgeoms[0].trimesh.vertices
-    rigid_config = scene.rigid_solver.rigid_config
-    collider_config = scene.rigid_solver.collider.collider_config
-    force_fields = scene.rigid_solver.force_fields
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
 
-    # A rebuilt scene shares the data of the destroyed one while its release is disabled, and loads it anew otherwise.
-    # The destroyed scene sits in reference cycles, which only a garbage collection frees.
+    # A rebuilt scene shares the cached mesh data and already-materialized kernels while release is disabled, and loads
+    # meshes anew otherwise. The destroyed scene sits in reference cycles, which only a garbage collection frees.
     for is_release_disabled in (True, False):
         if is_release_disabled:
             disable_owned_cache_release()
@@ -87,11 +89,12 @@ def test_rebuild_cache_persistence():
         )
         scene.add_force_field(force_field)
         scene.build()
+        scene.step()
         enable_owned_cache_release()
         assert np.shares_memory(scene.entities[0].vgeoms[0].trimesh.vertices, duck_verts) == is_release_disabled
-        assert (scene.rigid_solver.rigid_config is rigid_config) == is_release_disabled
-        assert (scene.rigid_solver.collider.collider_config is collider_config) == is_release_disabled
-        assert (scene.rigid_solver.force_fields is force_fields) == is_release_disabled
+        if is_release_disabled and gs.use_ndarray:
+            for kernel in kernels:
+                assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
 
     # Dropping a scene with a force field without calling destroy() must still release the cached container
     scene_ref = weakref.ref(scene)
@@ -173,10 +176,15 @@ def test_interactive_scene_rebuild(show_viewer, tol):
     scene.build()
     interactive_scene = InteractiveScene(scene)
     scene.step()
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
 
-    # Rebuilding without entities_kwargs preserves the existing entities and attachments
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
     interactive_scene.rebuild()
     scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
     assert [entity.name for entity in scene.entities] == [
         "plane",
         "parent_a",
@@ -203,6 +211,7 @@ def test_interactive_scene_rebuild(show_viewer, tol):
 
     # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
     # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
     interactive_scene.rebuild(
         entities_kwargs={
             "plane": {"spec": scene.get_entity("plane").spec},
@@ -219,6 +228,9 @@ def test_interactive_scene_rebuild(show_viewer, tol):
         }
     )
     scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
     assert [entity.name for entity in scene.entities] == [
         "plane",
         "parent_a",
