@@ -258,15 +258,15 @@ def get_bvh_data(n_trees: int, n_leaves: int, is_active: bool = True) -> BVHData
 
     # The state: the scratch of the device-wide radix sort is sized by quadrants, the histograms of the host radix sort
     # hold the chunks of every tree built (see func_build_bvh), and the lanes of the extent are fixed.
-    n_sort_scratch = 0
+    n_sort_slots = 0
     if bvh_config.sort_kind == BVH_SORT_KIND.DEVICE_RADIX:
-        n_sort_scratch = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
+        n_sort_slots = sort_scratch_slots(n_trees * n_leaves, bvh_config.log256_max_n)
     bvh_state = BVHState(
         sizes=dict(
             bvh_trees=n_trees,
             bvh_leaves=n_leaves,
             bvh_nodes=2 * n_leaves - 1,
-            sort_slots=n_sort_scratch,
+            sort_slots=n_sort_slots,
             sort_chunks=n_trees * max(1, bvh_config.sort_max_chunks // n_trees),
             extent_lanes=TREE_EXTENT_LANES,
         ),
@@ -361,11 +361,11 @@ def _func_push_fit_parent(
     i_node_parent = -1
     if is_active:
         i_node_parent = bvh_state.nodes_parent_idx[i_t, i_node]
-    n_arrival = qd.i32(i_node_parent >= 0)
-    n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_node_parent, 0)], n_arrival)
-    n_push = qd.i32(n_arrival == 1 and n_arrived == 1)
-    i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_push)
-    if n_push == 1:
+    n_arrivals = qd.i32(i_node_parent >= 0)
+    n_arrived = qd.atomic_add(bvh_state.nodes_fitted[i_t, qd.max(i_node_parent, 0)], n_arrivals)
+    n_pushes = qd.i32(n_arrivals == 1 and n_arrived == 1)
+    i_node_parent_ = qd.atomic_add(sh_frontiers_n_nodes[i_frontier], n_pushes)
+    if n_pushes == 1:
         bvh_state.frontier_nodes_idx[i_t, i_frontier, i_node_parent_] = i_node_parent
 
 

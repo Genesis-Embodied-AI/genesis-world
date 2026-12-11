@@ -85,13 +85,13 @@ class SPHEnvsSolve(Data, kind=DataKind.SCRATCH, shape=(ENVS,)):
 
     `err` is the density error summed over the active particles, the same whatever the order of the terms so that the
     solve iterates as many times from one run to the next, with deterministic algorithms, and `err_sum` the same sum
-    otherwise. `n_active` is the number of active particles, over which it is averaged, and `is_solving` whether the
-    environment iterates on.
+    otherwise. `n_active_particles` is the number of active particles, over which it is averaged, and `is_solving`
+    whether the environment iterates on.
     """
 
     err: ExactSums = field(labels=DFSPH_EXACT)
     err_sum: qd.Tensor = field(float, labels=DFSPH_ATOMIC)
-    n_active: qd.Tensor = field(int)
+    n_active_particles: qd.Tensor = field(int)
     is_solving: qd.Tensor = field(bool)
 
 
@@ -964,7 +964,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
     """
     for i_b in range(sph_state.particles_reordered.pos.shape[1]):
         sph_state.envs_solve.is_solving[i_b] = True
-        sph_state.envs_solve.n_active[i_b] = 0
+        sph_state.envs_solve.n_active_particles[i_b] = 0
 
     # On GPU, the lanes of a subgroup tile take a particle together (see func_for_all_neighbors)
     N_LANES = qd.static(2**sph_config.log2_neighbor_lanes)
@@ -993,7 +993,7 @@ def kernel_compute_rho_and_dfsph_factor(sph_state: SPHState, sph_info: SPHInfo, 
             i_p_, i_b, i_lane, sph_state, sph_info, sph_config, sph_config.log2_neighbor_lanes, is_active
         )
         if is_active and i_lane == 0:
-            qd.atomic_add(sph_state.envs_solve.n_active[i_b], 1)
+            qd.atomic_add(sph_state.envs_solve.n_active_particles[i_b], 1)
             i_p = sph_state.hash_grid.particles_idx[i_p_, i_b]
             # The particle itself weighs into its density by the kernel at distance 0
             w_self = func_cubic_kernel(0.0, sph_info.support_radius[None], sph_info.kernel_norm[None])
@@ -1348,7 +1348,7 @@ def func_update_convergence(
             else:
                 err = sph_state.envs_solve.err_sum[i_b]
                 sph_state.envs_solve.err_sum[i_b] = 0.0
-            if is_stoppable and err <= err_tol * sph_state.envs_solve.n_active[i_b]:
+            if is_stoppable and err <= err_tol * sph_state.envs_solve.n_active_particles[i_b]:
                 sph_state.envs_solve.is_solving[i_b] = False
             elif n_iters < max_iters:
                 sph_state.solve_loop.is_looping[()] = 1
