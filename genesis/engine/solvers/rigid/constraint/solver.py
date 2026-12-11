@@ -992,8 +992,8 @@ def _func_add_contact_constraints_per_contact(
     EPS = rigid_info.EPS[None]
     ROWS_PER_CONTACT = qd.static(rigid_config.rows_per_contact)
 
-    # Iteration order follows the jac layout: batch-outer keeps every write within one env's batch-first block, while
-    # the batch-inner order keeps consecutive GPU threads on consecutive envs (coalesced batch-last).
+    # Iteration order follows the jac layout: env-outer keeps every write within one env's env-first block, while the
+    # env-inner order keeps consecutive GPU threads on consecutive envs (coalesced env-last).
     qd.loop_config(name="add_contact_constraints", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_c_, i_b in qd.ndrange(
         *collider_state.contact_data.link_a_idx.shape,
@@ -5273,7 +5273,7 @@ def _func_update_efc_force(constraint_state: ConstraintState, rigid_config: qd.t
 def _func_update_qfrc_constraint_coop(constraint_state: ConstraintState):
     """Compute qfrc_constraint = J^T @ efc_force with one thread per (dof, env), adjacent lanes varying the dof.
 
-    The lanes of a warp then read consecutive dofs of every row of the batch-first Jacobian (see jac in
+    The lanes of a warp then read consecutive dofs of every row of the env-first Jacobian (see jac in
     constraint/data.py), and each sums the rows of its env in order.
     """
     qd.loop_config(name="update_constraint_qfrc")
