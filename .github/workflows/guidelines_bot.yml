@@ -3,7 +3,7 @@ name: Guidelines Bot
 # Checks every new issue and pull request of an external contributor against the contributor guidelines (see
 # .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App
 # and an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
-# guidelines in its prompt, without any tool. The workflow does nothing until the variable GUIDELINES_BOT_APP_ID is set.
+# guidelines in its prompt, without any tool. It runs only once the variable GUIDELINES_BOT_CLIENT_ID is set.
 # An item the bot closed is checked again when its author edits it or comments on it, and reopened once it is fixed.
 on:
   issues:
@@ -135,7 +135,7 @@ jobs:
     # The events the bot causes itself, such as its comment or the reopening of an item it closed, need no review. A
     # comment counts only on a closed item and from its author, since an open item has no violation a comment can fix.
     if: >-
-      vars.GUIDELINES_BOT_APP_ID != '' && !github.event.pull_request.draft && github.event.sender.type != 'Bot' &&
+      vars.GUIDELINES_BOT_CLIENT_ID != '' && !github.event.pull_request.draft && github.event.sender.type != 'Bot' &&
       (github.event_name != 'issue_comment' ||
        (github.event.issue.state == 'closed' && github.event.comment.user.login == github.event.issue.user.login))
 
@@ -153,7 +153,7 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.GUIDELINES_BOT_APP_ID }}
+          client-id: ${{ vars.GUIDELINES_BOT_CLIENT_ID }}
           private-key: ${{ secrets.GUIDELINES_BOT_APP_PRIVATE_KEY }}
           permission-issues: write
           permission-pull-requests: write
