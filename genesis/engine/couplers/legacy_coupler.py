@@ -690,8 +690,8 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         cells_fixed_geom_idx, cells_grid_idx = regs_geom_idx[cells_reg_start], regs_grid_idx[cells_reg_start]
         # A geom whose grid holds at most 8 cells per cell holding parts keeps every cell of its grid, which a particle
         # finds at once, while the others keep the cells holding parts alone, found by bisection
-        geoms_n_cells = np.bincount(cells_fixed_geom_idx, minlength=len(fixed_geoms_idx))
-        fixed_geoms_is_dense = fixed_geoms_grid_res.prod(axis=-1) <= 8 * geoms_n_cells
+        geoms_n_filled_cells = np.bincount(cells_fixed_geom_idx, minlength=len(fixed_geoms_idx))
+        fixed_geoms_is_dense = fixed_geoms_grid_res.prod(axis=-1) <= 8 * geoms_n_filled_cells
         geoms_cells_n_tris, geoms_sparse_cells_grid_idx = [], []
         for i_fg, is_dense in enumerate(fixed_geoms_is_dense):
             is_geom_cell = cells_fixed_geom_idx == i_fg
