@@ -2377,7 +2377,7 @@ def func_boundary_walk(
     boundaries, in this order, and accumulates its result in `ret`. With `n_lanes` above one, the lanes of a subgroup
     take the point together, each taking its share of the segments, and their shares of `ret` sum up after.
     """
-    support_radius, w_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
+    support_radius, w_norm = sph_info.support_radius[None], sph_info.w_norm[None]
     EPS = legacy_coupler_info.EPS[None]
     gravity = sph_info.gravity[i_b]
     n_sources = 1
@@ -2772,7 +2772,7 @@ def kernel_sph_boundaries_impulse(
     liquid and of the boundaries is conserved. The links of the rigid geoms take the impulse of their segments as a
     coupling force, the fixed ones aside, while the FEM vertices take theirs in kernel_fem_surface_force.
     """
-    support_radius, w_norm = sph_info.support_radius[None], sph_info.kernel_norm[None]
+    support_radius, w_norm = sph_info.support_radius[None], sph_info.w_norm[None]
     n_fem_segments = 0
     if qd.static(legacy_coupler_config.has_fem_sph):
         n_fem_segments = sph_boundaries.fem_segments_tri_idx.shape[0]

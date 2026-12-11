@@ -50,17 +50,16 @@ class ElastoPlastic(Base):
             if delta_gamma > 0:  # Yields
                 epsilon -= (delta_gamma / epsilon_hat_norm) * epsilon_hat
                 S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-                for d in qd.static(range(3)):
-                    S_new[d, d] = qd.exp(epsilon[d])
+                for i in qd.static(range(3)):
+                    S_new[i, i] = qd.exp(epsilon[i])
                 F_new = U @ S_new @ V.transpose()
             else:
                 F_new = F_tmp
 
         else:
             S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-            for d in qd.static(range(3)):
-                S_new[d, d] = min(max(S[d, d], 1 - self.yield_lower), 1 + self.yield_higher)
+            for i in qd.static(range(3)):
+                S_new[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
             F_new = U @ S_new @ V.transpose()
 
-        Jp_new = Jp
-        return F_new, S_new, Jp_new
+        return F_new, S_new, Jp
