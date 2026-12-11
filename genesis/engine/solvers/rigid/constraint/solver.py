@@ -1476,11 +1476,8 @@ def func_add_joint_equality(
 
     sol_params = dyn_info.equalities.sol_params[i_eq, i_b]
 
-    I_j1 = (
-        [dyn_info.equalities.eq_obj1id[i_eq, i_b], i_b]
-        if qd.static(rigid_config.batch_joints_info)
-        else dyn_info.equalities.eq_obj1id[i_eq, i_b]
-    )
+    i_j1 = dyn_info.equalities.eq_obj1id[i_eq, i_b]
+    I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
     i_q1 = dyn_info.joints.q_start[I_j1]
     i_d1 = dyn_info.joints.dof_start[I_j1]
     I_d1 = [i_d1, i_b] if qd.static(rigid_config.batch_dofs_info) else i_d1
