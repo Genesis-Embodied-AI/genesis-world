@@ -2727,7 +2727,8 @@ def kernel_update_vel(
         ):
             dofs_state.vel[i_d, i_b] = sap_state.rigid_dofs.v[i_d, i_b]
     if qd.static(sap_config.has_link_constraints):
-        # A free-joint link in contact or constrained keeps the update carrying the impulse (see func_midpoint_eligible)
+        # A free-joint link in contact or constrained keeps the update carrying the impulse (see
+        # func_is_midpoint_eligible)
         for handler in qd.static(constraint_handlers):
             if qd.static(handler.n_rigid_sides > 0):
                 for i_con_ in range(handler.func_count_constraints_batch()):
@@ -5550,7 +5551,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             self.link_equalities.n_constraints[i_b] = 0
         for i_b, i_eq in qd.ndrange(n_envs, self.link_equalities.constraints.env_idx.shape[0] // n_envs):
             if (
-                i_eq < constraint_state.qd_n_equalities[i_b]
+                i_eq < constraint_state.n_equalities[i_b]
                 and dyn_info.equalities.eq_type[i_eq, i_b] != gs.EQUALITY_TYPE.JOINT
             ):
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)

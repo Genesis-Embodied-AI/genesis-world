@@ -782,7 +782,7 @@ def kernel_manual_add_equality_constraints_bw(
         # Equality is the first constraint group; row counter starts at 0.
         i_row_next = gs.qd_int(0)
 
-        for i_eq in range(constraint_state.qd_n_equalities[i_b]):
+        for i_eq in range(constraint_state.n_equalities[i_b]):
             if dyn_info.equalities.eq_type[i_eq, i_b] == gs.EQUALITY_TYPE.JOINT:
                 i_row = i_row_next
                 i_row_next = i_row_next + 1

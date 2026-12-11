@@ -37,7 +37,7 @@ from .misc import (
     func_is_awake_link,
     func_is_awake_tree,
     func_is_mass_mat_assembled,
-    func_wakeup_island,
+    func_wake_up_island,
     func_linear_to_lower_tri,
 )
 
@@ -287,7 +287,7 @@ def func_mass_mat_assemble_tree_cooperative(
     used to cost. A block that fits the shared tile stages its spatial vectors in shared memory first: they are laid out
     env-innermost in global memory, so every lane would read its own memory sector, once per pair the vector enters.
     """
-    MAX_DOFS_PER_BLOCK = qd.static(rigid_config.tiled_n_dofs_per_block)
+    MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
     sh_f_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
     sh_f_vel = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
     sh_cdof_ang = qd.simt.block.SharedArray((MAX_DOFS_PER_BLOCK, 3), gs.qd_float)
@@ -921,7 +921,7 @@ def func_factor_mass_tree_shared(
     solve_acc also solves the smooth acceleration of the tree from its forces, against the factor still in shared
     memory, the lanes of the block sharing each row of the substitutions.
     """
-    MAX_DOFS_PER_BLOCK = qd.static(rigid_config.tiled_n_dofs_per_block)
+    MAX_DOFS_PER_BLOCK = qd.static(rigid_config.max_dofs_per_block)
     WARP_SIZE = qd.static(32)
     LOG2_BLOCK_DIM = qd.static(BLOCK_DIM.bit_length() - 1)
 
@@ -1591,7 +1591,7 @@ def kernel_refresh_invweight_and_meaninertia(
             i_b = envs_idx[i_b_]
             if dyn_state.links.is_hibernated[i_l, i_b]:
                 i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wakeup_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     func_enter_neutral_configuration(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config)
 
@@ -1758,10 +1758,10 @@ def func_torque_and_passive_force(
 
             if qd.static(rigid_config.use_hibernation):
                 # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
-                # func_wakeup_island, whose atomic claim serves the links of one island waking it at once)
+                # func_wake_up_island, whose atomic claim serves the links of one island waking it at once)
                 if is_actuated and dyn_state.links.is_hibernated[i_l, i_b]:
                     i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                    func_wakeup_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                    func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.qf_passive))):
@@ -1896,7 +1896,7 @@ def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: 
 
 
 @qd.func
-def func_midpoint_eligible(
+def func_is_midpoint_eligible(
     i_l: int, i_b: int, dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Whether the link is a free link eligible for midpoint integration this step.
@@ -1927,15 +1927,13 @@ def func_midpoint_eligible(
                     is_eligible = False
         # MuJoCo integrates a lone link only, so its compatibility mode leaves a composite on the standard update.
         if qd.static(rigid_config.enable_mujoco_compatibility):
-            if is_eligible and func_midpoint_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
+            if is_eligible and func_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
                 is_eligible = False
     return is_eligible
 
 
 @qd.func
-def func_midpoint_has_fixed_children(
-    i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
-):
+def func_has_fixed_children(i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
     """Whether the kinematic root of the free root link holds links other than the root link itself."""
     has_fixed_children = False
     for j_l in range(i_l + 1, rigid_info.links_root_end[i_l]):
@@ -1946,7 +1944,7 @@ def func_midpoint_has_fixed_children(
 
 
 @qd.func
-def func_midpoint_is_aligned(i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
+def func_is_midpoint_aligned(i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()):
     """Whether the center of mass of the free link, fixed children included, sits at its joint origin.
 
     Alignment moves the frame of an aligned free link onto its center of mass at load, and the build shrinks the mass
@@ -1959,7 +1957,7 @@ def func_midpoint_is_aligned(i_l: int, i_b: int, dyn_info: DynInfo, rigid_info: 
     is_aligned = False
     if rigid_info.dofs_mass_block_end[i_d_start] == i_d_start + 1:
         is_aligned = True
-    elif not func_midpoint_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
+    elif not func_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
         inertial_pos = dyn_info.links.inertial_pos[I_l]
         is_aligned = inertial_pos[0] == 0.0 and inertial_pos[1] == 0.0 and inertial_pos[2] == 0.0
     return is_aligned
@@ -2011,7 +2009,7 @@ def func_midpoint_free_link(
 
     # Fixed children make the link a composite. The composite inertia is constant in the link frame, so it replaces the
     # own inertial for the integration.
-    if func_midpoint_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
+    if func_has_fixed_children(i_l, i_b, dyn_info, rigid_info, rigid_config):
         xmat = gu.qd_quat_to_R(xquat, EPS)
         inertial_quat = gu.qd_identity_quat()
         inertial_pos = xmat.transpose() @ (dyn_state.links.root_COM[i_l, i_b] - dyn_state.links.pos[i_l, i_b])
@@ -2068,7 +2066,7 @@ def func_midpoint_free_link(
     tau_origin = gu.qd_transform_by_quat(tau_local, inertial_quat_inv)
 
     # A center of mass at the joint origin decouples rotation from translation
-    is_aligned = func_midpoint_is_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
+    is_aligned = func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
     force = qd.Vector.zero(gs.qd_float, 3)
     com = qd.Vector.zero(gs.qd_float, 3)
@@ -2219,7 +2217,7 @@ def func_midpoint_free_links(
         if qd.static(rigid_config.use_hibernation):
             is_awake = not dyn_state.links.is_hibernated[i_l, i_b]
         if is_awake:
-            if func_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+            if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                 func_midpoint_free_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
 
@@ -2274,9 +2272,9 @@ def func_integrate(
                 is_midpoint_ang = False
                 is_midpoint_vel = False
                 if qd.static(rigid_config.integrator != gs.integrator.Euler):
-                    if func_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
+                    if func_is_midpoint_eligible(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config):
                         is_midpoint_ang = True
-                        is_midpoint_vel = not func_midpoint_is_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
+                        is_midpoint_vel = not func_is_midpoint_aligned(i_l, i_b, dyn_info, rigid_info, rigid_config)
 
                 i_d_start = dyn_info.links.dof_start[I_l]
                 i_q_start = dyn_info.links.q_start[I_l]
@@ -2366,9 +2364,9 @@ def func_count_settled_step(
 ):
     """Count this substep in the settled-step counter of awake link i_l of env i_b.
 
-    The counter (see awake_steps in rigid/data.py) grows, up to hibernation_min_steps, while the largest dof speed of
-    the link stays below the hibernation tolerance, and drops to zero the step it exceeds it. The speed of a dof is its
-    next velocity scaled by dof_length (1 for translation, the swept radius for rotation), so the tolerance is one
+    The counter (see n_settled_steps in rigid/data.py) grows, up to hibernation_min_steps, while the largest dof speed
+    of the link stays below the hibernation tolerance, and drops to zero the step it exceeds it. The speed of a dof is
+    its next velocity scaled by dof_length (1 for translation, the swept radius for rotation), so the tolerance is one
     linear speed for every kind of dof: the rotational jitter of a small link is a tiny surface speed and counts as
     rest. An actuated link stays awake, since the actuation pass wakes any sleeping link it actuates (see
     func_torque_and_passive_force).
@@ -2383,10 +2381,10 @@ def func_count_settled_step(
         if qd.abs(dyn_state.dofs.qf_applied[i_d, i_b]) > EPS:
             is_driven = True
     if max_vel < rigid_info.hibernation_thresh_vel[None] and not is_driven:
-        if dyn_state.links.awake_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
-            dyn_state.links.awake_steps[i_l, i_b] = dyn_state.links.awake_steps[i_l, i_b] + 1
+        if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
+            dyn_state.links.n_settled_steps[i_l, i_b] = dyn_state.links.n_settled_steps[i_l, i_b] + 1
     else:
-        dyn_state.links.awake_steps[i_l, i_b] = 0
+        dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
 
 @qd.kernel(fastcache=True)

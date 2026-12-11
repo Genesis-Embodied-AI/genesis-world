@@ -20,7 +20,7 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.utils.data import eoa
 
 from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
-from .misc import func_apply_link_external_wrench, func_equality_links, func_wakeup_island
+from .misc import func_apply_link_external_wrench, func_equality_links, func_wake_up_island
 
 
 class CONSTRAINT_TYPE(IntEnum):
@@ -78,7 +78,7 @@ def kernel_wake_up_entities_by_links(
         i_b = envs_idx[i_b_]
         i_l = links_idx[i_l_]
         if dyn_state.links.is_hibernated[i_l, i_b]:
-            func_wakeup_island(
+            func_wake_up_island(
                 constraint_state.island.links_island_idx[i_l, i_b],
                 i_b,
                 dyn_state,
@@ -111,7 +111,7 @@ def kernel_wake_up_entities_held_by_links(
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
         n_contacts_hibernated = collider_state.n_contacts_hibernated[i_b]
-        for i_edge in range(n_contacts_hibernated + constraint_state.qd_n_equalities[i_b]):
+        for i_edge in range(n_contacts_hibernated + constraint_state.n_equalities[i_b]):
             i_l1 = -1
             i_l2 = -1
             if i_edge < n_contacts_hibernated:
@@ -130,7 +130,7 @@ def kernel_wake_up_entities_held_by_links(
                 if i_l_sleeper >= 0:
                     if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
                         i_island = constraint_state.island.links_island_idx[i_l_sleeper, i_b]
-                        func_wakeup_island(
+                        func_wake_up_island(
                             i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
                         )
 
@@ -156,7 +156,7 @@ def kernel_wake_up_entities_by_dofs(
         i_d = dofs_idx[i_d_]
 
         if dyn_state.dofs.is_hibernated[i_d, i_b]:
-            func_wakeup_island(
+            func_wake_up_island(
                 constraint_state.island.dofs_island_idx[i_d, i_b],
                 i_b,
                 dyn_state,
@@ -190,7 +190,7 @@ def kernel_wake_up_entities_by_qs(
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
                 if dyn_state.links.is_hibernated[i_l, i_b]:
-                    func_wakeup_island(
+                    func_wake_up_island(
                         constraint_state.island.links_island_idx[i_l, i_b],
                         i_b,
                         dyn_state,
@@ -246,7 +246,7 @@ def func_set_link_mass(
 
 
 @qd.func
-def func_wakeup_links_island(
+def func_wake_up_links_island(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
@@ -265,7 +265,7 @@ def func_wakeup_links_island(
             i_l = links_idx[i_l_]
             if dyn_state.links.is_hibernated[i_l, i_b]:
                 i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wakeup_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -282,7 +282,7 @@ def kernel_set_links_mass(
 ):
     # Waking here rather than from a kernel of its own: a setter that reaches a sleeping link is one launch, and the
     # inverse weights below are computed at the neutral configuration, which a sleeping link is not carried to.
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once: scaling what is already there is
     # not idempotent, and a loop over the batch would apply the ratio once per environment.
@@ -324,7 +324,7 @@ def kernel_set_links_COM(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -364,7 +364,7 @@ def kernel_set_links_inertia(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wakeup_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -898,7 +898,7 @@ def kernel_get_links_acc(
         if qd.static(is_relative):
             cpos = cpos - func_link_offset_shift(i_l, i_b, links_offset_pos, links_offset_quat, dyn_state)
         acc_ang = dyn_state.links.cacc_ang[i_l, i_b]
-        acc_lin = dyn_state.links.cacc_lin[i_l, i_b] + acc_ang.cross(cpos)
+        acc_lin = dyn_state.links.cacc_vel[i_l, i_b] + acc_ang.cross(cpos)
 
         # Compute links classical linear acceleration expressed at links origin in world coordinates
         ang = dyn_state.links.cd_ang[i_l, i_b]

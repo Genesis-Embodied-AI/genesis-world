@@ -516,7 +516,7 @@ def test_hibernation_with_pruning(show_viewer, n_envs):
     # and never be resimulated. After reset the ducks are awake again, with their flags cleared and awake counter zeroed.
     scene.reset()
     assert not any(qd_to_numpy(solver.dyn_state.entities.is_hibernated, duck.idx).any() for duck in ducks)
-    assert (qd_to_numpy(solver.dyn_state.links.awake_steps) == 0).all()
+    assert (qd_to_numpy(solver.dyn_state.links.n_settled_steps) == 0).all()
 
 
 @pytest.mark.required

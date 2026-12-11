@@ -740,7 +740,7 @@ def func_sensor_link_motion(i_l: int, i_b: int, links_state: LinksState):
     if i_l >= 0:
         cd_vel = links_state.cd_vel[i_l, i_b]
         cd_ang = links_state.cd_ang[i_l, i_b]
-        cacc_lin = links_state.cacc_lin[i_l, i_b]
+        cacc_lin = links_state.cacc_vel[i_l, i_b]
         cacc_ang = links_state.cacc_ang[i_l, i_b]
         root_com = links_state.root_COM[i_l, i_b]
     return cd_vel, cd_ang, cacc_lin, cacc_ang, root_com

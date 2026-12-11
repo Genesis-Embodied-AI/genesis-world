@@ -497,12 +497,12 @@ def test_dynamic_weld_scene_reset():
     n_eq_base = solver.rigid_info.n_equalities[None]
 
     solver.add_weld_constraint(box1.base_link_idx, box2.base_link_idx)
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[0] == n_eq_base + 1
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[1] == n_eq_base + 1
+    assert solver.constraint_solver.constraint_state.n_equalities[0] == n_eq_base + 1
+    assert solver.constraint_solver.constraint_state.n_equalities[1] == n_eq_base + 1
 
     scene.reset(state=scene.get_state(), envs_idx=[0])
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[0] == n_eq_base
-    assert solver.constraint_solver.constraint_state.qd_n_equalities[1] == n_eq_base + 1
+    assert solver.constraint_solver.constraint_state.n_equalities[0] == n_eq_base
+    assert solver.constraint_solver.constraint_state.n_equalities[1] == n_eq_base + 1
 
 
 @pytest.mark.required

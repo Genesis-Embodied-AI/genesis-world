@@ -147,7 +147,7 @@ from .abd.misc import (
     kernel_masked_reset_hibernation,
     kernel_reset_hibernation,
     kernel_update_heterogeneous_link_info,
-    kernel_wakeup_coupled_links,
+    kernel_wake_up_coupled_links,
 )
 from .collider.collider import Collider
 
@@ -769,7 +769,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 # the largest size factors outside the shared tile, which leaves the tile size unused.
                 shared_tile_sizes = get_gpu_shared_tile_sizes(2 if is_generic else 8)
                 is_mass_matrix_in_shared = max_block_dofs <= shared_tile_sizes[-1]
-                tiled_n_dofs_per_block = min(
+                max_dofs_per_block = min(
                     (size for size in shared_tile_sizes if size >= max_block_dofs), default=shared_tile_sizes[-1]
                 )
 
@@ -821,7 +821,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     enable_register_tiled_mass=enable_register_tiled_mass,
                     enable_fused_smooth_acc_solve=enable_fused_smooth_acc_solve,
                     cholesky_tile_size=cholesky_tile_size,
-                    tiled_n_dofs_per_block=tiled_n_dofs_per_block,
+                    max_dofs_per_block=max_dofs_per_block,
                     island_tile_cap_first=island_tile_cap_first,
                     island_tile_cap_last=island_tile_cap_last,
                     # An island holds at most every dof of the scene, so below this bound the factor paths above the
@@ -1132,7 +1132,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 dofs_mass_block_end[i_d] = i_d + 1
 
         # Smallest dof structurally coupled to each dof by the mass matrix (itself when none lies below it), read by the
-        # skyline envelope of the per-island solver (see dof_env_start_local in constraint/data.py).
+        # skyline envelope of the per-island solver (see dofs_envelope_col_start in constraint/data.py).
         dofs_mass_envelope_start = ((mass_parent_mask + mass_parent_mask.T) > 0.5).argmax(axis=1).astype(gs.np_int)
         self.rigid_info.mass_parent_mask.from_numpy(mass_parent_mask)
         self.rigid_info.dofs_mass_envelope_start.from_numpy(dofs_mass_envelope_start)
@@ -1427,12 +1427,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         if self._is_external_wrench_exact:
             kernel_flush_external_wrenches(self.dyn_state.links)
 
-        # Coupling forces from the previous coupling phase may target hibernated links (see
-        # kernel_wakeup_coupled_links in abd/misc.py). They exist when another solver is active, or when the IPC coupler
-        # couples rigid links with its own bodies.
+        # Coupling forces from the previous coupling phase may target hibernated links (see kernel_wake_up_coupled_links
+        # in abd/misc.py). They exist when another solver is active, or when the IPC coupler couples rigid links with
+        # its own bodies.
         is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
         if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
-            kernel_wakeup_coupled_links(
+            kernel_wake_up_coupled_links(
                 self.dyn_state,
                 self.constraint_solver.constraint_state,
                 self.dyn_info,
@@ -1808,7 +1808,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             links_state = self.dyn_state.links
             for array, value in (
                 (links_state.is_hibernated, 0),
-                (links_state.awake_steps, 0),
+                (links_state.n_settled_steps, 0),
                 (self.dyn_state.dofs.is_hibernated, 0),
                 (self.dyn_state.geoms.is_hibernated, 0),
                 (self.dyn_state.entities.is_hibernated, 0),

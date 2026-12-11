@@ -64,7 +64,7 @@ def func_group_dof_range_start(
 
 
 @qd.func
-def func_row_p0_terms(
+def func_row_pt0_terms(
     i_row: int,
     i_b: int,
     ne: int,
@@ -269,7 +269,7 @@ def func_cone_head_kinks(
 
 
 @qd.func
-def func_dof_p0_terms(
+def func_dof_pt0_terms(
     i_d: int, i_b: int, dyn_state: DynState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Per-dof terms of the line search initialization along the search direction.
@@ -303,8 +303,8 @@ def func_dof_exit_terms(i_d: int, i_b: int, constraint_state: ConstraintState, r
     terms[1] = grad * Mgrad
     if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
         search = constraint_state.search[i_d, i_b]
-        dgrad = grad - constraint_state.cg_prev_grad[i_d, i_b]
-        dMgrad = Mgrad - constraint_state.cg_prev_Mgrad[i_d, i_b]
+        dgrad = grad - constraint_state.cg_grad_prev[i_d, i_b]
+        dMgrad = Mgrad - constraint_state.cg_Mgrad_prev[i_d, i_b]
         terms[2] = search * dgrad
         terms[3] = dgrad * dMgrad
         terms[4] = dgrad * Mgrad
@@ -327,8 +327,8 @@ def func_ls_state_init(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Initialize one island's line search from its initialization sums over its dofs (see func_dof_p0_terms) and over
-    its rows (see func_row_p0_terms), on the island's own inertia scale.
+    """Initialize one island's line search from its initialization sums over its dofs (see func_dof_pt0_terms) and over
+    its rows (see func_row_pt0_terms), on the island's own inertia scale.
 
     The first trial step is the Newton step of the quadratic model at alpha = 0, capped at kink0, the nearest step at
     which a cone row changes regime (see func_row_alpha_terms): past it the model no longer describes the cost, and a
@@ -679,7 +679,7 @@ def func_mv_jv_islands_per_env(
 
 
 @qd.func
-def func_row_p0_sums_by_class_per_env(
+def func_row_pt0_sums_by_class_per_env(
     i_b: int,
     tid: int,
     stride: int,
@@ -692,7 +692,7 @@ def func_row_p0_sums_by_class_per_env(
 ):
     """Sum the initialization terms of every stride-th row of each row class of one env, from row tid.
 
-    The terms are those of func_row_p0_terms, summed class by class over the rows read by index, with the nearest of
+    The terms are those of func_row_pt0_terms, summed class by class over the rows read by index, with the nearest of
     their regime changes beyond alpha = 0. The env's one island holds every row in row order.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
@@ -700,18 +700,18 @@ def func_row_p0_sums_by_class_per_env(
     kink0 = gs.qd_float(qd.math.inf)
     i_row = tid
     while i_row < ne:
-        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=1)
+        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=1)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     i_row = ne + tid
     while i_row < nef:
-        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=2)
+        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=2)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     if qd.static(rigid_config.enable_elliptic_friction):
         i_cone = tid
         while i_cone < (ncone - nef) // CONE_DIM:
-            terms, kink = func_row_p0_terms(
+            terms, kink = func_row_pt0_terms(
                 nef + i_cone * CONE_DIM, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=3
             )
             sums_rows = sums_rows + terms
@@ -719,7 +719,7 @@ def func_row_p0_sums_by_class_per_env(
             i_cone = i_cone + stride
     i_row = ncone + tid
     while i_row < n_rows:
-        terms, _kink = func_row_p0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=4)
+        terms, _kink = func_row_pt0_terms(i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=4)
         sums_rows = sums_rows + terms
         i_row = i_row + stride
     return sums_rows, kink0
@@ -742,7 +742,7 @@ def func_row_alpha_sums_by_class_per_env(
     """Sum the candidate terms of every stride-th row of each row class of one env, from row tid.
 
     The terms are those of func_row_alpha_terms, summed class by class over the rows read by index as in
-    func_row_p0_sums_by_class_per_env, with the nearest of their regime changes beyond each candidate.
+    func_row_pt0_sums_by_class_per_env, with the nearest of their regime changes beyond each candidate.
     """
     CONE_DIM = qd.static(rigid_config.rows_per_contact)
     sums_alphas = qd.Vector.zero(gs.qd_float, 9)
@@ -819,9 +819,9 @@ def func_search_single_island_per_env(
             i_d = i_d_
             if qd.static(rigid_config.sparse_solve):
                 i_d = constraint_state.island.dofs_idx[i_d_, i_b]
-            sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
+            sums_dofs = sums_dofs + func_dof_pt0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
             i_d_ = i_d_ + stride
-        sums_rows, kink0 = func_row_p0_sums_by_class_per_env(
+        sums_rows, kink0 = func_row_pt0_sums_by_class_per_env(
             i_b, tid, stride, ne, nef, ncone, n_rows, constraint_state, rigid_config
         )
         if qd.static(is_coop):
@@ -906,8 +906,8 @@ def func_search_single_island_per_env(
                     constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * alpha_accepted
                 )
                 if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
-                    constraint_state.cg_prev_grad[i_d, i_b] = constraint_state.grad[i_d, i_b]
-                    constraint_state.cg_prev_Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
+                    constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
+                    constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
                 i_d_ = i_d_ + stride
             i_row = tid
             while i_row < n_rows:
@@ -1019,14 +1019,14 @@ def func_linesearch_islands_serial_per_env(
                 sums_dofs = qd.Vector.zero(gs.qd_float, 5)
                 for i_d_ in range(i_d_end - i_d_start):
                     i_d = func_list_item(constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
-                    sums_dofs = sums_dofs + func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
+                    sums_dofs = sums_dofs + func_dof_pt0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
                 sums_rows = qd.Vector.zero(gs.qd_float, 5)
                 kink0 = gs.qd_float(qd.math.inf)
                 for i_row_ in range(i_row_end - i_row_start):
                     i_row = func_list_item(
                         constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
                     )
-                    terms, kink = func_row_p0_terms(
+                    terms, kink = func_row_pt0_terms(
                         i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                     )
                     sums_rows = sums_rows + terms
@@ -1107,8 +1107,8 @@ def func_linesearch_islands_serial_per_env(
                             constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * alpha_accepted
                         )
                         if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
-                            constraint_state.cg_prev_grad[i_d, i_b] = constraint_state.grad[i_d, i_b]
-                            constraint_state.cg_prev_Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
+                            constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
+                            constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
                     for i_row_ in range(i_row_end - i_row_start):
                         i_row = func_list_item(
                             constraint_state.island.rows_idx, i_row_, i_row_start, i_row_range_start, i_b
@@ -1297,7 +1297,7 @@ def func_linesearch_islands_coop_per_env(
                     j_d_ = tid
                     while j_d_ < j_d_end - j_d_start:
                         j_d = func_list_item(constraint_state.island.dofs_idx, j_d_, j_d_start, j_d_range_start, i_b)
-                        sums_dofs_island = sums_dofs_island + func_dof_p0_terms(
+                        sums_dofs_island = sums_dofs_island + func_dof_pt0_terms(
                             j_d, i_b, dyn_state, constraint_state, rigid_config
                         )
                         j_d_ = j_d_ + _K
@@ -1313,7 +1313,7 @@ def func_linesearch_islands_coop_per_env(
                         j_row = func_list_item(
                             constraint_state.island.rows_idx, j_row_, j_row_start, j_row_range_start, i_b
                         )
-                        terms, kink = func_row_p0_terms(
+                        terms, kink = func_row_pt0_terms(
                             j_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                         sums_rows_island = sums_rows_island + terms
@@ -1341,7 +1341,7 @@ def func_linesearch_islands_coop_per_env(
                     if n_islands_group > 1:
                         j_island_ = constraint_state.island.dofs_island_idx[i_d, i_b] - i_island_start
                     if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
-                        terms_dofs = func_dof_p0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
+                        terms_dofs = func_dof_pt0_terms(i_d, i_b, dyn_state, constraint_state, rigid_config)
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
                 for i in qd.static(range(5)):
                     su.qd_segment_add(tid, j_island_, j_island_prev_, j_island_next_, i * _K, terms_dofs[i], sh_sums)
@@ -1359,7 +1359,7 @@ def func_linesearch_islands_coop_per_env(
                     if n_islands_group > 1:
                         j_island_ = constraint_state.island.rows_island_idx[i_row, i_b] - i_island_start
                     if constraint_state.island.is_improved[i_island_start + j_island_, i_b]:
-                        terms_rows, kink0_row = func_row_p0_terms(
+                        terms_rows, kink0_row = func_row_pt0_terms(
                             i_row, i_b, ne, nef, ncone, constraint_state, rigid_config, row_kind=0
                         )
                 j_island_prev_, j_island_next_ = su.qd_slot_neighbors(tid, j_island_)
@@ -1574,8 +1574,8 @@ def func_linesearch_islands_coop_per_env(
                 )
                 constraint_state.Ma[i_d, i_b] = constraint_state.Ma[i_d, i_b] + constraint_state.mv[i_d, i_b] * alpha
                 if qd.static(rigid_config.solver_type == gs.constraint_solver.CG):
-                    constraint_state.cg_prev_grad[i_d, i_b] = constraint_state.grad[i_d, i_b]
-                    constraint_state.cg_prev_Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
+                    constraint_state.cg_grad_prev[i_d, i_b] = constraint_state.grad[i_d, i_b]
+                    constraint_state.cg_Mgrad_prev[i_d, i_b] = constraint_state.Mgrad[i_d, i_b]
                 i_d_ = i_d_ + _K
             i_row_ = tid
             while i_row_ < i_row_end - i_row_start:

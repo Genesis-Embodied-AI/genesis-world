@@ -302,7 +302,7 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     root_COM: qd.Tensor = field((float, 3), grad=True)
     root_COM_bw: qd.Tensor = field((float, 3), grad=True)
     cacc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    cacc_lin: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
+    cacc_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cfrc_input_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True, change=StateChange.INPUT)
@@ -311,12 +311,12 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     cfrc_external_ang: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
     cfrc_external_vel: qd.Tensor = field((float, 3), kind=DataKind.STATE, grad=True)
     contact_force: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    # Hibernation: is_hibernated flags a sleeping link, awake_steps counts the consecutive substeps an awake link has
-    # spent below the hibernation speed tolerance, up to hibernation_min_steps (see func_count_settled_step), zero
+    # Hibernation: is_hibernated flags a sleeping link, n_settled_steps counts the consecutive substeps an awake link
+    # has spent below the hibernation speed tolerance, up to hibernation_min_steps (see func_count_settled_step), zero
     # again the step it exceeds the tolerance or wakes.
     # Whether the link sleeps, which a write reaching it wakes before the next step reads it (see 'wake_up_entities')
     is_hibernated: qd.Tensor = field(int, kind=DataKind.STATE, invalidated_by=())
-    awake_steps: qd.Tensor = field(int, kind=DataKind.STATE)
+    n_settled_steps: qd.Tensor = field(int, kind=DataKind.STATE)
     # The forces and torques the other solvers apply the links over a substep, summed exactly whatever their order, slot
     # 6 i_l + i holding the torque then the force components of link i_l. The solvers coupled with the rigid solver
     # opt it in when the accumulation order must be fixed, and the rigid solver adds it to the external wrench of the
@@ -360,7 +360,7 @@ class GeomsInfo(Data, kind=DataKind.INFO, shape=(GEOMS,)):
     verts_state_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     face_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     face_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
-    edge_num: qd.Tensor = field(int, kind=DataKind.CONSTANT)
+    n_edges: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     edge_start: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     edge_end: qd.Tensor = field(int, kind=DataKind.CONSTANT)
     is_convex: qd.Tensor = field(bool, kind=DataKind.CONSTANT)
@@ -561,7 +561,7 @@ class RigidConfig(Config):
     enable_constraint_env_first: bool = False
     # Whether the Newton system is Jacobi-equilibrated (see nt_jacobi in ConstraintState)
     enable_jacobi_equilibration: bool = False
-    tiled_n_dofs_per_block: int = -1
+    max_dofs_per_block: int = -1
     # Dof caps of the shared tiles of the cooperative per-island factor and solve, one launch per cap (see
     # island_tile_caps): the doublings of the first cap below the last one. The first cap is the tile size doubled up
     # to the smallest dof-carrying tree, the last one the largest multiple of the tile size fitting GPU shared memory.

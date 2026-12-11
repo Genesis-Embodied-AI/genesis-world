@@ -72,7 +72,7 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
 
 
 @qd.func
-def func_wakeup_island(
+def func_wake_up_island(
     i_island: int,
     i_b: int,
     dyn_state: DynState,
@@ -81,7 +81,7 @@ def func_wakeup_island(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake every link of island i_island of env i_b (see func_wakeup_link).
+    """Wake every link of island i_island of env i_b (see func_wake_up_link).
 
     Waking the whole island clears its daisy chain, which would otherwise keep re-connecting the woken links to their
     previous island at the next partition build.
@@ -90,11 +90,11 @@ def func_wakeup_island(
         i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
         for i_l_ in range(constraint_state.island.link_slices.n_items[i_island, i_b]):
             i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
-            func_wakeup_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_wake_up_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
-def func_wakeup_link(
+def func_wake_up_link(
     i_l: int,
     i_b: int,
     dyn_state: DynState,
@@ -113,7 +113,7 @@ def func_wakeup_link(
 
     if was_hibernated:
         constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
-        dyn_state.links.awake_steps[i_l, i_b] = 0
+        dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         n_dofs = dyn_info.links.n_dofs[I_l]
@@ -281,7 +281,7 @@ def func_hibernate_island_if_settled(
     rigid_config: qd.template(),
 ):
     """Put awake island i_island of env i_b to sleep once every one of its links has stayed below the hibernation speed
-    tolerance for hibernation_min_steps consecutive steps (see awake_steps in rigid/data.py).
+    tolerance for hibernation_min_steps consecutive steps (see n_settled_steps in rigid/data.py).
 
     The island sleeps as a unit: every link is flagged (see func_hibernate_link) and daisy-chained to the next, so the
     partition build keeps the component one island for as long as it sleeps. An entity is hibernated once every one of
@@ -296,7 +296,7 @@ def func_hibernate_island_if_settled(
         is_settled = n_links > 0
         for i_l_ in range(n_links):
             i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
-            if dyn_state.links.awake_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
+            if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
                 is_settled = False
                 break
         if is_settled:
@@ -416,7 +416,7 @@ def func_reset_hibernation_per_env(
     n_awake_dofs = 0
     for i_l in range(n_links):
         dyn_state.links.is_hibernated[i_l, i_b] = False
-        dyn_state.links.awake_steps[i_l, i_b] = 0
+        dyn_state.links.n_settled_steps[i_l, i_b] = 0
         constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         i_d_start = dyn_info.links.dof_start[I_l]
@@ -724,7 +724,7 @@ def kernel_init_geom_fields(
 
         dyn_info.geoms.edge_start[i_g] = geoms_edge_start[i_g]
         dyn_info.geoms.edge_end[i_g] = geoms_edge_end[i_g]
-        dyn_info.geoms.edge_num[i_g] = geoms_edge_end[i_g] - geoms_edge_start[i_g]
+        dyn_info.geoms.n_edges[i_g] = geoms_edge_end[i_g] - geoms_edge_start[i_g]
 
         dyn_info.geoms.verts_state_start[i_g] = geoms_verts_state_start[i_g]
 
@@ -968,7 +968,7 @@ def kernel_flush_external_wrenches(links_state: LinksState):
 
 
 @qd.kernel(fastcache=True)
-def kernel_wakeup_coupled_links(
+def kernel_wake_up_coupled_links(
     dyn_state: DynState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
@@ -991,7 +991,7 @@ def kernel_wakeup_coupled_links(
             dyn_state.links.cfrc_external_vel[i_l, i_b].norm_sqr() > 0
             or dyn_state.links.cfrc_external_ang[i_l, i_b].norm_sqr() > 0
         ):
-            func_wakeup_island(
+            func_wake_up_island(
                 constraint_state.island.links_island_idx[i_l, i_b],
                 i_b,
                 dyn_state,

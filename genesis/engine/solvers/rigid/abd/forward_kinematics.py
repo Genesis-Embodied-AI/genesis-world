@@ -827,13 +827,13 @@ def func_update_acc_link(
         dyn_state.links.cdd_vel[i_l, i_b] = -rigid_info.gravity[i_b] * (1 - dyn_info.entities.gravity_compensation[i_e])
         dyn_state.links.cdd_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
         if qd.static(update_cacc):
-            dyn_state.links.cacc_lin[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
+            dyn_state.links.cacc_vel[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
             dyn_state.links.cacc_ang[i_l, i_b] = qd.Vector.zero(gs.qd_float, 3)
     else:
         dyn_state.links.cdd_vel[i_l, i_b] = dyn_state.links.cdd_vel[i_pl, i_b]
         dyn_state.links.cdd_ang[i_l, i_b] = dyn_state.links.cdd_ang[i_pl, i_b]
         if qd.static(update_cacc):
-            dyn_state.links.cacc_lin[i_l, i_b] = dyn_state.links.cacc_lin[i_pl, i_b]
+            dyn_state.links.cacc_vel[i_l, i_b] = dyn_state.links.cacc_vel[i_pl, i_b]
             dyn_state.links.cacc_ang[i_l, i_b] = dyn_state.links.cacc_ang[i_pl, i_b]
 
     for i_d in range(dyn_info.links.dof_start[I_l], dyn_info.links.dof_end[I_l]):
@@ -847,7 +847,7 @@ def func_update_acc_link(
             func_add_safe_backward(
                 [i_l, i_b],
                 local_cdd_vel + dyn_state.dofs.cdof_vel[i_d, i_b] * dyn_state.dofs.acc[i_d, i_b],
-                dyn_state.links.cacc_lin,
+                dyn_state.links.cacc_vel,
                 BW,
             )
             func_add_safe_backward(

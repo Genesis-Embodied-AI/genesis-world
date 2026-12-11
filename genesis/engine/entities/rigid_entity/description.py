@@ -1343,7 +1343,7 @@ class KinematicEntityDescription(EntityDescription):
                         "links or none of them."
                     )
                 # A body without inertia gets no anchor and keeps its frame, like the articulated body above. The solver
-                # and the setters then read it as unaligned (see 'func_midpoint_is_aligned' and '_init_tree_fields').
+                # and the setters then read it as unaligned (see 'func_is_midpoint_aligned' and '_init_tree_fields').
                 if not inertial_info:
                     root.is_aligned = False
                     continue
