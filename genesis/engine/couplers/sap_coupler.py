@@ -688,8 +688,8 @@ class SAPFramedContactPairs(SAPContactPairs):
     """The contact pairs whose contact plane has its own normal, with the tangents completing its frame."""
 
     normal: qd.Tensor = field((float, 3))
-    tangent1: qd.Tensor = field((float, 3))
-    tangent2: qd.Tensor = field((float, 3))
+    tangent_1: qd.Tensor = field((float, 3))
+    tangent_2: qd.Tensor = field((float, 3))
 
 
 class SAPTetTetCandidates(SAPContactCandidates):
@@ -828,12 +828,12 @@ class SAPJointEqualityConstraints(Data, kind=DataKind.CONSTANT, shape=(JOINT_EQU
     # -1 for an equality without second joint.
     env_idx: qd.Tensor = field(int)
     equality_idx: qd.Tensor = field(int)
-    dof1_idx: qd.Tensor = field(int)
-    dof2_idx: qd.Tensor = field(int)
-    qpos1_idx: qd.Tensor = field(int)
-    qpos2_idx: qd.Tensor = field(int)
+    dof_1_idx: qd.Tensor = field(int)
+    dof_2_idx: qd.Tensor = field(int)
+    qpos_1_idx: qd.Tensor = field(int)
+    qpos_2_idx: qd.Tensor = field(int)
     # Jacobian entry of the second dof, the first one being 1, at the current joint positions
-    jac_dof2: qd.Tensor = field(float, kind=DataKind.SCRATCH)
+    jac_dof_2: qd.Tensor = field(float, kind=DataKind.SCRATCH)
     constraint_info: SAPConstraintInfo
 
 
@@ -862,8 +862,8 @@ class SAPLinkEqualityConstraints(Data, kind=DataKind.SCRATCH, shape=(LINK_EQUALI
     link1_idx: qd.Tensor = field(int)
     link2_idx: qd.Tensor = field(int)
     # Point of each link the rows constrain, and the directions of the rows in the linear and angular velocities
-    point1: qd.Tensor = field((float, 3))
-    point2: qd.Tensor = field((float, 3))
+    point_1: qd.Tensor = field((float, 3))
+    point_2: qd.Tensor = field((float, 3))
     lin_dirs: qd.Tensor = field((float, (6, 3)))
     ang_dirs: qd.Tensor = field((float, (6, 3)))
     # Stabilization velocity of the rows, the Hessian of the cost of the rows, the inverse of their regularization, and
@@ -1987,13 +1987,13 @@ def kernel_compute_rigid_pressure_gradient0(sap_info: SAPInfo):
             pos_v3 = sap_info.rigid_volume_verts0[i_v3]
             pos_v4 = sap_info.rigid_volume_verts0[i_v4]
 
-            edge21 = pos_v1 - pos_v2
-            edge23 = pos_v3 - pos_v2
-            edge24 = pos_v4 - pos_v2
+            edge_21 = pos_v1 - pos_v2
+            edge_23 = pos_v3 - pos_v2
+            edge_24 = pos_v4 - pos_v2
 
-            area_vector = edge23.cross(edge24)
-            signed_volume = area_vector.dot(edge21)
-            if qd.abs(signed_volume) > sap_info.precision[None] * edge21.norm() * edge23.norm() * edge24.norm():
+            area_vector = edge_23.cross(edge_24)
+            signed_volume = area_vector.dot(edge_21)
+            if qd.abs(signed_volume) > sap_info.precision[None] * edge_21.norm() * edge_23.norm() * edge_24.norm():
                 grad_v1 = area_vector / signed_volume
                 sap_info.rigid_pressure_gradient0[i_el] = (
                     sap_info.rigid_pressure_gradient0[i_el] + grad_v1 * sap_info.rigid_pressure_field[i_v1]
@@ -2047,13 +2047,13 @@ def kernel_compute_fem_pressure_gradient(
             pos_v3 = fem_state.vertices.pos[i_v3, i_b]
             pos_v4 = fem_state.vertices.pos[i_v4, i_b]
 
-            edge21 = pos_v1 - pos_v2
-            edge23 = pos_v3 - pos_v2
-            edge24 = pos_v4 - pos_v2
+            edge_21 = pos_v1 - pos_v2
+            edge_23 = pos_v3 - pos_v2
+            edge_24 = pos_v4 - pos_v2
 
-            area_vector = edge23.cross(edge24)
-            signed_volume = area_vector.dot(edge21)
-            if qd.abs(signed_volume) > sap_info.precision[None] * edge21.norm() * edge23.norm() * edge24.norm():
+            area_vector = edge_23.cross(edge_24)
+            signed_volume = area_vector.dot(edge_21)
+            if qd.abs(signed_volume) > sap_info.precision[None] * edge_21.norm() * edge_23.norm() * edge_24.norm():
                 grad_v1 = area_vector / signed_volume
                 sap_state.fem_pressure_gradient[i_el, i_b] = (
                     sap_state.fem_pressure_gradient[i_el, i_b] + grad_v1 * sap_info.fem_pressure[i_v1]
@@ -2570,16 +2570,16 @@ def kernel_build_equality_constraints(
         I_j1 = [i_j1, i_b] if qd.static(rigid_config.batch_joints_info) else i_j1
         joint_equalities.constraints.env_idx[i_con] = i_b
         joint_equalities.constraints.equality_idx[i_con] = i_eq
-        joint_equalities.constraints.dof1_idx[i_con] = joints_info.dof_start[I_j1]
-        joint_equalities.constraints.qpos1_idx[i_con] = joints_info.q_start[I_j1]
+        joint_equalities.constraints.dof_1_idx[i_con] = joints_info.dof_start[I_j1]
+        joint_equalities.constraints.qpos_1_idx[i_con] = joints_info.q_start[I_j1]
         i_d2 = -1
         i_q2 = -1
         if i_j2 >= 0:
             I_j2 = [i_j2, i_b] if qd.static(rigid_config.batch_joints_info) else i_j2
             i_d2 = joints_info.dof_start[I_j2]
             i_q2 = joints_info.q_start[I_j2]
-        joint_equalities.constraints.dof2_idx[i_con] = i_d2
-        joint_equalities.constraints.qpos2_idx[i_con] = i_q2
+        joint_equalities.constraints.dof_2_idx[i_con] = i_d2
+        joint_equalities.constraints.qpos_2_idx[i_con] = i_q2
 
 
 # ------------------------------------------------------------------------------------
@@ -5328,30 +5328,30 @@ class JointEqualityHandler(RBC):
         for i_con in range(self.func_count_constraints()):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
             i_eq = self.joint_equalities.constraints.equality_idx[i_con]
-            i_q1 = self.joint_equalities.constraints.qpos1_idx[i_con]
-            i_q2 = self.joint_equalities.constraints.qpos2_idx[i_con]
+            i_q1 = self.joint_equalities.constraints.qpos_1_idx[i_con]
+            i_q2 = self.joint_equalities.constraints.qpos_2_idx[i_con]
             pos = rigid_info.qpos[i_q1, i_b] - rigid_info.qpos0[i_q1, i_b]
             diff = gs.qd_float(0.0)
             if i_q2 >= 0:
                 diff = rigid_info.qpos[i_q2, i_b] - rigid_info.qpos0[i_q2, i_b]
             residual, deriv = gu.joint_equality_residual(pos, diff, equalities_info.eq_data[i_eq, i_b])
-            self.joint_equalities.constraints.jac_dof2[i_con] = -deriv
+            self.joint_equalities.constraints.jac_dof_2[i_con] = -deriv
             self.joint_equalities.constraints.constraint_info.v_hat[i_con] = -residual * dt_inv
 
         # The mass matrix solved against the transposed Jacobian of every constraint, through its factor L D L^T
         for i_con, i_e in qd.ndrange(self.func_count_constraints(), entities_info.dof_start.shape[0]):
             i_b = self.joint_equalities.constraints.env_idx[i_con]
-            i_d1 = self.joint_equalities.constraints.dof1_idx[i_con]
-            i_d2 = self.joint_equalities.constraints.dof2_idx[i_con]
+            i_d1 = self.joint_equalities.constraints.dof_1_idx[i_con]
+            i_d2 = self.joint_equalities.constraints.dof_2_idx[i_con]
             i_d_end = entities_info.dof_end[i_e]
             for i_d_ in range(entities_info.n_dofs[i_e]):
                 i_d = i_d_end - i_d_ - 1
-                # The transposed Jacobian of the constraint, 1 at its first dof and jac_dof2 at its second
+                # The transposed Jacobian of the constraint, 1 at its first dof and jac_dof_2 at its second
                 jac = gs.qd_float(0.0)
                 if i_d == i_d1:
                     jac = 1.0
                 if i_d == i_d2:
-                    jac = self.joint_equalities.constraints.jac_dof2[i_con]
+                    jac = self.joint_equalities.constraints.jac_dof_2[i_con]
                 self.joint_equalities.M_inv_Jt[i_con, i_d] = jac
                 for j_d in range(i_d + 1, i_d_end):
                     self.joint_equalities.M_inv_Jt[i_con, i_d] = (
@@ -5377,11 +5377,11 @@ class JointEqualityHandler(RBC):
         beta_factor = self.joint_equalities.beta[None] ** 2 / (4.0 * qd.math.pi**2)
         for i_con in range(self.func_count_constraints()):
             # Delassus operator J @ M^-1 @ J^T
-            i_d1 = self.joint_equalities.constraints.dof1_idx[i_con]
-            i_d2 = self.joint_equalities.constraints.dof2_idx[i_con]
+            i_d1 = self.joint_equalities.constraints.dof_1_idx[i_con]
+            i_d2 = self.joint_equalities.constraints.dof_2_idx[i_con]
             W = self.joint_equalities.M_inv_Jt[i_con, i_d1]
             if i_d2 >= 0:
-                W = W + self.joint_equalities.constraints.jac_dof2[i_con] * self.joint_equalities.M_inv_Jt[i_con, i_d2]
+                W = W + self.joint_equalities.constraints.jac_dof_2[i_con] * self.joint_equalities.M_inv_Jt[i_con, i_d2]
             R = qd.max(beta_factor * W, 1.0 / (sap_info.dt_sq[None] * self.joint_equalities.stiffness[None]))
             self.joint_equalities.constraints.constraint_info.R[i_con] = R
             self.joint_equalities.constraints.constraint_info.R_inv[i_con] = 1.0 / R
@@ -5401,20 +5401,20 @@ class JointEqualityHandler(RBC):
             x = self.joint_equalities.constraints.constraint_info.gamma[i_con]
             if qd.static(op != VertexDofOp.GRADIENT):
                 x = self.joint_equalities.constraints.constraint_info.GJp[i_con]
-            if self.joint_equalities.constraints.dof1_idx[i_con] == i_d:
+            if self.joint_equalities.constraints.dof_1_idx[i_con] == i_d:
                 Jtx = Jtx + x
-            if self.joint_equalities.constraints.dof2_idx[i_con] == i_d:
-                Jtx = Jtx + self.joint_equalities.constraints.jac_dof2[i_con] * x
+            if self.joint_equalities.constraints.dof_2_idx[i_con] == i_d:
+                Jtx = Jtx + self.joint_equalities.constraints.jac_dof_2[i_con] * x
         return Jtx
 
     @qd.func
     def func_compute_Jx(self, i_con: int, x: qd.Tensor):
         i_b = self.joint_equalities.constraints.env_idx[i_con]
-        i_d1 = self.joint_equalities.constraints.dof1_idx[i_con]
-        i_d2 = self.joint_equalities.constraints.dof2_idx[i_con]
+        i_d1 = self.joint_equalities.constraints.dof_1_idx[i_con]
+        i_d2 = self.joint_equalities.constraints.dof_2_idx[i_con]
         Jx = x[i_d1, i_b]
         if i_d2 >= 0:
-            Jx = Jx + self.joint_equalities.constraints.jac_dof2[i_con] * x[i_d2, i_b]
+            Jx = Jx + self.joint_equalities.constraints.jac_dof_2[i_con] * x[i_d2, i_b]
         return Jx
 
     @qd.func
@@ -5545,15 +5545,15 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             ):
                 qd.atomic_add(self.link_equalities.n_constraints[i_b], 1)
                 i_con = qd.atomic_add(self.link_equalities.n_constraints_batch[None], 1)
-                _n_rows, point1, point2, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
+                _n_rows, point_1, point_2, lin_dirs, ang_dirs, errors, _rows_invweight = func_equality_link_rows(
                     i_b, i_eq, dyn_state, dyn_info, rigid_info, rigid_config
                 )
                 self.link_equalities.constraints.env_idx[i_con] = i_b
                 self.link_equalities.constraints.equality_idx[i_con] = i_eq
                 self.link_equalities.constraints.link1_idx[i_con] = dyn_info.equalities.eq_obj1id[i_eq, i_b]
                 self.link_equalities.constraints.link2_idx[i_con] = dyn_info.equalities.eq_obj2id[i_eq, i_b]
-                self.link_equalities.constraints.point1[i_con] = point1
-                self.link_equalities.constraints.point2[i_con] = point2
+                self.link_equalities.constraints.point_1[i_con] = point_1
+                self.link_equalities.constraints.point_2[i_con] = point_2
                 self.link_equalities.constraints.lin_dirs[i_con] = lin_dirs
                 self.link_equalities.constraints.ang_dirs[i_con] = ang_dirs
                 # The stabilization velocity brings the error of each row to zero over a substep
@@ -5585,7 +5585,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         rows with the angular ones shifted by s rows, whose diagonal entry i is W_ll[i, i] + W_aa[j, j] + 2 W_la[i, j]
         for j = (i + s) % 3.
         """
-        pos = 0.5 * (self.link_equalities.constraints.point1[i_con] + self.link_equalities.constraints.point2[i_con])
+        pos = 0.5 * (self.link_equalities.constraints.point_1[i_con] + self.link_equalities.constraints.point_2[i_con])
         W_ll = qd.Matrix.zero(gs.qd_float, 3, 3)
         W_aa = qd.Matrix.zero(gs.qd_float, 3, 3)
         W_mixed = qd.Matrix.zero(gs.qd_float, 3, 3)
@@ -5696,11 +5696,11 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         vel_ang = qd.Vector.zero(gs.qd_float, 3)
         for i_side in range(2):
             i_l = self.link_equalities.constraints.link1_idx[i_con]
-            pos = self.link_equalities.constraints.point1[i_con]
+            pos = self.link_equalities.constraints.point_1[i_con]
             sign = 1.0
             if i_side == 1:
                 i_l = self.link_equalities.constraints.link2_idx[i_con]
-                pos = self.link_equalities.constraints.point2[i_con]
+                pos = self.link_equalities.constraints.point_2[i_con]
                 sign = -1.0
             Jx_lin, Jx_ang = func_link_point_jacobian_product(
                 i_l, i_b, pos, x, dofs_state, links_state, links_info, sap_config
@@ -5724,9 +5724,9 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
             x = self.link_equalities.constraints.GJp[i_con]
         f = self.link_equalities.constraints.lin_dirs[i_con].transpose() @ x
         torque = self.link_equalities.constraints.ang_dirs[i_con].transpose() @ x
-        pos = self.link_equalities.constraints.point1[i_con]
+        pos = self.link_equalities.constraints.point_1[i_con]
         if i_side == 1:
-            pos = self.link_equalities.constraints.point2[i_con]
+            pos = self.link_equalities.constraints.point_2[i_con]
             f = -f
             torque = -torque
         return f, (pos - pos_ref).cross(f) + torque
@@ -5744,7 +5744,7 @@ class LinkEqualityHandler(DelassusRegularizationMixin, RBC):
         """
         K = self.link_equalities.constraints.K[i_con]
         pos_skew = gu.qd_vec_to_skew(
-            0.5 * (self.link_equalities.constraints.point1[i_con] + self.link_equalities.constraints.point2[i_con])
+            0.5 * (self.link_equalities.constraints.point_1[i_con] + self.link_equalities.constraints.point_2[i_con])
             - pos_ref
         )
         K_ll = qd.Matrix([[K[i, j] for j in qd.static(range(3))] for i in qd.static(range(3))])
@@ -5940,7 +5940,7 @@ class BaseContactHandler(DelassusRegularizationMixin, RBC):
     def func_contact_frame(self, i_con: int):
         """Return the axes of the frame of a contact pair in its columns, the tangents then the normal."""
         return qd.Matrix.cols(
-            [self.contact_pairs.tangent1[i_con], self.contact_pairs.tangent2[i_con], self.contact_pairs.normal[i_con]]
+            [self.contact_pairs.tangent_1[i_con], self.contact_pairs.tangent_2[i_con], self.contact_pairs.normal[i_con]]
         )
 
     @qd.func
@@ -6280,9 +6280,9 @@ class RigidContactHandler(BaseContactHandler):
 def func_accumulate_area_centroid(
     polygon_vertices, i_v: int, total_area: qd.template(), total_area_weighted_centroid: qd.template()
 ):
-    edge1 = polygon_vertices[:, i_v - 1] - polygon_vertices[:, 0]
-    edge2 = polygon_vertices[:, i_v] - polygon_vertices[:, 0]
-    area = 0.5 * edge1.cross(edge2).norm()
+    edge_1 = polygon_vertices[:, i_v - 1] - polygon_vertices[:, 0]
+    edge_2 = polygon_vertices[:, i_v] - polygon_vertices[:, 0]
+    area = 0.5 * edge_1.cross(edge_2).norm()
     total_area += area
     total_area_weighted_centroid += (
         area * (polygon_vertices[:, 0] + polygon_vertices[:, i_v - 1] + polygon_vertices[:, i_v]) / 3.0
@@ -6554,9 +6554,9 @@ class FEMSelfContactHandler(BaseContactHandler):
             barycentric_a = func_tet_barycentric(centroid, tet_vertices_a)
             barycentric_b = func_tet_barycentric(centroid, tet_vertices_b)
             normal = self.contact_candidates.normal[i_cand]
-            tangent1 = polygon_vertices[:, 0] - centroid
-            tangent1 = tangent1 / tangent1.norm()
-            tangent2 = normal.cross(tangent1)
+            tangent_1 = polygon_vertices[:, 0] - centroid
+            tangent_1 = tangent_1 / tangent_1.norm()
+            tangent_2 = normal.cross(tangent_1)
 
             pressure = barycentric_a.dot(tet_pressures_a)
             grad_a = sap_state.fem_pressure_gradient[i_ela, i_b]
@@ -6586,8 +6586,8 @@ class FEMSelfContactHandler(BaseContactHandler):
             if i_c >= 0:
                 self.contact_pairs.env_idx[i_c] = i_b
                 self.contact_pairs.normal[i_c] = normal
-                self.contact_pairs.tangent1[i_c] = tangent1
-                self.contact_pairs.tangent2[i_c] = tangent2
+                self.contact_pairs.tangent_1[i_c] = tangent_1
+                self.contact_pairs.tangent_2[i_c] = tangent_2
                 n_elements = fem_info.elements.V.shape[0]
                 self.contact_pairs.key[i_c] = qd.u64(i_ela) * qd.u64(n_elements) + qd.u64(i_elb)
                 self.contact_pairs.tet_a_idx[i_c] = i_ela
@@ -7028,12 +7028,12 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
                 verts_idx[i_v_] = i_vb
             pos_v1, pos_v2, pos_v3 = tri_vertices[:, 0], tri_vertices[:, 1], tri_vertices[:, 2]
 
-            edge1 = pos_v2 - pos_v1
-            edge2 = pos_v3 - pos_v1
-            normal = edge1.cross(edge2)
+            edge_1 = pos_v2 - pos_v1
+            edge_2 = pos_v3 - pos_v1
+            normal = edge_1.cross(edge_2)
             magnitude = normal.norm()
             # A triangle is degenerate when the sine of its angle at its first vertex is round-off
-            if magnitude <= sap_info.precision[None] * edge1.norm() * edge2.norm():
+            if magnitude <= sap_info.precision[None] * edge_1.norm() * edge_2.norm():
                 continue
             normal = normal / magnitude
             grad = sap_state.fem_pressure_gradient[i_el, i_b]
@@ -7098,8 +7098,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             centroid = total_area_weighted_centroid / total_area
             barycentric_a = func_tet_barycentric(centroid, tet_vertices)
             normal = self.contact_candidates.normal[i_cand]
-            tangent1 = (polygon_vertices[:, 0] - centroid).normalized()
-            tangent2 = normal.cross(tangent1)
+            tangent_1 = (polygon_vertices[:, 0] - centroid).normalized()
+            tangent_2 = normal.cross(tangent_1)
             grad_n_b = sap_info.hydroelastic_stiffness[None]
             grad = sap_state.fem_pressure_gradient[i_el, i_b]
             grad_n_a = grad.dot(normal)
@@ -7122,8 +7122,8 @@ class RigidFEMContactHandler(GeomsTreeMixin, RigidContactHandler):
             if i_c >= 0:
                 self.contact_pairs.env_idx[i_c] = i_b
                 self.contact_pairs.normal[i_c] = normal
-                self.contact_pairs.tangent1[i_c] = tangent1
-                self.contact_pairs.tangent2[i_c] = tangent2
+                self.contact_pairs.tangent_1[i_c] = tangent_1
+                self.contact_pairs.tangent_2[i_c] = tangent_2
                 n_elements = fem_info.elements.V.shape[0]
                 i_f = self.contact_candidates.face_b_idx[i_cand]
                 self.contact_pairs.key[i_c] = qd.u64(i_f) * qd.u64(n_elements) + qd.u64(i_el)
@@ -7458,9 +7458,9 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 continue
             centroid = total_area_weighted_centroid / total_area
             normal = self.contact_candidates.normal[i_cand]
-            tangent1 = polygon_vertices[:, 0] - centroid
-            tangent1 = tangent1 / tangent1.norm()
-            tangent2 = normal.cross(tangent1)
+            tangent_1 = polygon_vertices[:, 0] - centroid
+            tangent_1 = tangent_1 / tangent_1.norm()
+            tangent_2 = normal.cross(tangent_1)
             grad_a = sap_state.rigid_pressure_gradient[i_ela, i_b]
             grad_b = sap_state.rigid_pressure_gradient[i_elb, i_b]
             grad_n_a = grad_a.dot(normal)
@@ -7488,8 +7488,8 @@ class RigidRigidContactHandler(GeomsTreeMixin, RigidContactHandler):
                 n_elements = sap_info.rigid_volume_elems_idx.shape[0]
                 self.contact_pairs.key[i_c] = qd.u64(i_ela) * qd.u64(n_elements) + qd.u64(i_elb)
                 self.contact_pairs.normal[i_c] = normal
-                self.contact_pairs.tangent1[i_c] = tangent1
-                self.contact_pairs.tangent2[i_c] = tangent2
+                self.contact_pairs.tangent_1[i_c] = tangent_1
+                self.contact_pairs.tangent_2[i_c] = tangent_2
                 self.contact_pairs.contact_pos[i_c] = centroid
                 self.contact_pairs.link_a_idx[i_c] = geoms_info.link_idx[i_ga]
                 self.contact_pairs.link_b_idx[i_c] = geoms_info.link_idx[i_gb]
