@@ -876,12 +876,12 @@ def _func_elastomer_direct_dilate_contribution(
     Gaussian first-moment, 0 = incompressible ``r_hat/r``, in-between = peak-normalized blend).
     """
     planar_diff = _func_elastomer_tangent(target_pos - source_pos, target_normal)
-    r2 = planar_diff.dot(planar_diff)
-    gaussian = qd.exp(-lam * r2)
+    r_sq = planar_diff.dot(planar_diff)
+    gaussian = qd.exp(-lam * r_sq)
     normal_bulge = target_normal * qd.pow(depth, normal_exponent) * gaussian
     w = depth * gaussian  # compressibility >= 1: pure local Gaussian
     if compressibility < 1.0:
-        inv = gs.qd_float(1.0) / (r2 + eps * eps)
+        inv = gs.qd_float(1.0) / (r_sq + eps * eps)
         if compressibility <= 0.0:  # pure incompressible r_hat / r
             w = depth * inv
         else:  # blend, each kernel peak-normalized (see the FFT builder for the closed-form peaks)
@@ -986,8 +986,8 @@ def _precompute_hydroshear_dilate_kernel_fft(
     vv, uu = torch.meshgrid(
         (iv - fft_n[0] // 2) * grid_spacing[1], (iu - fft_n[1] // 2) * grid_spacing[0], indexing="ij"
     )
-    r2 = uu * uu + vv * vv
-    g = torch.exp(torch.tensor(-lambda_d, dtype=dtype, device=device) * r2)
+    r_sq = uu * uu + vv * vv
+    g = torch.exp(torch.tensor(-lambda_d, dtype=dtype, device=device) * r_sq)
     if compressibility >= 1.0:
         k = torch.stack((uu * g, vv * g, g), dim=0)
         return torch.fft.rfft2(torch.fft.ifftshift(k, dim=(-2, -1)))
@@ -1010,7 +1010,7 @@ def _precompute_hydroshear_dilate_kernel_fft(
         gv_hat = gv_hat.to(cdtype)
     else:
         eps_reg = dilation_reg if dilation_reg > 0.0 else 0.5 * (grid_spacing[0] + grid_spacing[1])
-        inv = 1.0 / (r2 + eps_reg * eps_reg)
+        inv = 1.0 / (r_sq + eps_reg * eps_reg)
         sp = torch.fft.rfft2(torch.fft.ifftshift(torch.stack((uu * inv, vv * inv), dim=0), dim=(-2, -1)))
         gu_hat, gv_hat = sp[0], sp[1]
         norm_i = 1.0 / (2.0 * eps_reg)  # peak of r/(r^2+eps^2) at r=eps_reg
