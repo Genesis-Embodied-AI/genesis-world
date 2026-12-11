@@ -6,6 +6,8 @@ import pytest
 import trimesh
 
 import genesis as gs
+import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -631,6 +633,7 @@ def test_sparsity(show_viewer, n_envs):
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
 
 
+@pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
 def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     # Every user input that drives a sleeping body must wake it (and only its island) AND take effect: a hibernated
@@ -714,6 +717,12 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
             pos=(9.0, 0.0, 0.1),
         )
     )
+    box_quat = scene.add_entity(
+        gs.morphs.Box(
+            pos=(9.0, 0.3, 0.1),
+            size=(0.1, 0.1, 0.1),
+        )
+    )
     box_weld = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -777,7 +786,10 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
         [box.idx for box in (box_pos, box_vel, box_qpos, box_cforce, box_cvel, box_cpos)],
     ).all()
 
-    box_pos.set_dofs_position([1.0, 0.0, 0.5, 0.0, 0.0, 0.0])
+    dofs_pos = (1.0, 0.0, 0.5, 0.0, 0.0, 0.0)
+    box_pos.set_dofs_position(dofs_pos)
+    assert_allclose(box_pos.get_dofs_position(), dofs_pos, tol=tol)
+    assert_allclose(box_pos.get_pos(), dofs_pos[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_pos.idx).all()
     assert box_pos.get_contacts() is None and box_pos.get_links_net_contact_force() is None
     z0 = box_pos.get_pos()[..., 2]
@@ -793,7 +805,9 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
         [box.idx for box in (box_vel, box_qpos, box_cforce, box_cvel, box_cpos)],
     ).all()
 
-    box_vel.set_dofs_velocity([0.0, 0.0, 2.0, 0.0, 0.0, 0.0])
+    dofs_vel = (0.0, 0.0, 2.0, 0.0, 0.0, 0.0)
+    box_vel.set_dofs_velocity(dofs_vel)
+    assert_allclose(box_vel.get_vel(), dofs_vel[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_vel.idx).all()
     assert box_vel.get_contacts(is_padded=True)["valid_mask"].any() and box_vel.get_contacts()["force_a"] is None
     z0 = box_vel.get_pos()[..., 2]
@@ -804,7 +818,10 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_qpos, box_cforce, box_cvel, box_cpos)]
     ).all()
 
-    box_qpos.set_qpos([3.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0])
+    qpos = (3.0, 0.0, 0.6, 1.0, 0.0, 0.0, 0.0)
+    box_qpos.set_qpos(qpos)
+    assert_allclose(box_qpos.get_pos(), qpos[:3], tol=tol)
+    assert_allclose(box_qpos.get_dofs_position()[..., :3], qpos[:3], tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_qpos.idx).all()
     assert box_qpos.get_contacts() is None and box_qpos.get_links_net_contact_force() is None
     z0 = box_qpos.get_pos()[..., 2]
@@ -816,16 +833,36 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_cforce, box_cvel, box_cpos)]
     ).all()
 
-    box_base_pos.set_pos([9.0, 0.0, 0.6])
+    pos = (9.0, 0.0, 0.6)
+    aabb_before = box_base_pos.get_AABB() - box_base_pos.get_pos()[..., None, :]
+    box_base_pos.set_pos(pos)
+    aabb = box_base_pos.get_AABB()
+    base_pos = box_base_pos.get_pos()
+    assert_allclose(base_pos, pos, tol=tol)
+    assert_allclose(aabb - base_pos[..., None, :], aabb_before, tol=tol)
+    assert_allclose(box_base_pos.get_dofs_position()[..., :3], pos, tol=tol)
     assert not qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_base_pos.idx).all()
     assert box_base_pos.get_contacts() is None and box_base_pos.get_links_net_contact_force() is None
-    z0 = box_base_pos.get_pos()[..., 2]
     for _ in range(n_fall):
         scene.step()
-    assert_allclose(z0 - box_base_pos.get_pos()[..., 2], free_fall_drop, tol=tol)
+    assert_allclose(base_pos[..., 2] - box_base_pos.get_pos()[..., 2], free_fall_drop, tol=tol)
     assert qd_to_numpy(
         solver.dyn_state.entities.is_hibernated, [box.idx for box in (box_cforce, box_cvel, box_cpos)]
     ).all()
+
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx).all()
+    if n_envs:
+        unselected_quat = box_quat.get_quat(envs_idx=[0])
+    envs_idx = [1] if n_envs else None
+    xyz = np.array((0.0, 0.0, np.pi / 2.0))
+    box_quat.set_quat(gu.xyz_to_quat(xyz), envs_idx=envs_idx)
+    assert_allclose(gu.quat_to_xyz(box_quat.get_quat(envs_idx=envs_idx)), xyz, tol=tol)
+    # Reading the sleep flags through the guard can wake an island and mask which environments the getter woke.
+    with no_read_guard():
+        is_hibernated = qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx, keepdim=False)
+    assert_equal(is_hibernated, False if envs_idx is None else np.arange(n_envs) != envs_idx[0])
+    if n_envs:
+        assert_equal(box_quat.get_quat(envs_idx=[0]), unselected_quat)
 
     # A fixed link has no state to wake, but a box resting on it or welded to it wakes when it moves rather than float
     # where it was. The weld pulls its box down faster than gravity alone, without overshooting the platform drop.
