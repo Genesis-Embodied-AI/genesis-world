@@ -600,7 +600,7 @@ def parse_geom(
             radius = geom_size[0]
             height = geom_size[1] * 2
             count = mu.COLLISION_CAPSULE_COUNT if is_col else None
-            tmesh = trimesh.creation.capsule(radius=radius, height=height, count=count)
+            tmesh = mu.create_capsule(radius=radius, height=height, count=count, color=None)
             mesh_params = dict(vertices=tmesh.vertices, faces=tmesh.faces)
             uv = None
             gs_type = gs.GEOM_TYPE.CAPSULE

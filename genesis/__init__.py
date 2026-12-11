@@ -100,7 +100,7 @@ def init(
     eps=1e-15,
     theme="dark",
     logger_verbose_time=False,
-    performance_mode=False,
+    performance_mode=None,
     use_deterministic_algorithms=None,
 ):
     global _initialized
@@ -182,13 +182,11 @@ def init(
     if backend != _gs_backend.cpu and os.environ.get("GS_TORCH_FORCE_CPU_DEVICE") == "1":
         device, device_name, total_mem, _backend = get_device(_gs_backend.cpu)
 
-    # Configure Quadrants fast cache and array type
+    # Configure Quadrants array type and zero-copy mode
     global use_ndarray, use_zerocopy
-    is_ndarray_disabled = os.environ.get("GS_ENABLE_NDARRAY", "1") == "0"
-    _use_ndarray = not (is_ndarray_disabled or performance_mode)
-    use_ndarray = _use_ndarray
-
-    # Unlike dynamic vs static array mode, and fastcache, zero-copy can be toggle on/off between init without issue
+    if performance_mode is None:
+        performance_mode = os.environ.get("GS_ENABLE_NDARRAY", "1") == "0"
+    use_ndarray = not performance_mode
     _use_zerocopy = bool(int(os.environ["GS_ENABLE_ZEROCOPY"])) if "GS_ENABLE_ZEROCOPY" in os.environ else None
     if _use_zerocopy:
         if (backend == _gs_backend.metal and device.type != "mps") or (
@@ -217,7 +215,7 @@ def init(
     # environments drift apart. If None, it is resolved from the array mode: disabled in performance mode (static
     # arrays), enabled otherwise.
     if use_deterministic_algorithms is None:
-        use_deterministic_algorithms = _use_ndarray
+        use_deterministic_algorithms = use_ndarray
     globals()["use_deterministic_algorithms"] = use_deterministic_algorithms
     globals()["debug"] = debug
 
@@ -540,9 +538,10 @@ def destroy():
     logger = None
 
     # Clear global state
-    global device, backend, EPS
+    global device, backend, use_ndarray, EPS
     device = None
     backend = None
+    use_ndarray = None
     EPS = None
 
 

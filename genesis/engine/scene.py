@@ -1046,29 +1046,31 @@ class Scene(BuildableMixin, RBC):
                 self, rendered_envs_idx=self.options.vis.rendered_envs_idx, n_envs=self._sim.n_envs
             )
 
-            # reset state
-            self._reset()
+            # Building the scene, its warmup step, visualizer, and recorders stay outside the rollout graph
+            with torch.no_grad():
+                # reset state
+                self._reset()
 
-            gs.logger.info("Compiling simulation kernels...")
-            self._sim.step()
-            try:
-                self._sim.check_errno()
-            except gs.GenesisException as e:
-                gs.logger.warning(
-                    "The initial state is invalid. Register a valid one with 'scene.reset(state)', or overwrite it "
-                    "manually following 'scene.build' and every call to 'scene.reset()', otherwise stepping will "
-                    f"fail with: {e}"
-                )
-            self._sim.reset(self._init_state)
-            self._restart()
+                gs.logger.info("Compiling simulation kernels...")
+                self._sim.step()
+                try:
+                    self._sim.check_errno()
+                except gs.GenesisException as e:
+                    gs.logger.warning(
+                        "The initial state is invalid. Register a valid one with 'scene.reset(state)', or overwrite it "
+                        "manually following 'scene.build' and every call to 'scene.reset()', otherwise stepping will "
+                        f"fail with: {e}"
+                    )
+                self._sim.reset(self._init_state)
+                self._restart()
 
-            # visualizer
-            gs.logger.info("Building visualizer...")
-            self._visualizer.build()
+                # visualizer
+                gs.logger.info("Building visualizer...")
+                self._visualizer.build()
 
-            # recorders, which lay out the phases a step times once (see 'StepTimer.add_phases')
-            self._sim.step_timer.add_phases("recorders", "rendering", "video")
-            self._recorder_manager.build()
+                # recorders, which lay out the phases a step times once (see 'StepTimer.add_phases')
+                self._sim.step_timer.add_phases("recorders", "rendering", "video")
+                self._recorder_manager.build()
 
             self._is_built = True
             is_done = True
@@ -1098,19 +1100,20 @@ class Scene(BuildableMixin, RBC):
         self._reset(state, envs_idx=envs_idx)
 
     def _reset(self, state: SimState | None = None, *, envs_idx: IndexType | None = None, keep_init: bool = False):
-        if self._is_built:
-            if state is None:
-                state = self._init_state
+        with torch.no_grad():
+            if self._is_built:
+                if state is None:
+                    state = self._init_state
+                else:
+                    assert isinstance(state, SimState), "state must be a SimState object"
+                    # keep_init=True restores the state while leaving the registered init untouched, so a later bare
+                    # reset() still rewinds to the true initial state.
+                    if not keep_init:
+                        self._init_state = state
+                self._sim.reset(state, envs_idx)
             else:
-                assert isinstance(state, SimState), "state must be a SimState object"
-                # keep_init=True restores the state while leaving the registered init untouched, so a later bare
-                # reset() still rewinds to the true initial state.
-                if not keep_init:
-                    self._init_state = state
-            self._sim.reset(state, envs_idx)
-        else:
-            self._init_state = self._sim.get_state()
-        self._restart()
+                self._init_state = self._sim.get_state()
+            self._restart()
 
     def _restart(self, refresh_viewer=True):
         """Restart what surrounds the state: the cache of the visualizer and the emitters.
@@ -1120,7 +1123,8 @@ class Scene(BuildableMixin, RBC):
         # Clear the entire cache of the visualizer.
         # TODO: Could be optimized to only clear cache associated the the environments being reset.
         if self._visualizer.is_built:
-            self._visualizer.reset(refresh_viewer)
+            with torch.no_grad():
+                self._visualizer.reset(refresh_viewer)
 
         # TODO: sets _next_particle = 0; not sure this is env isolation safe
         for emitter in self._emitters:
@@ -1211,7 +1215,7 @@ class Scene(BuildableMixin, RBC):
         # A vetoed step never happened for the timings: the next 'start' discards the one it opened
         if not advance:
             return
-        with step_timer.phase("video"):
+        with step_timer.phase("video"), torch.no_grad():
             for camera in self._visualizer.cameras:
                 camera.update_recording()
         step_timer.step()

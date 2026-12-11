@@ -10,93 +10,6 @@ from . import solver
 from .data import ConstraintState
 
 
-@qd.func
-def func_matvec_Ap_per_env(i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo):
-    """
-    Compute Ap = (M + J^T * diag(D) * J) * p on the current active set, which is used for solving the adjoint u.
-
-    Specifically, M = mass matrix, J = Jacobian, diag(D) = diagonal matrix of efc_D, and p = search direction.
-    """
-    n_dofs = constraint_state.bw_p.shape[0]
-    for i_d in range(n_dofs):
-        constraint_state.bw_Ap[i_d, i_b] = 0.0
-
-    # Mp: Block multiplication
-    n_entities = dyn_info.entities.link_start.shape[0]
-    for i_e in range(n_entities):
-        for i_d in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-            Mp = gs.qd_float(0.0)
-            for j_d in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
-                Mp += rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.bw_p[j_d, i_b]
-            constraint_state.bw_Ap[i_d, i_b] += Mp
-
-    # jv = J p
-    for i_row in range(constraint_state.n_rows[i_b]):
-        jv = gs.qd_float(0.0)
-        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-            jv += constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
-        # only active rows contribute
-        jv *= constraint_state.efc_D[i_row, i_b] * constraint_state.is_active[i_row, i_b]
-        # out += J^T (D * J v)
-        for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
-            i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
-            constraint_state.bw_Ap[i_d, i_b] += constraint_state.jac[i_row, i_d, i_b] * jv
-
-
-@qd.func
-def func_solve_adjoint_u_cg_per_env(
-    i_b: int, constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo
-):
-    """Conjugate-gradient (CG) solve of A u = g for a single environment [i_b].
-
-    A = M + J^T diag(D) J is applied implicitly by func_matvec_Ap_per_env, which reads rigid_info.mass_mat directly and
-    loops only over the active rows, so this also solves the unconstrained case A = M (empty J term).
-    """
-    n_dofs = constraint_state.bw_u.shape[0]
-
-    # r = g - A*0 = g ; p = r ; u = 0
-    r_sq = gs.qd_float(0.0)
-    for i_d in range(n_dofs):
-        constraint_state.bw_u[i_d, i_b] = 0.0
-        constraint_state.bw_r[i_d, i_b] = constraint_state.qacc_grad[i_d, i_b]
-        constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b]
-        r_sq += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
-
-    # The stopping target is relative to the seed |g|^2: an absolute threshold either exits at a huge relative
-    # residual when g is small (each backward substep shrinks the upstream gradient by roughly the loss scale) or,
-    # past convergence, lets the clamped alpha / beta denominators inject garbage steps that corrupt u. The
-    # denominator break exits once p collapses to the round-off floor, where p^T A p underflows for a positive
-    # semi-definite (PSD) A; alpha and beta then never need clamping.
-    r_sq_target = r_sq * rigid_info.EPS[None] * rigid_info.EPS[None]
-    for _ in range(rigid_info.iterations[None]):
-        if r_sq <= r_sq_target:
-            break
-        func_matvec_Ap_per_env(i_b, constraint_state, dyn_info, rigid_info)
-
-        # alpha = (r,r)/(p,Ap)
-        pAp = gs.qd_float(0.0)
-        for i_d in range(n_dofs):
-            pAp += constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
-        if pAp <= 0.0:
-            break
-        alpha = r_sq / pAp
-
-        # u += alpha p ; r -= alpha Ap
-        for i_d in range(n_dofs):
-            constraint_state.bw_u[i_d, i_b] += alpha * constraint_state.bw_p[i_d, i_b]
-            constraint_state.bw_r[i_d, i_b] -= alpha * constraint_state.bw_Ap[i_d, i_b]
-
-        # beta = (r_new,r_new)/(r_old,r_old) ; p = r + beta p
-        r_sq_new = gs.qd_float(0.0)
-        for i_d in range(n_dofs):
-            r_sq_new += constraint_state.bw_r[i_d, i_b] * constraint_state.bw_r[i_d, i_b]
-        beta = r_sq_new / r_sq
-        r_sq = r_sq_new
-        for i_d in range(n_dofs):
-            constraint_state.bw_p[i_d, i_b] = constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
-
-
 @qd.kernel(fastcache=True)
 def kernel_solve_adjoint_u(
     constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
@@ -114,6 +27,8 @@ def kernel_solve_adjoint_u(
     -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force).
     """
     _B = constraint_state.bw_u.shape[1]
+    n_dofs = constraint_state.bw_u.shape[0]
+    n_entities = dyn_info.entities.link_start.shape[0]
 
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
@@ -128,26 +43,108 @@ def kernel_solve_adjoint_u(
     for i_d, i_b in qd.ndrange(*constraint_state.bw_u.shape, axes=qd.static(eoa(constraint_state.bw_u))):
         constraint_state.bw_u[i_d, i_b] = 0.0
 
-    if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
-        qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-        for i_b in range(_B):
-            if constraint_state.n_rows[i_b] == 0:
-                # No active constraint: A = M. The forward's constrained-Hessian Cholesky nt_H is unreliable for
-                # these envs (the GPU tiled factorization skips them), so solve M u = g via CG, which reads mass_mat
-                # directly and never touches nt_H.
-                func_solve_adjoint_u_cg_per_env(i_b, constraint_state, dyn_info, rigid_info)
-            else:
-                # Reuse the forward's Cholesky factor A = L L^T through the forward's own solve, which reads L per
-                # island where the per-island factor wrote it (see func_cholesky_solve_per_island).
+    qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
+    for i_b in range(_B):
+        # An unconstrained Newton env (n_rows == 0) has no reliable nt_H factor (the GPU tiled pass skips it), so it
+        # solves M u = g via CG alongside CG-solver envs.
+        is_cholesky = False
+        has_shifted_factor = False
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            if constraint_state.n_rows[i_b] > 0:
+                is_cholesky = True
                 for i_island in range(constraint_state.island.n_islands[i_b]):
-                    solver.func_cholesky_solve_per_island(
-                        i_b, i_island, constraint_state.qacc_grad, constraint_state.bw_u, constraint_state, rigid_config
+                    if constraint_state.island.is_factor_shifted[i_island, i_b]:
+                        has_shifted_factor = True
+
+        # r = g - A * 0 = g ; p = r ; u = 0
+        r_sq = gs.qd_float(0.0)
+        for i_d in range(n_dofs):
+            g_i = constraint_state.qacc_grad[i_d, i_b]
+            constraint_state.bw_r[i_d, i_b] = g_i
+            constraint_state.bw_p[i_d, i_b] = g_i
+            r_sq = r_sq + g_i * g_i
+
+        # Relative stopping target |g|^2 * EPS^2 prevents early exit on tiny upstream gradients and avoids clamped
+        # denominators once CG or proximal-point refinement reaches roundoff.
+        r_sq_target = r_sq * rigid_info.EPS[None] * rigid_info.EPS[None]
+        n_iters = rigid_info.iterations[None]
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            if is_cholesky:
+                n_iters = qd.max(n_iters, 2) if has_shifted_factor else 1
+
+        for i_iter in range(n_iters):
+            if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+                if is_cholesky:
+                    # Reuse the forward's per-island Cholesky factor L L^T. Unshifted solves finish in one pass;
+                    # shifted factors run proximal-point refinement u <- u + (L L^T)^-1 (g - A u) against the exact
+                    # unregularized active-set Hessian A = M + J^T D J below to remove shift bias on resolved modes.
+                    for i_island in range(constraint_state.island.n_islands[i_b]):
+                        solver.func_cholesky_solve_per_island(
+                            i_b, i_island, constraint_state.bw_r, constraint_state.bw_p, constraint_state, rigid_config
+                        )
+                    for i_d in range(n_dofs):
+                        constraint_state.bw_u[i_d, i_b] = (
+                            constraint_state.bw_u[i_d, i_b] + constraint_state.bw_p[i_d, i_b]
+                        )
+                    if not has_shifted_factor or i_iter + 1 >= n_iters:
+                        break
+                    for i_d in range(n_dofs):
+                        constraint_state.bw_p[i_d, i_b] = constraint_state.bw_u[i_d, i_b]
+            if not is_cholesky and r_sq <= r_sq_target:
+                break
+
+            # Ap = (M + J^T diag(D * active) J) * p on the current active set (shared by CG and shifted refinement).
+            for i_d in range(n_dofs):
+                constraint_state.bw_Ap[i_d, i_b] = 0.0
+            for i_e in range(n_entities):
+                for i_d in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
+                    Mp = gs.qd_float(0.0)
+                    for j_d in range(dyn_info.entities.dof_start[i_e], dyn_info.entities.dof_end[i_e]):
+                        Mp = Mp + rigid_info.mass_mat[i_d, j_d, i_b] * constraint_state.bw_p[j_d, i_b]
+                    constraint_state.bw_Ap[i_d, i_b] = constraint_state.bw_Ap[i_d, i_b] + Mp
+            for i_row in range(constraint_state.n_rows[i_b]):
+                if constraint_state.is_active[i_row, i_b] != 0:
+                    jv = gs.qd_float(0.0)
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        jv = jv + constraint_state.jac[i_row, i_d, i_b] * constraint_state.bw_p[i_d, i_b]
+                    jv = jv * constraint_state.efc_D[i_row, i_b]
+                    for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                        i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                        constraint_state.bw_Ap[i_d, i_b] = (
+                            constraint_state.bw_Ap[i_d, i_b] + constraint_state.jac[i_row, i_d, i_b] * jv
+                        )
+
+            if is_cholesky:
+                r_norm_sq = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    r_i = constraint_state.qacc_grad[i_d, i_b] - constraint_state.bw_Ap[i_d, i_b]
+                    constraint_state.bw_r[i_d, i_b] = r_i
+                    r_norm_sq = r_norm_sq + r_i * r_i
+                if r_norm_sq <= r_sq_target:
+                    break
+            else:
+                # alpha = (r, r) / (p, Ap); exit once p collapses to roundoff where p^T A p underflows for PSD A.
+                pAp = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    pAp = pAp + constraint_state.bw_p[i_d, i_b] * constraint_state.bw_Ap[i_d, i_b]
+                if pAp <= 0.0:
+                    break
+                alpha = r_sq / pAp
+                r_sq_new = gs.qd_float(0.0)
+                for i_d in range(n_dofs):
+                    constraint_state.bw_u[i_d, i_b] = (
+                        constraint_state.bw_u[i_d, i_b] + alpha * constraint_state.bw_p[i_d, i_b]
                     )
-    else:
-        # CG solver for A * u = g (parallelized over the batch dimension).
-        qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
-        for i_b in range(_B):
-            func_solve_adjoint_u_cg_per_env(i_b, constraint_state, dyn_info, rigid_info)
+                    r_i = constraint_state.bw_r[i_d, i_b] - alpha * constraint_state.bw_Ap[i_d, i_b]
+                    constraint_state.bw_r[i_d, i_b] = r_i
+                    r_sq_new = r_sq_new + r_i * r_i
+                beta = r_sq_new / r_sq
+                r_sq = r_sq_new
+                for i_d in range(n_dofs):
+                    constraint_state.bw_p[i_d, i_b] = (
+                        constraint_state.bw_r[i_d, i_b] + beta * constraint_state.bw_p[i_d, i_b]
+                    )
 
 
 @qd.kernel(fastcache=True)

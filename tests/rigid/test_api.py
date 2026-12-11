@@ -214,6 +214,20 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.dyn_state.geoms.friction_ratio,
         ),
         (gs_s.n_geoms, -1, gs_s.get_geoms_friction, gs_s.set_geoms_friction, gs_s.dyn_info.geoms.friction),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_torsional,
+            gs_s.set_geoms_friction_torsional,
+            gs_s.dyn_info.geoms.friction_torsional,
+        ),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_rolling,
+            gs_s.set_geoms_friction_rolling,
+            gs_s.dyn_info.geoms.friction_rolling,
+        ),
         (gs_s.n_qs, n_envs, gs_s.get_qpos, gs_s.set_qpos, gs_s.qpos),
         # ROBOT
         (gs_robot.n_links, n_envs, gs_robot.get_links_pos, None, None),
@@ -243,6 +257,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, n_envs, gs_robot.get_pos, gs_robot.set_pos, None),
         (-1, n_envs, gs_robot.get_quat, gs_robot.set_quat, None),
         (-1, -1, gs_robot.get_mass, gs_robot.set_mass, None),
+        (-1, -1, (), gs_robot.set_friction, None),
+        (-1, -1, (), gs_robot.set_friction_torsional, None),
+        (-1, -1, (), gs_robot.set_friction_rolling, None),
         (-1, -1, gs_robot.get_verts, None, None),
         (-1, -1, gs_robot.get_AABB, None, None),
         (-1, -1, gs_robot.get_vAABB, None, None),
@@ -250,6 +267,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_link.get_pos, None, None),
         (-1, -1, gs_link.get_quat, None, None),
         (-1, -1, gs_link.get_mass, gs_link.set_mass, None),
+        (-1, -1, (), gs_link.set_friction, None),
+        (-1, -1, (), gs_link.set_friction_torsional, None),
+        (-1, -1, (), gs_link.set_friction_rolling, None),
         (-1, -1, gs_link.get_verts, None, None),
         (-1, -1, gs_link.get_AABB, None, None),
         (-1, -1, gs_link.get_vAABB, None, None),
@@ -258,6 +278,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_geom.get_quat, None, None),
         (-1, -1, gs_geom.get_verts, None, None),
         (-1, -1, gs_geom.get_AABB, None, None),
+        (-1, -1, gs_geom.get_friction, gs_geom.set_friction, None),
+        (-1, -1, gs_geom.get_friction_torsional, gs_geom.set_friction_torsional, None),
+        (-1, -1, gs_geom.get_friction_rolling, gs_geom.set_friction_rolling, None),
         # VGEOM
         (-1, -1, gs_vgeom.get_pos, None, None),
         (-1, -1, gs_vgeom.get_quat, None, None),
@@ -310,6 +333,10 @@ def test_data_accessor(n_envs, batched, tol):
                     if val.ndim > 1 and val.shape[-2] == 3 and val.shape[-1] == 3:
                         factor = torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)
                         val[()] = factor @ factor.transpose(-1, -2) + torch.eye(3, dtype=gs.tc_float, device=gs.device)
+                    elif setter in (gs_s.set_geoms_friction, gs_geom.set_friction):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(1e-2, 5.0)
+                    elif setter in (gs_geom.set_friction_torsional, gs_geom.set_friction_rolling):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(0.0, 5.0)
                     else:
                         val[()] = torch.abs(torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)) + gs.EPS
                         val /= torch.linalg.norm(val, dim=-1, keepdims=True)

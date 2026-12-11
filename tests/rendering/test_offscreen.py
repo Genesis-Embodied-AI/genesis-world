@@ -1373,6 +1373,9 @@ def test_multi_submesh_fem_render(renderer_type, renderer, show_viewer, png_snap
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             split_envs=(renderer_type == RENDERER_TYPE.RASTERIZER),
+            # RayTracer draws all rendered environments into one scene, so select env 0 alone to avoid superimposing
+            # the two unspaced environments.
+            rendered_envs_idx=[0] if renderer_type == RENDERER_TYPE.RAYTRACER else None,
             segmentation_level="geom",
         ),
         renderer=renderer,

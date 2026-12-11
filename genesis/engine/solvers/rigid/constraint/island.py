@@ -153,6 +153,8 @@ def func_group_rows_by_island_per_env(i_b: int, constraint_state: ConstraintStat
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.is_improved[i_island, i_b] = is_awake
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            constraint_state.island.is_factor_shifted[i_island, i_b] = False
 
 
 @qd.func
@@ -238,6 +240,8 @@ def func_group_rows_by_island_coop_per_env(
         if qd.static(rigid_config.use_hibernation):
             is_awake = is_awake and constraint_state.island.is_hibernated[i_island, i_b] == 0
         constraint_state.island.is_improved[i_island, i_b] = is_awake
+        if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
+            constraint_state.island.is_factor_shifted[i_island, i_b] = False
         i_island = i_island + _K
 
 

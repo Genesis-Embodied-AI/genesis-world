@@ -31,6 +31,9 @@ permissions:
 jobs:
   comment-if-regressed:
     runs-on: ubuntu-latest
+    # workflow_run defaults to read-only cache access; this job runs only trusted workflow code and caches W&B
+    # history fetched directly from W&B (never untrusted PR artifacts).
+    cache-mode: write
     # The workflow run is the completed Production run, or the one that started a calling workflow.
     if: >
       github.event.workflow_run.event == 'pull_request' &&

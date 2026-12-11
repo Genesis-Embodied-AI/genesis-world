@@ -77,7 +77,7 @@ def test_truncated_backprop(model_name, request, tol, show_viewer):
 
 
 @pytest.mark.required
-def test_state_query_grad_parity(show_viewer):
+def test_state_query_grad_parity(show_viewer, tol):
     DT = 0.01
 
     scene = gs.Scene(
@@ -101,6 +101,51 @@ def test_state_query_grad_parity(show_viewer):
         ),
     )
     scene.build()
+
+    # Model setters work right after build and after reset without poisoning the next rollout
+    force = torch.tensor((20.0, 0.0, 0.0, 0.0, 0.0, 0.0), dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    for mass, is_reset in ((2.0, False), (4.0, True)):
+        if is_reset:
+            scene.reset()
+        robot.set_mass(mass)
+        robot.control_dofs_force(force)
+        scene.step()
+        velocity = robot.get_dofs_velocity()[0]
+        assert_allclose(velocity, DT * force[0] / mass, tol=tol)
+        (force_grad,) = torch.autograd.grad(velocity, force)
+        assert_allclose(force_grad, (DT / mass, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
+
+    # A model edit after a recorded step invalidates that rollout
+    scene.reset()
+    robot.control_dofs_force(force)
+    scene.step()
+    velocity = robot.get_dofs_velocity()[0]
+    robot.set_mass(3.0)
+    with pytest.raises(gs.GenesisException, match="changed since this operation"):
+        torch.autograd.grad(velocity, force)
+
+    # Unsupported differentiable model setters fail loudly rather than dropping gradients silently, leaving the model
+    # untouched, while accepting tracked tensors as forward-only updates under torch.no_grad().
+    scene.reset()
+    sol_params_before = robot.geoms[0].get_sol_params()
+    tracked_sol_params = (sol_params_before * 1.1).detach().requires_grad_(True)
+    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
+        robot.geoms[0].set_sol_params(tracked_sol_params)
+    assert_allclose(robot.geoms[0].get_sol_params(), sol_params_before, tol=tol)
+    force_range_before = robot.get_dofs_force_range()
+    tracked_limit = torch.tensor(10.0, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    with pytest.raises(gs.GenesisException, match="model parameters are not supported"):
+        robot.set_dofs_force_range(-tracked_limit, tracked_limit)
+    assert_allclose(robot.get_dofs_force_range(), force_range_before, tol=tol)
+    tracked_mass = torch.tensor(2.5, dtype=gs.tc_float, device=gs.device, requires_grad=True)
+    with torch.no_grad():
+        robot.set_mass(tracked_mass)
+    robot.control_dofs_force(force)
+    scene.step()
+    velocity = robot.get_dofs_velocity()[0]
+    assert_allclose(velocity, DT * force[0] / 2.5, tol=tol)
+    (force_grad,) = torch.autograd.grad(velocity, force)
+    assert_allclose(force_grad, (DT / 2.5, 0.0, 0.0, 0.0, 0.0, 0.0), tol=tol)
 
     ctrl = torch.tensor(np.random.randn(robot.n_dofs), dtype=gs.tc_float, device=gs.device, requires_grad=True)
 

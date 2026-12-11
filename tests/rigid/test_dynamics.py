@@ -597,8 +597,9 @@ def test_energy_analytical_and_conservation(
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["damped_flap"])
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.implicitfast])
-def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
+def test_contact_energy_dissipation(xml_path, integrator, show_viewer):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             integrator=integrator,
@@ -617,7 +618,7 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_flap,
+            file=xml_path,
         ),
     )
     scene.build()
@@ -634,8 +635,9 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["resting_light_stick"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer):
+def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
     G = 9.81
     DT = 0.002
 
@@ -668,7 +670,7 @@ def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=resting_light_stick,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
@@ -779,8 +781,9 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["damped_pendulum_and_tilted_light_capsule"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer, tol):
+def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
     N_STEPS = 100
     # A slight tilt and a shallow depth make the narrowphase add contacts of zero depth past the edge of the patch, and
     # a tiny spin gives them a slip velocity whose cube underflows in float32.
@@ -813,7 +816,7 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_pendulum_and_tilted_light_capsule,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
@@ -849,6 +852,62 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
         assert_allclose(vel[:3], 0.0, atol=2e-5)
         assert_allclose(vel[3:], 0.0, atol=1e-3)
         assert_allclose(box.get_dofs_velocity(), 0.0, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["stiff_contact_chain"])
+@pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer, tol):
+    DT = 0.001
+    N_STEPS = 10
+    TIP_HALF_Z = 0.032
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            integrator=gs.integrator.Euler,
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=contact_resolution,
+            enable_torsional_friction=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.3, -4.4, 1.55),
+            camera_lookat=(2.3, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    chain = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Slight 3D bend couples every DOF into the 6D contact twist of the heavy tip box, producing a nearly rank-deficient
+    # Hessian whose float32 Cholesky pivots cancel without diagonal regularization.
+    qpos = [0.05 * ((-1) ** i) for i in range(chain.n_dofs)]
+    chain.set_dofs_position(qpos)
+    for _ in range(4):
+        tip_z = float(chain.links[-1].get_pos()[0, 2])
+        qpos[0] += (tip_z - (TIP_HALF_Z - 1e-3)) / (chain.n_dofs * 0.3)
+        chain.set_dofs_position(qpos)
+
+    for _ in range(N_STEPS):
+        vel_prev = chain.get_dofs_velocity()
+        mass_mat = chain.get_mass_mat()
+        scene.step()
+        acc = chain.get_dofs_acc()
+        force = chain.get_dofs_force()
+        force_scale = force.abs().amax(dim=-1, keepdim=True).clamp(min=1.0)
+        assert_allclose(chain.get_dofs_velocity(), vel_prev + DT * acc, tol=tol)
+        # Pinned to ~3.4x the worst measured fp32 Newton residual (2.95e-3 on GPU convex, <5e-4 elsewhere) at default
+        # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
+        assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
+        assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
 
 
 @pytest.mark.slow  # ~250s

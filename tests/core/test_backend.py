@@ -34,7 +34,7 @@ MODULE = ".".join((FILE_PATH.parents[1].name, FILE_PATH.parent.name, FILE_PATH.s
         (False, True, False),
     ],
 )
-def test_switching(backend, order):
+def test_switching(backend, order, monkeypatch):
     # Each cycle rebuilds a box-on-plane scene and verifies the quadrants type wrappers re-resolve for the
     # newly selected backend.
     @qd.kernel
@@ -42,13 +42,18 @@ def test_switching(backend, order):
         x[0] = 0
 
     for cycle_idx, use_nd in enumerate(order):
-        old_val = os.environ.get("GS_ENABLE_NDARRAY")
-        os.environ["GS_ENABLE_NDARRAY"] = "1" if use_nd else "0"
+        # Cycle 0 resolves from GS_ENABLE_NDARRAY. Later cycles set the opposite env var and override via performance_mode
+        if cycle_idx == 0:
+            monkeypatch.setenv("GS_ENABLE_NDARRAY", "1" if use_nd else "0")
+            performance_mode = None
+        else:
+            monkeypatch.setenv("GS_ENABLE_NDARRAY", "0" if use_nd else "1")
+            performance_mode = not use_nd
 
         try:
             # Debug mode alternates too, as its settings of torch are global to the process
             is_debug = cycle_idx % 2 == 0
-            gs.init(backend=gs.cpu, seed=0, debug=is_debug)
+            gs.init(backend=gs.cpu, seed=0, debug=is_debug, performance_mode=performance_mode)
 
             assert gs.use_ndarray == use_nd, f"Cycle {cycle_idx}: expected use_ndarray={use_nd}, got {gs.use_ndarray}"
             assert torch.are_deterministic_algorithms_enabled() == is_debug
@@ -92,10 +97,6 @@ def test_switching(backend, order):
 
         finally:
             gs.destroy()
-            if old_val is None:
-                os.environ.pop("GS_ENABLE_NDARRAY", None)
-            else:
-                os.environ["GS_ENABLE_NDARRAY"] = old_val
 
         # Destroying Genesis releases the data of its scenes, which a process running scenes in turn relies on
         gc.collect()
