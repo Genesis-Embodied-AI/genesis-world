@@ -11,7 +11,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, EqualitiesInfo, RigidErrorCode, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, EqualitiesInfo, RigidInfo
 from genesis.utils.data import eoa
 
 from .contact import func_collider_clear_per_env, func_is_link_pair_hibernated
@@ -323,7 +323,7 @@ def func_broad_phase_geoms(
                                     collider_state.broad_pairs_idx[i_pair_, i_b][0] = i_ga
                                     collider_state.broad_pairs_idx[i_pair_, i_b][1] = i_gb
                                 else:
-                                    errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_BROAD_PAIRS
+                                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_BROAD_PAIRS
 
 
 @qd.func

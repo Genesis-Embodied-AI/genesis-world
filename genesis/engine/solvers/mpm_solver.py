@@ -49,14 +49,14 @@ from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, qd_ze
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
-from .base_solver import ErrorCode, kernel_set_actu
+from .base_solver import ERROR_CODE, kernel_set_actu
 from .particle_solver import ParticleScopedRenderContext, ParticleSolver
 
 if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
 
 
-class MPMErrorCode(ErrorCode):
+class MPMErrorCode(ERROR_CODE):
     """The error flags the material point method (MPM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VELOCITY_NAN = auto()

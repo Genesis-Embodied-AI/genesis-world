@@ -34,7 +34,7 @@ from genesis.engine.bvh import (
     kernel_build_bvh,
     kernel_build_instances_tree,
 )
-from genesis.engine.solvers.base_solver import CheckpointMixin, ErrnoMixin, ErrorCode
+from genesis.engine.solvers.base_solver import ERROR_CODE, CheckpointMixin, ErrnoMixin
 from genesis.engine.solvers.fem_solver import (
     ELEMENTS,
     SURFACE_ELEMENTS,
@@ -96,7 +96,7 @@ if TYPE_CHECKING:
     from genesis.engine.simulator import Simulator
 
 
-class SAP_ERROR_CODE(ErrorCode):
+class SAP_ERROR_CODE(ERROR_CODE):
     """The error flags the SAP coupler writes in its errno (see 'ErrnoMixin.register_errors')."""
 
     OVERFLOW_CONTACT_CANDIDATES = auto()

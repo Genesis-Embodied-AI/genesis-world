@@ -80,7 +80,7 @@ from genesis.utils.misc import (
 )
 
 from .base_solver import (
-    ErrorCode,
+    ERROR_CODE,
     GravityMixin,
     Solver,
     TimeBasedMixin,
@@ -115,7 +115,7 @@ class FEMVerticesConstraint(NamedTuple):
     """Whether the target follows a rigid link."""
 
 
-class FEMErrorCode(ErrorCode):
+class FEMErrorCode(ERROR_CODE):
     """The error flags the finite element method (FEM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VERTEX_NAN = auto()

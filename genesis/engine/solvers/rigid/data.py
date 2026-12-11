@@ -7,13 +7,13 @@ import numpy as np
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.solvers.base_solver import ErrorCode
+from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.state_change import StateChange
 from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field, is_opted_in
 from genesis.utils.simt import ExactSums
 
 
-class RigidErrorCode(ErrorCode):
+class RIGID_ERROR_CODE(ERROR_CODE):
     """The error flags of the rigid solver, its collider and its constraint solver (see 'Solver.register_errors')."""
 
     OVERFLOW_RAW_CONTACTS = auto()

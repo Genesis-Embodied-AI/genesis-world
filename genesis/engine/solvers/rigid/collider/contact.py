@@ -10,7 +10,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidErrorCode, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidInfo
 from genesis.grad.bridge import no_grad
 from genesis.utils.misc import qd_isfinite
 
@@ -581,7 +581,7 @@ def func_reserve_contacts(
         if not qd.static(use_atomic):
             collider_state.n_contacts[i_b] = i_c + n_contacts
     else:
-        errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
+        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_RAW_CONTACTS
     return i_c
 
 
@@ -617,7 +617,7 @@ def func_set_contact(
     # geoms pass through each other just as silently.
     residual = contact_pos[0] + contact_pos[1] + contact_pos[2] + normal[0] + normal[1] + normal[2] + penetration
     if not qd_isfinite(residual):
-        errno[i_b] = errno[i_b] | RigidErrorCode.INVALID_CONTACT_NAN
+        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.INVALID_CONTACT_NAN
 
     # b to a
     collider_state.contact_data.geom_a_idx[i_c, i_b] = i_ga
@@ -1820,7 +1820,7 @@ def func_clamp_prune_contacts(
         # increase 'max_contacts'.
         if collider_state.n_contacts[i_b] > max_contacts:
             collider_state.n_contacts[i_b] = max_contacts
-            errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_CONTACTS
+            errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_CONTACTS
 
 
 @qd.func
@@ -2246,7 +2246,7 @@ def func_clamp_prune_contacts_coop(
         if i_thread == 0:
             if collider_state.n_contacts[i_b] > max_contacts:
                 collider_state.n_contacts[i_b] = max_contacts
-                errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_CONTACTS
+                errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_CONTACTS
 
 
 @qd.kernel(fastcache=True)

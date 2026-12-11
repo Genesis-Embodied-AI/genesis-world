@@ -40,7 +40,7 @@ from genesis.engine.render_context import (
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.constraint.solver import cholesky_tile_size_for
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidConfig, RigidData, RigidErrorCode, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidConfig, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, guard_reads, mutates, scoped_kind, untracked_launches
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import custom_backward, is_recording_launches
@@ -137,8 +137,8 @@ from .abd.forward_kinematics import (
 )
 from .abd.manual_bw import kernel_manual_compute_qacc_bw
 from .abd.misc import (
-    MASS_MAT_ASSEMBLY,
     FORWARD_STATUS,
+    MASS_MAT_ASSEMBLY,
     get_mass_mat_assembly,
     kernel_apply_links_external_wrench,
     kernel_apply_links_external_wrench_at_pos,
@@ -429,32 +429,32 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.register_errors(
             self._errno,
             {
-                RigidErrorCode.OVERFLOW_BROAD_PAIRS: lambda: (
+                RIGID_ERROR_CODE.OVERFLOW_BROAD_PAIRS: lambda: (
                     "Exceeding max number of geom pairs whose bounding boxes overlap "
                     f"({collider_info.max_broad_pairs[None]}). Please increase the value of "
                     f"{type(self).__name__}'s option 'multiplier_collision_broad_phase'."
                 ),
-                RigidErrorCode.OVERFLOW_RAW_CONTACTS: lambda: (
+                RIGID_ERROR_CODE.OVERFLOW_RAW_CONTACTS: lambda: (
                     f"Exceeding max number of contact points before pruning ({collider_info.max_raw_contacts[None]}). "
                     f"Please increase the value of {type(self).__name__}'s option 'max_collision_pairs'."
                 ),
-                RigidErrorCode.OVERFLOW_CONTACTS: lambda: (
+                RIGID_ERROR_CODE.OVERFLOW_CONTACTS: lambda: (
                     f"Exceeding max number of post-pruning contact points ({collider_info.max_contacts[None]}) "
                     "supported by the constraint solver. Please increase the value of "
                     f"{type(self).__name__}'s option 'max_contacts'."
                 ),
-                RigidErrorCode.UNSUPPORTED_COLLISION_PAIR: lambda: (
+                RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR: lambda: (
                     "Collision between a non-convex geom and a terrain is not supported. Set 'convexify=True' or "
                     "filter this pair out via 'contype'/'conaffinity'."
                 ),
-                RigidErrorCode.INVALID_CONTACT_NAN: lambda: (
+                RIGID_ERROR_CODE.INVALID_CONTACT_NAN: lambda: (
                     "Collision detection reported a contact whose position, normal or penetration is not finite. This "
                     "is a solver-internal error, please report it."
                 ),
-                RigidErrorCode.INVALID_FORCE_NAN: lambda: (
+                RIGID_ERROR_CODE.INVALID_FORCE_NAN: lambda: (
                     "Invalid constraint forces causing 'nan'. Please decrease Rigid simulation timestep."
                 ),
-                RigidErrorCode.INVALID_ACC_NAN: lambda: (
+                RIGID_ERROR_CODE.INVALID_ACC_NAN: lambda: (
                     "Invalid accelerations causing 'nan' or 'inf'. Please decrease Rigid simulation timestep, or check "
                     "the controls given to the dofs."
                 ),
@@ -893,7 +893,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 gs.raise_exception(
                     "Only approximate_implicitfast integrator is supported yet when requires_grad is True."
                 )
-            from genesis.engine.couplers import SAPCoupler, IPCCoupler
+            from genesis.engine.couplers import IPCCoupler, SAPCoupler
 
             if isinstance(self.sim.coupler, (SAPCoupler, IPCCoupler)):
                 gs.raise_exception(
@@ -1773,7 +1773,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             qd_zero_grad(self.dyn_state.entities)
 
     def substep_post_coupling(self):
-        from genesis.engine.couplers import SAPCoupler, IPCCoupler
+        from genesis.engine.couplers import IPCCoupler, SAPCoupler
 
         if not self.is_active:
             return

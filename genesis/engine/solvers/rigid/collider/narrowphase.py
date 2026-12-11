@@ -11,7 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.sdf as sdf
 import genesis.utils.simt as su
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidErrorCode, RigidInfo
+from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidInfo
 from genesis.utils.data import eoa
 from genesis.utils.sdf import SDFInfo
 
@@ -5047,12 +5047,12 @@ def _func_multicontact_write(
         # atomic_add below may still overshoot; in that case we write only the contacts that fit and set errno.
         max_raw_contacts = collider_info.max_raw_contacts[None]
         if collider_state.n_contacts[i_b] + n_contacts_kept > max_raw_contacts:
-            errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
+            errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_RAW_CONTACTS
         else:
             i_c_start = qd.atomic_add(collider_state.n_contacts[i_b], n_contacts_kept)
             n_contacts_kept = qd.math.clamp(max_raw_contacts - i_c_start, 0, n_contacts_kept)
             if n_contacts_kept == 0:
-                errno[i_b] = errno[i_b] | RigidErrorCode.OVERFLOW_RAW_CONTACTS
+                errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_RAW_CONTACTS
             for i_c_ in range(n_contacts_kept):
                 i_c = i_c_start + i_c_
                 contact_pos = qd.Vector(
@@ -6033,7 +6033,7 @@ def func_narrow_phase_any_vs_terrain(
                         collider_state.work_queue.geom_a_idx[i_work] = i_ga
                         collider_state.work_queue.geom_b_idx[i_work] = i_gb
                     else:
-                        errno[i_b] = errno[i_b] | RigidErrorCode.UNSUPPORTED_COLLISION_PAIR
+                        errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.UNSUPPORTED_COLLISION_PAIR
 
         qd.loop_config(
             name="narrowphase_terrain",
