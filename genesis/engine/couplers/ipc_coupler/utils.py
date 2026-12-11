@@ -224,17 +224,17 @@ def update_coupling_forces(
 
     # Relative rotation matrix
     R_rel = np.empty((*batch_shape, 3, 3), dtype=ipc_transforms.dtype)
-    for idx in np.ndindex(batch_shape):
-        R_rel[idx] = R_current[idx] @ R_aim[idx].T
+    for I_l in np.ndindex(batch_shape):
+        R_rel[I_l] = R_current[I_l] @ R_aim[I_l].T
 
     # Relative rotation in angle-axis representation
     rotvec = gu.R_to_rotvec(R_rel)
 
     # Transform inertia to world frame
     inertia_world = np.empty((*batch_shape, 3, 3), dtype=ipc_transforms.dtype)
-    for idx in np.ndindex(batch_shape):
-        inertia_world[idx] = R_current[idx] @ links_inertia_i[idx[-1:]] @ R_current[idx].T
+    for I_l in np.ndindex(batch_shape):
+        inertia_world[I_l] = R_current[I_l] @ links_inertia_i[I_l[-1:]] @ R_current[I_l].T
 
     # Torque
-    for idx in np.ndindex(batch_shape):
-        out_torques[idx] = rotation_strength * (inertia_world[idx] @ rotvec[idx])
+    for I_l in np.ndindex(batch_shape):
+        out_torques[I_l] = rotation_strength * (inertia_world[I_l] @ rotvec[I_l])
