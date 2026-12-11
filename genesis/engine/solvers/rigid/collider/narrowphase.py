@@ -5196,13 +5196,13 @@ def func_narrowphase_multicontact(
         sh_aim_axes = qd.simt.block.SharedArray((BLOCK_DIM, 4, 3), gs.qd_float)
         sh_n_aims = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
         sh_merge_tol = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_float)
-        n_works = collider_state.work_queue.n_pairs_batch[0]
+        n_works_batch = collider_state.work_queue.n_pairs_batch[0]
         n_units = 1
         if qd.static(not gjk_config.enable_contact_patch):
-            if N_PERTURBATIONS * n_works <= collider_config.gpu_cores:
+            if N_PERTURBATIONS * n_works_batch <= collider_config.gpu_cores:
                 n_units = N_PERTURBATIONS
         n_works_per_claim = BLOCK_DIM // n_units
-        for i_claim in range(n_works + 1):
+        for i_claim in range(n_works_batch + 1):
             # A block takes its first works by its rank and the next ones from the shared counter, offset past the
             # works taken by rank, so that the blocks a short queue leaves idle exit without an atomic on the counter,
             # which every block of the launch would otherwise hit at once.
@@ -5220,10 +5220,10 @@ def func_narrowphase_multicontact(
                 i_work_start = sh_work_start[0]
                 qd.simt.block.sync()
             i_work = i_work_start + tid // n_units
-            if i_work_start >= n_works:
+            if i_work_start >= n_works_batch:
                 break
             i_unit = tid % n_units
-            if i_work < n_works and i_unit == 0:
+            if i_work < n_works_batch and i_unit == 0:
                 sh_n_aims[tid // n_units] = N_PERTURBATIONS
                 sh_merge_tol[tid // n_units] = 0.0
                 if qd.static(not gjk_config.enable_contact_patch):
@@ -5231,7 +5231,7 @@ def func_narrowphase_multicontact(
                         collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
             for i_stage in range(3):
                 contact_0_status = MULTICONTACT_ENTRY.DONE
-                if i_work < n_works:
+                if i_work < n_works_batch:
                     contact_0_status = collider_state.work_queue.contact_0_status[i_work]
                 has_contact_0 = (
                     contact_0_status == MULTICONTACT_ENTRY.SEED or contact_0_status == MULTICONTACT_ENTRY.DETECTED
@@ -5297,7 +5297,7 @@ def func_narrowphase_multicontact(
                     # stage unless the first one held them all.
                     i_det_start = 0
                     i_det_end = 0
-                    if i_work < n_works:
+                    if i_work < n_works_batch:
                         if i_stage == 0:
                             if i_unit == 0:
                                 if qd.static(gjk_config.enable_contact_patch):
@@ -5312,7 +5312,7 @@ def func_narrowphase_multicontact(
                             else:
                                 i_det_start = i_unit + 1
                                 i_det_end = i_unit + 2 if n_units > 1 else N_PERTURBATIONS + 1
-                    if i_stage == 2 and i_work < n_works:
+                    if i_stage == 2 and i_work < n_works_batch:
                         i_det_end = qd.min(i_det_end, sh_n_aims[tid // n_units] + 1)
                     if i_det_start < i_det_end:
                         overlap_merge_tol = gs.qd_float(0.0)
@@ -5354,7 +5354,7 @@ def func_narrowphase_multicontact(
                 qd.simt.block.sync()
 
             if qd.static(not gjk_config.enable_contact_patch):
-                if i_work < n_works and i_unit == 0:
+                if i_work < n_works_batch and i_unit == 0:
                     _func_multicontact_gather(
                         i_work,
                         sh_merge_tol[tid // n_units],
@@ -6042,11 +6042,11 @@ def func_narrow_phase_any_vs_terrain(
         )
         for i_flat in range(n_threads):
             tid = i_flat % BLOCK_DIM
-            n_works = collider_state.work_queue.n_pairs_batch[0]
+            n_works_batch = collider_state.work_queue.n_pairs_batch[0]
             # A block takes its first pair by its rank and the next ones from the counter, which spares an atomic to the
             # blocks a short queue leaves idle
             i_work = i_flat // BLOCK_DIM
-            for i_claim in range(n_works + 1):
+            for i_claim in range(n_works_batch + 1):
                 if i_claim > 0:
                     # One claim per block, issued by its first lane
                     n_claimed = 0
@@ -6055,7 +6055,7 @@ def func_narrow_phase_any_vs_terrain(
                     if qd.static(BLOCK_DIM > 1):
                         n_claimed = su.qd_block_shuffle(n_claimed, 0)
                     i_work = n_threads // BLOCK_DIM + n_claimed
-                if i_work >= n_works:
+                if i_work >= n_works_batch:
                     break
                 func_contact_mpr_terrain(
                     collider_state.work_queue.geom_a_idx[i_work],
