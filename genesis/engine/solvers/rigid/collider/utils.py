@@ -34,8 +34,8 @@ def func_closest_points_on_segments(
     a_squared_len = segment_a_dir.dot(segment_a_dir)
     dot_product_dir = segment_a_dir.dot(segment_b_dir)
     b_squared_len = segment_b_dir.dot(segment_b_dir)
-    proj_1 = segment_a_dir.dot(vec_between_segment_origins)
-    proj_2 = segment_b_dir.dot(vec_between_segment_origins)
+    proj_a = segment_a_dir.dot(vec_between_segment_origins)
+    proj_b = segment_b_dir.dot(vec_between_segment_origins)
 
     denom = a_squared_len * b_squared_len - dot_product_dir * dot_product_dir
     eps_sqr = eps * eps
@@ -50,8 +50,8 @@ def func_closest_points_on_segments(
         # parallel test still have their closest points at one end of the overlap, which the midpoint can miss by
         # enough to reject a collision.
         if is_a_valid:
-            s_b_1 = -proj_1 / a_squared_len
-            s_b_2 = (dot_product_dir - proj_1) / a_squared_len
+            s_b_1 = -proj_a / a_squared_len
+            s_b_2 = (dot_product_dir - proj_a) / a_squared_len
             s_low = qd.math.clamp(qd.min(s_b_1, s_b_2), 0.0, 1.0)
             s_high = qd.math.clamp(qd.max(s_b_1, s_b_2), 0.0, 1.0)
             s_ends = qd.Vector([s_low, s_high])
@@ -59,7 +59,7 @@ def func_closest_points_on_segments(
             for i_end in qd.static(range(2)):
                 t_end = gs.qd_float(0.5)
                 if is_b_valid:
-                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + proj_2) / b_squared_len, 0.0, 1.0)
+                    t_end = qd.math.clamp((dot_product_dir * s_ends[i_end] + proj_b) / b_squared_len, 0.0, 1.0)
                 dist_sqr_ends[i_end] = (
                     vec_between_segment_origins + s_ends[i_end] * segment_a_dir - t_end * segment_b_dir
                 ).norm_sqr()
@@ -79,17 +79,17 @@ def func_closest_points_on_segments(
             if dist_sqr_diff * dist_sqr_diff > dist_sqr_tol_sqr:
                 s = s_low if dist_sqr_diff < 0.0 else s_high
         if is_b_valid:
-            t = qd.math.clamp((dot_product_dir * s + proj_2) / b_squared_len, 0.0, 1.0)
+            t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
     else:
         # General case: solve for optimal parameters
-        s = (dot_product_dir * proj_2 - b_squared_len * proj_1) / denom
+        s = (dot_product_dir * proj_b - b_squared_len * proj_a) / denom
         s = qd.math.clamp(s, 0.0, 1.0)
 
         # Recompute t for clamped s
-        t = qd.math.clamp((dot_product_dir * s + proj_2) / b_squared_len, 0.0, 1.0)
+        t = qd.math.clamp((dot_product_dir * s + proj_b) / b_squared_len, 0.0, 1.0)
 
         # Recompute s for clamped t (ensures we're on segment boundaries)
-        s = qd.math.clamp((dot_product_dir * t - proj_1) / a_squared_len, 0.0, 1.0)
+        s = qd.math.clamp((dot_product_dir * t - proj_a) / a_squared_len, 0.0, 1.0)
 
     seg_a_closest = seg_a_p1 + s * segment_a_dir
     seg_b_closest = seg_b_p1 + t * segment_b_dir
