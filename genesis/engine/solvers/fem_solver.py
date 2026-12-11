@@ -93,11 +93,11 @@ if TYPE_CHECKING:
 
 # The most clusters an entity splits into, which bounds the size of its coarse matrix, the fewest vertices a cluster
 # holds, and the most clusters of a scene beyond one per entity (see 'FEMSolver.build'). The coarse matrices of an
-# environment then hold at most 36 * MAX_ENTITY_CLUSTERS * MAX_SCENE_CLUSTERS single precision entries, 18 KiB, a small
+# environment then hold at most 36 * MAX_CLUSTERS_PER_ENTITY * MAX_CLUSTERS single precision entries, 18 KiB, a small
 # share of the memory of an environment whatever the number of entities.
-MAX_ENTITY_CLUSTERS = 8
-MIN_CLUSTER_VERTICES = 64
-MAX_SCENE_CLUSTERS = 16
+MAX_CLUSTERS_PER_ENTITY = 8
+MIN_VERTICES_PER_CLUSTER = 64
+MAX_CLUSTERS = 16
 
 # Default threshold of the PCG solves of a forward simulation on their squared residual relative to its initial one, by
 # precision (see FEMOptions)
@@ -452,8 +452,8 @@ class FEMConfig(Config):
     # vertex, on GPU, where a single thread runs each environment on CPU
     enable_cooperative_kernels: bool
     # The bound on the clusters of an entity that sizes the coarse matrices in the kernels, a power of two up to
-    # MAX_ENTITY_CLUSTERS (see 'FEMSolver.build')
-    max_entity_clusters: int
+    # MAX_CLUSTERS_PER_ENTITY (see 'FEMSolver.build')
+    max_clusters_per_entity: int
     # Whether one block of threads runs the whole PCG solve of an environment (see 'FEMSolver.build')
     is_pcg_solved_per_env_block: bool
     has_linesearch: bool
@@ -624,11 +624,11 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         materials = [entity.material for entity in volume_entities]
         models = {material.model_id for material in materials}
         # The clusters of each entity of elements (see 'FEMCoarseSolve'). Every entity holds one cluster, then the
-        # entities double their clusters in turn as long as theirs keep MIN_CLUSTER_VERTICES vertices, up to
-        # MAX_ENTITY_CLUSTERS, and the scene MAX_SCENE_CLUSTERS.
+        # entities double their clusters in turn as long as theirs keep MIN_VERTICES_PER_CLUSTER vertices, up to
+        # MAX_CLUSTERS_PER_ENTITY, and the scene MAX_CLUSTERS.
         entities_n_clusters = np.ones(len(volume_entities), dtype=gs.np_int)
         entities_max_clusters = [
-            min(MAX_ENTITY_CLUSTERS, entity.n_vertices // MIN_CLUSTER_VERTICES) for entity in volume_entities
+            min(MAX_CLUSTERS_PER_ENTITY, entity.n_vertices // MIN_VERTICES_PER_CLUSTER) for entity in volume_entities
         ]
         is_doubled = True
         while is_doubled:
@@ -637,7 +637,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
                 n_clusters_entity = entities_n_clusters[i_e]
                 if (
                     2 * n_clusters_entity <= entities_max_clusters[i_e]
-                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_SCENE_CLUSTERS
+                    and entities_n_clusters.sum() + n_clusters_entity <= MAX_CLUSTERS
                 ):
                     entities_n_clusters[i_e] = 2 * n_clusters_entity
                     is_doubled = True
@@ -650,12 +650,13 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             and enable_cooperative_kernels
             and 2 * self.n_envs_ * get_gpu_cores_per_unit() >= get_gpu_core_count()
         )
+        # The generic kernels outside performance mode serve every scene with the largest bound, sparing a compilation
+        # per bound at a small cost for the scenes of small entities.
+        max_clusters_per_entity = MAX_CLUSTERS_PER_ENTITY if gs.use_ndarray else int(entities_n_clusters.max(initial=1))
         self.fem_config = FEMConfig(
             use_implicit_solver=self._use_implicit_solver,
             enable_cooperative_kernels=enable_cooperative_kernels,
-            # The generic kernels outside performance mode serve every scene with the largest bound, sparing a
-            # compilation per bound at a small cost for the scenes of small entities.
-            max_entity_clusters=MAX_ENTITY_CLUSTERS if gs.use_ndarray else int(entities_n_clusters.max(initial=1)),
+            max_clusters_per_entity=max_clusters_per_entity,
             is_pcg_solved_per_env_block=is_pcg_solved_per_env_block,
             has_linesearch=self._n_linesearch_iterations > 0,
             has_damping_alpha=self._damping_alpha > 0.0,
@@ -1925,7 +1926,7 @@ def func_build_coarse(
 
     is_serial = qd.static(not fem_config.enable_cooperative_kernels)
     N_LANES = qd.static(1 if is_serial else TILE_DIM)
-    MAX_DOFS = qd.static(6 * fem_config.max_entity_clusters)
+    MAX_DOFS = qd.static(6 * fem_config.max_clusters_per_entity)
     I = qd.Matrix.identity(gs.qd_float, 3)
     # The thread counts are expressions of the array shapes, which a local computed before the loop would turn into a
     # runtime bound stored by a serial task of its own (see 'func_accumulate_vertices').
