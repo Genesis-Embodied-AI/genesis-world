@@ -1,0 +1,15 @@
+CONTRIBUTING.md
+  h_6855cd90ab4e09 23,25-28
+  h_6855cd90ab4e09 24
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "ea73a3e702ee57adf2cdbcba03cbb5c309ddcc08",
+  "prompts": {},
+  "humans": {
+    "h_6855cd90ab4e09": {
+      "author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
