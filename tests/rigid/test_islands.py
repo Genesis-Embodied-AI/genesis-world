@@ -7,6 +7,7 @@ import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -856,6 +857,10 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     xyz = np.array((0.0, 0.0, np.pi / 2.0))
     box_quat.set_quat(gu.xyz_to_quat(xyz), envs_idx=envs_idx)
     assert_allclose(gu.quat_to_xyz(box_quat.get_quat(envs_idx=envs_idx)), xyz, tol=tol)
+    # Reading the sleep flags through the guard can wake an island and mask which environments the getter woke.
+    with no_read_guard():
+        is_hibernated = qd_to_numpy(solver.dyn_state.entities.is_hibernated, box_quat.idx, keepdim=False)
+    assert_equal(is_hibernated, False if envs_idx is None else np.arange(n_envs) != envs_idx[0])
     if n_envs:
         assert_equal(box_quat.get_quat(envs_idx=[0]), unselected_quat)
 
