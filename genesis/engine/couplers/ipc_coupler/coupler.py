@@ -300,11 +300,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         for i_e, entity in enumerate(cast(list["RigidEntity"], self.rigid_solver.entities)):
             if not entity.material.needs_coup:
                 continue
-            coup_type_name = entity.material.coup_type
-            if coup_type_name is None:
-                coup_type_name = default_coup_type(entity)
+            coup_type = entity.material.coup_type
+            if coup_type is None:
+                coup_type = default_coup_type(entity)
 
-            self._coup_type_by_entity[entity] = coup_type = getattr(COUPLING_TYPE, coup_type_name.upper())
+            self._coup_type_by_entity[entity] = coup_type = getattr(COUPLING_TYPE, coup_type.upper())
             if coup_type == COUPLING_TYPE.EXTERNAL_ARTICULATION:
                 if not entity.base_link.is_fixed:
                     gs.raise_exception(
@@ -706,8 +706,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
                     gs.raise_exception(f"Unsupported joint type: {joint.type}")
 
                 child_link = joint.link
-                kinematic_parent_link = entity.links[max(joint.link.parent_idx, 0) - entity.link_start]
-                parent_link = find_target_link_for_fixed_merge(kinematic_parent_link)
+                parent_link = entity.links[max(joint.link.parent_idx, 0) - entity.link_start]
+                parent_link = find_target_link_for_fixed_merge(parent_link)
                 if parent_link not in self._abd_slots_by_link or child_link not in self._abd_slots_by_link:
                     gs.raise_exception(
                         "Rigid link has no collision geometry. Coupling type 'external_articulation' is not supported."

@@ -965,8 +965,8 @@ class BatchRendererCameraSensor(
         else:
             rgb_arrs = torch.as_tensor(rgb_arr).to(dtype=torch.uint8, device=gs.device)
 
-        for sensor, rgb_tensor in zip(sensors, rgb_arrs):
-            sensor._shared_metadata.image_cache[sensor._idx][:] = rgb_tensor
+        for sensor, rgb_arr in zip(sensors, rgb_arrs):
+            sensor._shared_metadata.image_cache[sensor._idx][:] = rgb_arr
             sensor._stale = False
 
         self._shared_metadata.last_render_timestep = self._manager.sim.cur_step_global

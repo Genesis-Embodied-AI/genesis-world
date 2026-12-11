@@ -425,8 +425,9 @@ class SensorManager(BuildableMixin, BatchedMixin):
         history_length = sensor._options.history_length
 
         if history_length > 0:
+            sensor_hist = self._gather_history(sensor_cls, history_length, is_ground_truth)
             sensor_slice = slice(rel_start, rel_start + sensor._cache_size)
-            sensor_hist = self._gather_history(sensor_cls, history_length, is_ground_truth)[:, :, sensor_slice]
+            sensor_hist = sensor_hist[:, :, sensor_slice]
             blocks = [sensor_hist[..., rel_slice].flatten(1, 2) for rel_slice in sensor._cache_slices]
             if len(blocks) == 1:
                 return blocks[0]
