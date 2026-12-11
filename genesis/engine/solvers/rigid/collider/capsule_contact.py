@@ -52,10 +52,10 @@ def func_capsule_capsule_contact(
     seg_b_v1 = pos_b - half_length_b * axis_b_unit
     seg_b_v2 = pos_b + half_length_b * axis_b_unit
 
-    Pa, Pb = utils.func_closest_points_on_segments(seg_a_v1, seg_a_v2, seg_b_v1, seg_b_v2, EPS)
+    closest_a, closest_b = utils.func_closest_points_on_segments(seg_a_v1, seg_a_v2, seg_b_v1, seg_b_v2, EPS)
 
     # from B to A
-    diff = Pa - Pb
+    diff = closest_a - closest_b
     dist_sq = diff.dot(diff)
     combined_radius = radius_a + radius_b
     combined_radius_sq = combined_radius * combined_radius
@@ -91,7 +91,7 @@ def func_capsule_capsule_contact(
 
         penetration = combined_radius - dist
         # Contact position at midpoint between surfaces
-        contact_pos = Pa - radius_a * normal_unit + gs.qd_float(0.5) * penetration * normal_unit
+        contact_pos = closest_a - radius_a * normal_unit + gs.qd_float(0.5) * penetration * normal_unit
 
     return is_col, normal_unit, contact_pos, penetration
 
