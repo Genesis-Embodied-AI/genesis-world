@@ -351,9 +351,10 @@ class FEMEntity(DynamicTextureMixin, Entity):
         """
         # A value without one entry per vertex places the center of mass, each vertex keeping its initial offset
         shape = np.shape(pos)
+        verts_pos = pos
         if len(shape) == 1 or (len(shape) == 2 and shape[0] != self.n_vertices):
-            pos = self.init_positions_COM_offset + broadcast_tensor(pos, gs.tc_float, (*shape[:-1], 1, 3))
-        self.set_verts_pos(pos)
+            verts_pos = self.init_positions_COM_offset + broadcast_tensor(pos, gs.tc_float, (*shape[:-1], 1, 3))
+        self.set_verts_pos(verts_pos)
 
     def set_velocity(self, vel):
         """

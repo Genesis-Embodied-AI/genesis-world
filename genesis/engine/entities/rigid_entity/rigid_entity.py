@@ -1560,8 +1560,9 @@ class KinematicEntity(DynamicTextureMixin, Entity):
         # pos and rot mask
         pos_mask = broadcast_tensor(pos_mask, gs.tc_bool, (3,)).contiguous()
         rot_mask = broadcast_tensor(rot_mask, gs.tc_bool, (3,)).contiguous()
+        err_rot_mask = rot_mask
         if (num_axis := rot_mask.sum()) == 1:
-            rot_mask = ~rot_mask if gs.tc_bool == torch.bool else 1 - rot_mask
+            err_rot_mask = ~rot_mask if gs.tc_bool == torch.bool else 1 - rot_mask
         elif num_axis == 2:
             gs.raise_exception("You can only align 0, 1 axis or all 3 axes.")
 
@@ -1585,7 +1586,7 @@ class KinematicEntity(DynamicTextureMixin, Entity):
             local_points,
             init_qpos,
             pos_mask,
-            rot_mask,
+            err_rot_mask,
             link_pos_mask,
             link_rot_mask,
             self.n_qs,

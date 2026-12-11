@@ -268,9 +268,9 @@ class IMUSensor(RigidSensorMixin[IMUSharedMetadata], SimpleSensor[IMUOptions, No
         )
         # The readings are stated in the frame of the sensor
         sensor_quat = gu.transform_quat_by_quat(offset_quat, link_quat)
-        vecs = gu.transform_by_quat(vecs, sensor_quat[..., None, :])
+        vecs_world = gu.transform_by_quat(vecs, sensor_quat[..., None, :])
         for i_m, marker in enumerate(markers):
             arrows_pos, arrows_vec = marker.pos, marker.vec
             arrows_pos[envs_idx] = pos[..., None, :]
-            arrows_vec[envs_idx] = vecs[..., i_m : i_m + 1, :]
+            arrows_vec[envs_idx] = vecs_world[..., i_m : i_m + 1, :]
         return markers

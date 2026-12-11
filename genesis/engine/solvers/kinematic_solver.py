@@ -837,17 +837,18 @@ class KinematicSolver(Solver):
         if self.n_envs == 0:
             pos = pos[None]
 
+        world_pos = pos
         if relative:
             # Compose the link-frame offset onto the authored position while keeping the current orientation, then set
             # the resulting world position.
             cur_quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            pos = pos + _offset_world_shift(offset_pos, offset_quat, cur_quat)
+            world_pos = pos + _offset_world_shift(offset_pos, offset_quat, cur_quat)
             relative = False
 
         kernel_set_links_pos(
-            links_idx, envs_idx, pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
+            links_idx, envs_idx, world_pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
         )
 
     @mutates
@@ -868,6 +869,7 @@ class KinematicSolver(Solver):
         if self.n_envs == 0:
             quat = quat[None]
 
+        world_quat = quat
         if relative:
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
             if not relative_pos_passthrough:
@@ -883,11 +885,11 @@ class KinematicSolver(Solver):
                     links_idx, envs_idx, world_pos, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
                 )
             # Compose the offset onto the authored orientation, then set the resulting world orientation.
-            quat = gu.transform_quat_by_quat(offset_quat, quat)
+            world_quat = gu.transform_quat_by_quat(offset_quat, quat)
             relative = False
 
         kernel_set_links_quat(
-            links_idx, envs_idx, quat, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
+            links_idx, envs_idx, world_quat, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
         )
 
     @mutates
@@ -985,20 +987,22 @@ class KinematicSolver(Solver):
             _, links_idx, envs_idx = self._sanitize_io_variables(
                 None, links_idx, self.n_links, "links_idx", envs_idx, (3,), skip_allocation=True
             )
-        tensor = self._read_data(self.dyn_state.links.pos, envs_idx, links_idx, copy=copy)
+        pos = self._read_data(self.dyn_state.links.pos, envs_idx, links_idx, copy=copy)
+        tensor = pos
         if relative and not self._links_offset_pos_is_identity[idx].all():
             quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            tensor = tensor - _offset_world_shift(offset_pos, offset_quat, quat)
+            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_links_quat(self, links_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        tensor = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx, copy=copy)
+        quat = self._read_data(self.dyn_state.links.quat, envs_idx, links_idx, copy=copy)
         idx = links_idx if isinstance(links_idx, int) else slice(None)
+        tensor = quat
         if relative and not self._links_offset_quat_is_identity[idx].all():
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), tensor)
+            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_joints_anchor_pos(self, joints_idx=None, envs_idx=None, *, copy: bool | None = True):
@@ -1010,19 +1014,21 @@ class KinematicSolver(Solver):
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_vgeoms_pos(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        tensor = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=False, copy=copy)
+        pos = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=False, copy=copy)
+        tensor = pos
         if relative and self._vgeoms_offset_pos is not None:
             quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=None)
             offset_pos = self._vgeoms_offset_pos if vgeoms_idx is None else self._vgeoms_offset_pos[vgeoms_idx]
             offset_quat = self._vgeoms_offset_quat if vgeoms_idx is None else self._vgeoms_offset_quat[vgeoms_idx]
-            tensor = tensor - _offset_world_shift(offset_pos, offset_quat, quat)
+            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_vgeoms_quat(self, vgeoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        tensor = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=copy)
+        quat = self.render_context.get_vgeoms_pose(vgeoms_idx, envs_idx, is_quat=True, copy=copy)
+        tensor = quat
         if relative and self._vgeoms_offset_quat is not None:
             offset_quat = self._vgeoms_offset_quat if vgeoms_idx is None else self._vgeoms_offset_quat[vgeoms_idx]
-            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), tensor)
+            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_links_vel(self, links_idx=None, envs_idx=None, *, relative=False):
@@ -1036,12 +1042,13 @@ class KinematicSolver(Solver):
                 (links_state.cd_vel, links_state.cd_ang, links_state.pos, links_state.root_COM), envs_idx, links_idx
             )
             cpos = pos - root_COM
+            delta = cpos
             if is_relative:
                 quat = self._read_data(links_state.quat, envs_idx, links_idx)
                 offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
                 offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                cpos = cpos - _offset_world_shift(offset_pos, offset_quat, quat)
-            tensor = cd_vel + cd_ang.cross(cpos, dim=-1)
+                delta = cpos - _offset_world_shift(offset_pos, offset_quat, quat)
+            tensor = cd_vel + cd_ang.cross(delta, dim=-1)
             return tensor[0] if self.n_envs == 0 else tensor
 
         links_vel, links_idx, envs_idx = self._sanitize_io_variables(

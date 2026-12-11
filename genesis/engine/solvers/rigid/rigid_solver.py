@@ -1713,8 +1713,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             else:
                 frame_quat = qd_to_torch(links_state.quat, envs_idx, links_idx, transpose=True)
                 arm = qd_to_torch(links_state.pos, envs_idx, links_idx, transpose=True) - root_com
-            if local:
-                force, torque = gu.transform_by_quat(force, frame_quat), gu.transform_by_quat(torque, frame_quat)
+            world_force = gu.transform_by_quat(force, frame_quat) if local else force
+            world_torque = gu.transform_by_quat(torque, frame_quat) if local else torque
             if pos is not None:
                 # A local point is an offset from the origin of the reference frame, while a world point locates the
                 # application point on its own
@@ -1722,8 +1722,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # The same link may come several times in one call, the wrenches then adding up
             envs_links_idx = (envs_idx[:, None], links_idx[None, :])
             for tensor, value in (
-                (links_state.cfrc_input_vel, force),
-                (links_state.cfrc_input_ang, torque + torch.linalg.cross(arm, force, dim=-1)),
+                (links_state.cfrc_input_vel, world_force),
+                (links_state.cfrc_input_ang, world_torque + torch.linalg.cross(arm, world_force, dim=-1)),
             ):
                 wrench = qd_to_torch(tensor, transpose=True, copy=False)
                 wrench.index_put_(envs_links_idx, -value, accumulate=True)
@@ -2629,21 +2629,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         ref_frame = self._sanitize_ref_frame(ref)
         links_state = self.dyn_state.links
         if ref_frame == link_ref_frame.root_COM:
-            tensor = self._read_data(links_state.root_COM, envs_idx, links_idx, copy=copy)
+            pos = self._read_data(links_state.root_COM, envs_idx, links_idx, copy=copy)
         elif ref_frame == link_ref_frame.link_COM:
             inertial_pos, root_COM = self._read_data(
                 (links_state.inertial_pos, links_state.root_COM), envs_idx, links_idx
             )
-            tensor = inertial_pos + root_COM
+            pos = inertial_pos + root_COM
         else:
-            tensor = self._read_data(links_state.pos, envs_idx, links_idx, copy=copy)
+            pos = self._read_data(links_state.pos, envs_idx, links_idx, copy=copy)
 
         # The pose offset is defined on the link origin, so it is only stripped for the 'link_origin' reference.
+        tensor = pos
         if relative and ref_frame == link_ref_frame.link_origin and not self._links_offset_pos_is_identity[idx].all():
             quat = self._read_data(links_state.quat, envs_idx, links_idx)
             offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
             offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-            tensor = tensor - _offset_world_shift(offset_pos, offset_quat, quat)
+            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
 
         return tensor[0] if self.n_envs == 0 else tensor
 
@@ -2667,12 +2668,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 cd_vel, cd_ang, pos, root_COM = self._read_data(
                     (links_state.cd_vel, links_state.cd_ang, links_state.pos, links_state.root_COM), envs_idx, links_idx
                 )
-                delta = pos - root_COM
+                cpos = pos - root_COM
+                delta = cpos
                 if is_relative:
                     quat = self._read_data(links_state.quat, envs_idx, links_idx)
                     offset_pos = _select_links_offset(self._links_offset_pos, links_idx, envs_idx)
                     offset_quat = _select_links_offset(self._links_offset_quat, links_idx, envs_idx)
-                    delta = delta - _offset_world_shift(offset_pos, offset_quat, quat)
+                    delta = cpos - _offset_world_shift(offset_pos, offset_quat, quat)
             tensor = cd_vel + cd_ang.cross(delta, dim=-1)
             return tensor[0] if self.n_envs == 0 else tensor
 
@@ -2764,19 +2766,21 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_geoms_pos(self, geoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        tensor = qd_to_torch(self.dyn_state.geoms.pos, envs_idx, geoms_idx, transpose=True, copy=copy)
+        pos = qd_to_torch(self.dyn_state.geoms.pos, envs_idx, geoms_idx, transpose=True, copy=copy)
+        tensor = pos
         if relative and self._geoms_offset_pos is not None:
             quat = qd_to_torch(self.dyn_state.geoms.quat, envs_idx, geoms_idx, transpose=True)
             offset_pos = self._geoms_offset_pos if geoms_idx is None else self._geoms_offset_pos[geoms_idx]
             offset_quat = self._geoms_offset_quat if geoms_idx is None else self._geoms_offset_quat[geoms_idx]
-            tensor = tensor - _offset_world_shift(offset_pos, offset_quat, quat)
+            tensor = pos - _offset_world_shift(offset_pos, offset_quat, quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_geoms_quat(self, geoms_idx=None, envs_idx=None, *, relative=False, copy: bool | None = True):
-        tensor = qd_to_torch(self.dyn_state.geoms.quat, envs_idx, geoms_idx, transpose=True, copy=copy)
+        quat = qd_to_torch(self.dyn_state.geoms.quat, envs_idx, geoms_idx, transpose=True, copy=copy)
+        tensor = quat
         if relative and self._geoms_offset_quat is not None:
             offset_quat = self._geoms_offset_quat if geoms_idx is None else self._geoms_offset_quat[geoms_idx]
-            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), tensor)
+            tensor = gu.transform_quat_by_quat(gu.inv_quat(offset_quat), quat)
         return tensor[0] if self.n_envs == 0 else tensor
 
     def get_dofs_control_force(self, dofs_idx=None, envs_idx=None, *, copy: bool | None = True):
@@ -3251,10 +3255,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         anchor_offset_pos = _select_links_offset(self._links_offset_pos, anchor_link_idx, envs_idx_unique)[..., 0, :]
         anchor_offset_quat = _select_links_offset(self._links_offset_quat, anchor_link_idx, envs_idx_unique)[..., 0, :]
         link1_offset_quat = _select_links_offset(self._links_offset_quat, link1_idx, envs_idx_unique)[..., 0, :]
-        anchor_pos = gu.inv_transform_by_trans_quat(
+        internal_anchor_pos = gu.inv_transform_by_trans_quat(
             torch.as_tensor(anchor_pos, dtype=gs.tc_float, device=gs.device), anchor_offset_pos, anchor_offset_quat
         )
-        axis = gu.inv_transform_by_quat(
+        internal_axis = gu.inv_transform_by_quat(
             torch.as_tensor(axis / axis_norm, dtype=gs.tc_float, device=gs.device), link1_offset_quat
         )
         pitch_params = torch.tensor((pitch_cos, pitch_sin, *limit, frictionloss), dtype=gs.tc_float, device=gs.device)
@@ -3263,8 +3267,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             link1_idx,
             link2_idx,
             anchor_link_idx,
-            anchor_pos,
-            eq_data_tail=torch.cat((axis, pitch_params.expand(*axis.shape[:-1], 5)), dim=-1),
+            internal_anchor_pos,
+            eq_data_tail=torch.cat((internal_axis, pitch_params.expand(*internal_axis.shape[:-1], 5)), dim=-1),
             envs_idx=envs_idx,
         )
 

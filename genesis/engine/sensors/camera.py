@@ -666,6 +666,7 @@ class RasterizerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, pos is relative to link frame
+        pos_world = pos
         if self.link is not None:
             # Convert pos from link-relative to world coordinates
             link_pos = self.link.get_pos(relative=False)
@@ -673,9 +674,8 @@ class RasterizerCameraSensor(
 
             # Apply pos directly as offset from link
             pos_world = transform_by_quat(pos, link_quat) + link_pos
-            pos = pos_world
 
-        transform = pos_lookat_up_to_T(pos, lookat, up)
+        transform = pos_lookat_up_to_T(pos_world, lookat, up)
         self._camera_wrapper.transform = tensor_to_array(transform)
         self._shared_metadata.renderer.update_camera(self._camera_wrapper)
 
@@ -770,16 +770,17 @@ class RaytracerCameraSensor(
         up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
 
         # If attached to a link, transform pos to world coordinates
+        pos_world, lookat_world, up_world = pos, lookat, up
         if self.link is not None:
             link_pos = self.link.get_pos(relative=False).squeeze(0)
             link_quat = self.link.get_quat(relative=False).squeeze(0)
 
             # Apply pos directly as offset from link
-            pos = transform_by_trans_quat(pos, link_pos, link_quat)
+            pos_world = transform_by_trans_quat(pos, link_pos, link_quat)
 
             # Transform lookat and up (no rotation offset since rotation is defined by lookat/up)
-            lookat = transform_by_trans_quat(lookat, link_pos, link_quat)
-            up = transform_by_quat(up, link_quat)
+            lookat_world = transform_by_trans_quat(lookat, link_pos, link_quat)
+            up_world = transform_by_quat(up, link_quat)
 
         lens = None
         if self._options.model == "thinlens":
@@ -790,9 +791,9 @@ class RaytracerCameraSensor(
             )
         self._camera_obj = visualizer.add_camera(
             res=self._options.res,
-            pos=pos,
-            lookat=lookat,
-            up=up,
+            pos=pos_world,
+            lookat=lookat_world,
+            up=up_world,
             model="pinhole",
             fov=self._options.fov,
             lens=lens,
@@ -810,9 +811,6 @@ class RaytracerCameraSensor(
             if self._options.offset_T is not None:
                 offset_T = torch.tensor(self._options.offset_T, dtype=gs.tc_float, device=gs.device)
             else:
-                pos = torch.tensor(self._options.pos, dtype=gs.tc_float, device=gs.device)
-                lookat = torch.tensor(self._options.lookat, dtype=gs.tc_float, device=gs.device)
-                up = torch.tensor(self._options.up, dtype=gs.tc_float, device=gs.device)
                 offset_T = pos_lookat_up_to_T(pos, lookat, up)
             self._camera_obj.attach(self.link, offset_T)
 
