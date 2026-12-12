@@ -307,13 +307,13 @@ def func_hibernate_island_if_settled(
     if island_state.is_hibernated[i_island, i_b] == 0:
         n_links = island_state.link_slices.n_items[i_island, i_b]
         i_l_start = island_state.link_slices.start[i_island, i_b]
-        # The walk stops at the first unsettled link: a moving island costs one read per step
+        # The walk reads the links up to the first unsettled one: a moving island costs one read per step
         is_settled = n_links > 0
         for i_l_ in range(n_links):
-            i_l = island_state.links_idx[i_l_start + i_l_, i_b]
-            if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
-                is_settled = False
-                break
+            if is_settled:
+                i_l = island_state.links_idx[i_l_start + i_l_, i_b]
+                if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
+                    is_settled = False
         if is_settled:
             i_l_prev = island_state.links_idx[i_l_start + n_links - 1, i_b]
             for i_l_ in range(n_links):
@@ -321,16 +321,21 @@ def func_hibernate_island_if_settled(
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
                 island_state.hibernated_next_link_idx[i_l_prev, i_b] = i_l
                 i_l_prev = i_l
+            # The island lists its trees in ascending order of their first dof, and an entity holds a range of dofs, so
+            # the links of an entity come one after the other: its flag is derived once, at the first of them
+            i_e_prev = -1
             for i_l_ in range(n_links):
                 i_l = island_state.links_idx[i_l_start + i_l_, i_b]
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 i_e = dyn_info.links.entity_idx[I_l]
-                is_entity_hibernated = True
-                for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
-                    J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
-                    if not dyn_info.links.is_fixed[J_l] and not dyn_state.links.is_hibernated[j_l, i_b]:
-                        is_entity_hibernated = False
-                dyn_state.entities.is_hibernated[i_e, i_b] = is_entity_hibernated
+                if i_e != i_e_prev:
+                    is_entity_hibernated = True
+                    for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
+                        J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+                        if not dyn_info.links.is_fixed[J_l] and not dyn_state.links.is_hibernated[j_l, i_b]:
+                            is_entity_hibernated = False
+                    dyn_state.entities.is_hibernated[i_e, i_b] = is_entity_hibernated
+                i_e_prev = i_e
             island_state.is_hibernated[i_island, i_b] = 1
 
 
