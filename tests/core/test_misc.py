@@ -21,6 +21,7 @@ from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.required
@@ -586,6 +587,59 @@ def test_tensor_read_write_mixed_selection():
                     for i_0, i_1, entry in zip(idx_0_block[i], rows_block[i], values_block[i]):
                         expected[i_0, i_1] = entry
                 assert_equal(tensor, expected)
+
+    # Device index tensors of one or several entries stay on the device for reads and writes unless 'allow_fancy=False'.
+    device_selections = (
+        (torch.tensor((2,), dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((-1,), dtype=torch.int64, device=gs.device), np.array((3,))),
+        (torch.tensor(2, dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((3, 0), dtype=torch.int32, device=gs.device), np.array((3, 0))),
+    )
+    col_int32 = torch.tensor((1, 4), dtype=torch.int32, device=gs.device)
+    col_bool = torch.tensor((True, False, True, False, False), dtype=torch.bool, device=gs.device)
+    for selection_0, idx_0 in device_selections:
+        for selection_1, idx_1, is_bool_col in (
+            (None, np.arange(5), False),
+            (col_int32, np.array((1, 4)), False),
+            (col_bool, np.array((0, 2)), True),
+        ):
+            idx = np.ix_(idx_0, idx_1)
+            if not is_bool_col:
+                tensor_read = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+                with no_cuda_sync():
+                    read_out = tensor_read[indices_to_mask(selection_0, selection_1, boolean_mask=False)]
+                assert_equal(read_out, tensor_ref[idx])
+            for dtype in (gs.tc_float, torch.uint32):
+                tensor_scalar = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                tensor_block = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                block = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
+                block_t = torch.as_tensor(block, dtype=dtype, device=gs.device)
+                with no_cuda_sync():
+                    mask = indices_to_mask(selection_0, selection_1)
+                    assign_indexed_tensor(tensor_scalar, mask, 7)
+                    assign_indexed_tensor(tensor_block, mask, block_t)
+                expected_scalar = tensor_ref.copy()
+                expected_scalar[idx] = 7
+                assert_equal(tensor_scalar, expected_scalar)
+                expected_block = tensor_ref.copy()
+                expected_block[idx] = block
+                assert_equal(tensor_block, expected_block)
+
+    # 'allow_fancy=False' turns a single-element device tensor into a slice view and rejects multi-element selections.
+    single_idx = torch.tensor((2,), dtype=torch.int32, device=gs.device)
+    assert isinstance(indices_to_mask(single_idx)[0], slice if gs.device.type == "cpu" else torch.Tensor)
+    tensor_view_src = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+    view_mask = indices_to_mask(single_idx, allow_fancy=False)
+    assert isinstance(view_mask[0], slice)
+    view = tensor_view_src[view_mask]
+    view.fill_(99)
+    expected_view = tensor_ref.copy()
+    expected_view[2:3] = 99
+    assert_equal(tensor_view_src, expected_view)
+    assert_equal(tensor_ref[indices_to_mask(single_idx, to_torch=False)], tensor_ref[2:3])
+    for fancy_selection in (col_int32, col_bool):
+        with pytest.raises(gs.GenesisException):
+            indices_to_mask(fancy_selection, allow_fancy=False)
 
 
 @pytest.mark.required

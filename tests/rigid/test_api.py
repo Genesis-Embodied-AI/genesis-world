@@ -11,6 +11,7 @@ from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.slow  # ~200s
@@ -1375,11 +1376,23 @@ def test_reset(
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
-        # A write of the configuration of an environment leaves the warm starts of the others as they stand
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand, and the
+        # step after it stays on the device.
         scene.reset(state=fallen_state)
         box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
-        scene.step()
+        with no_cuda_sync():
+            scene.step()
         envs_idx_untouched = [0, 2, 3]
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
+        # A zero-copy read/write and the following step stay on the device for a single-element device index tensor.
+        scene.reset(state=fallen_state)
+        env_idx = torch.tensor([1], device=gs.device)
+        with no_cuda_sync() if gs.use_zerocopy else nullcontext():
+            box.set_pos(box.get_pos(envs_idx=env_idx), envs_idx=env_idx)
+        with no_cuda_sync():
+            scene.step()
         for getter, continued_ref in zip(GETTERS, continued_getters):
             assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
 
