@@ -2660,12 +2660,7 @@ def func_update_cone_free_hessian_flip(
 
 @qd.func
 def func_hessian_direct_per_island(
-    i_b: int,
-    i_island: int,
-    constraint_state: ConstraintState,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-    scale_by_jacobi: qd.template() = True,
+    i_b: int, i_island: int, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
     """Compute the Hessian block H = M + J.T @ D @ J of island i_island.
 
@@ -2685,7 +2680,7 @@ def func_hessian_direct_per_island(
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
     # Self-contained scale refresh over the island's own DOFs and rows: assembly consumes it below, and a
     # lone island's rebuild must not depend on any other island assembling (see nt_jacobi in constraint/data.py).
-    if qd.static(rigid_config.enable_jacobi_equilibration and scale_by_jacobi):
+    if qd.static(rigid_config.enable_jacobi_equilibration):
         n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
         for i_d_ in range(n_dofs):
             i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
@@ -2785,7 +2780,7 @@ def func_hessian_direct_per_island(
                             rows_coef[i] = (
                                 constraint_state.jac[i_row + i, i_d1, i_b] * constraint_state.efc_D[i_row + i, i_b]
                             )
-                if qd.static(rigid_config.enable_jacobi_equilibration and scale_by_jacobi):
+                if qd.static(rigid_config.enable_jacobi_equilibration):
                     rows_coef = rows_coef * constraint_state.nt_jacobi[i_d1, i_b]
                 for i_d2_ in range(i_d1_, n_dofs_row):
                     i_d2 = constraint_state.jac_dofs_idx[i_row, i_d2_, i_b]
@@ -2801,7 +2796,7 @@ def func_hessian_direct_per_island(
                     for i in qd.static(range(CONE_DIM)):
                         if i < n_rows_block:
                             contrib = contrib + rows_coef[i] * constraint_state.jac[i_row + i, i_d2, i_b]
-                    if qd.static(rigid_config.enable_jacobi_equilibration and scale_by_jacobi):
+                    if qd.static(rigid_config.enable_jacobi_equilibration):
                         contrib = contrib * constraint_state.nt_jacobi[i_d2, i_b]
                     constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + contrib
         i_row_ = i_row_ + n_rows_block
@@ -2815,12 +2810,12 @@ def func_hessian_direct_per_island(
             j_d = constraint_state.island.dofs_idx[i_d_start + j_d_, i_b]
             mass = rigid_info.mass_mat[i_d, j_d, i_b]
             # Scaled like the island scatter above
-            if qd.static(rigid_config.enable_jacobi_equilibration and scale_by_jacobi):
+            if qd.static(rigid_config.enable_jacobi_equilibration):
                 mass = mass * constraint_state.nt_jacobi[i_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
             constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + mass
     # Persist the cone-free block before the cone blocks land, so a rebuild restores it by an envelope copy and bakes
     # the current cone blocks on top instead of reassembling J^T D J (func_factor_incremental_or_direct_per_island).
-    if qd.static(rigid_config.enable_cone_free_hessian_reuse and scale_by_jacobi):
+    if qd.static(rigid_config.enable_cone_free_hessian_reuse):
         func_copy_cone_free_hessian_per_island(i_b, i_island, constraint_state, save=True)
     # Coupled elliptic-cone Hessian block for this island's middle-zone cones; the per-row J^T D J of the active
     # rows was already added above.
@@ -2830,7 +2825,7 @@ def func_hessian_direct_per_island(
             i_island,
             constraint_state,
             rigid_config,
-            scale_by_jacobi=rigid_config.enable_jacobi_equilibration and scale_by_jacobi,
+            scale_by_jacobi=rigid_config.enable_jacobi_equilibration,
         )
 
 
@@ -3707,9 +3702,8 @@ def func_island_tiled_factor_solve_all(
                                 write_L,
                             )
 
-    # Cold fallback for islands whose unshifted tiled Cholesky hit a pivot breakdown (never entered on well-conditioned
-    # solves). Kept in a separate launch so the retry loop and direct Hessian rebuild never add registers to the hot
-    # tiled Cholesky kernels above.
+    # Cold fallback for islands whose unshifted tiled Cholesky hit pivot breakdown. Keeping the shifted retry in its
+    # own launch isolates its register footprint from the hot tiled Cholesky kernels above.
     B = constraint_state.n_rows.shape[0]
     qd.loop_config(name="island_tiled_factor_solve_retry")
     for i_b in range(B):
@@ -3730,9 +3724,7 @@ def func_island_tiled_factor_solve_all(
                             i_b, i_island, constraint_state.grad, constraint_state.Mgrad, constraint_state, rigid_config
                         )
                         if not write_L:
-                            func_hessian_direct_per_island(
-                                i_b, i_island, constraint_state, rigid_info, rigid_config, scale_by_jacobi=False
-                            )
+                            func_hessian_direct_per_island(i_b, i_island, constraint_state, rigid_info, rigid_config)
                             constraint_state.island.is_factor_shifted[i_island, i_b] = False
 
 

@@ -291,9 +291,8 @@ def func_broad_phase_geoms(
 ):
     """Find the geom pairs whose boxes overlap under the candidate link pairs of every environment.
 
-    Iterates directly over the active candidate link pairs of each environment rather than scanning them per geom. The
-    link pairs are split across parallel workers to saturate the device at any batch size, and when few link pairs are
-    valid at small batch sizes the outer link geoms are split too so multi-geom links keep all cores busy.
+    Splits the active candidate link pairs of each environment across parallel workers on GPU to saturate the device at
+    any batch size, and splits the outer link geoms as well when few link pairs are valid at small batch sizes.
     """
     B = collider_state.n_contacts.shape[0]
     TARGET_THREADS = qd.static(8 * collider_config.n_gpu_cores)
