@@ -5630,7 +5630,7 @@ def func_narrowphase_contact_0(
         collider_state.work_queue.n_pairs_claimed_batch[0] = 0
         collider_state.work_queue.has_gjk_fallback[0] = 0
 
-    qd.loop_config(block_dim=32, serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL, block_dim=32)
     for i_split, i_b in qd.ndrange(n_splits, n_envs, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         i_wk = i_split * n_envs + i_b
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)

@@ -1635,7 +1635,7 @@ def func_clamp_prune_contacts(
     PRUNE_DEEP_PENETRATION_RATIO = collider_info.PRUNE_DEEP_PENETRATION_RATIO[None]
     EPS = rigid_info.EPS[None]
 
-    qd.loop_config(block_dim=32, serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL, block_dim=32)
     for i_b in range(B):
         n_contacts = qd.min(collider_state.n_contacts[i_b], max_raw_contacts)
         collider_state.n_contacts[i_b] = n_contacts
