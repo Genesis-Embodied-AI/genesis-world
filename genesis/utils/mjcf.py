@@ -102,7 +102,7 @@ def build_model(
         # Parse all included sub-models, splicing each <include> element in place inside its parent element. The tree is
         # walked depth-first in document order with an explicit stack, so that deeply nested models cannot exhaust the
         # Python recursion limit. Each pending item holds the parent element, the child to visit, the directory of the
-        # file that child comes from, and the chain of files being included, which detects include cycles.
+        # file that child comes from, and the chain of resolved files being included, which detects include cycles.
         compiler_dir_attrs = ("assetdir", "meshdir", "texturedir")
         asset_tag_attrs = (
             ("mesh", "meshdir", ("file",)),
@@ -124,7 +124,9 @@ def build_model(
             rel_include = Path(child.attrib["file"])
             candidate = current_dir / rel_include
             include_path = candidate if (Path(asset_path) / candidate).exists() else rel_include
-            if include_path in include_chain:
+            # Cycles are detected on the resolved file, so aliases such as 'sub/../a.xml' or symlinks are caught.
+            include_id = (Path(asset_path) / include_path).resolve()
+            if include_id in include_chain:
                 gs.raise_exception(f"Cyclic <include> of '{include_path}' in MJCF file.")
             include_root = ET.parse(Path(asset_path) / include_path).getroot()
 
@@ -167,7 +169,7 @@ def build_model(
             for offset, inc_child in enumerate(list(include_root)):
                 parent_elem.insert(elem_idx + offset, inc_child)
             pending.extend(
-                (parent_elem, inc_child, include_path.parent, (*include_chain, include_path))
+                (parent_elem, inc_child, include_path.parent, (*include_chain, include_id))
                 for inc_child in reversed(include_root)
             )
 

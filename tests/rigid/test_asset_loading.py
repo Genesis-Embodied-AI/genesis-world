@@ -11,6 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.ext import urdfpy
 from genesis.utils import urdf as uu
+from genesis.utils.mjcf import build_model
 from genesis.utils.misc import get_assets_dir, qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -72,6 +73,18 @@ def test_mjcf_parsing_with_include():
 
 
 @pytest.mark.required
+def test_mjcf_include_cycle_with_aliased_path(tmp_path):
+    # 'sub/../a.xml' and 'a.xml' name the same file, so the cycle must be detected on the resolved path.
+    (tmp_path / "sub").mkdir()
+    cyclic = ET.Element("mujoco", model="cyclic")
+    ET.SubElement(cyclic, "include", file="sub/../a.xml")
+    ET.ElementTree(cyclic).write(tmp_path / "a.xml", encoding="utf-8", xml_declaration=True)
+
+    with pytest.raises(gs.GenesisException, match="Cyclic <include>"):
+        build_model(str(tmp_path / "a.xml"), discard_visual=True)
+
+
+@pytest.mark.required
 def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh, tol):
     mjcf, extents = mjcf_include_default_and_asset_mesh
 
@@ -86,7 +99,7 @@ def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh, to
         aabb = tensor_to_array(geom.get_AABB())
         mesh_extents.append(aabb[1] - aabb[0])
     assert len(mesh_extents) == len(extents)
-    assert_allclose(np.sort(mesh_extents, axis=0), np.sort(list(extents.values()), axis=0), tol=5e-6)
+    assert_allclose(np.array(sorted(map(tuple, mesh_extents))), np.array(sorted(extents.values())), tol=5e-6)
 
     # Nested includes keep their parent, including an <include> that is a direct child of a fragment
     assert {"upper_arm", "tip", "direct_link"} <= {link.name for link in entity.links}
