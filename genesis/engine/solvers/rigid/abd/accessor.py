@@ -17,7 +17,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
@@ -63,7 +63,7 @@ def kernel_wake_up_entities_by_links(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -80,10 +80,10 @@ def kernel_wake_up_entities_by_links(
         i_l = links_idx[i_l_]
         if dyn_state.links.is_hibernated[i_l, i_b]:
             func_wake_up_island(
-                constraint_state.island.links_island_idx[i_l, i_b],
+                island_state.links_island_idx[i_l, i_b],
                 i_b,
                 dyn_state,
-                constraint_state,
+                island_state,
                 dyn_info,
                 rigid_info,
                 rigid_config,
@@ -95,8 +95,8 @@ def kernel_wake_up_entities_held_by_links(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -131,10 +131,8 @@ def kernel_wake_up_entities_held_by_links(
                     i_l_sleeper = i_l1
                 if i_l_sleeper >= 0:
                     if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
-                        i_island = constraint_state.island.links_island_idx[i_l_sleeper, i_b]
-                        func_wake_up_island(
-                            i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config
-                        )
+                        i_island = island_state.links_island_idx[i_l_sleeper, i_b]
+                        func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -142,7 +140,7 @@ def kernel_wake_up_entities_by_dofs(
     dofs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -159,13 +157,7 @@ def kernel_wake_up_entities_by_dofs(
 
         if dyn_state.dofs.is_hibernated[i_d, i_b]:
             func_wake_up_island(
-                constraint_state.island.dofs_island_idx[i_d, i_b],
-                i_b,
-                dyn_state,
-                constraint_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
+                island_state.dofs_island_idx[i_d, i_b], i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
             )
 
 
@@ -174,7 +166,7 @@ def kernel_wake_up_entities_by_qs(
     qs_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -193,10 +185,10 @@ def kernel_wake_up_entities_by_qs(
             if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
                 if dyn_state.links.is_hibernated[i_l, i_b]:
                     func_wake_up_island(
-                        constraint_state.island.links_island_idx[i_l, i_b],
+                        island_state.links_island_idx[i_l, i_b],
                         i_b,
                         dyn_state,
-                        constraint_state,
+                        island_state,
                         dyn_info,
                         rigid_info,
                         rigid_config,
@@ -252,7 +244,7 @@ def func_wake_up_links_island(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -266,8 +258,8 @@ def func_wake_up_links_island(
             i_b = envs_idx[i_b_]
             i_l = links_idx[i_l_]
             if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_island = constraint_state.island.links_island_idx[i_l, i_b]
-                func_wake_up_island(i_island, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+                i_island = island_state.links_island_idx[i_l, i_b]
+                func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -276,6 +268,7 @@ def kernel_set_links_mass(
     envs_idx: qd.types.ndarray(),
     mass: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -284,7 +277,7 @@ def kernel_set_links_mass(
 ):
     # Waking here rather than from a kernel of its own: a setter that reaches a sleeping link is one launch, and the
     # inverse weights below are computed at the neutral configuration, which a sleeping link is not carried to.
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once: scaling what is already there is
     # not idempotent, and a loop over the batch would apply the ratio once per environment.
@@ -319,12 +312,13 @@ def kernel_set_links_COM(
     envs_idx: qd.types.ndarray(),
     com: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):
@@ -359,12 +353,13 @@ def kernel_set_links_inertia(
     envs_idx: qd.types.ndarray(),
     inertia: qd.types.ndarray(),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    func_wake_up_links_island(links_idx, envs_idx, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     # Shared link info holds one value for every environment, so it is written once. See kernel_set_links_mass.
     if qd.static(rigid_config.batch_links_info):

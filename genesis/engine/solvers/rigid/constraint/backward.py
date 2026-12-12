@@ -3,7 +3,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.collider.data import ColliderState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from . import solver
@@ -13,6 +13,7 @@ from .data import ConstraintState
 @qd.kernel(fastcache=True)
 def kernel_solve_adjoint_u(
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
@@ -66,7 +67,7 @@ def kernel_solve_adjoint_u(
         if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
             if constraint_state.n_rows[i_b] > 0:
                 is_cholesky = True
-                for i_island in range(constraint_state.island.n_islands[i_b]):
+                for i_island in range(island_state.n_islands[i_b]):
                     if constraint_state.island.is_factor_shifted[i_island, i_b]:
                         has_shifted_factor = True
 
@@ -92,9 +93,15 @@ def kernel_solve_adjoint_u(
                     # Reuse the forward's per-island Cholesky factor L L^T. Unshifted solves finish in one pass;
                     # shifted factors run proximal-point refinement u <- u + (L L^T)^-1 (g - A u) against the exact
                     # unregularized active-set Hessian A = M + J^T D J below to remove shift bias on resolved modes.
-                    for i_island in range(constraint_state.island.n_islands[i_b]):
+                    for i_island in range(island_state.n_islands[i_b]):
                         solver.func_cholesky_solve_per_island(
-                            i_b, i_island, constraint_state.bw_r, constraint_state.bw_p, constraint_state, rigid_config
+                            i_b,
+                            i_island,
+                            constraint_state.bw_r,
+                            constraint_state.bw_p,
+                            island_state,
+                            constraint_state,
+                            rigid_config,
                         )
                     for i_d in range(n_dofs):
                         constraint_state.bw_u[i_d, i_b] = (

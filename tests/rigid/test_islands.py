@@ -103,7 +103,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
 
     # The partition is rebuilt inside every step; inspect the one the solver actually used this step.
     solver = scene.rigid_solver
-    island_state = solver.constraint_solver.constraint_state.island
+    island_state = solver.island_state
 
     island_idx = qd_to_numpy(island_state.links_island_idx)
     island_of = {
@@ -149,7 +149,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     island_dof_n = qd_to_numpy(island_state.dof_slices.n_items)
     island_dof_start = qd_to_numpy(island_state.dof_slices.start)
     dofs_idx = qd_to_numpy(island_state.dofs_idx)
-    island_row_n = qd_to_numpy(island_state.row_slices.n_items)
+    island_row_n = qd_to_numpy(solver.constraint_solver.constraint_state.island.row_slices.n_items)
     n_rows = qd_to_numpy(solver.constraint_solver.constraint_state.n_rows)
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
     for i_env in range(island_idx.shape[1]):
@@ -202,7 +202,7 @@ def test_partition_maximal_and_invariance(show_viewer, fixed_base_dual_arm):
     scene.rigid_solver.add_weld_constraint(dual_arm_welded.base_link_idx, plane.base_link_idx)
     dual_arm.set_dofs_position([[0.9, -0.8], [0.1, 0.0]])
     dual_arm_welded.set_dofs_position([[0.9, -0.8], [0.1, 0.0]], dofs_idx_local=[6, 7])
-    n_islands = scene.rigid_solver.constraint_solver.constraint_state.island.n_islands
+    n_islands = scene.rigid_solver.island_state.n_islands
 
     # The welded dual arm is one island, the two arms of the fixed dual arm are two islands until they touch, one from
     # then on. Until the arms touch the twins fall alike, at rest they settle alike up to the compliance of the weld.
@@ -253,7 +253,7 @@ def test_partition_track_changes(show_viewer, n_envs):
     scene.build(n_envs=n_envs)
 
     # The step rebuilds the partition; read the island count the solver actually used this step.
-    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
+    island_state = scene.rigid_solver.island_state
 
     scene.step()
     assert_equal(island_state.n_islands, 2)
@@ -1204,7 +1204,7 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
     solver = scene.rigid_solver
     box1_idx = box1._idx_in_solver
     box2_idx = box2._idx_in_solver
-    island_state = solver.constraint_solver.constraint_state.island
+    island_state = solver.island_state
 
     def asleep(idx):
         return qd_to_numpy(solver.dyn_state.entities.is_hibernated, idx).all()

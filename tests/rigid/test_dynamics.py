@@ -197,7 +197,7 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
     if dynamics:
         for entity in pile_boxes:
             entity.set_dofs_velocity(4.0 * np.random.rand(6))
-    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
+    island_state = scene.rigid_solver.island_state
     num_steps_min, num_steps_max = (700, 1500) if dynamics else (100, 200)
     num_steps_rest = 0
     for i in range(num_steps_max):

@@ -3,7 +3,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.collider.data import ColliderState
-from genesis.engine.solvers.rigid.data import DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynState, IslandState, RigidInfo
 from .data import ConstraintState
 
 
@@ -128,7 +128,12 @@ def func_dot_row(
 
 @qd.func
 def func_color_rows_per_island(
-    i_b: int, i_island: int, tid: int, constraint_state: ConstraintState, rigid_info: RigidInfo
+    i_b: int,
+    i_island: int,
+    tid: int,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
 ):
     """Color the constraint rows of one island so that the rows of a color touch disjoint mass blocks.
 
@@ -144,15 +149,15 @@ def func_color_rows_per_island(
     island's dofs beforehand, and the color count is readable by every lane on return.
     """
     BLOCK_DIM = qd.static(32)
-    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
-    i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk_ in range((n_dofs + BLOCK_DIM - 1) // BLOCK_DIM):
         i_d_ = i_chunk_ * BLOCK_DIM + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.noslip_blocks_n_colors[i_d, i_b] = 0
     qd.simt.block.sync()
 
@@ -182,6 +187,7 @@ def func_refresh_qacc_per_island(
     tid: int,
     n_colors: int,
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -195,15 +201,15 @@ def func_refresh_qacc_per_island(
     color of rows at a time, the rows of a color touching disjoint dofs (see func_color_rows_per_island).
     """
     N_LANES = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
-    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
-    i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
     for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.qfrc_constraint[i_d, i_b] = gs.qd_float(0.0)
             constraint_state.qacc[i_d, i_b] = gs.qd_float(0.0)
     if qd.static(rigid_config.enable_cooperative_noslip):
@@ -230,7 +236,7 @@ def func_refresh_qacc_per_island(
     for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             # Solve each mass block once, when visiting its first dof (order-robust, unlike previous-block tracking,
             # since the island dof list may be permuted by the fill-reducing reorder).
             if i_d == rigid_info.dofs_mass_block_start[i_d]:
@@ -244,7 +250,7 @@ def func_refresh_qacc_per_island(
     for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             constraint_state.qacc[i_d, i_b] = constraint_state.qacc[i_d, i_b] + dyn_state.dofs.acc_smooth[i_d, i_b]
     if qd.static(rigid_config.enable_cooperative_noslip):
         qd.simt.block.sync()
@@ -437,6 +443,7 @@ def func_noslip_per_island(
     tid: int,
     n_colors: int,
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -467,7 +474,7 @@ def func_noslip_per_island(
         collider_state.n_contacts[i_b] - collider_state.n_contacts_hibernated[i_b]
     )
 
-    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
     i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
 
@@ -475,7 +482,7 @@ def func_noslip_per_island(
 
     for i_iter in range(rigid_info.noslip_iterations[None]):
         func_refresh_qacc_per_island(
-            i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config
+            i_b, i_island, tid, n_colors, dyn_state, island_state, constraint_state, rigid_info, rigid_config
         )
 
         improvement = gs.qd_float(0.0)
@@ -518,6 +525,7 @@ def func_dual_finish_per_island(
     tid: int,
     n_colors: int,
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -528,15 +536,17 @@ def func_dual_finish_per_island(
     forces; the remaining work is copying them into the per-dof state.
     """
     N_LANES = qd.static(32 if rigid_config.enable_cooperative_noslip else 1)
-    func_refresh_qacc_per_island(i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config)
+    func_refresh_qacc_per_island(
+        i_b, i_island, tid, n_colors, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+    )
 
-    n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
-    i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_d_start = island_state.dof_slices.start[i_island, i_b]
 
     for i_chunk_ in range((n_dofs + N_LANES - 1) // N_LANES):
         i_d_ = i_chunk_ * N_LANES + tid
         if i_d_ < n_dofs:
-            i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
+            i_d = island_state.dofs_idx[i_d_start + i_d_, i_b]
             dyn_state.dofs.acc[i_d, i_b] = constraint_state.qacc[i_d, i_b]
             dyn_state.dofs.force[i_d, i_b] = (
                 dyn_state.dofs.qf_smooth[i_d, i_b] + constraint_state.qfrc_constraint[i_d, i_b]
@@ -546,6 +556,7 @@ def func_dual_finish_per_island(
 @qd.func
 def func_noslip(
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
@@ -564,7 +575,7 @@ def func_noslip(
     # Iterate islands-major so that consecutive GPU lanes sweep the same island index across consecutive envs: envs
     # are replicas of one scene, so lanes execute identical control flow (island sizes match) and the batch-contiguous
     # field reads coalesce, instead of adjacent lanes diverging on different islands of one env.
-    max_islands = constraint_state.island.dof_slices.start.shape[0]
+    max_islands = island_state.dof_slices.start.shape[0]
     if qd.static(rigid_config.enable_cooperative_noslip):
         qd.loop_config(name="noslip", block_dim=N_LANES)
     else:
@@ -572,20 +583,29 @@ def func_noslip(
     # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_ib, tid in qd.ndrange(max_islands * B, N_LANES):
         i_island, i_b = i_ib // B, i_ib % B
-        if i_island < constraint_state.island.n_islands[i_b]:
+        if i_island < island_state.n_islands[i_b]:
             is_awake = True
             if qd.static(rigid_config.use_hibernation):
-                is_awake = not constraint_state.island.is_hibernated[i_island, i_b]
+                is_awake = not island_state.is_hibernated[i_island, i_b]
             if is_awake:
                 n_colors = 1
                 if qd.static(rigid_config.enable_cooperative_noslip):
-                    func_color_rows_per_island(i_b, i_island, tid, constraint_state, rigid_info)
+                    func_color_rows_per_island(i_b, i_island, tid, island_state, constraint_state, rigid_info)
                     n_colors = constraint_state.noslip_islands_n_colors[i_island, i_b]
                 func_noslip_per_island(
-                    i_b, i_island, tid, n_colors, dyn_state, collider_state, constraint_state, rigid_info, rigid_config
+                    i_b,
+                    i_island,
+                    tid,
+                    n_colors,
+                    dyn_state,
+                    island_state,
+                    collider_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
                 )
                 func_dual_finish_per_island(
-                    i_b, i_island, tid, n_colors, dyn_state, constraint_state, rigid_info, rigid_config
+                    i_b, i_island, tid, n_colors, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                 )
 
 
