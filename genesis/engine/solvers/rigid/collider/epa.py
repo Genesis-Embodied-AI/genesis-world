@@ -137,10 +137,8 @@ def func_epa(
             if is_repeated:
                 break
 
-        gjk_state.polytope.horizon_v[i_wk] = v_added
-
         # Compute horizon
-        horizon_status = func_epa_horizon(i_wk, i_f_nearest, i_v_added, gjk_state, gjk_info, rounding_eps=0.0)
+        horizon_status = func_epa_horizon(i_wk, i_f_nearest, i_v_added, v_added, gjk_state, gjk_info, rounding_eps=0.0)
 
         if horizon_status:
             # There was an error in the horizon construction, so the horizon edge is not a closed loop.
@@ -166,14 +164,20 @@ def func_epa(
             # Face id of the next face to attach
             i_f_next = n_faces + (i_edge_ + 1) % n_edges
 
-            i_f_horizon = gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk]
-            i_edge = gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk]
+            horizon_entry = gjk_state.polytope_horizon_edges[i_edge_, i_wk]
+            i_f_horizon = horizon_entry >> 2
+            i_edge = horizon_entry & 3
 
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][i_edge]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][(i_edge + 1) % 3]
+            horizon_verts = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk]
+            i_v1 = (horizon_verts >> (i_edge << 3)) & 0xFF
+            i_v2 = (horizon_verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk][i_edge] = i_f
+            adj_shift = i_edge * 10
+            horizon_adj = gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk]
+            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk] = horizon_adj ^ (
+                (((horizon_adj >> adj_shift) & 0x3FF) ^ i_f) << adj_shift
+            )
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
@@ -221,9 +225,10 @@ def func_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState):
     Compute the witness points from the geometries for the face i_f of the polytope.
     """
     # Find the affine coordinates of the origin's projection on the face i_f
-    i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][0]
-    i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][1]
-    i_v3 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][2]
+    verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+    i_v1 = verts & 0xFF
+    i_v2 = (verts >> 8) & 0xFF
+    i_v3 = (verts >> 16) & 0xFF
     face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
     face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
     face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
@@ -249,107 +254,103 @@ def func_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState):
 
 @qd.func
 def func_epa_horizon(
-    i_wk: int, i_f_nearest: int, i_v_added: int, gjk_state: GJKState, gjk_info: GJKInfo, rounding_eps: float
+    i_wk: int,
+    i_f_nearest: int,
+    i_v_added: int,
+    v_added: qd.types.vector(3),
+    gjk_state: GJKState,
+    gjk_info: GJKInfo,
+    rounding_eps: float,
 ):
     """
     Compute the horizon, which represents the area of the polytope that is visible from the added vertex, and thus
     should be deleted for the expansion of the polytope.
 
-    'i_v_added' is the vertex added to the polytope, and 'rounding_eps' the relative rounding of floating-point
-    values. A face that leaves on the horizon an edge forming with the added vertex a triangle flat up to the rounding
-    of its vertices also counts as visible: the added vertex lies on its plane, and the face attached to that edge
-    would have no orientation. Zero keeps the strict visibility test.
+    'i_v_added' is the vertex added to the polytope, 'v_added' its Minkowski point, and 'rounding_eps' the relative
+    rounding of floating-point values. A face that leaves on the horizon an edge forming with the added vertex a
+    triangle flat up to the rounding of its vertices also counts as visible: the added vertex lies on its plane, and
+    the face attached to that edge would have no orientation. Zero keeps the strict visibility test.
     """
-    v_added = gjk_state.polytope.horizon_v[i_wk]
+    v_added_support_norm_sq = gs.qd_float(0.0)
+    flat_tol_factor = gs.qd_float(0.0)
+    if rounding_eps > 0.0:
+        v_added_support_norm_sq = gjk_state.polytope_verts_support_norm_sq[i_v_added, i_wk]
+        flat_tol_factor = 48.0 * rounding_eps * rounding_eps
 
-    # Initialize the stack by inserting the nearest face
-    gjk_state.polytope_horizon_stack.face_idx[0, i_wk] = i_f_nearest
-    gjk_state.polytope_horizon_stack.edge_idx[0, i_wk] = 0
+    # Initialize the stack by inserting the nearest face, packed as (face_idx << 2) | edge_idx
+    gjk_state.polytope_horizon_stack[0, i_wk] = i_f_nearest << 2
     n_stack = 1
+    n_horizon_edges = 0
     is_first = True
 
-    status = RETURN_CODE.SUCCESS
     while n_stack > 0:
         # Pop the top face from the stack
-        i_f = gjk_state.polytope_horizon_stack.face_idx[n_stack - 1, i_wk]
-        i_edge = gjk_state.polytope_horizon_stack.edge_idx[n_stack - 1, i_wk]
-        i_v = gjk_state.polytope_faces.verts_idx[i_f, i_wk][0]
-        v = gjk_state.polytope_verts.mink[i_v, i_wk]
         n_stack -= 1
+        entry = gjk_state.polytope_horizon_stack[n_stack, i_wk]
+        i_f = entry >> 2
+        i_edge = entry & 3
 
-        # If the face is already deleted, skip it
-        is_deleted = gjk_state.polytope_faces.map_idx[i_f, i_wk] == -2
-        if (not is_first) and (is_deleted):
+        # If the face is already deleted, skip it before reading its geometry
+        i_f_map = gjk_state.polytope_faces.map_idx[i_f, i_wk]
+        if (not is_first) and (i_f_map == -2):
             continue
 
-        # Check visibility of the face. Two requirements for the face to be visible:
+        verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+
+        # The first face is always considered visible. For any other face, check visibility:
         # 1. The face normal should point towards the added vertex
         # 2. The added vertex should be on the other side of the face to the origin
-        is_visible = gjk_state.polytope_faces.normal[i_f, i_wk].dot(v_added - v) > gjk_info.FLOAT_MIN[None]
-        if rounding_eps > 0.0 and not is_visible and not is_first:
-            # Every vertex of the polytope is the difference of the support points of both geoms, which rounds with
-            # their magnitude. The cross product of two edges from v_added is exact up to the sum of the lengths of the
-            # edges times the rounding of the three vertices, doubled to cover the rounding of the products. Both sides
-            # are compared squared, the sums of norms bounded by their sums of squares as (a + b)^2 <= 2 (a^2 + b^2)
-            # and (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound by at most root twelve.
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][i_edge]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][(i_edge + 1) % 3]
-            edge_1 = gjk_state.polytope_verts.mink[i_v1, i_wk] - v_added
-            edge_2 = gjk_state.polytope_verts.mink[i_v2, i_wk] - v_added
-            supports_norm_sq = (
-                gjk_state.polytope_verts.pos_a[i_v_added, i_wk].norm_sqr()
-                + gjk_state.polytope_verts.pos_b[i_v_added, i_wk].norm_sqr()
-                + gjk_state.polytope_verts.pos_a[i_v1, i_wk].norm_sqr()
-                + gjk_state.polytope_verts.pos_b[i_v1, i_wk].norm_sqr()
-                + gjk_state.polytope_verts.pos_a[i_v2, i_wk].norm_sqr()
-                + gjk_state.polytope_verts.pos_b[i_v2, i_wk].norm_sqr()
-            )
-            edges_norm_sq = edge_1.norm_sqr() + edge_2.norm_sqr()
-            if edge_1.cross(edge_2).norm_sqr() <= 48.0 * rounding_eps**2 * edges_norm_sq * supports_norm_sq:
-                is_visible = True
+        is_visible = True
+        if not is_first:
+            i_v0 = verts & 0xFF
+            v = gjk_state.polytope_verts.mink[i_v0, i_wk]
+            is_visible = gjk_state.polytope_faces.normal[i_f, i_wk].dot(v_added - v) > gjk_info.FLOAT_MIN[None]
+            if rounding_eps > 0.0 and not is_visible:
+                # Every vertex of the polytope is the difference of the support points of both geoms, which rounds with
+                # their magnitude. The cross product of two edges from v_added is exact up to the sum of the lengths of
+                # the edges times the rounding of the three vertices, doubled to cover the rounding of the products. Both
+                # sides are compared squared, the sums of norms bounded by their sums of squares as
+                # (a + b)^2 <= 2 (a^2 + b^2) and (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound
+                # by at most root twelve.
+                i_v1 = (verts >> (i_edge << 3)) & 0xFF
+                i_v2 = (verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
+                edge_1 = gjk_state.polytope_verts.mink[i_v1, i_wk] - v_added
+                edge_2 = gjk_state.polytope_verts.mink[i_v2, i_wk] - v_added
+                supports_norm_sq = (
+                    v_added_support_norm_sq
+                    + gjk_state.polytope_verts_support_norm_sq[i_v1, i_wk]
+                    + gjk_state.polytope_verts_support_norm_sq[i_v2, i_wk]
+                )
+                edges_norm_sq = edge_1.norm_sqr() + edge_2.norm_sqr()
+                if edge_1.cross(edge_2).norm_sqr() <= flat_tol_factor * edges_norm_sq * supports_norm_sq:
+                    is_visible = True
 
-        # The first face is always considered visible.
-        if is_visible or is_first:
+        if is_visible:
             # If visible, delete the face from the polytope
-            func_delete_face_from_polytope(i_wk, i_f, gjk_state)
+            func_delete_face_from_polytope(i_wk, i_f, i_f_map, gjk_state)
 
             # Add the other two or three edges of the face to the stack.
             # The order is important to form a closed loop.
+            adj = gjk_state.polytope_faces.adj_idx[i_f, i_wk]
             for j_edge_ in range(0 if is_first else 1, 3):
                 j_edge = (i_edge + j_edge_) % 3
-                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f, i_wk][j_edge]
-                is_adj_deleted = gjk_state.polytope_faces.map_idx[i_f_adj, i_wk] == -2
-                if not is_adj_deleted:
+                i_f_adj = (adj >> (j_edge * 10)) & 0x3FF
+                if gjk_state.polytope_faces.map_idx[i_f_adj, i_wk] != -2:
                     # Get the related edge id from the adjacent face. Since adjacent faces have different
                     # orientations, we need to use the ending vertex of the edge.
-                    j_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][(j_edge + 1) % 3]
+                    j_v2 = (verts >> (((j_edge + 1) % 3) << 3)) & 0xFF
                     i_edge_adj = func_get_edge_idx(i_wk, i_f_adj, j_v2, gjk_state)
 
-                    gjk_state.polytope_horizon_stack.face_idx[n_stack, i_wk] = i_f_adj
-                    gjk_state.polytope_horizon_stack.edge_idx[n_stack, i_wk] = i_edge_adj
+                    gjk_state.polytope_horizon_stack[n_stack, i_wk] = (i_f_adj << 2) | i_edge_adj
                     n_stack += 1
         else:
             # If not visible, add the edge to the horizon.
-            status = func_add_edge_to_horizon(i_wk, i_f, i_edge, gjk_state)
-            if status:
-                # If the edges do not form a closed loop, there is an error in the algorithm.
-                break
+            gjk_state.polytope_horizon_edges[n_horizon_edges, i_wk] = entry
+            n_horizon_edges += 1
 
         is_first = False
 
-    return status
-
-
-@qd.func
-def func_add_edge_to_horizon(i_wk: int, i_f: int, i_edge: int, gjk_state: GJKState):
-    """
-    Add an edge to the horizon data structure.
-    """
-    i_edge_ = gjk_state.polytope.n_horizon_edges[i_wk]
-    gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk] = i_edge
-    gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk] = i_f
-    gjk_state.polytope.n_horizon_edges[i_wk] += 1
-
+    gjk_state.polytope.n_horizon_edges[i_wk] = n_horizon_edges
     return RETURN_CODE.SUCCESS
 
 
@@ -363,28 +364,28 @@ def func_get_edge_idx(i_wk: int, i_f: int, i_v: int, gjk_state: GJKState):
     """
     verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
     i_edge = gs.qd_int(2)
-    if verts[0] == i_v:
+    if (verts & 0xFF) == i_v:
         i_edge = 0
-    elif verts[1] == i_v:
+    elif ((verts >> 8) & 0xFF) == i_v:
         i_edge = 1
     return i_edge
 
 
 @qd.func
-def func_delete_face_from_polytope(i_wk: int, i_f: int, gjk_state: GJKState):
+def func_delete_face_from_polytope(i_wk: int, i_f: int, i_f_map: int, gjk_state: GJKState):
     """
     Delete the face from the polytope.
     """
-    i_f_ = gjk_state.polytope_faces.map_idx[i_f, i_wk]
-    if i_f_ >= 0:
-        i_f_last = gjk_state.polytope_map_faces_idx[gjk_state.polytope.n_map_faces[i_wk] - 1, i_wk]
+    if i_f_map >= 0:
+        n_map_faces = gjk_state.polytope.n_map_faces[i_wk] - 1
+        i_f_last = gjk_state.polytope_map_faces_idx[n_map_faces, i_wk]
         # Make the map to point to the last face
-        gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f_last
+        gjk_state.polytope_map_faces_idx[i_f_map, i_wk] = i_f_last
         # Change map index of the last face
-        gjk_state.polytope_faces.map_idx[i_f_last, i_wk] = i_f_
+        gjk_state.polytope_faces.map_idx[i_f_last, i_wk] = i_f_map
 
         # Decrease the number of faces in the polytope
-        gjk_state.polytope.n_map_faces[i_wk] -= 1
+        gjk_state.polytope.n_map_faces[i_wk] = n_map_faces
 
     # Mark the face as deleted
     gjk_state.polytope_faces.map_idx[i_f, i_wk] = -2
@@ -413,7 +414,8 @@ def func_epa_insert_vertex_to_polytope(
     gjk_state.polytope_verts.vert_a_idx[i_v, i_wk] = i_va
     gjk_state.polytope_verts.vert_b_idx[i_v, i_wk] = i_vb
     gjk_state.polytope_verts.mink[i_v, i_wk] = mink
-    gjk_state.polytope.n_verts[i_wk] += 1
+    gjk_state.polytope_verts_support_norm_sq[i_v, i_wk] = v_a.norm_sqr() + v_b.norm_sqr()
+    gjk_state.polytope.n_verts[i_wk] = i_v + 1
     return i_v
 
 
@@ -878,26 +880,22 @@ def func_attach_face_to_polytope(
     dist_sq = 0.0
 
     i_f = gjk_state.polytope.n_faces[i_wk]
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][0] = i_v1
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][1] = i_v2
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][2] = i_v3
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][0] = i_f_adj1
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][1] = i_f_adj2
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][2] = i_f_adj3
-    gjk_state.polytope.n_faces[i_wk] += 1
+    gjk_state.polytope_faces.verts_idx[i_f, i_wk] = i_v1 | (i_v2 << 8) | (i_v3 << 16)
+    gjk_state.polytope_faces.adj_idx[i_f, i_wk] = i_f_adj1 | (i_f_adj2 << 10) | (i_f_adj3 << 20)
+    gjk_state.polytope.n_faces[i_wk] = i_f + 1
 
     # Compute the squared distance of the face to the origin
-    gjk_state.polytope_faces.normal[i_f, i_wk], status = func_project_origin_to_plane(
+    normal, status = func_project_origin_to_plane(
         gjk_state.polytope_verts.mink[i_v3, i_wk],
         gjk_state.polytope_verts.mink[i_v2, i_wk],
         gjk_state.polytope_verts.mink[i_v1, i_wk],
         gjk_info,
     )
+    gjk_state.polytope_faces.normal[i_f, i_wk] = normal
     if status == RETURN_CODE.SUCCESS:
-        normal = gjk_state.polytope_faces.normal[i_f, i_wk]
-        gjk_state.polytope_faces.dist_sq[i_f, i_wk] = normal.dot(normal)
+        dist_sq = normal.dot(normal)
+        gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = -1  # No map index yet
-        dist_sq = gjk_state.polytope_faces.dist_sq[i_f, i_wk]
 
     return dist_sq
 
@@ -1043,14 +1041,12 @@ def func_safe_epa(
 
         if is_discrete:
             is_repeated = False
-            for i_v in range(gjk_state.polytope.n_verts[i_wk]):
-                if i_v == i_v_added:
-                    continue
-                elif (
-                    gjk_state.polytope_verts.vert_a_idx[i_v, i_wk]
-                    == gjk_state.polytope_verts.vert_a_idx[i_v_added, i_wk]
-                    and gjk_state.polytope_verts.vert_b_idx[i_v, i_wk]
-                    == gjk_state.polytope_verts.vert_b_idx[i_v_added, i_wk]
+            i_va_added = gjk_state.polytope_verts.vert_a_idx[i_v_added, i_wk]
+            i_vb_added = gjk_state.polytope_verts.vert_b_idx[i_v_added, i_wk]
+            for i_v in range(gjk_state.polytope.n_verts[i_wk] - 1):
+                if (
+                    gjk_state.polytope_verts.vert_a_idx[i_v, i_wk] == i_va_added
+                    and gjk_state.polytope_verts.vert_b_idx[i_v, i_wk] == i_vb_added
                 ):
                     # The vertex v_added is already in the polytope, so we do not need to add it again.
                     is_repeated = True
@@ -1058,11 +1054,9 @@ def func_safe_epa(
             if is_repeated:
                 break
 
-        gjk_state.polytope.horizon_v[i_wk] = v_added
-
         # Compute horizon
         horizon_status = func_epa_horizon(
-            i_wk, i_f_nearest, i_v_added, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
+            i_wk, i_f_nearest, i_v_added, v_added, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
         )
 
         if horizon_status:
@@ -1083,6 +1077,12 @@ def func_safe_epa(
             break
 
         # Attach the new faces
+        # The depth bounds only tighten, so a new face closer than the lower bound is a dent that rounding cut into
+        # the polytope, and its witness would extrapolate far outside it. The slack applies to the distance itself,
+        # since a slack on its square grows relative to the depth as the depth shrinks.
+        dist_sq_lo_bound = qd.max(depth_lo - tolerance, 0.0) ** 2
+        dist_sq_hi_bound = (depth_hi + tolerance) ** 2
+        n_map_faces = gjk_state.polytope.n_map_faces[i_wk]
         attach_status = RETURN_CODE.SUCCESS
         for i_edge_ in range(n_edges):
             # Face id of the current face to attach
@@ -1090,36 +1090,39 @@ def func_safe_epa(
             # Face id of the next face to attach
             i_f_next = n_faces + (i_edge_ + 1) % n_edges
 
-            i_f_horizon = gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk]
-            i_edge = gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk]
+            horizon_entry = gjk_state.polytope_horizon_edges[i_edge_, i_wk]
+            i_f_horizon = horizon_entry >> 2
+            i_edge = horizon_entry & 3
 
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][i_edge]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][(i_edge + 1) % 3]
+            horizon_verts = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk]
+            i_v1 = (horizon_verts >> (i_edge << 3)) & 0xFF
+            i_v2 = (horizon_verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk][i_edge] = i_f
+            adj_shift = i_edge * 10
+            horizon_adj = gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk]
+            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk] = horizon_adj ^ (
+                (((horizon_adj >> adj_shift) & 0x3FF) ^ i_f) << adj_shift
+            )
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
             i_f_prev = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
 
-            attach_status = func_safe_attach_face_to_polytope(
-                i_wk, i_v_added, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
+            attach_status, dist_sq = func_safe_attach_face_to_polytope(
+                i_wk, i_v_added, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info, rigid_config
             )
             if attach_status != RETURN_CODE.SUCCESS:
                 # Unrecoverable numerical issue
                 break
 
-            # The depth bounds only tighten, so a new face closer than the lower bound is a dent that rounding cut into
-            # the polytope, and its witness would extrapolate far outside it. The slack applies to the distance itself,
-            # since a slack on its square grows relative to the depth as the depth shrinks.
-            dist_sq = gjk_state.polytope_faces.dist_sq[gjk_state.polytope.n_faces[i_wk] - 1, i_wk]
-            if dist_sq >= qd.max(depth_lo - tolerance, 0.0) ** 2 and dist_sq <= (depth_hi + tolerance) ** 2:
+            if dist_sq >= dist_sq_lo_bound and dist_sq <= dist_sq_hi_bound:
                 # Store face in the map
-                i_f_ = gjk_state.polytope.n_map_faces[i_wk]
-                gjk_state.polytope_map_faces_idx[i_f_, i_wk] = i_f
-                gjk_state.polytope_faces.map_idx[i_f, i_wk] = i_f_
-                gjk_state.polytope.n_map_faces[i_wk] += 1
+                gjk_state.polytope_map_faces_idx[n_map_faces, i_wk] = i_f
+                gjk_state.polytope_faces.map_idx[i_f, i_wk] = n_map_faces
+                n_map_faces += 1
+
+        gjk_state.polytope.n_map_faces[i_wk] = n_map_faces
 
         if attach_status != RETURN_CODE.SUCCESS:
             i_f_nearest = -1
@@ -1128,7 +1131,7 @@ def func_safe_epa(
         # Clear the horizon data for the next iteration
         gjk_state.polytope.n_horizon_edges[i_wk] = 0
 
-        if (gjk_state.polytope.n_map_faces[i_wk] == 0) or (i_f_nearest == -1):
+        if (n_map_faces == 0) or (i_f_nearest == -1):
             # No face candidate left
             i_f_nearest = -1
             break
@@ -1140,9 +1143,10 @@ def func_safe_epa(
     is_walking = i_f_nearest != -1
     for i_walk in range(gjk_state.polytope.n_map_faces[i_wk]):
         if is_walking:
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk][0]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk][1]
-            i_v3 = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk][2]
+            verts = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk]
+            i_v1 = verts & 0xFF
+            i_v2 = (verts >> 8) & 0xFF
+            i_v3 = (verts >> 16) & 0xFF
             face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
             face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
             face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
@@ -1158,7 +1162,7 @@ def func_safe_epa(
             # A face onto whose plane the origin cannot be projected gives no coordinates to walk by, and only the faces
             # still in the map lie within the bounds of the depth
             if proj_status == RETURN_CODE.SUCCESS and lambda_min < 0.0:
-                i_f_adj = gjk_state.polytope_faces.adj_idx[i_f_nearest, i_wk][i_edge]
+                i_f_adj = (gjk_state.polytope_faces.adj_idx[i_f_nearest, i_wk] >> (i_edge * 10)) & 0x3FF
                 if gjk_state.polytope_faces.map_idx[i_f_adj, i_wk] >= 0:
                     normal_adj = gjk_state.polytope_faces.normal[i_f_adj, i_wk]
                     normal_delta = normal_adj - gjk_state.polytope_faces.normal[i_f_nearest, i_wk]
@@ -1194,9 +1198,10 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
     status = RETURN_CODE.SUCCESS
 
     # Find the affine coordinates of the origin's projection on the face i_f
-    i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][0]
-    i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][1]
-    i_v3 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][2]
+    verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+    i_v1 = verts & 0xFF
+    i_v2 = (verts >> 8) & 0xFF
+    i_v3 = (verts >> 16) & 0xFF
     face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
     face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
     face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
@@ -1248,7 +1253,7 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
 
 
 @qd.func
-def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
+def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo, rigid_config: qd.template()):
     """
     Create the polytope for safe EPA from a 3-simplex (tetrahedron).
 
@@ -1285,7 +1290,9 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo):
             i_v1, i_v2, i_v3 = verts_idx[3], verts_idx[2], verts_idx[1]
             i_f_adj1, i_f_adj2, i_f_adj3 = 2, 0, 1
 
-        func_safe_attach_face_to_polytope(i_wk, i_v1, i_v2, i_v3, i_f_adj1, i_f_adj2, i_f_adj3, gjk_state, gjk_info)
+        func_safe_attach_face_to_polytope(
+            i_wk, i_v1, i_v2, i_v3, i_f_adj1, i_f_adj2, i_f_adj3, gjk_state, gjk_info, rigid_config
+        )
 
     # Initialize face map
     for i_f in qd.static(range(4)):
@@ -1305,6 +1312,7 @@ def func_safe_attach_face_to_polytope(
     i_f_adj3: int,
     gjk_state: GJKState,
     gjk_info: GJKInfo,
+    rigid_config: qd.template(),
 ):
     """
     Attach a face to the polytope.
@@ -1315,42 +1323,47 @@ def func_safe_attach_face_to_polytope(
     [i_v1, i_v2, i_v3] are the vertices of the face, [i_f_adj1, i_f_adj2, i_f_adj3] are the adjacent faces.
     """
     i_f = gjk_state.polytope.n_faces[i_wk]
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][0] = i_v1
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][1] = i_v2
-    gjk_state.polytope_faces.verts_idx[i_f, i_wk][2] = i_v3
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][0] = i_f_adj1
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][1] = i_f_adj2
-    gjk_state.polytope_faces.adj_idx[i_f, i_wk][2] = i_f_adj3
-    gjk_state.polytope_faces.is_visited[i_f, i_wk] = 0
-    gjk_state.polytope.n_faces[i_wk] += 1
+    gjk_state.polytope_faces.verts_idx[i_f, i_wk] = i_v1 | (i_v2 << 8) | (i_v3 << 16)
+    gjk_state.polytope_faces.adj_idx[i_f, i_wk] = i_f_adj1 | (i_f_adj2 << 10) | (i_f_adj3 << 20)
+    if qd.static(rigid_config.requires_grad):
+        gjk_state.polytope_faces.is_visited[i_f, i_wk] = 0
+    gjk_state.polytope.n_faces[i_wk] = i_f + 1
+
+    v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
+    v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
+    v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
 
     # Compute the normal of the plane
-    normal, status = func_plane_normal(
-        gjk_state.polytope_verts.mink[i_v3, i_wk],
-        gjk_state.polytope_verts.mink[i_v2, i_wk],
-        gjk_state.polytope_verts.mink[i_v1, i_wk],
-        gjk_info,
-    )
+    normal, status = func_plane_normal(v3, v2, v1, gjk_info)
+    dist_sq_min = gs.qd_float(0.0)
     if status == RETURN_CODE.SUCCESS:
-        face_center = (
-            gjk_state.polytope_verts.mink[i_v1, i_wk]
-            + gjk_state.polytope_verts.mink[i_v2, i_wk]
-            + gjk_state.polytope_verts.mink[i_v3, i_wk]
-        ) / 3.0
+        face_center = (v1 + v2 + v3) * (1.0 / 3.0)
 
         # Use origin for initialization
         orient_extreme = -normal.dot(face_center)
         orient_abs_max = qd.abs(orient_extreme)
 
-        # Consider other vertices in the polytope to reorient the normal
+        # Vertices 0..3 form the initial non-degenerate tetrahedron enclosing the origin, so at least one lies
+        # strictly on the inward side of any convex polytope face. Scan them first and fall back to the remaining
+        # polytope vertices only if all four are nearly coplanar with the face.
         n_verts = gjk_state.polytope.n_verts[i_wk]
-        for i_v in range(n_verts):
+        n_verts_init = qd.min(n_verts, 4)
+        for i_v in range(n_verts_init):
             if i_v != i_v1 and i_v != i_v2 and i_v != i_v3:
-                diff = gjk_state.polytope_verts.mink[i_v, i_wk] - face_center
-                orient = normal.dot(diff)
+                orient = normal.dot(gjk_state.polytope_verts.mink[i_v, i_wk] - face_center)
                 if qd.abs(orient) > orient_abs_max:
                     orient_abs_max = qd.abs(orient)
                     orient_extreme = orient
+
+        face_scale_sq = v1.norm_sqr() + v2.norm_sqr() + v3.norm_sqr()
+        orient_tol_sq = gjk_info.POLYTOPE_MAX_REL_REPROJECTION_ERROR[None] ** 2 * face_scale_sq
+        if orient_abs_max * orient_abs_max <= qd.max(gjk_info.FLOAT_MIN_SQ[None], orient_tol_sq):
+            for i_v in range(n_verts_init, n_verts):
+                if i_v != i_v1 and i_v != i_v2 and i_v != i_v3:
+                    orient = normal.dot(gjk_state.polytope_verts.mink[i_v, i_wk] - face_center)
+                    if qd.abs(orient) > orient_abs_max:
+                        orient_abs_max = qd.abs(orient)
+                        orient_extreme = orient
 
         if orient_extreme > 0.0:
             normal = -normal
@@ -1361,21 +1374,11 @@ def func_safe_attach_face_to_polytope(
         # between the face normal and the vertices of the polytope face. This is safer than selecting one of the
         # vertices, because the face normal could be unstable, which ends up in significantly different dot product
         # values for different vertices.
-        dist_sq_min = gjk_info.FLOAT_MAX[None]
-        for i_v_ in qd.static(range(3)):
-            i_v = i_v1
-            if i_v_ == 1:
-                i_v = i_v2
-            elif i_v_ == 2:
-                i_v = i_v3
-            v = gjk_state.polytope_verts.mink[i_v, i_wk]
-            dist_sq = normal.dot(v) ** 2
-            if dist_sq < dist_sq_min:
-                dist_sq_min = dist_sq
+        dist_sq_min = qd.min(qd.min(normal.dot(v1) ** 2, normal.dot(v2) ** 2), normal.dot(v3) ** 2)
         gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq_min
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = -1  # No map index yet
 
-    return status
+    return status, dist_sq_min
 
 
 @qd.func
@@ -1394,10 +1397,13 @@ def func_plane_normal(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.typ
     # their edges, so the ordering leaving out the longest edge comes first: crossing the two long edges of a sliver
     # tilts its normal far beyond the rounding of its vertices. A vanishing product says nothing about the other
     # orderings, so all of them are tried before the triangle is reported degenerate, which discards the contact.
+    edge_12_sq = edge_12.norm_sqr()
+    edge_13_sq = edge_13.norm_sqr()
+    edge_23_sq = edge_23.norm_sqr()
     i_order_start = 1
-    if edge_12.norm_sqr() >= qd.max(edge_13.norm_sqr(), edge_23.norm_sqr()):
+    if edge_12_sq >= qd.max(edge_13_sq, edge_23_sq):
         i_order_start = 2
-    elif edge_13.norm_sqr() >= edge_23.norm_sqr():
+    elif edge_13_sq >= edge_23_sq:
         i_order_start = 0
     for i_order_ in qd.static(range(3)):
         if not is_found:
@@ -1412,8 +1418,9 @@ def func_plane_normal(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.typ
             else:
                 # Normal = (v1 - v3) x (v2 - v3)
                 cross = edge_13.cross(edge_23)
-            if cross.norm() > gjk_info.FLOAT_MIN[None]:
-                normal = cross.normalized()
+            cross_norm_sq = cross.norm_sqr()
+            if cross_norm_sq > gjk_info.FLOAT_MIN_SQ[None]:
+                normal = cross * qd.rsqrt(cross_norm_sq)
                 status = RETURN_CODE.SUCCESS
                 is_found = True
 

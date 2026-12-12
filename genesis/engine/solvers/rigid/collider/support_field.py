@@ -196,9 +196,25 @@ def _func_support_world(
         v = gu.qd_transform_by_trans_quat(v_local, pos, quat)
     else:
         d_mesh = gu.qd_transform_by_quat_fast(d, gu.qd_inv_quat(quat))
-        v_local, i_v = _func_support_mesh(i_g, d_mesh, dyn_info, support_field_info)
+        v_local, i_v, _ = _func_support_mesh(i_g, d_mesh, dyn_info, support_field_info)
         v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
     return v, v_local, i_v
+
+
+@qd.func
+def _func_support_world_with_tie(
+    i_g: int,
+    d: qd.types.vector(3),
+    pos: qd.types.vector(3),
+    quat: qd.types.vector(4),
+    dyn_info: DynInfo,
+    support_field_info: SupportFieldInfo,
+):
+    """Support position and whether multiple mesh vertices tie for the maximum dot product."""
+    d_mesh = gu.qd_transform_by_quat_fast(d, gu.qd_inv_quat(quat))
+    v_local, i_v, is_tied = _func_support_mesh(i_g, d_mesh, dyn_info, support_field_info, check_tie=True)
+    v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
+    return v, v_local, i_v, is_tied
 
 
 @qd.func
@@ -248,8 +264,14 @@ def _func_direction_cell(i_g: int, d_mesh: qd.types.vector(3), support_field_inf
 
 
 @qd.func
-def _func_support_mesh(i_g: int, d_mesh: qd.types.vector(3), dyn_info: DynInfo, support_field_info: SupportFieldInfo):
-    """Support vertex of a mesh-frame direction, the best of the candidates listed by the cell it falls in."""
+def _func_support_mesh(
+    i_g: int,
+    d_mesh: qd.types.vector(3),
+    dyn_info: DynInfo,
+    support_field_info: SupportFieldInfo,
+    check_tie: qd.template() = False,
+):
+    """Support vertex of a mesh-frame direction, and optionally whether another candidate in its cell ties."""
     i_v_start = dyn_info.geoms.vert_start[i_g]
     i_cell = _func_direction_cell(i_g, d_mesh, support_field_info)
     # Record of the cell (see SupportField)
@@ -258,26 +280,36 @@ def _func_support_mesh(i_g: int, d_mesh: qd.types.vector(3), dyn_info: DynInfo, 
     pos = support_field_info.support_verts_pos[2 * i_cell + 1]
     dot_max = v.dot(d_mesh)
     dot = pos.dot(d_mesh)
+    is_tied = False
     if dot > dot_max:
         v = pos
         dot_max = dot
         i_v_ = support_field_info.support_verts_idx[2 * i_cell + 1]
+    elif qd.static(check_tie):
+        if dot == dot_max and support_field_info.support_verts_idx[2 * i_cell + 1] != i_v_:
+            is_tied = True
     # The other candidates are read four at a time, so that the reads of a chunk issue together. The index is clamped to
-    # the end of the list, which repeats its last candidate, unable to win twice.
+    # the end of the list, which repeats its last candidate, unable to win twice; the tie check guards the real end.
     i_cand_start = support_field_info.support_list_start[i_cell]
     i_cand_end = support_field_info.support_list_start[i_cell + 1]
     for i_chunk_ in range((i_cand_end - i_cand_start + 3) // 4):
         for i_cand_ in qd.static(range(4)):
-            i_cand = qd.min(i_cand_start + 4 * i_chunk_ + i_cand_, i_cand_end - 1)
+            i_cand_raw = i_cand_start + 4 * i_chunk_ + i_cand_
+            i_cand = qd.min(i_cand_raw, i_cand_end - 1)
             pos = support_field_info.support_verts_pos[i_cand]
             dot = pos.dot(d_mesh)
             if dot > dot_max:
                 v = pos
                 dot_max = dot
                 i_v_ = support_field_info.support_verts_idx[i_cand]
+                if qd.static(check_tie):
+                    is_tied = False
+            elif qd.static(check_tie):
+                if dot == dot_max and i_cand_raw < i_cand_end:
+                    is_tied = True
 
     # The table numbers the vertices of its geom from zero (see SupportFieldInfo)
-    return v, i_v_start + i_v_
+    return v, i_v_start + i_v_, is_tied
 
 
 @qd.func
@@ -421,19 +453,8 @@ def _func_support_box(
     i_v_ = (v_local[0] > 0.0) * 1 + (v_local[1] > 0.0) * 2 + (v_local[2] > 0.0) * 4
     i_v = dyn_info.geoms.vert_start[i_g] + i_v_
     v = gu.qd_transform_by_trans_quat_fast(v_local, pos, quat)
-    return v, v_local, i_v
-
-
-@qd.func
-def _func_count_supports_world(
-    i_g: int, d: qd.types.vector(3), quat: qd.types.vector(4), support_field_info: SupportFieldInfo
-):
-    """
-    Count the number of valid support points for the given world direction.
-    Only needs quat since counting doesn't depend on position.
-    """
-    d_mesh = gu.qd_transform_by_quat_fast(d, gu.qd_inv_quat(quat))
-    return _func_count_supports_mesh(i_g, d_mesh, support_field_info)
+    is_tied = (d_local == 0.0).any()
+    return v, v_local, i_v, is_tied
 
 
 @qd.func
@@ -460,18 +481,3 @@ def _func_count_supports_mesh(i_g: int, d_mesh: qd.types.vector(3), support_fiel
             n_supports += 1
 
     return n_supports
-
-
-@qd.func
-def _func_count_supports_box(d: qd.types.vector(3), quat: qd.types.vector(4)):
-    """
-    Count the number of valid support points for a box in the given direction.
-
-    Only needs quat since counting doesn't depend on position or geometry-specific data.
-
-    If the direction has 1 zero component, there are 2 possible support points. If the direction has 2 zero
-    components, there are 4 possible support points.
-    """
-    d_local = gu.qd_inv_transform_by_quat(d, quat)
-
-    return 2 ** (d_local == 0.0).cast(gs.qd_int).sum()

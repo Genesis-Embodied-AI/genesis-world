@@ -45,18 +45,22 @@ def func_multi_contact(
     https://github.com/google-deepmind/mujoco/blob/7dc7a349c5ba2db2d3f8ab50a367d08e2f1afbbc/src/engine/engine_collision_gjk.c#L2112
     """
     # Get vertices of the nearest face from EPA
-    i_va1 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    i_va2 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    i_va3 = gjk_state.polytope_verts.vert_a_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    i_vb1 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    i_vb2 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    i_vb3 = gjk_state.polytope_verts.vert_b_idx[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    v1_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    v2_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    v3_a = gjk_state.polytope_verts.pos_a[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
-    v1_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk]
-    v2_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][1], i_wk]
-    v3_b = gjk_state.polytope_verts.pos_b[gjk_state.polytope_faces.verts_idx[i_f, i_wk][2], i_wk]
+    face_verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+    i_vp1 = face_verts & 0xFF
+    i_vp2 = (face_verts >> 8) & 0xFF
+    i_vp3 = (face_verts >> 16) & 0xFF
+    i_va1 = gjk_state.polytope_verts.vert_a_idx[i_vp1, i_wk]
+    i_va2 = gjk_state.polytope_verts.vert_a_idx[i_vp2, i_wk]
+    i_va3 = gjk_state.polytope_verts.vert_a_idx[i_vp3, i_wk]
+    i_vb1 = gjk_state.polytope_verts.vert_b_idx[i_vp1, i_wk]
+    i_vb2 = gjk_state.polytope_verts.vert_b_idx[i_vp2, i_wk]
+    i_vb3 = gjk_state.polytope_verts.vert_b_idx[i_vp3, i_wk]
+    v1_a = gjk_state.polytope_verts.pos_a[i_vp1, i_wk]
+    v2_a = gjk_state.polytope_verts.pos_a[i_vp2, i_wk]
+    v3_a = gjk_state.polytope_verts.pos_a[i_vp3, i_wk]
+    v1_b = gjk_state.polytope_verts.pos_b[i_vp1, i_wk]
+    v2_b = gjk_state.polytope_verts.pos_b[i_vp2, i_wk]
+    v3_b = gjk_state.polytope_verts.pos_b[i_vp3, i_wk]
 
     # Get the vertex count of the simplex on geoms a and b
     n_simplex_verts_a, n_simplex_verts_b = 0, 0
@@ -190,14 +194,10 @@ def func_multi_contact(
             n_verts = 0
             if is_edge:
                 if i_side == 0:
-                    gjk_state.contact_faces.pos_a[0, i_wk] = gjk_state.polytope_verts.pos_a[
-                        gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk
-                    ]
+                    gjk_state.contact_faces.pos_a[0, i_wk] = gjk_state.polytope_verts.pos_a[i_vp1, i_wk]
                     gjk_state.contact_faces.pos_a[1, i_wk] = gjk_state.contact_faces.endverts[i_n1, i_wk]
                 else:
-                    gjk_state.contact_faces.pos_b[0, i_wk] = gjk_state.polytope_verts.pos_b[
-                        gjk_state.polytope_faces.verts_idx[i_f, i_wk][0], i_wk
-                    ]
+                    gjk_state.contact_faces.pos_b[0, i_wk] = gjk_state.polytope_verts.pos_b[i_vp1, i_wk]
                     # The aligned pair puts the edge index first whichever geom is the edge (see
                     # func_find_aligned_edge_face), and endverts holds the edge geom's candidate endpoints.
                     gjk_state.contact_faces.pos_b[1, i_wk] = gjk_state.contact_faces.endverts[i_n1, i_wk]

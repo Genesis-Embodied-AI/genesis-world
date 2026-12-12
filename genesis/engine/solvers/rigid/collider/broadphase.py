@@ -96,7 +96,7 @@ def func_collision_clear(
     # The pairs and links of an env are shared out over splits so that the GPU cores are kept busy whatever the env
     # count, as in func_narrowphase_contact_0, the first split clearing the contacts of the env
     n_splits = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
-    qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+    qd.loop_config(name="collision_clear", block_dim=32, serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.links_aabb_min))):
         if i_split == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
@@ -317,14 +317,16 @@ def func_broad_phase_geoms(
                     j_g_start = dyn_info.links.geom_start[J_l]
                     j_g_end = dyn_info.links.geom_end[J_l]
                     n_gi = i_g_end - i_g_start
+                    j_l_aabb_min = collider_state.links_aabb_min[j_l, i_b]
+                    j_l_aabb_max = collider_state.links_aabb_max[j_l, i_b]
                     for i_g in range(
                         i_g_start + i_g_split * n_gi // n_g_splits, i_g_start + (i_g_split + 1) * n_gi // n_g_splits
                     ):
                         is_overlapping_inner = True
                         if j_g_end - j_g_start > 1:
                             is_overlapping_inner = not (
-                                (dyn_state.geoms.aabb_max[i_g, i_b] <= collider_state.links_aabb_min[j_l, i_b]).any()
-                                or (dyn_state.geoms.aabb_min[i_g, i_b] >= collider_state.links_aabb_max[j_l, i_b]).any()
+                                (dyn_state.geoms.aabb_max[i_g, i_b] <= j_l_aabb_min).any()
+                                or (dyn_state.geoms.aabb_min[i_g, i_b] >= j_l_aabb_max).any()
                             )
                         if is_overlapping_inner:
                             for j_g in range(j_g_start, j_g_end):

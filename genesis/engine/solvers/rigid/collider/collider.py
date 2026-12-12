@@ -105,11 +105,19 @@ class Collider:
         if self._is_split_narrowphase:
             gpu_cores = self.collider_config.n_gpu_cores
             n_contact0_threads = self._solver.n_envs_ * ((gpu_cores + self._solver.n_envs_ - 1) // self._solver.n_envs_)
-            opt_in(MPRScratch.contact_0, workers=n_contact0_threads)
-            opt_in(MPRScratch.multicontact, workers=max(gpu_cores, self._n_terrain_threads))
-            opt_in(GJKScratch.contact_0, workers=n_contact0_threads)
-            opt_in(GJKScratch.multicontact, workers=gpu_cores)
+            ccd = self.collider_config.ccd_algorithm
+            if ccd in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.MJ_MPR):
+                opt_in(MPRScratch.contact_0, workers=n_contact0_threads)
+                opt_in(MPRScratch.multicontact, workers=max(2 * gpu_cores, self._n_terrain_threads))
+                if ccd == CCD_ALGORITHM_CODE.MPR:
+                    opt_in(GJKScratch.multicontact, workers=gpu_cores)
+            else:
+                if self.collider_config.has_terrain:
+                    opt_in(MPRScratch.multicontact, workers=self._n_terrain_threads)
+                opt_in(GJKScratch.contact_0, workers=n_contact0_threads)
+                opt_in(GJKScratch.multicontact, workers=2 * gpu_cores)
         else:
+            opt_in(MPRScratch.main, workers=self._solver.n_envs_)
             if self.collider_config.has_terrain:
                 opt_in(MPRScratch.multicontact, workers=self._n_terrain_threads)
             opt_in(GJKScratch.main, workers=self._solver.n_envs_)

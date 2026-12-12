@@ -124,7 +124,7 @@ def func_plane_box_contact(
     plane_dir = gu.qd_transform_by_quat_fast(plane_dir_local, quat_a)
     normal = -plane_dir.normalized()
 
-    v, _, _ = support_field._func_support_box(i_gb, normal, pos_b, quat_b, dyn_info)
+    v, _, _, _ = support_field._func_support_box(i_gb, normal, pos_b, quat_b, dyn_info)
     penetration = normal.dot(v - pos_a)
 
     if penetration > 0.0:

@@ -172,18 +172,19 @@ def func_is_geom_boxes_overlap(
         # The axes crossing axis i of box a with axis j of box b, which lie in the plane of the other axes i_next and
         # i_prev of box a and project box b on its other axes j_next and j_prev. They stay unnormalized: the margin
         # grows relative to both projections as the edges turn parallel, which only keeps more pairs.
-        for i in qd.static(range(3)):
-            i_next, i_prev = qd.static((i + 1) % 3, (i + 2) % 3)
-            for j in qd.static(range(3)):
-                j_next, j_prev = qd.static((j + 1) % 3, (j + 2) % 3)
-                extent = (
-                    half_a[i_next] * R_ab_abs[i_prev, j]
-                    + half_a[i_prev] * R_ab_abs[i_next, j]
-                    + half_b[j_next] * R_ab_abs[i, j_prev]
-                    + half_b[j_prev] * R_ab_abs[i, j_next]
-                )
-                if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
-                    is_overlapping = False
+        if is_overlapping:
+            for i in qd.static(range(3)):
+                i_next, i_prev = qd.static((i + 1) % 3, (i + 2) % 3)
+                for j in qd.static(range(3)):
+                    j_next, j_prev = qd.static((j + 1) % 3, (j + 2) % 3)
+                    extent = (
+                        half_a[i_next] * R_ab_abs[i_prev, j]
+                        + half_a[i_prev] * R_ab_abs[i_next, j]
+                        + half_b[j_next] * R_ab_abs[i, j_prev]
+                        + half_b[j_prev] * R_ab_abs[i, j_next]
+                    )
+                    if qd.abs(offset[i_prev] * R_ab[i_next, j] - offset[i_next] * R_ab[i_prev, j]) > extent + margin:
+                        is_overlapping = False
     return is_overlapping
 
 
