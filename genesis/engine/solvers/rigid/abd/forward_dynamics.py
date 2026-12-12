@@ -423,7 +423,9 @@ def func_compute_mass_matrix_and_link_force(
             BLOCK_DIM = qd.static(32)
             n_trees = rigid_info.trees_root_idx.shape[0]
             qd.loop_config(name="mass_mat_assemble", block_dim=BLOCK_DIM)
-            for i_b, i_t, tid in qd.ndrange(dyn_state.links.pos.shape[1], n_trees, BLOCK_DIM):
+            for i_bt, tid in qd.ndrange(dyn_state.links.pos.shape[1] * n_trees, BLOCK_DIM):
+                i_b = i_bt // n_trees
+                i_t = i_bt % n_trees
                 is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
                 if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
                     func_mass_mat_assemble_tree_cooperative(
@@ -496,8 +498,9 @@ def func_compute_mass_matrix_masked(
         BLOCK_DIM = qd.static(32)
         n_trees = rigid_info.trees_root_idx.shape[0]
         qd.loop_config(name="mass_mat_assemble", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, BLOCK_DIM):
-            i_b = envs_idx[i_b_]
+        for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, BLOCK_DIM):
+            i_b = envs_idx[i_bt // n_trees]
+            i_t = i_bt % n_trees
             is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
             if func_is_mass_mat_assembled(i_b, is_awake, rigid_info, rigid_config):
                 func_mass_mat_assemble_tree_cooperative(tid, i_t, i_b, dyn_state, rigid_info, rigid_config, BLOCK_DIM)
@@ -720,7 +723,9 @@ def func_factor_mass_tiled(
     B = rigid_info.mass_mat.shape[2]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    for i_b, i_t, tid in qd.ndrange(B, n_trees, TILE_DIM):
+    for i_bt, tid in qd.ndrange(B * n_trees, TILE_DIM):
+        i_b = i_bt // n_trees
+        i_t = i_bt % n_trees
         func_factor_mass_tree_tiled(
             tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
         )
@@ -742,8 +747,9 @@ def func_factor_mass_tiled_masked(
     n_trees = rigid_info.trees_root_idx.shape[0]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, TILE_DIM):
-        i_b = envs_idx[i_b_]
+    for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, TILE_DIM):
+        i_b = envs_idx[i_bt // n_trees]
+        i_t = i_bt % n_trees
         func_factor_mass_tree_tiled(
             tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, TileCls
         )
@@ -1080,7 +1086,9 @@ def func_factor_mass(
         # Uncapped cooperative per-tree LDL^T, for a tree submatrix that does not fit in shared memory.
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
+        for i_bt, tid in qd.ndrange(B * n_trees, BLOCK_DIM):
+            i_b = i_bt // n_trees
+            i_t = i_bt % n_trees
             func_factor_mass_tree_global(
                 tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
@@ -1091,7 +1099,9 @@ def func_factor_mass(
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b, i_t, tid in qd.ndrange(B, n_trees, BLOCK_DIM):
+        for i_bt, tid in qd.ndrange(B * n_trees, BLOCK_DIM):
+            i_b = i_bt // n_trees
+            i_t = i_bt % n_trees
             func_factor_mass_tree_shared(
                 tid,
                 i_t,
@@ -1131,8 +1141,9 @@ def func_factor_mass_masked(
     elif qd.static(rigid_config.enable_tiled_cholesky_mass_matrix and not rigid_config.is_mass_matrix_in_shared):
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, BLOCK_DIM):
-            i_b = envs_idx[i_b_]
+        for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, BLOCK_DIM):
+            i_b = envs_idx[i_bt // n_trees]
+            i_t = i_bt % n_trees
             func_factor_mass_tree_global(
                 tid, i_t, i_b, dyn_state, dyn_info, rigid_info, rigid_config, implicit_damping, BLOCK_DIM
             )
@@ -1143,8 +1154,9 @@ def func_factor_mass_masked(
     else:
         BLOCK_DIM = qd.static(32)
         qd.loop_config(name="factor_mass", block_dim=BLOCK_DIM)
-        for i_b_, i_t, tid in qd.ndrange(envs_idx.shape[0], n_trees, BLOCK_DIM):
-            i_b = envs_idx[i_b_]
+        for i_bt, tid in qd.ndrange(envs_idx.shape[0] * n_trees, BLOCK_DIM):
+            i_b = envs_idx[i_bt // n_trees]
+            i_t = i_bt % n_trees
             func_factor_mass_tree_shared(
                 tid,
                 i_t,
