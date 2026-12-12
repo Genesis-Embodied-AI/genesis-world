@@ -2873,22 +2873,31 @@ def cubic_spline_1d(x, y, xv):
 
 @nb.jit(nopython=True, cache=True)
 def orthogonals(a) -> tuple[np.ndarray, np.ndarray]:
-    """
-    Returns orthogonal vectors `b` and `c`, given a normal vector `a`.
-
-    Note that `a` is assumed to be normalized.
-    """
+    """Return orthogonal unit vectors `c` and `b` given a unit normal vector `a`."""
     B = a.shape[:-1]
-
     a_1d = a.reshape((-1, 3))
-    a_x, a_y, a_z = a_1d[:, 0], a_1d[:, 1], a_1d[:, 2]
-
-    b1 = np.stack((-a_x * a_y, 1.0 - a_y**2, -a_z * a_y), axis=-1)
-    b2 = np.stack((-a_x * a_z, -a_y * a_z, 1.0 - a_z**2), axis=-1)
-    b_1d = np.where(np.abs(a_y).reshape((-1, 1)) < 0.5, b1, b2)
-    b_1d /= np.sqrt(np.sum(np.square(b_1d), -1)).reshape((-1, 1))
-
-    return np.cross(b_1d, a_1d).reshape((*B, 3)), b_1d.reshape((*B, 3))
+    n_vecs = len(a_1d)
+    b_1d = np.empty((n_vecs, 3), dtype=a.dtype)
+    c_1d = np.empty((n_vecs, 3), dtype=a.dtype)
+    for i_v in range(n_vecs):
+        ax, ay, az = a_1d[i_v, 0], a_1d[i_v, 1], a_1d[i_v, 2]
+        if abs(ay) < 0.5:
+            bx = -ax * ay
+            by = 1.0 - ay * ay
+            bz = -az * ay
+        else:
+            bx = -ax * az
+            by = -ay * az
+            bz = 1.0 - az * az
+        inv_norm = 1.0 / np.sqrt(bx * bx + by * by + bz * bz)
+        bx *= inv_norm
+        by *= inv_norm
+        bz *= inv_norm
+        b_1d[i_v, 0], b_1d[i_v, 1], b_1d[i_v, 2] = bx, by, bz
+        c_1d[i_v, 0] = by * az - bz * ay
+        c_1d[i_v, 1] = bz * ax - bx * az
+        c_1d[i_v, 2] = bx * ay - by * ax
+    return c_1d.reshape((*B, 3)), b_1d.reshape((*B, 3))
 
 
 @qd.func
