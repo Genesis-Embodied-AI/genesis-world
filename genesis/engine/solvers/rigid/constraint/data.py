@@ -43,6 +43,8 @@ RCM = "rcm"
 CONTACT_GROUPING = "contact_grouping"
 # The work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILED_ISLAND_SEED = "tiled_island_seed"
+# The graph-mode cursor of the multi-block above-cap Cholesky factor (see _kernel_solve_above_cap_graph)
+MULTIBLOCK_ABOVE_CAP = "multiblock_above_cap"
 
 
 class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
@@ -238,3 +240,8 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
     has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
     island: IslandState
+    # Multi-block above-cap Cholesky graph cursor (see _kernel_solve_above_cap_graph in solver_breakdown.py):
+    # whether another (island, tile column) step remains (ndarray for graph.do_while), worklist index, and tile column.
+    above_cap_step_left: qd.Tensor = field(qd.i32, shape=(), ndarray=True, labels=MULTIBLOCK_ABOVE_CAP)
+    above_cap_work_idx: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
+    above_cap_k_blk: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)

@@ -54,6 +54,7 @@ from genesis.utils.misc import (
     assign_indexed_tensor,
     broadcast_tensor,
     get_gpu_core_count,
+    get_gpu_cores_per_unit,
     get_gpu_shared_tile_sizes,
     get_last_occurrence,
     indices_to_mask,
@@ -815,6 +816,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     enable_tiled_cholesky_mass_matrix and is_mass_matrix_in_shared and not self._requires_grad
                 )
 
+                n_gpu_units = max(get_gpu_core_count() // get_gpu_cores_per_unit(), 1)
+                # The monolith arm updates L on one lane per env (O(n^2) per flipped row), which stalls for tens of
+                # seconds when an island exceeds the tile cap in few envs; route straight to the multi-block arm.
+                enable_multiblock_island_factor = (
+                    self.n_dofs > island_tile_cap_last
+                    and enable_cooperative_constraint_kernels
+                    and not self._requires_grad
+                    and self._options.constraint_solver == gs.constraint_solver.Newton
+                    and self.n_envs_ <= n_gpu_units
+                )
                 rigid_config.update(
                     enable_tiled_cholesky_mass_matrix=enable_tiled_cholesky_mass_matrix,
                     is_mass_matrix_in_shared=is_mass_matrix_in_shared,
@@ -827,15 +838,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     # An island holds at most every dof of the scene, so below this bound the factor paths above the
                     # last cap (see func_assemble_factor_solve_tiled_per_island) are dead code and stay uncompiled.
                     has_island_above_tile_cap=self.n_dofs > island_tile_cap_last,
+                    enable_multiblock_island_factor=enable_multiblock_island_factor,
                 )
+                if enable_multiblock_island_factor:
+                    rigid_config["prefer_decomposed_solver"] = 1
 
-                # One thread block assembles and factors an island above the last cap for the Newton solver (see
-                # func_assemble_factor_solve_tiled_per_island), at a cost growing with the cube of its dof count
-                # whatever the environment count, where the skyline factor of the CPU backend exploits the sparsity of
-                # the contact graph.
+                # Without the multi-block above-cap path, one thread block assembles and factors an island above the
+                # last cap for the Newton solver, at a cost growing with the cube of its dof count.
                 if (
                     self._options.constraint_solver == gs.constraint_solver.Newton
                     and self.n_dofs > 4 * island_tile_cap_last
+                    and not enable_multiblock_island_factor
                 ):
                     gs.logger.warning(
                         f"The scene holds {self.n_dofs} dofs. A contact island wider than {4 * island_tile_cap_last} "

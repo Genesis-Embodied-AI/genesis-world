@@ -319,7 +319,7 @@ def test_skinned_mesh_affine_motion_consistency(n_support_neighbors):
         )
         vverts = bunny.vmesh.verts
         assert_allclose(
-            tensor_to_array(bunny_mesh.verts),
+            bunny_mesh.verts,
             (vverts, vverts @ affine_mat.T + affine_offset),
             tol=5e-7 if gs.np_float == np.float32 else 1e-15,
         )

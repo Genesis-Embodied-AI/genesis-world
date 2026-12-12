@@ -3,6 +3,7 @@ from itertools import product
 
 import numpy as np
 import pytest
+import torch
 import trimesh
 
 import genesis as gs
@@ -139,7 +140,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     assert_equal(island_idx[b1c.idx], island_idx[b1c.parent_idx])
 
     # Three box islands plus three free-body islands.
-    assert_equal(qd_to_numpy(island_state.n_islands), 6)
+    assert_equal(island_state.n_islands, 6)
 
     # Per env: each free box has 6 dofs (stack and welded pair hold 12 each, lone box 6; the free bodies hold 6, 7 with
     # the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds exactly
@@ -162,9 +163,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
 
     # The per-component solve keeps the free bodies stable: they settle on the plane (half-extent 0.05) rather than
     # exploding or sinking through it.
-    free_body_z = np.stack(
-        [np.atleast_1d(tensor_to_array(link.get_pos())[..., 2]) for link in multibody.links if link.n_dofs > 0]
-    )
+    free_body_z = torch.stack([link.get_pos()[..., 2] for link in multibody.links if link.n_dofs > 0])
     assert ((free_body_z > 0.0) & (free_body_z < 0.5)).all()
 
 
@@ -213,7 +212,7 @@ def test_partition_maximal_and_invariance(show_viewer, fixed_base_dual_arm):
         # FIXME: pytorch#TBD - 'any' over an empty dimension returns uninitialized memory on MPS, so the contacts are
         # reduced on the host, an environment without any contact leaving that dimension empty
         is_arms_touching = tensor_to_array(dual_arm.get_contacts(with_entity=dual_arm)["valid_mask"]).any(axis=-1)
-        assert_equal(qd_to_numpy(n_islands), 3 - is_arms_touching)
+        assert_equal(n_islands, 3 - is_arms_touching)
         has_envs_differed |= is_arms_touching[0] != is_arms_touching[1]
         if i_step == 0:
             assert not is_arms_touching.any()
@@ -257,13 +256,13 @@ def test_partition_track_changes(show_viewer, n_envs):
     island_state = scene.rigid_solver.constraint_solver.constraint_state.island
 
     scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(island_state.n_islands, 2)
     for _ in range(45):
         scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 1)
+    assert_equal(island_state.n_islands, 1)
     box_upper.set_pos([0.0, 0.0, 0.40])
     scene.step()
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(island_state.n_islands, 2)
 
 
 @pytest.mark.required("sparse")
@@ -320,7 +319,7 @@ def test_solve_correctness(show_viewer, noslip_iterations, n_envs):
     for _ in range(45):
         scene.step()
     boxes = (box_bottom, box_top, box_weld_a, box_weld_b, box_alone)
-    heights = np.stack([np.atleast_1d(tensor_to_array(box.get_pos())[..., 2]) for box in boxes])
+    heights = torch.stack([torch.atleast_1d(box.get_pos()[..., 2]) for box in boxes])
     assert_allclose(heights, np.array([0.05, 0.15, 0.05, 0.05, 0.05])[:, None], tol=5e-3)
     weld_offset = box_weld_b.get_pos() - box_weld_a.get_pos()
     assert_allclose(weld_offset, [0.3, 0.0, 0.0], tol=5e-3)
@@ -415,9 +414,9 @@ def test_monolith_seed_oversaturated(show_viewer, monkeypatch):
     for _ in range(150):
         scene.step()
 
-    z = np.stack([tensor_to_array(box.get_pos())[..., 2] for box in boxes])
+    z = torch.stack([box.get_pos()[..., 2] for box in boxes])
     vel = scene.rigid_solver.get_dofs_velocity()
-    assert not np.isnan(z).any()
+    assert not torch.isnan(z).any()
     # The boxes rest on the floor at half their size; a stale seed would never apply the contact response.
     assert_allclose(z, 0.05, tol=5e-3)
     assert vel.abs().max() < 0.1
@@ -946,7 +945,7 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol):
     # a woken tree is in it; a tree left asleep would hold its contribution at whatever it last ran with.
     mass_mat = solver.get_mass_mat()
     diagonal = mass_mat.diagonal(dim1=-2, dim2=-1) if mass_mat.ndim > 2 else mass_mat.diagonal()
-    assert_allclose(qd_to_numpy(solver.rigid_info.meaninertia), diagonal.mean(dim=-1), tol=tol)
+    assert_allclose(solver.rigid_info.meaninertia, diagonal.mean(dim=-1), tol=tol)
 
     invweight_before = box_armature.get_dofs_invweight()
     box_armature.set_dofs_armature([ARMATURE] * 6)
@@ -1219,7 +1218,7 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
             break
     assert asleep(box1_idx)
     assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(island_state.n_islands, 2)
 
     box2_pos = tensor_to_array(box2.get_pos())
     box1_target = box2_pos.copy()
@@ -1241,7 +1240,7 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
             break
     assert asleep(box1_idx)
     assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 1)
+    assert_equal(island_state.n_islands, 1)
 
     # The sleeping stack keeps the contact between its boxes, and the upper box keeps reporting the support force
     # balancing its weight.
@@ -1261,4 +1260,4 @@ def test_hibernation_repartitioning(show_viewer, n_envs):
             break
     assert asleep(box1_idx)
     assert asleep(box2_idx)
-    assert_equal(qd_to_numpy(island_state.n_islands), 2)
+    assert_equal(island_state.n_islands, 2)

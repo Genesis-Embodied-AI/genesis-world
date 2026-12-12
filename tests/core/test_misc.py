@@ -789,7 +789,7 @@ def test_solver_state_change_trackers(show_viewer):
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
     assert eager_events[1] == (StateChange.GEOMETRY, [1])
-    assert_equal(tensor_to_array(geometry_tracker.pull().envs), [False, True])
+    assert_equal(geometry_tracker.pull().envs, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)

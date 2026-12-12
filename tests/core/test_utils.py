@@ -179,8 +179,8 @@ def test_geom_quadrants_vs_tensor_consistency(batch_shape):
         kernel(*qd_args, *qd_outs)
 
         for np_out, tc_out, qd_out in zip(np_outs, tc_outs, qd_outs):
-            np.testing.assert_allclose(np_out, qd_out.to_numpy(), atol=1e2 * gs.EPS)
-            np.testing.assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, qd_out, atol=1e2 * gs.EPS)
+            assert_allclose(np_out, tc_out, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -323,7 +323,7 @@ def test_geom_quadrants_inverse(batch_shape):
         kernel(*qd_value_out_args, *qd_transform_args, *qd_value_inv_out_args)
 
         for qd_value_in_arg, qd_value_inv_out_arg in zip(qd_value_in_args, qd_value_inv_out_args):
-            np.testing.assert_allclose(qd_value_in_arg.to_numpy(), qd_value_inv_out_arg.to_numpy(), atol=1e2 * gs.EPS)
+            assert_allclose(qd_value_in_arg, qd_value_inv_out_arg, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -352,7 +352,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
             kernel = _qd_kernel_wrapper(qd_func, 1, 1, *args)
             kernel(*qd_args[i : (i + 2)])
 
-        np.testing.assert_allclose(qd_args[0].to_numpy(), qd_args[-1].to_numpy(), atol=1e2 * gs.EPS)
+        assert_allclose(qd_args[0], qd_args[-1], atol=1e2 * gs.EPS)
 
     # Rotation angles beyond pi, whose sine is negative
     qd_rotvec = qd.Vector.field(3, dtype=gs.qd_float, shape=batch_shape)
@@ -363,7 +363,7 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_rotvec.from_numpy(rotvec.astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_rotvec_to_R, 1, 1)(qd_rotvec, qd_R)
     R_true = Rotation.from_rotvec(rotvec.reshape((-1, 3))).as_matrix().reshape((*batch_shape, 3, 3))
-    assert_allclose(qd_R.to_numpy(), R_true, tol=tol)
+    assert_allclose(qd_R, R_true, tol=tol)
 
     qd_A, qd_U, qd_S, qd_V = [qd.Matrix.field(3, 3, dtype=gs.qd_float, shape=batch_shape) for _ in range(4)]
     # Rotations of noisy identities, from nearly repeated to well separated singular values
@@ -372,11 +372,11 @@ def test_geom_quadrants_identity(batch_shape, tol):
     qd_A.from_numpy((rotation @ (np.eye(3) + noise_scale * np.random.randn(*batch_shape, 3, 3))).astype(gs.np_float))
     _qd_kernel_wrapper(gu.qd_svd, 1, 3)(qd_A, qd_U, qd_S, qd_V)
     A, U, S, V = qd_A.to_numpy(), qd_U.to_numpy(), qd_S.to_numpy(), qd_V.to_numpy()
-    np.testing.assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
-    np.testing.assert_allclose(S, S * np.eye(3), atol=0.0)
+    assert_allclose(U @ S @ np.swapaxes(V, -1, -2), A, atol=1e2 * gs.EPS)
+    assert_equal(S, S * np.eye(3))
     for R in (U, V):
-        np.testing.assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
+        assert_allclose(np.swapaxes(R, -1, -2) @ R, np.broadcast_to(np.eye(3), R.shape), atol=1e2 * gs.EPS)
+        assert_allclose(np.linalg.det(R), 1.0, atol=1e2 * gs.EPS)
 
 
 @pytest.mark.required
@@ -402,8 +402,8 @@ def test_geom_tensor_identity(batch_shape, tol):
             np_args[i + 1][:] = py_func(np_args[i])
             tc_args[i + 1][:] = py_func(tc_args[i])
 
-        np.testing.assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
-        np.testing.assert_allclose(tensor_to_array(tc_args[0]), tensor_to_array(tc_args[-1]), atol=1e2 * gs.EPS)
+        assert_allclose(np_args[0], np_args[-1], atol=1e2 * gs.EPS)
+        assert_allclose(tc_args[0], tc_args[-1], atol=1e2 * gs.EPS)
 
     # Rigid transforms composed with their inverse
     trans = np.random.randn(*batch_shape, 3).astype(gs.np_float)
@@ -787,7 +787,7 @@ def test_polar_pure_rotation(is_pure, side, tol):
     for A in (np_A, np_A[0], torch.tensor(np_A, device=gs.device), torch.tensor(np_A[0], device=gs.device)):
         U, P = map(tensor_to_array, gu.polar(A, pure_rotation=is_pure, side=side))
         assert_allclose(np.linalg.det(U), 1.0 if is_pure else -1.0, tol=tol)
-        assert_allclose(U @ P if side == "right" else P @ U, tensor_to_array(A), tol=tol)
+        assert_allclose(U @ P if side == "right" else P @ U, A, tol=tol)
 
 
 @pytest.mark.required

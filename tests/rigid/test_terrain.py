@@ -822,7 +822,7 @@ def test_pyramid_corner_rest(geom_mode, show_viewer):
     # walls do.
     pos_delta = tensor_to_array(pyramid.get_pos()) - pos_init
     assert_allclose(pos_delta[:, :2], (CLEARANCE, -CLEARANCE), atol=2e-4)
-    assert_allclose(tensor_to_array(pyramid.get_pos())[:, 2], 0.5 * PYRAMID_HEIGHT, atol=2e-4)
+    assert_allclose(pyramid.get_pos()[:, 2], 0.5 * PYRAMID_HEIGHT, atol=2e-4)
     assert_allclose(gu.quat_to_rotvec(tensor_to_array(pyramid.get_quat())), 0.0, atol=2e-3)
     assert_allclose(pyramid.get_dofs_velocity(), 0.0, atol=2e-2)
 
