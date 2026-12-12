@@ -6123,9 +6123,9 @@ def func_narrowphase_nonconvex_vs_nonterrain(
             serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL,
             block_dim=qd.static(BLOCK_DIM if is_coop else None),
         )
+        # 2D ndrange preserves warp-uniform block indexing and tid == threadIdx.x for ptxas (see CODING_GUIDELINES).
         for i_sb, tid in qd.ndrange(n_splits * B, BLOCK_DIM):
-            i_split = i_sb // B
-            i_b = i_sb % B
+            i_split, i_b = i_sb // B, i_sb % B
             n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
             for i_pair_ in range(i_split * n_pairs // n_splits, (i_split + 1) * n_pairs // n_splits):
                 i_ga = collider_state.broad_pairs_idx[i_pair_, i_b][0]
