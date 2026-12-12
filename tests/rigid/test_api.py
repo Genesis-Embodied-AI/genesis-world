@@ -1,3 +1,4 @@
+import warnings
 from contextlib import nullcontext
 from copy import deepcopy
 
@@ -1375,10 +1376,21 @@ def test_reset(
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
-        # A write of the configuration of an environment leaves the warm starts of the others as they stand
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand, and the
+        # step after it stays on the device.
         scene.reset(state=fallen_state)
         box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
-        scene.step()
+        if gs.device.type == "cuda":
+            sync_debug_mode = torch.cuda.get_sync_debug_mode()
+            # Torch warns once that the sync debug mode is a prototype, a warning the tests turn into an error
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message="Synchronization debug mode")
+                torch.cuda.set_sync_debug_mode("error")
+        try:
+            scene.step()
+        finally:
+            if gs.device.type == "cuda":
+                torch.cuda.set_sync_debug_mode(sync_debug_mode)
         envs_idx_untouched = [0, 2, 3]
         for getter, continued_ref in zip(GETTERS, continued_getters):
             assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)

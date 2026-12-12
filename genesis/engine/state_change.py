@@ -259,7 +259,11 @@ def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.T
     """
     envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
     for envs_idx in selections:
-        (envs_mask,) = indices_to_mask(envs_idx)
+        # A tensor on the device of the mask is used as it is, 'indices_to_mask' reading a single index back to the host
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.device == envs_is_changed.device:
+            envs_mask = envs_idx
+        else:
+            (envs_mask,) = indices_to_mask(envs_idx)
         # The environments are set in place, a write of a scalar through an index tensor synchronizing the device
         if not isinstance(envs_mask, torch.Tensor):
             envs_is_changed[envs_mask] = True
