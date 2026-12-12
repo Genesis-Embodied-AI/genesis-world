@@ -1,3 +1,4 @@
+import math
 import os
 import xml.etree.ElementTree as ET
 
@@ -517,28 +518,83 @@ def decompose_fusion_groups(asset_tmp_path):
 
 @pytest.fixture(scope="session")
 def mjcf_include_default_and_asset_mesh(asset_tmp_path):
-    """Scene MJCF that <include>s a subdirectory model mixing a file-less <default> mesh class with a real <asset>
-    mesh, so the include preprocessing must rewrite only the asset mesh path (relative to the included file). Returns
-    the scene file path and the authored box extents."""
-    extents = (0.2, 0.4, 0.6)
-    include_dir = asset_tmp_path / "mjcf_include"
-    include_dir.mkdir(exist_ok=True)
-    trimesh.creation.box(extents=extents).export(include_dir / "box.obj")
+    """Inline scene MJCF whose <include> fragments live in subdirectories and exercise the include preprocessing:
+    a file-less <default> mesh class next to real <asset> meshes, assets that are direct children of the fragment
+    (mesh and per-face cube texture files), an <include> that is a direct child of another fragment, a fragment holding
+    only <compiler angle="radian"/>, a top-level 'meshdir' that must win over a same-named decoy mesh beside the
+    fragment, and an explicitly empty 'texturedir' that must win over 'assetdir'. Returns the scene MJCF and the
+    authored extents of the three meshes."""
+    root_dir = asset_tmp_path / "mjcf_include"
+    robot_dir = root_dir / "robot"
+    parts_dir = robot_dir / "parts"
+    decor_dir = robot_dir / "decor"
+    shared_dir = root_dir / "shared"
+    shared_meshes_dir = root_dir / "shared_meshes"
+    for path in (parts_dir, decor_dir, shared_dir, shared_meshes_dir):
+        path.mkdir(parents=True, exist_ok=True)
+
+    extents = {"box": (0.2, 0.4, 0.6), "humerus": (0.3, 0.2, 0.5), "direct": (0.1, 0.5, 0.3)}
+    trimesh.creation.box(extents=extents["box"]).export(robot_dir / "box.obj")
+    trimesh.creation.box(extents=extents["direct"]).export(parts_dir / "direct.obj")
+    trimesh.creation.box(extents=extents["humerus"]).export(shared_meshes_dir / "humerus.obj")
+    # The decoy would be picked instead of the mesh of 'meshdir' if the fragment directory took precedence.
+    trimesh.creation.box(extents=(0.05, 0.05, 0.05)).export(parts_dir / "humerus.obj")
+    faces = ("right", "left", "up", "down", "front", "back")
+    for face in faces:
+        Image.new("RGB", (4, 4)).save(parts_dir / f"{face}.png")
+        # Resolvable through 'assetdir' only, which an explicitly empty 'texturedir' overrides.
+        Image.new("RGB", (4, 4)).save(shared_dir / f"{face}.png")
+
+    def write_fragment(path, *children):
+        fragment = ET.Element("mujocoinclude")
+        fragment.extend(children)
+        ET.ElementTree(fragment).write(path, encoding="utf-8", xml_declaration=True)
+
+    write_fragment(parts_dir / "compiler.xml", ET.Element("compiler", angle="radian"))
+
+    # Assets that are direct children of the fragment, to be spliced into an <asset> element.
+    direct_mesh = ET.Element("mesh", name="direct", file="direct.obj")
+    cube_texture = ET.Element("texture", name="cube", type="cube")
+    for face in faces:
+        cube_texture.set(f"file{face}", f"{face}.png")
+    write_fragment(parts_dir / "direct_assets.xml", direct_mesh, cube_texture)
+
+    humerus_asset = ET.Element("asset")
+    ET.SubElement(humerus_asset, "mesh", name="humerus", file="humerus.obj")
+    write_fragment(parts_dir / "arm_assets.xml", humerus_asset)
+
+    # <include> that is a direct child of the fragment, reached through a relative path.
+    write_fragment(parts_dir / "tip_body.xml", ET.Element("include", file="../decor/tip.xml"))
+    tip = ET.Element("body", name="tip", pos="0 0 0.25", euler=f"0 {math.pi / 2} 0")
+    ET.SubElement(tip, "geom", type="sphere", size="0.04")
+    write_fragment(decor_dir / "tip.xml", tip)
+
+    upper_arm = ET.Element("body", name="upper_arm", pos="0 0 0.5")
+    ET.SubElement(upper_arm, "joint", name="shoulder", type="hinge", axis="0 1 0")
+    ET.SubElement(upper_arm, "geom", type="mesh", mesh="humerus")
+    ET.SubElement(upper_arm, "include", file="tip_body.xml")
+    write_fragment(parts_dir / "arm_body.xml", upper_arm)
 
     robot = ET.Element("mujoco", model="robot")
     default = ET.SubElement(robot, "default")
     ET.SubElement(default, "mesh", maxhullvert="64")
     asset = ET.SubElement(robot, "asset")
     ET.SubElement(asset, "mesh", name="box", file="box.obj")
+    ET.SubElement(asset, "include", file="parts/direct_assets.xml")
+    ET.SubElement(robot, "include", file="parts/arm_assets.xml")
     worldbody = ET.SubElement(robot, "worldbody")
     ET.SubElement(worldbody, "geom", type="mesh", mesh="box")
-    ET.ElementTree(robot).write(include_dir / "robot.xml", encoding="utf-8", xml_declaration=True)
+    ET.SubElement(worldbody, "include", file="parts/arm_body.xml")
+    direct_link = ET.SubElement(worldbody, "body", name="direct_link", pos="1 0 0")
+    ET.SubElement(direct_link, "joint", name="direct_joint", type="hinge", axis="0 1 0")
+    ET.SubElement(direct_link, "geom", type="mesh", mesh="direct")
+    ET.ElementTree(robot).write(robot_dir / "robot.xml", encoding="utf-8", xml_declaration=True)
 
     scene_mjcf = ET.Element("mujoco", model="scene")
-    ET.SubElement(scene_mjcf, "include", file="mjcf_include/robot.xml")
-    scene_path = str(asset_tmp_path / "mjcf_include_scene.xml")
-    ET.ElementTree(scene_mjcf).write(scene_path, encoding="utf-8", xml_declaration=True)
-    return scene_path, extents
+    ET.SubElement(scene_mjcf, "compiler", assetdir=str(shared_dir), meshdir=str(shared_meshes_dir), texturedir="")
+    ET.SubElement(scene_mjcf, "include", file=str(parts_dir / "compiler.xml"))
+    ET.SubElement(scene_mjcf, "include", file=str(robot_dir / "robot.xml"))
+    return ET.tostring(scene_mjcf, encoding="unicode"), extents
 
 
 @pytest.fixture(scope="session")

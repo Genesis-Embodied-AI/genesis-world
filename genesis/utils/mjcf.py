@@ -99,23 +99,79 @@ def build_model(
             is_urdf_file = root.tag == "robot"
             mjcf = ET.SubElement(root, "mujoco") if is_urdf_file else root
 
-        # Parse all included sub-models recursively
-        root_parent_stack = [(mjcf, Path(""))]
-        while root_parent_stack:
-            xml_root, parent_path = root_parent_stack.pop()
-            for elem in tuple(xml_root.findall("include")):
-                include_path = parent_path / elem.attrib["file"]
-                include_root = ET.parse(Path(asset_path) / include_path).getroot()
-                # Mesh file paths in the included file are relative to that file's directory, whereas meshdir
-                # points at the top-level model, so rewrite them to stay valid once inlined. Only <asset> meshes
-                # reference a file; a <mesh> under <default> is a default class setting attributes (e.g.
-                # maxhullvert) and a vertex mesh under <asset> is procedural, both carrying no file to rewrite.
-                for include_elem in include_root.findall(".//asset/mesh[@file]"):
-                    include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
-                for child in include_root:
-                    mjcf.append(child)
-                mjcf.remove(elem)
-                root_parent_stack.append((include_root, include_path))
+        # Parse all included sub-models, splicing each <include> element in place inside its parent element. The tree is
+        # walked depth-first in document order with an explicit stack, so that deeply nested models cannot exhaust the
+        # Python recursion limit. Each pending item holds the parent element, the child to visit, the directory of the
+        # file that child comes from, and the chain of resolved files being included, which detects include cycles.
+        compiler_dir_attrs = ("assetdir", "meshdir", "texturedir")
+        asset_tag_attrs = (
+            ("mesh", "meshdir", ("file",)),
+            ("texture", "texturedir", ("file", "fileright", "fileleft", "fileup", "filedown", "filefront", "fileback")),
+            ("hfield", "assetdir", ("file",)),
+            ("skin", "assetdir", ("file",)),
+        )
+        active_compiler_dirs: dict[str, str] = {}
+        pending = [(mjcf, child, Path(""), ()) for child in reversed(mjcf)]
+        while pending:
+            parent_elem, child, current_dir, include_chain = pending.pop()
+            if child.tag == "compiler":
+                active_compiler_dirs.update({k: child.attrib[k] for k in compiler_dir_attrs if k in child.attrib})
+                continue
+            if child.tag != "include":
+                pending.extend((child, grandchild, current_dir, include_chain) for grandchild in reversed(child))
+                continue
+
+            rel_include = Path(child.attrib["file"])
+            candidate = current_dir / rel_include
+            include_path = candidate if (Path(asset_path) / candidate).exists() else rel_include
+            # Cycles are detected on the resolved file, so aliases such as 'sub/../a.xml' or symlinks are caught.
+            include_id = (Path(asset_path) / include_path).resolve()
+            if include_id in include_chain:
+                gs.raise_exception(f"Cyclic <include> of '{include_path}' in MJCF file.")
+            include_root = ET.parse(Path(asset_path) / include_path).getroot()
+
+            local_compiler_dirs = dict(active_compiler_dirs)
+            for inc_comp in include_root.findall("compiler"):
+                for dir_attr in compiler_dir_attrs:
+                    if (
+                        dir_attr in inc_comp.attrib
+                        and not os.path.isabs(inc_comp.attrib[dir_attr])
+                        and (Path(asset_path) / include_path.parent / inc_comp.attrib[dir_attr]).exists()
+                    ):
+                        inc_comp.attrib[dir_attr] = str(include_path.parent / inc_comp.attrib[dir_attr])
+                local_compiler_dirs.update({k: inc_comp.attrib[k] for k in compiler_dir_attrs if k in inc_comp.attrib})
+
+            # Rewrite the asset file paths of the fragment relative to its own directory, unless an active <compiler>
+            # asset/mesh/texture directory already resolves the file. Assets are either nested in an <asset> element of
+            # the fragment, or direct children of it when the <include> sits inside an <asset> element. A per-type
+            # directory authored as empty takes precedence over 'assetdir'.
+            for tag, dir_attr, file_attrs in asset_tag_attrs:
+                comp_dir = local_compiler_dirs.get(dir_attr, local_compiler_dirs.get("assetdir"))
+                for include_elem in (*include_root.findall(f".//asset/{tag}"), *include_root.findall(f"./{tag}")):
+                    for file_attr in file_attrs:
+                        asset_file = include_elem.attrib.get(file_attr)
+                        if asset_file is None or os.path.isabs(asset_file):
+                            continue
+                        if comp_dir is not None:
+                            comp_base = Path(comp_dir) if os.path.isabs(comp_dir) else Path(asset_path) / comp_dir
+                            if (comp_base / asset_file).exists():
+                                continue
+                        if (Path(asset_path) / include_path.parent / asset_file).exists():
+                            # os.path.abspath normalizes '..' without resolving symlinks (preserving extensions).
+                            include_elem.attrib[file_attr] = os.path.abspath(
+                                Path(asset_path) / include_path.parent / asset_file
+                            )
+
+            # Splice the fragment in place of the <include> element, then visit the spliced elements, which may be
+            # <include> elements themselves, with the directory of the fragment.
+            elem_idx = list(parent_elem).index(child)
+            parent_elem.remove(child)
+            for offset, inc_child in enumerate(list(include_root)):
+                parent_elem.insert(elem_idx + offset, inc_child)
+            pending.extend(
+                (parent_elem, inc_child, include_path.parent, (*include_chain, include_id))
+                for inc_child in reversed(include_root)
+            )
 
         # Drop ground planes authored directly under the worldbody so a model that embeds its own floor can be
         # loaded into a scene that already provides a ground. Removing the source geoms before compilation leaves
@@ -126,14 +182,21 @@ def build_model(
                     if geom.attrib.get("type") == "plane":
                         worldbody.remove(geom)
 
-        # Make sure compiler options are defined
-        compiler = mjcf.find("compiler")
-        if compiler is None:
-            compiler = ET.SubElement(mjcf, "compiler")
+        # Make sure compiler options are defined across every <compiler> block (included fragments may add their own).
+        compilers = mjcf.findall("compiler")
+        if not compilers:
+            compilers = [ET.SubElement(mjcf, "compiler")]
+        compiler = compilers[-1]
 
-        # Set absolute asset search directory
+        # Resolve any explicitly authored asset directories on each <compiler>, and seed defaults on the first block
+        # so a later <compiler angle="radian"/> without meshdir does not clobber an earlier meshdir.
+        for comp in compilers:
+            for name in ("assetdir", "meshdir", "texturedir"):
+                if name in comp.attrib:
+                    val = comp.attrib[name]
+                    comp.attrib[name] = val if os.path.isabs(val) else str(Path(asset_path) / val)
         for name in ("assetdir", "meshdir", "texturedir"):
-            compiler.attrib[name] = str(Path(asset_path) / compiler.attrib.get(name, ""))
+            compilers[0].attrib.setdefault(name, str(Path(asset_path)))
 
         # Set default constraint solver time constant.
         # Note that these default options are ignored when parsing URDF files.
