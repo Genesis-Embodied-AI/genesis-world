@@ -172,19 +172,145 @@ def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
 
 
+class BoxBVH(NamedTuple):
+    """Preorder binary bounding-volume hierarchy over 3D axis-aligned boxes.
+
+    Internal node i stores its two children at left[i] and left[i] + 1. A leaf has left[i] == -1 and owns
+    order[start[i] : end[i]].
+    """
+
+    order: np.ndarray
+    lower: np.ndarray
+    upper: np.ndarray
+    start: np.ndarray
+    end: np.ndarray
+    left: np.ndarray
+
+
 class TrisBVH(NamedTuple):
-    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
+    """Median-split binary bounding volume hierarchy over a set of triangles."""
 
     tris: np.ndarray
     """Triangle vertices of shape (n_tris, 3, 3)."""
-    leaves_tris_idx: np.ndarray
-    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
-    nodes_children_idx: np.ndarray
-    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
-    nodes_lower: np.ndarray
-    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
-    nodes_upper: np.ndarray
-    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+    bvh: BoxBVH
+    """Axis-aligned bounding-box hierarchy over the triangles."""
+
+
+@nb.jit(nopython=True, inline="always")
+def bvh_stack_depth(n_items: int) -> int:
+    """Return the exact traversal stack bound for a balanced median-split BoxBVH."""
+    depth = 1
+    cap = n_items
+    while cap > BVH_LEAF_SIZE:
+        cap = (cap + 1) // 2
+        depth += 1
+    return depth
+
+
+@nb.jit(nopython=True, cache=True)
+def build_bvh(lower: np.ndarray, upper: np.ndarray) -> BoxBVH:
+    """Build a median-split binary BVH over axis-aligned boxes [lower, upper]."""
+    n_boxes = len(lower)
+    order = np.arange(n_boxes, dtype=np.int64)
+    if n_boxes == 0:
+        return BoxBVH(
+            order,
+            np.empty((0, 3), dtype=np.float64),
+            np.empty((0, 3), dtype=np.float64),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.int64),
+        )
+    # Exact node count and depth of a median-split tree: at each level, all split spans have size k or k + 1
+    span_size = n_boxes
+    n_small, n_large = 1, 0
+    n_total_nodes = 0
+    max_depth = 0
+    while n_small + n_large > 0:
+        n_total_nodes += n_small + n_large
+        max_depth += 1
+        next_size = span_size // 2
+        next_small = 0
+        next_large = 0
+        if span_size > BVH_LEAF_SIZE:
+            left_s = span_size // 2
+            right_s = span_size - left_s
+            next_small += n_small * ((left_s == next_size) + (right_s == next_size))
+            next_large += n_small * ((left_s != next_size) + (right_s != next_size))
+        if n_large > 0 and span_size + 1 > BVH_LEAF_SIZE:
+            left_l = (span_size + 1) // 2
+            right_l = (span_size + 1) - left_l
+            next_small += n_large * ((left_l == next_size) + (right_l == next_size))
+            next_large += n_large * ((left_l != next_size) + (right_l != next_size))
+        span_size = next_size
+        n_small, n_large = next_small, next_large
+
+    nodes_lower = np.empty((n_total_nodes, 3), dtype=np.float64)
+    nodes_upper = np.empty((n_total_nodes, 3), dtype=np.float64)
+    nodes_start = np.empty(n_total_nodes, dtype=np.int64)
+    nodes_end = np.empty(n_total_nodes, dtype=np.int64)
+    nodes_left = np.full(n_total_nodes, -1, dtype=np.int64)
+    centers = 0.5 * (lower + upper)
+    nodes_start[0] = 0
+    nodes_end[0] = n_boxes
+    stack = np.empty(max_depth + 1, dtype=np.int64)
+    stack[0] = 0
+    n_stack = 1
+    n_nodes = 1
+    while n_stack > 0:
+        n_stack -= 1
+        i_n = stack[n_stack]
+        i_start, i_end = nodes_start[i_n], nodes_end[i_n]
+        first = order[i_start]
+        lo_x, lo_y, lo_z = lower[first, 0], lower[first, 1], lower[first, 2]
+        hi_x, hi_y, hi_z = upper[first, 0], upper[first, 1], upper[first, 2]
+        for i_k in range(i_start + 1, i_end):
+            i_box = order[i_k]
+            lo_x = min(lo_x, lower[i_box, 0])
+            lo_y = min(lo_y, lower[i_box, 1])
+            lo_z = min(lo_z, lower[i_box, 2])
+            hi_x = max(hi_x, upper[i_box, 0])
+            hi_y = max(hi_y, upper[i_box, 1])
+            hi_z = max(hi_z, upper[i_box, 2])
+        nodes_lower[i_n, 0], nodes_lower[i_n, 1], nodes_lower[i_n, 2] = lo_x, lo_y, lo_z
+        nodes_upper[i_n, 0], nodes_upper[i_n, 1], nodes_upper[i_n, 2] = hi_x, hi_y, hi_z
+        if i_end - i_start <= BVH_LEAF_SIZE:
+            continue
+        axis = 0
+        span = hi_x - lo_x
+        if hi_y - lo_y > span:
+            axis = 1
+            span = hi_y - lo_y
+        if hi_z - lo_z > span:
+            axis = 2
+        mid = (i_start + i_end) // 2
+        # Quickselect partition of order[i_start:i_end] around mid along the longest axis
+        p_lo, p_hi = i_start, i_end - 1
+        while p_lo < p_hi:
+            pivot = centers[order[(p_lo + p_hi) // 2], axis]
+            i_l, i_r = p_lo, p_hi
+            while i_l <= i_r:
+                while centers[order[i_l], axis] < pivot:
+                    i_l += 1
+                while centers[order[i_r], axis] > pivot:
+                    i_r -= 1
+                if i_l <= i_r:
+                    order[i_l], order[i_r] = order[i_r], order[i_l]
+                    i_l += 1
+                    i_r -= 1
+            if i_r < mid:
+                p_lo = i_l
+            if mid < i_l:
+                p_hi = i_r
+        i_left = n_nodes
+        n_nodes += 2
+        nodes_left[i_n] = i_left
+        nodes_start[i_left], nodes_end[i_left] = i_start, mid
+        nodes_start[i_left + 1], nodes_end[i_left + 1] = mid, i_end
+        stack[n_stack] = i_left
+        stack[n_stack + 1] = i_left + 1
+        n_stack += 2
+    return BoxBVH(order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left)
 
 
 @nb.jit(nopython=True, cache=True)
@@ -194,12 +320,13 @@ def _cast_rays_bvh(
     rays_tri_idx_skip: np.ndarray,
     bvh: TrisBVH,
 ) -> np.ndarray:
-    tris, leaves_tris_idx, nodes_children_idx, nodes_lower, nodes_upper = bvh
+    tris, box_bvh = bvh
     eps = np.finfo(np.float64).eps
-    n_leaves, n_nodes = len(leaves_tris_idx), len(nodes_lower)
+    order, nodes_lower, nodes_upper, nodes_start, nodes_end, nodes_left = box_bvh
     rays_dist = np.full(len(rays_start), np.inf)
-    # A pop pushes the two children of a node, so the stack never holds more than one node per level plus one
-    nodes_stack = np.empty(int(np.ceil(np.log2(n_leaves))) + 1, dtype=np.int64)
+    if len(nodes_lower) == 0:
+        return rays_dist
+    nodes_stack = np.empty(bvh_stack_depth(len(order)), dtype=np.int64)
     for i_r in range(len(rays_start)):
         start, ray_dir = rays_start[i_r], rays_dir[i_r]
 
@@ -221,7 +348,7 @@ def _cast_rays_bvh(
         dir_inv = np.where(ray_dir < 0.0, -1.0, 1.0) / np.maximum(np.abs(ray_dir), eps * eps)
 
         dist_min = np.inf
-        nodes_stack[0] = n_nodes - 1
+        nodes_stack[0] = 0
         n_stack = 1
         while n_stack > 0:
             n_stack -= 1
@@ -236,14 +363,17 @@ def _cast_rays_bvh(
                 t_far = min(t_far, max(t_lower, t_upper))
             if t_near * (1.0 - 2.0 * eps) > t_far * (1.0 + 2.0 * eps) or t_near > dist_min:
                 continue
-            if i_n >= n_leaves:
-                nodes_stack[n_stack : n_stack + 2] = nodes_children_idx[i_n - n_leaves]
+            i_l = nodes_left[i_n]
+            if i_l >= 0:
+                nodes_stack[n_stack] = i_l
+                nodes_stack[n_stack + 1] = i_l + 1
                 n_stack += 2
                 continue
 
             # Watertight ray-triangle test (see 'ray_triangle_intersection' in genesis/utils/raycast_qd.py)
-            for i_t in leaves_tris_idx[i_n]:
-                if i_t < 0 or i_t == rays_tri_idx_skip[i_r]:
+            for i_k in range(nodes_start[i_n], nodes_end[i_n]):
+                i_t = order[i_k]
+                if i_t == rays_tri_idx_skip[i_r]:
                     continue
                 # Coordinates of the vertices in the ray frame, held in registers: an array allocated per
                 # triangle would dominate the cost of the test.
@@ -272,51 +402,8 @@ def _cast_rays_bvh(
 
 
 def build_tris_bvh(tris: np.ndarray) -> TrisBVH:
-    """Build a Morton-ordered bounding volume hierarchy over a set of triangles."""
-    n_tris = len(tris)
-    tris_center = tris.mean(axis=1)
-    centers_lower, centers_upper = tris_center.min(axis=0), tris_center.max(axis=0)
-    centers_extent = np.where(centers_upper > centers_lower, centers_upper - centers_lower, 1.0)
-    # Sort triangles along the Morton curve of their centers on a 1024^3 lattice so nearby triangles share leaves
-    tris_cell = ((tris_center - centers_lower) * (1023.0 / centers_extent)).astype(np.uint64)
-    tris_code = np.zeros(n_tris, dtype=np.uint64)
-    axes_shift = np.arange(2, -1, -1, dtype=np.uint64)
-    for i_bit in range(10):
-        tris_bit = (tris_cell >> np.uint64(i_bit)) & np.uint64(1)
-        tris_code |= np.bitwise_or.reduce(tris_bit << (np.uint64(3 * i_bit) + axes_shift), axis=1)
-    tris_order = np.argsort(tris_code, kind="stable")
-
-    # Nodes are numbered level by level from the leaves up, so the root comes last. Each level pairs consecutive nodes
-    # of the level below, carrying an odd trailing node up unchanged.
-    n_leaves = -(-n_tris // BVH_LEAF_SIZE)
-    n_slots_empty = n_leaves * BVH_LEAF_SIZE - n_tris
-    leaves_tris_idx = np.concatenate((tris_order, np.full(n_slots_empty, -1))).reshape((n_leaves, BVH_LEAF_SIZE))
-    slots_lower = np.concatenate((tris[tris_order].min(axis=1), np.full((n_slots_empty, 3), np.inf)))
-    slots_upper = np.concatenate((tris[tris_order].max(axis=1), np.full((n_slots_empty, 3), -np.inf)))
-    level_lower = slots_lower.reshape((n_leaves, BVH_LEAF_SIZE, 3)).min(axis=1)
-    level_upper = slots_upper.reshape((n_leaves, BVH_LEAF_SIZE, 3)).max(axis=1)
-    level_nodes_idx = np.arange(n_leaves)
-    nodes_lower, nodes_upper, nodes_children_idx = [level_lower], [level_upper], [np.empty((0, 2), dtype=np.int64)]
-    n_nodes = n_leaves
-    while len(level_nodes_idx) > 1:
-        n_pairs = len(level_nodes_idx) // 2
-        pairs_lower = level_lower[: 2 * n_pairs].reshape((n_pairs, 2, 3)).min(axis=1)
-        pairs_upper = level_upper[: 2 * n_pairs].reshape((n_pairs, 2, 3)).max(axis=1)
-        nodes_lower.append(pairs_lower)
-        nodes_upper.append(pairs_upper)
-        nodes_children_idx.append(level_nodes_idx[: 2 * n_pairs].reshape((n_pairs, 2)))
-        level_nodes_idx = np.concatenate((n_nodes + np.arange(n_pairs), level_nodes_idx[2 * n_pairs :]))
-        n_nodes += n_pairs
-        level_lower = np.concatenate((pairs_lower, level_lower[2 * n_pairs :]))
-        level_upper = np.concatenate((pairs_upper, level_upper[2 * n_pairs :]))
-
-    return TrisBVH(
-        tris=tris,
-        leaves_tris_idx=leaves_tris_idx,
-        nodes_children_idx=np.concatenate(nodes_children_idx),
-        nodes_lower=np.concatenate(nodes_lower),
-        nodes_upper=np.concatenate(nodes_upper),
-    )
+    """Build a bounding volume hierarchy over a set of triangles."""
+    return TrisBVH(tris=tris, bvh=build_bvh(tris.min(axis=1), tris.max(axis=1)))
 
 
 def cast_rays(
@@ -414,16 +501,18 @@ def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
 @nb.jit(nopython=True, cache=True)
 def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
     """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
-    tris_a, leaves_tris_idx_a, nodes_children_idx_a, nodes_lower_a, nodes_upper_a = bvh_a
-    tris_b, leaves_tris_idx_b, nodes_children_idx_b, nodes_lower_b, nodes_upper_b = bvh_b
-    n_leaves_a, n_nodes_a = len(leaves_tris_idx_a), len(nodes_lower_a)
-    n_leaves_b, n_nodes_b = len(leaves_tris_idx_b), len(nodes_lower_b)
-    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b + 2
-    max_depth = int(np.ceil(np.log2(n_leaves_a))) + int(np.ceil(np.log2(n_leaves_b))) + 2
+    tris_a, box_bvh_a = bvh_a
+    tris_b, box_bvh_b = bvh_b
+    order_a, nodes_lower_a, nodes_upper_a, nodes_start_a, nodes_end_a, nodes_left_a = box_bvh_a
+    order_b, nodes_lower_b, nodes_upper_b, nodes_start_b, nodes_end_b, nodes_left_b = box_bvh_b
+    if len(nodes_lower_a) == 0 or len(nodes_lower_b) == 0:
+        return False
+    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b
+    max_depth = bvh_stack_depth(len(order_a)) + bvh_stack_depth(len(order_b))
     nodes_stack_a = np.empty(max_depth, dtype=np.int64)
     nodes_stack_b = np.empty(max_depth, dtype=np.int64)
-    nodes_stack_a[0] = n_nodes_a - 1
-    nodes_stack_b[0] = n_nodes_b - 1
+    nodes_stack_a[0] = 0
+    nodes_stack_b[0] = 0
     n_stack = 1
 
     while n_stack > 0:
@@ -433,15 +522,15 @@ def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
         if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
             continue
 
-        is_internal_a = i_n_a >= n_leaves_a
-        is_internal_b = i_n_b >= n_leaves_b
+        i_l_a = nodes_left_a[i_n_a]
+        i_l_b = nodes_left_b[i_n_b]
+        is_internal_a = i_l_a >= 0
+        is_internal_b = i_l_b >= 0
         if not is_internal_a and not is_internal_b:
-            for i_t_a in leaves_tris_idx_a[i_n_a]:
-                if i_t_a < 0:
-                    break
-                for i_t_b in leaves_tris_idx_b[i_n_b]:
-                    if i_t_b < 0:
-                        break
+            for i_k_a in range(nodes_start_a[i_n_a], nodes_end_a[i_n_a]):
+                i_t_a = order_a[i_k_a]
+                for i_k_b in range(nodes_start_b[i_n_b], nodes_end_b[i_n_b]):
+                    i_t_b = order_b[i_k_b]
                     if _tris_intersect(tris_a[i_t_a], tris_b[i_t_b]):
                         return True
             continue
@@ -453,11 +542,15 @@ def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
             is_split_a = extent_a >= extent_b
 
         if is_split_a:
-            nodes_stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
-            nodes_stack_b[n_stack : n_stack + 2] = i_n_b
+            nodes_stack_a[n_stack] = i_l_a
+            nodes_stack_a[n_stack + 1] = i_l_a + 1
+            nodes_stack_b[n_stack] = i_n_b
+            nodes_stack_b[n_stack + 1] = i_n_b
         else:
-            nodes_stack_a[n_stack : n_stack + 2] = i_n_a
-            nodes_stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
+            nodes_stack_a[n_stack] = i_n_a
+            nodes_stack_a[n_stack + 1] = i_n_a
+            nodes_stack_b[n_stack] = i_l_b
+            nodes_stack_b[n_stack + 1] = i_l_b + 1
         n_stack += 2
 
     return False
