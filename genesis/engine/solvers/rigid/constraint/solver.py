@@ -25,7 +25,7 @@ from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_
 
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
-from .island import func_group_rows_by_island_coop_per_env, func_group_rows_by_island_per_env
+from .island import func_group_rows_by_island_per_env
 
 
 def cholesky_tile_size_for(n_dofs):
@@ -5729,21 +5729,15 @@ def func_solve_init_pre(
     # assembled. Grouping the rows by island needs the assembled Jacobian alone, so it runs first here, ahead of the
     # starting point, which follows the rows of each island, and of every per-island consumer below: by the lanes of
     # the block of the env where the cooperative kernels run, serially otherwise.
+    N_LANES = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
-        BLOCK_DIM = qd.static(32)
-        qd.loop_config(name="init_is_improved", block_dim=BLOCK_DIM)
-        for i_b, tid in qd.ndrange(B, BLOCK_DIM):
-            sh_lanes_island_idx = qd.simt.block.SharedArray((BLOCK_DIM,), gs.qd_int)
-            if tid == 0:
-                constraint_state.is_improved[i_b] = constraint_state.n_rows[i_b] > 0
-            func_group_rows_by_island_coop_per_env(
-                i_b, tid, sh_lanes_island_idx, island_state, constraint_state, rigid_config
-            )
+        qd.loop_config(name="init_is_improved", block_dim=N_LANES)
     else:
         qd.loop_config(name="init_is_improved", serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-        for i_b in qd.ndrange(B):
+    for i_b, tid in qd.ndrange(B, N_LANES):
+        if tid == 0:
             constraint_state.is_improved[i_b] = constraint_state.n_rows[i_b] > 0
-            func_group_rows_by_island_per_env(i_b, island_state, constraint_state, rigid_config)
+        func_group_rows_by_island_per_env(i_b, tid, island_state, constraint_state, rigid_config)
 
     if qd.static(keep_qacc):
         func_initialize_Ma(constraint_state.Ma, constraint_state.qacc, rigid_info, rigid_config)
