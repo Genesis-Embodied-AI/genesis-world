@@ -924,7 +924,7 @@ class ChangeLog:
                 self._run_refresh(lambda envs_idx: clean(*clean_args), None)
         # The warm starts are as valid in every environment as computed from the state as it stands
         if clean is not self._items_cleaner and clean not in self._cleaners_marked_only:
-            self._produce(clean, entries, {self: self._root_entries}, None)
+            self._produce(entries, entries, {self: self._root_entries}, None)
 
     def _set_readers(self) -> None:
         """Resolve the reader of every derived and scratch array, anew at each registration of arrays or refreshes."""
@@ -1126,8 +1126,21 @@ class ChangeLog:
     ) -> None:
         """Make derived arrays fresh in some environments, all of them for None, as computed from some roots.
 
-        The production is the one of the given key, that of a launch, made on its first use.
+        The production is the one of the given key, that of a launch, made on its first use. The warm starts of a
+        cleaner written together go to their own production, as computed from the state as it stands (see '_clean').
         """
+        # The production of a writer follows every change of the arrays it read, while a warm start stays stale where a
+        # change of its own categories reached the state alone (see '_envs_changed'). The warm starts of a cleaner
+        # written together take the production keyed by them, which no other array shares, since a production made again
+        # makes fresh every array it last made.
+        is_warm_start = production_key is entries
+        if not is_warm_start and not self._entries_warm_start.isdisjoint(entries):
+            for clean in {self._entries_cleaner[entry] for entry in entries if entry in self._entries_warm_start}:
+                entries_clean = tuple(entry for entry in self._cleaners_entries[clean] if entry in entries)
+                self._produce(entries_clean, entries_clean, {self: self._root_entries}, envs_idx)
+            entries = tuple(entry for entry in entries if entry not in self._entries_warm_start)
+            if not entries:
+                return
         production = self._productions.get(production_key)
         if production is None:
             production = self._productions[production_key] = _Production()
@@ -1136,12 +1149,18 @@ class ChangeLog:
         else:
             # The environments left out stay to refresh if they were, whichever production they came from
             envs_to_refresh = torch.zeros(self.n_envs, dtype=torch.bool, device=gs.device)
-            for previous in {self._production_of(entry) for entry in entries}:
+            for previous, changes in {
+                (self._production_of(entry), self._entries_invalidated_by[entry] if is_warm_start else None)
+                for entry in entries
+            }:
                 if previous is None:
                     envs_to_refresh[:] = True
                     break
-                if previous.check()():
-                    envs_is_changed = previous.envs_to_refresh()
+                if previous.check((), changes)():
+                    if changes is None:
+                        envs_is_changed = previous.envs_to_refresh()
+                    else:
+                        envs_is_changed = self._envs_changed(previous, changes)
                     if envs_is_changed is None:
                         envs_to_refresh[:] = True
                         break
@@ -1268,16 +1287,22 @@ class ChangeLog:
         entries = tuple(entry for log, entry in [entry or (None, None) for entry in tracked] if log is self)
         if not entries:
             return
+        entries_warm_start = tuple(entry for entry in entries if entry in self._entries_warm_start)
+        cleaners_warm_start = {self._entries_cleaner[entry] for entry in entries_warm_start}
+        # The check precedes the write, whose own change of their categories reaches the environments it writes alone,
+        # so that the warm starts of a cleaner fresh before it stay fresh in every environment, with no empty selection
+        # left to clean
+        cleaners_stale = {clean for clean in cleaners_warm_start if self._is_cleaner_stale(clean)}
         self._record_write(self._log_write(entries), envs_idx=envs_idx)
-        entries_derived = tuple(
-            entry
-            for entry in entries
-            if self._entries_kind[entry] == DataKind.DERIVED or entry in self._entries_warm_start
-        )
+        roots = {self: self._root_entries}
+        if entries_warm_start:
+            self._warm_starts_fresh_total = -1
+            for clean in cleaners_warm_start:
+                entries_clean = tuple(entry for entry in self._cleaners_entries[clean] if entry in entries_warm_start)
+                self._produce(entries_clean, entries_clean, roots, envs_idx if clean in cleaners_stale else None)
+        entries_derived = tuple(entry for entry in entries if self._entries_kind[entry] == DataKind.DERIVED)
         if entries_derived:
-            if not self._entries_warm_start.isdisjoint(entries_derived):
-                self._warm_starts_fresh_total = -1
-            self._produce(_ADD_PRODUCTION_KEY, entries_derived, {self: self._root_entries}, envs_idx)
+            self._produce(_ADD_PRODUCTION_KEY, entries_derived, roots, envs_idx)
 
     def _log_write(self, entries: tuple[int, ...]) -> "_LogWrite":
         """Return the record of a write of some tracked arrays, which resolves once what such a write records."""

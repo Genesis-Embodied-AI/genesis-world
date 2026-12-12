@@ -946,6 +946,11 @@ class Collider:
         reset of the scene to its initial state asks for it, while the restore of a saved state ('set_state') keeps
         the warm start the state holds, so that the restored environments step on exactly as they did when saved.
         """
+        # A kernel resetting the warm start under a static flag would count as writing it whatever the flag (see
+        # 'get_accessed_paths'): a partial restore would run its cleaner first where the warm start is stale, then
+        # leave the cleaner an empty selection to run on
+        if reset_warm_start:
+            self.reset(envs_idx)
         # A kernel wipes the live contacts alone, while views over the contact buffers would wipe every slot of them
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
@@ -960,7 +965,6 @@ class Collider:
             self._solver.dyn_info,
             self._solver.rigid_info,
             self._solver.rigid_config,
-            reset_warm_start,
         )
 
     def detection(self) -> None:

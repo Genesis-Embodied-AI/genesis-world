@@ -1396,6 +1396,35 @@ def test_reset(
         for getter, continued_ref in zip(GETTERS, continued_getters):
             assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
 
+    # A reset or a restore of some environments leaves the others as a configuration, velocity or model write left them,
+    # their bodies asleep at the write under hibernation, which takes a few steps at rest after a restore.
+    n_steps_asleep = 11 if use_hibernation else 0
+    for set_value, get_value in (
+        (box.set_dofs_position, box.get_dofs_position),
+        (box.set_dofs_velocity, box.get_dofs_velocity),
+        (box.set_mass, box.get_mass),
+        (box.set_dofs_kp, box.get_dofs_kp),
+        (scene.rigid_solver.set_geoms_friction_ratio, scene.rigid_solver.get_geoms_friction_ratio),
+    ):
+        scene.reset(state=fallen_state)
+        for _ in range(n_steps_asleep):
+            scene.step()
+        if use_hibernation:
+            for entity in (box, box_far):
+                assert qd_to_numpy(scene.rigid_solver.dyn_state.links.is_hibernated, entity.base_link_idx).all()
+        set_value(get_value())
+        scene.step()
+        written_getters = tuple(getter() for getter in GETTERS)
+        for state in (None, init_state):
+            scene.reset(state=fallen_state)
+            for _ in range(n_steps_asleep):
+                scene.step()
+            set_value(get_value())
+            scene.reset(state=state, envs_idx=[0])
+            scene.step()
+            for getter, written_ref in zip(GETTERS, written_getters):
+                assert_equal(getter()[1:], written_ref[1:])
+
     # A restored state reads as captured. Under MuJoCo compatibility, the quantities derived from the state were
     # captured as the last step left them, that is derived from the state it started from, while a restored state
     # derives them from itself.
