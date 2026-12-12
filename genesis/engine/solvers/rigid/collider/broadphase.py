@@ -296,10 +296,18 @@ def func_broad_phase_geoms(
     valid at small batch sizes the outer link geoms are split too so multi-geom links keep all cores busy.
     """
     B = collider_state.n_contacts.shape[0]
-    TARGET_THREADS = qd.static(16 if rigid_config.backend == gs.cpu else 8 * collider_config.n_gpu_cores)
-    n_lp_splits = qd.max(qd.min((TARGET_THREADS + B - 1) // B, collider_info.n_valid_link_pairs[None]), 1)
-    n_g_splits = qd.max(
-        qd.min((TARGET_THREADS + n_lp_splits * B - 1) // (n_lp_splits * B), dyn_state.geoms.aabb_min.shape[0]), 1
+    TARGET_THREADS = qd.static(8 * collider_config.n_gpu_cores)
+    n_lp_splits = (
+        1
+        if qd.static(rigid_config.backend == gs.cpu)
+        else qd.max(qd.min((TARGET_THREADS + B - 1) // B, collider_info.n_valid_link_pairs[None]), 1)
+    )
+    n_g_splits = (
+        1
+        if qd.static(rigid_config.backend == gs.cpu)
+        else qd.max(
+            qd.min((TARGET_THREADS + n_lp_splits * B - 1) // (n_lp_splits * B), dyn_state.geoms.aabb_min.shape[0]), 1
+        )
     )
     qd.loop_config(name="traverse_link_pairs_geoms", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_split, i_b in qd.ndrange(n_lp_splits * n_g_splits, B, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
