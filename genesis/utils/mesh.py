@@ -72,7 +72,7 @@ PLANE_MAX_CELL_SIZE = 50.0
 WALL_THICKNESS_N_RAYS = 4096
 # Latitude and longitude sections of the collision mesh of a capsule.
 COLLISION_CAPSULE_COUNT = (16, 16)
-# Number of triangles per leaf of the bounding volume hierarchy of 'cast_rays'
+# Number of triangles per leaf of the bounding volume hierarchy used by 'cast_rays' and 'check_bvh_intersection'
 BVH_LEAF_SIZE = 4
 
 
@@ -172,17 +172,29 @@ def convex_hull(tmesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return trimesh.convex.convex_hull(tmesh, repair=not is_flat)
 
 
+class TrisBVH(NamedTuple):
+    """Morton-ordered binary bounding volume hierarchy over a set of triangles."""
+
+    tris: np.ndarray
+    """Triangle vertices of shape (n_tris, 3, 3)."""
+    leaves_tris_idx: np.ndarray
+    """Triangle indices per leaf of shape (n_leaves, BVH_LEAF_SIZE), padded with -1."""
+    nodes_children_idx: np.ndarray
+    """Left and right child node indices for internal nodes of shape (n_internal, 2)."""
+    nodes_lower: np.ndarray
+    """Lower bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+    nodes_upper: np.ndarray
+    """Upper bounding box corners of every node (leaves then internal, root last) of shape (n_nodes, 3)."""
+
+
 @nb.jit(nopython=True, cache=True)
 def _cast_rays_bvh(
     rays_start: np.ndarray,
     rays_dir: np.ndarray,
     rays_tri_idx_skip: np.ndarray,
-    tris: np.ndarray,
-    leaves_tris_idx: np.ndarray,
-    nodes_children_idx: np.ndarray,
-    nodes_lower: np.ndarray,
-    nodes_upper: np.ndarray,
+    bvh: TrisBVH,
 ) -> np.ndarray:
+    tris, leaves_tris_idx, nodes_children_idx, nodes_lower, nodes_upper = bvh
     eps = np.finfo(np.float64).eps
     n_leaves, n_nodes = len(leaves_tris_idx), len(nodes_lower)
     rays_dist = np.full(len(rays_start), np.inf)
@@ -259,23 +271,13 @@ def _cast_rays_bvh(
     return rays_dist
 
 
-def cast_rays(
-    tris: np.ndarray, rays_start: np.ndarray, rays_dir: np.ndarray, rays_tri_idx_skip: np.ndarray
-) -> np.ndarray:
-    """Compute the distance along each ray to the first triangle it crosses, infinite for a ray crossing none.
-
-    'tris' holds the vertices of each triangle, and 'rays_start' and 'rays_dir' the origin and the direction of each
-    ray, the distance being expressed in units of the direction. Each ray ignores the triangle of index
-    'rays_tri_idx_skip', typically the one it starts from, -1 ignoring none, and counts crossings at positive distance
-    alone. A ray crossing an edge or a vertex shared by several triangles crosses all of them, so it never slips through
-    a closed surface.
-    """
+def build_tris_bvh(tris: np.ndarray) -> TrisBVH:
+    """Build a Morton-ordered bounding volume hierarchy over a set of triangles."""
     n_tris = len(tris)
     tris_center = tris.mean(axis=1)
     centers_lower, centers_upper = tris_center.min(axis=0), tris_center.max(axis=0)
     centers_extent = np.where(centers_upper > centers_lower, centers_upper - centers_lower, 1.0)
-    # The rays are cast against a bounding volume hierarchy, a binary tree over the triangles sorted along the Morton
-    # curve of their centers on a lattice of 1024 cells per axis, whose order keeps nearby triangles together.
+    # Sort triangles along the Morton curve of their centers on a 1024^3 lattice so nearby triangles share leaves
     tris_cell = ((tris_center - centers_lower) * (1023.0 / centers_extent)).astype(np.uint64)
     tris_code = np.zeros(n_tris, dtype=np.uint64)
     axes_shift = np.arange(2, -1, -1, dtype=np.uint64)
@@ -284,8 +286,8 @@ def cast_rays(
         tris_code |= np.bitwise_or.reduce(tris_bit << (np.uint64(3 * i_bit) + axes_shift), axis=1)
     tris_order = np.argsort(tris_code, kind="stable")
 
-    # The nodes are numbered level by level from the leaves up, so that the root comes last. Each level pairs the
-    # consecutive nodes of the level below, the last one moving up unpaired when their number is odd.
+    # Nodes are numbered level by level from the leaves up, so the root comes last. Each level pairs consecutive nodes
+    # of the level below, carrying an odd trailing node up unchanged.
     n_leaves = -(-n_tris // BVH_LEAF_SIZE)
     n_slots_empty = n_leaves * BVH_LEAF_SIZE - n_tris
     leaves_tris_idx = np.concatenate((tris_order, np.full(n_slots_empty, -1))).reshape((n_leaves, BVH_LEAF_SIZE))
@@ -308,16 +310,157 @@ def cast_rays(
         level_lower = np.concatenate((pairs_lower, level_lower[2 * n_pairs :]))
         level_upper = np.concatenate((pairs_upper, level_upper[2 * n_pairs :]))
 
-    return _cast_rays_bvh(
-        rays_start,
-        rays_dir,
-        rays_tri_idx_skip,
-        tris,
-        leaves_tris_idx,
-        np.concatenate(nodes_children_idx),
-        np.concatenate(nodes_lower),
-        np.concatenate(nodes_upper),
+    return TrisBVH(
+        tris=tris,
+        leaves_tris_idx=leaves_tris_idx,
+        nodes_children_idx=np.concatenate(nodes_children_idx),
+        nodes_lower=np.concatenate(nodes_lower),
+        nodes_upper=np.concatenate(nodes_upper),
     )
+
+
+def cast_rays(
+    tris: np.ndarray, rays_start: np.ndarray, rays_dir: np.ndarray, rays_tri_idx_skip: np.ndarray
+) -> np.ndarray:
+    """Compute the distance along each ray to the first triangle it crosses, infinite for a ray crossing none.
+
+    'tris' holds the vertices of each triangle, and 'rays_start' and 'rays_dir' the origin and the direction of each
+    ray, the distance being expressed in units of the direction. Each ray ignores the triangle of index
+    'rays_tri_idx_skip', typically the one it starts from, -1 ignoring none, and counts crossings at positive distance
+    alone. A ray crossing an edge or a vertex shared by several triangles crosses all of them, so it never slips through
+    a closed surface.
+    """
+    return _cast_rays_bvh(rays_start, rays_dir, rays_tri_idx_skip, build_tris_bvh(tris))
+
+
+@nb.jit(nopython=True, cache=True)
+def _tris_intersect(tri_a: np.ndarray, tri_b: np.ndarray) -> bool:
+    for k in range(3):
+        if tri_a[:, k].max() < tri_b[:, k].min() or tri_b[:, k].max() < tri_a[:, k].min():
+            return False
+
+    # Shift to tri_b[0] to avoid cancellation when triangles lie far from the origin
+    a_rel = tri_a - tri_b[0]
+    b_rel = tri_b - tri_b[0]
+    scale = max(np.abs(a_rel).max(), np.abs(b_rel).max())
+
+    # Signed distances of triangle A vertices to the plane of triangle B
+    n_b = np.cross(b_rel[1], b_rel[2])
+    n_b_sq = np.dot(n_b, n_b)
+    if n_b_sq == 0.0:
+        return False
+    s_a = a_rel @ n_b
+    s_a = np.where(np.abs(s_a) <= 1e-12 * np.abs(n_b).sum() * scale, 0.0, s_a)
+    if (s_a > 0.0).all() or (s_a < 0.0).all():
+        return False
+
+    # Signed distances of triangle B vertices to the plane of triangle A
+    n_a = np.cross(a_rel[1] - a_rel[0], a_rel[2] - a_rel[0])
+    n_a_sq = np.dot(n_a, n_a)
+    if n_a_sq == 0.0:
+        return False
+    s_b = (b_rel - a_rel[0]) @ n_a
+    s_b = np.where(np.abs(s_b) <= 1e-12 * np.abs(n_a).sum() * scale, 0.0, s_b)
+    if (s_b > 0.0).all() or (s_b < 0.0).all():
+        return False
+
+    line_dir = np.cross(n_a, n_b)
+    if np.dot(line_dir, line_dir) <= 1e-24 * n_a_sq * n_b_sq:
+        # Coplanar triangles: project onto the two axes orthogonal to the dominant normal component
+        k_drop = int(np.argmax(np.abs(n_b)))
+        kx, ky = (k_drop + 1) % 3, (k_drop + 2) % 3
+        a_2d = np.stack((a_rel[:, kx], a_rel[:, ky]), axis=1)
+        b_2d = np.stack((b_rel[:, kx], b_rel[:, ky]), axis=1)
+        for i in range(3):
+            p0, p1 = a_2d[i], a_2d[(i + 1) % 3]
+            dp = p1 - p0
+            for j in range(3):
+                q0, q1 = b_2d[j], b_2d[(j + 1) % 3]
+                dq = q1 - q0
+                o1 = dp[0] * (q0[1] - p0[1]) - dp[1] * (q0[0] - p0[0])
+                o2 = dp[0] * (q1[1] - p0[1]) - dp[1] * (q1[0] - p0[0])
+                o3 = dq[0] * (p0[1] - q0[1]) - dq[1] * (p0[0] - q0[0])
+                o4 = dq[0] * (p1[1] - q0[1]) - dq[1] * (p1[0] - q0[0])
+                if o1 * o2 < 0.0 and o3 * o4 < 0.0:
+                    return True
+                for orient, e0, e1, pt in ((o1, p0, p1, q0), (o2, p0, p1, q1), (o3, q0, q1, p0), (o4, q0, q1, p1)):
+                    if orient == 0.0 and ((np.minimum(e0, e1) <= pt) & (pt <= np.maximum(e0, e1))).all():
+                        return True
+        next_idx = np.array((1, 2, 0))
+        for pt, tri in ((a_2d[0], b_2d), (b_2d[0], a_2d)):
+            edges = tri[next_idx] - tri
+            rel = pt - tri
+            cross = edges[:, 0] * rel[:, 1] - edges[:, 1] * rel[:, 0]
+            if not ((cross < 0.0).any() and (cross > 0.0).any()):
+                return True
+        return False
+
+    # Non-coplanar triangles: project both plane-cut intervals onto the dominant axis of the intersection line
+    k_axis = int(np.argmax(np.abs(line_dir)))
+    intervals = np.empty((2, 2))
+    for i_side, (proj, dist) in enumerate(((a_rel[:, k_axis], s_a), (b_rel[:, k_axis], s_b))):
+        t_lo, t_hi = np.inf, -np.inf
+        for i in range(3):
+            if dist[i] == 0.0:
+                t_lo, t_hi = min(t_lo, proj[i]), max(t_hi, proj[i])
+            j = (i + 1) % 3
+            if dist[i] * dist[j] < 0.0:
+                t = proj[i] + (proj[j] - proj[i]) * (dist[i] / (dist[i] - dist[j]))
+                t_lo, t_hi = min(t_lo, t), max(t_hi, t)
+        intervals[i_side, 0], intervals[i_side, 1] = t_lo, t_hi
+    return intervals[0, 0] <= intervals[1, 1] and intervals[1, 0] <= intervals[0, 1]
+
+
+@nb.jit(nopython=True, cache=True)
+def check_bvh_intersection(bvh_a: TrisBVH, bvh_b: TrisBVH) -> bool:
+    """Return whether any triangle in the first bounding volume hierarchy intersects any triangle in the second."""
+    tris_a, leaves_tris_idx_a, nodes_children_idx_a, nodes_lower_a, nodes_upper_a = bvh_a
+    tris_b, leaves_tris_idx_b, nodes_children_idx_b, nodes_lower_b, nodes_upper_b = bvh_b
+    n_leaves_a, n_nodes_a = len(leaves_tris_idx_a), len(nodes_lower_a)
+    n_leaves_b, n_nodes_b = len(leaves_tris_idx_b), len(nodes_lower_b)
+    # Each descent replaces one pair by two pairs one level deeper, so stack depth is bounded by h_a + h_b + 2
+    max_depth = int(np.ceil(np.log2(n_leaves_a))) + int(np.ceil(np.log2(n_leaves_b))) + 2
+    nodes_stack_a = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_b = np.empty(max_depth, dtype=np.int64)
+    nodes_stack_a[0] = n_nodes_a - 1
+    nodes_stack_b[0] = n_nodes_b - 1
+    n_stack = 1
+
+    while n_stack > 0:
+        n_stack -= 1
+        i_n_a = nodes_stack_a[n_stack]
+        i_n_b = nodes_stack_b[n_stack]
+        if (nodes_upper_a[i_n_a] < nodes_lower_b[i_n_b]).any() or (nodes_upper_b[i_n_b] < nodes_lower_a[i_n_a]).any():
+            continue
+
+        is_internal_a = i_n_a >= n_leaves_a
+        is_internal_b = i_n_b >= n_leaves_b
+        if not is_internal_a and not is_internal_b:
+            for i_t_a in leaves_tris_idx_a[i_n_a]:
+                if i_t_a < 0:
+                    break
+                for i_t_b in leaves_tris_idx_b[i_n_b]:
+                    if i_t_b < 0:
+                        break
+                    if _tris_intersect(tris_a[i_t_a], tris_b[i_t_b]):
+                        return True
+            continue
+
+        is_split_a = is_internal_a
+        if is_internal_a and is_internal_b:
+            extent_a = (nodes_upper_a[i_n_a] - nodes_lower_a[i_n_a]).sum()
+            extent_b = (nodes_upper_b[i_n_b] - nodes_lower_b[i_n_b]).sum()
+            is_split_a = extent_a >= extent_b
+
+        if is_split_a:
+            nodes_stack_a[n_stack : n_stack + 2] = nodes_children_idx_a[i_n_a - n_leaves_a]
+            nodes_stack_b[n_stack : n_stack + 2] = i_n_b
+        else:
+            nodes_stack_a[n_stack : n_stack + 2] = i_n_a
+            nodes_stack_b[n_stack : n_stack + 2] = nodes_children_idx_b[i_n_b - n_leaves_b]
+        n_stack += 2
+
+    return False
 
 
 def get_convex_width(verts: np.ndarray, faces: np.ndarray) -> float:

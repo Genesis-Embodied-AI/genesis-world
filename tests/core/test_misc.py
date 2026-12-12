@@ -3,15 +3,20 @@
 import gc
 import itertools
 import os
+import weakref
 
 import numpy as np
 import pytest
 import torch
+
 import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
+from genesis.engine.interactive_scene import InteractiveScene
+from genesis.engine.solvers.rigid.collider.collider import kernel_detection
+from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
 
@@ -53,6 +58,7 @@ def test_scene_destroy_idempotent():
 
 @pytest.mark.required
 def test_rebuild_cache_persistence():
+    force_field = gs.force_fields.Constant()
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Mesh(
@@ -60,11 +66,15 @@ def test_rebuild_cache_persistence():
             scale=0.001,
         ),
     )
+    scene.add_force_field(force_field)
     scene.build()
+    scene.step()
     duck_verts = scene.entities[0].vgeoms[0].trimesh.vertices
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
 
-    # A rebuilt scene shares the data of the destroyed one while its release is disabled, and loads it anew otherwise.
-    # The destroyed scene sits in reference cycles, which only a garbage collection frees.
+    # A rebuilt scene shares the cached mesh data and already-materialized kernels while release is disabled, and loads
+    # meshes anew otherwise. The destroyed scene sits in reference cycles, which only a garbage collection frees.
     for is_release_disabled in (True, False):
         if is_release_disabled:
             disable_owned_cache_release()
@@ -77,8 +87,175 @@ def test_rebuild_cache_persistence():
                 scale=0.001,
             ),
         )
+        scene.add_force_field(force_field)
+        scene.build()
+        scene.step()
         enable_owned_cache_release()
         assert np.shares_memory(scene.entities[0].vgeoms[0].trimesh.vertices, duck_verts) == is_release_disabled
+        if is_release_disabled and gs.use_ndarray:
+            for kernel in kernels:
+                assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+
+    # Dropping a scene with a force field without calling destroy() must still release the cached container
+    scene_ref = weakref.ref(scene)
+    del scene
+    gc.collect()
+    assert scene_ref() is None
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("performance_mode", [False])
+def test_interactive_scene_rebuild(show_viewer, tol):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, 2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+        name="plane",
+    )
+    parent_a = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        name="parent_a",
+    )
+    child_a1 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        name="child_a1",
+    )
+    child_a1.attach(parent_a, parent_a.base_link.name)
+    child_a2 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.3, 0.8),
+        ),
+        name="child_a2",
+    )
+    child_a2.attach(parent_a, parent_a.base_link.name)
+    parent_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 1.0, 0.5),
+        ),
+        name="parent_b",
+    )
+    child_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 1.0, 0.8),
+        ),
+        name="child_b",
+    )
+    child_b.attach(parent_b, parent_b.base_link.name)
+    parent_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 2.0, 0.5),
+        ),
+        name="parent_c",
+    )
+    child_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 2.0, 0.8),
+        ),
+        name="child_c",
+    )
+    child_c.attach(parent_c, parent_c.base_link.name)
+    scene.build()
+    interactive_scene = InteractiveScene(scene)
+    scene.step()
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
+    interactive_scene.rebuild()
+    scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a1",
+        "child_a2",
+        "parent_b",
+        "child_b",
+        "parent_c",
+        "child_c",
+    ]
+
+    # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset
+    parent_a_rebuilt = scene.get_entity("parent_a")
+    child_a1_rebuilt = scene.get_entity("child_a1")
+    child_a2_rebuilt = scene.get_entity("child_a2")
+    rel_offset_a1 = child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    rel_offset_a2 = child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    parent_a_rebuilt.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_rebuilt.get_pos()[0] > 0.01
+    assert_allclose(child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a1, tol=tol)
+    assert_allclose(child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a2, tol=tol)
+
+    # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
+    # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+    interactive_scene.rebuild(
+        entities_kwargs={
+            "plane": {"spec": scene.get_entity("plane").spec},
+            "parent_a": {"spec": parent_a_rebuilt.spec},
+            "child_a2": {"spec": child_a2_rebuilt.spec},
+            "child_b": {"spec": scene.get_entity("child_b").spec},
+            "parent_c": {"spec": scene.get_entity("parent_c").spec},
+            "parent_copy": {
+                "morph": gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                    pos=(1.0, 0.0, 0.5),
+                ),
+            },
+        }
+    )
+    scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a2",
+        "child_b",
+        "parent_c",
+        "parent_copy",
+    ]
+    parent_a_kept = scene.get_entity("parent_a")
+    child_a2_kept = scene.get_entity("child_a2")
+    child_b_solo = scene.get_entity("child_b")
+    parent_c_solo = scene.get_entity("parent_c")
+    parent_copy = scene.get_entity("parent_copy")
+    assert child_b_solo.n_dofs == 6
+    assert parent_c_solo.n_dofs == 6
+    assert_allclose(parent_copy.get_pos(), (1.0, 0.0, 0.5), tol=tol)
+    rel_offset_kept = child_a2_kept.get_pos() - parent_a_kept.get_pos()
+    parent_a_kept.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_kept.get_pos()[0] > 0.01
+    assert_allclose(child_a2_kept.get_pos() - parent_a_kept.get_pos(), rel_offset_kept, tol=tol)
+    assert child_b_solo.get_pos()[2] < 0.8
+    assert parent_c_solo.get_pos()[2] < 0.5
+    assert parent_copy.get_pos()[2] < 0.5
 
 
 @pytest.mark.required
@@ -613,8 +790,8 @@ def test_per_solver_gravity():
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.5),
             radius=0.1,
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.MPM.Liquid(),
     )
@@ -723,8 +900,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -764,8 +941,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene_from_substeps.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -823,7 +1000,7 @@ def test_derived_substeps(show_viewer, tol):
             show_viewer=False,
         )
         scene.add_entity(gs.morphs.Sphere(pos=(0.0, 0.0, 1.0)))
-        scene.add_entity(gs.morphs.Box(pos=(1.0, 0.0, 1.0), size=(0.02, 0.02, 0.02)), gs.materials.PBD.Particle())
+        scene.add_entity(gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(1.0, 0.0, 1.0)), gs.materials.PBD.Particle())
         scene.build()
 
     # A rate is settled for the solvers the entities made active, and only for those: what an interval would imply for
@@ -879,8 +1056,8 @@ def test_warn_solver_numerical_stability(boxes_size, caplog):
     for i, size in enumerate(boxes_size):
         scene.add_entity(
             gs.morphs.Box(
-                pos=(float(i), 0.0, 0.5 * size),
                 size=(size, size, size),
+                pos=(float(i), 0.0, 0.5 * size),
             ),
         )
     with caplog.at_level("WARNING"):

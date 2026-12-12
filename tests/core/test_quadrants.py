@@ -14,6 +14,7 @@ import genesis as gs
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.constraint.solver import func_linear_to_lower_tri
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
+from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import qd_to_numpy, qd_to_torch
 
 from ..utils.assertions import assert_allclose
@@ -273,7 +274,8 @@ def change_scene(args: list[str]):
 
     _initialize_genesis(backend=args.backend)
 
-    kernel_primal = kernel_substep_dynamics._primal
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {}
     for i_build in range(2):
         scene = gs.Scene(
             rigid_options=gs.options.RigidOptions(
@@ -299,6 +301,8 @@ def change_scene(args: list[str]):
                 )
             )
         scene.build(n_envs=args.n_envs)
+        if i_build == 1:
+            enable_owned_cache_release()
 
         for _ in range(60):
             scene.step()
@@ -315,12 +319,19 @@ def change_scene(args: list[str]):
         assert_allclose(z, 0.2, atol=1e-3)
 
         if i_build == 0:
-            assert kernel_primal.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
-            assert kernel_primal.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
-            n_kernels = len(kernel_primal.materialized_kernels)
+            for kernel in kernels:
+                assert kernel.src_ll_cache_observations.cache_validated == args.expected_src_ll_cache_hit
+                assert kernel.src_ll_cache_observations.cache_loaded == args.expected_src_ll_cache_hit
+            kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+            disable_owned_cache_release()
 
-    # The same scene built again in the process reuses the kernels compiled for the first one
-    assert len(kernel_primal.materialized_kernels) == n_kernels
+        scene.destroy()
+        del scene
+        gc.collect()
+
+    # Rebuilding with owned-cache release disabled (as InteractiveScene does) keeps the in-process kernel cache hot
+    for kernel in kernels:
+        assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
 
     sys.exit(RET_SUCCESS)
 
@@ -336,7 +347,7 @@ def change_scene(args: list[str]):
         ("cpu", [(2, 0), (4, 4)]),
     ],
 )
-def test_ndarray_no_recompilation(
+def test_ndarray_kernel_cache(
     list_n_objs_n_envs: list[tuple[int, int]], test_backend: str, tmp_path: pathlib.Path
 ) -> None:
     # Iterate to make sure stuff is really being read from cache

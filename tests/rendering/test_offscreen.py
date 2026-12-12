@@ -58,15 +58,15 @@ def test_render_api(show_viewer, renderer_type, renderer):
         )
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.0),
             radius=1.0,
+            pos=(0.0, 0.0, 0.0),
             fixed=True,
         ),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(2.0, 0.0, 0.0),
             size=(0.5, 0.5, 0.5),
+            pos=(2.0, 0.0, 0.0),
         ),
     )
     camera = scene.add_camera(
@@ -432,8 +432,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
     box_black, box_white = (
         scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(box_x, 0.0, 0.3),
                 size=(0.4, 0.4, 0.4),
+                pos=(box_x, 0.0, 0.3),
                 fixed=True,
             ),
             surface=gs.surfaces.Rough(
@@ -602,8 +602,8 @@ def test_surface_metallic_roughness(glossy_quad_obj, show_viewer):
     boxes = [
         scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(box_x, 0.0, 0.0),
                 size=(1.0, 1.0, 0.05),
+                pos=(box_x, 0.0, 0.0),
                 fixed=True,
             ),
             surface=surface,
@@ -1475,15 +1475,15 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
         )
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, OBJ_OFFSET, 0.0),
             radius=SPHERE_RADIUS,
+            pos=(0.0, OBJ_OFFSET, 0.0),
             fixed=True,
         ),
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -OBJ_OFFSET, 0.0),
             size=(2.0 * BOX_HALFSIZE, 2.0 * BOX_HALFSIZE, 2.0 * BOX_HALFSIZE),
+            pos=(0.0, -OBJ_OFFSET, 0.0),
             fixed=True,
         )
     )
@@ -1649,8 +1649,8 @@ def test_context_isolation(renderer_type):
     )
     scene_a.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.3, 0.3, 0.3),
+            pos=(0.0, 0.0, 0.5),
         )
     )
     camera_a = scene_a.add_camera(
@@ -1669,8 +1669,8 @@ def test_context_isolation(renderer_type):
     )
     scene_b.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 5.0),
             size=(0.3, 0.3, 0.3),
+            pos=(0.0, 0.0, 5.0),
         )
     )
     camera_b = scene_b.add_camera(
@@ -1810,8 +1810,8 @@ def test_rod_cube_contact_arrows(renderer, png_snapshot, show_viewer):
     )
     scene.add_entity(
         gs.morphs.Cylinder(
-            height=0.4,
             radius=ROD_RADIUS,
+            height=0.4,
             pos=(0.0, -0.05, ROD_RADIUS - PENETRATION),
             euler=(0.0, 90.0, 0.0),
         ),
@@ -2167,8 +2167,8 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
     )
     scene.add_entity(
         gs.morphs.Box(
-            pos=(0.4, 0.3, 0.1),
             size=(0.2, 0.2, 0.2),
+            pos=(0.4, 0.3, 0.1),
             fixed=True,
         ),
         surface=gs.surfaces.Default(
@@ -2177,8 +2177,8 @@ def test_rasterizer_sensor_env_spacing_invariance(renderer, context_mode):
     )
     scene.add_entity(
         gs.morphs.Sphere(
-            pos=(-0.4, 0.2, 0.15),
             radius=0.15,
+            pos=(-0.4, 0.2, 0.15),
             fixed=True,
         ),
         surface=gs.surfaces.Default(
@@ -2292,8 +2292,8 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
     )
     scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
         ),
     )
     cam = scene.add_camera(
@@ -2477,8 +2477,8 @@ def test_transparent_surface_transmission_shadows(
     # misrasterize geometry straddling the edge of the view
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.35, -0.25, 0.1),
             size=(0.4, 0.4, 0.02),
+            pos=(0.35, -0.25, 0.1),
             fixed=True,
         ),
         surface=gs.surfaces.Rough(
@@ -2488,16 +2488,16 @@ def test_transparent_surface_transmission_shadows(
     # Same size and lined up along the axis the camera sits on, so that the nearer one covers the farther one
     red = scene.add_entity(
         gs.morphs.Mesh(
-            pos=(0.6, 0.0, 0.5),
             file=translucent_box_obj,
+            pos=(0.6, 0.0, 0.5),
             scale=0.5,
         ),
         surface=surfaces[0],
     )
     blue = scene.add_entity(
         gs.morphs.Mesh(
-            pos=(-0.6, 0.0, 0.5),
             file=translucent_box_obj,
+            pos=(-0.6, 0.0, 0.5),
             scale=0.5,
         ),
         surface=surfaces[1],
@@ -2505,8 +2505,8 @@ def test_transparent_surface_transmission_shadows(
     # An opaque box of the size of the red one, whose shadow is the darkest that the red one can cast
     occluder = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=PARKED,
             size=(0.2, 0.2, 0.2),
+            pos=PARKED,
         ),
         surface=gs.surfaces.Rough(
             color=(0.5, 0.5, 0.5),
@@ -2515,8 +2515,8 @@ def test_transparent_surface_transmission_shadows(
     # A glass box of the size of the red one
     glass = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=PARKED,
             size=(0.2, 0.2, 0.2),
+            pos=PARKED,
         ),
         surface=gs.surfaces.Glass(
             color=tuple(1.055 * GLASS_LINEAR ** (1.0 / 2.4) - 0.055),
@@ -2637,8 +2637,8 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     # straddling the edge of the view
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.5, 0.2, -0.01),
             size=(0.3, 0.3, 0.02),
+            pos=(-0.5, 0.2, -0.01),
             fixed=True,
         ),
         surface=gs.surfaces.Rough(
@@ -2648,16 +2648,16 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     # A sphere drawn as the scene looks, and a larger box drawn by the debug views, at the same place
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=PARKED,
             radius=0.1,
+            pos=PARKED,
             fixed=True,
             collision=False,
         ),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=PARKED,
             size=(0.6, 0.6, 0.6),
+            pos=PARKED,
             fixed=True,
             visualization=False,
         ),
@@ -2731,8 +2731,8 @@ def test_glass_tint(renderer, show_viewer):
     # a camera looking through it
     glass = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.6, 0.0, 0.5),
             size=(0.5, 0.5, 0.5),
+            pos=(0.6, 0.0, 0.5),
         ),
         surface=gs.surfaces.Glass(
             color=TINT,
@@ -2741,8 +2741,8 @@ def test_glass_tint(renderer, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.6, 1.5, 0.5),
             size=(0.4, 0.4, 0.4),
+            pos=(0.6, 1.5, 0.5),
         ),
         material=gs.materials.SPH.Liquid(
             sampler="regular",
@@ -2750,8 +2750,8 @@ def test_glass_tint(renderer, show_viewer):
     )
     veil = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.6, -1.5, 0.5),
             size=(0.5, 0.5, 0.5),
+            pos=(0.6, -1.5, 0.5),
         ),
         surface=gs.surfaces.BSDF(
             color=TINT,
@@ -2762,8 +2762,8 @@ def test_glass_tint(renderer, show_viewer):
     )
     board = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.6, 0.0, 0.5),
             size=(0.5, 0.5, 0.5),
+            pos=(-0.6, 0.0, 0.5),
         ),
         surface=gs.surfaces.Rough(
             color=(0.5, 0.5, 0.5),
@@ -2852,8 +2852,8 @@ def test_plane_reflection(roughness, renderer, show_viewer):
     # The camera sees the face of the box that looks back along the view direction mirrored by the floor
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 1.6, 1.4),
             size=(0.6, 0.6, 0.6),
+            pos=(0.0, 1.6, 1.4),
             fixed=True,
         ),
         surface=gs.surfaces.Default(
@@ -3046,8 +3046,8 @@ def test_fisheye_camera(renderer, show_viewer):
     spheres = [
         scene.add_entity(
             morph=gs.morphs.Sphere(
-                pos=sphere_pos,
                 radius=RADIUS,
+                pos=sphere_pos,
             ),
         )
         for sphere_pos in spheres_pos

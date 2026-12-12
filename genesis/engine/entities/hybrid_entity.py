@@ -72,6 +72,10 @@ class HybridEntityDescription(EntityDescription):
     part_soft_name: str
     muscle_groups: HybridMuscleGroupsDescription | None = None
 
+    @property
+    def owned_entities(self) -> tuple[str, ...]:
+        return (self.part_rigid_name, self.part_soft_name)
+
     @classmethod
     def resolve(cls, spec: "gs.entities.Hybrid", surface: Surface, add_part: Callable[..., Entity]) -> Self:
         """Add the rigid and the soft parts of an entity spec to the scene, and associate the soft part with the links.

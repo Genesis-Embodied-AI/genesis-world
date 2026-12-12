@@ -422,8 +422,8 @@ def test_contact_detection_jacobian():
     )
     sphere4 = scene.add_entity(
         gs.morphs.Sphere(
-            pos=(0.02, 2.01, 0.35),
             radius=0.3,
+            pos=(0.02, 2.01, 0.35),
         ),
     )
     scene.build()

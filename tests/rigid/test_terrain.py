@@ -79,8 +79,8 @@ def test_generation(is_named, geom_mode, show_viewer, tol):
     obj = scene.add_entity(
         morph=(
             gs.morphs.Box(
-                pos=(1.0, 1.0, 1.0),
                 size=(OBJ_SIZE,) * 3,
+                pos=(1.0, 1.0, 1.0),
             )
             if geom_mode == "primitive"
             else gs.morphs.MeshSet(
@@ -354,8 +354,8 @@ def test_mesh_to_heightfield(asset_tmp_path, show_viewer):
     )
     ball = scene.add_entity(
         gs.morphs.Sphere(
-            pos=(10, 15, 7),
             radius=1,
+            pos=(10, 15, 7),
         ),
     )
     scene.build()
@@ -513,8 +513,8 @@ def test_geoms_on_face_or_edge_rest(
         cylinder = scene.add_entity(
             morph=(
                 gs.morphs.Cylinder(
-                    height=CYLINDER_HEIGHT,
                     radius=CYLINDER_RADIUS,
+                    height=CYLINDER_HEIGHT,
                 )
                 if is_primitive
                 else gs.morphs.MeshSet(
@@ -531,8 +531,8 @@ def test_geoms_on_face_or_edge_rest(
         lying_cylinder = scene.add_entity(
             morph=(
                 gs.morphs.Cylinder(
-                    height=4.0 * CYLINDER_HEIGHT,
                     radius=0.5 * CYLINDER_RADIUS,
+                    height=4.0 * CYLINDER_HEIGHT,
                 )
                 if is_primitive
                 else gs.morphs.MeshSet(
@@ -550,8 +550,8 @@ def test_geoms_on_face_or_edge_rest(
             standing_cylinder = scene.add_entity(
                 morph=(
                     gs.morphs.Cylinder(
-                        height=4.0 * CYLINDER_HEIGHT,
                         radius=0.5 * CYLINDER_RADIUS,
+                        height=4.0 * CYLINDER_HEIGHT,
                     )
                     if is_primitive
                     else gs.morphs.MeshSet(
@@ -953,8 +953,8 @@ def test_cylinder_trough_rest(geom_mode, terrain_mode, show_viewer):
     cylinder = scene.add_entity(
         morph=(
             gs.morphs.Cylinder(
-                height=CYLINDER_LENGTH,
                 radius=CYLINDER_RADIUS,
+                height=CYLINDER_LENGTH,
             )
             if geom_mode == "primitive"
             else gs.morphs.MeshSet(
@@ -1059,8 +1059,8 @@ def test_contact_patch_quality(horizontal_scale, geom_mode, show_viewer):
                     )
                     if i_shape == 0
                     else gs.morphs.Cylinder(
-                        height=CYLINDER_HEIGHT,
                         radius=CYLINDER_RADIUS,
+                        height=CYLINDER_HEIGHT,
                         pos=pos,
                     )
                 )

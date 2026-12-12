@@ -408,7 +408,7 @@ def test_state_getters_grad(grad_free_with_hinge_ball_slide, precision, show_vie
 
 @pytest.mark.required
 def test_non_differentiable_solver_rejection():
-    box = gs.morphs.Box(pos=(0.0, 0.0, 0.5), size=(0.1, 0.1, 0.1))
+    box = gs.morphs.Box(size=(0.1, 0.1, 0.1), pos=(0.0, 0.0, 0.5))
     for materials, options, component_name in (
         ((gs.materials.PBD.Liquid(),), {}, "PBDSolver"),
         ((gs.materials.SPH.Liquid(),), {}, "SPHSolver"),

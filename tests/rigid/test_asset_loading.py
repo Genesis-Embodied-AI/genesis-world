@@ -134,10 +134,10 @@ def test_urdf_parsing(show_viewer, tol):
         entity = scene.add_entity(
             morph=gs.morphs.URDF(
                 file=f"{asset_path}/microwave/microwave.urdf",
-                fixed=fixed,
-                merge_fixed_links=merge_fixed_links,
                 pos=(0.0, (i - 1.5) * POS_OFFSET, 0.0),
                 quat=tuple(WOLRD_QUAT / np.linalg.norm(WOLRD_QUAT)),
+                merge_fixed_links=merge_fixed_links,
+                fixed=fixed,
             ),
         )
         entities[(fixed, merge_fixed_links)] = entity
@@ -272,8 +272,8 @@ def test_parsing_inertia_defaults(
         morph=gs.morphs.URDF(
             file=degenerate_inertials,
             pos=(0.0, -4.0, 0.1),
-            fixed=True,
             merge_fixed_links=False,
+            fixed=True,
         ),
     )
     # The same asset welded and then attached to a moving link, so that the links the world carried resolve at attach.
@@ -287,9 +287,9 @@ def test_parsing_inertia_defaults(
         morph=gs.morphs.URDF(
             file=degenerate_inertials,
             pos=(0.0, -8.0, 1.3),
+            merge_fixed_links=False,
             fixed=True,
             batch_fixed_verts=True,
-            merge_fixed_links=False,
         ),
     )
     entity_mounted.attach(carrier_welded, parent_link_name=carrier_welded.base_link.name, pos=(0.0, 0.0, 0.2))
@@ -576,9 +576,9 @@ def test_urdf_parsing_merge_fixed_links(urdf_path, fixed, show_viewer, tol):
             file=os.path.join(asset_path, urdf_path),
             pos=POS,
             euler=EULER,
+            merge_fixed_links=False,
             fixed=fixed,
             recompute_inertia=True,
-            merge_fixed_links=False,
         ),
         surface=gs.surfaces.Default(
             color=(1, 0, 0, 0.5),
@@ -589,9 +589,9 @@ def test_urdf_parsing_merge_fixed_links(urdf_path, fixed, show_viewer, tol):
             file=os.path.join(asset_path, urdf_path),
             pos=POS,
             euler=EULER,
+            merge_fixed_links=True,
             fixed=fixed,
             recompute_inertia=True,
-            merge_fixed_links=True,
         ),
         surface=gs.surfaces.Default(
             color=(0, 1, 0, 0.5),
@@ -857,8 +857,8 @@ def test_xacro_loading(xacro_robot, show_viewer, tol):
     # Load with default args (mass=1.0, length=0.4)
     morph = gs.morphs.URDF(
         file=xacro_robot,
-        fixed=True,
         merge_fixed_links=False,
+        fixed=True,
     )
 
     entity = scene.add_entity(morph)
@@ -867,8 +867,8 @@ def test_xacro_loading(xacro_robot, show_viewer, tol):
     heavy = scene.add_entity(
         gs.morphs.URDF(
             file=xacro_robot,
-            fixed=True,
             merge_fixed_links=False,
+            fixed=True,
             xacro_args={"link_mass": "5.0"},
         ),
     )
@@ -1432,18 +1432,18 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     )
     entity_aligned = scene.add_entity(
         morph=gs.morphs.URDF(
+            file=aligned_link_frame_urdfs[1],
             pos=(0.0, 0.0, 0.5),
             offset_euler=OFFSET_EULER,
-            file=aligned_link_frame_urdfs[1],
             align=True,
             merge_fixed_links=False,
         ),
     )
     entity_unaligned = scene.add_entity(
         morph=gs.morphs.URDF(
+            file=aligned_link_frame_urdfs[1],
             pos=(1.0, 0.0, 0.5),
             offset_euler=OFFSET_EULER,
-            file=aligned_link_frame_urdfs[1],
             align=False,
             merge_fixed_links=False,
         ),
@@ -1451,9 +1451,9 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     entity_heterogeneous_aligned = scene.add_entity(
         morph=tuple(
             gs.morphs.URDF(
+                file=file,
                 pos=(2.0, 0.0, 0.5),
                 offset_euler=OFFSET_EULER,
-                file=file,
                 align=True,
                 merge_fixed_links=False,
             )
@@ -1464,9 +1464,9 @@ def test_align_preserve_link_local_frames(aligned_link_frame_urdfs, show_viewer,
     entity_heterogeneous_unaligned = scene.add_entity(
         morph=tuple(
             gs.morphs.URDF(
+                file=file,
                 pos=(3.0, 0.0, 0.5),
                 offset_euler=OFFSET_EULER,
-                file=file,
                 align=False,
                 merge_fixed_links=False,
             )
@@ -2076,8 +2076,8 @@ def test_merge_entities(is_fixed, merge_fixed_links, show_viewer, tol, monkeypat
         gs.morphs.URDF(
             file="urdf/panda_bullet/hand.urdf",
             euler=EULER_OFFSET,
-            fixed=is_fixed,
             merge_fixed_links=merge_fixed_links,
+            fixed=is_fixed,
             batch_fixed_verts=is_fixed,
         ),
     )

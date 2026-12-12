@@ -701,16 +701,16 @@ def test_set_root_pose(batch_fixed_verts, relative, show_viewer, tol):
     )
     plain_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(2.0, 0.0, 0.2),
             size=(0.04, 0.04, 0.04),
+            pos=(2.0, 0.0, 0.2),
         ),
     )
     POSED_BOX_POS = (2.0, 0.5, 0.3)
     POSED_BOX_OFFSET_EULER = (0.0, 0.0, 45.0)
     posed_box = scene.add_entity(
         gs.morphs.Box(
-            pos=POSED_BOX_POS,
             size=(0.04, 0.04, 0.04),
+            pos=POSED_BOX_POS,
             offset_pos=(0.0, 0.0, 0.5),
             offset_euler=POSED_BOX_OFFSET_EULER,
         ),
@@ -1183,8 +1183,8 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     )
     cylinder = scene.add_entity(
         gs.morphs.Cylinder(
-            height=0.8,
             radius=0.06,
+            height=0.8,
             pos=(1.0, 0, 0.5),
         ),
     )

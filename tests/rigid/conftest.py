@@ -1572,3 +1572,47 @@ def stiff_contact_chain():
             )
         parent = body
     return mjcf
+
+
+@pytest.fixture(scope="session")
+def neutral_self_collision_cases(asset_tmp_path):
+    outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
+    inner_mesh = trimesh.creation.box(extents=(0.24, 0.24, 0.24))
+    inner_mesh.invert()
+    hollow_path = asset_tmp_path / "neutral_hollow.obj"
+    trimesh.util.concatenate([outer_mesh, inner_mesh]).export(hollow_path)
+
+    multi_path = asset_tmp_path / "neutral_multi.obj"
+    shell_a = trimesh.creation.box(extents=(0.06, 0.06, 0.06))
+    shell_b = trimesh.creation.box(extents=(0.06, 0.06, 0.06)).apply_translation([0.5, 0.0, 0.0])
+    trimesh.util.concatenate([shell_a, shell_b]).export(multi_path)
+
+    mjcf = ET.Element("mujoco", model="neutral_self_collision_cases")
+    asset = ET.SubElement(mjcf, "asset")
+    ET.SubElement(asset, "mesh", name="hollow", file=str(hollow_path))
+    ET.SubElement(asset, "mesh", name="multi", file=str(multi_path))
+    worldbody = ET.SubElement(mjcf, "worldbody")
+
+    cases = (
+        ("hollow", "2.0 0 0.5", {"type": "mesh", "mesh": "hollow"}, "0 0 1", {"type": "sphere", "size": "0.05"}),
+        ("solid", "3.5 0 0.5", {"type": "box", "size": "0.2 0.2 0.2"}, "0 0 1", {"type": "sphere", "size": "0.05"}),
+        ("enclosing", "5.0 0 0.5", {"type": "box", "size": "0.2 0.2 0.2"}, "0 0 1", {"type": "mesh", "mesh": "multi"}),
+        (
+            "grazing",
+            "6.5 0 0.5",
+            {"type": "box", "size": "0.2 0.2 0.2"},
+            "0.25 0 1",
+            {"type": "box", "size": "0.05 0.05 0.05"},
+        ),
+    )
+    for prefix, base_pos, base_geom, mid_pos, tip_geom in cases:
+        body_base = ET.SubElement(worldbody, "body", name=f"{prefix}_box", pos=base_pos)
+        ET.SubElement(body_base, "geom", **base_geom)
+        body_mid = ET.SubElement(body_base, "body", name=f"{prefix}_mid", pos=mid_pos)
+        ET.SubElement(body_mid, "joint", name=f"{prefix}_j1", type="hinge", axis="0 0 1")
+        ET.SubElement(body_mid, "geom", type="sphere", size="0.01")
+        body_tip = ET.SubElement(body_mid, "body", name=f"{prefix}_tip", pos="0 0 -1")
+        ET.SubElement(body_tip, "joint", name=f"{prefix}_j2", type="slide", axis="1 0 0")
+        ET.SubElement(body_tip, "geom", **tip_geom)
+
+    return mjcf

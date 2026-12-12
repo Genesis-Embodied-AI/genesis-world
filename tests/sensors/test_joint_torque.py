@@ -159,8 +159,8 @@ def test_joint_torque_with_contact(joint_torque_contact_pendulum, show_viewer, t
     # Box face at x=0.75; the mass (sphere r=0.05) at theta=pi/4 sits at x=0.707, so contact is active from step 1.
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.85, 0.0, -0.70),
             size=(0.2, 0.5, 0.2),
+            pos=(0.85, 0.0, -0.70),
             fixed=True,
         ),
     )

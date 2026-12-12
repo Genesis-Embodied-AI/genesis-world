@@ -178,8 +178,8 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
         i, j, k = n // N_SIDE**2, (n // N_SIDE) % N_SIDE, n % N_SIDE
         scene.add_entity(
             gs.morphs.Box(
-                pos=(i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5),
                 size=(1.0, 1.0, 1.0),
+                pos=(i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5),
             ),
             surface=gs.surfaces.Default(
                 color=(*np.random.rand(3), 0.7),

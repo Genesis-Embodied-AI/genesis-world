@@ -99,8 +99,8 @@ def test_default_plugin(n_envs, tmp_path):
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.2),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.2),
             euler=(30, 40, 0),
         )
     )
@@ -505,8 +505,8 @@ def test_mouse_interaction_plugin(
     box = scene.add_entity(
         spec=gs.entities.Rigid(
             morph=gs.morphs.Box(
-                pos=(0.0, 0.0, BOX_LENGTH / 2),
                 size=(BOX_LENGTH, BOX_LENGTH, BOX_LENGTH),
+                pos=(0.0, 0.0, BOX_LENGTH / 2),
             ),
             material=gs.materials.Rigid(
                 rho=MASS / (BOX_LENGTH**3),
@@ -548,8 +548,8 @@ def test_mouse_interaction_plugin(
     # One lane stacks a collision-only box under a visual-only one, so the two cast modes land on different entities.
     decoy = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, STACK_LANE_Y, DECOY_Z),
             size=(DECOY_SIZE,) * 3,
+            pos=(0.0, STACK_LANE_Y, DECOY_Z),
             fixed=True,
             visualization=False,
         ),
@@ -557,8 +557,8 @@ def test_mouse_interaction_plugin(
     target = scene.add_entity(
         spec=gs.entities.Rigid(
             morph=gs.morphs.Box(
-                pos=(0.0, STACK_LANE_Y, TARGET_Z),
                 size=(TARGET_SIZE,) * 3,
+                pos=(0.0, STACK_LANE_Y, TARGET_Z),
                 fixed=True,
                 collision=False,
             ),
@@ -569,8 +569,8 @@ def test_mouse_interaction_plugin(
     kinematic = scene.add_entity(
         spec=gs.entities.Kinematic(
             morph=gs.morphs.Box(
-                pos=(0.0, KINEMATIC_LANE_Y, BOX_LENGTH / 2),
                 size=(BOX_LENGTH,) * 3,
+                pos=(0.0, KINEMATIC_LANE_Y, BOX_LENGTH / 2),
             ),
             material=gs.materials.Kinematic(),
             use_visual_raycasting=True,
@@ -579,8 +579,8 @@ def test_mouse_interaction_plugin(
     # Without the opt-in, an entity stays unpickable.
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, OPTOUT_LANE_Y, TARGET_Z),
             size=(TARGET_SIZE,) * 3,
+            pos=(0.0, OPTOUT_LANE_Y, TARGET_Z),
             fixed=True,
             collision=False,
         ),
@@ -590,9 +590,9 @@ def test_mouse_interaction_plugin(
     # and high enough that the ones coming from below still start above the ground.
     edge_target = scene.add_entity(
         morph=gs.morphs.Sphere(
+            radius=EDGE_RADIUS,
             pos=(0.0, EDGE_LANE_Y, EDGE_RADIUS + 2.0 * EDGE_PROBE_RANGE),
             quat=(0.5, 0.5, 0.5, 0.5),
-            radius=EDGE_RADIUS,
             fixed=True,
         ),
     )
@@ -954,8 +954,8 @@ def test_add_camera_consistency(add_box, renderer, show_viewer):
     if add_box:
         scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(0.1, 0.1, 0.1),
                 size=(0.1, 0.1, 0.1),
+                pos=(0.1, 0.1, 0.1),
                 fixed=True,
             ),
         )
@@ -1053,8 +1053,8 @@ def test_camera_viewer_resolution_independence(renderer):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.0),
             size=(2.0 * box_halfsize, 2.0 * box_halfsize, 2.0 * box_halfsize),
+            pos=(0.0, 0.0, 0.0),
             fixed=True,
         ),
     )

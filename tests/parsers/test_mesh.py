@@ -949,8 +949,8 @@ def test_surface_reconstruction(recon_backend, show_viewer):
             scene.add_entity(
                 material=material,
                 morph=gs.morphs.Box(
-                    pos=(0.0, pos_y, 0.2),
                     size=(0.25, 0.25, 0.4),
+                    pos=(0.0, pos_y, 0.2),
                 ),
                 surface=gs.surfaces.Default(
                     color=(0.2, 0.6, 1.0, 1.0),

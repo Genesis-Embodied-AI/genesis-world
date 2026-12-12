@@ -543,14 +543,14 @@ def test_external_forces_arrows(renderer, png_snapshot, show_viewer):
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            pos=(-0.15, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
+            pos=(-0.15, 0.0, 0.0),
         ),
     )
     box_torque = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.15, 0.0, 0.0),
             size=(0.1, 0.1, 0.1),
+            pos=(0.15, 0.0, 0.0),
         ),
     )
     cam = scene.add_camera(
@@ -612,8 +612,8 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.35, 0.0, 0.10),
             radius=0.10,
+            pos=(-0.35, 0.0, 0.10),
         ),
         material=gs.materials.Rigid(
             friction=0.1,
@@ -624,8 +624,8 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
     )
     box_imu = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.35, 0.0, 0.40),
             size=(0.14, 0.14, 0.14),
+            pos=(0.35, 0.0, 0.40),
         ),
     )
     box_imu.add_sensor(
@@ -750,8 +750,8 @@ def test_muscle_groups_colors(renderer):
     )
     muscle = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.15),
         ),
         material=gs.materials.MPM.Muscle(
             sampler="regular",

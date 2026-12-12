@@ -13,12 +13,13 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 import numpy as np
 import torch
 
-import trimesh
+import igl
 
 import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
+import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
@@ -76,10 +77,6 @@ class _ContactsCache(NamedTuple):
     keys: tuple[str, ...]
     arrays: tuple[qd.Tensor, ...]
     cache: TrackedCache
-
-
-NEUTRAL_COLLISION_RES_ABS = 0.01
-NEUTRAL_COLLISION_RES_REL = 0.05
 
 
 class Collider:
@@ -588,30 +585,32 @@ class Collider:
         needs_self_check = self._solver._enable_self_collision and np.any(valid & same_root)
         needs_neutral_check = needs_self_check and not self._solver._enable_neutral_collision
 
-        # Lazily compute geom vertices only for geoms that need neutral overlap checks
-        geoms_verts: dict[int, np.ndarray] = {}
-        # Voxel grid and filled-voxel centers of a geom, built the first time it enters a pair with overlapping bounds
-        # and shared by every other pair it enters, since voxelization dominates this check and a link usually overlaps
-        # several others in the neutral configuration
-        geoms_voxels: dict[int, tuple[trimesh.voxel.VoxelGrid, np.ndarray]] = {}
+        # Per-geom world mesh data for neutral self-collision checks, with angle-weighted normal-inflated meshes,
+        # triangle BVHs, and connected-shell representative vertices computed lazily for AABB-overlapping pairs.
+        geoms_world_verts: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, float]] = {}
+        geoms_inflated_meshes: dict[int, tuple[np.ndarray, np.ndarray, mu.TrisBVH]] = {}
+        geoms_shells_verts: dict[int, np.ndarray] = {}
         if needs_neutral_check:
             self_root_indices = np.where(valid & same_root)[0]
             self_root_geom_idxs = np.unique(np.concatenate([row[self_root_indices], col[self_root_indices]]))
-            # Compute vertices only for geoms involved in self-collision pairs, shrunk by 0.1% to avoid false positive
-            # when detecting self-collision. The pose of a heterogeneous geom is only meaningful in the environments
-            # carrying its variant. The pair filter above leaves only variants that some environment carries, and every
-            # same-root pair left belongs to a single variant of one entity, so the first environment carrying a geom
-            # carries the other geom of its pair as well.
+            # The pose of a heterogeneous geom is only meaningful in the environments carrying its variant. The pair
+            # filter above leaves only variants that some environment carries, and every same-root pair left belongs to
+            # a single variant of one entity, so the first environment carrying a geom carries its partner as well.
             _, _, geoms_pos, geoms_quat, _, _ = compute_forward_kinematics(
                 self._solver.entities, n_envs=self._solver.n_envs_
             )
             for i_g in self_root_geom_idxs:
                 geom = geoms[i_g]
+                if len(geom.init_faces) == 0:
+                    continue
                 i_b = geom.active_envs_idx[0] if geom.active_envs_idx is not None else 0
-                verts = gu.transform_by_trans_quat(geom.init_verts, geoms_pos[i_b, i_g], geoms_quat[i_b, i_g])
-                centroid = verts.mean(axis=0, keepdims=True)
-                verts = centroid + (1.0 - 1e-3) * (verts - centroid)
-                geoms_verts[i_g] = verts
+                verts = np.ascontiguousarray(
+                    gu.transform_by_trans_quat(geom.init_verts, geoms_pos[i_b, i_g], geoms_quat[i_b, i_g]),
+                    dtype=np.float64,
+                )
+                verts_min, verts_max = verts.min(axis=0), verts.max(axis=0)
+                inflation = min(1e-4, 1e-3 * (verts_max - verts_min).max())
+                geoms_world_verts[i_g] = (verts, verts_min - inflation, verts_max + inflation, inflation)
 
         if needs_self_check:
             self_root_indices = np.where(valid & same_root)[0]
@@ -638,24 +637,67 @@ class Collider:
 
                 # active in neutral configuration (qpos0)
                 if needs_neutral_check:
-                    verts_a = geoms_verts[i_ga]
-                    mesh_a = trimesh.Trimesh(vertices=verts_a, faces=geoms[i_ga].init_faces, process=False)
-                    verts_b = geoms_verts[i_gb]
-                    mesh_b = trimesh.Trimesh(vertices=verts_b, faces=geoms[i_gb].init_faces, process=False)
-                    bounds_a, bounds_b = mesh_a.bounds, mesh_b.bounds
-                    if not ((bounds_a[1] < bounds_b[0]).any() or (bounds_b[1] < bounds_a[0]).any()):
-                        for i_g, mesh in ((i_ga, mesh_a), (i_gb, mesh_b)):
-                            if i_g not in geoms_voxels:
-                                voxels = mesh.voxelized(
-                                    pitch=min(NEUTRAL_COLLISION_RES_ABS, NEUTRAL_COLLISION_RES_REL * max(mesh.extents))
-                                )
-                                geoms_voxels[i_g] = (voxels, voxels.indices_to_points(np.argwhere(voxels.matrix)))
-                        voxels_a, coords_a = geoms_voxels[i_ga]
-                        voxels_b, coords_b = geoms_voxels[i_gb]
-                        if voxels_a.is_filled(coords_b).any() or voxels_b.is_filled(coords_a).any():
-                            self_colliding_pairs.append((i_ga, i_gb))
-                            valid[idx] = False
-                            continue
+                    if i_ga not in geoms_world_verts or i_gb not in geoms_world_verts:
+                        continue
+                    _, aabb_min_a, aabb_max_a, _ = geoms_world_verts[i_ga]
+                    _, aabb_min_b, aabb_max_b, _ = geoms_world_verts[i_gb]
+                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
+                        continue
+                    # Inflate vertices slightly outward along angle-weighted outward normals to catch grazing or
+                    # near-touching neutral pairs while handling cavities and multi-volume shells cleanly.
+                    for i_g in (i_ga, i_gb):
+                        if i_g not in geoms_inflated_meshes:
+                            verts, _, _, inflation = geoms_world_verts[i_g]
+                            faces = np.ascontiguousarray(geoms[i_g].init_faces, dtype=np.int64)
+                            normals = igl.per_vertex_normals(verts, faces, igl.PER_VERTEX_NORMALS_WEIGHTING_TYPE_ANGLE)
+                            verts_inflated = verts + inflation * normals
+                            geoms_inflated_meshes[i_g] = (
+                                verts_inflated,
+                                faces,
+                                mu.build_tris_bvh(verts_inflated[faces]),
+                            )
+                    _, _, bvh_a = geoms_inflated_meshes[i_ga]
+                    _, _, bvh_b = geoms_inflated_meshes[i_gb]
+                    aabb_min_a, aabb_max_a = bvh_a.nodes_lower[-1], bvh_a.nodes_upper[-1]
+                    aabb_min_b, aabb_max_b = bvh_b.nodes_lower[-1], bvh_b.nodes_upper[-1]
+                    if (aabb_max_a < aabb_min_b).any() or (aabb_max_b < aabb_min_a).any():
+                        continue
+                    # Dual-BVH triangle-triangle intersection, followed by an exact winding-number check on one vertex
+                    # per connected shell in each direction for disjoint containment. Assumes closed, watertight,
+                    # manifold meshes (including multi-volume and hollow ones with inward-oriented cavities).
+                    is_overlapping = mu.check_bvh_intersection(bvh_a, bvh_b)
+                    if not is_overlapping:
+                        for i_g_src, i_g_dst in ((i_ga, i_gb), (i_gb, i_ga)):
+                            if geoms[i_g_dst].type in (gs.GEOM_TYPE.PLANE, gs.GEOM_TYPE.TERRAIN):
+                                continue
+                            verts_src, faces_src, bvh_src = geoms_inflated_meshes[i_g_src]
+                            verts_dst, faces_dst, bvh_dst = geoms_inflated_meshes[i_g_dst]
+                            aabb_min_dst, aabb_max_dst = bvh_dst.nodes_lower[-1], bvh_dst.nodes_upper[-1]
+                            if i_g_src not in geoms_shells_verts:
+                                n_shells, faces_shell_idx = igl.facet_components(faces_src)
+                                if n_shells == 1:
+                                    i_v = faces_src[0, 0]
+                                    geoms_shells_verts[i_g_src] = verts_src[i_v : i_v + 1]
+                                else:
+                                    _, shells_face_idx = np.unique(faces_shell_idx, return_index=True)
+                                    geoms_shells_verts[i_g_src] = verts_src[faces_src[shells_face_idx, 0]]
+                            shells_verts = geoms_shells_verts[i_g_src]
+                            if len(shells_verts) == 1:
+                                aabb_min_src, aabb_max_src = bvh_src.nodes_lower[-1], bvh_src.nodes_upper[-1]
+                                if not ((aabb_min_src >= aabb_min_dst).all() and (aabb_max_src <= aabb_max_dst).all()):
+                                    continue
+                            else:
+                                inside_mask = (shells_verts >= aabb_min_dst) & (shells_verts <= aabb_max_dst)
+                                shells_verts = shells_verts[inside_mask.all(axis=1)]
+                                if len(shells_verts) == 0:
+                                    continue
+                            if (np.abs(igl.winding_number(verts_dst, faces_dst, shells_verts)) > 0.5).any():
+                                is_overlapping = True
+                                break
+                    if is_overlapping:
+                        self_colliding_pairs.append((i_ga, i_gb))
+                        valid[idx] = False
+                        continue
 
         # Emit warning for self-collision pairs
         if self_colliding_pairs:

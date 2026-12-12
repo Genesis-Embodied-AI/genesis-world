@@ -28,6 +28,16 @@ class EntityDescription:
     spec: gs.entities.Spec
     surface: Surface
 
+    @property
+    def coupled_entities(self) -> tuple[str, ...]:
+        """Names of entities added before this one whose resolved description is coupled with it."""
+        return ()
+
+    @property
+    def owned_entities(self) -> tuple[str, ...]:
+        """Names of part entities created by resolving this description."""
+        return ()
+
 
 class Entity(BuildableMixin, RBC):
     """

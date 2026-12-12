@@ -46,8 +46,8 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
     # Lands on the plane within the first steps, so contacts and their warm start are part of the state
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.15),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.15),
         ),
     )
     # Articulated, driven, and tied by an equality, so joints, control targets and constraints are all part of it
@@ -69,9 +69,9 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
     # after another scene in the same process, so a gradient scene holds a rigid box there.
     scene.add_entity(
         morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
             pos=(0.0, -0.6, 0.5),
             quat=(1.0, 0.0, 0.0, 1.0),
-            size=(0.1, 0.1, 0.1),
         ),
         material=gs.materials.Rigid() if requires_grad else gs.materials.Kinematic(),
     )
@@ -98,8 +98,8 @@ def test_export_and_load(
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.Rigid(
             friction=0.7,
@@ -112,8 +112,8 @@ def test_export_and_load(
     )
     payload = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.9),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.9),
             fixed=True,
             batch_fixed_verts=True,
         ),
@@ -196,12 +196,12 @@ def test_export_and_load(
     heterogeneous = scene.add_entity(
         morph=(
             gs.morphs.Box(
-                pos=(30.0, 30.0, 1.0),
                 size=(0.2, 0.2, 0.2),
+                pos=(30.0, 30.0, 1.0),
             ),
             gs.morphs.Box(
-                pos=(30.0, 30.0, 1.0),
                 size=(0.3, 0.1, 0.2),
+                pos=(30.0, 30.0, 1.0),
             ),
         ),
     )
@@ -225,16 +225,16 @@ def test_export_and_load(
     # An entity attached to another is simulated as one tree with it, so a restored scene must hold the pair
     holder = scene.add_entity(
         morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
             pos=(50.0, 50.0, 1.0),
             quat=(1.0, 0.0, 0.0, 1.0),
             fixed=True,
-            size=(0.2, 0.2, 0.2),
         ),
     )
     mounted = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(50.0, 50.0, 1.3),
             size=(0.1, 0.1, 0.1),
+            pos=(50.0, 50.0, 1.3),
         ),
     )
     mounted.attach(
@@ -283,8 +283,8 @@ def test_export_and_load(
     # dynamic texture showing the textures of the asset.
     gltf_camera = scene.add_entity(
         morph=gs.morphs.Mesh(
-            pos=(90.0, 90.0, 1.0),
             file="meshes/camera/camera.glb",
+            pos=(90.0, 90.0, 1.0),
             file_meshes_are_zup=True,
         ),
         surface=gs.surfaces.Default(
@@ -489,8 +489,8 @@ def test_export_and_load(
     # A random sampler draws other particles at every resolution, so only the particles of the file reproduce them
     mpm_cube = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.5, -0.5, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(-0.5, -0.5, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             sampler="random",
@@ -498,15 +498,15 @@ def test_export_and_load(
     )
     sph_liquid = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.5, 0.5, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(-0.5, 0.5, 0.2),
         ),
         material=gs.materials.SPH.Liquid(),
     )
     pbd_liquid = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, -0.5, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(0.5, -0.5, 0.2),
         ),
         material=gs.materials.PBD.Liquid(),
     )
@@ -520,15 +520,15 @@ def test_export_and_load(
     )
     pbd_elastic = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.5, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.5, 0.2),
         ),
         material=gs.materials.PBD.Elastic(),
     )
     fem_spec = gs.entities.FEM(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, -0.5, 0.2),
         ),
         material=gs.materials.FEM.Elastic(),
     )
@@ -732,8 +732,8 @@ def test_load_damaged_file_rejection(checkpoint_scene, tmp_path):
     ):
         deformable_scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(0.3 * i_e, 0.0, 0.2),
                 size=(0.1, 0.1, 0.1),
+                pos=(0.3 * i_e, 0.0, 0.2),
             ),
             material=material,
         )
@@ -1133,15 +1133,15 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     )
     mpm_cube = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.3, 0.0, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(-0.3, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Elastic(),
     )
     fem_cube = deformable_scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.3, 0.0, 0.2),
             size=(0.1, 0.1, 0.1),
+            pos=(0.3, 0.0, 0.2),
         ),
         material=gs.materials.FEM.Elastic(),
     )
