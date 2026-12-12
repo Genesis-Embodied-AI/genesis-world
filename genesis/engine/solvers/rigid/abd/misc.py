@@ -59,7 +59,6 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
                     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                     if dyn_info.links.dof_start[I_l] <= i_d < dyn_info.links.dof_end[I_l]:
                         i_l_joint = i_l
-                        break
             if qd.static(i_side == 0):
                 i_l1 = i_l_joint
             else:
