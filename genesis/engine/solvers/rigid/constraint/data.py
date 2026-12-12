@@ -235,4 +235,6 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     noslip_rows_color: qd.Tensor = field(int, shape=(ROWS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_islands_n_colors: qd.Tensor = field(int, shape=(TREES, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
     noslip_blocks_n_colors: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=(COOPERATIVE, NOSLIP_COOPERATIVE))
+    # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
+    has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
     island: IslandState

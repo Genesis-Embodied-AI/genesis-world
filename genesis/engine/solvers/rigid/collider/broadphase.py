@@ -97,7 +97,7 @@ def func_collision_clear(
     # count, as in func_narrowphase_contact_0, the first split clearing the contacts of the env
     n_splits = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
     qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_b, i_split in qd.ndrange(B, n_splits):
+    for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.links_aabb_min))):
         if i_split == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
             collider_state.n_broad_link_pairs[i_b] = 0
@@ -286,42 +286,62 @@ def func_broad_phase_geoms(
     rigid_info: RigidInfo,
     collider_info: ColliderInfo,
     rigid_config: qd.template(),
+    collider_config: qd.template(),
     errno: qd.Tensor,
 ):
-    """Find the geom pairs whose boxes overlap under the broad link pairs of every environment.
+    """Find the geom pairs whose boxes overlap under the candidate link pairs of every environment.
 
-    Each geom of the outer link of a broad link pair, the link holding the most geoms, is tested against the box of the
-    inner link first, then against each geom of the inner link, so the work spreads over the geoms of the larger link.
+    Splits the active candidate link pairs of each environment across parallel workers on GPU to saturate the device at
+    any batch size, and splits the outer link geoms as well when few link pairs are valid at small batch sizes.
     """
+    B = collider_state.n_contacts.shape[0]
+    max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
+    n_splits = qd.max(qd.min((8 * collider_config.n_gpu_cores + B - 1) // B, max_broad_pairs), 1)
     qd.loop_config(name="traverse_link_pairs_geoms", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_g, i_b in qd.ndrange(*dyn_state.geoms.aabb_min.shape, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
-        i_l = dyn_info.geoms.link_idx[i_g]
-        for i_lp_ in range(collider_state.n_broad_link_pairs[i_b]):
-            i_lp = collider_state.broad_link_pairs_idx[i_lp_, i_b]
-            link_pair = collider_info.valid_link_pairs_idx[i_lp]
-            if link_pair[0] == i_l:
-                j_l = link_pair[1]
-                is_overlapping_inner = not (
-                    (dyn_state.geoms.aabb_max[i_g, i_b] <= collider_state.links_aabb_min[j_l, i_b]).any()
-                    or (dyn_state.geoms.aabb_min[i_g, i_b] >= collider_state.links_aabb_max[j_l, i_b]).any()
-                )
-                if is_overlapping_inner:
+    for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
+        n_lp = collider_state.n_broad_link_pairs[i_b]
+        if n_lp > 0:
+            n_lp_splits = qd.min(n_splits, n_lp)
+            n_g_splits = n_splits // n_lp_splits
+            if i_split < n_lp_splits * n_g_splits:
+                i_lp_split, i_g_split = i_split // n_g_splits, i_split % n_g_splits
+                for i_lp_ in range(i_lp_split * n_lp // n_lp_splits, (i_lp_split + 1) * n_lp // n_lp_splits):
+                    i_lp = collider_state.broad_link_pairs_idx[i_lp_, i_b]
+                    link_pair = collider_info.valid_link_pairs_idx[i_lp]
+                    i_l = link_pair[0]
+                    j_l = link_pair[1]
+                    I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                     J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
-                    for j_g in range(dyn_info.links.geom_start[J_l], dyn_info.links.geom_end[J_l]):
-                        i_ga = qd.min(i_g, j_g)
-                        i_gb = qd.max(i_g, j_g)
-                        if collider_info.geom_pair_idx[i_ga, i_gb] != -1:
-                            # A pair is stored by increasing geom type, then by index, the order every narrow phase
-                            # detection reads it in
-                            if dyn_info.geoms.type[i_ga] > dyn_info.geoms.type[i_gb]:
-                                i_ga, i_gb = i_gb, i_ga
-                            if func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
-                                i_pair_ = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
-                                if i_pair_ < collider_info.max_broad_pairs[None]:
-                                    collider_state.broad_pairs_idx[i_pair_, i_b][0] = i_ga
-                                    collider_state.broad_pairs_idx[i_pair_, i_b][1] = i_gb
-                                else:
-                                    errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_BROAD_PAIRS
+                    i_g_start = dyn_info.links.geom_start[I_l]
+                    i_g_end = dyn_info.links.geom_end[I_l]
+                    j_g_start = dyn_info.links.geom_start[J_l]
+                    j_g_end = dyn_info.links.geom_end[J_l]
+                    n_gi = i_g_end - i_g_start
+                    for i_g in range(
+                        i_g_start + i_g_split * n_gi // n_g_splits, i_g_start + (i_g_split + 1) * n_gi // n_g_splits
+                    ):
+                        is_overlapping_inner = True
+                        if j_g_end - j_g_start > 1:
+                            is_overlapping_inner = not (
+                                (dyn_state.geoms.aabb_max[i_g, i_b] <= collider_state.links_aabb_min[j_l, i_b]).any()
+                                or (dyn_state.geoms.aabb_min[i_g, i_b] >= collider_state.links_aabb_max[j_l, i_b]).any()
+                            )
+                        if is_overlapping_inner:
+                            for j_g in range(j_g_start, j_g_end):
+                                i_ga = qd.min(i_g, j_g)
+                                i_gb = qd.max(i_g, j_g)
+                                if collider_info.geom_pair_idx[i_ga, i_gb] != -1:
+                                    # A pair is stored by increasing geom type, then by index, the order every narrow
+                                    # phase detection reads it in
+                                    if dyn_info.geoms.type[i_ga] > dyn_info.geoms.type[i_gb]:
+                                        i_ga, i_gb = i_gb, i_ga
+                                    if func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
+                                        i_pair_ = qd.atomic_add(collider_state.n_broad_pairs[i_b], 1)
+                                        if i_pair_ < collider_info.max_broad_pairs[None]:
+                                            collider_state.broad_pairs_idx[i_pair_, i_b][0] = i_ga
+                                            collider_state.broad_pairs_idx[i_pair_, i_b][1] = i_gb
+                                        else:
+                                            errno[i_b] = errno[i_b] | RIGID_ERROR_CODE.OVERFLOW_BROAD_PAIRS
 
 
 @qd.func
@@ -346,4 +366,6 @@ def func_broad_phase(
         _func_broad_phase_links_sap(
             dyn_state, collider_state, constraint_state, dyn_info, rigid_info, collider_info, rigid_config
         )
-    func_broad_phase_geoms(dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, errno)
+    func_broad_phase_geoms(
+        dyn_state, collider_state, dyn_info, rigid_info, collider_info, rigid_config, collider_config, errno
+    )
