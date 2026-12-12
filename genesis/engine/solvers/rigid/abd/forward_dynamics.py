@@ -423,7 +423,7 @@ def func_compute_mass_matrix_and_link_force(
             BLOCK_DIM = qd.static(32)
             n_trees = rigid_info.trees_root_idx.shape[0]
             qd.loop_config(name="mass_mat_assemble", block_dim=BLOCK_DIM)
-            # 2D ndrange preserves warp-uniform block indexing and tid == threadIdx.x for ptxas (see CODING_GUIDELINES).
+            # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
             for i_bt, tid in qd.ndrange(dyn_state.links.pos.shape[1] * n_trees, BLOCK_DIM):
                 i_b, i_t = i_bt // n_trees, i_bt % n_trees
                 is_awake = func_is_awake_tree(i_t, i_b, dyn_state, rigid_info, rigid_config)
@@ -722,7 +722,7 @@ def func_factor_mass_tiled(
     B = rigid_info.mass_mat.shape[2]
 
     qd.loop_config(name="factor_mass", block_dim=TILE_DIM)
-    # 2D ndrange preserves warp-uniform block indexing and tid == threadIdx.x for ptxas (see CODING_GUIDELINES).
+    # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_bt, tid in qd.ndrange(B * n_trees, TILE_DIM):
         i_b, i_t = i_bt // n_trees, i_bt % n_trees
         func_factor_mass_tree_tiled(

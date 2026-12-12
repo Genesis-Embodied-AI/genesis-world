@@ -1050,7 +1050,7 @@ def func_sweep_links_by_level(
     B = dyn_state.links.pos.shape[1]
     n_env_blocks = (B + N_ENVS_PER_BLOCK - 1) // N_ENVS_PER_BLOCK
     qd.loop_config(name="sweep_links_by_level", block_dim=BLOCK_DIM)
-    # 2D ndrange preserves warp-uniform block indexing and tid == threadIdx.x for ptxas (see CODING_GUIDELINES).
+    # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_ge, tid in qd.ndrange(groups_n_levels.shape[0] * n_env_blocks, BLOCK_DIM):
         i_group, i_env_block = i_ge // n_env_blocks, i_ge % n_env_blocks
         i_b = i_env_block * N_ENVS_PER_BLOCK + tid // N_LANES

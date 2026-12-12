@@ -569,7 +569,7 @@ def func_noslip(
         qd.loop_config(name="noslip", block_dim=N_LANES)
     else:
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-    # 2D ndrange preserves warp-uniform block indexing and tid == threadIdx.x for ptxas (see CODING_GUIDELINES).
+    # FIXME: quadrants#1223 - 3D ndrange unpacks outer-to-inner with signed floor-div, inflating register usage.
     for i_ib, tid in qd.ndrange(max_islands * B, N_LANES):
         i_island, i_b = i_ib // B, i_ib % B
         if i_island < constraint_state.island.n_islands[i_b]:

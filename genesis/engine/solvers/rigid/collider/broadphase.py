@@ -295,17 +295,8 @@ def func_broad_phase_geoms(
     any batch size, and splits the outer link geoms as well when few link pairs are valid at small batch sizes.
     """
     B = collider_state.n_contacts.shape[0]
-    TARGET_THREADS = qd.static(8 * collider_config.n_gpu_cores)
-    n_splits_target = qd.max((TARGET_THREADS + B - 1) // B, 1)
-    n_valid_lp = collider_info.n_valid_link_pairs[None]
-    n_geoms = dyn_state.geoms.aabb_min.shape[0]
-    n_splits = (
-        1
-        if qd.static(rigid_config.backend == gs.cpu)
-        else (
-            n_splits_target if n_valid_lp > n_splits_target // qd.max(n_geoms, 1) else qd.max(n_valid_lp * n_geoms, 1)
-        )
-    )
+    max_broad_pairs = collider_state.broad_pairs_idx.shape[0]
+    n_splits = qd.max(qd.min((8 * collider_config.n_gpu_cores + B - 1) // B, max_broad_pairs), 1)
     qd.loop_config(name="traverse_link_pairs_geoms", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         n_lp = collider_state.n_broad_link_pairs[i_b]
@@ -313,8 +304,7 @@ def func_broad_phase_geoms(
             n_lp_splits = qd.min(n_splits, n_lp)
             n_g_splits = n_splits // n_lp_splits
             if i_split < n_lp_splits * n_g_splits:
-                i_lp_split = i_split // n_g_splits
-                i_g_split = i_split - i_lp_split * n_g_splits
+                i_lp_split, i_g_split = i_split // n_g_splits, i_split % n_g_splits
                 for i_lp_ in range(i_lp_split * n_lp // n_lp_splits, (i_lp_split + 1) * n_lp // n_lp_splits):
                     i_lp = collider_state.broad_link_pairs_idx[i_lp_, i_b]
                     link_pair = collider_info.valid_link_pairs_idx[i_lp]
