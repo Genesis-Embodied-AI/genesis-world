@@ -1,0 +1,187 @@
+name: Guidelines Bot
+
+# Checks every new issue and pull request of an external contributor against the contributor guidelines (see
+# .github/workflows/scripts/guidelines_bot.py). It runs from the default branch with the token of the bot's GitHub App
+# and an Anthropic API key, so it never checks out the code of a pull request: Claude reads the item, its diff and the
+# guidelines in its prompt, without any tool. It runs only once the variable GUIDELINES_BOT_CLIENT_ID is set.
+# An item the bot closed is checked again when its author edits it or comments on it, and reopened once it is fixed.
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created, edited]
+  pull_request_target:
+    types: [opened, edited, reopened, synchronize, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      number:
+        description: 'Issue or pull request to review'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # The violations the bot checks, per kind of item, which .github/workflows/scripts/guidelines_bot.py reads from this
+  # file. A severe violation closes the item for good, a fixable one closes it until its author fixes it, and a minor
+  # one is commented without closing. The message is the bullet of the comment, where {contributing}, {coding} and
+  # {pr_template} link the guidelines. The criterion defines the violation for Claude, and a violation without one is
+  # decided by the script.
+  GUIDELINES_BOT_RULES: |
+    issue:
+      issue_template:
+        severity: fixable
+        message: >-
+          Issue does not follow the issue template, violating the {contributing}
+        criterion: >-
+          the issue follows no issue template, is empty, or leaves a required field of its template missing or too
+          thin to act on (for a bug report, the expected behavior, the OS, backend or version).
+      issue_no_reproduction:
+        severity: fixable
+        message: >-
+          Bug report has no standalone reproduction, violating the {contributing}
+        criterion: >-
+          a bug report has no standalone reproduction that someone else can run, nor a snippet of the application
+          code.
+      issue_no_application:
+        severity: fixable
+        message: >-
+          Issue states no practical application, violating the {contributing}
+        criterion: >-
+          a bug report or a feature request states no practical application: a concrete use case of its author, what
+          they run or build with Genesis World ("I train locomotion policies with RL", "I simulate my lab's gripper for
+          grasp planning"), and what fails in it. A reproducer, a scenario built to exhibit the defect, or an analysis
+          of the code is not one. Neither is a "use case" that restates the content of the reproducer as something they
+          do ("I load models with spring-loaded joints and check Genesis against MuJoCo"), or an impact stated for
+          hypothetical users ("any robot whose ...").
+
+          Judge the application against the common user. A core physics defect that a basic scene with default options
+          hits (a box falling through the ground plane, a resting object gaining energy, a wrong free fall) blocks
+          every user, and needs no application. A defect that only a specific kind of asset, option or input reaches
+          (an MJCF attribute the parser ignores, the colors of one asset format) needs the author to name the asset
+          they use and why: "I am trying to use the MJCF model that X provides, and Genesis World does not support its
+          Y yet". An asset written for the report, or a description of the feature in general, is no such application.
+      issue_no_video:
+        severity: fixable
+        message: >-
+          Bug report of a physics or rendering defect shows no video or screenshot, violating the {contributing}
+        criterion: >-
+          a bug report of a physics or rendering defect attaches no video or screenshot showing it.
+    pr:
+      pr_issue_not_planned:
+        severity: severe
+        message: >-
+          The issue this pull request resolves was closed as not planned, violating the {contributing}
+      pr_not_accepted:
+        severity: severe
+        message: >-
+          Typo, formatting and documentation-only pull requests are not accepted, per the {contributing}
+        criterion: >-
+          it is a typo, formatting or documentation-only change.
+      pr_no_issue:
+        severity: fixable
+        message: >-
+          Pull request resolves no issue, violating the {contributing}
+      pr_issue_no_application:
+        severity: fixable
+        message: >-
+          The issue this pull request resolves states no practical application, violating the {contributing}
+        criterion: >-
+          the issue it resolves commits `issue_no_application`. When that issue has `opened_by_pr_author` false, the
+          author of the pull request must state a concrete use case of their own, in their comments on the issue
+          (`pr_author_comments`) or in the description of the pull request: what they run with Genesis World ("I train
+          locomotion policies with RL on 4096 environments", "I build a grasping benchmark on these assets") and how
+          the issue blocks it. Report the violation when they state none, whatever the issue itself says: the
+          application of the issue author does not count for them, nor does a restatement of the issue.
+      pr_empty_description:
+        severity: fixable
+        message: >-
+          Pull request description violates the {contributing}
+        criterion: >-
+          the description is empty or the bare template.
+      pr_template:
+        severity: minor
+        message: >-
+          Pull request title or description does not follow the {pr_template}
+        criterion: >-
+          the title lacks its tag or does not state the benefit to users, or a section of the description template
+          other than Tests and validation is left empty.
+      pr_scope:
+        severity: minor
+        message: >-
+          Pull request covers more than one orthogonal objective, violating the {contributing}
+        criterion: >-
+          it covers more than one orthogonal objective.
+      pr_validation:
+        severity: fixable
+        message: >-
+          Pull request lacks the validation that the Tests and validation section of the {pr_template} asks for
+        criterion: >-
+          the pull request lacks the validation that the Tests and validation section of its template asks for (the
+          tests run and their environment, a screenshot or video for a physics or rendering change, a performance
+          comparison for a physics or rendering change, an accuracy comparison for a physics change).
+      pr_no_regression_test:
+        severity: minor
+        message: >-
+          Bug fix lacks the regression test that the {coding} ask for
+        criterion: >-
+          the pull request fixes a bug without adding or extending the test that fails without the fix, as
+          `CODING_GUIDELINES.md` asks.
+
+jobs:
+  check:
+    name: guidelines-bot-check
+
+    # The events the bot causes itself, such as its comment or the reopening of an item it closed, need no review. A
+    # comment counts only on a closed item and from its author, since an open item has no violation a comment can fix.
+    if: >-
+      vars.GUIDELINES_BOT_CLIENT_ID != '' && !github.event.pull_request.draft && github.event.sender.type != 'Bot' &&
+      (github.event_name != 'issue_comment' ||
+       (github.event.issue.state == 'closed' && github.event.comment.user.login == github.event.issue.user.login))
+
+    # A newer event on an item supersedes a review still running on its older version. The group is set on the job
+    # rather than the workflow, so that a skipped event, such as the comment of the bot, cancels no review.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
+      cancel-in-progress: true
+
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Create a token of the bot's GitHub App
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GUIDELINES_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.GUIDELINES_BOT_APP_PRIVATE_KEY }}
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Checkout the guidelines
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github
+            AGENTS.md
+            CODING_GUIDELINES.md
+            CONTRIBUTING.md
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+
+      - name: Install the Anthropic SDK and PyYAML
+        run: python -m pip install anthropic==2.18.0 pyyaml==6.0.4
+
+      - name: Check the item against the guidelines
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GUIDELINES_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug }}[bot]
+          GUIDELINES_BOT_SINCE: ${{ vars.GUIDELINES_BOT_SINCE }}
+          NUMBER: ${{ github.event.issue.number || github.event.pull_request.number || inputs.number }}
+        run: python .github/workflows/scripts/guidelines_bot.py "$NUMBER"
