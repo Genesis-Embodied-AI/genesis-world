@@ -71,7 +71,7 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
 
 
 @qd.func
-def func_wake_up_island(
+def func_wake_up_island_links(
     i_island: int,
     i_b: int,
     dyn_state: DynState,
@@ -90,6 +90,22 @@ def func_wake_up_island(
         for i_l_ in range(island_state.link_slices.n_items[i_island, i_b]):
             i_l = island_state.links_idx[i_l_start + i_l_, i_b]
             func_wake_up_link(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+
+
+@qd.func
+def func_wake_up_island(
+    i_l: int,
+    i_b: int,
+    dyn_state: DynState,
+    island_state: IslandState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Wake every link of the island of link i_l of env i_b where i_l sleeps (see func_wake_up_island_links)."""
+    if dyn_state.links.is_hibernated[i_l, i_b]:
+        i_island = island_state.links_island_idx[i_l, i_b]
+        func_wake_up_island_links(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
@@ -127,7 +143,8 @@ def func_wake_up_link(
             dyn_state.geoms.is_hibernated[i_g, i_b] = False
 
         # The entity owning this link now has an awake link
-        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[I_l], i_b] = False
+        i_e = dyn_info.links.entity_idx[I_l]
+        dyn_state.entities.is_hibernated[i_e, i_b] = False
 
 
 class MASS_MAT_ASSEMBLY(IntEnum):
@@ -1008,19 +1025,11 @@ def kernel_wake_up_coupled_links(
     for i_l, i_b in qd.ndrange(
         *dyn_state.links.is_hibernated.shape, axes=qd.static(eoa(dyn_state.links.is_hibernated))
     ):
-        if dyn_state.links.is_hibernated[i_l, i_b] and (
+        if (
             dyn_state.links.cfrc_external_vel[i_l, i_b].norm_sqr() > 0
             or dyn_state.links.cfrc_external_ang[i_l, i_b].norm_sqr() > 0
         ):
-            func_wake_up_island(
-                island_state.links_island_idx[i_l, i_b],
-                i_b,
-                dyn_state,
-                island_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
-            )
+            func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func

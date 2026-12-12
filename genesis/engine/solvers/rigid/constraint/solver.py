@@ -2111,11 +2111,7 @@ def kernel_delete_dynamic_constraint(
                         i_l = i_l1_eq
                         if i_side == 1:
                             i_l = i_l2_eq
-                        if dyn_state.links.is_hibernated[i_l, i_b]:
-                            i_island = island_state.links_island_idx[i_l, i_b]
-                            func_wake_up_island(
-                                i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
-                            )
+                        func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
                 i_eq_last = i_eq_start + dyn_info.equalities.n_dynamic_constraints[i_b] - 1
                 if i_eq < i_eq_last:
                     # Swap-remove must move the whole constraint record, not just its type,

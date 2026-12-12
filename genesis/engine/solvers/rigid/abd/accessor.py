@@ -21,7 +21,7 @@ from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, Ri
 from genesis.utils.data import eoa
 
 from .forward_dynamics import func_refresh_links_invweight_and_meaninertia
-from .misc import func_apply_link_external_wrench, func_equality_links, func_wake_up_island
+from .misc import func_apply_link_external_wrench, func_equality_links, func_wake_up_island, func_wake_up_island_links
 
 
 class CONSTRAINT_TYPE(IntEnum):
@@ -72,22 +72,7 @@ def kernel_wake_up_entities_by_links(
 
     Waking up the whole island is necessary to clear its daisy-chain links, which would otherwise keep re-connecting
     the woken entities to their previous islands at the next island partition build."""
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l_, i_b_ in qd.ndrange(
-        links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
-    ):
-        i_b = envs_idx[i_b_]
-        i_l = links_idx[i_l_]
-        if dyn_state.links.is_hibernated[i_l, i_b]:
-            func_wake_up_island(
-                island_state.links_island_idx[i_l, i_b],
-                i_b,
-                dyn_state,
-                island_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
-            )
+    func_wake_up_links_island(links_idx, envs_idx, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -130,9 +115,7 @@ def kernel_wake_up_entities_held_by_links(
                 elif i_l2 == i_l:
                     i_l_sleeper = i_l1
                 if i_l_sleeper >= 0:
-                    if dyn_state.links.is_hibernated[i_l_sleeper, i_b]:
-                        i_island = island_state.links_island_idx[i_l_sleeper, i_b]
-                        func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+                    func_wake_up_island(i_l_sleeper, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -145,9 +128,12 @@ def kernel_wake_up_entities_by_dofs(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake up the component-island owning each specified DOF, so writing a sleeping link's position or velocity
-    revives it (and clears its daisy chain) rather than being silently dropped. The by-DOF analogue of
-    kernel_wake_up_entities_by_links, used by the DOF-level state setters."""
+    """Wake up the island of every sleeping dof among those given, in every environment given.
+
+    A setter writing the position or the velocity of a sleeping link thus revives it and clears its daisy chain, where
+    its write would be dropped otherwise. It is the by-dof analogue of kernel_wake_up_entities_by_links, used by the
+    dof-level state setters.
+    """
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d_, i_b_ in qd.ndrange(
         dofs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.dofs.is_hibernated))
@@ -156,9 +142,8 @@ def kernel_wake_up_entities_by_dofs(
         i_d = dofs_idx[i_d_]
 
         if dyn_state.dofs.is_hibernated[i_d, i_b]:
-            func_wake_up_island(
-                island_state.dofs_island_idx[i_d, i_b], i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
-            )
+            i_island = island_state.dofs_island_idx[i_d, i_b]
+            func_wake_up_island_links(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -171,8 +156,10 @@ def kernel_wake_up_entities_by_qs(
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Wake up the entities owning the specified generalized coordinates (qs), located via the link whose q-range
-    contains each qs. The by-qs analogue of kernel_wake_up_entities_by_links, used by set_qpos."""
+    """Wake up the island of the link owning each generalized coordinate given, in every environment given.
+
+    It is the by-q analogue of kernel_wake_up_entities_by_links, used by set_qpos.
+    """
     n_links = dyn_info.links.q_start.shape[0]
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_q_, i_b_ in qd.ndrange(
@@ -183,16 +170,7 @@ def kernel_wake_up_entities_by_qs(
         for i_l in range(n_links):
             I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
             if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
-                if dyn_state.links.is_hibernated[i_l, i_b]:
-                    func_wake_up_island(
-                        island_state.links_island_idx[i_l, i_b],
-                        i_b,
-                        dyn_state,
-                        island_state,
-                        dyn_info,
-                        rigid_info,
-                        rigid_config,
-                    )
+                func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -255,11 +233,9 @@ def func_wake_up_links_island(
         for i_l_, i_b_ in qd.ndrange(
             links_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
         ):
-            i_b = envs_idx[i_b_]
-            i_l = links_idx[i_l_]
-            if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_island = island_state.links_island_idx[i_l, i_b]
-                func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+            func_wake_up_island(
+                links_idx[i_l_], envs_idx[i_b_], dyn_state, island_state, dyn_info, rigid_info, rigid_config
+            )
 
 
 @qd.kernel(fastcache=True)

@@ -1594,10 +1594,7 @@ def kernel_refresh_invweight_and_meaninertia(
         for i_l, i_b_ in qd.ndrange(
             dyn_info.links.parent_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
         ):
-            i_b = envs_idx[i_b_]
-            if dyn_state.links.is_hibernated[i_l, i_b]:
-                i_island = island_state.links_island_idx[i_l, i_b]
-                func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+            func_wake_up_island(i_l, envs_idx[i_b_], dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     func_enter_neutral_configuration(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config)
 
@@ -1765,9 +1762,8 @@ def func_torque_and_passive_force(
             if qd.static(rigid_config.use_hibernation):
                 # Actuation on a sleeping link wakes its island, the unit that sleeps and wakes together (see
                 # func_wake_up_island, whose atomic claim serves the links of one island waking it at once)
-                if is_actuated and dyn_state.links.is_hibernated[i_l, i_b]:
-                    i_island = island_state.links_island_idx[i_l, i_b]
-                    func_wake_up_island(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+                if is_actuated:
+                    func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_d, i_b in qd.ndrange(*dyn_state.dofs.ctrl_mode.shape, axes=qd.static(eoa(dyn_state.dofs.qf_passive))):
