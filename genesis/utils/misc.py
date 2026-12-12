@@ -793,7 +793,7 @@ def indices_to_mask(
     keepdim: bool = True,
     to_torch: bool = True,
     boolean_mask: bool = True,
-    raise_if_fancy: bool = False,
+    allow_fancy: bool = True,
     pair_rows: bool = False,
 ) -> tuple[slice | int | torch.Tensor, ...]:
     """Converts a sequence of slice-like objects into a multi-dimensional mask corresponding to their cross-product.
@@ -810,8 +810,10 @@ def indices_to_mask(
         reads its count of selected entries back from the device, which synchronizes the GPU. Over several axes, a
         kept mask leaves each axis as given, for 'assign_indexed_tensor', while converted indices broadcast into their
         cross-product. Set it to False for a consumer taking indices only, such as a kernel or a read.
-        raise_if_fancy (bool): Whether to raise if the resulting mask requires advanced indexing (aka. fancy
-        indexing), which would make extracting a slice copy.
+        allow_fancy (bool): Whether the mask may use advanced indexing (aka. fancy indexing), which copies on read. When
+        False, raises if any selection requires advanced indexing, and reads a single-element device tensor back to the
+        host to form a slice view. When True, a single-element device tensor stays on the device (unless 'to_torch' is
+        False), avoiding GPU synchronization. Defaults to True.
         pair_rows (bool): Whether an index of two dimensions selects one row of entries per entry of the index before
         it, such as one row of items per environment, instead of taking part in the cross-product. A single row is
         shared by all of them. Defaults to False.
@@ -844,7 +846,13 @@ def indices_to_mask(
                     if isinstance(arg, torch.Tensor):
                         if not boolean_mask and arg.dtype == torch.bool:
                             arg = arg.nonzero()[:, 0]
-                        is_scalar_ = arg.dtype != torch.bool and arg.numel() == 1
+                        # Reading a single-element device tensor back with '.item()' synchronizes the GPU, so keep it
+                        # as an index tensor unless fancy indexing is disallowed or host numpy indexing is requested.
+                        is_scalar_ = (
+                            arg.dtype != torch.bool
+                            and arg.numel() == 1
+                            and (arg.device.type == "cpu" or not to_torch or not allow_fancy)
+                        )
                         is_torch_ = True
                     elif isinstance(arg, np.ndarray):
                         is_scalar_ = arg.size == 1
@@ -855,8 +863,8 @@ def indices_to_mask(
                         idx = arg.item() if is_torch_ or is_numpy_ else arg[0]
                         arg = slice(idx, idx + 1 if idx != -1 else None)
                     else:
-                        if raise_if_fancy:
-                            gs.raise_exception("This mask requires advanced indexing but 'raise_if_fancy=True'.")
+                        if not allow_fancy:
+                            gs.raise_exception("This mask requires advanced indexing but 'allow_fancy=False'.")
                         if not is_torch_ and to_torch:
                             # Must convert masks to torch if not slice or int since torch will do it anyway.
                             # Note that being contiguous is not required and does not affect performance.
@@ -864,6 +872,8 @@ def indices_to_mask(
                             # in-place fills these masks feed take no other width. A caller that goes on to hand its
                             # mask to a kernel pays for a second instantiation of it, this width beside the solver's.
                             arg = torch.tensor(arg, dtype=torch.int64, device=gs.device)
+                        elif is_torch_ and arg.dtype != torch.bool and keepdim and arg.ndim == 0:
+                            arg = arg.reshape((1,))
                         is_tensor[i] = True
                         num_tensors += 1
                 except TypeError:
@@ -941,7 +951,7 @@ def _maybe_transpose_np(arr, value, transpose):
 def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
     if row_mask is None and col_mask is None:
         return out
-    raise_if_fancy = copy is False
+    allow_fancy = copy is not False
     if len(value.shape) < 2:
         if row_mask is not None and col_mask is not None:
             gs.raise_exception("Cannot specify both row and column masks for tensor with 1D batch.")
@@ -949,11 +959,11 @@ def _apply_masks(out, value, row_mask, col_mask, keepdim, copy, *, to_torch):
             row_mask if col_mask is None else col_mask,
             to_torch=to_torch,
             keepdim=keepdim,
-            raise_if_fancy=raise_if_fancy,
+            allow_fancy=allow_fancy,
         )
     else:
         mask = indices_to_mask(
-            row_mask, col_mask, to_torch=to_torch, keepdim=keepdim, boolean_mask=False, raise_if_fancy=raise_if_fancy
+            row_mask, col_mask, to_torch=to_torch, keepdim=keepdim, boolean_mask=False, allow_fancy=allow_fancy
         )
     return out[mask]
 
@@ -1718,13 +1728,17 @@ def assign_indexed_tensor(
     # See broadcast_tensor for arrays with negative strides
     if isinstance(value, np.ndarray) and any(stride < 0 for stride in value.strides):
         value = value.copy()
+    is_value_scalar = isinstance(value, (int, float))
     # Torch writes no unsigned integer wider than 8 bits through a mask or an index on CPU and CUDA, so such a tensor is
     # written as its signed bits, which is exact.
     if isinstance(tensor, torch.Tensor) and tensor.dtype in _UNSIGNED_TO_SIGNED_DTYPES:
         signed_dtype = _UNSIGNED_TO_SIGNED_DTYPES[tensor.dtype]
-        value = torch.as_tensor(value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        if is_value_scalar and tensor.device.type != "cpu":
+            value = torch.full((), value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        else:
+            value = torch.as_tensor(value, dtype=tensor.dtype, device=tensor.device).view(signed_dtype)
+        is_value_scalar = False
         tensor = tensor.view(signed_dtype)
-    is_value_scalar = isinstance(value, (int, float))
     # On CPU, writing scalars or numpy arrays through a zero-copy numpy view skips PyTorch's index dispatch.
     if (
         isinstance(tensor, torch.Tensor)
@@ -1844,6 +1858,9 @@ def assign_indexed_tensor(
             if isinstance(index, torch.Tensor) and index.ndim == 1 and index.dtype == torch.int64:
                 tensor.index_fill_(axis, index, value)
                 return
+        # Assigning a Python scalar through a device index tensor stages a host scalar and synchronizes the device
+        if tensor.device.type != "cpu" and any([isinstance(index, torch.Tensor) for index in indices]):
+            value = torch.full((), value, dtype=tensor.dtype, device=tensor.device)
     repeatable_axes = []
     if not isinstance(tensor, np.ndarray):
         # A loop spares the frame of a comprehension, which the many small writes of the hot path would pay

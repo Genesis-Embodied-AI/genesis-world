@@ -191,7 +191,7 @@ class ErrnoMixin:
         # boolean mask makes torch count the envs it selects to size the result, which waits for the device, and the
         # backward pass flags envs after reversing every step (see 'StepOperation.backward').
         envs_mask = torch.zeros_like(self._errno_latched, dtype=torch.bool)
-        envs_mask[indices_to_mask(envs_idx)] = True
+        assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), True)
         self._errno_latched |= torch.where(envs_mask, code, 0)
 
     def clear_errno(self, envs_idx=None) -> None:
@@ -199,14 +199,14 @@ class ErrnoMixin:
         envs_mask = indices_to_mask(envs_idx)
         if gs.use_zerocopy:
             errno = qd_to_torch(self._errno, copy=False)
-            errno[envs_mask] = 0
+            assign_indexed_tensor(errno, envs_mask, 0)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
         else:
             errno = qd_to_torch(self._errno, copy=True)
-            errno[envs_mask] = 0
+            assign_indexed_tensor(errno, envs_mask, 0)
             qd_from_torch(self._errno, errno)
-        self._errno_latched[envs_mask] = 0
+        assign_indexed_tensor(self._errno_latched, envs_mask, 0)
 
     def check_errno(self, blocking: bool = True, *, context: str | None = None) -> None:
         """
@@ -826,11 +826,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if self.is_recording:
             self.record_read(tuple(tensors), fields)
         # A selection that only advanced indexing reaches is a copy, which 'copy=False' refuses as 'qd_to_torch' does
-        raise_if_fancy = copy is False
+        allow_fancy = copy is not False
         if is_batched:
-            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, raise_if_fancy=raise_if_fancy, pair_rows=True)
+            mask = indices_to_mask(envs_idx, idx, boolean_mask=False, allow_fancy=allow_fancy, pair_rows=True)
         else:
-            mask = indices_to_mask(idx, raise_if_fancy=raise_if_fancy)
+            mask = indices_to_mask(idx, allow_fancy=allow_fancy)
         tensors = [tensor[mask] for tensor in tensors]
         return tensors[0] if is_single else tensors
 
