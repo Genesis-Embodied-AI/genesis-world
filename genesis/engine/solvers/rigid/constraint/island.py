@@ -917,41 +917,93 @@ def func_sort_contacts_coop_per_env(
     into contact_sort_idx.
     """
     BLOCK_DIM = qd.static(32)
+    RANK_SORT_MAX_CONTACTS = qd.static(64)
     i_c_start = collider_state.n_contacts_hibernated[i_b]
     i_c_end = collider_state.n_contacts[i_b]
-    i_c_ = tid
-    while i_c_ < i_c_end - i_c_start:
-        i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
-        i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
-        pos = gu.qd_inv_transform_by_quat(
-            collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[i_gb, i_b], dyn_state.geoms.quat[i_gb, i_b]
-        )
-        constraint_state.island.contacts_idx[i_c_start + i_c_, i_b] = i_c
-        collider_state.contact_sort_key[i_c_start + i_c_, i_b] = func_contact_order_key(pos)
-        i_c_ = i_c_ + BLOCK_DIM
+    n_live = i_c_end - i_c_start
+    for i_chunk_ in range((n_live + BLOCK_DIM - 1) // BLOCK_DIM):
+        i_c_ = i_chunk_ * BLOCK_DIM + tid
+        if i_c_ < n_live:
+            i_c = collider_state.contact_sort_idx[i_c_start + i_c_, i_b]
+            i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
+            pos = gu.qd_inv_transform_by_quat(
+                collider_state.contact_data.pos[i_c, i_b] - dyn_state.geoms.pos[i_gb, i_b],
+                dyn_state.geoms.quat[i_gb, i_b],
+            )
+            constraint_state.island.contacts_idx[i_c_start + i_c_, i_b] = i_c
+            collider_state.contact_sort_key[i_c_start + i_c_, i_b] = func_contact_order_key(pos)
     qd.simt.block.sync()
-    i_c_ = tid
-    while i_c_ < i_c_end - i_c_start:
-        i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
-        i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
-        i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
-        key_i = collider_state.contact_sort_key[i_c_start + i_c_, i_b]
-        rank = 0
-        for j_c_ in range(i_c_end - i_c_start):
-            j_c = constraint_state.island.contacts_idx[i_c_start + j_c_, i_b]
-            j_ga = collider_state.contact_data.geom_a_idx[j_c, i_b]
-            is_before = j_ga < i_ga
-            if not is_before and j_ga == i_ga:
-                j_gb = collider_state.contact_data.geom_b_idx[j_c, i_b]
-                if j_gb < i_gb:
-                    is_before = True
-                elif j_gb == i_gb:
-                    key_j = collider_state.contact_sort_key[i_c_start + j_c_, i_b]
-                    is_before = key_j < key_i or (key_j == key_i and j_c_ < i_c_)
-            if is_before:
-                rank = rank + 1
-        collider_state.contact_sort_idx[i_c_start + rank, i_b] = i_c
-        i_c_ = i_c_ + BLOCK_DIM
+    if n_live <= RANK_SORT_MAX_CONTACTS:
+        for i_chunk_ in range((n_live + BLOCK_DIM - 1) // BLOCK_DIM):
+            i_c_ = i_chunk_ * BLOCK_DIM + tid
+            if i_c_ < n_live:
+                i_c = constraint_state.island.contacts_idx[i_c_start + i_c_, i_b]
+                i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
+                i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
+                key_i = collider_state.contact_sort_key[i_c_start + i_c_, i_b]
+                rank = 0
+                for j_c_ in range(n_live):
+                    j_c = constraint_state.island.contacts_idx[i_c_start + j_c_, i_b]
+                    j_ga = collider_state.contact_data.geom_a_idx[j_c, i_b]
+                    is_before = j_ga < i_ga
+                    if not is_before and j_ga == i_ga:
+                        j_gb = collider_state.contact_data.geom_b_idx[j_c, i_b]
+                        if j_gb < i_gb:
+                            is_before = True
+                        elif j_gb == i_gb:
+                            key_j = collider_state.contact_sort_key[i_c_start + j_c_, i_b]
+                            is_before = key_j < key_i or (key_j == key_i and j_c_ < i_c_)
+                    if is_before:
+                        rank = rank + 1
+                collider_state.contact_sort_idx[i_c_start + rank, i_b] = i_c
+    else:
+        # O(C log^2 C) bitonic sort over original slot indices 0..n_live-1 in contact_sort_idx, breaking ties by
+        # original slot index so the order matches the stable serial insertion sort bit-for-bit.
+        for i_chunk_ in range((n_live + BLOCK_DIM - 1) // BLOCK_DIM):
+            k_c_ = i_chunk_ * BLOCK_DIM + tid
+            if k_c_ < n_live:
+                collider_state.contact_sort_idx[i_c_start + k_c_, i_b] = k_c_
+        qd.simt.block.sync()
+        n_levels = qd.i32(32 - qd.math.clz(qd.u32(n_live - 1)))
+        n_half = 1 << (n_levels - 1)
+        for i_level in range(n_levels):
+            for i_step in range(i_level + 1):
+                slot_mask = 1 << (i_level - i_step)
+                if i_step == 0:
+                    slot_mask = (2 << i_level) - 1
+                i_bit_pair = i_level - i_step
+                for i_chunk_ in range((n_half + BLOCK_DIM - 1) // BLOCK_DIM):
+                    i_cmp = i_chunk_ * BLOCK_DIM + tid
+                    p_i = ((i_cmp >> i_bit_pair) << (i_bit_pair + 1)) | (i_cmp & ((1 << i_bit_pair) - 1))
+                    p_j = p_i ^ slot_mask
+                    if p_j < n_live:
+                        s_i = collider_state.contact_sort_idx[i_c_start + p_i, i_b]
+                        s_j = collider_state.contact_sort_idx[i_c_start + p_j, i_b]
+                        i_c = constraint_state.island.contacts_idx[i_c_start + s_i, i_b]
+                        j_c = constraint_state.island.contacts_idx[i_c_start + s_j, i_b]
+                        i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
+                        j_ga = collider_state.contact_data.geom_a_idx[j_c, i_b]
+                        is_j_before = j_ga < i_ga
+                        if not is_j_before and j_ga == i_ga:
+                            i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
+                            j_gb = collider_state.contact_data.geom_b_idx[j_c, i_b]
+                            if j_gb < i_gb:
+                                is_j_before = True
+                            elif j_gb == i_gb:
+                                key_i = collider_state.contact_sort_key[i_c_start + s_i, i_b]
+                                key_j = collider_state.contact_sort_key[i_c_start + s_j, i_b]
+                                is_j_before = key_j < key_i or (key_j == key_i and s_j < s_i)
+                        if is_j_before:
+                            collider_state.contact_sort_idx[i_c_start + p_i, i_b] = s_j
+                            collider_state.contact_sort_idx[i_c_start + p_j, i_b] = s_i
+                qd.simt.block.sync()
+        for i_chunk_ in range((n_live + BLOCK_DIM - 1) // BLOCK_DIM):
+            k_c_ = i_chunk_ * BLOCK_DIM + tid
+            if k_c_ < n_live:
+                s_k = collider_state.contact_sort_idx[i_c_start + k_c_, i_b]
+                collider_state.contact_sort_idx[i_c_start + k_c_, i_b] = constraint_state.island.contacts_idx[
+                    i_c_start + s_k, i_b
+                ]
 
 
 @qd.func

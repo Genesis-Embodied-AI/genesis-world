@@ -108,7 +108,7 @@ def test_query(bvh):
 
     # Every leaf queried against its own tree finds exactly the leaves its box meets, itself included
     query_leaves(bvh_state.leaves, bvh_state.tree, box_query)
-    assert_equal(qd_to_numpy(box_query.results.trees_n_results), is_hit.sum(axis=(1, 2)))
+    assert_equal(box_query.results.trees_n_results, is_hit.sum(axis=(1, 2)))
     count = qd_to_numpy(box_query.results.n_results)[0]
     triplets_idx = qd_to_numpy(box_query.results.triplets_idx)[:count]
     is_found = np.zeros((n_trees, n_leaves, n_leaves), dtype=bool)
@@ -154,7 +154,7 @@ def test_query(bvh):
     is_packed = np.arange(n_leaves) < trees_n_leaves[:, None]
     is_hit_packed = is_hit & is_packed[:, :, None] & is_packed[:, None]
     query_packed_leaves(trees_n_leaves, trees_leaf_start, bvh_state.leaves, trees, box_query)
-    assert_equal(qd_to_numpy(box_query.results.trees_n_results), is_hit_packed.sum(axis=(1, 2)))
+    assert_equal(box_query.results.trees_n_results, is_hit_packed.sum(axis=(1, 2)))
     count = qd_to_numpy(box_query.results.n_results)[0]
     triplets_idx = qd_to_numpy(box_query.results.triplets_idx)[:count]
     is_found[:] = False
@@ -165,7 +165,7 @@ def test_query(bvh):
     # overflow of each tree with more.
     short_box_query = BoxQuery(BVHQueryResults(sizes=dict(query_results=n_trees, bvh_trees=n_trees)))
     query_leaves(bvh_state.leaves, bvh_state.tree, short_box_query)
-    assert_equal(qd_to_numpy(short_box_query.results.trees_n_results), is_hit.sum(axis=(1, 2)))
+    assert_equal(short_box_query.results.trees_n_results, is_hit.sum(axis=(1, 2)))
     triplets_idx = qd_to_numpy(short_box_query.results.triplets_idx)
     assert_equal(np.sort(triplets_idx[:, 0]), np.arange(n_trees))
     assert is_hit[triplets_idx[:, 0], triplets_idx[:, 1], triplets_idx[:, 2]].all()

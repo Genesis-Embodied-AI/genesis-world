@@ -3107,7 +3107,7 @@ def test_fisheye_camera(renderer, show_viewer):
     # The sensor renders what the camera does, up to the precision of its pose, and its view reaches the ray of the
     # corner of the image farthest from the principal point, between its clipping distances
     rgb, *_ = cam_calibrated.render(rgb=True)
-    assert_allclose(tensor_to_array(cam_sensor.read().rgb), rgb, atol=2)
+    assert_allclose(cam_sensor.read().rgb, rgb, atol=2)
     (markers,) = scene.sim.render_context.get_markers()
     verts = tensor_to_array(markers.geometries[1].verts)
     assert_allclose(np.linalg.norm(verts, axis=-1).max(), 20.0, tol=1e-5)

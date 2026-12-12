@@ -27,7 +27,7 @@ def test_link_velocity(gs_sim, tol):
     (gs_robot,) = gs_sim.entities
 
     gs_robot.set_dofs_velocity([0.0, 1.0])
-    assert_allclose(qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel), 0, tol=tol)
+    assert_allclose(gs_sim.rigid_solver.dyn_state.links.cd_vel, 0, tol=tol)
 
     gs_robot.set_dofs_velocity([1.0, 0.0])
     cvel_0, cvel_1 = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel)[:, 0]

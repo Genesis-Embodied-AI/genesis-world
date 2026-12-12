@@ -17,7 +17,7 @@ from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import qd_to_numpy, qd_to_torch
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 RET_SUCCESS = 42
@@ -402,9 +402,6 @@ def test_linear_to_lower_tri(n_dofs):
     compute_indices()
     qd.sync()
 
-    rows = result_row.to_numpy()
-    cols = result_col.to_numpy()
-
     expected_row = np.zeros(n_lower_tri, dtype=np.int32)
     expected_col = np.zeros(n_lower_tri, dtype=np.int32)
     idx = 0
@@ -414,8 +411,8 @@ def test_linear_to_lower_tri(n_dofs):
             expected_col[idx] = c
             idx += 1
 
-    np.testing.assert_array_equal(rows, expected_row)
-    np.testing.assert_array_equal(cols, expected_col)
+    assert_equal(result_row, expected_row)
+    assert_equal(result_col, expected_col)
 
 
 # The following lines are critical for the test to work

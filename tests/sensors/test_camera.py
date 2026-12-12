@@ -185,7 +185,7 @@ def test_rasterizer_non_batched(n_envs, show_viewer):
         markers = min(
             cameras_markers, key=lambda markers: np.linalg.norm(tensor_to_array(markers.pos[0, 1]) - camera_T[:3, 3])
         )
-        assert_allclose(tensor_to_array(trans_quat_to_T(markers.pos[0, 1], markers.quat[0, 1])), camera_T, tol=1e-5)
+        assert_allclose(trans_quat_to_T(markers.pos[0, 1], markers.quat[0, 1]), camera_T, tol=1e-5)
         view = markers.geometries[1]
         assert (view.visual.vertex_colors[:, 3] < 255).all()
         verts = tensor_to_array(view.verts)

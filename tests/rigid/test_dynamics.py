@@ -1,3 +1,4 @@
+from itertools import product
 import math
 
 import numpy as np
@@ -143,16 +144,15 @@ def test_box_box_dynamics(gs_sim):
 
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.parametrize(
-    "box_box_detection, gjk_collision, dynamics",
+    "box_box_detection, gjk_collision, dynamics, n_envs",
     [
-        (True, False, False),
-        (False, False, False),
-        (False, False, True),
-        (False, True, False),
+        (True, False, False, 2),
+        (False, False, False, 0),
+        (False, False, True, 0),
+        (False, True, False, 0),
     ],
 )
-@pytest.mark.parametrize("backend", [gs.cpu])  # TODO: Cannot afford GPU test for this one
-def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_viewer):
+def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs, show_viewer):
     N_SIDE = 5
 
     scene = gs.Scene(
@@ -160,8 +160,8 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
             dt=0.01,
         ),
         rigid_options=gs.options.RigidOptions(
-            # Count unordered face, edge and corner neighbors, then add the bottom layer contacting the floor.
-            max_collision_pairs=((3 * N_SIDE - 2) ** 3 - N_SIDE**3) // 2 + N_SIDE**2,
+            # Count unordered face, edge and corner neighbors, then add the bottom layer and lone box on the floor.
+            max_collision_pairs=((3 * N_SIDE - 2) ** 3 - N_SIDE**3) // 2 + N_SIDE**2 + 1,
             box_box_detection=box_box_detection,
             use_gjk_collision=gjk_collision,
         ),
@@ -174,8 +174,7 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    for n in range(N_SIDE**3):
-        i, j, k = n // N_SIDE**2, (n // N_SIDE) % N_SIDE, n % N_SIDE
+    pile_boxes = [
         scene.add_entity(
             gs.morphs.Box(
                 size=(1.0, 1.0, 1.0),
@@ -185,35 +184,50 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
                 color=(*np.random.rand(3), 0.7),
             ),
         )
-    scene.build()
+        for i, j, k in product(range(N_SIDE), repeat=3)
+    ]
+    box_alone = scene.add_entity(
+        gs.morphs.Box(
+            size=(1.0, 1.0, 1.0),
+            pos=(N_SIDE + 2.0, 0.0, 0.5),
+        ),
+    )
+    scene.build(n_envs=n_envs)
 
     if dynamics:
-        for entity in scene.entities[1:]:
+        for entity in pile_boxes:
             entity.set_dofs_velocity(4.0 * np.random.rand(6))
-    num_steps_min, num_steps_max = (700, 1200) if dynamics else (100, 150)
+    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
+    num_steps_min, num_steps_max = (700, 1500) if dynamics else (100, 200)
     num_steps_rest = 0
     for i in range(num_steps_max):
         scene.step()
+        if i == 0:
+            # All N_SIDE^3 boxes start overlapping in one large contact island beside the lone box.
+            assert_equal(island_state.n_islands, 2)
         if i >= num_steps_min:
-            qvel = scene.rigid_solver.get_dofs_velocity().reshape((6, -1))
+            qvel = scene.rigid_solver.get_dofs_velocity()
+            qvel = qvel.reshape((*qvel.shape[:-1], -1, 6))
             # Checking the average velocity because is always one cube moving depending on the machine.
-            is_at_rest = torch.linalg.norm(qvel, dim=0).mean() < 0.01
+            is_at_rest = (torch.linalg.norm(qvel, dim=-1).mean(dim=-1) < 0.01).all()
             num_steps_rest = num_steps_rest + 1 if is_at_rest else 0
             if num_steps_rest == 50:
                 break
     else:
         raise AssertionError
 
-    for n, entity in enumerate(scene.entities[1:]):
-        i, j, k = n // N_SIDE**2, (n // N_SIDE) % N_SIDE, n % N_SIDE
+    for (i, j, k), entity in zip(product(range(N_SIDE), repeat=3), pile_boxes):
         qpos = entity.get_dofs_position()
         if dynamics:
-            assert qpos[:2].norm() < 20.0
-            assert qpos[2] < 5.0
+            assert (qpos[..., :2].norm(dim=-1) < 20.0).all()
+            assert (qpos[..., 2] < 5.0).all()
         else:
-            qpos0 = np.array((i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5))
-            assert_allclose(qpos[:3], qpos0, atol=0.05)
-            assert_allclose(qpos[3:], 0, atol=0.03)
+            qpos0 = (i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5)
+            assert_allclose(qpos[..., :3], qpos0, atol=0.05)
+            assert_allclose(qpos[..., 3:], 0, atol=0.03)
+    if not dynamics:
+        assert_allclose(box_alone.get_pos()[..., 2], 0.5, tol=5e-3)
+        assert (box_alone.get_dofs_velocity().abs() < 1e-4).all()
 
 
 @pytest.mark.required

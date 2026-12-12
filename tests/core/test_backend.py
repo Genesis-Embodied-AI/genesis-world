@@ -18,6 +18,8 @@ import quadrants as qd
 import genesis as gs
 from genesis.utils.data import ArrayItem, V
 
+from ..utils.assertions import assert_equal
+
 RET_SUCCESS = 42
 RET_SKIP = 43
 
@@ -66,8 +68,7 @@ def test_switching(backend, order, monkeypatch):
                 with pytest.raises(qd.QuadrantsRuntimeTypeError):
                     write_ndarray(t)
             t.fill(cycle_idx + 1)
-            arr = t.to_numpy()
-            np.testing.assert_array_equal(arr, np.full(4, cycle_idx + 1))
+            assert_equal(t, np.full(4, cycle_idx + 1))
 
             v = V(qd.types.vector(3, qd.f32), (2,))
             assert v.to_numpy().shape == (2, 3), (
