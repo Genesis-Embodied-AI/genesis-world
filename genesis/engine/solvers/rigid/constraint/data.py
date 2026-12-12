@@ -22,6 +22,8 @@ JAC_DOFS = Size("jac_dofs")
 NOSLIP_LANES = Size("noslip_lanes")
 # Size classes of the work-lists of the tiled island seed (see factor_worklist_env_idx)
 TILE_CLASSES = Size("tile_classes")
+# Islands factored concurrently in one wave of the multi-block above-cap Cholesky (see above_cap_wave_work_idx)
+ABOVE_CAP_WAVE = Size("above_cap_wave")
 
 # The arrays of the constraint state and of the islands the cooperative kernels read, one env per block, which they
 # read from consecutive addresses once stored environment-first
@@ -240,8 +242,12 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # Whether any island hit pivot breakdown in the fast tiled Cholesky pass and needs the shifted retry pass
     has_indefinite_island: qd.Tensor = field(qd.i32, shape=(), labels=NEWTON)
     island: IslandState
-    # Multi-block above-cap Cholesky graph cursor (see _kernel_solve_above_cap_graph in solver_breakdown.py):
-    # whether another (island, tile column) step remains (ndarray for graph.do_while), worklist index, and tile column.
+    # Multi-block above-cap Cholesky graph cursor (see _kernel_solve_above_cap_graph in solver_breakdown.py): whether
+    # another (wave, tile column) step remains (ndarray for graph.do_while), next unscanned worklist index, current
+    # tile column, active wave island count, wave tile-column count, and wave worklist indices.
     above_cap_step_left: qd.Tensor = field(qd.i32, shape=(), ndarray=True, labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_work_idx: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
     above_cap_k_blk: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
+    above_cap_wave_n_islands: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
+    above_cap_wave_n_blocks: qd.Tensor = field(qd.i32, shape=(), labels=MULTIBLOCK_ABOVE_CAP)
+    above_cap_wave_work_idx: qd.Tensor = field(qd.i32, shape=(ABOVE_CAP_WAVE,), labels=MULTIBLOCK_ABOVE_CAP)
