@@ -1434,6 +1434,44 @@ def test_reset(
         # The reset environments read the forces as the last step left them
         assert_equal(box.get_dofs_force(), replayed_acc_getters[-1])
 
+    # Partial resets and restores of one environment must never perturb the trajectory of other environments, even when
+    # another environment had an unrelated velocity, model, or configuration write beforehand.
+    n_steps_isolation = (scene.rigid_solver.rigid_config.hibernation_min_steps + 1) if use_hibernation else 5
+    envs_untouched = [1, 2, 3]
+    for mutate_env_1 in (
+        lambda: box.set_dofs_velocity(box.get_dofs_velocity(envs_idx=[1]) + 0.1, envs_idx=[1]),
+        lambda: box.set_friction_ratio(torch.full((1, box.n_links), 0.75, device=gs.device), envs_idx=[1]),
+        lambda: box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1]),
+    ):
+        scene.reset(state=fallen_state)
+        mutate_env_1()
+        for _ in range(n_steps_isolation):
+            scene.step()
+        ref_getters = tuple(getter()[envs_untouched] for getter in GETTERS)
+
+        for reset_call in (
+            lambda: scene.reset(envs_idx=[0]),
+            lambda: scene.reset(state=init_state, envs_idx=[0]),
+            lambda: scene.reset(envs_idx=[]),
+        ):
+            scene.reset(state=fallen_state)
+            mutate_env_1()
+            reset_call()
+            for _ in range(n_steps_isolation):
+                scene.step()
+            for getter, ref in zip(GETTERS, ref_getters):
+                assert_equal(getter()[envs_untouched], ref)
+
+    # A configuration write after a partial restore must still invalidate the collider and constraint warm starts.
+    scene.reset(state=fallen_state)
+    scene.reset(state=init_state, envs_idx=[0])
+    box.set_dofs_position(box.get_dofs_position(envs_idx=[0]), envs_idx=[0])
+    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
+    assert scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
+    scene.step()
+    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.collider.collider_state.contact_cache.normal)
+    assert not scene.rigid_solver.changelog.is_stale(scene.rigid_solver.constraint_solver.constraint_state.qacc_ws)
+
 
 @pytest.mark.required
 def test_deprecated_properties(caplog):
