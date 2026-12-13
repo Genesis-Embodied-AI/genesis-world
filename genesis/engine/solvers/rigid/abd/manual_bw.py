@@ -197,35 +197,44 @@ def func_forward_kinematics_link_bw(
     # Reverse the arm-base composition (slot 0):
     #   arm_base_pos  = parent_pos + transform(link_offset_pos, parent_quat)
     #   arm_base_quat = quat_mul(parent_quat, link_offset_quat)
-    # propagating slot-0 grad (pos_grad, quat_grad) into the parent's pose grad.
+    # propagating slot-0 grad (pos_grad, quat_grad) into the parent's pose grad. A root hanging from the fixed root link
+    # of another root reads the pose of that link from its state (see func_forward_kinematics_link), so its grad goes
+    # there, along with that of the other roots hanging from it and of the link itself, whose threads add concurrently.
     if i_pl != -1:
-        parent_quat = dyn_state.links.quat[i_pl, i_b]
         link_offset_pos = dyn_info.links.pos[I_l]
         link_offset_quat = dyn_info.links.quat[I_l]
+        I_pl = [i_pl, i_b] if qd.static(rigid_config.batch_links_info) else i_pl
+        i_fr_parent = -1
+        parent_quat = dyn_state.links.quat[i_pl, i_b]
+        if dyn_info.links.root_idx[I_l] == i_l:
+            i_fr_parent = dyn_info.links.fixed_root_idx[I_pl]
+            parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
         parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_offset_pos, parent_quat, pos_grad)
         parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_offset_quat, quat_grad)
-        for i in qd.static(range(3)):
-            dyn_state.links.pos.grad[i_pl, i_b][i] = dyn_state.links.pos.grad[i_pl, i_b][i] + pos_grad[i]
-        for i in qd.static(range(4)):
-            dyn_state.links.quat.grad[i_pl, i_b][i] = (
-                dyn_state.links.quat.grad[i_pl, i_b][i] + parent_quat_grad_from_pos[i] + parent_quat_grad_from_quat[i]
+        parent_quat_grad = parent_quat_grad_from_pos + parent_quat_grad_from_quat
+        if i_fr_parent == -1:
+            dyn_state.links.pos.grad[i_pl, i_b] = dyn_state.links.pos.grad[i_pl, i_b] + pos_grad
+            dyn_state.links.quat.grad[i_pl, i_b] = dyn_state.links.quat.grad[i_pl, i_b] + parent_quat_grad
+        else:
+            qd.atomic_add(dyn_state.fixed_roots.pos.grad[i_fr_parent, i_b], pos_grad)
+            qd.atomic_add(
+                dyn_state.fixed_roots.quat.grad[i_fr_parent, i_b],
+                gu.qd_normalize_grad(
+                    dyn_state.fixed_roots.quat[i_fr_parent, i_b], parent_quat_grad, rigid_info.EPS[None]
+                ),
             )
 
     # The forward copies the pose of a fixed root link from its state, normalizing its quaternion as the one of a free
     # joint (see func_forward_kinematics_link). The state persists across substeps, so its grad keeps accumulating.
     i_fr = dyn_info.links.fixed_root_idx[I_l]
     if i_fr != -1:
-        for i in qd.static(range(3)):
-            dyn_state.fixed_roots.pos.grad[i_fr, i_b][i] = (
-                dyn_state.fixed_roots.pos.grad[i_fr, i_b][i] + dyn_state.links.pos.grad[i_l, i_b][i]
-            )
-        quat_raw_grad = gu.qd_normalize_grad(
-            dyn_state.fixed_roots.quat[i_fr, i_b], dyn_state.links.quat.grad[i_l, i_b], rigid_info.EPS[None]
+        qd.atomic_add(dyn_state.fixed_roots.pos.grad[i_fr, i_b], dyn_state.links.pos.grad[i_l, i_b])
+        qd.atomic_add(
+            dyn_state.fixed_roots.quat.grad[i_fr, i_b],
+            gu.qd_normalize_grad(
+                dyn_state.fixed_roots.quat[i_fr, i_b], dyn_state.links.quat.grad[i_l, i_b], rigid_info.EPS[None]
+            ),
         )
-        for i in qd.static(range(4)):
-            dyn_state.fixed_roots.quat.grad[i_fr, i_b][i] = (
-                dyn_state.fixed_roots.quat.grad[i_fr, i_b][i] + quat_raw_grad[i]
-            )
     for i in qd.static(range(3)):
         dyn_state.links.pos.grad[i_l, i_b][i] = 0.0
     for i in qd.static(range(4)):
@@ -387,11 +396,11 @@ def func_forward_velocity_link_bw(
             func_cd_contraction_bw(i_b, i_l, i_j_, i_d_joint_start, i_d_joint_start + 3, dyn_state)
 
     # --- Step 1 (initial cd_* setup) reverse:
-    # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_pl, i_b] (if i_pl != -1) else 0
+    # Forward: cd_*_bw[i_l, 0, i_b] = parent.cd_*[i_pl, i_b] (if i_pl != -1 and i_l is no root) else 0
     # Reverse: parent.cd_*.grad[i_pl] += cd_*_bw[i_l, 0].grad, then slot 0 is consumed
     cd_vel_pl_grad = dyn_state.links.cd_vel_bw.grad[i_l, 0, i_b]
     cd_ang_pl_grad = dyn_state.links.cd_ang_bw.grad[i_l, 0, i_b]
-    if i_pl != -1:
+    if i_pl != -1 and dyn_info.links.root_idx[I_l] != i_l:
         for i in qd.static(range(3)):
             dyn_state.links.cd_vel.grad[i_pl, i_b][i] = dyn_state.links.cd_vel.grad[i_pl, i_b][i] + cd_vel_pl_grad[i]
             dyn_state.links.cd_ang.grad[i_pl, i_b][i] = dyn_state.links.cd_ang.grad[i_pl, i_b][i] + cd_ang_pl_grad[i]
