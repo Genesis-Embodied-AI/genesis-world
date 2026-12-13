@@ -7,6 +7,7 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.constants import STRUCTURE
+from genesis.typing import IndexType
 from genesis.utils.misc import broadcast_tensor
 
 from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
@@ -76,6 +77,26 @@ class MPMEntity(ParticleEntity):
     # ------------------------------------------------------------------------------------
     # ---------------------------------- io & control ------------------------------------
     # ------------------------------------------------------------------------------------
+
+    @gs.assert_built
+    def get_particles_stress(self, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """Return the world-frame Cauchy stress of each elastic particle in pascals.
+
+        For the material point method (MPM), both models of `MPM.Elastic` support this observation. The current
+        deformation determines the stress. Active particles require positive volume. Inactive particles return zero.
+        The snapshot is detached from the simulation's gradient graph.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, shape (M,), optional
+            Environments to read in the given order. If None, read all environments. Defaults to None.
+
+        Returns
+        -------
+        stress : torch.Tensor, shape ([M,] n_particles, 3, 3)
+            Stress tensors in particle position order. A scene without parallel environments omits the batch axis.
+        """
+        return self._solver.get_particles_stress(self, envs_idx)
 
     @assert_muscle
     def set_actuation(self, actus, envs_idx=None):

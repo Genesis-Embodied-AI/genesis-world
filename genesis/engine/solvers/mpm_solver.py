@@ -32,6 +32,7 @@ from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.grad.bridge import no_grad, register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
+from genesis.typing import IndexType
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     ENVS,
@@ -47,7 +48,14 @@ from genesis.utils.data import (
     opt_in,
 )
 from genesis.utils.geom import PARTICLES, SpatialHashGrid, func_sort_particles_by_slot, hash_grid_sizes
-from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, qd_zero_grad, tensor_to_array
+from genesis.utils.misc import (
+    broadcast_tensor,
+    indices_to_mask,
+    qd_isfinite,
+    qd_to_torch,
+    qd_zero_grad,
+    tensor_to_array,
+)
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
@@ -62,6 +70,7 @@ class MPM_ERROR_CODE(ERROR_CODE):
     """The error flags the material point method (MPM) solver writes in its errno (see 'Solver.register_errors')."""
 
     INVALID_VELOCITY_NAN = auto()
+    INVALID_STRESS = auto()
 
 
 # The cells of the grid of the material point method (MPM) solver along each axis
@@ -471,6 +480,9 @@ Please reduce 'grid_density', or set tighter boundaries via 'lower_bound' / 'upp
                     """Invalid MPM particle velocities causing 'nan' or 'inf'.
 Please decrease the simulation timestep or adjust the material parameters."""
                 ),
+                MPM_ERROR_CODE.INVALID_STRESS: lambda: (
+                    "Cauchy stress requires positive particle volume and finite stress components."
+                ),
             },
         )
 
@@ -667,6 +679,40 @@ Please decrease the simulation timestep or adjust the material parameters."""
         """Get the actuation of some particles (see 'set_particles_actu')."""
         tensor = self._read_data(self.mpm_state.particles.actu, envs_idx, particles_idx, copy=copy)
         return tensor[0] if self.n_envs == 0 else tensor
+
+    @gs.assert_built
+    def get_particles_stress(self, entity: MPMEntity, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """Return the world-frame Cauchy stress of an elastic entity's particles in pascals.
+
+        Parameters
+        ----------
+        entity : MPMEntity
+            Elastic entity belonging to this solver.
+        envs_idx : None | int | array_like, shape (M,), optional
+            Environments to read in the given order. If None, read all environments. Defaults to None.
+
+        Returns
+        -------
+        stress : torch.Tensor, shape ([M,] n_particles, 3, 3)
+            Detached stress tensors in particle position order.
+        """
+        if not isinstance(entity, MPMEntity) or entity.solver is not self:
+            gs.raise_exception("The entity must belong to this solver.")
+        material = entity.material
+        if not isinstance(material, MPM.Elastic) or isinstance(material, MPM.Muscle):
+            gs.raise_exception("Stress readout requires an 'MPM.Elastic' material.")
+        if self.n_envs == 0 and envs_idx is not None:
+            gs.raise_exception("`envs_idx` is not supported for non-parallelized scenes.")
+        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+        envs_idx = self._envs_idx[indices_to_mask(envs_idx, boolean_mask=False)].contiguous()
+        stress = torch.empty((len(envs_idx), entity.n_particles, 3, 3), dtype=gs.tc_float, device=gs.device)
+        kernel_get_particles_stress(
+            entity.particle_start, envs_idx, stress, self.mpm_state, self.mpm_info, material, self._errno
+        )
+        self.update_errno()
+        self.check_errno()
+        return stress[0] if self.n_envs == 0 else stress
 
     @mutates
     def set_particles_muscle_group(self, muscle_group, particles_idx=None) -> None:
@@ -887,6 +933,52 @@ def func_quadratic_bspline_stencil(pos: qd.types.vector(3), mpm_info: MPMInfo):
     frac = pos * inv_dx - base.cast(gs.qd_float)
     w = qd.Matrix.rows([0.5 * (1.5 - frac) ** 2, 0.75 - (frac - 1.0) ** 2, 0.5 * (frac - 0.5) ** 2])
     return base, frac, w
+
+
+@no_grad
+@qd.kernel
+def kernel_get_particles_stress(
+    i_p_start: int,
+    envs_idx: qd.types.ndarray(),
+    stress: qd.types.ndarray(),
+    mpm_state: MPMState,
+    mpm_info: MPMInfo,
+    material: qd.template(),
+    errno: qd.Tensor,
+):
+    """Compute the Cauchy stress of each active particle from its current deformation gradient."""
+    for i_p_, i_b_ in qd.ndrange(stress.shape[1], envs_idx.shape[0], axes=qd.static(eoa(mpm_state.particles.F))):
+        i_p = i_p_start + i_p_
+        i_b = envs_idx[i_b_]
+        stress_cauchy = qd.Matrix.zero(gs.qd_float, 3, 3)
+        if mpm_state.particles.is_active[i_p, i_b]:
+            F = mpm_state.particles.F[i_p, i_b]
+            J = F.determinant()
+            is_valid = J > 0.0 and J < qd.math.inf
+            if is_valid:
+                U = qd.Matrix.identity(gs.qd_float, 3)
+                S = qd.Matrix.identity(gs.qd_float, 3)
+                V = qd.Matrix.identity(gs.qd_float, 3)
+                if qd.static(material.needs_svd):
+                    U, S, V = gu.qd_svd(F)
+                # Elastic projection leaves F unchanged and the material returns J times Cauchy stress
+                stress_kirchhoff = material.update_stress(
+                    U,
+                    S,
+                    V,
+                    F,
+                    F,
+                    J,
+                    mpm_state.particles.Jp[i_p, i_b],
+                    mpm_state.particles.actu[i_p, i_b],
+                    mpm_info.particles.muscle_direction[i_p],
+                )
+                stress_cauchy = stress_kirchhoff / J
+                is_valid = qd_isfinite(stress_cauchy)
+            if not is_valid:
+                qd.atomic_or(errno[i_b], MPM_ERROR_CODE.INVALID_STRESS)
+        for i, j in qd.static(qd.ndrange(3, 3)):
+            stress[i_b_, i_p_, i, j] = stress_cauchy[i, j]
 
 
 @qd.kernel(fastcache=True)
