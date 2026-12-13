@@ -904,12 +904,15 @@ def test_box_contact_minimal_separation(detection, show_viewer, tol):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("precision", ["32", "64"])
 def test_box_contact_true_penetration(show_viewer, tol):
     # Every contact of two aligned boxes takes their overlap along the axis its normal follows, and the shallowest one
-    # their least overlap
+    # their least overlap. Two slightly tilted boxes grazing at a world offset must also stay within their grazing
+    # depth rather than climbing to a spurious deep face from rounding or sign loss on tilted initial faces.
     N_ENVS = 64
     N_ROUNDS = 8
     BOX_SIZE = np.array((4.0, 0.25, 0.25))
+    CUBE_SIZE = np.array((1.0, 1.0, 1.0))
 
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
@@ -932,6 +935,15 @@ def test_box_contact_true_penetration(show_viewer, tol):
         )
         for _ in range(2)
     )
+    cube_1, cube_2 = (
+        scene.add_entity(
+            morph=gs.morphs.Box(
+                size=CUBE_SIZE,
+                pos=(0.0, 0.0, 100.0 + 10.0 * i_c),
+            ),
+        )
+        for i_c in range(2)
+    )
     scene.build(n_envs=N_ENVS)
 
     for _ in range(N_ROUNDS):
@@ -951,6 +963,81 @@ def test_box_contact_true_penetration(show_viewer, tol):
         normals_overlap = np.take_along_axis(overlaps, np.abs(normals_local).argmax(axis=-1), axis=-1)
         assert_allclose(penetrations[is_contact_valid], normals_overlap[is_contact_valid], tol=tol)
         assert_allclose(np.where(is_contact_valid, penetrations, np.inf).min(axis=-1), overlaps.min(axis=-1), tol=tol)
+
+    # Slightly tilted boxes grazing at random world offsets: (1) elongated boxes at arbitrary orientations, where
+    # sliver initial faces can straddle the origin, and (2) world-aligned unit cubes with tiny roll/yaw ridges near
+    # world-coordinate rounding.
+    axis_y = np.broadcast_to(np.array((0.0, 1.0, 0.0)), (N_ENVS, 3))
+    for (ent_a, ent_b), (park_a, park_b), size, is_elongated in (
+        ((box_1, box_2), (cube_1, cube_2), BOX_SIZE, True),
+        ((cube_1, cube_2), (box_1, box_2), CUBE_SIZE, False),
+    ):
+        park_a.set_pos((0.0, 0.0, 100.0))
+        park_b.set_pos((0.0, 0.0, 110.0))
+        half = 0.5 * size
+        for _ in range(N_ROUNDS):
+            if is_elongated:
+                q_base = gu.random_quaternion(N_ENVS)
+                off = np.random.uniform(5.0, 25.0, N_ENVS)
+                eps_w = np.finfo(np.float32).eps * off
+                tilt = np.random.uniform(20.0, 80.0, N_ENVS)[:, None] * eps_w[:, None]
+                qa = gu.transform_quat_by_quat(
+                    q_base, gu.xyz_to_quat(np.random.uniform(-tilt, tilt, (N_ENVS, 3)), degrees=False)
+                )
+                qb = gu.transform_quat_by_quat(
+                    q_base, gu.xyz_to_quat(np.random.uniform(-tilt, tilt, (N_ENVS, 3)), degrees=False)
+                )
+                axis = gu.quat_to_R(q_base)[:, :, 1]
+                graze = np.random.uniform(0.1, 2.0, N_ENVS) * eps_w
+                lat = 0.0
+            else:
+                off = np.random.uniform(2.0, 20.0, N_ENVS)
+                eps_w = np.finfo(np.float32).eps * 2.0 * off
+                rx_a = -np.random.uniform(5.0, 40.0, N_ENVS) * eps_w
+                rx_b = np.random.uniform(5.0, 40.0, N_ENVS) * eps_w
+                ry = np.random.uniform(-30.0, 30.0, N_ENVS) * eps_w
+                rz_a = np.random.uniform(2.0, 6.0, N_ENVS) * eps_w
+                rz_b = -np.random.uniform(2.0, 6.0, N_ENVS) * eps_w
+                qa = gu.xyz_to_quat(np.stack((rx_a, ry, rz_a), axis=-1), degrees=False)
+                qb = gu.xyz_to_quat(np.stack((rx_b, ry, rz_b), axis=-1), degrees=False)
+                axis = axis_y
+                graze = np.random.uniform(2.0, 8.0, N_ENVS) * eps_w
+                lat = np.stack(
+                    (
+                        np.random.uniform(-2.0, 2.0, N_ENVS) * eps_w,
+                        np.zeros(N_ENVS),
+                        np.random.uniform(-80.0, -10.0, N_ENVS) * eps_w,
+                    ),
+                    axis=-1,
+                )
+            Ra, Rb = gu.quat_to_R(qa), gu.quat_to_R(qb)
+            axes = np.concatenate((Ra.swapaxes(-1, -2), Rb.swapaxes(-1, -2)), axis=-2)
+            support = (np.abs(axes @ Ra) * half).sum(axis=-1) + (np.abs(axes @ Rb) * half).sum(axis=-1)
+            denom = np.abs(np.einsum("bik,bk->bi", axes, axis))
+            touch = np.where(denom > 0.5, support / np.where(denom > 0.5, denom, 1.0), np.inf).min(axis=-1)
+            pa_dir = np.random.normal(size=(N_ENVS, 3))
+            pa_dir /= np.linalg.norm(pa_dir, axis=-1, keepdims=True)
+            pa = pa_dir * off[:, None]
+            pb = pa + (touch - graze)[:, None] * axis + lat
+            ent_a.set_pos(pa)
+            ent_a.set_quat(qa)
+            ent_b.set_pos(pb)
+            ent_b.set_quat(qb)
+
+            scene.rigid_solver.detect_collision()
+            contacts = ent_a.get_contacts(with_entity=ent_b)
+            is_contact_valid = tensor_to_array(contacts["valid_mask"])
+            penetrations = np.where(is_contact_valid, tensor_to_array(contacts["penetration"]), 0.0)
+            has_contact = is_contact_valid.any(axis=-1)
+            assert has_contact.any()
+            pa_q = tensor_to_array(ent_a.get_pos(), dtype=np.float64)
+            pb_q = tensor_to_array(ent_b.get_pos(), dtype=np.float64)
+            Ra_q = gu.quat_to_R(tensor_to_array(ent_a.get_quat(), dtype=np.float64))
+            Rb_q = gu.quat_to_R(tensor_to_array(ent_b.get_quat(), dtype=np.float64))
+            axes_q = np.concatenate((Ra_q.swapaxes(-1, -2), Rb_q.swapaxes(-1, -2)), axis=-2)
+            sup_q = (np.abs(axes_q @ Ra_q) * half).sum(axis=-1) + (np.abs(axes_q @ Rb_q) * half).sum(axis=-1)
+            exact_depth = (sup_q - np.abs(np.einsum("bik,bk->bi", axes_q, pb_q - pa_q))).min(axis=-1)
+            assert_allclose(penetrations[has_contact].max(axis=-1), exact_depth[has_contact], atol=max(tol, 1e-7))
 
 
 @pytest.mark.slow  # ~150s
@@ -1331,24 +1418,6 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
             quat=(-0.04015674069523811, 0.15293818712234497, 0.14172174036502838, 0.9771961569786072),
         ),
     )
-    # Two unit boxes offset from the origin and barely grazing with a slight relative tilt: their penetration depth
-    # (~7.5 um) sits near world-coordinate rounding, where each face distance rounds with the world coordinates of its
-    # support points.
-    graze_box_a = scene.add_entity(
-        gs.morphs.Box(
-            size=(1.0, 1.0, 1.0),
-            pos=(2.9980125427246094, 1.9979850053787231, -3.500335782766342),
-            quat=(1.0, -8.715222065802664e-06, -2.813393439282663e-05, 2.3079142010828946e-06),
-        ),
-        visualize_contact=True,
-    )
-    graze_box_b = scene.add_entity(
-        gs.morphs.Box(
-            size=(1.0, 1.0, 1.0),
-            pos=(2.998018264770508, 2.9980227947235107, -3.500408202409744),
-            quat=(1.0, 3.3405212889192626e-05, -3.360924529260956e-05, -8.771751254244009e-07),
-        ),
-    )
     scene.build()
 
     face_offset = 0.5 * (BOX_SIZE + GEOM_SIZE)
@@ -1362,9 +1431,6 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     finger_verts = tensor_to_array(finger.geoms[0].get_verts(), dtype=np.float64)
     lamp_verts = tensor_to_array(lamp.geoms[0].get_verts(), dtype=np.float64)
     hull_depth = -ConvexHull((finger_verts[:, None] - lamp_verts).reshape((-1, 3))).equations[:, 3].max()
-    graze_a_verts = tensor_to_array(graze_box_a.geoms[0].get_verts(), dtype=np.float64)
-    graze_b_verts = tensor_to_array(graze_box_b.geoms[0].get_verts(), dtype=np.float64)
-    graze_depth = -ConvexHull((graze_a_verts[:, None] - graze_b_verts).reshape((-1, 3))).equations[:, 3].max()
 
     scene.step()
     contacts = scene.rigid_solver.collider.get_contacts()
@@ -1380,9 +1446,6 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     # MPR stops refining the depth once it moves by less than its convergence tolerance, relative to the pair scale
     depth_tol = 1e-7 if gjk_collision else 1e-5 * 0.5 * np.linalg.norm(np.ptp(finger_verts, axis=0))
     assert_allclose(contacts["penetration"][is_lamp].max(), hull_depth, atol=depth_tol)
-    is_graze_box = contacts["geom_b"] == graze_box_b.geoms[0].idx
-    assert is_graze_box.any()
-    assert_allclose(contacts["penetration"][is_graze_box].max(), graze_depth, atol=1e-6)
     offset = (geom_grazing.get_pos() - box.get_pos()) @ face_normal
     assert face_offset - tol <= offset <= face_offset + GEOM_SIZE
 

@@ -1316,11 +1316,11 @@ def func_safe_attach_face_to_polytope(
 
         gjk_state.polytope_faces.normal[i_f, i_wk] = normal
 
-        # Compute the safe lower bound of the penetration depth. We can do this by taking the minimum dot product
-        # between the face normal and the vertices of the polytope face. This is safer than selecting one of the
-        # vertices, because the face normal could be unstable, which ends up in significantly different dot product
-        # values for different vertices.
-        dist_sq_min = qd.min(qd.min(normal.dot(v1) ** 2, normal.dot(v2) ** 2), normal.dot(v3) ** 2)
+        # Compute the safe lower bound of the penetration depth. We can do this by taking the minimum signed dot product
+        # between the face normal and the vertices of the polytope face, clamped to zero so a tilted face whose plane
+        # passes past the origin cannot inflate depth_lo and cause subsequent true faces to be rejected.
+        dist_min = qd.max(qd.min(qd.min(normal.dot(v1), normal.dot(v2)), normal.dot(v3)), 0.0)
+        dist_sq_min = dist_min * dist_min
         gjk_state.polytope_faces.dist_sq[i_f, i_wk] = dist_sq_min
         gjk_state.polytope_faces.map_idx[i_f, i_wk] = -1  # No map index yet
 
