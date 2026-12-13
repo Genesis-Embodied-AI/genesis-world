@@ -1002,7 +1002,10 @@ def func_linesearch_islands_serial_per_env(
 
     is_moved = False
     if qd.static(rigid_config.is_single_island):
-        func_mv_jv_dense_per_env(i_b, constraint_state, rigid_info)
+        if qd.static(rigid_config.sparse_solve):
+            func_mv_jv_islands_per_env(i_b, constraint_state, rigid_info, rigid_config)
+        else:
+            func_mv_jv_dense_per_env(i_b, constraint_state, rigid_info)
         is_moved = func_search_single_island_per_env(
             i_b, 0, 1, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=False
         )

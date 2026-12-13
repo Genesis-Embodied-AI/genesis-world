@@ -595,20 +595,36 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return gs.broadphase_traversal.ALL_VS_ALL
 
     def _build_config(self):
-        # The scene has multi-island block structure when it holds several independent DOF-carrying entities or free
-        # joints (the Hessian then splits into per-island blocks instead of one dense tree), where the sparse Jacobian
-        # of the CPU solve pays off; a single dense-coupled tree (e.g. one big robot) gains nothing from it.
+        # The scene has sparse structure when it holds several independent dof-carrying entities or free joints
+        # (multi-island block structure), or when a branched kinematic tree leaves more than half of the lower triangle
+        # of its mass matrix structurally zero. In both cases the CPU sparse Jacobian and post-order skyline factor pay
+        # off over the dense single-chain path.
         n_dof_entities = sum(entity.n_dofs > 0 for entity in self.entities)
         n_free_joints = sum(joint.type == gs.JOINT_TYPE.FREE for joint in self.joints)
         has_multi_island_structure = n_dof_entities >= 2 or n_free_joints >= 2
 
+        links_n_dofs = np.array([link.n_dofs for link in self.links], dtype=gs.np_int)
+        links_chain_n_dofs = links_n_dofs.copy()
+        links_ancestor_idx = self._links_parent_idx
+        while (links_ancestor_idx >= 0).any():
+            has_ancestor = links_ancestor_idx >= 0
+            links_chain_n_dofs += np.where(has_ancestor, links_n_dofs[links_ancestor_idx], 0)
+            links_ancestor_idx = np.where(has_ancestor, self._links_parent_idx[links_ancestor_idx], -1)
+        self._links_chain_n_dofs = links_chain_n_dofs
+        n_mass_nnz = (links_n_dofs * (links_chain_n_dofs - links_n_dofs) + links_n_dofs * (links_n_dofs + 1) // 2).sum()
+        has_sparse_tree_structure = self.n_dofs > 0 and 2 * n_mass_nnz < self.n_dofs * (self.n_dofs + 1) // 2
+
         # sparse_solve=None resolves automatically: the sparse Jacobian makes the per-iteration Jacobian-vector
         # products, the row-to-island lookup and the per-island Hessian assembly cost O(nonzeros) instead of
-        # O(n_rows * n_dofs), which pays off on CPU when the scene has block structure, whereas a single
-        # dense-coupled tree gains nothing. An explicit value overrides this on CPU. On GPU the dense tiled path is
-        # faster, so the sparse representation is dropped there whatever the option says.
+        # O(n_rows * n_dofs), and the post-order skyline factor avoids fill-in across independent branches. An explicit
+        # value overrides this on CPU. On GPU the dense tiled path is faster, so the sparse representation is dropped
+        # there whatever the option says.
         if self._options.sparse_solve is None:
-            sparse_solve = gs.backend == gs.cpu and not self._enable_mujoco_compatibility and has_multi_island_structure
+            sparse_solve = (
+                gs.backend == gs.cpu
+                and not self._enable_mujoco_compatibility
+                and (has_multi_island_structure or has_sparse_tree_structure)
+            )
         else:
             sparse_solve = self._options.sparse_solve
             if sparse_solve and gs.backend != gs.cpu:
@@ -1146,9 +1162,42 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 dofs_mass_block_start[i_d] = i_d
                 dofs_mass_block_end[i_d] = i_d + 1
 
-        # Smallest dof structurally coupled to each dof by the mass matrix (itself when none lies below it), read by the
-        # skyline envelope of the per-island solver (see dofs_envelope_col_start in constraint/data.py).
-        dofs_mass_envelope_start = ((mass_parent_mask + mass_parent_mask.T) > 0.5).argmax(axis=1).astype(gs.np_int)
+        # Earliest dof structurally coupled to each dof by the mass matrix in the active island ordering: leaves-to-root
+        # (post-order) within each tree on the CPU skyline path (see dofs_postorder_idx in rigid/data.py), ascending
+        # global order otherwise. Read by the skyline envelope and by per-island mass assembly.
+        mass_coupled_mask = (mass_parent_mask + mass_parent_mask.T) > 0.5
+        if self.rigid_config.sparse_solve:
+            children_by_link = [[] for _ in range(self.n_links)]
+            for link in self.links:
+                if (
+                    link.parent_idx >= 0
+                    and self._links_tree_root_idx[link.idx] == self._links_tree_root_idx[link.parent_idx]
+                ):
+                    children_by_link[link.parent_idx].append(link.idx)
+            dofs_postorder_idx = np.arange(self.n_dofs_, dtype=gs.np_int)
+            if self._n_trees:
+                trees_root_idx = qd_to_numpy(self.rigid_info.trees_root_idx, transpose=True)
+                trees_dof_start = qd_to_numpy(self.rigid_info.trees_dof_start, transpose=True)
+                for i_t in range(self._n_trees):
+                    i_d_next = trees_dof_start[i_t]
+                    stack = [(trees_root_idx[i_t], False)]
+                    while stack:
+                        i_l, is_expanded = stack.pop()
+                        if is_expanded:
+                            link = self.links[i_l]
+                            if link.n_dofs > 0:
+                                dofs_postorder_idx[i_d_next : i_d_next + link.n_dofs] = np.arange(
+                                    link.dof_start, link.dof_end, dtype=gs.np_int
+                                )
+                                i_d_next += link.n_dofs
+                        else:
+                            stack.append((i_l, True))
+                            for i_l_child in reversed(children_by_link[i_l]):
+                                stack.append((i_l_child, False))
+            self.rigid_info.dofs_postorder_idx.from_numpy(dofs_postorder_idx)
+            dofs_mass_envelope_start = dofs_postorder_idx[mass_coupled_mask[:, dofs_postorder_idx].argmax(axis=1)]
+        else:
+            dofs_mass_envelope_start = mass_coupled_mask.argmax(axis=1).astype(gs.np_int)
         self.rigid_info.mass_parent_mask.from_numpy(mass_parent_mask)
         self.rigid_info.dofs_mass_envelope_start.from_numpy(dofs_mass_envelope_start)
         self.rigid_info.dofs_mass_block_start.from_numpy(dofs_mass_block_start)

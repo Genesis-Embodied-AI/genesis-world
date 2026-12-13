@@ -44,6 +44,8 @@ DYNAMICS = "dynamics"
 LEVEL_SWEEP = "level_sweep"
 # The scratch of the register-tiled mass factor (see mass_mat_tiled_scratch)
 TILED_MASS = "tiled_mass"
+# The post-order dof permutation of the CPU sparse skyline path (see dofs_postorder_idx)
+SPARSE_SOLVE = "sparse_solve"
 # The buffers of the backward pass of the dynamics and of the constraint solve
 BACKWARD = "backward"
 
@@ -112,6 +114,10 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     dofs_mass_block_start: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     dofs_mass_block_end: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
     dofs_mass_envelope_start: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
+    # Leaves-to-root (post-order) permutation of each tree's dofs, packed in each tree's contiguous dof slice
+    # [trees_dof_start[i_t], trees_dof_start[i_t] + trees_n_dofs[i_t]). Eliminating leaves before their ancestors keeps
+    # inter-branch mass and constraint fill-in out of the CPU skyline factor (see func_build_islands_per_env).
+    dofs_postorder_idx: qd.Tensor = field(int, shape=(DOFS,), labels=SPARSE_SOLVE)
     # Mass parent of each dof within its mass block, -1 for none: the previous dof of its link, else the last dof of
     # its nearest ancestor link holding one.
     dofs_mass_parent_idx: qd.Tensor = field(int, shape=(DOFS,), labels=DYNAMICS)
@@ -679,6 +685,7 @@ class RigidData(Data):
                 dynamics=kinematic_only,
                 level_sweep=not (is_dynamic and config.enable_level_sweep),
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
+                sparse_solve=not (is_dynamic and config.sparse_solve),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
                 backward=not solver._requires_grad,
                 kinematics=max_entity_dofs == 0,
