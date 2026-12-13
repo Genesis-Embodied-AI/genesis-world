@@ -1034,10 +1034,16 @@ def test_box_contact_true_penetration(show_viewer, tol):
             pb_q = tensor_to_array(ent_b.get_pos(), dtype=np.float64)
             Ra_q = gu.quat_to_R(tensor_to_array(ent_a.get_quat(), dtype=np.float64))
             Rb_q = gu.quat_to_R(tensor_to_array(ent_b.get_quat(), dtype=np.float64))
-            axes_q = np.concatenate((Ra_q.swapaxes(-1, -2), Rb_q.swapaxes(-1, -2)), axis=-2)
+            Ra_t, Rb_t = Ra_q.swapaxes(-1, -2), Rb_q.swapaxes(-1, -2)
+            edges_cross = np.cross(Ra_t[:, :, None, :], Rb_t[:, None, :, :]).reshape((N_ENVS, 9, 3))
+            axes_q = np.concatenate((Ra_t, Rb_t, edges_cross), axis=-2)
+            axes_norm = np.linalg.norm(axes_q, axis=-1)
+            is_axis_valid = axes_norm > gs.EPS
+            axes_q /= np.where(is_axis_valid, axes_norm, 1.0)[..., None]
             sup_q = (np.abs(axes_q @ Ra_q) * half).sum(axis=-1) + (np.abs(axes_q @ Rb_q) * half).sum(axis=-1)
-            exact_depth = (sup_q - np.abs(np.einsum("bik,bk->bi", axes_q, pb_q - pa_q))).min(axis=-1)
-            assert_allclose(penetrations[has_contact].max(axis=-1), exact_depth[has_contact], atol=max(tol, 1e-7))
+            axes_depth = np.where(is_axis_valid, sup_q - np.abs(np.einsum("bik,bk->bi", axes_q, pb_q - pa_q)), np.inf)
+            exact_depth = axes_depth.min(axis=-1)
+            assert_allclose(penetrations[has_contact].max(axis=-1), exact_depth[has_contact], tol=tol)
 
 
 @pytest.mark.slow  # ~150s
