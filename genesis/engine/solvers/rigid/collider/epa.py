@@ -1399,7 +1399,7 @@ def func_plane_normal(v1: qd.types.vector(3), v2: qd.types.vector(3), v3: qd.typ
         i_order_start = 2
     elif edge_13_sq >= edge_23_sq:
         i_order_start = 0
-    for i_order_ in qd.static(range(3)):
+    for i_order_ in range(3):
         if not is_found:
             i_order = (i_order_start + i_order_) % 3
             cross = gs.qd_vec3(0.0, 0.0, 0.0)

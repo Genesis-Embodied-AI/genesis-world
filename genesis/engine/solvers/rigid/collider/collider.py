@@ -110,7 +110,7 @@ class Collider:
                 opt_in(MPRScratch.contact_0, workers=n_contact0_threads)
                 opt_in(MPRScratch.multicontact, workers=max(2 * gpu_cores, self._n_terrain_threads))
                 if ccd == CCD_ALGORITHM_CODE.MPR:
-                    opt_in(GJKScratch.multicontact, workers=gpu_cores)
+                    opt_in(GJKScratch.multicontact, workers=2 * gpu_cores)
             else:
                 if self.collider_config.has_terrain:
                     opt_in(MPRScratch.multicontact, workers=self._n_terrain_threads)

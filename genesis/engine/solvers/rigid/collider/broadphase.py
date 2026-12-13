@@ -96,7 +96,7 @@ def func_collision_clear(
     # The pairs and links of an env are shared out over splits so that the GPU cores are kept busy whatever the env
     # count, as in func_narrowphase_contact_0, the first split clearing the contacts of the env
     n_splits = qd.max((collider_config.n_gpu_cores + B - 1) // B, 1)
-    qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL, block_dim=32)
+    qd.loop_config(name="collision_clear", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_split, i_b in qd.ndrange(n_splits, B, axes=qd.static(eoa(collider_state.links_aabb_min))):
         if i_split == 0:
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)

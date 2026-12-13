@@ -135,8 +135,6 @@ class MULTICONTACT_SLOT(IntEnum):
     BASE = 1
     # A contact of a perturbed detection, kept unless it repeats a contact already kept
     PERTURBED = 2
-    # A perturbed detection deferred from the Minkowski portal refinement (MPR) pass to Gilbert-Johnson-Keerthi (GJK)
-    GJK_FALLBACK = 3
 
 
 class MULTICONTACT_ENTRY(IntEnum):
@@ -156,8 +154,6 @@ class MULTICONTACT_ENTRY(IntEnum):
     # Nothing left to detect: Gilbert-Johnson-Keerthi (GJK) found no contact, a manifold that holds every contact, or a
     # pair without multi-contact
     DONE = 3
-    # Contact 0 is in slot 0 and one or more perturbed slots are deferred to the Gilbert-Johnson-Keerthi (GJK) pass
-    GJK_PERTURBED = 4
 
 
 class EPA_POLY_INIT_RETURN_CODE(IntEnum):

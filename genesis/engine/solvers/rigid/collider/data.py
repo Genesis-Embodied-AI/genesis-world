@@ -139,10 +139,9 @@ class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENV
     # it to Gilbert-Johnson-Keerthi (GJK) when the per-pair gate from Minkowski portal refinement (MPR) to GJK fired,
     # and each perturbed contact otherwise falls back from MPR to GJK.
     contact_0_status: qd.Tensor = field(int, labels=SPLIT_NARROWPHASE)
-    # The number of pairs queued and claimed so far, and whether any pair deferred to Gilbert-Johnson-Keerthi (GJK)
+    # The number of pairs queued and claimed so far
     n_pairs_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
     n_pairs_claimed_batch: qd.Tensor = field(int, shape=(1,), labels=QUEUED_PASSES)
-    has_gjk_fallback: qd.Tensor = field(int, shape=(1,), labels=SPLIT_NARROWPHASE)
 
 
 class ColliderState(Data, kind=DataKind.SCRATCH):

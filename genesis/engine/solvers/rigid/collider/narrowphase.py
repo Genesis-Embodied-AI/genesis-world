@@ -4498,7 +4498,6 @@ def _func_multicontact_run_detection(
     collider_config: qd.template(),
     gjk_config: qd.template(),
     geom_pair_scale: float,
-    allow_gjk: qd.template(),
     use_gjk: bool,
     is_initial_detection: bool,
 ):
@@ -4575,11 +4574,7 @@ def _func_multicontact_run_detection(
                             )
                             is_mpr_updated = True
 
-            if qd.static(
-                allow_gjk
-                and collider_config.ccd_algorithm != CCD_ALGORITHM_CODE.MJ_MPR
-                and not rigid_config.requires_grad
-            ):
+            if qd.static(collider_config.ccd_algorithm != CCD_ALGORITHM_CODE.MJ_MPR and not rigid_config.requires_grad):
                 if use_gjk:
                     gjk.func_gjk_contact(
                         i_ga,
@@ -4631,8 +4626,6 @@ def _func_multicontact_detect(
     rigid_config: qd.template(),
     collider_config: qd.template(),
     gjk_config: qd.template(),
-    allow_gjk: qd.template(),
-    gjk_fallback_only: bool,
     errno: qd.Tensor,
 ):
     """Run a range of the detections of a queued pair and store each contact it finds.
@@ -4687,11 +4680,7 @@ def _func_multicontact_detect(
     normal_0 = collider_state.work_queue.contact_normal[i_work, 0]
     contact_pos_0 = collider_state.work_queue.contact_pos[i_work, 0]
     penetration_0 = collider_state.work_queue.contact_penetration[i_work, 0]
-    has_contact_0 = (
-        contact_0_status == MULTICONTACT_ENTRY.SEED
-        or contact_0_status == MULTICONTACT_ENTRY.DETECTED
-        or contact_0_status == MULTICONTACT_ENTRY.GJK_PERTURBED
-    )
+    has_contact_0 = contact_0_status == MULTICONTACT_ENTRY.SEED or contact_0_status == MULTICONTACT_ENTRY.DETECTED
     is_gjk_multi_done = False
     n_contacts_kept = gs.qd_int(0)
     N_LOCAL_CONTACTS = qd.static(collider_config.max_contacts_per_convex_pair if gjk_config.enable_contact_patch else 1)
@@ -4708,18 +4697,13 @@ def _func_multicontact_detect(
         has_target_corner = True
         is_initial_detection = i_det == 0
         is_active = is_gjk_preferred_0
+        if not is_initial_detection:
+            is_active = is_multi_contact and has_contact_0 and not is_gjk_multi_done
         slot_status = MULTICONTACT_SLOT.EMPTY
         slot_normal = qd.Vector.zero(gs.qd_float, 3)
         slot_pos = qd.Vector.zero(gs.qd_float, 3)
         slot_penetration = gs.qd_float(0.0)
         is_slot_written = False
-        if not is_initial_detection:
-            is_active = is_multi_contact and has_contact_0 and not is_gjk_multi_done
-            if qd.static(allow_gjk and collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR):
-                if gjk_fallback_only:
-                    if collider_state.work_queue.contact_status[i_work, i_det] != MULTICONTACT_SLOT.GJK_FALLBACK:
-                        is_active = False
-                        is_slot_written = True
         if is_initial_detection and not is_gjk_preferred_0:
             # Slot 0 holds contact 0, detected, refined and cached by the contact 0 pass or by GJK in the first stage
             if qd.static(gjk_config.enable_contact_patch):
@@ -4760,7 +4744,7 @@ def _func_multicontact_detect(
 
             # Perturbed contacts try MPR first under the MPR algorithm and fall back to GJK per contact. The pure GJK
             # algorithms detect every contact with GJK directly.
-            is_gjk_requested = is_initial_detection or gjk_fallback_only
+            is_gjk_requested = is_initial_detection
             if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.GJK, CCD_ALGORITHM_CODE.MJ_GJK)):
                 is_gjk_requested = True
             is_col = False
@@ -4768,11 +4752,8 @@ def _func_multicontact_detect(
             contact_pos = qd.Vector.zero(gs.qd_float, 3)
             penetration = gs.qd_float(0.0)
             is_gjk_used = False
-            is_gjk_deferred = False
             is_detected = not has_target_corner
-            for i_try in range(
-                2 if qd.static(allow_gjk and collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR) else 1
-            ):
+            for i_try in range(2 if qd.static(collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR) else 1):
                 if not is_detected:
                     is_col, normal, contact_pos, penetration, is_gjk_used = _func_multicontact_run_detection(
                         i_ga,
@@ -4797,7 +4778,6 @@ def _func_multicontact_detect(
                         collider_config,
                         gjk_config,
                         geom_pair_scale,
-                        allow_gjk,
                         is_gjk_requested,
                         is_initial_detection,
                     )
@@ -4829,21 +4809,17 @@ def _func_multicontact_detect(
                                 collider_config,
                             )
                             if is_gjk_preferred:
-                                if qd.static(allow_gjk):
-                                    is_gjk_requested = True
-                                    is_detected = False
-                                else:
-                                    is_gjk_deferred = True
-                                    collider_state.work_queue.has_gjk_fallback[0] = 1
+                                is_gjk_requested = True
+                                is_detected = False
 
-            if is_gjk_deferred:
-                slot_status = MULTICONTACT_SLOT.GJK_FALLBACK
-            elif is_initial_detection:
+            if is_initial_detection:
                 if is_col:
                     # Only the contact patch returns a manifold, whose points are all accepted as they are and replace
                     # perturbation. GJK otherwise returns the single contact it found, and an analytic detection returns
                     # its contact directly.
-                    if qd.static(allow_gjk and gjk_config.enable_contact_patch):
+                    if qd.static(
+                        collider_config.ccd_algorithm != CCD_ALGORITHM_CODE.MJ_MPR and gjk_config.enable_contact_patch
+                    ):
                         n_contacts_manifold = 0
                         if is_gjk_used and gjk_state.has_manifold[i_wk] == 1:
                             n_contacts_manifold = qd.min(
@@ -4930,7 +4906,7 @@ def _func_multicontact_detect(
                         rigid_config,
                         geom_pair_scale,
                         collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR,
-                        allow_gjk,
+                        collider_config.ccd_algorithm != CCD_ALGORITHM_CODE.MJ_MPR,
                         is_gjk_used,
                         is_gjk_used_0,
                     )
@@ -5208,64 +5184,6 @@ def _func_multicontact_gather(
 
 
 @qd.func
-def _func_multicontact_aim_axes(
-    i_work: int,
-    dyn_state: DynState,
-    collider_state: ColliderState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    collider_info: ColliderInfo,
-    support_field_info: SupportFieldInfo,
-    rigid_config: qd.template(),
-    collider_config: qd.template(),
-):
-    """Compute compacted perturbation axes, valid aim count and merge distance for queued pair i_work."""
-    N_PERTURBATIONS = qd.static(4)
-    i_b = collider_state.work_queue.env_idx[i_work]
-    i_ga = collider_state.work_queue.geom_a_idx[i_work]
-    i_gb = collider_state.work_queue.geom_b_idx[i_work]
-    normal = collider_state.work_queue.contact_normal[i_work, 0]
-    contact_pos = collider_state.work_queue.contact_pos[i_work, 0]
-    geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
-    axis_1, axis_2 = func_contact_orthogonals(i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config)
-    overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
-    overlap_merge_tol = gs.qd_float(0.0)
-    if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
-        overlap_axes, overlap_merge_tol = func_contact_overlap_axes(
-            i_ga,
-            i_gb,
-            i_b,
-            normal,
-            contact_pos,
-            axis_1,
-            axis_2,
-            dyn_state.geoms.pos[i_ga, i_b],
-            dyn_state.geoms.quat[i_ga, i_b],
-            dyn_state.geoms.pos[i_gb, i_b],
-            dyn_state.geoms.quat[i_gb, i_b],
-            overlap_axes,
-            collider_state,
-            dyn_info,
-            rigid_info,
-            collider_info,
-            support_field_info,
-            rigid_config,
-            collider_config,
-            geom_pair_scale,
-        )
-    # Compact valid aims so inactive lanes can skip the detection call entirely
-    aim_axes = qd.Matrix.zero(gs.qd_float, 4, 3)
-    n_aims = 0
-    for i_aim in range(N_PERTURBATIONS):
-        axis = qd.Vector([overlap_axes[i_aim, 0], overlap_axes[i_aim, 1], overlap_axes[i_aim, 2]])
-        if axis.norm_sqr() > 0.0:
-            for i in qd.static(range(3)):
-                aim_axes[n_aims, i] = axis[i]
-            n_aims += 1
-    return aim_axes, n_aims, overlap_merge_tol
-
-
-@qd.func
 def func_narrowphase_multicontact(
     dyn_state: DynState,
     collider_state: ColliderState,
@@ -5291,18 +5209,17 @@ def func_narrowphase_multicontact(
     perturbed detections. While the workers outnumber the work units, a pair splits into one unit per perturbed
     detection, which read contact 0 and nothing of one another. A queue long enough to saturate the workers keeps one
     unit per pair, since the split then adds work without adding lanes, and so does the contact patch, which gathers
-    the contacts of a pair in its unit. Under the Minkowski portal refinement (MPR) algorithm, the main loop compiles
-    MPR alone and defers pairs requesting GJK to a single cold fallback loop that exits immediately when none do.
+    the contacts of a pair in its unit. A block claims as many pairs at once as it has units, which keeps the units of
+    a pair in the same block. Its first unit accepts the contacts after all detections finish. Axes and merge distances
+    stay in shared memory until acceptance. Every stage has one call site so the detection and outline compile once.
     """
     N_PERTURBATIONS = qd.static(4)
     BLOCK_DIM = qd.static(32)
-    IS_MPR_SPLIT_GJK = qd.static(collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR)
-    MAIN_ALLOW_GJK = qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.GJK, CCD_ALGORITHM_CODE.MJ_GJK))
     n_workers = 0
-    if qd.static(MAIN_ALLOW_GJK):
-        n_workers = gjk_state.distance.shape[0]
-    else:
+    if qd.static(collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MJ_MPR):
         n_workers = mpr_state.portal_status.shape[0]
+    else:
+        n_workers = gjk_state.distance.shape[0]
     qd.loop_config(name="narrowphase_multicontact", block_dim=BLOCK_DIM)
     for i_wk in range(n_workers):
         tid = i_wk % BLOCK_DIM
@@ -5341,15 +5258,9 @@ def func_narrowphase_multicontact(
                 sh_n_aims[tid // n_units] = N_PERTURBATIONS
                 sh_merge_tol[tid // n_units] = 0.0
                 if qd.static(not gjk_config.enable_contact_patch):
-                    if qd.static(IS_MPR_SPLIT_GJK):
-                        if collider_state.work_queue.contact_0_status[i_work] == MULTICONTACT_ENTRY.SEED:
-                            collider_state.work_queue.contact_status[i_work, 0] = MULTICONTACT_SLOT.BASE
-                            for i_det in range(1, N_PERTURBATIONS + 1):
-                                collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
-                    else:
-                        for i_det in range(1, N_PERTURBATIONS + 1):
-                            collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
-            for i_stage in range(1 if qd.static(IS_MPR_SPLIT_GJK) else 0, 3):
+                    for i_det in range(1, N_PERTURBATIONS + 1):
+                        collider_state.work_queue.contact_status[i_work, i_det] = MULTICONTACT_SLOT.EMPTY
+            for i_stage in range(3):
                 contact_0_status = MULTICONTACT_ENTRY.DONE
                 if i_work < n_works_batch:
                     contact_0_status = collider_state.work_queue.contact_0_status[i_work]
@@ -5359,24 +5270,56 @@ def func_narrowphase_multicontact(
                 if i_stage == 1:
                     if qd.static(rigid_config.enable_multi_contact and not rigid_config.enable_mujoco_compatibility):
                         if i_unit == 0 and has_contact_0:
-                            # Contact 0 is read from slot 0, where the contact 0 pass stores the MPR seed and the first
-                            # stage stores a GJK contact
-                            aim_axes, n_aims, overlap_merge_tol = _func_multicontact_aim_axes(
-                                i_work,
-                                dyn_state,
-                                collider_state,
-                                dyn_info,
-                                rigid_info,
-                                collider_info,
-                                support_field_info,
-                                rigid_config,
-                                collider_config,
+                            # Contact 0 is read from slot 0, where the contact 0 pass stores the Minkowski portal
+                            # refinement (MPR) seed and the first stage stores a Gilbert-Johnson-Keerthi (GJK) contact
+                            i_b = collider_state.work_queue.env_idx[i_work]
+                            i_ga = collider_state.work_queue.geom_a_idx[i_work]
+                            i_gb = collider_state.work_queue.geom_b_idx[i_work]
+                            normal = collider_state.work_queue.contact_normal[i_work, 0]
+                            contact_pos = collider_state.work_queue.contact_pos[i_work, 0]
+                            geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
+                            axis_1, axis_2 = func_contact_orthogonals(
+                                i_ga, i_gb, i_b, normal, dyn_state, dyn_info, rigid_info, rigid_config
                             )
-                            sh_merge_tol[tid // n_units] = overlap_merge_tol
+                            overlap_axes = qd.Matrix.rows([axis_1, -axis_1, axis_2, -axis_2])
+                            if dyn_info.geoms.type[i_ga] != gs.GEOM_TYPE.PLANE:
+                                overlap_axes, overlap_merge_tol = func_contact_overlap_axes(
+                                    i_ga,
+                                    i_gb,
+                                    i_b,
+                                    normal,
+                                    contact_pos,
+                                    axis_1,
+                                    axis_2,
+                                    dyn_state.geoms.pos[i_ga, i_b],
+                                    dyn_state.geoms.quat[i_ga, i_b],
+                                    dyn_state.geoms.pos[i_gb, i_b],
+                                    dyn_state.geoms.quat[i_gb, i_b],
+                                    overlap_axes,
+                                    collider_state,
+                                    dyn_info,
+                                    rigid_info,
+                                    collider_info,
+                                    support_field_info,
+                                    rigid_config,
+                                    collider_config,
+                                    geom_pair_scale,
+                                )
+                                sh_merge_tol[tid // n_units] = overlap_merge_tol
+                            # Compact valid aims so inactive lanes can skip the detection call entirely
+                            n_aims = 0
+                            for i_aim in range(N_PERTURBATIONS):
+                                axis = qd.Vector(
+                                    [overlap_axes[i_aim, 0], overlap_axes[i_aim, 1], overlap_axes[i_aim, 2]]
+                                )
+                                if axis.norm_sqr() > 0.0:
+                                    for i in qd.static(range(3)):
+                                        sh_aim_axes[tid // n_units, n_aims, i] = axis[i]
+                                    n_aims += 1
                             sh_n_aims[tid // n_units] = n_aims
-                            for i_aim in qd.static(range(4)):
+                            for i_aim in range(n_aims, N_PERTURBATIONS):
                                 for i in qd.static(range(3)):
-                                    sh_aim_axes[tid // n_units, i_aim, i] = aim_axes[i_aim, i]
+                                    sh_aim_axes[tid // n_units, i_aim, i] = 0.0
                 else:
                     # The first stage stores contact 0, which marks the slot of the MPR seed and detects the contact the
                     # GJK pairs left to it. The last one runs the perturbed detections of the unit, all of them on a
@@ -5434,8 +5377,6 @@ def func_narrowphase_multicontact(
                             rigid_config,
                             collider_config,
                             gjk_config,
-                            MAIN_ALLOW_GJK,
-                            False,
                             errno,
                         )
                 # The slots live in device memory, which the block barrier of the Standard Portable Intermediate
@@ -5446,134 +5387,18 @@ def func_narrowphase_multicontact(
 
             if qd.static(not gjk_config.enable_contact_patch):
                 if i_work < n_works_batch and i_unit == 0:
-                    if qd.static(IS_MPR_SPLIT_GJK):
-                        if collider_state.work_queue.contact_0_status[i_work] == MULTICONTACT_ENTRY.SEED:
-                            has_deferred = False
-                            for i_det in range(1, N_PERTURBATIONS + 1):
-                                if (
-                                    collider_state.work_queue.contact_status[i_work, i_det]
-                                    == MULTICONTACT_SLOT.GJK_FALLBACK
-                                ):
-                                    has_deferred = True
-                            if has_deferred:
-                                collider_state.work_queue.contact_0_status[i_work] = MULTICONTACT_ENTRY.GJK_PERTURBED
-                            else:
-                                _func_multicontact_gather(
-                                    i_work,
-                                    sh_merge_tol[tid // n_units],
-                                    dyn_state,
-                                    collider_state,
-                                    dyn_info,
-                                    rigid_info,
-                                    collider_info,
-                                    rigid_config,
-                                    collider_config,
-                                    errno,
-                                )
-                                collider_state.work_queue.contact_0_status[i_work] = MULTICONTACT_ENTRY.DONE
-                    else:
-                        _func_multicontact_gather(
-                            i_work,
-                            sh_merge_tol[tid // n_units],
-                            dyn_state,
-                            collider_state,
-                            dyn_info,
-                            rigid_info,
-                            collider_info,
-                            rigid_config,
-                            collider_config,
-                            errno,
-                        )
-
-    if qd.static(IS_MPR_SPLIT_GJK):
-        # Cold fallback pass for pairs whose contact 0 or perturbed detection requested GJK refinement. Exits
-        # immediately when no pair triggered the gate, keeping GJK/EPA out of the hot MPR kernel above.
-        n_gjk_workers = gjk_state.distance.shape[0]
-        qd.loop_config(name="narrowphase_multicontact_gjk_fallback", block_dim=BLOCK_DIM)
-        for i_wk in range(n_gjk_workers):
-            if collider_state.work_queue.has_gjk_fallback[0] != 0:
-                n_works_batch = collider_state.work_queue.n_pairs_batch[0]
-                for i_chunk in range((n_works_batch + n_gjk_workers - 1) // n_gjk_workers):
-                    i_work = i_chunk * n_gjk_workers + i_wk
-                    if i_work < n_works_batch:
-                        contact_0_status = collider_state.work_queue.contact_0_status[i_work]
-                        if (
-                            contact_0_status == MULTICONTACT_ENTRY.GJK
-                            or contact_0_status == MULTICONTACT_ENTRY.GJK_PERTURBED
-                        ):
-                            overlap_axes = qd.Matrix.zero(gs.qd_float, 4, 3)
-                            overlap_merge_tol = gs.qd_float(0.0)
-                            # One call site compiles the detection pipeline once for both contact 0 and perturbed slots
-                            for i_stage in range(2):
-                                i_det_start = 0
-                                i_det_end = 0
-                                gjk_fallback_only = False
-                                if i_stage == 0:
-                                    if contact_0_status == MULTICONTACT_ENTRY.GJK:
-                                        for i_det in range(1, N_PERTURBATIONS + 1):
-                                            collider_state.work_queue.contact_status[i_work, i_det] = (
-                                                MULTICONTACT_SLOT.EMPTY
-                                            )
-                                        i_det_end = 1
-                                else:
-                                    contact_0_status = collider_state.work_queue.contact_0_status[i_work]
-                                    if contact_0_status != MULTICONTACT_ENTRY.DONE:
-                                        n_aims = N_PERTURBATIONS
-                                        if qd.static(
-                                            rigid_config.enable_multi_contact
-                                            and not rigid_config.enable_mujoco_compatibility
-                                        ):
-                                            overlap_axes, n_aims, overlap_merge_tol = _func_multicontact_aim_axes(
-                                                i_work,
-                                                dyn_state,
-                                                collider_state,
-                                                dyn_info,
-                                                rigid_info,
-                                                collider_info,
-                                                support_field_info,
-                                                rigid_config,
-                                                collider_config,
-                                            )
-                                        i_det_start = 1
-                                        i_det_end = n_aims + 1
-                                        gjk_fallback_only = contact_0_status == MULTICONTACT_ENTRY.GJK_PERTURBED
-                                if i_det_start < i_det_end:
-                                    _func_multicontact_detect(
-                                        i_wk,
-                                        i_work,
-                                        i_det_start,
-                                        i_det_end,
-                                        overlap_axes,
-                                        overlap_merge_tol,
-                                        dyn_state,
-                                        collider_state,
-                                        mpr_state,
-                                        gjk_state,
-                                        dyn_info,
-                                        rigid_info,
-                                        collider_info,
-                                        mpr_info,
-                                        gjk_info,
-                                        support_field_info,
-                                        rigid_config,
-                                        collider_config,
-                                        gjk_config,
-                                        True,
-                                        gjk_fallback_only,
-                                        errno,
-                                    )
-                            _func_multicontact_gather(
-                                i_work,
-                                overlap_merge_tol,
-                                dyn_state,
-                                collider_state,
-                                dyn_info,
-                                rigid_info,
-                                collider_info,
-                                rigid_config,
-                                collider_config,
-                                errno,
-                            )
+                    _func_multicontact_gather(
+                        i_work,
+                        sh_merge_tol[tid // n_units],
+                        dyn_state,
+                        collider_state,
+                        dyn_info,
+                        rigid_info,
+                        collider_info,
+                        rigid_config,
+                        collider_config,
+                        errno,
+                    )
 
 
 @qd.func
@@ -5599,8 +5424,6 @@ def _func_enqueue_for_multicontact(
     collider_state.work_queue.contact_0_status[i_work] = (
         MULTICONTACT_ENTRY.GJK if prefer_gjk else MULTICONTACT_ENTRY.SEED
     )
-    if prefer_gjk:
-        collider_state.work_queue.has_gjk_fallback[0] = 1
 
 
 @qd.func
@@ -5628,9 +5451,8 @@ def func_narrowphase_contact_0(
     for _ in range(1):
         collider_state.work_queue.n_pairs_batch[0] = 0
         collider_state.work_queue.n_pairs_claimed_batch[0] = 0
-        collider_state.work_queue.has_gjk_fallback[0] = 0
 
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL, block_dim=32)
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_split, i_b in qd.ndrange(n_splits, n_envs, axes=qd.static(eoa(collider_state.broad_pairs_idx))):
         i_wk = i_split * n_envs + i_b
         n_pairs = qd.min(collider_state.n_broad_pairs[i_b], max_broad_pairs)
