@@ -662,14 +662,14 @@ def test_concave_slanted_wall(timestep, decimate, show_viewer):
         renderer=gs.renderers.Rasterizer(),
         show_viewer=show_viewer,
     )
-    scene.add_entity(morph=gs.morphs.Plane())
+    scene.add_entity(gs.morphs.Plane())
     asset_path = get_hf_dataset(pattern="glb/orange_plastic_bowl.glb")
     for i in range(NUM_BOWLS):
         # Independent yaws: the collision mesh seats on a few vertices, so under one shared orientation every nested
         # pair tilts by the same small angle in the same direction and the pile arcs by the sum of those tilts.
         # Independent orientations let the tilts average out, as in a real pile of bowls.
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file=f"{asset_path}/glb/orange_plastic_bowl.glb",
                 pos=(0, 0, 0.0 + i * (BOWL_THICKNESS - 0.15 * timeconst)),
                 euler=(90, 0, np.random.uniform(0.0, 360.0)),

@@ -27,7 +27,7 @@ def test_equality_joint_scaling(show_viewer, scaled_mjcf_joint_equalities, n_env
     )
     SCALE = 2.0
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=scaled_mjcf_joint_equalities,
             scale=SCALE,
         ),

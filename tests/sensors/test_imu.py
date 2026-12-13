@@ -32,7 +32,7 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
     scene.add_entity(gs.morphs.Plane())
 
     box = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=free_box((0.05, 0.05, 0.05), 600),
             pos=(0.0, 0.0, 0.2),
             align=False,
@@ -212,10 +212,10 @@ def test_lone_sensor_resolution_and_offset_setter(show_viewer, n_envs):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.05),
         ),

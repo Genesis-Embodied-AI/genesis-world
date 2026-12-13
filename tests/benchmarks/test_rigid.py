@@ -515,7 +515,7 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
 
     # Two shadow hands placed horizontally, palms facing down
     scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
             pos=(-0.1, 0.30, 0.9 * TABLE_Z),
             euler=(90, 0, 0),
@@ -523,7 +523,7 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
         )
     )
     scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
             pos=(0.1, 0.30, 0.9 * TABLE_Z),
             euler=(90, 0, 0),
@@ -533,7 +533,7 @@ def make_shadow_hand_cubes(n_envs, solver=None, gjk=None, sparse_solve=None, **s
 
     # Table
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.5, 0.5, TABLE_Z / 2),
             pos=(0, 0, TABLE_Z / 2),
             fixed=True,

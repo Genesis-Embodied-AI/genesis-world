@@ -37,7 +37,7 @@ def create_sph_scene(show_viewer, particle_size=0.01, gravity=-9.81, mu=0.005):
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     liquid = scene.add_entity(
@@ -270,7 +270,7 @@ def test_pickle_resume(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sph_liquid = scene.add_entity(
         morph=gs.morphs.Box(
@@ -372,7 +372,7 @@ def test_hydrostatic_pressure(show_viewer, liquid_width):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(

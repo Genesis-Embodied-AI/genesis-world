@@ -78,7 +78,7 @@ def test_switching(backend, order, monkeypatch):
             scene = gs.Scene(show_viewer=False)
             scene.add_entity(gs.morphs.Plane())
             scene.add_entity(
-                morph=gs.morphs.Box(
+                gs.morphs.Box(
                     size=(0.4, 0.4, 0.4),
                     pos=(0.0, 0.0, 0.5),
                 ),
@@ -123,7 +123,7 @@ def _basic_sim_child(args: list[str]):
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.4, 0.4, 0.4),
             pos=(0.0, 0.0, 0.5),
         ),

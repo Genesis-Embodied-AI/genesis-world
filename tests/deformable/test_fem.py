@@ -284,7 +284,7 @@ def test_implicit_falling_sphere_box(coupler_type, material_model, show_viewer):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -485,7 +485,7 @@ def test_legacy_coupler_rigid_velocity_correction(show_viewer):
         show_viewer=show_viewer,
     )
     ground = scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box_thrown = scene.add_entity(
         morph=gs.morphs.Box(
@@ -1014,7 +1014,7 @@ def test_soft_constraint(asset_tmp_path, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.05, 0.05, 0.05),
             pos=(0.3, 0.3, 0.0),
         ),
@@ -1139,7 +1139,7 @@ def test_implicit_sap_coupler_sphere_box(precision, asset_tmp_path, show_viewer)
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -1181,7 +1181,7 @@ def test_implicit_sap_coupler_sphere_box(precision, asset_tmp_path, show_viewer)
     ]
     # A ball resting on a fixed rigid pedestal, the rigid solver holding no dofs
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2 * PEDESTAL_HALFSIZE, 2 * PEDESTAL_HALFSIZE, 2 * PEDESTAL_HALFSIZE),
             pos=(-0.3, 0.3, PEDESTAL_HALFSIZE),
             fixed=True,
@@ -1224,7 +1224,7 @@ def test_implicit_sap_coupler_sphere_box(precision, asset_tmp_path, show_viewer)
         ),
     )
     lid = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2 * LID_HALFSIZE, 2 * LID_HALFSIZE, 2 * LID_HALFHEIGHT),
             pos=(-0.3, -0.3, 2 * CUBE_HALFSIZE + LID_HALFHEIGHT),
         ),
@@ -1320,7 +1320,7 @@ def test_sap_coupler_capacity(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -1331,7 +1331,7 @@ def test_sap_coupler_capacity(
     )
     # A tilted box landing on the sphere, the boxes of its large faces spanning many tets that do not cross them
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.3, 0.3, 0.1),
             pos=(0.0, 0.0, 1.8 * SPHERE_RADIUS + 0.12),
             euler=(45.0, 35.0, 0.0),
@@ -1377,7 +1377,7 @@ def test_sap_coupler_default_capacity(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     # A coarse rigid box landing on a FEM sphere, and a rigid box resting flat on a larger one far apart
     sphere = scene.add_entity(
@@ -1391,19 +1391,19 @@ def test_sap_coupler_default_capacity(show_viewer):
         ),
     )
     landing_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.6),
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2 * BOX_SIZE, 2 * BOX_SIZE, 2 * BOX_SIZE),
             pos=(1.0, 0.0, BOX_SIZE),
         ),
     )
     stacked_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(1.0, 0.0, 2 * BOX_SIZE + BOX_SIZE / 2 + 1e-3),
         ),

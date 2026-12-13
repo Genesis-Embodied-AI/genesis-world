@@ -347,7 +347,7 @@ def test_set_vverts(renderer, show_viewer):
     # aspect 4:3): the Apple Software Renderer misrasterizes geometry whose vertices fall outside the view,
     # breaking the pixel comparisons below.
     plane = scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 1.8, 0.0),
             plane_size=(1.2, 2.0),
         ),
@@ -530,14 +530,14 @@ def test_set_vverts_sphere_to_box(renderer, show_viewer):
         show_FPS=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=radius,
             pos=pos_sphere,
             fixed=True,
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2.0 * radius, 2.0 * radius, 2.0 * radius),
             pos=pos_box,
             fixed=True,
