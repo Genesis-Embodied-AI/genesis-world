@@ -174,9 +174,9 @@ def func_is_geom_boxes_overlap(
         # grows relative to both projections as the edges turn parallel, which only keeps more pairs.
         if is_overlapping:
             for i in qd.static(range(3)):
-                i_next, i_prev = qd.static((i + 1) % 3, (i + 2) % 3)
+                i_next, i_prev = (i + 1) % 3, (i + 2) % 3
                 for j in qd.static(range(3)):
-                    j_next, j_prev = qd.static((j + 1) % 3, (j + 2) % 3)
+                    j_next, j_prev = (j + 1) % 3, (j + 2) % 3
                     extent = (
                         half_a[i_next] * R_ab_abs[i_prev, j]
                         + half_a[i_prev] * R_ab_abs[i_next, j]

@@ -593,9 +593,7 @@ def func_add_diff_contact_input(
     i_c = gjk_state.n_diff_contact_inputs[i_wk]
 
     verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
-    i_v1 = verts & 0xFF
-    i_v2 = (verts >> 8) & 0xFF
-    i_v3 = (verts >> 16) & 0xFF
+    i_v1, i_v2, i_v3 = verts & 0xFF, (verts >> 8) & 0xFF, (verts >> 16) & 0xFF
 
     # Define the face (possibly) on the boundary of the Minkowski difference in the default configuration
     mink_1 = gs.qd_vec3(0.0, 0.0, 0.0)

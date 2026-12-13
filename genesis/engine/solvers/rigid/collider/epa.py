@@ -226,9 +226,7 @@ def func_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState):
     """
     # Find the affine coordinates of the origin's projection on the face i_f
     verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
-    i_v1 = verts & 0xFF
-    i_v2 = (verts >> 8) & 0xFF
-    i_v3 = (verts >> 16) & 0xFF
+    i_v1, i_v2, i_v3 = verts & 0xFF, (verts >> 8) & 0xFF, (verts >> 16) & 0xFF
     face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
     face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
     face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
@@ -1144,9 +1142,7 @@ def func_safe_epa(
     for i_walk in range(gjk_state.polytope.n_map_faces[i_wk]):
         if is_walking:
             verts = gjk_state.polytope_faces.verts_idx[i_f_nearest, i_wk]
-            i_v1 = verts & 0xFF
-            i_v2 = (verts >> 8) & 0xFF
-            i_v3 = (verts >> 16) & 0xFF
+            i_v1, i_v2, i_v3 = verts & 0xFF, (verts >> 8) & 0xFF, (verts >> 16) & 0xFF
             face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
             face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
             face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
@@ -1199,9 +1195,7 @@ def func_safe_epa_witness(i_wk: int, i_f: int, gjk_state: GJKState, gjk_info: GJ
 
     # Find the affine coordinates of the origin's projection on the face i_f
     verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
-    i_v1 = verts & 0xFF
-    i_v2 = (verts >> 8) & 0xFF
-    i_v3 = (verts >> 16) & 0xFF
+    i_v1, i_v2, i_v3 = verts & 0xFF, (verts >> 8) & 0xFF, (verts >> 16) & 0xFF
     face_v1 = gjk_state.polytope_verts.mink[i_v1, i_wk]
     face_v2 = gjk_state.polytope_verts.mink[i_v2, i_wk]
     face_v3 = gjk_state.polytope_verts.mink[i_v3, i_wk]
