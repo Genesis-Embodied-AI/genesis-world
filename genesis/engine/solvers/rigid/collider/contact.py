@@ -437,21 +437,18 @@ def kernel_masked_collider_clear(
 
 @qd.kernel(fastcache=True)
 def kernel_collider_get_contacts(
+    n_contacts_max: int,
     iout: qd.types.ndarray(),
     fout: qd.types.ndarray(),
     collider_state: ColliderState,
     rigid_config: qd.template(),
     is_padded: qd.template(),
 ):
-    B = collider_state.active_links_idx.shape[1]
+    """Gather the live contacts of every environment, those of each one following the contacts of the previous ones.
 
-    # TODO: Better implementation from Quadrants for this kind of reduction.
-    n_contacts_max = gs.qd_int(0)
-    qd.loop_config(serialize=True)
-    for i_b in range(B):
-        n_contacts = collider_state.n_contacts[i_b]
-        if n_contacts > n_contacts_max:
-            n_contacts_max = n_contacts
+    A padded output gives each environment 'n_contacts_max' slots, the largest contact count of an environment.
+    """
+    B = collider_state.n_contacts.shape[0]
 
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
     for i_b in range(B):

@@ -1046,11 +1046,10 @@ class Collider:
             else:
                 contact_forces = {"force": None}
         contact_data = contact_points | contact_forces
+        copy_value = torch.clone if to_torch else np.copy
         if bypass_cache:
-            copy_value = torch.clone if to_torch else np.copy
             contact_data["n_contacts"] = copy_value(contact_data["n_contacts"])
         elif copy:
-            copy_value = torch.clone if to_torch else np.copy
             # The ragged layout holds one entry per environment, in a tuple or in a list as the split returns it
             for key, value in contact_data.items():
                 if isinstance(value, (tuple, list)):
@@ -1191,7 +1190,9 @@ class Collider:
 
         # Copy contact data
         if n_contacts_max > 0:
-            kernel_collider_get_contacts(iout, fout, self.collider_state, self._solver.rigid_config, dense)
+            kernel_collider_get_contacts(
+                n_contacts_max, iout, fout, self.collider_state, self._solver.rigid_config, dense
+            )
 
         # Build structured view (no copy)
         if dense:
