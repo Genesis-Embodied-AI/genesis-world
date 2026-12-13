@@ -1592,10 +1592,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             return
 
         constraint_state = self.constraint_solver.constraint_state
-        # Pure grad shuffles: in-place through zero-copy views when supported, kernel dispatch otherwise.
-        # gs.use_zerocopy encodes every zero-copy availability condition for these buffers (standalone dense allocations
-        # with DLPack-supported dtypes; the platform gates live in gs.init). torch (MPS) and quadrants do not share a
-        # compute stream on Metal, so the writes are flushed before the next kernels (see set_base_links_quat).
         if gs.use_zerocopy:
             acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
             qacc_grad = qd_to_torch(constraint_state.qacc_grad, copy=False)
@@ -1606,10 +1602,15 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         else:
             kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
+        # The solve writes the total force, which the midpoint integration alone reads, on the free links that no
+        # contact and no connect, weld or screw equality involves (see func_is_midpoint_eligible). There it is the
+        # smooth force, plus a frictionloss force whose adjoint is left out.
         if gs.use_zerocopy:
             dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
+            qf_smooth_grad = qd_to_torch(self.dyn_state.dofs.qf_smooth.grad, copy=False)
             force_grad = qd_to_torch(constraint_state.force_grad, copy=False)
-            dofs_force_grad.add_(force_grad)
+            qf_smooth_grad.add_(force_grad).add_(dofs_force_grad)
+            dofs_force_grad.zero_()
             mass_mat_grad = qd_to_torch(self.rigid_info.mass_mat.grad, copy=False)
             M_grad = qd_to_torch(constraint_state.M_grad, copy=False)
             mass_mat_grad.add_(M_grad)

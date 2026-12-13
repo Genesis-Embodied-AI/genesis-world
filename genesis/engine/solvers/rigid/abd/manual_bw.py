@@ -432,14 +432,14 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
     """Manual backward for func_compute_qacc via the implicit function theorem (IFT).
 
     Forward chain (func_compute_qacc):
-        acc_smooth = M^{-1} . force   (per-block LDL^T solve in func_solve_mass_block)
-        acc[i]     = acc_smooth[i]    (identity copy)
+        acc_smooth = M^{-1} . qf_smooth   (per-block LDL^T solve in func_solve_mass_block)
+        acc[i]     = acc_smooth[i]        (identity copy)
 
     Reverse chain (manual, by IFT and symmetry of M = L^T D L):
         acc_smooth.grad += acc.grad   (reverse of the identity copy; acc.grad is then consumed since the forward
                                        copy overwrites acc)
         force_contrib    = M^{-1} . acc_smooth.grad   (M is symmetric, so M^{-T} = M^{-1})
-        force.grad      += force_contrib
+        qf_smooth.grad  += force_contrib
         mass_mat[i, i].grad += -force_contrib[i] * acc_smooth[i]
         mass_mat[i, j].grad += -(force_contrib[i] * acc_smooth[j] + force_contrib[j] * acc_smooth[i])    (i > j)
     mass_mat is stored lower-triangular with the upper half implicit by symmetry, so each off-diagonal parameter
@@ -495,10 +495,10 @@ def kernel_manual_compute_qacc_bw(dyn_state: DynState, rigid_info: RigidInfo, ri
                 x = x - rigid_info.mass_mat_L[i_d, j_d, i_b] * dyn_state.dofs.acc_smooth_bw[1, j_d, i_b]
             dyn_state.dofs.acc_smooth_bw[1, i_d, i_b] = x
 
-        # Accumulate into force.grad.
+        # Accumulate into qf_smooth.grad.
         for i_d in range(i_d_tree_start, i_d_tree_end):
-            dyn_state.dofs.force.grad[i_d, i_b] = (
-                dyn_state.dofs.force.grad[i_d, i_b] + dyn_state.dofs.acc_smooth_bw[1, i_d, i_b]
+            dyn_state.dofs.qf_smooth.grad[i_d, i_b] = (
+                dyn_state.dofs.qf_smooth.grad[i_d, i_b] + dyn_state.dofs.acc_smooth_bw[1, i_d, i_b]
             )
 
         # IFT seed for mass_mat.grad, restricted to each lower-triangular in-block pair (see the docstring).

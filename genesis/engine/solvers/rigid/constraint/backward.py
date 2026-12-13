@@ -232,10 +232,12 @@ def kernel_load_qacc_grad_from_acc_grad(
 def kernel_accumulate_constraint_solver_grads(
     dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
 ):
-    """Fold the constraint-solver adjoint outputs into the autodiff grad fields:
-    dyn_state.dofs.qf_smooth.grad += constraint_state.force_grad
-    rigid_info.mass_mat.grad      += constraint_state.M_grad
-    The solve reads its smooth force from qf_smooth (see kernel_solve_init), so its gradient lands there.
+    """
+    Fold the adjoint outputs of the constraint solve into the adjoints of the smooth force and the mass matrix.
+
+    The smooth acceleration and the solve read the smooth force from qf_smooth (see func_compute_qacc), so its adjoint
+    lands there, along with that of the total force the solve writes (see 'RigidSolver._constraint_force_grad'), which
+    is consumed.
     """
     B = dyn_state.dofs.qf_smooth.shape[1]
     n_dofs = dyn_state.dofs.qf_smooth.shape[0]
@@ -244,10 +246,17 @@ def kernel_accumulate_constraint_solver_grads(
         serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL),
     )
     for i_d, i_b in qd.ndrange(n_dofs, B, axes=qd.static(eoa(dyn_state.dofs.qf_smooth))):
-        dyn_state.dofs.qf_smooth.grad[i_d, i_b] += constraint_state.force_grad[i_d, i_b]
+        dyn_state.dofs.qf_smooth.grad[i_d, i_b] = (
+            dyn_state.dofs.qf_smooth.grad[i_d, i_b]
+            + constraint_state.force_grad[i_d, i_b]
+            + dyn_state.dofs.force.grad[i_d, i_b]
+        )
+        dyn_state.dofs.force.grad[i_d, i_b] = gs.qd_float(0.0)
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_d, j_d, i_b in qd.ndrange(n_dofs, n_dofs, B):
-        rigid_info.mass_mat.grad[i_d, j_d, i_b] += constraint_state.M_grad[i_d, j_d, i_b]
+        rigid_info.mass_mat.grad[i_d, j_d, i_b] = (
+            rigid_info.mass_mat.grad[i_d, j_d, i_b] + constraint_state.M_grad[i_d, j_d, i_b]
+        )
 
 
 # ---------------------------------------------------------------------------
