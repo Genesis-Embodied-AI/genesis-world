@@ -418,7 +418,7 @@ def test_contact_api(n_envs, show_viewer):
                         assert n_contacts_all[0] == len(value)
                         value = value[None] if as_tensor else (value,)
 
-                    for i_b in range(n_envs):
+                    for i_b in range(max(n_envs, 1)):
                         n_contacts = n_contacts_all[i_b]
                         if as_tensor:
                             assert isinstance(value, torch.Tensor if to_torch else np.ndarray)
