@@ -51,7 +51,7 @@ from genesis.engine.render_context import (
 )
 from genesis.engine.solvers.rigid.data import LinksState
 from genesis.engine.state_change import StateChange, mutates
-from genesis.grad.bridge import custom_backward, no_grad
+from genesis.grad.bridge import custom_backward
 from genesis.options.solvers import FEMOptions
 from genesis.options.surfaces import Surface
 from genesis.typing import IndexType
@@ -913,12 +913,13 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             return
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
-            kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
             kernel_init_pos_next_and_predicted(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
-            # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
-            if not self._is_free_solve_skipped:
-                # The solve is reversed through the adjoint of its root, which spares reversing its iterations
-                with custom_backward(self._implicit_solve_grad):
+            # The solve is reversed through the adjoint of its root, which spares reversing its iterations, together
+            # with the data the materials compute from the start of the substep (see '_implicit_solve_grad')
+            with custom_backward(self._implicit_solve_grad):
+                kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
+                # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
+                if not self._is_free_solve_skipped:
                     loops = self.fem_state.solve_loops
                     kernel_batch_solve(
                         loops.is_newton_looping,
@@ -956,7 +957,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
 
     def _implicit_solve_grad(self) -> None:
         """
-        Back-propagate the adjoint of the end positions of a substep of the implicit solver to its inputs.
+        Reverse the solve of a substep of the implicit solver with the data the materials compute from its start.
 
         The end positions x+ are the root of the forces R(x+; x, v, actu), whose Jacobian with respect to x+ is minus
         the Hessian H of the incremental energy, symmetric and constant since every material the implicit solver
@@ -964,7 +965,8 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         preconditioned conjugate gradient (PCG) of the solve, then the autodiff of the forces seeded with lambda adds
         lambda^T dR/d(input) to the adjoint of every input but the data the materials compute from the start of the
         substep, which autodiff takes as constant and the closed-form reverse of the materials carries to the start
-        positions instead. A constrained vertex has no force, so its target takes its adjoint plus the pull of lambda.
+        positions instead. A constrained vertex has no force and keeps the position the solve starts from, whose adjoint
+        takes the pull of lambda.
         """
         kernel_solve_adjoint(
             self.fem_state.solve_loops.is_pcg_looping,
@@ -1825,8 +1827,6 @@ def kernel_apply_soft_constraints(
 # ------------------------------------------------------------------------------------
 
 
-# The backward pass of the solve reverses the data along with the forces it enters (see '_implicit_solve_grad')
-@no_grad
 @qd.kernel(fastcache=True)
 def kernel_precompute_material_data(fem_state: FEMState, fem_info: FEMInfo, fem_config: qd.template()):
     """Compute the data the materials take from the deformation of the elements at the start of a substep."""
@@ -2944,7 +2944,7 @@ def kernel_material_data_grad(
 ):
     """
     Carry the adjoint of the data the materials compute from the start of the substep to the start positions, element
-    by element.
+    by element, then consume the adjoint of the forces, which the solve overwrites.
 
     The forces seeded with lambda pull on that data (see '_implicit_solve_grad').
     """
@@ -2977,6 +2977,10 @@ def kernel_material_data_grad(
         qd.atomic_add(
             fem_state.vertices.pos.grad[el2v_idx[3], i_b], -pos_rel_grad[:, 0] - pos_rel_grad[:, 1] - pos_rel_grad[:, 2]
         )
+    for i_v, i_b in qd.ndrange(
+        *fem_state.vertices_energy.force.shape, axes=qd.static(eoa(fem_state.vertices_energy.force))
+    ):
+        fem_state.vertices_energy.force.grad[i_v, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.kernel(fastcache=True)
