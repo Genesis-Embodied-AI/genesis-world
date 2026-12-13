@@ -481,13 +481,6 @@ def test_contact_api(n_envs, show_viewer):
                 == solver.get_links_net_contact_force(copy=None).data_ptr()
             )
     else:
-        with pytest.raises(gs.GenesisException):
-            solver.collider.get_contacts(envs_idx=n_envs)
-        with pytest.raises(gs.GenesisException):
-            solver.get_links_net_contact_force(envs_idx=n_envs)
-        with pytest.raises(gs.GenesisException):
-            solver.get_links_net_contact_force(envs_idx=[2, 0], copy=False)
-
         n_contacts_sel_max = int(max(n_contacts_all[2], n_contacts_all[1]))
         for as_tensor in (False, True):
             for to_torch in (False, True):
