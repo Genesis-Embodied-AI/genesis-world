@@ -1474,7 +1474,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
             # its contacts (see reverse_detection in collider/collider.py). Without constraints, they reach no state.
             if self._enable_collision:
-                with custom_backward(None) if self._disable_constraint else contextlib.nullcontext():
+                with custom_backward(backward=None) if self._disable_constraint else contextlib.nullcontext():
                     self.collider.detection()
             # The smooth acceleration and the constraint solve are reversed together, through the implicit function
             # theorem, which spares reversing the factor of the mass matrix

@@ -29,13 +29,12 @@ from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
 from genesis.engine.states.solvers import SolverCheckpoint
-from genesis.grad.bridge import custom_backward, register_custom_backward
+from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     ENVS,
-    ArrayStructure,
     Config,
     ConfigItem,
     Data,
@@ -142,7 +141,7 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     With gradient, the grid is zeroed whole at the start of every substep instead.
     """
 
-    mass: qd.Tensor = field(float, grad=True, structure=ArrayStructure.NONNEGATIVE)
+    mass: qd.Tensor = field(float, grad=True)
     momentum: qd.Tensor = field((float, 3), grad=True)
     vel_out: qd.Tensor = field((float, 3), grad=True)
     is_dirty: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)
@@ -546,11 +545,13 @@ Please decrease the simulation timestep or adjust the material parameters."""
     def substep_pre_coupling(self) -> None:
         if self._requires_grad:
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
+            kernel_reset_grid(self.mpm_state)
+            kernel_svd(self.mpm_state, self.mpm_info)
         else:
             # The sparse reset at the end of the previous substep leaves the grid zeroed for this one
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, self.mpm_config.is_svd_needed)
         rigid_solver = self._sim.rigid_solver
-        transfer_args = (
+        kernel_transfer_particles_to_grid(
             self.mpm_state,
             rigid_solver.dyn_state.geoms,
             self.mpm_info,
@@ -560,27 +561,8 @@ Please decrease the simulation timestep or adjust the material parameters."""
             self.mpm_config,
             rigid_solver.collider.collider_config,
             self._mpm_materials,
+            is_backward=False,
         )
-        # The factors of the decomposition are unique up to their signs and the order of repeated singular values, which
-        # the transfer to the grid reads alike, so both reverse together, with the reset of the grid the transfer fills
-        # (see '_transfer_particles_to_grid_grad')
-        with custom_backward(self._transfer_particles_to_grid_grad, *transfer_args):
-            if self._requires_grad:
-                kernel_reset_grid(self.mpm_state)
-                kernel_svd(self.mpm_state, self.mpm_info)
-            kernel_transfer_particles_to_grid(*transfer_args, is_backward=False)
-
-    def _transfer_particles_to_grid_grad(self, *transfer_args) -> None:
-        """
-        Reverse the reset of the grid, the singular value decomposition and the transfer of the particles to the grid.
-
-        The variant of the transfer autodiff reverses scatters where the one the step runs may gather (see
-        kernel_transfer_particles_to_grid), and the decomposition is reversed in closed form, which autodiff cannot
-        derive. The reset overwrites the grid, whose adjoint its autodiff consumes.
-        """
-        kernel_transfer_particles_to_grid.grad(*transfer_args, is_backward=True)
-        kernel_svd_grad(self.mpm_state, self.mpm_info)
-        kernel_reset_grid.grad(self.mpm_state)
 
     def substep_post_coupling(self) -> None:
         rigid_solver = self._sim.rigid_solver
@@ -942,6 +924,8 @@ def kernel_svd_grad(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
 
 
+# The decomposition is reversed in closed form, which autodiff cannot derive.
+@register_custom_backward(kernel_svd_grad)
 @qd.kernel(fastcache=True)
 def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
     """Compute the singular value decomposition of the advected deformation gradient of the active particles."""
@@ -953,6 +937,7 @@ def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V[i_p, i_b] = V
 
 
+@reversed_with(is_backward=True)
 @qd.kernel
 def kernel_transfer_particles_to_grid(
     mpm_state: MPMState,

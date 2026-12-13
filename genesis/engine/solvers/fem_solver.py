@@ -914,12 +914,14 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         links_state = self._sim.rigid_solver.dyn_state.links
         if self._use_implicit_solver:
             kernel_init_pos_next_and_predicted(self.fem_state, links_state, self.fem_info, self.vertex_constraints)
-            # The solve is reversed through the adjoint of its root, which spares reversing its iterations, together
-            # with the data the materials compute from the start of the substep (see '_implicit_solve_grad')
-            with custom_backward(self._implicit_solve_grad):
+            # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
+            if self._is_free_solve_skipped:
                 kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
-                # The SAP coupler solves the motion from the momentum residual instead (see 'Simulator.build')
-                if not self._is_free_solve_skipped:
+            else:
+                # Reverse the solve through the adjoint of its root together with the material data precomputed from
+                # the start of the substep (see '_implicit_solve_grad')
+                with custom_backward(self._implicit_solve_grad):
+                    kernel_precompute_material_data(self.fem_state, self.fem_info, self.fem_config)
                     loops = self.fem_state.solve_loops
                     kernel_batch_solve(
                         loops.is_newton_looping,
@@ -945,15 +947,7 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
             kernel_apply_hard_constraints(
                 self.fem_state, self._sim.rigid_solver.dyn_state.links, self.vertex_constraints, self._errno
             )
-        if gs.use_zerocopy:
-            vertices = self.fem_state.vertices
-            for value, value_next in ((vertices.pos, vertices.pos_next), (vertices.vel, vertices.vel_next)):
-                value_t = qd_to_torch(value, copy=False)
-                value_t.copy_(qd_to_torch(value_next, copy=False))
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            kernel_copy_next_to_state(self.fem_state)
+        kernel_copy_next_to_state(self.fem_state)
 
     def _implicit_solve_grad(self) -> None:
         """

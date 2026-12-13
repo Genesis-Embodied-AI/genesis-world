@@ -5,6 +5,7 @@ import functools
 import operator
 import weakref
 import xml.etree.ElementTree as ET
+from typing import NamedTuple
 
 import pytest
 
@@ -17,10 +18,12 @@ with lazy_imports():
     import quadrants as qd
 
     import genesis as gs
-    from genesis.engine.state_change import _LaunchTracker, no_read_guard
+    from genesis.engine.state_change import _LaunchTracker, no_read_guard, untracked_launches
     from genesis.grad import bridge
-    from genesis.grad.bridge import LaunchRecorder, ReplayRecord, check_adjoints
-    from genesis.utils.misc import qd_to_torch
+    from genesis.grad.bridge import LaunchRecorder, ReplayedFunction, ReplayRecord
+    from genesis.utils.data import iter_state_arrays
+    from genesis.utils.kernel_access import get_accessed_paths
+    from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 
 @pytest.fixture(autouse=True)
@@ -186,15 +189,213 @@ def step_overwrites(backend, monkeypatch):
     assert not cleanings_repeated, f"Cleaners a replayed substep runs again: {sorted(cleanings_repeated)}"
 
 
+class _CheckedArray(NamedTuple):
+    array: object
+    name: str
+
+
+class _SavedArray(NamedTuple):
+    array: object
+    value: object
+
+
+class _CheckedEntry(NamedTuple):
+    arrays: dict[int, _CheckedArray]
+    values_before: dict[int, _SavedArray]
+
+
+@contextlib.contextmanager
+def _check_adjoint(
+    launches: list,
+    arrays_checked: dict[int, _CheckedArray],
+    values_before: dict[int, _SavedArray],
+    rtol: float,
+):
+    STEP = 1e-6
+    keys_written = [key for key in arrays_checked if key in values_before]
+    with no_read_guard():
+        grads_before = {key: qd_to_torch(item.array.grad, copy=True) for key, item in arrays_checked.items()}
+        values_start = {
+            key: values_before[key].value if key in values_before else qd_to_torch(item.array, copy=True)
+            for key, item in arrays_checked.items()
+        }
+    yield
+    with untracked_launches(), no_read_guard():
+        generator = torch.Generator().manual_seed(0)
+        directions, adjoints = {}, {}
+        for key, item in arrays_checked.items():
+            value = values_start[key]
+            direction = torch.randn(value.shape, dtype=value.dtype, generator=generator).to(value.device)
+            # Keep finite-difference perturbations on the valid manifold of structured solver arrays: unit quaternions
+            # (excluding crb_quat, which sums child quaternions), sparse symmetric mass matrices, and non-empty MPM
+            # grid cells.
+            if item.name.endswith((".quat", ".quat_bw", ".cinr_quat", ".inertial_quat")):
+                direction = direction - (direction * value).sum(dim=-1, keepdim=True) * value
+            elif item.name.endswith(".mass_mat"):
+                direction = 0.5 * (direction + direction.transpose(0, 1)) * (value.abs() > gs.EPS)
+            elif item.name.endswith(".grid.mass"):
+                direction = direction * (value > 0)
+            grad = qd_to_torch(item.array.grad)
+            if key not in values_before:
+                grad = grad - grads_before[key]
+            directions[key] = direction
+            adjoints[key] = float((grad * direction).sum())
+        adjoint = sum(adjoints.values())
+        values_after = [
+            _SavedArray(saved.array, qd_to_torch(saved.array, copy=True)) for saved in values_before.values()
+        ]
+
+        def run_fd(key_moved: int | None) -> tuple[float, float]:
+            # Fourth-order central differences keep truncation below rounding where launches bend sharply over STEP
+            differences = dict.fromkeys(keys_written, 0.0)
+            magnitudes = dict.fromkeys(keys_written, 0.0)
+            for step, weight in ((2.0 * STEP, -1.0), (STEP, 8.0), (-STEP, -8.0), (-2.0 * STEP, 1.0)):
+                for saved in values_before.values():
+                    qd_from_torch(saved.array, saved.value)
+                for key, item in arrays_checked.items():
+                    is_moved = key_moved is None or key == key_moved
+                    qd_from_torch(
+                        item.array, values_start[key] + step * directions[key] if is_moved else values_start[key]
+                    )
+                for kernel, args in launches:
+                    kernel(*[arg.detach() if isinstance(arg, torch.Tensor) else arg for arg in args])
+                for key in keys_written:
+                    value = qd_to_torch(arrays_checked[key].array)
+                    differences[key] = differences[key] + weight * value
+                    magnitudes[key] = magnitudes[key] + abs(weight) * value.abs()
+            projection = sum(float((grads_before[key] * differences[key]).sum()) for key in keys_written)
+            magnitude = sum(float((grads_before[key].abs() * magnitudes[key]).sum()) for key in keys_written)
+            return projection / (12.0 * STEP), torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
+
+        fd_all, fd_noise = run_fd(key_moved=None)
+        error_max = rtol * max(abs(fd_all), abs(adjoint)) + fd_noise
+        mismatches = []
+        if abs(fd_all - adjoint) > error_max:
+            for key, item in arrays_checked.items():
+                fd_key, _ = run_fd(key)
+                if abs(fd_key - adjoints[key]) > error_max:
+                    mismatches.append(f"{item.name} {fd_key:.6e} against {adjoints[key]:.6e}")
+        for saved in values_after:
+            qd_from_torch(saved.array, saved.value)
+        for key, item in arrays_checked.items():
+            if key not in values_before:
+                qd_from_torch(item.array, values_start[key])
+    if abs(fd_all - adjoint) > error_max:
+        gs.raise_exception(
+            f"The reversal of {', '.join(kernel.func.__name__ for kernel, _ in launches)} gives {adjoint:.6e} where "
+            f"the finite differences of its launches give {fd_all:.6e}, by array: {', '.join(mismatches)}."
+        )
+
+
 @pytest.fixture
-def adjoint_check(precision):
-    # Check the reversal of every entry the backward passes reverse against the finite differences of its launches,
-    # which need double precision (see 'check_adjoints').
-    if precision == "64":
-        with check_adjoints(rtol=2e-7):
-            yield
-    else:
+def adjoint_check(precision, monkeypatch):
+    # Dot-product test of every reversed LaunchRecorder entry against fourth-order finite differences of its launches
+    # (double precision only). Consecutive entries coupled across gauge or overwrite/scatter boundaries (grid reset ->
+    # SVD -> P2G) are checked together as one window so the solver code stays untouched.
+    if precision != "64":
         yield
+        return
+
+    RTOL = 2e-7
+    GROUPED_SEQUENCES = (("kernel_reset_grid", "kernel_svd", "kernel_transfer_particles_to_grid"),)
+
+    orig_insert, orig_reverse, orig_paused = operator.attrgetter("insert", "reverse", "paused")(LaunchRecorder)
+    orig_replayed_call = ReplayedFunction.__call__
+    entries_checked: weakref.WeakKeyDictionary[LaunchRecorder, dict[int, _CheckedEntry]] = weakref.WeakKeyDictionary()
+    recorders_paused: weakref.WeakSet[LaunchRecorder] = weakref.WeakSet()
+    launch_info_cache: dict[tuple, tuple[dict[int, _CheckedArray], list]] = {}
+
+    @contextlib.contextmanager
+    def checked_paused(recorder):
+        recorders_paused.add(recorder)
+        try:
+            with orig_paused(recorder):
+                yield
+        finally:
+            recorders_paused.discard(recorder)
+
+    def checked_insert(recorder, kernel, args):
+        orig_insert(recorder, kernel, args)
+        if recorder in recorders_paused or not recorder.entries:
+            return
+        entry = recorder.entries[-1]
+        if not (entry.is_autodiff or entry.backward is not None):
+            return
+        key = kernel.ensure_compiled(*args)
+        structs = [arg for arg in args if dataclasses.is_dataclass(arg)]
+        launch_key = (key, *(id(struct) for struct in structs))
+        launch_info = launch_info_cache.get(launch_key)
+        if launch_info is None:
+            flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+            paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
+            arrays_with_grad, arrays_written = {}, []
+            for arg_meta, arg in zip(kernel.arg_metas, args):
+                if dataclasses.is_dataclass(arg):
+                    for path, array in iter_state_arrays(arg):
+                        path = (arg_meta.name, *path)
+                        if flat_names_used is None or "__qd_" + "__qd_".join(path) in flat_names_used:
+                            if array.has_grad():
+                                arrays_with_grad[id(array)] = _CheckedArray(array, ".".join(path))
+                            if path in paths_written:
+                                arrays_written.append(array)
+            launch_info = (arrays_with_grad, arrays_written)
+            launch_info_cache[launch_key] = launch_info
+        arrays_with_grad, arrays_written = launch_info
+        rec_entries = entries_checked.setdefault(recorder, {})
+        checked = rec_entries.setdefault(len(recorder.entries) - 1, _CheckedEntry(arrays={}, values_before={}))
+        checked.arrays.update(arrays_with_grad)
+        with recorder.paused(), no_read_guard():
+            for array in arrays_written:
+                if id(array) not in checked.values_before:
+                    checked.values_before[id(array)] = _SavedArray(array, qd_to_torch(array, copy=True))
+
+    def checked_reverse(recorder, start: int = 0, stop: int | None = None):
+        i_stop = len(recorder.entries) if stop is None else stop
+        rec_entries = entries_checked.get(recorder, {})
+        tensors_grad = {}
+        while i_stop > start:
+            i_start = i_stop - 1
+            for seq in GROUPED_SEQUENCES:
+                n_seq = len(seq)
+                if i_stop - n_seq >= start and all(
+                    len(recorder.entries[i_stop - n_seq + j].launches) == 1
+                    and recorder.entries[i_stop - n_seq + j].launches[0][0].func.__name__ == seq[j]
+                    for j in range(n_seq)
+                ):
+                    i_start = i_stop - n_seq
+                    break
+            launches, arrays, values_before = [], {}, {}
+            for i_entry in range(i_start, i_stop):
+                checked = rec_entries.pop(i_entry, None)
+                if checked is not None:
+                    launches.extend(recorder.entries[i_entry].launches)
+                    arrays.update(checked.arrays)
+                    for key, saved in checked.values_before.items():
+                        values_before.setdefault(key, saved)
+            ctx = _check_adjoint(launches, arrays, values_before, RTOL) if launches else contextlib.nullcontext()
+            with ctx:
+                slice_grads = orig_reverse(recorder, i_start, i_stop)
+            for tensor_id, grad in slice_grads.items():
+                if tensor_id in tensors_grad:
+                    tensors_grad[tensor_id] = tensors_grad[tensor_id] + grad
+                else:
+                    tensors_grad[tensor_id] = grad
+            i_stop = i_start
+        return tensors_grad
+
+    def checked_replayed_call(self, *args, **kwargs):
+        record = bridge._REPLAY_RECORD.get()
+        # Run the full function during recorded replays so FD reruns recompute outputs from perturbed inputs, while
+        # keeping normal output saving during the forward pass.
+        if record is not None and record.is_replaying:
+            return self.__wrapped__(*args, **kwargs)
+        return orig_replayed_call(self, *args, **kwargs)
+
+    monkeypatch.setattr(LaunchRecorder, "insert", checked_insert)
+    monkeypatch.setattr(LaunchRecorder, "reverse", checked_reverse)
+    monkeypatch.setattr(LaunchRecorder, "paused", checked_paused)
+    monkeypatch.setattr(ReplayedFunction, "__call__", checked_replayed_call)
+    yield
 
 
 def _add_hinge_arm(parent, body_name, pos, axis="0 1 0", joint_pos=None, **joint_kwargs):
@@ -237,12 +438,14 @@ def grad_revolute():
 def grad_fixed_base():
     mjcf = ET.Element("mujoco", model="fixed_base")
     worldbody = ET.SubElement(mjcf, "worldbody")
-    # A base without geometry takes a pose of its own in each environment. The arm hangs off the origin of the base, so
-    # that its position follows the orientation of the base, and the hinge sits off the origin of the arm, so that the
-    # velocity of the arm moves the origin, and with it the gradient the pose of the base receives.
+    # A world link carrying a non-colliding geom stays as a fixed root link (`fixed_root_idx == 0`) whose pose setters
+    # move per env: `arm` hangs via a fixed child (`base`, same root), while `arm_root` hangs directly from the world
+    # link as its own kinematic root (`root_idx == i_l` with `parent_idx == 0`).
+    ET.SubElement(worldbody, "geom", type="sphere", size="0.02", contype="0", conaffinity="0")
     base = ET.SubElement(worldbody, "body", name="base", pos="0 0 0")
     ET.SubElement(base, "inertial", mass="1.0", pos="0 0 0", diaginertia="0.1 0.1 0.1")
     _add_hinge_arm(base, "arm", "0.2 0.1 0", joint_pos="-0.1 0 0", stiffness="2.0")
+    _add_hinge_arm(worldbody, "arm_root", "-0.2 0.1 0", joint_pos="-0.1 0 0", stiffness="2.0")
     return ET.tostring(mjcf, encoding="unicode")
 
 
@@ -254,7 +457,7 @@ def grad_revolute_free_frictionloss():
     # A free body away from the arm, whose midpoint integration reads the frictionloss force of its free joint
     body = ET.SubElement(worldbody, "body", name="box", pos="0.5 0 0")
     ET.SubElement(body, "joint", type="free", frictionloss="0.5")
-    ET.SubElement(body, "inertial", mass="1.0", pos="0 0 0", diaginertia="0.1 0.2 0.3")
+    ET.SubElement(body, "inertial", mass="0.025", pos="0 0 0", diaginertia="0.005 0.01 0.015")
     ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.1", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")
 

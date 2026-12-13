@@ -101,9 +101,9 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         def begin_backward_pass():
             # The pass rewinds the state of the simulation, so stepping forward stays forbidden until the next reset,
             # even after a pass that raises. The errors the rollout flagged raise before any step is reversed, rather
-            # than with the context of the step being reversed when a deferred check reads them. The adjoints start from
-            # zero: the reversal of an entry consumes the adjoint of each element it overwrites (see LaunchRecorder),
-            # but the adjoints of the state the rollout started from keep what an earlier pass added to them.
+            # than with the context of the step being reversed when a deferred check reads them. Zero every adjoint
+            # before the pass: reversing entries consumes overwritten intermediates, while the initial state of the
+            # rollout retains adjoints accumulated by any previous pass.
             self._is_forward_ready = False
             for component in self._active_systems:
                 component.update_errno()
@@ -346,15 +346,17 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     Subscriber(frozenset((StateChange.MODEL,)), callback=self._rollout_graph.invalidate)
                 )
 
-        # The arrays carrying an adjoint in the solvers tracking gradients, whose adjoints start from zero at every
-        # rollout and every backward pass, gathered once since they are never reallocated
-        self._differentiable_arrays = [
-            item.array
-            for solver in self._active_solvers
-            if solver.requires_grad
-            for item in solver.data
-            if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
-        ]
+        # Differentiable arrays of active gradient-tracking solvers, gathered once (never reallocated) and deduplicated
+        # by identity in case an array is bound into multiple structs (see 'destroy').
+        self._differentiable_arrays = list(
+            {
+                id(item.array): item.array
+                for solver in self._active_solvers
+                if solver.requires_grad
+                for item in solver.data
+                if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
+            }.values()
+        )
 
         # On CPU, the flags of the solvers are merged straight from their numpy views (see 'merge_errno'), and whether
         # any env is flagged spares the calls of 'check_errno' at every step but those that raise

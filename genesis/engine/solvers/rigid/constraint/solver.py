@@ -562,8 +562,9 @@ class ConstraintSolver:
     def backward(self):
         """Adjoint solve of the constraint force computation.
 
-        The caller must pre-populate the upstream gradient constraint_state.qacc_grad (see
-        RigidSolver._constraint_force_grad)."""
+        The caller must pre-populate the upstream gradients `constraint_state.qacc_grad` and `dyn_state.dofs.force.grad`
+        (see RigidSolver._constraint_force_grad).
+        """
         if not self._solver._requires_grad:
             gs.raise_exception("Please set `requires_grad` to True in SimOptions to enable differentiable mode.")
 

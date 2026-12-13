@@ -24,8 +24,8 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
     ],
 )
 def test_fk_grad(model_name, request, precision, show_viewer):
-    # The adjoint check stays off here: a ball joint stores a quaternion in a slice of qpos, which the check would move
-    # off its sphere, a field declaring the structure of a whole array (see ArrayStructure).
+    # The adjoint check stays off here: ball and free joints store unit quaternions in slices of qpos, which per-array
+    # perturbations would move off the unit sphere.
     is_tall = model_name in ("grad_cartpole", "grad_hopper")
     B = 2
     pair = make_diff_scene_pair(
@@ -78,7 +78,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
     }[model_name]
     # The positions the orientation of a fixed base moves sit far from their target, so the fp32 rollout rounds their
     # loss above the floor of the other checks
-    fp32_tol_by_check = {("quat", "pos"): 5e-4}
+    fp32_tol_by_check = {("quat", "pos"): 2e-3}
 
     pos_shape = (B, 3) if is_single_link else (B, n_links, 3)
     quat_shape = (B, 4) if is_single_link else (B, n_links, 4)

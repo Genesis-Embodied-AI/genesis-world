@@ -38,7 +38,7 @@ from quadrants.lang import impl
 import genesis as gs
 from genesis.engine.state_change import has_tracked_tensor, no_read_guard, recorded_cleanings, untracked_launches
 from genesis.utils.cache import OwnedCache
-from genesis.utils.data import ArrayStructure, iter_state_arrays
+from genesis.utils.data import iter_state_arrays
 from genesis.utils.kernel_access import get_accessed_paths
 from genesis.utils.misc import qd_from_torch, qd_to_torch
 
@@ -289,8 +289,8 @@ def reversed_with(**overwrites: bool | int | float) -> Callable[[Callable], Call
     return decorator
 
 
-# By compiled kernel and struct arguments, the arrays of the state a launch uses, those it may write, and those it uses
-# that carry an adjoint with their names and structures (see 'check_adjoints'), each entry living as long as the structs
+# The arrays of the state each launch uses and those it may write, by compiled kernel and struct arguments, each entry
+# living as long as the structs
 _LAUNCH_ARRAYS_CACHE = OwnedCache()
 
 
@@ -325,9 +325,6 @@ class LaunchRecorder:
         # The arrays the closed entries use, and those the open one does, by identity
         self._arrays_used: set[int] = set()
         self._arrays_used_by_entry: set[int] = set()
-        # By index of entry, the arrays carrying an adjoint that it uses and the values before it of those it writes,
-        # which the adjoint check reruns it from (see 'check_adjoints')
-        self._entries_checked: dict[int, tuple[dict, dict]] = {}
 
     def __enter__(self) -> "LaunchRecorder":
         # The recorder of the calls between two steps is entered once per call, which a context allows once
@@ -385,32 +382,24 @@ class LaunchRecorder:
         if launch_arrays is None:
             flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
             paths_written = get_accessed_paths(kernel.func, args[0] if kernel.is_classkernel else None).paths_written
-            arrays_used, arrays_written, arrays_with_grad = set(), [], {}
+            arrays_used, arrays_written = set(), []
             for arg_meta, arg in zip(kernel.arg_metas, args):
                 if dataclasses.is_dataclass(arg):
-                    for path, array, structure in iter_state_arrays(arg):
+                    for path, array in iter_state_arrays(arg):
                         path = (arg_meta.name, *path)
                         if flat_names_used is None or "__qd_" + "__qd_".join(path) in flat_names_used:
                             arrays_used.add(id(array))
-                            if array.has_grad():
-                                arrays_with_grad[id(array)] = (array, ".".join(path), structure)
                             if path in paths_written:
                                 arrays_written.append(array)
-            launch_arrays = (arrays_used, arrays_written, arrays_with_grad)
+            launch_arrays = (arrays_used, arrays_written)
             for struct in structs:
                 _LAUNCH_ARRAYS_CACHE.own(struct, launch_key, launch_arrays)
-        arrays_used, arrays_written, arrays_with_grad = launch_arrays
+        arrays_used, arrays_written = launch_arrays
         # The values saved are those the launch overwrites, as they stand (see 'no_read_guard')
         with self.paused(), no_read_guard():
             for array in arrays_written:
                 if id(array) in self._arrays_used and all([array is not saved for saved, _ in entry.arrays_saved]):
                     entry.arrays_saved.append((array, qd_to_torch(array, copy=True)))
-            if _ADJOINT_CHECK_RTOL is not None and (entry.is_autodiff or entry.backward is not None):
-                arrays_checked, values_before = self._entries_checked.setdefault(len(self.entries) - 1, ({}, {}))
-                arrays_checked.update(arrays_with_grad)
-                for array in arrays_written:
-                    if id(array) not in values_before:
-                        values_before[id(array)] = (array, qd_to_torch(array, copy=True))
         self._arrays_used_by_entry |= arrays_used
 
     @contextlib.contextmanager
@@ -455,32 +444,29 @@ class LaunchRecorder:
         tensors_grad = {}
         # The zero-copy restores of consecutive entries flush once, before the next launch reading them
         is_sync_pending = False
-        for i_entry in reversed(range(start, len(self.entries) if stop is None else stop)):
-            launches, is_autodiff, backward, backward_args, arrays_saved = self.entries[i_entry]
+        for launches, is_autodiff, backward, backward_args, arrays_saved in reversed(self.entries[start:stop]):
             if is_sync_pending and (is_autodiff or backward is not None):
                 torch.mps.synchronize()
                 is_sync_pending = False
-            entry_checked = self._entries_checked.pop(i_entry, None)
-            with contextlib.nullcontext() if entry_checked is None else _check_adjoint(launches, *entry_checked):
-                if is_autodiff:
-                    for kernel, args in reversed(launches):
-                        # A torch tensor tracking gradients is reversed through a leaf standing for it, which collects
-                        # its gradient
-                        leaves = {
-                            id(arg): arg.detach().requires_grad_()
-                            for arg in args
-                            if isinstance(arg, torch.Tensor) and arg.requires_grad
-                        }
-                        kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
-                        for tensor_id, leaf in leaves.items():
-                            if tensor_id in tensors_grad:
-                                tensors_grad[tensor_id] = tensors_grad[tensor_id] + leaf.grad
-                            else:
-                                tensors_grad[tensor_id] = leaf.grad
-                elif backward is not None:
-                    backward(*backward_args)
-                for array, value in arrays_saved:
-                    qd_from_torch(array, value)
+            if is_autodiff:
+                for kernel, args in reversed(launches):
+                    # A torch tensor tracking gradients is reversed through a leaf standing for it, which collects its
+                    # gradient
+                    leaves = {
+                        id(arg): arg.detach().requires_grad_()
+                        for arg in args
+                        if isinstance(arg, torch.Tensor) and arg.requires_grad
+                    }
+                    kernel.grad(*(leaves.get(id(arg), arg) for arg in args))
+                    for tensor_id, leaf in leaves.items():
+                        if tensor_id in tensors_grad:
+                            tensors_grad[tensor_id] = tensors_grad[tensor_id] + leaf.grad
+                        else:
+                            tensors_grad[tensor_id] = leaf.grad
+            elif backward is not None:
+                backward(*backward_args)
+            for array, value in arrays_saved:
+                qd_from_torch(array, value)
             is_sync_pending |= bool(arrays_saved) and gs.use_zerocopy.is_supported and gs.backend == gs.metal
         if is_sync_pending:
             torch.mps.synchronize()
@@ -498,118 +484,6 @@ class RecordedEntry(NamedTuple):
     backward: Callable[..., None] | None
     backward_args: tuple
     arrays_saved: list[tuple]
-
-
-# The tolerance of the adjoint check of the entries reversed in a block of 'check_adjoints', None outside of one
-_ADJOINT_CHECK_RTOL: float | None = None
-
-
-@contextlib.contextmanager
-def check_adjoints(rtol: float) -> Iterator[None]:
-    """
-    Check the reversal of every entry recorded in the block against finite differences of its launches.
-
-    The arrays carrying an adjoint that an entry uses, those it writes included, move along a random direction within
-    the structure of their values (see ArrayStructure). The launches of the entry run again from the values before it,
-    and the change of the arrays it writes, projected on the adjoints the backward pass brings them, must match the
-    projection of the direction on the adjoints its reversal gives the arrays it uses (the dot-product test). A mismatch
-    raises, naming the arrays whose adjoints disagree. The functions declared 'replayed_by' run in full in the replays,
-    whose launches the check runs again. The check needs double precision, and costs four runs of every entry.
-
-    Parameters
-    ----------
-    rtol : float
-        The tolerance on the difference of both projections, relative to the largest of them, on top of the rounding of
-        the finite differences.
-    """
-    global _ADJOINT_CHECK_RTOL
-    if gs.tc_float != torch.float64:
-        gs.raise_exception("The adjoint check needs double precision.")
-    rtol_prev, _ADJOINT_CHECK_RTOL = _ADJOINT_CHECK_RTOL, rtol
-    try:
-        yield
-    finally:
-        _ADJOINT_CHECK_RTOL = rtol_prev
-
-
-@contextlib.contextmanager
-def _check_adjoint(launches: list[tuple[Callable, tuple]], arrays_checked: dict, values_before: dict) -> Iterator[None]:
-    """Check the reversal of an entry, run in the block, against finite differences of its launches."""
-    # The step of the finite differences, which balances their truncation and rounding errors in double precision
-    STEP = 1e-6
-    keys_written = [key for key in arrays_checked if key in values_before]
-    with no_read_guard():
-        # The adjoints the backward pass brings the arrays the entry writes, and those of the arrays it reads alone
-        grads_before = {key: qd_to_torch(array.grad, copy=True) for key, (array, _, _) in arrays_checked.items()}
-        values_start = {
-            key: values_before[key][1] if key in values_before else qd_to_torch(array, copy=True)
-            for key, (array, _, _) in arrays_checked.items()
-        }
-    yield
-    with no_read_guard():
-        # The reversal consumes the adjoint of the arrays the entry writes and gives them that of their values before
-        # it, while it adds to the adjoint of the arrays the entry reads alone
-        generator = torch.Generator().manual_seed(0)
-        directions, adjoints = {}, {}
-        for key, (array, _, structure) in arrays_checked.items():
-            value = values_start[key]
-            direction = torch.randn(value.shape, dtype=value.dtype, generator=generator).to(value.device)
-            if structure is ArrayStructure.UNIT_QUATERNION:
-                direction -= (direction * value).sum(dim=-1, keepdim=True) * value
-            elif structure is ArrayStructure.SPARSE_SYMMETRIC:
-                direction = 0.5 * (direction + direction.transpose(0, 1)) * (value.abs() > gs.EPS)
-            elif structure is ArrayStructure.NONNEGATIVE:
-                direction *= value > 0
-            grad = qd_to_torch(array.grad)
-            if key not in values_before:
-                grad = grad - grads_before[key]
-            directions[key] = direction
-            adjoints[key] = float((grad * direction).sum())
-        adjoint = sum(adjoints.values())
-        values_after = [(array, qd_to_torch(array, copy=True)) for array, _ in values_before.values()]
-        # The finite differences with every array moved, then with each one alone where they disagree, to name them
-        fds = {}
-        for key_moved in (None, *arrays_checked):
-            # The fourth-order central differences, whose truncation stays below the rounding where the launches bend
-            # sharply over the step, such as the impedance of a constraint over a narrow width
-            differences = dict.fromkeys(keys_written, 0.0)
-            magnitudes = dict.fromkeys(keys_written, 0.0)
-            for step, weight in ((2.0 * STEP, -1.0), (STEP, 8.0), (-STEP, -8.0), (-2.0 * STEP, 1.0)):
-                for array, value in values_before.values():
-                    qd_from_torch(array, value)
-                for key, (array, _, _) in arrays_checked.items():
-                    is_moved = key_moved is None or key == key_moved
-                    qd_from_torch(array, values_start[key] + step * directions[key] if is_moved else values_start[key])
-                for kernel, args in launches:
-                    kernel(*[arg.detach() if isinstance(arg, torch.Tensor) else arg for arg in args])
-                for key in keys_written:
-                    value = qd_to_torch(arrays_checked[key][0])
-                    differences[key] = differences[key] + weight * value
-                    magnitudes[key] = magnitudes[key] + abs(weight) * value.abs()
-            projection = sum(float((grads_before[key] * differences[key]).sum()) for key in keys_written)
-            fds[key_moved] = projection / (12.0 * STEP)
-            # The rounding of the values the launches give, which bounds the accuracy of the finite differences
-            if key_moved is None:
-                magnitude = sum(float((grads_before[key].abs() * magnitudes[key]).sum()) for key in keys_written)
-                fd_noise = torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
-            error_max = _ADJOINT_CHECK_RTOL * max(abs(fds[None]), abs(adjoint)) + fd_noise
-            if abs(fds[None] - adjoint) <= error_max:
-                break
-        for array, value in values_after:
-            qd_from_torch(array, value)
-        for key, (array, _, _) in arrays_checked.items():
-            if key not in values_before:
-                qd_from_torch(array, values_start[key])
-    if len(fds) > 1:
-        mismatches = [
-            f"{name} {fds[key]:.6e} against {adjoints[key]:.6e}"
-            for key, (_, name, _) in arrays_checked.items()
-            if abs(fds[key] - adjoints[key]) > error_max
-        ]
-        gs.raise_exception(
-            f"The reversal of {', '.join(kernel.func.__name__ for kernel, _ in launches)} gives {adjoint:.6e} where "
-            f"the finite differences of its launches give {fds[None]:.6e}, by array: {', '.join(mismatches)}."
-        )
 
 
 @contextlib.contextmanager
@@ -732,8 +606,7 @@ class ReplayedFunction:
 
     def __call__(self, *args, **kwargs):
         record = _REPLAY_RECORD.get()
-        # The adjoint check reruns the launches of the replay, from which the function recomputes its outputs
-        if record is None or _ADJOINT_CHECK_RTOL is not None:
+        if record is None:
             return self.__wrapped__(*args, **kwargs)
         arguments = self._signature.bind(*args, **kwargs).arguments
         arrays = [functools.reduce(getattr, path[1:], arguments[path[0]]) for path in self._paths]
