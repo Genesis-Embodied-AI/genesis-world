@@ -1638,6 +1638,10 @@ def test_contact_forces(show_viewer):
     # Check contact forces while randomizing gripper orientations across parallel envs.
     # Note that it is necessary to reset the scene state because the box is slowly falling without noslip solver.
     state = scene.get_state()
+    contact_forces = cube.get_links_net_contact_force()
+    scene.reset(state, envs_idx=[0])
+    assert cube.get_links_net_contact_force(envs_idx=[0]) is None
+    assert_equal(cube.get_links_net_contact_force(envs_idx=range(1, scene.n_envs)), contact_forces[1:])
     rng = np.random.RandomState(0)
     all_errors = []
     for i_trial in range(10):
