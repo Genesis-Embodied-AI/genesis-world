@@ -1707,8 +1707,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        # The recording of a step needs the kernel, which the backward pass of the step reverses
-        if gs.use_zerocopy and not is_recording_launches():
+        if gs.use_zerocopy:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -3281,8 +3280,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return self.constraint_solver.get_equality_constraints(as_tensor, to_torch)
 
     def clear_external_force(self):
-        # The recording of a step needs the kernel, which the backward pass of the step reverses
-        if gs.use_zerocopy and not is_recording_launches():
+        if gs.use_zerocopy:
             for cfrc_input in (self.dyn_state.links.cfrc_input_ang, self.dyn_state.links.cfrc_input_vel):
                 cfrc_input_t = qd_to_torch(cfrc_input, copy=False)
                 cfrc_input_t.zero_()

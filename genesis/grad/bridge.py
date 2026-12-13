@@ -158,12 +158,10 @@ class RolloutGraph:
         """
         Run a call of a method writing the state, recording the kernels it launches for the backward pass.
 
-        The view path and the kernel path of an accessor are equivalent by contract, so the call takes its kernel path,
-        which the recorder sees (see 'ZeroCopyMode'). One recorder spans the calls between two steps, so that the
-        arrays a call overwrites that an earlier one used are saved (see LaunchRecorder). The queries of the state the
-        call makes cut it into segments, each one node of the graph between the nodes of the queries, which takes the
-        torch tensors its launches used as inputs. An input tracking gradients that is not `differentiable` is refused.
-        A call made by another one is part of it.
+        One recorder spans the calls between two steps, so that the arrays a call overwrites that an earlier one used
+        are saved (see LaunchRecorder). The queries of the state the call makes cut it into segments, each one node of
+        the graph between the nodes of the queries, which takes the torch tensors its launches used as inputs. An input
+        tracking gradients that is not `differentiable` is refused. A call made by another one is part of it.
         """
         if self._is_calling:
             return method(owner, *args, **kwargs)
@@ -174,7 +172,7 @@ class RolloutGraph:
         self._is_calling = True
         self._segment_start = len(self._recorder.entries)
         try:
-            with gs.use_zerocopy.disabled(), self._recorder:
+            with self._recorder:
                 result = method(owner, *args, **kwargs)
         finally:
             self._is_calling = False
@@ -307,15 +305,18 @@ class LaunchRecorder:
     Before each launch, the recorder saves the arrays of the state the launch writes that an earlier entry uses: the
     writes come from the source of the kernel (see 'get_accessed_paths'), narrowed to the struct members its compiled
     form uses, and the uses of the earlier entries from their compiled form. A backward pass follows the convention of
-    autodiff, consuming the adjoint of the values a launch wrote and clearing it.
+    autodiff, consuming the adjoint of the values a launch wrote and clearing it. In its context, the accessors take
+    their kernel path, equivalent by contract to their view path, whose writes it cannot see (see 'ZeroCopyMode').
     """
 
+    # The autodiff tape of Quadrants reads it at every launch, and refuses the kernels captured as graphs when it holds
     validation = False
 
     def __init__(self):
         self.entries: list[RecordedEntry] = []
         self._previous_tape = None
-        self._warnings_context: warnings.catch_warnings | None = None
+        # The contexts the recorder enters with it
+        self._contexts: contextlib.ExitStack | None = None
         # The torch tensors the launches took that tracked gradients without holding any (see '__enter__')
         self._tensors_without_grad: list[torch.Tensor] = []
         self._is_grouping = False
@@ -326,9 +327,10 @@ class LaunchRecorder:
         self._arrays_used_by_entry: set[int] = set()
 
     def __enter__(self) -> "LaunchRecorder":
-        # The recorder of the calls between two steps is entered once per call, which a warnings context allows once
-        self._warnings_context = warnings.catch_warnings()
-        self._warnings_context.__enter__()
+        # The recorder of the calls between two steps is entered once per call, which a context allows once
+        self._contexts = contextlib.ExitStack()
+        self._contexts.enter_context(gs.use_zerocopy.disabled())
+        self._contexts.enter_context(warnings.catch_warnings())
         # FIXME: quadrants#997 - a forward launch allocates the gradient of a torch tensor tracking gradients, which
         # torch warns about for a tensor derived from another one. The warning is silenced, the gradients taken back.
         warnings.filterwarnings("ignore", message="The .grad attribute of a Tensor that is not a leaf Tensor")
@@ -342,7 +344,7 @@ class LaunchRecorder:
         for tensor in self._tensors_without_grad:
             tensor.grad = None
         self._tensors_without_grad.clear()
-        self._warnings_context.__exit__(exc_type, exc_value, traceback)
+        self._contexts.__exit__(exc_type, exc_value, traceback)
 
     def insert(self, kernel: Callable, args: tuple) -> None:
         """Record the launch of a kernel, before it runs (the hook of the autodiff tape of Quadrants)."""
@@ -501,12 +503,7 @@ def custom_backward(backward: Callable[..., None] | None, *args) -> Iterator[Non
 
 
 def is_recording_launches() -> bool:
-    """
-    Whether the kernels being launched are recorded for the backward pass of a step (see LaunchRecorder).
-
-    The recorder sees kernel launches alone, so a step writes its state through kernels while it is recorded, never
-    through a zero-copy view.
-    """
+    """Whether the kernels being launched are recorded for the backward pass of a step (see LaunchRecorder)."""
     return isinstance(impl.get_runtime().target_tape, LaunchRecorder)
 
 
