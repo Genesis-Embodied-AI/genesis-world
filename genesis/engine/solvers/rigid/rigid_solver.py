@@ -1602,9 +1602,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         else:
             kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
-        # The solve writes the total force, which the midpoint integration alone reads, on the free links that no
-        # contact and no connect, weld or screw equality involves (see func_is_midpoint_eligible). There it is the
-        # smooth force, plus a frictionloss force whose adjoint is left out.
+        # The solve writes the total force, the smooth force plus J^T efc_force, which the midpoint integration alone
+        # reads, on the free links that no contact and no connect, weld or screw equality involves (see
+        # func_is_midpoint_eligible). Its adjoint joins that of the smooth force, and reaches the constraint forces in
+        # the adjoint solve (see kernel_solve_adjoint_u).
         if gs.use_zerocopy:
             dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
             qf_smooth_grad = qd_to_torch(self.dyn_state.dofs.qf_smooth.grad, copy=False)

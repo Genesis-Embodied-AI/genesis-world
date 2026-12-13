@@ -156,11 +156,13 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
 
 
 @pytest.mark.required
+@pytest.mark.precision("64")
 @pytest.mark.usefixtures("adjoint_check")
-def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
-    # The tolerance of the constraint solve keeps its error below the bound of the adjoint check
+def test_frictionloss_grad(grad_revolute_free_frictionloss, show_viewer):
+    # The finite differences need double precision, the step single precision takes crossing the stick-slip transitions
+    # of the free body. The tolerance of the constraint solve keeps its error below the bound of the adjoint check.
     pair = make_diff_scene_pair(
-        grad_revolute_frictionloss,
+        grad_revolute_free_frictionloss,
         n_envs=2,
         substeps=4,
         dt=1.0 / 60.0,
@@ -173,10 +175,11 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_rows_frictionloss) == 1).all()
+    assert (qd_to_torch(cs.n_rows_frictionloss) == 7).all()
 
-    # The joint slides then sticks, holding a gravity load below its frictionloss, and the loss reads its actuator force
-    # between steps, whose frictionloss effort comes out of the constraint solve
+    # The hinge slides then sticks, holding a gravity load below its frictionloss, and the free body slides and spins
+    # down past its own. The loss reads their actuator forces between steps, whose frictionloss effort comes out of the
+    # constraint solve.
     actuator_forces = []
 
     def step_fn(entity, i_step):
@@ -187,14 +190,14 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
 
     assert_grad_matches_fd(
         pair,
-        [np.array([[2.0], [1.2]])],
+        [np.array([[2.0, 0.3, -0.2, 0.4, 0.5, -0.3, 0.2], [1.2, 0.2, 0.1, -0.3, -0.4, 0.2, 0.6]])],
         lambda e, x: e.set_dofs_velocity(x),
-        lambda scene, entity: (entity.get_qpos()[:, 0] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
+        lambda scene, entity: (entity.get_qpos()[:, :4] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
         n_steps=10,
         step_fn=step_fn,
-        rtol=1e-10 if precision == "64" else 5e-5,
-        atol=1e-10 if precision == "64" else 5e-5,
-        eps=3e-5 if precision == "64" else 3e-2,
+        rtol=1e-10,
+        atol=1e-10,
+        eps=3e-5,
     )
 
 

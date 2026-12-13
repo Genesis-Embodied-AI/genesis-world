@@ -12,7 +12,11 @@ from .data import ConstraintState
 
 @qd.kernel(fastcache=True)
 def kernel_solve_adjoint_u(
-    constraint_state: ConstraintState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
+    dyn_state: DynState,
+    constraint_state: ConstraintState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     r"""
     Solve for the adjoint vector [u] from Au = g, where A = dF/dqacc (primal Hessian on the active set) and g = dL/dqacc.
@@ -24,7 +28,8 @@ def kernel_solve_adjoint_u(
 
     Specifically, A = M + J^T * diag(D) * J, where M = mass matrix, J = Jacobian, diag(D) = diagonal matrix of efc_D.
     The gradient g sums the one of the acceleration and the direct one of the constraint forces: efc_force is
-    -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force).
+    -D * (J qacc - aref) on an active row and a constant otherwise, so g += J^T * (-D * dL/defc_force). The total force
+    the solve writes sums J^T * efc_force (see kernel_resolve_post), so dL/defc_force first takes J * dL/dforce.
     """
     B = constraint_state.bw_u.shape[1]
     n_dofs = constraint_state.bw_u.shape[0]
@@ -33,7 +38,16 @@ def kernel_solve_adjoint_u(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
     for i_row, i_b in qd.ndrange(*constraint_state.bw_Ju.shape, axes=qd.static(eoa(constraint_state.qacc_grad))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.is_active[i_row, i_b] != 0:
-            Jaref_grad = -constraint_state.efc_D[i_row, i_b] * constraint_state.efc_force.grad[i_row, i_b]
+            # The total force depends on the Jacobian too, which is left out: the midpoint integration reads it on free
+            # links of frictionloss rows at most, of constant Jacobian (see 'RigidSolver._constraint_force_grad')
+            efc_force_grad = constraint_state.efc_force.grad[i_row, i_b]
+            for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
+                i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
+                efc_force_grad = (
+                    efc_force_grad + constraint_state.jac[i_row, i_d, i_b] * dyn_state.dofs.force.grad[i_d, i_b]
+                )
+            constraint_state.efc_force.grad[i_row, i_b] = efc_force_grad
+            Jaref_grad = -constraint_state.efc_D[i_row, i_b] * efc_force_grad
             for i_d_ in range(constraint_state.jac_n_dofs[i_row, i_b]):
                 i_d = constraint_state.jac_dofs_idx[i_row, i_d_, i_b]
                 qd.atomic_add(constraint_state.qacc_grad[i_d, i_b], constraint_state.jac[i_row, i_d, i_b] * Jaref_grad)

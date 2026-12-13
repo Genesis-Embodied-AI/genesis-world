@@ -247,10 +247,15 @@ def grad_fixed_base():
 
 
 @pytest.fixture(scope="session")
-def grad_revolute_frictionloss():
-    mjcf = ET.Element("mujoco", model="revolute_frictionloss")
+def grad_revolute_free_frictionloss():
+    mjcf = ET.Element("mujoco", model="revolute_free_frictionloss")
     worldbody = ET.SubElement(mjcf, "worldbody")
     _add_hinge_arm(worldbody, "arm", "0 0 0", frictionloss="0.5")
+    # A free body away from the arm, whose midpoint integration reads the frictionloss force of its free joint
+    body = ET.SubElement(worldbody, "body", name="box", pos="0.5 0 0")
+    ET.SubElement(body, "joint", type="free", frictionloss="0.5")
+    ET.SubElement(body, "inertial", mass="1.0", pos="0 0 0", diaginertia="0.1 0.2 0.3")
+    ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.1", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")
 
 
