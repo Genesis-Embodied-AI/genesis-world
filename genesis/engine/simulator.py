@@ -22,6 +22,7 @@ from genesis.utils.misc import (
     qd_destroy_data,
     qd_to_numpy,
     qd_to_torch,
+    qd_zero_grad,
     sanitize_index,
 )
 from genesis.utils.tools import StepTimer
@@ -100,14 +101,14 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         def begin_backward_pass():
             # The pass rewinds the state of the simulation, so stepping forward stays forbidden until the next reset,
             # even after a pass that raises. The errors the rollout flagged raise before any step is reversed, rather
-            # than with the context of the step being reversed when a deferred check reads them. The adjoints start
-            # from zero.
+            # than with the context of the step being reversed when a deferred check reads them. The adjoints start from
+            # zero: the reversal of an entry consumes the adjoint of each element it overwrites (see LaunchRecorder),
+            # but the adjoints of the state the rollout started from keep what an earlier pass added to them.
             self._is_forward_ready = False
             for component in self._active_systems:
                 component.update_errno()
                 component.check_errno()
-            for solver in self._active_solvers:
-                solver.reset_grad()
+            qd_zero_grad(self._differentiable_arrays)
             # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
             if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -345,6 +346,16 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                     Subscriber(frozenset((StateChange.MODEL,)), callback=self._rollout_graph.invalidate)
                 )
 
+        # The arrays carrying an adjoint in the solvers tracking gradients, whose adjoints start from zero at every
+        # rollout and every backward pass, gathered once since they are never reallocated
+        self._differentiable_arrays = [
+            item.array
+            for solver in self._active_solvers
+            if solver.requires_grad
+            for item in solver.data
+            if isinstance(item, ArrayItem) and not isinstance(item.array, torch.Tensor) and item.array.has_grad()
+        ]
+
         # On CPU, the flags of the solvers are merged straight from their numpy views (see 'merge_errno'), and whether
         # any env is flagged spares the calls of 'check_errno' at every step but those that raise
         self._errno_views = None
@@ -407,8 +418,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         self._coupler.reset(envs_idx=envs_idx)
 
         # The adjoints of the state start from zero, and a new rollout of the autograd graph begins
-        for solver in self._active_solvers:
-            solver.reset_grad()
+        qd_zero_grad(self._differentiable_arrays)
         # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()

@@ -75,7 +75,6 @@ from genesis.utils.misc import (
     qd_isfinite,
     qd_to_numpy,
     qd_to_torch,
-    qd_zero_grad,
     tensor_to_array,
 )
 
@@ -828,11 +827,6 @@ class FEMSolver(GravityMixin, TimeBasedMixin, Solver):
         for entity in self._entities:
             if entity._fixed_verts_idx_local.size > 0:
                 entity.set_vertex_constraints(entity._fixed_verts_idx_local)
-
-    def reset_grad(self) -> None:
-        if self._requires_grad:
-            qd_zero_grad(self.fem_state.vertices)
-            qd_zero_grad(self.fem_state.elements)
 
     @property
     def is_active(self):

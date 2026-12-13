@@ -1,5 +1,4 @@
 import ctypes
-import dataclasses
 import functools
 import io
 import logging
@@ -9,7 +8,7 @@ import os
 import random
 import sys
 import weakref
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import field
 from importlib import import_module
@@ -1380,53 +1379,28 @@ def qd_add_grad(value: qd.Tensor, grad: torch.Tensor) -> None:
         qd_from_torch(value_grad, data)
 
 
-def qd_zero_grad(value) -> None:
-    """Zero the `.grad` buffers of a Quadrants field/ndarray, of every member of a struct field, or of every
-    grad-bearing slot of a `dataclass` / `@qd.data_oriented` struct-of-arrays.
+def qd_zero_grad(values: Iterable[qd.Tensor | qd.Field | qd.Ndarray]) -> None:
+    """Zero the `.grad` buffer of every given Quadrants array that has one.
 
-    Reverse-mode accumulation in Genesis writes through `qd.atomic_add`, so adjoint buffers must start at zero between
-    consecutive `loss.backward()` calls. Solvers call this from `reset_grad` to clear all owned adjoint storage without
-    enumerating fields by name. Zeroing goes through an in-place `zero_()` on the zero-copy torch view of each grad
-    buffer, a contiguous memset on the underlying device memory, and through `.fill` without zero-copy. The writes are
-    left unsynchronized so a caller can batch many calls under a single flush: on Metal, call `torch.mps.synchronize()`
-    after the batch and before the next quadrants kernel reads the buffers (see set_base_links_quat).
+    The buffers with a zero-copy torch view are zeroed together by one fused in-place `zero_()`, a memset on the
+    underlying device memory, the others through `.fill`. The writes are left unsynchronized so that a caller can batch
+    them with others under a single flush: on Metal, call `torch.mps.synchronize()` after the batch and before the next
+    quadrants kernel reads the buffers (see set_base_links_quat).
     """
-    if value is None:
-        return
-
-    if isinstance(value, qd.StructField):
-        for key in value.keys:
-            qd_zero_grad(value.get_member_field(key))
-        return
-
-    if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
+    grad_views = []
+    for value in values:
         if value.has_grad():
             if gs.use_zerocopy.is_supported:
                 try:
-                    grad_view = qd_to_torch(value.grad, copy=False)
+                    grad_views.append(qd_to_torch(value.grad, copy=False))
                 except ValueError:
                     # A member of an AOS struct field is interleaved with the others, so it has no zero-copy view, and
                     # Quadrants exposes no layout to test beforehand (see 'fill_data' in genesis/utils/data.py)
                     value.grad.fill(0.0)
-                else:
-                    grad_view.zero_()
             else:
                 value.grad.fill(0.0)
-        return
-
-    cls = type(value)
-    if dataclasses.is_dataclass(cls):
-        # The fields alone: a struct also declares its data kind as a class variable (see DataKind in data.py)
-        attr_names = [field.name for field in dataclasses.fields(cls)]
-    else:
-        attr_names = get_own_annotations(cls)
-        if not attr_names:
-            raise_exception(
-                f"qd_zero_grad: expected `qd.Field`, `qd.Ndarray`, or a `dataclass` / `@qd.data_oriented` "
-                f"struct-of-arrays; got `{cls.__name__}`."
-            )
-    for attr_name in attr_names:
-        qd_zero_grad(getattr(value, attr_name, None))
+    if grad_views:
+        torch._foreach_zero_(grad_views)
 
 
 def get_own_annotations(cls: type) -> dict[str, Any]:

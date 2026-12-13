@@ -61,7 +61,6 @@ from genesis.utils.misc import (
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
-    qd_zero_grad,
     tensor_to_array,
 )
 
@@ -1760,17 +1759,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     return
 
             self.substep()
-
-    def reset_grad(self):
-        # Every adjoint the backward pass writes accumulates through 'atomic_add', so a pass starts from zeros
-        if self._requires_grad:
-            qd_zero_grad(self.dyn_state.links)
-            qd_zero_grad(self.dyn_state.fixed_roots)
-            qd_zero_grad(self.dyn_state.dofs)
-            qd_zero_grad(self.dyn_state.joints)
-            qd_zero_grad(self.rigid_info)
-            qd_zero_grad(self.dyn_state.geoms)
-            qd_zero_grad(self.dyn_state.entities)
 
     def substep_post_coupling(self):
         from genesis.engine.couplers import IPCCoupler, SAPCoupler

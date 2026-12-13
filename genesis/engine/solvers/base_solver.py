@@ -902,9 +902,6 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
 
-    def reset_grad(self) -> None:
-        """Zero the adjoint of the state of the solver, from which a backward pass starts."""
-
     @mutates
     def set_state(
         self, state: SolverCheckpoint, envs_idx: int | Sequence[int] | np.ndarray | torch.Tensor | None = None

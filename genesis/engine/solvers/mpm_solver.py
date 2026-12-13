@@ -47,7 +47,7 @@ from genesis.utils.data import (
     opt_in,
 )
 from genesis.utils.geom import PARTICLES, SpatialHashGrid, func_sort_particles_by_slot, hash_grid_sizes
-from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, qd_zero_grad, tensor_to_array
+from genesis.utils.misc import broadcast_tensor, qd_isfinite, qd_to_torch, tensor_to_array
 from genesis.utils.sdf import SDFInfo
 from genesis.utils.simt import requires_deterministic_accumulation
 
@@ -495,11 +495,6 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
         self._is_built = True
         self.changelog.register_arrays(self.data)
-
-    def reset_grad(self) -> None:
-        if self._requires_grad:
-            qd_zero_grad(self.mpm_state.particles)
-            qd_zero_grad(self.mpm_state.grid)
 
     # ------------------------------------------------------------------------------------
     # -------------------------------------- misc ----------------------------------------

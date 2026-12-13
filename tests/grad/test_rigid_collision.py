@@ -7,7 +7,7 @@ import torch
 import genesis as gs
 from genesis.utils import set_random_seed
 from genesis.utils.geom import R_to_quat
-from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
+from genesis.utils.misc import qd_to_numpy, qd_to_torch, qd_zero_grad, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -547,7 +547,7 @@ def test_contact_detection_jacobian():
             loss, (normal, position, penetration), materialize_grads=True
         )
 
-        scene.rigid_solver.reset_grad()
+        qd_zero_grad((scene.rigid_solver.dyn_state.geoms.pos, scene.rigid_solver.dyn_state.geoms.quat))
         collider.backward(position_grad, normal_grad, penetration_grad)
         geoms_pos_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)
         geoms_quat_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat.grad)
