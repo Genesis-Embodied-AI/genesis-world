@@ -416,13 +416,13 @@ def test_contact_detection_jacobian():
     box3 = scene.add_entity(
         gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
-            pos=(14.0, 0.0, -4.86),
+            pos=(0.0, -2.0, -4.86),
             euler=(0.2, 0.1, 10.0),
         ),
     )
     capsule7 = scene.add_entity(
         gs.morphs.Capsule(
-            pos=(16.0, 0.0, -4.902),
+            pos=(2.0, -2.0, -4.902),
             euler=(0.0, 89.8, 0.0),
             height=0.4,
             radius=0.1,
@@ -501,7 +501,8 @@ def test_contact_detection_jacobian():
     trials = 100
 
     def directional_error(x_grad, x_type, is_position_loss, fd_eps):
-        error_rel = 0.0
+        error_abs = 0.0
+        scale = 0.0
         for _ in range(trials):
             rand_dx = torch.nn.functional.normalize(torch.randn_like(x_grad), dim=-1)
             dL = (rand_dx * x_grad).sum()
@@ -519,14 +520,15 @@ def test_contact_detection_jacobian():
                     else ((c["normal"] * c["position"]).sum(dim=-1) * c["penetration"]).sum()
                 )
             dL_fd = (losses[0] - losses[1]) / (2 * fd_eps)
-            error_rel += (dL - dL_fd).abs() / max(dL.abs(), dL_fd.abs(), gs.EPS)
-        return error_rel / trials
+            error_abs += (dL - dL_fd).abs()
+            scale += max(dL.abs(), dL_fd.abs(), gs.EPS)
+        return error_abs / scale
 
-    # A contact slid to zero depth weighs nothing in the penetration-weighted loss and moves fast along the edge of the
-    # patch as the poses move, so a second unweighted loss checks its position and normal with a smaller step
-    for is_position_loss, fd_eps, pos_atol, quat_atol in (
-        (False, 1e-5, 2e-7, 5e-10),
-        (True, 1e-6, 1e-8, 5e-7),
+    # A contact slid to zero depth weighs nothing in the penetration-weighted loss and rotates fast along the edge of
+    # the patch as the poses turn, so a second unweighted loss checks its position and normal with a smaller rotation step
+    for is_position_loss, pos_fd_eps, quat_fd_eps, pos_atol, quat_atol in (
+        (False, 1e-5, 1e-5, 5e-9, 5e-10),
+        (True, 1e-5, 5e-7, 5e-10, 5e-7),
     ):
         for entity, init_pos, init_quat in zip(entities, entities_init_pos, entities_init_quat):
             entity.set_pos(init_pos)
@@ -555,8 +557,8 @@ def test_contact_detection_jacobian():
         geoms_quat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat)
         geoms_quat_grad = geoms_quat_grad - (geoms_quat_grad * geoms_quat).sum(dim=-1, keepdim=True) * geoms_quat
 
-        assert_allclose(directional_error(geoms_pos_grad, "pos", is_position_loss, fd_eps), 0.0, atol=pos_atol)
-        assert_allclose(directional_error(geoms_quat_grad, "quat", is_position_loss, fd_eps), 0.0, atol=quat_atol)
+        assert_allclose(directional_error(geoms_pos_grad, "pos", is_position_loss, pos_fd_eps), 0.0, atol=pos_atol)
+        assert_allclose(directional_error(geoms_quat_grad, "quat", is_position_loss, quat_fd_eps), 0.0, atol=quat_atol)
 
     # Coincident sphere centers and coincident parallel capsule segments: the forward falls back to an arbitrary
     # contact direction, and the backward must stay finite without dividing by zero distance.
