@@ -2714,14 +2714,21 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         contact forces anew. The forces of every link are computed once between two changes of the contacts, and shared
         by the reads asking for no copy.
         """
-        tensor = self.collider.get_links_net_contact_force(envs_idx if self.n_envs > 0 else None)
+        if self.n_envs == 0 and envs_idx is not None:
+            gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+        if isinstance(envs_idx, (int, np.integer)) and not -self.n_envs <= envs_idx < self.n_envs:
+            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self.n_envs}, {self.n_envs}).")
+        tensor = self.collider.get_links_net_contact_force(envs_idx)
         if tensor is None:
             return None
+        allow_fancy = copy is not False
         if self.n_envs == 0:
-            tensor = tensor[(0, *indices_to_mask(links_idx, boolean_mask=False))]
+            mask = (0, *indices_to_mask(links_idx, boolean_mask=False, allow_fancy=allow_fancy))
         else:
-            tensor = tensor[indices_to_mask(envs_idx, links_idx, boolean_mask=False)]
-        return tensor.clone() if copy else tensor
+            mask = indices_to_mask(envs_idx, links_idx, boolean_mask=False, allow_fancy=allow_fancy)
+        selected = tensor[mask]
+        # Advanced indexing already returns a fresh tensor, so only basic slicing aliases the cached buffer.
+        return selected.clone() if copy and not any(isinstance(entry, torch.Tensor) for entry in mask) else selected
 
     def get_links_acc_ang(self, links_idx=None, envs_idx=None, *, copy: bool | None = True):
         tensor = qd_to_torch(self.dyn_state.links.cacc_ang, envs_idx, links_idx, transpose=True, copy=copy)

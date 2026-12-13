@@ -24,7 +24,7 @@ from genesis.engine.entities.rigid_entity.description import _balanced_variant_m
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, scoped_kind
+from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind
 from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
@@ -1033,8 +1033,9 @@ class Collider:
         # The forces follow the velocities as well (see 'invalidated_by' in collider/data.py)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Writing fresh sentinel-initialized padded buffers and gathering only the live contacts moves half the memory
-        # traffic of cloning cached full-capacity tensors, so skip caching and re-cloning when copy=True.
-        bypass_cache = bool(copy) and is_padded and gs.use_zerocopy
+        # traffic of cloning cached full-capacity tensors, so skip caching and re-cloning when copy=True for full
+        # reads. Partial reads already copy when selecting envs_idx and benefit from caching across queries.
+        bypass_cache = bool(copy) and is_padded and gs.use_zerocopy and envs_idx is None
         contacts_results = []
         for keys, arrays, cache in self._contacts_caches:
             results = cache.get(envs_idx)
@@ -1057,14 +1058,30 @@ class Collider:
         contact_data = contact_points | contact_forces
         copy_value = torch.clone if to_torch else np.copy
         if envs_idx is not None:
-            # The environments are selected from the contacts of all of them, which the selection copies. The ragged
-            # layout and numpy read the indices on the host, as they already do the contact counts.
+            # Dense selection copies, whereas ragged selection indexes cached per-env entries that still need cloning
+            # or read-only protection. Trimmed dense reads also trim the contact axis to the queried environments so
+            # unselected or stale environments never inflate the returned shape.
             envs_idx_host = None if to_torch and as_tensor else tensor_to_array(envs_idx)
+            n_contacts_sel_max = None
+            if as_tensor and not is_padded:
+                with no_read_guard():
+                    n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
+                n_contacts_sel_max = int(n_contacts_all[envs_idx].max().item()) if len(envs_idx) > 0 else 0
             for key, value in contact_data.items():
                 if isinstance(value, (tuple, list)):
-                    contact_data[key] = type(value)([value[i_b] for i_b in envs_idx_host])
+                    if copy:
+                        selected = [copy_value(value[i_b]) for i_b in envs_idx_host]
+                    else:
+                        selected = [value[i_b] for i_b in envs_idx_host]
+                        if not to_torch:
+                            for array in selected:
+                                array.flags.writeable = False
+                    contact_data[key] = type(value)(selected)
                 elif value is not None:
-                    contact_data[key] = value[envs_idx if to_torch else envs_idx_host]
+                    idx = envs_idx if to_torch else envs_idx_host
+                    contact_data[key] = (
+                        value[idx, :n_contacts_sel_max] if n_contacts_sel_max is not None else value[idx]
+                    )
         elif bypass_cache:
             contact_data["n_contacts"] = copy_value(contact_data["n_contacts"])
         elif copy:
@@ -1094,7 +1111,11 @@ class Collider:
             return None
         if "force" not in results:
             tensor = torch.empty((self._solver.n_envs_, self._solver.n_links_, 3), dtype=gs.tc_float, device=gs.device)
+            if gs.backend == gs.metal:
+                torch.mps.synchronize()
             kernel_get_links_net_contact_force(tensor, self.collider_state, self._solver.rigid_config)
+            if gs.backend == gs.metal:
+                qd.sync()
             results["force"] = tensor
         return results["force"]
 
@@ -1182,8 +1203,9 @@ class Collider:
 
             return contact_data
 
-        # Find out how much dynamic memory must be allocated
-        n_contacts = qd_to_numpy(self.collider_state.n_contacts)
+        # Find out how much dynamic memory must be allocated (freshness was already checked by TrackedCache).
+        with no_read_guard():
+            n_contacts = qd_to_numpy(self.collider_state.n_contacts)
         n_contacts_max = n_contacts.max().item()
         # 'is_padded' is honored here too so the result matches the zero-copy path on every backend (this path
         # already syncs to size its buffers, so padding only fixes the shape). Padding needs the dense rectangular

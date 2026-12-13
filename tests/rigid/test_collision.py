@@ -12,7 +12,7 @@ from scipy.spatial.qhull import QhullError
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.utils.misc import tensor_to_array
+from genesis.utils.misc import get_gpu_core_count, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
@@ -1566,7 +1566,7 @@ def test_robot_scaling_primitive_collision(show_viewer):
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
 @pytest.mark.parametrize("backend", [gs.gpu])
-def test_contact_forces(show_viewer):
+def test_contact_forces(show_viewer, tol):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.01,
@@ -1639,6 +1639,14 @@ def test_contact_forces(show_viewer):
     # Note that it is necessary to reset the scene state because the box is slowly falling without noslip solver.
     state = scene.get_state()
     contact_forces = cube.get_links_net_contact_force()
+    cube_contacts = cube.get_contacts()
+    cube_link_idx = cube.link_start
+    link_a_mask = (cube_contacts["link_a"] == cube_link_idx) & cube_contacts["valid_mask"]
+    link_b_mask = (cube_contacts["link_b"] == cube_link_idx) & cube_contacts["valid_mask"]
+    expected_net = (cube_contacts["force_a"] * link_a_mask[..., None]).sum(dim=1) + (
+        cube_contacts["force_b"] * link_b_mask[..., None]
+    ).sum(dim=1)
+    assert_allclose(contact_forces[:, 0], expected_net, tol=tol)
     scene.reset(state, envs_idx=[0])
     assert cube.get_links_net_contact_force(envs_idx=[0]) is None
     assert_equal(cube.get_links_net_contact_force(envs_idx=range(1, scene.n_envs)), contact_forces[1:])
@@ -2590,6 +2598,67 @@ def test_gpu_simulation_determinism(prefer_decomposed_solver, contact_pruning_to
             assert cur_order == ref_order
             assert_equal(cur_vel, ref_vel)
             assert_equal(cur_pos, ref_pos)
+
+
+@pytest.mark.parametrize("backend", [gs.gpu])
+@pytest.mark.parametrize("contact_pruning_tolerance", [None, 0.02])
+def test_contact_order_batch_parity(contact_pruning_tolerance, show_viewer):
+    n_gpu_cores = get_gpu_core_count()
+    # Cover all three GPU clamp/prune/sort dispatch regimes: 4-warp cooperative (B < cores // 8),
+    # 1-warp cooperative (cores // 8 <= B <= cores // 2), and per-env serial fallback (B > cores // 2).
+    batch_sizes = (2, max(n_gpu_cores // 4, 4), n_gpu_cores // 2 + 2)
+    results = []
+    for n_envs in batch_sizes:
+        scene = gs.Scene(
+            rigid_options=gs.options.RigidOptions(
+                contact_pruning_tolerance=contact_pruning_tolerance,
+                use_gjk_collision=True,
+            ),
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(0.8, 0.8, 0.6),
+                camera_lookat=(0.0, 0.0, 0.15),
+            ),
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            gs.morphs.Plane(),
+        )
+        box_a = scene.add_entity(
+            gs.morphs.Box(
+                size=(0.2, 0.2, 0.2),
+                pos=(0.0, 0.0, 0.095),
+            ),
+        )
+        box_b = scene.add_entity(
+            gs.morphs.Box(
+                size=(0.18, 0.18, 0.18),
+                pos=(0.02, -0.01, 0.28),
+                euler=(0.0, 0.0, 15.0),
+            ),
+        )
+        scene.add_entity(
+            gs.morphs.Sphere(
+                radius=0.05,
+                pos=(0.5, 0.0, 0.048),
+            ),
+        )
+        scene.build(n_envs=n_envs)
+        # Keep env 0 with multi-point box+sphere contacts and env 1 with a single sphere contact.
+        box_a.set_pos((0.0, 0.0, 2.0), envs_idx=1)
+        box_b.set_pos((0.0, 0.0, 3.0), envs_idx=1)
+        for _ in range(5):
+            scene.step()
+        contacts = scene.rigid_solver.collider.get_contacts(to_torch=False, envs_idx=[0, 1])
+        net_forces = tensor_to_array(scene.rigid_solver.get_links_net_contact_force(envs_idx=[0, 1]))
+        results.append((contacts, net_forces))
+
+    ref_contacts, ref_forces = results[0]
+    assert (ref_contacts["geom_a"][0] >= 0).sum() >= 5
+    assert (ref_contacts["geom_a"][1] >= 0).sum() == 1
+    for contacts, net_forces in results[1:]:
+        for key in ("geom_a", "geom_b", "position", "normal", "penetration", "force"):
+            assert_equal(contacts[key], ref_contacts[key])
+        assert_equal(net_forces, ref_forces)
 
 
 @pytest.mark.required

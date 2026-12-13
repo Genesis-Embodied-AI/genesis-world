@@ -12,7 +12,6 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidInfo
 from genesis.grad.bridge import no_grad
-from genesis.utils.data import eoa
 from genesis.utils.misc import qd_isfinite
 
 from .constants import CONTACT_ORDER
@@ -218,21 +217,24 @@ def kernel_get_links_net_contact_force(
     The forces of a link are summed in the logical order of the contacts, which fixes the rounding of the sum whatever
     the layout the narrowphase left the contacts in.
     """
-    # One thread per link and environment scans the contacts of the environment, so that the links of a single
-    # environment of many contacts take their sums side by side rather than one after the other
+    B = tensor.shape[0]
+    n_links = tensor.shape[1]
+
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_l, i_b in qd.ndrange(
-        tensor.shape[1], tensor.shape[0], axes=qd.static(eoa(collider_state.contact_data.force))
-    ):
-        force = qd.Vector.zero(gs.qd_float, 3)
+    for i_b, i_l in qd.ndrange(B, n_links):
+        for i in qd.static(range(3)):
+            tensor[i_b, i_l, i] = 0.0
+
+    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+    for i_b in range(B):
         for i_c_ in range(collider_state.n_contacts[i_b]):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            if collider_state.contact_data.link_a_idx[i_c, i_b] == i_l:
-                force = force - collider_state.contact_data.force[i_c, i_b]
-            if collider_state.contact_data.link_b_idx[i_c, i_b] == i_l:
-                force = force + collider_state.contact_data.force[i_c, i_b]
-        for i in qd.static(range(3)):
-            tensor[i_b, i_l, i] = force[i]
+            i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
+            i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
+            force = collider_state.contact_data.force[i_c, i_b]
+            for i in qd.static(range(3)):
+                tensor[i_b, i_la, i] = tensor[i_b, i_la, i] - force[i]
+                tensor[i_b, i_lb, i] = tensor[i_b, i_lb, i] + force[i]
 
 
 @qd.func
@@ -2123,10 +2125,12 @@ def func_clamp_prune_contacts_coop(
                                 sh_sort_geoms[i_sh_sort + i_c_, 1] = i_gb
                                 sh_sort_frame_key[i_sh_sort + i_c_] = frame_key
                                 sh_sort_idx[i_sh_sort + i_c_] = i_c
-                    if i_pass == 0:
-                        su.qd_warps_sync(n_warps)
-                    else:
+                    if i_pass == 1:
                         qd.simt.subgroup.sync()
+                # Always sync after pass 0 so warps finish reading n_contacts and initializing contact_sort_idx
+                # before warp 0 updates n_contacts or sorts.
+                if i_pass == 0:
+                    su.qd_warps_sync(n_warps)
                 if qd.static(has_pruning):
                     if i_pass == 0 and is_pruned:
                         # Phase 1: contacts in a deterministic order, grouped by link pair then sorted within each
@@ -2478,8 +2482,7 @@ def func_clamp_prune_contacts_coop(
                         # indexed physically, so the read indirects through the permutation while the write compacts
                         # it in place. The lanes take 32 slots at a time, each survivor writing at its rank among
                         # them, which trails every slot not read yet. Fewer contacts than a patch prunes keep their
-                        # identity permutation, which needs no compaction.
-                        su.qd_warps_sync(n_warps)
+                        # identity permutation, which needs no compaction. The last round of phase 2 already synced.
                         if i_warp == 0:
                             i_c_next_ = i_c_start
                             for i_chunk_ in range((n_contacts - i_c_start + N_LANES - 1) // N_LANES):
