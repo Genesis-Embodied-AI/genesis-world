@@ -249,12 +249,19 @@ def register_custom_backward(backward: Callable[..., None]) -> Callable[[Callabl
     """
     Declare the backward reversing the launches of a kernel, which autodiff cannot derive.
 
-    The backward is called with the arguments of the launch, from the values it left (see LaunchRecorder). The tag goes
-    above the kernel decorator.
+    The backward takes the arguments of the launch it needs, named as the parameters of the kernel, from the values the
+    launch left (see LaunchRecorder). The tag goes above the kernel decorator.
     """
 
     def decorator(kernel: Callable) -> Callable:
-        _KERNELS_BACKWARD[kernel.fn] = backward
+        # The position of each argument the backward takes among the parameters of the kernel
+        names = list(inspect.signature(kernel.fn).parameters)
+        positions = {name: names.index(name) for name in inspect.signature(backward).parameters}
+
+        def backward_by_name(*args):
+            backward(**{name: args[i] for name, i in positions.items()})
+
+        _KERNELS_BACKWARD[kernel.fn] = backward_by_name
         return kernel
 
     return decorator

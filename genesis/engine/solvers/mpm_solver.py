@@ -924,8 +924,7 @@ def kernel_svd_grad(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
 
 
-# The decomposition is reversed in closed form, which autodiff cannot derive. The backward takes the arguments of the
-# launch, the info it reads included.
+# The decomposition is reversed in closed form, which autodiff cannot derive
 @register_custom_backward(kernel_svd_grad)
 @qd.kernel(fastcache=True)
 def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
@@ -1467,7 +1466,7 @@ def kernel_transfer_grid_to_particles_grad(
 
 
 # The gather is reversed by hand, which reduces the adjoint of the cells of the grid in a fixed order where autodiff
-# would add it with atomic additions. The backward takes the arguments of the launch.
+# would add it with atomic additions.
 @register_custom_backward(kernel_transfer_grid_to_particles_grad)
 @qd.kernel(fastcache=True)
 def kernel_transfer_grid_to_particles(

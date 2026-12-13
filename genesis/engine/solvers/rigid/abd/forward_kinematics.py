@@ -46,14 +46,14 @@ class LINK_SWEEP_PASS(IntEnum):
     INERTIA_FORCE_FOLD = 3
 
 
-def reverse_cartesian_space(envs, dyn_state, dyn_info, rigid_info, rigid_config):
+def reverse_cartesian_space(dyn_state, dyn_info, rigid_info, rigid_config):
     """
     Reverse an update of the cartesian space and of the velocities of the links, from the values it left.
 
-    `envs` selects the environments the update covered, every environment being reversed alike: the reversal consumes
-    the adjoint of the poses and velocities it reverses, which an environment the update left unchanged holds at the
-    state they derive from. The update is replayed first, stage by stage, to rebuild the intermediates the manual
-    reverses read (see kernel_manual_forward_kinematics_bw).
+    Every environment is reversed alike, whichever the update covered: the reversal consumes the adjoint of the poses
+    and velocities it reverses, which an environment the update left unchanged holds at the state they derive from. The
+    update is replayed first, stage by stage, to rebuild the intermediates that kernel_manual_forward_kinematics_bw and
+    the other manual reverses read.
     """
     envs_idx = torch.arange(dyn_state.links.pos.shape[1], dtype=gs.tc_int, device=gs.device)
     kernel_forward_kinematics_replay(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)
@@ -67,7 +67,7 @@ def reverse_cartesian_space(envs, dyn_state, dyn_info, rigid_info, rigid_config)
     kernel_manual_forward_kinematics_bw(dyn_state, dyn_info, rigid_info, rigid_config)
 
 
-def reverse_forward_velocity(envs, dyn_state, dyn_info, rigid_info, rigid_config, is_backward):
+def reverse_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config):
     """Reverse an update of the velocities of the links, from the values it left (see reverse_cartesian_space)."""
     envs_idx = torch.arange(dyn_state.links.pos.shape[1], dtype=gs.tc_int, device=gs.device)
     kernel_forward_velocity(envs_idx, dyn_state, dyn_info, rigid_info, rigid_config, is_backward=True)

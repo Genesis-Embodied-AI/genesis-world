@@ -1250,12 +1250,11 @@ class Collider:
 
     def backward(self, dL_dposition, dL_dnormal, dL_dpenetration):
         kernel_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)
-        kernel_narrowphase_diff_convex_vs_convex.grad(
+        reverse_detection(
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
             self.gjk.gjk_state,
-            self.collider_state.diff_contact_input,
             self._solver.dyn_info,
             self._solver.rigid_info,
             self.collider_info,
@@ -1412,25 +1411,13 @@ def reverse_detection(
     collider_state,
     mpr_state,
     gjk_state,
-    diff_contact_input,
-    contact_0_mpr_state,
-    contact_0_gjk_state,
-    multicontact_mpr_state,
-    multicontact_gjk_state,
-    constraint_state,
     dyn_info,
     rigid_info,
     collider_info,
     mpr_info,
     gjk_info,
-    support_field_info,
-    sdf_info,
     rigid_config,
     collider_config,
-    gjk_config,
-    has_valid_geom_pairs,
-    split_narrowphase,
-    coop_dedup,
     errno,
 ):
     """
