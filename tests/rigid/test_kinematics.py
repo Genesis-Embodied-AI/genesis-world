@@ -1,5 +1,6 @@
 from itertools import product
 import sys
+import xml.etree.ElementTree as ET
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -808,7 +809,7 @@ def test_track_rigid(show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_kinematics_queries(n_envs, show_viewer, tol):
+def test_kinematics_queries(n_envs, sphere_plane_roll, show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, 1.0, 1.2),
@@ -840,11 +841,19 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
         ),
         material=gs.materials.Kinematic(),
     )
+    # A kinematic entity loads a model whatever friction it declares, simulating none of it
+    ball_ghost = scene.add_entity(
+        morph=gs.morphs.MJCF(
+            file=ET.tostring(sphere_plane_roll, encoding="unicode"),
+            pos=(1.0, 1.5, 0.0),
+        ),
+        material=gs.materials.Kinematic(),
+    )
     scene.build(n_envs=n_envs)
 
     # Queried at the configuration it already holds, every entity must report its live link poses: whatever its offset
     # in the solver configuration, with or without a degree of freedom, and whichever solver backs it.
-    for entity in (franka, go2, fixed_box, ghost):
+    for entity in (franka, go2, fixed_box, ghost, ball_ghost):
         links_pos, links_quat = entity.solver.forward_kinematics_query(entity, entity.get_qpos())
         assert_allclose(links_pos, entity.get_links_pos(relative=False), tol=gs.EPS)
         assert_allclose(links_quat, entity.get_links_quat(relative=False), tol=gs.EPS)
