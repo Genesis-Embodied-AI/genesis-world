@@ -25,7 +25,6 @@ def make_diff_scene_pair(
     gravity=(0.0, 0.0, -9.81),
     enable_joint_limit=False,
     disable_constraint=True,
-    tolerance=None,
     modes=(True, False),
     show_viewer=False,
     camera_pos=(1.2, -1.2, 0.8),
@@ -51,7 +50,6 @@ def make_diff_scene_pair(
                 enable_collision=False,
                 enable_joint_limit=enable_joint_limit,
                 disable_constraint=disable_constraint,
-                tolerance=tolerance,
             ),
             viewer_options=gs.options.ViewerOptions(
                 camera_pos=camera_pos,

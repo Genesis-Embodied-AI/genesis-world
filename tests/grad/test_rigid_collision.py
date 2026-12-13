@@ -25,7 +25,10 @@ from ..utils.assertions import assert_allclose, assert_equal
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
     ],
 )
+@pytest.mark.no_adjoint_check
 def test_contact_per_step_force_grad(shape, precision, show_viewer):
+    # Collision detection performs discrete broadphase and contact pruning whose finite differences do not match the
+    # smooth narrowphase derivative.
     def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
         scene = gs.Scene(
             sim_options=gs.options.SimOptions(

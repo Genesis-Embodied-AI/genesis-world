@@ -16,7 +16,8 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
         "grad_fixed_base",
         "grad_revolute",
         "grad_prismatic",
-        pytest.param("grad_spherical", marks=pytest.mark.required),
+        # Ball joints store an unnormalized unit quaternion slice inside qpos, which per-array FD moves off S^3
+        pytest.param("grad_spherical", marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
         pytest.param("grad_free_with_revolute", marks=pytest.mark.required),
         "grad_chain3",
         "grad_cartpole",
@@ -24,8 +25,6 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
     ],
 )
 def test_fk_grad(model_name, request, precision, show_viewer):
-    # The adjoint check stays off here: ball and free joints store unit quaternions in slices of qpos, which per-array
-    # perturbations would move off the unit sphere.
     is_tall = model_name in ("grad_cartpole", "grad_hopper")
     B = 2
     pair = make_diff_scene_pair(
@@ -167,7 +166,8 @@ def test_fk_grad(model_name, request, precision, show_viewer):
         "grad_prismatic",
         pytest.param("grad_free_with_revolute", marks=pytest.mark.required),
         "grad_chain3",
-        pytest.param("grad_spherical", marks=pytest.mark.required),
+        # Ball joints store an unnormalized unit quaternion slice inside qpos, which per-array FD moves off S^3
+        pytest.param("grad_spherical", marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
         "grad_cartpole",
         pytest.param("grad_hopper", marks=pytest.mark.required),
     ],

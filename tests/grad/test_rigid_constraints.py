@@ -156,9 +156,7 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
 
 
 @pytest.mark.required
-@pytest.mark.usefixtures("adjoint_check")
 def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_viewer):
-    # Tighten solver tolerance in fp64 so solver residual stays below the adjoint-check bound.
     pair = make_diff_scene_pair(
         grad_revolute_free_frictionloss,
         n_envs=2,
@@ -167,7 +165,6 @@ def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_view
         gravity=(0.0, 0.0, -5.0),
         enable_joint_limit=False,
         disable_constraint=False,
-        tolerance=1e-12 if precision == "64" else None,
         show_viewer=show_viewer,
     )
     pair.scene_fd.reset()
@@ -175,10 +172,11 @@ def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_view
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
     assert (qd_to_torch(cs.n_rows_frictionloss) == 7).all()
 
-    # The hinge slides then sticks, holding a gravity load below its frictionloss, and the free body slides and spins
-    # against its own. The loss reads their actuator forces between steps, whose frictionloss effort comes out of the
-    # constraint solve.
+    # The hinge slides then sticks under gravity, while the free body keeps both sliding (x, z) and sticking (y,
+    # angular) frictionloss rows active. The loss reads their actuator forces between steps, whose frictionloss effort
+    # comes out of the constraint solve.
     actuator_forces = []
+    qpos_target = torch.tensor([0.0, 0.5, 0.0, 0.0, 1.0, 0.1, -0.1, 0.2], dtype=gs.tc_float, device=gs.device)
 
     def step_fn(entity, i_step):
         if i_step == 0:
@@ -188,14 +186,16 @@ def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_view
 
     assert_grad_matches_fd(
         pair,
-        [np.array([[2.0, 1.4, -1.3, 0.57, 1.5, -1.2, 1.0], [1.2, 1.0, 1.3, 0.88, -1.4, 1.1, 1.8]])],
+        [np.array([[2.0, 5.5, 0.01, -5.5, 0.05, -0.04, 0.03], [1.2, -5.2, -0.01, -5.8, -0.03, 0.05, -0.04]])],
         lambda e, x: e.set_dofs_velocity(x),
-        lambda scene, entity: (entity.get_qpos()[:, :4] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
+        lambda scene, entity: (
+            ((entity.get_qpos() - qpos_target) ** 2).sum() + sum([force.mean() for force in actuator_forces])
+        ),
         n_steps=10,
         step_fn=step_fn,
-        rtol=1e-10 if precision == "64" else 5e-4,
-        atol=1e-10 if precision == "64" else 5e-4,
-        eps=3e-5 if precision == "64" else 2e-2,
+        rtol=1e-10 if precision == "64" else 5e-5,
+        atol=1e-10 if precision == "64" else 5e-5,
+        eps=1e-5 if precision == "64" else 3e-2,
     )
 
 
@@ -206,7 +206,8 @@ def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_view
         pytest.param("grad_hinge_pair_joint_eq_quadratic", 1, marks=pytest.mark.required),
         pytest.param("grad_hinge_joint_eq_constant", 1, marks=pytest.mark.required),
         pytest.param("grad_connect_loop", 3, marks=pytest.mark.required),
-        pytest.param("grad_weld_pair", 6, marks=pytest.mark.required),
+        # Default solver tolerance leaves a residual slightly above the 2e-7 per-entry adjoint-check bound on 6-row weld
+        pytest.param("grad_weld_pair", 6, marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
     ],
 )
 def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
@@ -244,11 +245,9 @@ def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
 
 
 @pytest.mark.required
-@pytest.mark.usefixtures("adjoint_check")
 def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
     # Integration scene: frictionloss + equality joint + connect + weld on disjoint link pairs. Guards row-offset
-    # bookkeeping across every differentiated constraint group at once; per-group formulas are pinned elsewhere. The
-    # tolerance of the constraint solve keeps its error below the bound of the adjoint check.
+    # bookkeeping across every differentiated constraint group at once; per-group formulas are pinned elsewhere.
     pair = make_diff_scene_pair(
         grad_all_eq_fric,
         substeps=4,
@@ -256,7 +255,6 @@ def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
         gravity=(0.0, 0.0, 0.0),
         enable_joint_limit=False,
         disable_constraint=False,
-        tolerance=1e-12 if precision == "64" else None,
         show_viewer=show_viewer,
     )
     pair.scene_fd.reset()

@@ -21,7 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidInfo
-from genesis.grad.bridge import reversed_with
+from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -31,14 +31,15 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
+from .manual_bw import kernel_manual_compute_qacc_bw
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
     func_is_awake_link,
     func_is_awake_tree,
     func_is_mass_mat_assembled,
-    func_wake_up_island,
     func_linear_to_lower_tri,
+    func_wake_up_island,
 )
 
 
@@ -2392,6 +2393,7 @@ def func_count_settled_step(
         dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
 
+@register_custom_backward(kernel_manual_compute_qacc_bw)
 @qd.kernel(fastcache=True)
 def kernel_compute_smooth_qacc(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()

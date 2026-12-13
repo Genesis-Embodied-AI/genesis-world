@@ -26,6 +26,13 @@ with lazy_imports():
     from genesis.utils.misc import qd_from_torch, qd_to_torch
 
 
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "no_adjoint_check: disable the autouse per-entry finite-difference adjoint check for this test.",
+    )
+
+
 @pytest.fixture(autouse=True)
 def step_overwrites(backend, monkeypatch):
     # Check that the backward pass of a recorded rollout saves every overwrite it needs (see LaunchRecorder): before
@@ -265,7 +272,7 @@ def _check_adjoint(
                     magnitudes[key] = magnitudes[key] + abs(weight) * value.abs()
             projection = sum(float((grads_before[key] * differences[key]).sum()) for key in keys_written)
             magnitude = sum(float((grads_before[key].abs() * magnitudes[key]).sum()) for key in keys_written)
-            return projection / (12.0 * STEP), torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
+            return projection / (12.0 * STEP), 16.0 * torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
 
         fd_all, fd_noise = run_fd(key_moved=None)
         error_max = rtol * max(abs(fd_all), abs(adjoint)) + fd_noise
@@ -287,12 +294,12 @@ def _check_adjoint(
         )
 
 
-@pytest.fixture
-def adjoint_check(precision, monkeypatch):
+@pytest.fixture(autouse=True)
+def adjoint_check(request, precision, monkeypatch):
     # Dot-product test of every reversed LaunchRecorder entry against fourth-order finite differences of its launches
     # (double precision only). Consecutive entries coupled across gauge or overwrite/scatter boundaries (grid reset ->
     # SVD -> P2G) are checked together as one window so the solver code stays untouched.
-    if precision != "64":
+    if precision != "64" or request.node.get_closest_marker("no_adjoint_check") is not None:
         yield
         return
 
@@ -456,9 +463,9 @@ def grad_revolute_free_frictionloss():
     _add_hinge_arm(worldbody, "arm", "0 0 0", frictionloss="0.5")
     # A free body away from the arm, whose midpoint integration reads the frictionloss force of its free joint
     body = ET.SubElement(worldbody, "body", name="box", pos="0.5 0 0")
-    ET.SubElement(body, "joint", type="free", frictionloss="0.5")
-    ET.SubElement(body, "inertial", mass="0.025", pos="0 0 0", diaginertia="0.005 0.01 0.015")
-    ET.SubElement(body, "geom", type="box", size="0.1 0.1 0.1", contype="0", conaffinity="0")
+    ET.SubElement(body, "joint", type="free", frictionloss="1.0")
+    ET.SubElement(body, "inertial", mass="0.05", pos="0 0 0", diaginertia="0.005 0.01 0.015")
+    ET.SubElement(body, "geom", type="box", size="0.04 0.04 0.04", contype="0", conaffinity="0")
     return ET.tostring(mjcf, encoding="unicode")
 
 

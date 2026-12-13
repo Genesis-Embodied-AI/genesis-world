@@ -1,4 +1,3 @@
-import contextlib
 import dataclasses
 import functools
 import weakref
@@ -44,7 +43,7 @@ from genesis.engine.solvers.rigid.constraint.solver import cholesky_tile_size_fo
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidConfig, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, guard_reads, mutates, scoped_kind, untracked_launches
 from genesis.engine.states import SolverCheckpoint
-from genesis.grad.bridge import custom_backward, is_recording_launches
+from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
 from genesis.options.surfaces import Surface
@@ -130,7 +129,6 @@ from .abd.forward_kinematics import (
     kernel_update_cartesian_space,
     kernel_update_verts_for_geoms,
 )
-from .abd.manual_bw import kernel_manual_compute_qacc_bw
 from .abd.misc import (
     FORWARD_STATUS,
     MASS_MAT_ASSEMBLY,
@@ -1472,18 +1470,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 is_backward=False,
             )
             # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
-            # its contacts (see reverse_detection in collider/collider.py). Without constraints, they reach no state.
+            # its contacts (see reverse_detection in collider/collider.py).
             if self._enable_collision:
-                with custom_backward(backward=None) if self._disable_constraint else contextlib.nullcontext():
-                    self.collider.detection()
-            # The smooth acceleration and the constraint solve are reversed together, through the implicit function
-            # theorem, which spares reversing the factor of the mass matrix
-            with custom_backward(self._constraint_force_grad):
+                self.collider.detection()
+            if self._disable_constraint:
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-                if not self._disable_constraint:
-                    self.constraint_solver.add_equality_constraints()
-                    self.constraint_solver.add_inequality_constraints()
-                    self.constraint_solver.resolve()
+            else:
+                self._compute_constraint_force()
             kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_copy_next_to_state_clear_coupling(
@@ -1583,14 +1576,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
 
-        Without constraints, the acceleration is the smooth one alone. Otherwise, qacc_grad is seeded from acc.grad, the
-        adjoint solve runs, its outputs are folded back into the autodiff grad fields, then the constraint-row assembly
-        is reversed.
+        `qacc_grad` is seeded from `acc.grad`, the adjoint solve runs, its outputs are folded back into the autodiff
+        grad fields, then the constraint-row assembly is reversed.
         """
-        if self._disable_constraint:
-            kernel_manual_compute_qacc_bw(self.dyn_state, self.rigid_info, self.rigid_config)
-            return
-
         constraint_state = self.constraint_solver.constraint_state
         if gs.use_zerocopy:
             acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
@@ -1645,6 +1633,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 enable_collision=self._enable_collision,
             )
+
+    @register_custom_backward(_constraint_force_grad)
+    def _compute_constraint_force(self):
+        kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        self.constraint_solver.add_equality_constraints()
+        self.constraint_solver.add_inequality_constraints()
+        self.constraint_solver.resolve()
 
     @mutates
     def apply_links_external_wrench(
