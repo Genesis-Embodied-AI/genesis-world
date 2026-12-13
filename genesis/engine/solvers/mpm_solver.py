@@ -139,7 +139,7 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     `momentum` holds what the particles scatter, and `vel_out` the velocity of the cells once the grid is updated.
     Without gradient, the cells touched by a substep are zeroed right after it, listed once across the environments:
     `is_dirty` marks a listed cell, and `dirty_cells_idx` holds the flat indices of the `n_dirty_cells` listed cells.
-    With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
+    With gradient, the grid is zeroed whole at the start of every substep instead.
     """
 
     mass: qd.Tensor = field(float, grad=True, structure=ArrayStructure.NONNEGATIVE)
@@ -231,7 +231,7 @@ class MPMConfig(Config):
     # Whether the singular value decomposition of the advected deformation gradient is computed, which a material
     # reading it and the backward pass require. Otherwise J is the determinant of the advected deformation gradient.
     is_svd_needed: bool
-    # Whether the grid is zeroed whole with its adjoint before every substep, instead of sparsely after it (see MPMGrid)
+    # Whether the grid is zeroed whole before every substep, instead of sparsely after it (see MPMGrid)
     requires_grad: bool
     # Whether the rigid geoms separate the particles from the cells of the grid (see MPMParticlesCPIC)
     is_cpic: bool
@@ -566,7 +566,7 @@ Please decrease the simulation timestep or adjust the material parameters."""
         # (see '_transfer_particles_to_grid_grad')
         with custom_backward(self._transfer_particles_to_grid_grad, *transfer_args):
             if self._requires_grad:
-                kernel_reset_grid_and_grad(self.mpm_state)
+                kernel_reset_grid(self.mpm_state)
                 kernel_svd(self.mpm_state, self.mpm_info)
             kernel_transfer_particles_to_grid(*transfer_args, is_backward=False)
 
@@ -576,11 +576,11 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
         The variant of the transfer autodiff reverses scatters where the one the step runs may gather (see
         kernel_transfer_particles_to_grid), and the decomposition is reversed in closed form, which autodiff cannot
-        derive. The reset overwrites the grid, whose adjoint the reversal consumes.
+        derive. The reset overwrites the grid, whose adjoint its autodiff consumes.
         """
         kernel_transfer_particles_to_grid.grad(*transfer_args, is_backward=True)
         kernel_svd_grad(self.mpm_state, self.mpm_info)
-        kernel_reset_grid_and_grad(self.mpm_state)
+        kernel_reset_grid.grad(self.mpm_state)
 
     def substep_post_coupling(self) -> None:
         rigid_solver = self._sim.rigid_solver
@@ -1540,15 +1540,12 @@ def kernel_copy_next_to_state(mpm_state: MPMState, errno: qd.Tensor):
 
 
 @qd.kernel(fastcache=True)
-def kernel_reset_grid_and_grad(mpm_state: MPMState):
-    """Zero the grid of a substep, its adjoint included."""
+def kernel_reset_grid(mpm_state: MPMState):
+    """Zero the grid of a substep."""
     for i_x, i_y, i_z, i_b in qd.ndrange(*mpm_state.grid.mass.shape):
         mpm_state.grid.mass[i_x, i_y, i_z, i_b] = 0.0
         mpm_state.grid.momentum[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
         mpm_state.grid.vel_out[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        mpm_state.grid.mass.grad[i_x, i_y, i_z, i_b] = 0.0
-        mpm_state.grid.momentum.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        mpm_state.grid.vel_out.grad[i_x, i_y, i_z, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
 @qd.kernel(fastcache=True)
