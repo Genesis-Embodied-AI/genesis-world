@@ -12,6 +12,7 @@ from .utils import make_diff_scene_pair
 @pytest.mark.parametrize("backend", [pytest.param(gs.cpu, marks=pytest.mark.required), gs.gpu])
 @pytest.mark.parametrize("control_target", ["init_vel", "control_force"])
 @pytest.mark.debug(False)
+# Skip per-entry FD over 150 Adam iterations x 32 steps; these rigid kernels are already verified by dynamics tests.
 @pytest.mark.no_adjoint_check
 def test_reference_trajectory_recovery_convergence(control_target, grad_cartpole, show_viewer):
     # Reproduce a reference cartpole trajectory by optimizing either the initial velocity or the per-step control
@@ -91,6 +92,7 @@ def test_reference_trajectory_recovery_convergence(control_target, grad_cartpole
 @pytest.mark.slow
 @pytest.mark.required
 @pytest.mark.debug(False)
+# Skip per-entry FD over 200 Adam iterations x 100 steps; these rigid kernels are already verified by dynamics tests.
 @pytest.mark.no_adjoint_check
 def test_goal_pose_optimization_convergence(show_viewer):
     goal_pos = torch.tensor([0.7, 1.0, 0.05], dtype=gs.tc_float, device=gs.device)

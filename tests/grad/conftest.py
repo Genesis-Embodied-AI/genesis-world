@@ -29,7 +29,8 @@ with lazy_imports():
 def pytest_configure(config):
     config.addinivalue_line(
         "markers",
-        "no_adjoint_check: disable the autouse per-entry finite-difference adjoint check for this test.",
+        "no_adjoint_check(*kernels): disable the autouse per-entry finite-difference adjoint check for this test, "
+        "or only for entries launching any of the named kernels.",
     )
 
 
@@ -218,7 +219,7 @@ def _check_adjoint(
     values_before: dict[int, _SavedArray],
     rtol: float,
 ):
-    STEP = 1e-6
+    STEP = 2e-7
     keys_written = [key for key in arrays_checked if key in values_before]
     with no_read_guard():
         grads_before = {key: qd_to_torch(item.array.grad, copy=True) for key, item in arrays_checked.items()}
@@ -299,12 +300,14 @@ def adjoint_check(request, precision, monkeypatch):
     # Dot-product test of every reversed LaunchRecorder entry against fourth-order finite differences of its launches
     # (double precision only). Consecutive entries coupled across gauge or overwrite/scatter boundaries (grid reset ->
     # SVD -> P2G) are checked together as one window so the solver code stays untouched.
-    if precision != "64" or request.node.get_closest_marker("no_adjoint_check") is not None:
+    markers = list(request.node.iter_markers("no_adjoint_check"))
+    if precision != "64" or any(not marker.args for marker in markers):
         yield
         return
 
     RTOL = 2e-7
     GROUPED_SEQUENCES = (("kernel_reset_grid", "kernel_svd", "kernel_transfer_particles_to_grid"),)
+    skipped_kernels = frozenset(name for marker in markers for name in marker.args)
 
     orig_insert, orig_reverse, orig_paused = operator.attrgetter("insert", "reverse", "paused")(LaunchRecorder)
     orig_replayed_call = ReplayedFunction.__call__
@@ -379,7 +382,12 @@ def adjoint_check(request, precision, monkeypatch):
                     arrays.update(checked.arrays)
                     for key, saved in checked.values_before.items():
                         values_before.setdefault(key, saved)
-            ctx = _check_adjoint(launches, arrays, values_before, RTOL) if launches else contextlib.nullcontext()
+            is_skipped = any(kernel.func.__name__ in skipped_kernels for kernel, _ in launches)
+            ctx = (
+                _check_adjoint(launches, arrays, values_before, RTOL)
+                if launches and not is_skipped
+                else contextlib.nullcontext()
+            )
             with ctx:
                 slice_grads = orig_reverse(recorder, i_start, i_stop)
             for tensor_id, grad in slice_grads.items():

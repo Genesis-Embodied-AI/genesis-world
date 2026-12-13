@@ -16,8 +16,7 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
         "grad_fixed_base",
         "grad_revolute",
         "grad_prismatic",
-        # Ball joints store an unnormalized unit quaternion slice inside qpos, which per-array FD moves off S^3
-        pytest.param("grad_spherical", marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
+        pytest.param("grad_spherical", marks=pytest.mark.required),
         pytest.param("grad_free_with_revolute", marks=pytest.mark.required),
         "grad_chain3",
         "grad_cartpole",
@@ -166,8 +165,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
         "grad_prismatic",
         pytest.param("grad_free_with_revolute", marks=pytest.mark.required),
         "grad_chain3",
-        # Ball joints store an unnormalized unit quaternion slice inside qpos, which per-array FD moves off S^3
-        pytest.param("grad_spherical", marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
+        pytest.param("grad_spherical", marks=pytest.mark.required),
         "grad_cartpole",
         pytest.param("grad_hopper", marks=pytest.mark.required),
     ],

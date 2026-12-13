@@ -11,10 +11,10 @@ from ..utils.assertions import assert_allclose
 @pytest.mark.slow  # ~75s
 @pytest.mark.required
 @pytest.mark.debug(False)
+# Skip adjoint check here (slow 80-substep MPM rollout): rigid-MPM grid collision is piecewise per cell, and the SVD
+# backward is approximate near repeated singular values.
 @pytest.mark.no_adjoint_check
 def test_mpm_rigid_push_grad(show_viewer):
-    # The adjoint check stays off here: the coupling of the grid with the rigid geoms is piecewise per cell, and the
-    # reverse of the singular value decomposition is approximate near repeated singular values.
     HORIZON = 8
 
     scene = gs.Scene(
@@ -252,9 +252,10 @@ def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
-@pytest.mark.no_adjoint_check
+# Skip adjoint check on kernel_mpm_grid_update (piecewise per-cell rigid-MPM collision) and kernel_svd (approximate
+# SVD backward near repeated singular values at F = I).
+@pytest.mark.no_adjoint_check("kernel_mpm_grid_update", "kernel_svd")
 def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
-    # Per-entry FD perturbs MPM grid cells across piecewise rigid-MPM collision boundaries.
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=4e-3,

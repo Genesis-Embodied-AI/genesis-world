@@ -94,14 +94,16 @@ def func_forward_kinematics_link_bw(
             angle = rigid_info.qpos[i_q_start, i_b] - rigid_info.qpos0[i_q_start, i_b]
             rotvec = axis * angle
             qloc = gu.qd_rotvec_to_quat(rotvec)
-            # quat_out = transform_quat_by_quat(qloc, quat_in) = quat_mul(quat_in, qloc)
-            quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
+            # quat_out = transform_quat_by_quat(qloc, quat_in) = normalize(quat_mul(quat_in, qloc))
+            quat_out_raw = gu.qd_quat_mul(quat_in, qloc)
+            quat_out = gu.qd_normalize(quat_out_raw, rigid_info.EPS[None])
 
             # pos_out = xanchor - transform(joint_pos, quat_out)
             # xanchor = transform(joint_pos, quat_in) + pos_in
             quat_out_grad = quat_grad - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, pos_grad)
-            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_grad)
-            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_grad)
+            quat_out_raw_grad = gu.qd_normalize_grad(quat_out_raw, quat_out_grad, rigid_info.EPS[None])
+            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_raw_grad)
+            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_raw_grad)
             rotvec_grad = gu.qd_rotvec_to_quat_grad_rotvec(rotvec, qloc_grad)
             angle_grad = axis.dot(rotvec_grad)
             # The forward also publishes the angle as dofs.pos[i_d_start] = qpos - qpos0, whose grad (accumulated by the
@@ -146,7 +148,7 @@ def func_forward_kinematics_link_bw(
             quat_grad = quat_in_grad
 
         elif joint_type == gs.JOINT_TYPE.SPHERICAL:
-            # qloc = qpos[i_q_start:i_q_start+4] (direct), quat_out = quat_mul(quat_in, qloc).
+            # qloc = qpos[i_q_start:i_q_start+4] (direct), quat_out = normalize(quat_mul(quat_in, qloc)).
             # axis defaults to [0,0,1] (xaxis = transform(axis, quat_in)).
             axis = qd.Vector([0.0, 0.0, 1.0], dt=gs.qd_float)
             qloc = qd.Vector(
@@ -158,10 +160,12 @@ def func_forward_kinematics_link_bw(
                 ],
                 dt=gs.qd_float,
             )
-            quat_out = gu.qd_transform_quat_by_quat(qloc, quat_in)
+            quat_out_raw = gu.qd_quat_mul(quat_in, qloc)
+            quat_out = gu.qd_normalize(quat_out_raw, rigid_info.EPS[None])
             quat_out_grad = quat_grad - gu.qd_transform_by_quat_grad_quat(joint_pos, quat_out, pos_grad)
-            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_grad)
-            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_grad)
+            quat_out_raw_grad = gu.qd_normalize_grad(quat_out_raw, quat_out_grad, rigid_info.EPS[None])
+            qloc_grad = gu.qd_quat_mul_grad_rhs(quat_in, qloc, quat_out_raw_grad)
+            quat_in_grad_apply = gu.qd_quat_mul_grad_lhs(quat_in, qloc, quat_out_raw_grad)
             # The forward also publishes the joint coordinate as dofs.pos = quat_to_xyz(qloc), whose grad (accumulated
             # by the force-stage reverses) folds back through the Euler extraction.
             xyz_grad = qd.Vector(
@@ -210,7 +214,9 @@ def func_forward_kinematics_link_bw(
             i_fr_parent = dyn_info.links.fixed_root_idx[I_pl]
             parent_quat = gu.qd_normalize(dyn_state.fixed_roots.quat[i_fr_parent, i_b], rigid_info.EPS[None])
         parent_quat_grad_from_pos = gu.qd_transform_by_quat_grad_quat(link_offset_pos, parent_quat, pos_grad)
-        parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_offset_quat, quat_grad)
+        arm_base_quat_raw = gu.qd_quat_mul(parent_quat, link_offset_quat)
+        arm_base_quat_raw_grad = gu.qd_normalize_grad(arm_base_quat_raw, quat_grad, rigid_info.EPS[None])
+        parent_quat_grad_from_quat = gu.qd_quat_mul_grad_lhs(parent_quat, link_offset_quat, arm_base_quat_raw_grad)
         parent_quat_grad = parent_quat_grad_from_pos + parent_quat_grad_from_quat
         if i_fr_parent == -1:
             dyn_state.links.pos.grad[i_pl, i_b] = dyn_state.links.pos.grad[i_pl, i_b] + pos_grad

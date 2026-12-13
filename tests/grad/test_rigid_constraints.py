@@ -206,8 +206,7 @@ def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_view
         pytest.param("grad_hinge_pair_joint_eq_quadratic", 1, marks=pytest.mark.required),
         pytest.param("grad_hinge_joint_eq_constant", 1, marks=pytest.mark.required),
         pytest.param("grad_connect_loop", 3, marks=pytest.mark.required),
-        # Default solver tolerance leaves a residual slightly above the 2e-7 per-entry adjoint-check bound on 6-row weld
-        pytest.param("grad_weld_pair", 6, marks=[pytest.mark.required, pytest.mark.no_adjoint_check]),
+        pytest.param("grad_weld_pair", 6, marks=pytest.mark.required),
     ],
 )
 def test_equality_grad(model_name, n_rows, request, precision, show_viewer):

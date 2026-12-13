@@ -25,10 +25,10 @@ from ..utils.assertions import assert_allclose, assert_equal
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
     ],
 )
-@pytest.mark.no_adjoint_check
+# Skip adjoint check on kernel_detection alone: broadphase AABB gating on links.pos, contact-slot swapping on flat
+# multi-contact, and iterative GJK/EPA vs fixed witness differentiation are non-smooth under per-entry FD.
+@pytest.mark.no_adjoint_check("kernel_detection")
 def test_contact_per_step_force_grad(shape, precision, show_viewer):
-    # Collision detection performs discrete broadphase and contact pruning whose finite differences do not match the
-    # smooth narrowphase derivative.
     def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
         scene = gs.Scene(
             sim_options=gs.options.SimOptions(
@@ -163,6 +163,7 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     # tangential finite-difference perturbation would otherwise cross (the in-test contact-count guard trips).
     base_force = np.array([0.5, 0.0, -8.0, 0.0, 0.0, 0.0])
 
+    @torch.no_grad()
     def settle(scene, entities):
         # Settling under the same base force as the grad window keeps the contact manifold in its loaded
         # configuration throughout, so the in-window contact-count guards hold.
