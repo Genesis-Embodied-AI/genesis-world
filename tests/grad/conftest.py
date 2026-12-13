@@ -85,6 +85,8 @@ def step_overwrites(backend, monkeypatch):
                                 yield array_path, value
                         elif dataclasses.is_dataclass(value):
                             stack.append(((*path, field.name), value))
+            elif isinstance(arg, (qd.Tensor, qd.Field, qd.Ndarray)):
+                yield (arg_meta.name,), arg
 
     def close_entry(recorder):
         nonlocal is_copying
@@ -93,14 +95,15 @@ def step_overwrites(backend, monkeypatch):
         open_entry = entry_open.pop(recorder, None)
         if not launches:
             return
-        arrays_saved = {id(array) for array, _ in open_entry.arrays_saved}
+        arrays_saved = {
+            id(array._unwrap() if isinstance(array, qd.Tensor) else array) for array, _ in open_entry.arrays_saved
+        }
         recorder_arrays_used = arrays_used.get(recorder, set())
         is_reversible = open_entry.is_autodiff or open_entry.backward is not None
         is_copying = True
         for key, (path, array, value) in values.items():
-            raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
             check_overwrite = key in recorder_arrays_used and key not in arrays_saved
-            check_write = is_reversible and array.has_grad() and raw_id not in open_entry.grad_arrays_written
+            check_write = is_reversible and array.has_grad() and key not in open_entry.grad_arrays_written
             if check_overwrite or check_write:
                 with no_read_guard():
                     value_after = qd_to_torch(array, copy=True)
@@ -117,7 +120,10 @@ def step_overwrites(backend, monkeypatch):
         is_copying = False
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
-            recorder_arrays_used.update(id(array) for _, array in iter_arrays_used(kernel, args))
+            recorder_arrays_used.update(
+                id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                for _, array in iter_arrays_used(kernel, args)
+            )
 
     def checked_insert(recorder, kernel, args):
         nonlocal is_copying
@@ -140,11 +146,11 @@ def step_overwrites(backend, monkeypatch):
         with no_read_guard():
             for path, array in iter_arrays_used(kernel, args):
                 raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
-                needs_check = id(array) in recorder_arrays_used or (
+                needs_check = raw_id in recorder_arrays_used or (
                     is_reversible and array.has_grad() and raw_id not in entry_open[recorder].grad_arrays_written
                 )
-                if needs_check and id(array) not in values:
-                    values[id(array)] = (".".join(path), array, qd_to_torch(array, copy=True))
+                if needs_check and raw_id not in values:
+                    values[raw_id] = (".".join(path), array, qd_to_torch(array, copy=True))
         is_copying = False
         launches_open.setdefault(recorder, []).append((kernel, args))
 
@@ -236,7 +242,7 @@ def _check_adjoint(
 ):
     STEP = 2e-7
     keys_written = [key for key in arrays_checked if key in values_before]
-    with no_read_guard():
+    with untracked_launches(), no_read_guard():
         grads_before = {key: qd_to_torch(item.array.grad, copy=True) for key, item in arrays_checked.items()}
         values_start = {
             key: values_before[key].value if key in values_before else qd_to_torch(item.array, copy=True)
