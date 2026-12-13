@@ -1,7 +1,8 @@
+import contextlib
 import dataclasses
 import functools
 import weakref
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -173,7 +174,6 @@ from .constraint.solver import (
 from .render import VARIANTS, RigidRenderGeoms
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
 
 
@@ -1472,11 +1472,19 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 is_backward=False,
             )
+            # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
+            # its contacts (see reverse_detection in collider/collider.py). Without constraints, they reach no state.
+            if self._enable_collision:
+                with custom_backward(None) if self._disable_constraint else contextlib.nullcontext():
+                    self.collider.detection()
             # The smooth acceleration and the constraint solve are reversed together, through the implicit function
             # theorem, which spares reversing the factor of the mass matrix
             with custom_backward(self._constraint_force_grad):
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
-                self._compute_constraint_force()
+                if not self._disable_constraint:
+                    self.constraint_solver.add_equality_constraints()
+                    self.constraint_solver.add_inequality_constraints()
+                    self.constraint_solver.resolve()
             kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_copy_next_to_state_clear_coupling(
@@ -1572,17 +1580,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         return collision_pairs
 
-    def _compute_constraint_force(self):
-        if not self._disable_constraint:
-            self.constraint_solver.add_equality_constraints()
-
-        if self._enable_collision:
-            self.collider.detection()
-
-        if not self._disable_constraint:
-            self.constraint_solver.add_inequality_constraints()
-            self.constraint_solver.resolve()
-
     def _constraint_force_grad(self):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
@@ -1633,16 +1630,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         if self._enable_collision:
             collider_state = self.collider.collider_state
-            qd_zero_grad(collider_state.contact_data.pos)
-            qd_zero_grad(collider_state.contact_data.normal)
-            qd_zero_grad(collider_state.contact_data.penetration)
-            # One flush for the zeroing batch; see qd_zero_grad in misc.py.
-            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
-                torch.mps.synchronize()
             kernel_manual_add_contact_constraints_bw(
                 self.dyn_state, collider_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-            self.collider.backward_narrowphase()
 
         if self._enable_joint_limit:
             kernel_manual_add_joint_limit_constraints_bw(
