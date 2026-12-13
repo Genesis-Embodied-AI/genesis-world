@@ -438,93 +438,55 @@ def kernel_masked_collider_clear(
             func_collider_clear_per_env(i_b, dyn_state, collider_state, dyn_info, rigid_info, rigid_config)
 
 
-@qd.kernel(fastcache=True)
-def kernel_collider_get_contacts(
-    n_contacts_max: int,
-    iout: qd.types.ndarray(),
-    fout: qd.types.ndarray(),
-    collider_state: ColliderState,
-    rigid_config: qd.template(),
-    is_padded: qd.template(),
-):
-    """Gather the live contacts of every environment, those of each one following the contacts of the previous ones.
-
-    A padded output gives each environment 'n_contacts_max' slots, the largest contact count of an environment.
-    """
-    B = collider_state.n_contacts.shape[0]
-
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(B):
-        # The contacts of an environment follow those of the environments before it in the output
-        j_c_start = gs.qd_int(0)
-        if qd.static(is_padded):
-            j_c_start = i_b * n_contacts_max
-        else:
-            for j_b in range(i_b):
-                j_c_start = j_c_start + collider_state.n_contacts[j_b]
-
-        for i_c_ in range(collider_state.n_contacts[i_b]):
-            i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            j_c_ = j_c_start + i_c_
-
-            iout[j_c_, 0] = collider_state.contact_data.link_a_idx[i_c, i_b]
-            iout[j_c_, 1] = collider_state.contact_data.link_b_idx[i_c, i_b]
-            iout[j_c_, 2] = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            iout[j_c_, 3] = collider_state.contact_data.geom_b_idx[i_c, i_b]
-            fout[j_c_, 0] = collider_state.contact_data.penetration[i_c, i_b]
-            for i in qd.static(range(3)):
-                fout[j_c_, 1 + i] = collider_state.contact_data.pos[i_c, i_b][i]
-                fout[j_c_, 4 + i] = collider_state.contact_data.normal[i_c, i_b][i]
-                fout[j_c_, 7 + i] = collider_state.contact_data.force[i_c, i_b][i]
-                if qd.static(rigid_config.enable_torsional_friction):
-                    fout[j_c_, 10 + i] = collider_state.contact_data.torque[i_c, i_b][i]
-
-
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_collider_get_contact_points_padded(
+def kernel_collider_get_contact_points(
+    envs_idx: qd.types.ndarray(ndim=1),
     iout: qd.types.ndarray(ndim=3),
     penetration: qd.types.ndarray(ndim=2),
     vout: qd.types.ndarray(ndim=4),
     collider_state: ColliderState,
     rigid_config: qd.template(),
 ):
-    """Gather the live contact points of each environment into fixed-capacity padded buffers."""
+    """Gather the sorted live contact geometry of the environments in 'envs_idx'."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(collider_state.n_contacts.shape[0]):
+    for i_e_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_e_]
         for i_c_ in range(collider_state.n_contacts[i_b]):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
-            iout[0, i_b, i_c_] = collider_state.contact_data.link_a_idx[i_c, i_b]
-            iout[1, i_b, i_c_] = collider_state.contact_data.link_b_idx[i_c, i_b]
-            iout[2, i_b, i_c_] = collider_state.contact_data.geom_a_idx[i_c, i_b]
-            iout[3, i_b, i_c_] = collider_state.contact_data.geom_b_idx[i_c, i_b]
-            penetration[i_b, i_c_] = collider_state.contact_data.penetration[i_c, i_b]
+            iout[0, i_e_, i_c_] = collider_state.contact_data.link_a_idx[i_c, i_b]
+            iout[1, i_e_, i_c_] = collider_state.contact_data.link_b_idx[i_c, i_b]
+            iout[2, i_e_, i_c_] = collider_state.contact_data.geom_a_idx[i_c, i_b]
+            iout[3, i_e_, i_c_] = collider_state.contact_data.geom_b_idx[i_c, i_b]
+            penetration[i_e_, i_c_] = collider_state.contact_data.penetration[i_c, i_b]
             pos = collider_state.contact_data.pos[i_c, i_b]
             normal = collider_state.contact_data.normal[i_c, i_b]
             for i in qd.static(range(3)):
-                vout[0, i_b, i_c_, i] = pos[i]
-                vout[1, i_b, i_c_, i] = normal[i]
+                vout[0, i_e_, i_c_, i] = pos[i]
+                vout[1, i_e_, i_c_, i] = normal[i]
 
 
 @no_grad
 @qd.kernel(fastcache=True)
-def kernel_collider_get_contact_forces_padded(
+def kernel_collider_get_contact_forces(
+    envs_idx: qd.types.ndarray(ndim=1),
     vout: qd.types.ndarray(ndim=4),
     collider_state: ColliderState,
     rigid_config: qd.template(),
 ):
-    """Gather the live contact forces (and torques) of each environment into a fixed-capacity padded buffer."""
+    """Gather the sorted live contact forces (and torques) of the environments in 'envs_idx'."""
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(collider_state.n_contacts.shape[0]):
+    for i_e_ in range(envs_idx.shape[0]):
+        i_b = envs_idx[i_e_]
         for i_c_ in range(collider_state.n_contacts[i_b]):
             i_c = collider_state.contact_sort_idx[i_c_, i_b]
             force = collider_state.contact_data.force[i_c, i_b]
             for i in qd.static(range(3)):
-                vout[0, i_b, i_c_, i] = force[i]
+                vout[0, i_e_, i_c_, i] = force[i]
             if qd.static(rigid_config.enable_torsional_friction):
                 torque = collider_state.contact_data.torque[i_c, i_b]
                 for i in qd.static(range(3)):
-                    vout[1, i_b, i_c_, i] = torque[i]
+                    vout[1, i_e_, i_c_, i] = torque[i]
 
 
 @qd.func

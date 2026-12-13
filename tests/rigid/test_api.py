@@ -510,13 +510,17 @@ def test_contact_api(n_envs, show_viewer):
                             else contacts["geom_a"][i_b]
                         )
                         assert_equal(value_env, expected)
-                    if not to_torch and not as_tensor:
+                    if not to_torch:
                         contacts_view = solver.collider.get_contacts(
-                            as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1], copy=None
+                            as_tensor, to_torch, is_padded=is_padded, copy=None
                         )
                         for value in contacts_view.values():
-                            for array in value:
+                            for array in value if isinstance(value, tuple) else (value,):
                                 assert not array.flags.writeable
+
+        empty_contacts = solver.collider.get_contacts(envs_idx=[])
+        for value in empty_contacts.values():
+            assert value.shape[:2] == (0, 0)
 
         net_force_all = solver.get_links_net_contact_force(copy=True)
         net_force_mut = solver.get_links_net_contact_force(envs_idx=[2, 1], copy=True)
