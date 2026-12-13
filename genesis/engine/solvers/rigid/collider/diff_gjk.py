@@ -132,7 +132,7 @@ def func_gjk_contact(
             gjk_state.polytope.n_horizon_edges[i_b] = 0
 
             # Construct the initial polytope from the GJK simplex
-            epa.func_safe_epa_init(i_b, gjk_state, gjk_info)
+            epa.func_safe_epa_init(i_b, gjk_state, gjk_info, rigid_config)
 
             if i_det == 0:
                 # In default configuration, we use the extended EPA algorithm to find multiple contact points.
@@ -466,11 +466,9 @@ def func_extended_epa(
                 i_f_nearest = -1
                 break
 
-        gjk_state.polytope.horizon_v[i_wk] = v_added
-
         # Compute horizon
         horizon_status = epa.func_epa_horizon(
-            i_wk, i_f_nearest, i_v_added, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
+            i_wk, i_f_nearest, i_v_added, v_added, gjk_state, gjk_info, rounding_eps=rigid_info.EPS[None]
         )
 
         if horizon_status:
@@ -499,21 +497,27 @@ def func_extended_epa(
             # Face id of the next face to attach
             i_f_next = n_faces + (i_edge_ + 1) % n_edges
 
-            i_f_horizon = gjk_state.polytope_horizon_edges.face_idx[i_edge_, i_wk]
-            i_edge = gjk_state.polytope_horizon_edges.edge_idx[i_edge_, i_wk]
+            horizon_entry = gjk_state.polytope_horizon_edges[i_edge_, i_wk]
+            i_f_horizon = horizon_entry >> 2
+            i_edge = horizon_entry & 3
 
-            i_v1 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][i_edge]
-            i_v2 = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk][(i_edge + 1) % 3]
+            horizon_verts = gjk_state.polytope_faces.verts_idx[i_f_horizon, i_wk]
+            i_v1 = (horizon_verts >> (i_edge << 3)) & 0xFF
+            i_v2 = (horizon_verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
 
             # Change the adjacent face index of the existing face
-            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk][i_edge] = i_f
+            adj_shift = i_edge * 10
+            horizon_adj = gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk]
+            gjk_state.polytope_faces.adj_idx[i_f_horizon, i_wk] = horizon_adj ^ (
+                (((horizon_adj >> adj_shift) & 0x3FF) ^ i_f) << adj_shift
+            )
 
             # Attach the new face.
             # If this if the first face, will be adjacent to the face that will be attached last.
             i_f_prev = i_f - 1 if (i_edge_ > 0) else n_faces + n_edges - 1
 
-            attach_status = epa.func_safe_attach_face_to_polytope(
-                i_wk, i_v_added, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info
+            attach_status, _ = epa.func_safe_attach_face_to_polytope(
+                i_wk, i_v_added, i_v2, i_v1, i_f_next, i_f_horizon, i_f_prev, gjk_state, gjk_info, rigid_config
             )
             if attach_status != GJK.RETURN_CODE.SUCCESS:
                 # Unrecoverable numerical issue
@@ -588,9 +592,8 @@ def func_add_diff_contact_input(
     """
     i_c = gjk_state.n_diff_contact_inputs[i_wk]
 
-    i_v1 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][0]
-    i_v2 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][1]
-    i_v3 = gjk_state.polytope_faces.verts_idx[i_f, i_wk][2]
+    verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
+    i_v1, i_v2, i_v3 = verts & 0xFF, (verts >> 8) & 0xFF, (verts >> 16) & 0xFF
 
     # Define the face (possibly) on the boundary of the Minkowski difference in the default configuration
     mink_1 = gs.qd_vec3(0.0, 0.0, 0.0)
@@ -646,7 +649,7 @@ def func_add_diff_contact_input(
         normal = normal.normalized()
 
     # Compute the support point along the face normal.
-    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink = GJK.func_support(
+    vert = GJK.func_support(
         i_ga,
         i_gb,
         i_wk,
@@ -671,8 +674,8 @@ def func_add_diff_contact_input(
     gjk_state.diff_contact_input.v1_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v1, i_wk]
     gjk_state.diff_contact_input.v2_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v2, i_wk]
     gjk_state.diff_contact_input.v3_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v3, i_wk]
-    gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = v_a_local
-    gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = v_b_local
+    gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = vert.local_pos_a
+    gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = vert.local_pos_b
     gjk_state.diff_contact_input.is_valid[i_c, i_wk] = not (is_face_degenerate or is_origin_outside_face)
     gjk_state.n_diff_contact_inputs[i_wk] += 1
 

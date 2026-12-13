@@ -232,14 +232,18 @@ class ColliderConfig(Config):
 
 
 # Sizes of the scratch of Gilbert-Johnson-Keerthi (GJK) and of the expanding polytope algorithm (EPA): the vertices,
-# faces and horizon edges of the polytope, the contacts of a pair and the vertices of a contact polygon
+# faces, live faces (Euler bound 2V - 4) and horizon edges of the polytope, the contacts of a pair and the vertices of
+# a contact polygon
 POLYTOPE_VERTS = Size("polytope_verts")
 POLYTOPE_FACES = Size("polytope_faces")
+POLYTOPE_LIVE_FACES = 2 * POLYTOPE_VERTS - 4
 POLYTOPE_HORIZONS = POLYTOPE_VERTS + 1
 CONTACTS_PER_PAIR = Size("contacts_per_pair")
 CONTACT_POLYGON_VERTS = Size("contact_polygon_verts")
-# The arrays of the EPA, of the multi-contact detection and of their results, which the overlap test never reads
+# The arrays of the EPA, of the polygon-clipping contact patch, and of the GJK intersection test
 EPA = "epa"
+CONTACT_PATCH = "contact_patch"
+INTERSECT = "intersect"
 
 
 class MDVertex(Data, kind=DataKind.SCRATCH):
@@ -260,13 +264,6 @@ class GJKSimplex(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
     n_verts: qd.Tensor = field(int)
 
 
-class GJKSimplexFace(Data, kind=DataKind.SCRATCH, shape=(4, WORKERS)):
-    """The normal and signed distance to the origin of the faces of each Gilbert-Johnson-Keerthi (GJK) simplex."""
-
-    normal: qd.Tensor = field((float, 3))
-    sdist: qd.Tensor = field(float)
-
-
 class EPAPolytope(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
     """The vertex, face and horizon counts of the expanding polytope algorithm (EPA) polytope of a worker."""
 
@@ -274,25 +271,19 @@ class EPAPolytope(Data, kind=DataKind.SCRATCH, shape=(WORKERS,)):
     n_faces: qd.Tensor = field(int)
     n_map_faces: qd.Tensor = field(int)
     n_horizon_edges: qd.Tensor = field(int)
-    horizon_v: qd.Tensor = field((float, 3))
 
 
 class EPAPolytopeFace(Data, kind=DataKind.SCRATCH, shape=(POLYTOPE_FACES, WORKERS)):
-    """A face of the expanding polytope algorithm (EPA) polytope: vertices, neighbors, normal, distance."""
+    """A face of the expanding polytope algorithm (EPA) polytope: packed vertices and neighbors, normal, distance."""
 
-    verts_idx: qd.Tensor = field((int, 3))
-    adj_idx: qd.Tensor = field((int, 3))
-    normal: qd.Tensor = field((float, 3))
-    dist_sq: qd.Tensor = field(float)
-    map_idx: qd.Tensor = field(int)
-    is_visited: qd.Tensor = field(int)
-
-
-class EPAPolytopeHorizonEdge(Data, kind=DataKind.SCRATCH):
-    """A horizon edge of the expanding polytope algorithm (EPA) polytope, as a face and an edge."""
-
-    face_idx: qd.Tensor = field(int)
-    edge_idx: qd.Tensor = field(int)
+    # Three vertex indices packed in 8-bit fields (v0 | v1 << 8 | v2 << 16)
+    verts_idx: qd.Tensor = field(int, labels=EPA)
+    # Three neighbor face indices packed in 10-bit fields (a0 | a1 << 10 | a2 << 20)
+    adj_idx: qd.Tensor = field(int, labels=EPA)
+    normal: qd.Tensor = field((float, 3), labels=EPA)
+    dist_sq: qd.Tensor = field(float, labels=EPA)
+    map_idx: qd.Tensor = field(int, labels=EPA)
+    is_visited: qd.Tensor = field(int, labels=DIFF_CONTACTS)
 
 
 class ContactFace(Data, kind=DataKind.SCRATCH, shape=(CONTACT_POLYGON_VERTS, WORKERS)):
@@ -340,25 +331,26 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     # GJK simplex
     support_mesh_prev_vertex_idx: qd.Tensor = field(int, shape=(2, WORKERS))
     simplex_verts: MDVertex = field(shape=(4, WORKERS))
-    simplex_faces: GJKSimplexFace
     simplex: GJKSimplex
     last_searched_simplex_vertex_idx: qd.Tensor = field(int, shape=(WORKERS,))
-    simplex_verts_intersect: MDVertex = field(shape=(4, WORKERS))
-    simplex_faces_intersect: GJKSimplexFace
+    simplex_verts_intersect: MDVertex = field(shape=(4, WORKERS), labels=INTERSECT)
     n_simplex_verts: qd.Tensor = field(int, shape=(WORKERS,))
     # EPA polytope
     polytope: EPAPolytope = field(labels=EPA)
     polytope_verts: MDVertex = field(shape=(POLYTOPE_VERTS, WORKERS), labels=EPA)
-    polytope_faces: EPAPolytopeFace = field(labels=EPA)
-    polytope_map_faces_idx: qd.Tensor = field(int, shape=(POLYTOPE_FACES, WORKERS), labels=EPA)
-    polytope_horizon_edges: EPAPolytopeHorizonEdge = field(shape=(POLYTOPE_HORIZONS, WORKERS), labels=EPA)
-    polytope_horizon_stack: EPAPolytopeHorizonEdge = field(shape=(3 * POLYTOPE_FACES, WORKERS), labels=EPA)
-    # Multi-contact detection (MuJoCo compatibility)
-    # FIXME: Leave the arrays specific to MuJoCo compatibility unused when it is disabled.
-    contact_faces: ContactFace = field(labels=EPA)
-    contact_normals: ContactNormal = field(labels=EPA)
-    contact_halfspaces: ContactHalfspace = field(labels=EPA)
-    contact_clipped_polygons: qd.Tensor = field((float, 3), shape=(2, CONTACT_POLYGON_VERTS, WORKERS), labels=EPA)
+    polytope_faces: EPAPolytopeFace
+    polytope_map_faces_idx: qd.Tensor = field(int, shape=(POLYTOPE_LIVE_FACES, WORKERS), labels=EPA)
+    # Horizon edges and DFS stack packed as (face_idx << 2) | edge_idx; each popped visible face marks itself deleted
+    # and pushes at most 2 edges (3 for the seed), so simultaneous stack depth never exceeds POLYTOPE_LIVE_FACES + 2.
+    polytope_horizon_edges: qd.Tensor = field(int, shape=(POLYTOPE_HORIZONS, WORKERS), labels=EPA)
+    polytope_horizon_stack: qd.Tensor = field(int, shape=(POLYTOPE_LIVE_FACES + 2, WORKERS), labels=EPA)
+    # Multi-contact detection by polygon clipping
+    contact_faces: ContactFace = field(labels=CONTACT_PATCH)
+    contact_normals: ContactNormal = field(labels=CONTACT_PATCH)
+    contact_halfspaces: ContactHalfspace = field(labels=CONTACT_PATCH)
+    contact_clipped_polygons: qd.Tensor = field(
+        (float, 3), shape=(2, CONTACT_POLYGON_VERTS, WORKERS), labels=CONTACT_PATCH
+    )
     has_manifold: qd.Tensor = field(bool, shape=(WORKERS,))
     # Results
     witness: Witness
@@ -376,6 +368,8 @@ class GJKState(Data, kind=DataKind.SCRATCH):
     diff_contact_input: DiffContactInput = field(shape=(CONTACTS_PER_PAIR, WORKERS), labels=DIFF_CONTACTS)
     n_diff_contact_inputs: qd.Tensor = field(int, shape=(WORKERS,), labels=EPA)
     diff_penetration: qd.Tensor = field(float, shape=(CONTACTS_PER_PAIR, WORKERS), labels=DIFF_CONTACTS)
+    # Sum of squared norms of the two world support points of each polytope vertex, for the horizon flatness bound
+    polytope_verts_support_norm_sq: qd.Tensor = field(float, shape=(POLYTOPE_VERTS, WORKERS), labels=EPA)
 
 
 class GJKInfo(Data, kind=DataKind.CONSTANT, shape=()):

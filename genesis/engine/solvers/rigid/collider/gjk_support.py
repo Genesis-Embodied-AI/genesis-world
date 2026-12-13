@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo
 from . import support_field
-from .data import ColliderState, GJKInfo, GJKState
+from .data import ColliderState, GJKInfo, GJKState, MDVertex
 from .support_field import SupportFieldInfo
 
 
@@ -75,7 +75,8 @@ def func_support_driver(
     support_field_info: SupportFieldInfo,
     rigid_config: qd.template(),
     collider_config: qd.template(),
-    shrink_sphere: bool,
+    check_tie: qd.template() = False,
+    shrink_sphere: bool = False,
 ):
     """
     @ shrink_sphere: If True, use point and line support for sphere and capsule.
@@ -83,6 +84,7 @@ def func_support_driver(
     v = qd.Vector.zero(gs.qd_float, 3)
     v_local = qd.Vector.zero(gs.qd_float, 3)
     i_v = -1
+    is_tied = False
 
     geom_type = dyn_info.geoms.type[i_g]
     if geom_type == gs.GEOM_TYPE.SPHERE:
@@ -94,7 +96,7 @@ def func_support_driver(
     elif geom_type == gs.GEOM_TYPE.CYLINDER:
         v = support_field._func_support_cylinder(i_g, direction, pos, quat, dyn_info, shrink_sphere)
     elif geom_type == gs.GEOM_TYPE.BOX:
-        v, v_local, i_v = support_field._func_support_box(i_g, direction, pos, quat, dyn_info)
+        v, v_local, i_v, is_tied = support_field._func_support_box(i_g, direction, pos, quat, dyn_info)
     elif geom_type == gs.GEOM_TYPE.TERRAIN:
         if qd.static(collider_config.has_terrain):
             v, i_v = support_field._func_support_prism(i_wk, direction, collider_state)
@@ -106,11 +108,13 @@ def func_support_driver(
             v, v_local, i_v = support_field._func_support_world(
                 i_g, direction, pos, quat, dyn_info, support_field_info, scan_all=True
             )
-    else:
-        v, v_local, i_v = support_field._func_support_world(
-            i_g, direction, pos, quat, dyn_info, support_field_info, scan_all=False
+    elif qd.static(check_tie):
+        v, v_local, i_v, is_tied = support_field._func_support_world_with_tie(
+            i_g, direction, pos, quat, dyn_info, support_field_info
         )
-    return v, v_local, i_v
+    else:
+        v, v_local, i_v = support_field._func_support_world(i_g, direction, pos, quat, dyn_info, support_field_info)
+    return v, v_local, i_v, is_tied
 
 
 @qd.func
@@ -153,7 +157,7 @@ def func_support(
         pos = pos_a if i_side == 0 else pos_b
         quat = quat_a if i_side == 0 else quat_b
 
-        v, v_local, i_v = func_support_driver(
+        v, v_local, i_v, _ = func_support_driver(
             i_g,
             i_wk,
             i_side,
@@ -167,7 +171,8 @@ def func_support(
             support_field_info,
             rigid_config,
             collider_config,
-            shrink_sphere,
+            check_tie=False,
+            shrink_sphere=shrink_sphere,
         )
 
         if i_side == 0:
@@ -179,6 +184,40 @@ def func_support(
             i_vb = i_v
             v_b_local = v_local
 
-    mink = v_a - v_b
+    return qd.Struct(
+        pos_a=v_a,
+        pos_b=v_b,
+        local_pos_a=v_a_local,
+        local_pos_b=v_b_local,
+        vert_a_idx=i_va,
+        vert_b_idx=i_vb,
+        mink=v_a - v_b,
+    )
 
-    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink
+
+@qd.func
+def func_write_md_vertex(
+    i_dst: int, i_wk: int, vert: qd.template(), dst: MDVertex, overlap_only: qd.template() = False
+):
+    dst.mink[i_dst, i_wk] = vert.mink
+    if qd.static(not overlap_only):
+        dst.pos_a[i_dst, i_wk] = vert.pos_a
+        dst.pos_b[i_dst, i_wk] = vert.pos_b
+        dst.local_pos_a[i_dst, i_wk] = vert.local_pos_a
+        dst.local_pos_b[i_dst, i_wk] = vert.local_pos_b
+        dst.vert_a_idx[i_dst, i_wk] = vert.vert_a_idx
+        dst.vert_b_idx[i_dst, i_wk] = vert.vert_b_idx
+
+
+@qd.func
+def func_copy_md_vertex(
+    i_dst: int, i_src: int, i_wk: int, dst: MDVertex, src: MDVertex, overlap_only: qd.template() = False
+):
+    dst.mink[i_dst, i_wk] = src.mink[i_src, i_wk]
+    if qd.static(not overlap_only):
+        dst.pos_a[i_dst, i_wk] = src.pos_a[i_src, i_wk]
+        dst.pos_b[i_dst, i_wk] = src.pos_b[i_src, i_wk]
+        dst.local_pos_a[i_dst, i_wk] = src.local_pos_a[i_src, i_wk]
+        dst.local_pos_b[i_dst, i_wk] = src.local_pos_b[i_src, i_wk]
+        dst.vert_a_idx[i_dst, i_wk] = src.vert_a_idx[i_src, i_wk]
+        dst.vert_b_idx[i_dst, i_wk] = src.vert_b_idx[i_src, i_wk]
