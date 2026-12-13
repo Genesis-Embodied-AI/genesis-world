@@ -1,7 +1,7 @@
 import dataclasses
 import functools
 import weakref
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from operator import attrgetter
 from typing import TYPE_CHECKING, ClassVar
 
@@ -43,7 +43,7 @@ from genesis.engine.solvers.rigid.constraint.solver import cholesky_tile_size_fo
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidConfig, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, guard_reads, mutates, scoped_kind, untracked_launches
 from genesis.engine.states import SolverCheckpoint
-from genesis.grad.bridge import custom_backward, is_recording_launches
+from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
 from genesis.options.surfaces import Surface
@@ -60,7 +60,6 @@ from genesis.utils.misc import (
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
-    qd_zero_grad,
     tensor_to_array,
 )
 
@@ -130,7 +129,6 @@ from .abd.forward_kinematics import (
     kernel_update_cartesian_space,
     kernel_update_verts_for_geoms,
 )
-from .abd.manual_bw import kernel_manual_compute_qacc_bw
 from .abd.misc import (
     FORWARD_STATUS,
     MASS_MAT_ASSEMBLY,
@@ -173,7 +171,6 @@ from .constraint.solver import (
 from .render import VARIANTS, RigidRenderGeoms
 
 if TYPE_CHECKING:
-    from genesis.engine.scene import Scene
     from genesis.engine.simulator import Simulator
 
 
@@ -1472,10 +1469,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 is_backward=False,
             )
-            # The smooth acceleration and the constraint solve are reversed together, through the implicit function
-            # theorem, which spares reversing the factor of the mass matrix
-            with custom_backward(self._constraint_force_grad):
+            # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
+            # its contacts (see reverse_detection in collider/collider.py).
+            if self._enable_collision:
+                self.collider.detection()
+            if self._disable_constraint:
                 kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+            else:
                 self._compute_constraint_force()
             kernel_update_acc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
             kernel_integrate(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False)
@@ -1572,34 +1572,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         return collision_pairs
 
-    def _compute_constraint_force(self):
-        if not self._disable_constraint:
-            self.constraint_solver.add_equality_constraints()
-
-        if self._enable_collision:
-            self.collider.detection()
-
-        if not self._disable_constraint:
-            self.constraint_solver.add_inequality_constraints()
-            self.constraint_solver.resolve()
-
     def _constraint_force_grad(self):
         """
         Reverse the smooth acceleration together with the constraint solve, through the implicit function theorem.
 
-        Without constraints, the acceleration is the smooth one alone. Otherwise, qacc_grad is seeded from acc.grad, the
-        adjoint solve runs, its outputs are folded back into the autodiff grad fields, then the constraint-row assembly
-        is reversed.
+        `qacc_grad` is seeded from `acc.grad`, the adjoint solve runs, its outputs are folded back into the autodiff
+        grad fields, then the constraint-row assembly is reversed.
         """
-        if self._disable_constraint:
-            kernel_manual_compute_qacc_bw(self.dyn_state, self.rigid_info, self.rigid_config)
-            return
-
         constraint_state = self.constraint_solver.constraint_state
-        # Pure grad shuffles: in-place through zero-copy views when supported, kernel dispatch otherwise.
-        # gs.use_zerocopy encodes every zero-copy availability condition for these buffers (standalone dense allocations
-        # with DLPack-supported dtypes; the platform gates live in gs.init). torch (MPS) and quadrants do not share a
-        # compute stream on Metal, so the writes are flushed before the next kernels (see set_base_links_quat).
         if gs.use_zerocopy:
             acc_grad = qd_to_torch(self.dyn_state.dofs.acc.grad, copy=False)
             qacc_grad = qd_to_torch(constraint_state.qacc_grad, copy=False)
@@ -1610,10 +1590,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         else:
             kernel_load_qacc_grad_from_acc_grad(self.dyn_state, constraint_state, self.rigid_config)
         self.constraint_solver.backward()
+        # The solve writes the total force, the smooth force plus J^T efc_force, which the midpoint integration alone
+        # reads, on the free links that no contact and no connect, weld or screw equality involves (see
+        # func_is_midpoint_eligible). Its adjoint joins that of the smooth force, and reaches the constraint forces in
+        # the adjoint solve (see kernel_solve_adjoint_u).
         if gs.use_zerocopy:
             dofs_force_grad = qd_to_torch(self.dyn_state.dofs.force.grad, copy=False)
+            qf_smooth_grad = qd_to_torch(self.dyn_state.dofs.qf_smooth.grad, copy=False)
             force_grad = qd_to_torch(constraint_state.force_grad, copy=False)
-            dofs_force_grad.add_(force_grad)
+            qf_smooth_grad.add_(force_grad).add_(dofs_force_grad)
+            dofs_force_grad.zero_()
             mass_mat_grad = qd_to_torch(self.rigid_info.mass_mat.grad, copy=False)
             M_grad = qd_to_torch(constraint_state.M_grad, copy=False)
             mass_mat_grad.add_(M_grad)
@@ -1633,16 +1619,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 
         if self._enable_collision:
             collider_state = self.collider.collider_state
-            qd_zero_grad(collider_state.contact_data.pos)
-            qd_zero_grad(collider_state.contact_data.normal)
-            qd_zero_grad(collider_state.contact_data.penetration)
-            # One flush for the zeroing batch; see qd_zero_grad in misc.py.
-            if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
-                torch.mps.synchronize()
             kernel_manual_add_contact_constraints_bw(
                 self.dyn_state, collider_state, constraint_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
-            self.collider.backward_narrowphase()
 
         if self._enable_joint_limit:
             kernel_manual_add_joint_limit_constraints_bw(
@@ -1654,6 +1633,13 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self.rigid_config,
                 enable_collision=self._enable_collision,
             )
+
+    @register_custom_backward(_constraint_force_grad)
+    def _compute_constraint_force(self):
+        kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
+        self.constraint_solver.add_equality_constraints()
+        self.constraint_solver.add_inequality_constraints()
+        self.constraint_solver.resolve()
 
     @mutates
     def apply_links_external_wrench(
@@ -1718,8 +1704,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if pos is not None:
                 pos = pos[None]
 
-        # The recording of a step needs the kernel, which the backward pass of the step reverses
-        if gs.use_zerocopy and not is_recording_launches():
+        if gs.use_zerocopy:
             # The generalized force is expressed about the root COM, so a linear force adds the moment of the arm going
             # from the root COM to its application point, while a torque is a free couple (see
             # func_apply_link_external_wrench).
@@ -1770,17 +1755,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     return
 
             self.substep()
-
-    def reset_grad(self):
-        # Every adjoint the backward pass writes accumulates through 'atomic_add', so a pass starts from zeros
-        if self._requires_grad:
-            qd_zero_grad(self.dyn_state.links)
-            qd_zero_grad(self.dyn_state.fixed_roots)
-            qd_zero_grad(self.dyn_state.dofs)
-            qd_zero_grad(self.dyn_state.joints)
-            qd_zero_grad(self.rigid_info)
-            qd_zero_grad(self.dyn_state.geoms)
-            qd_zero_grad(self.dyn_state.entities)
 
     def substep_post_coupling(self):
         from genesis.engine.couplers import IPCCoupler, SAPCoupler
@@ -3303,8 +3277,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         return self.constraint_solver.get_equality_constraints(as_tensor, to_torch)
 
     def clear_external_force(self):
-        # The recording of a step needs the kernel, which the backward pass of the step reverses
-        if gs.use_zerocopy and not is_recording_launches():
+        if gs.use_zerocopy:
             for cfrc_input in (self.dyn_state.links.cfrc_input_ang, self.dyn_state.links.cfrc_input_vel):
                 cfrc_input_t = qd_to_torch(cfrc_input, copy=False)
                 cfrc_input_t.zero_()

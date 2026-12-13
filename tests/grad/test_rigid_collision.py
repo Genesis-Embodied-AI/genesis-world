@@ -7,7 +7,7 @@ import torch
 import genesis as gs
 from genesis.utils import set_random_seed
 from genesis.utils.geom import R_to_quat
-from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
+from genesis.utils.misc import qd_to_numpy, qd_to_torch, qd_zero_grad, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -25,6 +25,9 @@ from ..utils.assertions import assert_allclose, assert_equal
         pytest.param("capsule", gs.gpu, marks=pytest.mark.required),
     ],
 )
+# Skip adjoint check on kernel_detection alone: broadphase AABB gating on links.pos, contact-slot swapping on flat
+# multi-contact, and iterative GJK/EPA vs fixed witness differentiation are non-smooth under per-entry FD.
+@pytest.mark.no_adjoint_check("kernel_detection")
 def test_contact_per_step_force_grad(shape, precision, show_viewer):
     def _build_contact_scene(shape, *, requires_grad, show_viewer=False):
         scene = gs.Scene(
@@ -160,6 +163,7 @@ def test_contact_per_step_force_grad(shape, precision, show_viewer):
     # tangential finite-difference perturbation would otherwise cross (the in-test contact-count guard trips).
     base_force = np.array([0.5, 0.0, -8.0, 0.0, 0.0, 0.0])
 
+    @torch.no_grad()
     def settle(scene, entities):
         # Settling under the same base force as the grad window keeps the contact manifold in its loaded
         # configuration throughout, so the in-window contact-count guards hold.
@@ -547,7 +551,9 @@ def test_contact_detection_jacobian():
             loss, (normal, position, penetration), materialize_grads=True
         )
 
-        scene.rigid_solver.reset_grad()
+        qd_zero_grad((scene.rigid_solver.dyn_state.geoms.pos, scene.rigid_solver.dyn_state.geoms.quat))
+        if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
+            torch.mps.synchronize()
         collider.backward(position_grad, normal_grad, penetration_grad)
         geoms_pos_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)
         geoms_quat_grad = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat.grad)

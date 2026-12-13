@@ -25,6 +25,7 @@ from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_ki
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
 from genesis.engine.state_change import TrackedCache, scoped_kind
+from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
     assign_indexed_tensor,
@@ -1249,15 +1250,11 @@ class Collider:
 
     def backward(self, dL_dposition, dL_dnormal, dL_dpenetration):
         kernel_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)
-        self.backward_narrowphase()
-
-    def backward_narrowphase(self):
-        kernel_narrowphase_diff_convex_vs_convex.grad(
+        reverse_detection(
             self._solver.dyn_state,
             self.collider_state,
             self.mpr.mpr_state,
             self.gjk.gjk_state,
-            self.collider_state.diff_contact_input,
             self._solver.dyn_info,
             self._solver.rigid_info,
             self.collider_info,
@@ -1409,6 +1406,45 @@ def func_detection(
             )
 
 
+def reverse_detection(
+    dyn_state,
+    collider_state,
+    mpr_state,
+    gjk_state,
+    dyn_info,
+    rigid_info,
+    collider_info,
+    mpr_info,
+    gjk_info,
+    rigid_config,
+    collider_config,
+    errno,
+):
+    """
+    Reverse a detection of the collisions, from the contacts it left, through the differentiable narrow phase.
+
+    The narrow phase recomputes each contact from the geom poses and the inputs the detection saved for it, which its
+    autodiff reverses in place of the detection itself (see kernel_narrowphase_diff_convex_vs_convex). Autodiff clears
+    the adjoint of every contact it recomputes once consumed, so that those of the substep before start from zero.
+    """
+    kernel_narrowphase_diff_convex_vs_convex.grad(
+        dyn_state,
+        collider_state,
+        mpr_state,
+        gjk_state,
+        collider_state.diff_contact_input,
+        dyn_info,
+        rigid_info,
+        collider_info,
+        mpr_info,
+        gjk_info,
+        rigid_config,
+        collider_config,
+        errno,
+    )
+
+
+@register_custom_backward(reverse_detection)
 @qd.kernel(graph=True, fastcache=True)
 def kernel_detection(
     dyn_state: DynState,

@@ -156,9 +156,9 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
 
 
 @pytest.mark.required
-def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
+def test_frictionloss_grad(grad_revolute_free_frictionloss, precision, show_viewer):
     pair = make_diff_scene_pair(
-        grad_revolute_frictionloss,
+        grad_revolute_free_frictionloss,
         n_envs=2,
         substeps=4,
         dt=1.0 / 60.0,
@@ -170,11 +170,13 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
     pair.scene_fd.reset()
     pair.scene_fd.step()
     cs = pair.scene_fd.rigid_solver.constraint_solver.constraint_state
-    assert (qd_to_torch(cs.n_rows_frictionloss) == 1).all()
+    assert (qd_to_torch(cs.n_rows_frictionloss) == 7).all()
 
-    # The joint slides then sticks, holding a gravity load below its frictionloss, and the loss reads its actuator force
-    # between steps, whose frictionloss effort comes out of the constraint solve
+    # The hinge slides then sticks under gravity, while the free body keeps both sliding (x, z) and sticking (y,
+    # angular) frictionloss rows active. The loss reads their actuator forces between steps, whose frictionloss effort
+    # comes out of the constraint solve.
     actuator_forces = []
+    qpos_target = torch.tensor([0.0, 0.5, 0.0, 0.0, 1.0, 0.1, -0.1, 0.2], dtype=gs.tc_float, device=gs.device)
 
     def step_fn(entity, i_step):
         if i_step == 0:
@@ -184,14 +186,16 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
 
     assert_grad_matches_fd(
         pair,
-        [np.array([[2.0], [1.2]])],
+        [np.array([[2.0, 5.5, 0.01, -5.5, 0.05, -0.04, 0.03], [1.2, -5.2, -0.01, -5.8, -0.03, 0.05, -0.04]])],
         lambda e, x: e.set_dofs_velocity(x),
-        lambda scene, entity: (entity.get_qpos()[:, 0] ** 2).sum() + sum([force.sum() for force in actuator_forces]),
+        lambda scene, entity: (
+            ((entity.get_qpos() - qpos_target) ** 2).sum() + sum([force.mean() for force in actuator_forces])
+        ),
         n_steps=10,
         step_fn=step_fn,
         rtol=1e-10 if precision == "64" else 5e-5,
         atol=1e-10 if precision == "64" else 5e-5,
-        eps=3e-5 if precision == "64" else 3e-2,
+        eps=1e-5 if precision == "64" else 3e-2,
     )
 
 

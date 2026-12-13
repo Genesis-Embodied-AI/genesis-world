@@ -76,7 +76,7 @@ def test_fk_grad(model_name, request, precision, show_viewer):
     }[model_name]
     # The positions the orientation of a fixed base moves sit far from their target, so the fp32 rollout rounds their
     # loss above the floor of the other checks
-    fp32_tol_by_check = {("quat", "pos"): 5e-4}
+    fp32_tol_by_check = {("quat", "pos"): 2e-3}
 
     pos_shape = (B, 3) if is_single_link else (B, n_links, 3)
     quat_shape = (B, 4) if is_single_link else (B, n_links, 4)

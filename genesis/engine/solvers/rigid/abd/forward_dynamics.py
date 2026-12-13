@@ -21,7 +21,7 @@ import genesis.utils.geom as gu
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidInfo
-from genesis.grad.bridge import reversed_with
+from genesis.grad.bridge import register_custom_backward, reversed_with
 from genesis.utils.data import eoa
 
 from .forward_kinematics import (
@@ -31,14 +31,15 @@ from .forward_kinematics import (
     func_update_acc_link,
     func_update_cartesian_space_root,
 )
+from .manual_bw import kernel_manual_compute_qacc_bw
 from .misc import (
     MASS_MAT_ASSEMBLY,
     func_add_safe_backward,
     func_is_awake_link,
     func_is_awake_tree,
     func_is_mass_mat_assembled,
-    func_wake_up_island,
     func_linear_to_lower_tri,
+    func_wake_up_island,
 )
 
 
@@ -1016,7 +1017,7 @@ def func_factor_mass_tree_shared(
                         for i_chunk_ in range((n_dofs_block + BLOCK_DIM - 1) // BLOCK_DIM):
                             i_d_ = i_chunk_ * BLOCK_DIM + tid
                             if i_d_ < n_dofs_block:
-                                sh_acc[i_d_] = dyn_state.dofs.force[i_d_start + i_d_, i_b]
+                                sh_acc[i_d_] = dyn_state.dofs.qf_smooth[i_d_start + i_d_, i_b]
                         qd.simt.block.sync()
                         for i_d_rev_ in range(n_dofs_block):
                             i_d_ = n_dofs_block - 1 - i_d_rev_
@@ -1877,7 +1878,8 @@ def func_bias_force(dyn_state: DynState, dyn_info: DynInfo, rigid_config: qd.tem
 def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: qd.template()):
     # The smooth acceleration, one block of the mass matrix at a time over every environment (see
     # func_solve_mass_per_env for what a block is), the blocks of the sleeping dofs left as they are. The fused mass
-    # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py).
+    # factor solves it already where enable_fused_smooth_acc_solve holds (see rigid/data.py). It reads the smooth force
+    # from qf_smooth, as the constraint solve does, so that the backward pass reverses both through one array.
     if qd.static(not rigid_config.enable_fused_smooth_acc_solve):
         qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
         for i_d, i_b in qd.ndrange(*dyn_state.dofs.acc_smooth.shape, axes=qd.static(eoa(dyn_state.dofs.is_hibernated))):
@@ -1885,7 +1887,7 @@ def func_compute_qacc(dyn_state: DynState, rigid_info: RigidInfo, rigid_config: 
             if rigid_info.dofs_mass_block_start[i_d] == i_d and not is_hibernated:
                 i_d_end = rigid_info.dofs_mass_block_end[i_d]
                 func_solve_mass_block(
-                    i_b, i_d, i_d_end, dyn_state.dofs.force, dyn_state.dofs.acc_smooth, rigid_info, rigid_config
+                    i_b, i_d, i_d_end, dyn_state.dofs.qf_smooth, dyn_state.dofs.acc_smooth, rigid_info, rigid_config
                 )
 
     # A hibernated tree keeps the acceleration it was put to sleep with
@@ -2391,6 +2393,7 @@ def func_count_settled_step(
         dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
 
+@register_custom_backward(kernel_manual_compute_qacc_bw)
 @qd.kernel(fastcache=True)
 def kernel_compute_smooth_qacc(
     dyn_state: DynState, dyn_info: DynInfo, rigid_info: RigidInfo, rigid_config: qd.template()
