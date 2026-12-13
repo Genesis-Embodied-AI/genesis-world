@@ -19,7 +19,7 @@ with lazy_imports():
     import genesis as gs
     from genesis.engine.state_change import _LaunchTracker, no_read_guard
     from genesis.grad import bridge
-    from genesis.grad.bridge import LaunchRecorder, ReplayRecord
+    from genesis.grad.bridge import LaunchRecorder, ReplayRecord, check_adjoints
     from genesis.utils.misc import qd_to_torch
 
 
@@ -184,6 +184,17 @@ def step_overwrites(backend, monkeypatch):
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
     assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
     assert not cleanings_repeated, f"Cleaners a replayed substep runs again: {sorted(cleanings_repeated)}"
+
+
+@pytest.fixture
+def adjoint_check(precision):
+    # Check the reversal of every entry the backward passes reverse against the finite differences of its launches,
+    # which need double precision (see 'check_adjoints').
+    if precision == "64":
+        with check_adjoints(rtol=2e-7):
+            yield
+    else:
+        yield
 
 
 def _add_hinge_arm(parent, body_name, pos, axis="0 1 0", joint_pos=None, **joint_kwargs):

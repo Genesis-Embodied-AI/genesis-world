@@ -156,7 +156,9 @@ def test_per_step_force_into_limit_grad(model_name, request, precision, show_vie
 
 
 @pytest.mark.required
+@pytest.mark.usefixtures("adjoint_check")
 def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
+    # The tolerance of the constraint solve keeps its error below the bound of the adjoint check
     pair = make_diff_scene_pair(
         grad_revolute_frictionloss,
         n_envs=2,
@@ -165,6 +167,7 @@ def test_frictionloss_grad(grad_revolute_frictionloss, precision, show_viewer):
         gravity=(0.0, 0.0, -5.0),
         enable_joint_limit=False,
         disable_constraint=False,
+        tolerance=1e-12,
         show_viewer=show_viewer,
     )
     pair.scene_fd.reset()
@@ -240,9 +243,11 @@ def test_equality_grad(model_name, n_rows, request, precision, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.usefixtures("adjoint_check")
 def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
     # Integration scene: frictionloss + equality joint + connect + weld on disjoint link pairs. Guards row-offset
-    # bookkeeping across every differentiated constraint group at once; per-group formulas are pinned elsewhere.
+    # bookkeeping across every differentiated constraint group at once; per-group formulas are pinned elsewhere. The
+    # tolerance of the constraint solve keeps its error below the bound of the adjoint check.
     pair = make_diff_scene_pair(
         grad_all_eq_fric,
         substeps=4,
@@ -250,6 +255,7 @@ def test_constraint_groups_grad(grad_all_eq_fric, precision, show_viewer):
         gravity=(0.0, 0.0, 0.0),
         enable_joint_limit=False,
         disable_constraint=False,
+        tolerance=1e-12,
         show_viewer=show_viewer,
     )
     pair.scene_fd.reset()

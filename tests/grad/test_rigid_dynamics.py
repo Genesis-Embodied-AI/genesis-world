@@ -24,6 +24,8 @@ from .utils import assert_grad_matches_fd, make_diff_scene_pair
     ],
 )
 def test_fk_grad(model_name, request, precision, show_viewer):
+    # The adjoint check stays off here: a ball joint stores a quaternion in a slice of qpos, which the check would move
+    # off its sphere, a field declaring the structure of a whole array (see ArrayStructure).
     is_tall = model_name in ("grad_cartpole", "grad_hopper")
     B = 2
     pair = make_diff_scene_pair(

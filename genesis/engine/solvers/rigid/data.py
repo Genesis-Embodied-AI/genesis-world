@@ -9,7 +9,7 @@ import quadrants as qd
 import genesis as gs
 from genesis.engine.solvers.base_solver import ERROR_CODE
 from genesis.engine.state_change import StateChange
-from genesis.utils.data import ENVS, Config, Data, DataKind, Size, field, is_opted_in
+from genesis.utils.data import ENVS, ArrayStructure, Config, Data, DataKind, Size, field, is_opted_in
 from genesis.utils.simt import ExactSums
 
 
@@ -64,7 +64,14 @@ class RigidInfo(Data, kind=DataKind.CONSTANT):
     geoms_AABB0: qd.Tensor = field((float, 3), shape=(GEOMS, 8), labels=DYNAMICS)
     # Stored reversed under the cooperative constraint kernels (see RigidData), i_d innermost, for their readers
     # striding i_d across lanes. The writers striding i_b have cooperative variants under the same flag.
-    mass_mat: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), kind=DataKind.SCRATCH, labels=DYNAMICS, grad=True)
+    mass_mat: qd.Tensor = field(
+        float,
+        shape=(DOFS, DOFS, ENVS),
+        kind=DataKind.SCRATCH,
+        labels=DYNAMICS,
+        grad=True,
+        structure=ArrayStructure.SPARSE_SYMMETRIC,
+    )
     # Stored in declared order whatever the kernels: its main reader, a serial back-substitution with lanes varying
     # i_b, would lose more from the reversed order than the tiled factor gains.
     mass_mat_L: qd.Tensor = field(float, shape=(DOFS, DOFS, ENVS), kind=DataKind.SCRATCH, labels=DYNAMICS, grad=True)
@@ -270,21 +277,23 @@ class LinksState(Data, kind=DataKind.DERIVED, shape=(LINKS, ENVS)):
     # A *_bw array keeps what the backward pass reads and the forward pass overwrites
     cinr_inertial: qd.Tensor = field((float, (3, 3)), grad=True)
     cinr_pos: qd.Tensor = field((float, 3), grad=True)
-    cinr_quat: qd.Tensor = field((float, 4), grad=True)
+    cinr_quat: qd.Tensor = field((float, 4), grad=True, structure=ArrayStructure.UNIT_QUATERNION)
     cinr_mass: qd.Tensor = field(float, grad=True)
     crb_inertial: qd.Tensor = field((float, (3, 3)), grad=True, labels=DYNAMICS)
     crb_pos: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
-    crb_quat: qd.Tensor = field((float, 4), grad=True, labels=DYNAMICS)
+    crb_quat: qd.Tensor = field((float, 4), grad=True, labels=DYNAMICS, structure=ArrayStructure.UNIT_QUATERNION)
     crb_mass: qd.Tensor = field(float, grad=True, labels=DYNAMICS)
     cdd_vel: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     cdd_ang: qd.Tensor = field((float, 3), grad=True, labels=DYNAMICS)
     pos: qd.Tensor = field((float, 3), grad=True)
-    quat: qd.Tensor = field((float, 4), grad=True)
+    quat: qd.Tensor = field((float, 4), grad=True, structure=ArrayStructure.UNIT_QUATERNION)
     pos_bw: qd.Tensor = field((float, 3), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
-    quat_bw: qd.Tensor = field((float, 4), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True)
+    quat_bw: qd.Tensor = field(
+        (float, 4), shape=(LINKS, LINK_BW_SLOTS, ENVS), grad=True, structure=ArrayStructure.UNIT_QUATERNION
+    )
     inertial_pos: qd.Tensor = field((float, 3), grad=True)
     inertial_pos_bw: qd.Tensor = field((float, 3), grad=True)
-    inertial_quat: qd.Tensor = field((float, 4), grad=True)
+    inertial_quat: qd.Tensor = field((float, 4), grad=True, structure=ArrayStructure.UNIT_QUATERNION)
     cd_ang: qd.Tensor = field((float, 3), grad=True)
     cd_vel: qd.Tensor = field((float, 3), grad=True)
     # Whether a contact or a connect or weld equality row involves the link this step, written by the constraint
@@ -378,7 +387,7 @@ class GeomsState(Data, kind=DataKind.DERIVED, shape=(GEOMS, ENVS)):
     """The pose, bounding box and hibernation flag of each collision geom of the rigid solver in each environment."""
 
     pos: qd.Tensor = field((float, 3), grad=True)
-    quat: qd.Tensor = field((float, 4), grad=True)
+    quat: qd.Tensor = field((float, 4), grad=True, structure=ArrayStructure.UNIT_QUATERNION)
     aabb_min: qd.Tensor = field((float, 3))
     aabb_max: qd.Tensor = field((float, 3))
     is_verts_updated: qd.Tensor = field(bool)
@@ -446,7 +455,9 @@ class FixedRootsState(Data, kind=DataKind.STATE, shape=(FIXED_ROOTS, ENVS)):
     """The pose of each fixed root link in each environment, which forward kinematics copies into its link."""
 
     pos: qd.Tensor = field((float, 3), grad=True, change=StateChange.GEOMETRY)
-    quat: qd.Tensor = field((float, 4), grad=True, change=StateChange.GEOMETRY)
+    quat: qd.Tensor = field(
+        (float, 4), grad=True, change=StateChange.GEOMETRY, structure=ArrayStructure.UNIT_QUATERNION
+    )
 
 
 class EntitiesState(Data, kind=DataKind.STATE, shape=(ENTITIES, ENVS)):

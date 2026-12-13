@@ -35,6 +35,7 @@ from genesis.options.surfaces import Surface
 from genesis.utils.cache import OwnedCache
 from genesis.utils.data import (
     ENVS,
+    ArrayStructure,
     Config,
     ConfigItem,
     Data,
@@ -141,7 +142,7 @@ class MPMGrid(Data, kind=DataKind.SCRATCH, shape=(GRID_X, GRID_Y, GRID_Z, ENVS))
     With gradient, the grid is zeroed whole with its adjoint at the start of every substep instead.
     """
 
-    mass: qd.Tensor = field(float, grad=True)
+    mass: qd.Tensor = field(float, grad=True, structure=ArrayStructure.NONNEGATIVE)
     momentum: qd.Tensor = field((float, 3), grad=True)
     vel_out: qd.Tensor = field((float, 3), grad=True)
     is_dirty: qd.Tensor = field(int, shape=(GRID_X, GRID_Y, GRID_Z), labels=SPARSE_GRID_RESET)

@@ -11,7 +11,7 @@ import typing
 import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
-from enum import IntEnum, StrEnum
+from enum import Enum, IntEnum, StrEnum, auto
 from typing import Annotated, Any, ClassVar, NamedTuple, dataclass_transform
 
 import numpy as np
@@ -250,6 +250,21 @@ class FieldRef:
 _SPEC = "spec"
 
 
+class ArrayStructure(Enum):
+    """
+    The structure of the values of an array carrying gradients, which the adjoint check of a differentiable scene keeps
+    its perturbations within (see 'check_adjoints' in genesis/grad/bridge.py).
+    """
+
+    UNIT_QUATERNION = auto()
+    """Unit quaternions, each moved along its sphere."""
+    SPARSE_SYMMETRIC = auto()
+    """Matrices symmetric in the first two dimensions of the array, zero where they couple nothing, moved symmetrically
+    where they are nonzero alone."""
+    NONNEGATIVE = auto()
+    """Non-negative values, zero where nothing occupies their item, moved where they are positive alone."""
+
+
 class _FieldSpec(NamedTuple):
     dtype: Any = None
     shape: tuple | None = None
@@ -261,6 +276,7 @@ class _FieldSpec(NamedTuple):
     oversize_hint: str = ""
     change: IntEnum | None = None
     invalidated_by: tuple[IntEnum, ...] | None = None
+    structure: ArrayStructure | None = None
 
 
 def field(
@@ -275,6 +291,7 @@ def field(
     oversize_hint: str = "",
     change: IntEnum | None = None,
     invalidated_by: tuple[IntEnum, ...] | None = None,
+    structure: ArrayStructure | None = None,
 ):
     """
     Declare a field of a struct (see Data).
@@ -312,9 +329,13 @@ def field(
         The categories of change whose writes end the freshness of the array, such as `(StateChange.GEOMETRY,
         StateChange.MODEL)` for contact points, a copy of it returning None once it is not fresh (see
         'ChangeLog.is_fresh'). None for every category. Defaults to None.
+    structure : ArrayStructure | None, optional
+        The structure of the values of an array carrying gradients, such as unit quaternions. Defaults to None.
     """
     labels = labels if isinstance(labels, tuple) else (labels,)
-    spec = _FieldSpec(dtype, shape, kind, labels, grad, ndarray, opt_in, oversize_hint, change, invalidated_by)
+    spec = _FieldSpec(
+        dtype, shape, kind, labels, grad, ndarray, opt_in, oversize_hint, change, invalidated_by, structure
+    )
     return dataclasses.field(metadata={_SPEC: spec})
 
 
@@ -964,10 +985,13 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
             gs.raise_exception(f"'{attr}' holds a {type(value).__name__} where an array, a struct or a scalar stands.")
 
 
-def iter_state_arrays(struct) -> Iterator[tuple[tuple[str, ...], qd.Tensor | qd.Field | qd.Ndarray]]:
+def iter_state_arrays(
+    struct,
+) -> Iterator[tuple[tuple[str, ...], qd.Tensor | qd.Field | qd.Ndarray, ArrayStructure | None]]:
     """Yield the quadrants arrays of a struct a step may write, those of no kind INFO or CONSTANT, with their paths.
 
-    A path is the fields reaching the array from the struct. Kinds resolve as in 'iter_data'.
+    A path is the fields reaching the array from the struct, and the structure is the one its field declares (see
+    'field'). Kinds resolve as in 'iter_data'.
     """
     # The structs being walked, each with its path, the kind its arrays inherit and its fields left in declaration order
     pending = [(struct, (), None, iter(dataclasses.fields(struct)))]
@@ -978,13 +1002,13 @@ def iter_state_arrays(struct) -> Iterator[tuple[tuple[str, ...], qd.Tensor | qd.
             pending.pop()
             continue
         value = getattr(holder, field.name)
-        field_kind = field.metadata.get(_SPEC, _FieldSpec()).kind
-        field_kind = kind if field_kind is None else field_kind
+        spec = field.metadata.get(_SPEC, _FieldSpec())
+        field_kind = kind if spec.kind is None else spec.kind
         if isinstance(value, (qd.Tensor, qd.Field, qd.Ndarray)):
             if field_kind is None:
                 field_kind = type(holder).kind
             if field_kind not in (DataKind.INFO, DataKind.CONSTANT):
-                yield (*path, field.name), value
+                yield (*path, field.name), value, spec.structure
         elif dataclasses.is_dataclass(value):
             pending.append((value, (*path, field.name), field_kind, iter(dataclasses.fields(value))))
 

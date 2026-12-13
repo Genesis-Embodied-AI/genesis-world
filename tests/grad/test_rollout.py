@@ -14,6 +14,7 @@ from .utils import make_diff_scene_pair
 @pytest.mark.parametrize(
     "model_name", ["grad_free", "grad_revolute", pytest.param("grad_free_with_revolute", marks=pytest.mark.required)]
 )
+@pytest.mark.usefixtures("adjoint_check")
 def test_truncated_backprop(model_name, request, tol, show_viewer):
     mjcf = request.getfixturevalue(model_name)
     horizon = 5

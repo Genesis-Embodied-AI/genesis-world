@@ -12,6 +12,8 @@ from ..utils.assertions import assert_allclose
 @pytest.mark.required
 @pytest.mark.debug(False)
 def test_mpm_rigid_push_grad(show_viewer):
+    # The adjoint check stays off here: the coupling of the grid with the rigid geoms is piecewise per cell, and the
+    # reverse of the singular value decomposition is approximate near repeated singular values.
     HORIZON = 8
 
     scene = gs.Scene(
@@ -109,6 +111,7 @@ def test_mpm_rigid_push_grad(show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("use_implicit_solver", [False, True])
+@pytest.mark.usefixtures("adjoint_check")
 def test_deformable_inputs_grad(use_implicit_solver, precision, show_viewer):
     # The backward pass replays each step from the state it started from, the actuation holding over the steps that give
     # none. An MPM muscle and an FEM muscle, far apart and uncoupled, each get their own inputs. The implicit solver
