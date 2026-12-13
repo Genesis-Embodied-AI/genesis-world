@@ -114,6 +114,29 @@ def test_data_accessor(n_envs, batched, tol):
                     assert len(pad_i) == capacity
                     assert_equal(pad_i[:n_contacts], trim_i[:n_contacts])
 
+    # A read of some environments returns their contacts alone, those of the others being left out, so that the
+    # environments a partial reset leaves untouched keep returning their contacts until the next step
+    if n_envs > 0:
+        for as_tensor in (False, True):
+            for to_torch in (False, True):
+                for is_padded in (False, True):
+                    contacts = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=is_padded)
+                    contacts_envs = gs_s.collider.get_contacts(
+                        as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1]
+                    )
+                    for key, value in contacts.items():
+                        assert len(contacts_envs[key]) == 2
+                        for i_b, value_env in zip((2, 1), contacts_envs[key]):
+                            assert_equal(value_env, value[i_b])
+        contacts = gs_s.collider.get_contacts(is_padded=True)
+        robot_contacts = gs_robot.get_contacts(is_padded=True)
+        scene.reset(scene.get_state(), envs_idx=[0])
+        assert gs_s.collider.get_contacts(envs_idx=[0, 1]) is None and gs_robot.get_contacts(envs_idx=0) is None
+        for key, value in gs_s.collider.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, contacts[key][1:])
+        for key, value in gs_robot.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, robot_contacts[key][1:])
+
     # Make sure that all the robots ends up in the different state
     qposs = gs_robot.get_qpos()
     for i in range(n_envs - 1):

@@ -1018,17 +1018,26 @@ class Collider:
         to_torch: bool = True,
         keep_batch_dim: bool = False,
         is_padded: bool = False,
+        envs_idx=None,
         *,
         copy: bool | None = True,
     ):
-        # The forces alone are None after a change of the velocities (see 'invalidated_by' in collider/data.py)
+        """Return the contacts the latest step or detection found, None while they are stale in an environment read.
+
+        The environments 'envs_idx' alone are read, all of them for None, in the order given along the batch dimension.
+        The contacts of the other environments may be stale. The forces alone are None after a change of the velocities
+        or a detection, until the next step.
+        """
+        if envs_idx is not None:
+            envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
+        # The forces follow the velocities as well (see 'invalidated_by' in collider/data.py)
         layout = (as_tensor, to_torch, keep_batch_dim, is_padded)
         # Writing fresh sentinel-initialized padded buffers and gathering only the live contacts moves half the memory
         # traffic of cloning cached full-capacity tensors, so skip caching and re-cloning when copy=True.
         bypass_cache = bool(copy) and is_padded and gs.use_zerocopy
         contacts_results = []
         for keys, arrays, cache in self._contacts_caches:
-            results = cache.get()
+            results = cache.get(envs_idx)
             if results is None:
                 contacts_results.append(None)
             elif bypass_cache:
@@ -1047,7 +1056,16 @@ class Collider:
                 contact_forces = {"force": None}
         contact_data = contact_points | contact_forces
         copy_value = torch.clone if to_torch else np.copy
-        if bypass_cache:
+        if envs_idx is not None:
+            # The environments are selected from the contacts of all of them, which the selection copies. The ragged
+            # layout and numpy read the indices on the host, as they already do the contact counts.
+            envs_idx_host = None if to_torch and as_tensor else tensor_to_array(envs_idx)
+            for key, value in contact_data.items():
+                if isinstance(value, (tuple, list)):
+                    contact_data[key] = type(value)([value[i_b] for i_b in envs_idx_host])
+                elif value is not None:
+                    contact_data[key] = value[envs_idx if to_torch else envs_idx_host]
+        elif bypass_cache:
             contact_data["n_contacts"] = copy_value(contact_data["n_contacts"])
         elif copy:
             # The ragged layout holds one entry per environment, in a tuple or in a list as the split returns it
