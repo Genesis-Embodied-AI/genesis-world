@@ -528,7 +528,7 @@ def func_gjk(
             collider_config,
             shrink_sphere,
         )
-        func_write_md_vertex(n_verts, i_wk, vert, gjk_state.simplex_verts, overlap_only=overlap_only)
+        func_write_md_vertex(n_verts, i_wk, vert, gjk_state.simplex_verts, overlap_only)
 
         # Early stopping based on Frank-Wolfe duality gap. We need to find the minimum [support_vector_norm],
         # and if we denote it as [x], the problem formulation is: min_x |x|^2.
@@ -599,12 +599,7 @@ def func_gjk(
             if lambda_[i_s] > 0:
                 if n_verts != i_s:
                     func_copy_md_vertex(
-                        n_verts,
-                        i_s,
-                        i_wk,
-                        gjk_state.simplex_verts,
-                        gjk_state.simplex_verts,
-                        overlap_only=overlap_only,
+                        n_verts, i_s, i_wk, gjk_state.simplex_verts, gjk_state.simplex_verts, overlap_only
                     )
                 lambda_[n_verts] = lambda_[i_s]
                 n_verts += 1
@@ -1338,12 +1333,7 @@ def func_is_candidate_vertex_valid(
 
 
 @qd.func
-def func_is_candidate_vertex_duplicate(
-    i_va: int,
-    i_vb: int,
-    n_verts: int,
-    simplex: qd.template(),
-):
+def func_is_candidate_vertex_duplicate(i_va: int, i_vb: int, n_verts: int, simplex: qd.template()):
     """
     Check if the incoming simplex vertex is already in the simplex.
     """

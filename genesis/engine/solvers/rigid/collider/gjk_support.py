@@ -197,11 +197,7 @@ def func_support(
 
 @qd.func
 def func_write_md_vertex(
-    i_dst: int,
-    i_wk: int,
-    vert: qd.template(),
-    dst: MDVertex,
-    overlap_only: qd.template() = False,
+    i_dst: int, i_wk: int, vert: qd.template(), dst: MDVertex, overlap_only: qd.template() = False
 ):
     dst.mink[i_dst, i_wk] = vert.mink
     if qd.static(not overlap_only):
@@ -215,12 +211,7 @@ def func_write_md_vertex(
 
 @qd.func
 def func_copy_md_vertex(
-    i_dst: int,
-    i_src: int,
-    i_wk: int,
-    dst: MDVertex,
-    src: MDVertex,
-    overlap_only: qd.template() = False,
+    i_dst: int, i_src: int, i_wk: int, dst: MDVertex, src: MDVertex, overlap_only: qd.template() = False
 ):
     dst.mink[i_dst, i_wk] = src.mink[i_src, i_wk]
     if qd.static(not overlap_only):
