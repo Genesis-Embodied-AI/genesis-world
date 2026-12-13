@@ -883,15 +883,14 @@ def func_differentiable_plane_contact(
         contact_pos = v_world - 0.5 * penetration * normal
 
     [i_ga] is the plane geom and [i_gb] the convex geom. [core_local] (box vertex / sphere center / capsule nearest
-    endpoint, in the convex geom's local frame) is the pose-independent witness stored by
-    func_fill_diff_contact_input_plane; [radius] and the plane direction come from the geoms info. Gradients flow to
-    both geom poses through the geoms state pos / quat. For a sphere, [core_local] is the local origin, so the
-    orientation gradient is zero, matching the rotation-invariant forward contact.
+    endpoint, in the convex geom's local frame) is the pose-independent witness stored by func_convex_convex_contact or
+    func_plane_box_contact. [radius] and the plane direction come from the geoms info. Gradients flow to both geom poses
+    through the geoms state pos / quat. For a sphere, [core_local] is the local origin, so the orientation gradient is
+    zero, matching the rotation-invariant forward contact.
 
     A contact whose penetration the detection clamped to zero keeps it, with zero derivative. A contact that the
     multi-contact search moved past the edge of the patch to where its depth vanishes comes out at the point of geom B
-    it moved from, with the negative depth there, from which the caller moves it again (see
-    kernel_narrowphase_diff_convex_vs_convex).
+    it moved from with the negative depth there, and kernel_narrowphase_diff_convex_vs_convex moves it again.
     """
     pos_a = dyn_state.geoms.pos[i_ga, i_b]
     pos_b = dyn_state.geoms.pos[i_gb, i_b]

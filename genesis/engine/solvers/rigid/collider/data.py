@@ -97,9 +97,6 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     is_valid: qd.Tensor = field(int)
     # Penetration depth weighting the contact, the input the gradients flow to
     penetration_ref: qd.Tensor = field(float, grad=True)
-    # Plane-convex contacts only: whether the multi-contact search moved the contact towards contact 0 of its pair (see
-    # func_recompute_perturbed_contact), set by the narrow phase and cleared by func_fill_diff_contact_input_plane
-    is_moved_to_patch_edge: qd.Tensor = field(bool)
 
 
 class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):

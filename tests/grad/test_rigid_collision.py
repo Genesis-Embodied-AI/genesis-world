@@ -9,7 +9,7 @@ from genesis.utils import set_random_seed
 from genesis.utils.geom import R_to_quat
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize(
@@ -412,6 +412,22 @@ def test_contact_detection_jacobian():
             radius=0.1,
         ),
     )
+    # A box and a capsule pressed flat into the plane so every multi-contact point keeps positive depth
+    box3 = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.3, 0.3, 0.3),
+            pos=(14.0, 0.0, -4.86),
+            euler=(0.2, 0.1, 10.0),
+        ),
+    )
+    capsule7 = scene.add_entity(
+        gs.morphs.Capsule(
+            pos=(16.0, 0.0, -4.902),
+            euler=(0.0, 89.8, 0.0),
+            height=0.4,
+            radius=0.1,
+        ),
+    )
     # A larger sphere deeply overlapping a capsule's round cap so the contact midpoint projects inside the axis segment
     capsule6 = scene.add_entity(
         gs.morphs.Capsule(
@@ -445,6 +461,8 @@ def test_contact_detection_jacobian():
         capsule4,
         plane,
         capsule5,
+        box3,
+        capsule7,
         capsule6,
         sphere4,
     )
@@ -461,20 +479,28 @@ def test_contact_detection_jacobian():
         (capsule1, capsule2, 1),
         (capsule3, capsule4, 2),
         (plane, capsule5, 2),
+        (plane, box3, 4),
+        (plane, capsule7, 2),
         (capsule6, sphere4, 1),
     ):
         assert geoms_pair.count(frozenset((entity_a.geoms[0].idx, entity_b.geoms[0].idx))) >= n_contacts_min
 
-    # A contact that multi-contact slides to zero depth weighs nothing in the first loss, so that the second one checks
-    # its position
-    def contacts_losses(normal, position, penetration):
-        return ((normal * position).sum(dim=-1) * penetration).sum(), 0.5 * position.square().sum()
+    # Verify the moved-to-patch-edge contact on capsule5 has zero depth alongside a penetrating one, while box3 and
+    # capsule7 keep strictly positive depth on every contact
+    for entity_b, has_zero_depth in ((capsule5, True), (box3, False), (capsule7, False)):
+        pair_key = frozenset((plane.geoms[0].idx, entity_b.geoms[0].idx))
+        pair_penetrations = contacts["penetration"][0, [i_c for i_c, pair in enumerate(geoms_pair) if pair == pair_key]]
+        if has_zero_depth:
+            assert_equal(pair_penetrations.min(), 0.0)
+            assert pair_penetrations.max() > 0.0
+        else:
+            assert pair_penetrations.min() > 0.0
 
     # fp64 is required: in fp32 the finite differences of the contacts stay off by more than 1e-2 at every step size,
     # rounding dominating the small steps and contact changes the large ones
     trials = 100
 
-    def directional_error(x_grad, x_type, i_loss, fd_eps):
+    def directional_error(x_grad, x_type, is_position_loss, fd_eps):
         error_rel = 0.0
         for _ in range(trials):
             rand_dx = torch.nn.functional.normalize(torch.randn_like(x_grad), dim=-1)
@@ -487,13 +513,21 @@ def test_contact_detection_jacobian():
                     entity.set_quat(entities_init_quat[i_e] + offset if x_type == "quat" else entities_init_quat[i_e])
                 scene.rigid_solver.detect_collision()
                 c = collider.get_contacts(as_tensor=True, to_torch=True, keep_batch_dim=True)
-                losses.append(contacts_losses(c["normal"], c["position"], c["penetration"])[i_loss])
+                losses.append(
+                    0.5 * c["position"].square().sum() + (c["normal"] * c["position"]).sum()
+                    if is_position_loss
+                    else ((c["normal"] * c["position"]).sum(dim=-1) * c["penetration"]).sum()
+                )
             dL_fd = (losses[0] - losses[1]) / (2 * fd_eps)
             error_rel += (dL - dL_fd).abs() / max(dL.abs(), dL_fd.abs(), gs.EPS)
         return error_rel / trials
 
-    # A contact slid to zero depth moves fast along the edge of the patch as the poses move, which takes a smaller step
-    for i_loss, (fd_eps, pos_atol, quat_atol) in enumerate(((1e-5, 2e-7, 5e-10), (1e-6, 1e-8, 5e-7))):
+    # A contact slid to zero depth weighs nothing in the penetration-weighted loss and moves fast along the edge of the
+    # patch as the poses move, so a second unweighted loss checks its position and normal with a smaller step
+    for is_position_loss, fd_eps, pos_atol, quat_atol in (
+        (False, 1e-5, 2e-7, 5e-10),
+        (True, 1e-6, 1e-8, 5e-7),
+    ):
         for entity, init_pos, init_quat in zip(entities, entities_init_pos, entities_init_quat):
             entity.set_pos(init_pos)
             entity.set_quat(init_quat)
@@ -502,7 +536,11 @@ def test_contact_detection_jacobian():
         normal = contacts["normal"].requires_grad_()
         position = contacts["position"].requires_grad_()
         penetration = contacts["penetration"].requires_grad_()
-        loss = contacts_losses(normal, position, penetration)[i_loss]
+        loss = (
+            0.5 * position.square().sum() + (normal * position).sum()
+            if is_position_loss
+            else ((normal * position).sum(dim=-1) * penetration).sum()
+        )
         normal_grad, position_grad, penetration_grad = torch.autograd.grad(
             loss, (normal, position, penetration), materialize_grads=True
         )
@@ -517,8 +555,8 @@ def test_contact_detection_jacobian():
         geoms_quat = qd_to_torch(scene.rigid_solver.dyn_state.geoms.quat)
         geoms_quat_grad = geoms_quat_grad - (geoms_quat_grad * geoms_quat).sum(dim=-1, keepdim=True) * geoms_quat
 
-        assert_allclose(directional_error(geoms_pos_grad, "pos", i_loss, fd_eps), 0.0, atol=pos_atol)
-        assert_allclose(directional_error(geoms_quat_grad, "quat", i_loss, fd_eps), 0.0, atol=quat_atol)
+        assert_allclose(directional_error(geoms_pos_grad, "pos", is_position_loss, fd_eps), 0.0, atol=pos_atol)
+        assert_allclose(directional_error(geoms_quat_grad, "quat", is_position_loss, fd_eps), 0.0, atol=quat_atol)
 
     # Coincident sphere centers and coincident parallel capsule segments: the forward falls back to an arbitrary
     # contact direction, and the backward must stay finite without dividing by zero distance.
@@ -535,7 +573,7 @@ def test_contact_detection_jacobian():
     normal = contacts["normal"].requires_grad_()
     position = contacts["position"].requires_grad_()
     penetration = contacts["penetration"].requires_grad_()
-    loss = contacts_losses(normal, position, penetration)[0]
+    loss = ((normal * position).sum(dim=-1) * penetration).sum()
     normal_grad, position_grad, penetration_grad = torch.autograd.grad(loss, (normal, position, penetration))
     collider.backward(position_grad, normal_grad, penetration_grad)
     assert torch.isfinite(qd_to_torch(scene.rigid_solver.dyn_state.geoms.pos.grad)).all()
