@@ -208,6 +208,7 @@ def kernel_masked_collider_reset(
             contact_cache_depth_bound[i_pair, i_b] = 0.0
 
 
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_get_links_net_contact_force(
     tensor: qd.types.ndarray(), collider_state: ColliderState, rigid_config: qd.template()

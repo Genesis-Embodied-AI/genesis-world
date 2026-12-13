@@ -1028,6 +1028,7 @@ class Collider:
         The contacts of the other environments may be stale. The forces alone are None after a change of the velocities
         or a detection, until the next step.
         """
+        raw_envs_idx = envs_idx
         if envs_idx is not None:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
         # The forces follow the velocities as well (see 'invalidated_by' in collider/data.py)
@@ -1037,6 +1038,7 @@ class Collider:
         # reads. Partial reads already copy when selecting envs_idx and benefit from caching across queries.
         bypass_cache = bool(copy) and is_padded and gs.use_zerocopy and envs_idx is None
         contacts_results = []
+        points_cache_results = None
         for keys, arrays, cache in self._contacts_caches:
             results = cache.get(envs_idx)
             if results is None:
@@ -1044,6 +1046,8 @@ class Collider:
             elif bypass_cache:
                 contacts_results.append(self._get_contacts_fields(arrays, keys, *layout))
             else:
+                if keys is _CONTACT_POINT_KEYS:
+                    points_cache_results = results
                 if layout not in results:
                     results[layout] = self._get_contacts_fields(arrays, keys, *layout)
                 contacts_results.append(results[layout])
@@ -1064,9 +1068,24 @@ class Collider:
             envs_idx_host = None if to_torch and as_tensor else tensor_to_array(envs_idx)
             n_contacts_sel_max = None
             if as_tensor and not is_padded:
-                with no_read_guard():
-                    n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-                n_contacts_sel_max = int(n_contacts_all[envs_idx].max().item()) if len(envs_idx) > 0 else 0
+                if len(envs_idx) == 0:
+                    n_contacts_sel_max = 0
+                elif not (isinstance(raw_envs_idx, torch.Tensor) and raw_envs_idx.device.type != "cpu"):
+                    # Reuse cached host-side counts so repeated trimmed partial reads avoid a device->host sync.
+                    if "n_contacts_host" not in points_cache_results:
+                        with no_read_guard():
+                            points_cache_results["n_contacts_host"] = qd_to_numpy(self.collider_state.n_contacts)
+                    if isinstance(raw_envs_idx, torch.Tensor):
+                        idx_host = raw_envs_idx.numpy()
+                    elif isinstance(raw_envs_idx, tuple):
+                        idx_host = list(raw_envs_idx)
+                    else:
+                        idx_host = raw_envs_idx
+                    n_contacts_sel_max = int(np.max(points_cache_results["n_contacts_host"][idx_host]))
+                else:
+                    with no_read_guard():
+                        n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
+                    n_contacts_sel_max = int(n_contacts_all[envs_idx].max().item())
             for key, value in contact_data.items():
                 if isinstance(value, (tuple, list)):
                     if copy:
