@@ -402,10 +402,8 @@ class ConstraintSolver:
         n_envs = len(n_eqs)
         n_eqs_max = max(n_eqs)
 
-        if as_tensor:
-            out_size = n_envs * n_eqs_max
-        else:
-            *n_eqs_starts, out_size = np.cumsum(n_eqs)
+        # The equalities of each env fill a slice of the outputs, padded to the largest count for a tensor
+        *n_eqs_starts, out_size = np.cumsum((n_eqs_max,) * n_envs if as_tensor else n_eqs)
 
         if to_torch:
             equalities_type_obj = torch.full((out_size, 3), -1, dtype=gs.tc_int, device=gs.device)
@@ -415,21 +413,21 @@ class ConstraintSolver:
             equalities_force = np.zeros((out_size, 6), dtype=gs.np_float)
 
         if n_eqs_max > 0:
+            envs_eq_out_start = torch.tensor((0, *n_eqs_starts), dtype=gs.tc_int, device=gs.device)
             kernel_get_equality_constraints(
+                envs_eq_out_start,
                 equalities_type_obj,
                 equalities_force,
                 self.constraint_state,
                 self._solver.dyn_info,
                 self._solver.rigid_info,
                 self._solver.rigid_config,
-                as_tensor,
             )
 
         if as_tensor:
             equalities_type_obj = equalities_type_obj.reshape((n_envs, n_eqs_max, 3))
             eq_type, obj_a, obj_b = (equalities_type_obj[..., i] for i in range(3))
             efc_force = equalities_force.reshape((n_envs, n_eqs_max, 6))
-            values = (eq_type, obj_a, obj_b, equalities_force)
         else:
             if to_torch:
                 envs_equalities_type_obj = torch.split(equalities_type_obj, n_eqs)
@@ -565,36 +563,18 @@ class ConstraintSolver:
 
 @qd.kernel(fastcache=True)
 def kernel_get_equality_constraints(
+    envs_eq_out_start: qd.types.ndarray(),
     equalities_type_obj: qd.types.ndarray(),
     equalities_force: qd.types.ndarray(),
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
-    is_padded: qd.template(),
 ):
-    B = dyn_info.equalities.n_dynamic_constraints.shape[0]
-    n_equalities_max = gs.qd_int(0)
-
-    # this is a reduction operation (global max), we have to serialize it
-    # TODO: a good unittest and a better implementation from Quadrants for this kind of reduction
-    qd.loop_config(serialize=True)
-    for i_b in range(B):
-        n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
-        if n_equalities > n_equalities_max:
-            n_equalities_max = n_equalities
-
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
-    for i_b in range(B):
+    for i_b in range(envs_eq_out_start.shape[0]):
+        i_eq_out_start = envs_eq_out_start[i_b]
         i_row_start = gs.qd_int(0)
-        i_eq_out_start = gs.qd_int(0)
-        if qd.static(is_padded):
-            i_eq_out_start = i_b * n_equalities_max
-        else:
-            for j_b in range(i_b):
-                n_equalities_j = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[j_b]
-                i_eq_out_start = i_eq_out_start + n_equalities_j
-
         n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
         for i_eq in range(n_equalities):
             i_eq_out = i_eq_out_start + i_eq
