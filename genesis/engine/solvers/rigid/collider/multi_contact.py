@@ -46,8 +46,8 @@ def func_multi_contact(
     """
     # Get vertices of the nearest face from EPA
     face_verts = gjk_state.polytope_faces.verts_idx[i_f, i_wk]
-    i_va = qd.Vector.zero(qd.i32, 3)
-    i_vb = qd.Vector.zero(qd.i32, 3)
+    i_va = qd.Vector.zero(gs.qd_int, 3)
+    i_vb = qd.Vector.zero(gs.qd_int, 3)
     v_a = qd.Matrix.zero(gs.qd_float, 3, 3)
     v_b = qd.Matrix.zero(gs.qd_float, 3, 3)
     for i in qd.static(range(3)):

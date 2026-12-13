@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.data import DynInfo
 from . import support_field
-from .data import ColliderState, GJKInfo, GJKState
+from .data import ColliderState, GJKInfo, GJKState, MDVertex
 from .support_field import SupportFieldInfo
 
 
@@ -184,6 +184,49 @@ def func_support(
             i_vb = i_v
             v_b_local = v_local
 
-    mink = v_a - v_b
+    return qd.Struct(
+        pos_a=v_a,
+        pos_b=v_b,
+        local_pos_a=v_a_local,
+        local_pos_b=v_b_local,
+        vert_a_idx=i_va,
+        vert_b_idx=i_vb,
+        mink=v_a - v_b,
+    )
 
-    return v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink
+
+@qd.func
+def func_write_md_vertex(
+    i_dst: int,
+    i_wk: int,
+    vert: qd.template(),
+    dst: MDVertex,
+    overlap_only: qd.template() = False,
+):
+    dst.mink[i_dst, i_wk] = vert.mink
+    if qd.static(not overlap_only):
+        dst.pos_a[i_dst, i_wk] = vert.pos_a
+        dst.pos_b[i_dst, i_wk] = vert.pos_b
+        dst.local_pos_a[i_dst, i_wk] = vert.local_pos_a
+        dst.local_pos_b[i_dst, i_wk] = vert.local_pos_b
+        dst.vert_a_idx[i_dst, i_wk] = vert.vert_a_idx
+        dst.vert_b_idx[i_dst, i_wk] = vert.vert_b_idx
+
+
+@qd.func
+def func_copy_md_vertex(
+    i_dst: int,
+    i_src: int,
+    i_wk: int,
+    dst: MDVertex,
+    src: MDVertex,
+    overlap_only: qd.template() = False,
+):
+    dst.mink[i_dst, i_wk] = src.mink[i_src, i_wk]
+    if qd.static(not overlap_only):
+        dst.pos_a[i_dst, i_wk] = src.pos_a[i_src, i_wk]
+        dst.pos_b[i_dst, i_wk] = src.pos_b[i_src, i_wk]
+        dst.local_pos_a[i_dst, i_wk] = src.local_pos_a[i_src, i_wk]
+        dst.local_pos_b[i_dst, i_wk] = src.local_pos_b[i_src, i_wk]
+        dst.vert_a_idx[i_dst, i_wk] = src.vert_a_idx[i_src, i_wk]
+        dst.vert_b_idx[i_dst, i_wk] = src.vert_b_idx[i_src, i_wk]

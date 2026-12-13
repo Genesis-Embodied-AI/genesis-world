@@ -649,7 +649,7 @@ def func_add_diff_contact_input(
         normal = normal.normalized()
 
     # Compute the support point along the face normal.
-    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink = GJK.func_support(
+    vert = GJK.func_support(
         i_ga,
         i_gb,
         i_wk,
@@ -674,8 +674,8 @@ def func_add_diff_contact_input(
     gjk_state.diff_contact_input.v1_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v1, i_wk]
     gjk_state.diff_contact_input.v2_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v2, i_wk]
     gjk_state.diff_contact_input.v3_b_local[i_c, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v3, i_wk]
-    gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = v_a_local
-    gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = v_b_local
+    gjk_state.diff_contact_input.support_a_local[i_c, i_wk] = vert.local_pos_a
+    gjk_state.diff_contact_input.support_b_local[i_c, i_wk] = vert.local_pos_b
     gjk_state.diff_contact_input.is_valid[i_c, i_wk] = not (is_face_degenerate or is_origin_outside_face)
     gjk_state.n_diff_contact_inputs[i_wk] += 1
 

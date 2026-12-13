@@ -258,40 +258,39 @@ def func_geom_support(
 
 @qd.func
 def func_mpr_find_pos(
-    lambda_1: float,
-    lambda_2: float,
-    lambda_3: float,
+    lambda_: qd.types.vector(3),
     simplex: qd.template(),
     mpr_info: MPRInfo,
     rigid_config: qd.template(),
 ):
     lambda_0 = gs.qd_float(0.0)
-    lambda_sum = lambda_1 + lambda_2 + lambda_3
-    lambda_abs = qd.abs(lambda_1) + qd.abs(lambda_2) + qd.abs(lambda_3)
+    lambda_sum = lambda_.sum()
+    lambda_abs = qd.abs(lambda_).sum()
 
     # Only look into the direction of the portal for consistency with penetration depth computation
     if qd.static(rigid_config.enable_mujoco_compatibility):
-        t0 = simplex.v1.cross(simplex.v2).dot(simplex.v3)
-        t1 = -simplex.v2.cross(simplex.v3).dot(simplex.v0)
-        t2 = -simplex.v1.cross(simplex.v0).dot(simplex.v3)
-        t3 = simplex.v2.cross(simplex.v1).dot(simplex.v0)
-        t_sum = t0 + t1 + t2 + t3
-        t_abs = qd.abs(t0) + qd.abs(t1) + qd.abs(t2) + qd.abs(t3)
+        t = gs.qd_vec4(
+            simplex.v1.cross(simplex.v2).dot(simplex.v3),
+            -simplex.v2.cross(simplex.v3).dot(simplex.v0),
+            -simplex.v1.cross(simplex.v0).dot(simplex.v3),
+            simplex.v2.cross(simplex.v1).dot(simplex.v0),
+        )
+        t_sum, t_abs = t.sum(), qd.abs(t).sum()
         if t_sum > mpr_info.CCD_EPS[None] * t_abs:
-            lambda_0, lambda_1, lambda_2, lambda_3 = t0, t1, t2, t3
+            lambda_0, lambda_ = t[0], t[1:]
             lambda_sum, lambda_abs = t_sum, t_abs
 
     # A portal spanning no volume along its own direction leaves every weight at zero, and the position is a ratio of
     # them: weighting the three portal vertices equally puts the contact at their centroid, which lies on the portal
     # and keeps the ratio finite.
     if lambda_sum <= mpr_info.CCD_EPS[None] * lambda_abs:
-        lambda_0, lambda_1, lambda_2, lambda_3, lambda_sum = 0.0, 1.0, 1.0, 1.0, 3.0
+        lambda_0, lambda_, lambda_sum = 0.0, gs.qd_vec3(1.0, 1.0, 1.0), 3.0
 
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         # The origin projecting outside the portal triangle leaves a negative weight, which extrapolates both witnesses
         # past the support points of their own geom, out of both geoms. The point of the triangle closest to the origin
         # lies on one of its edges, where the weights of its two ends place each witness on a segment of its own geom.
-        if lambda_1 < 0.0 or lambda_2 < 0.0 or lambda_3 < 0.0:
+        if (lambda_ < 0.0).any():
             dist_sq_min = gs.qd_float(-1.0)
             for i_edge in qd.static(range(3)):
                 e_v1 = simplex.v1 if qd.static(i_edge == 0) else (simplex.v2 if qd.static(i_edge == 1) else simplex.v3)
@@ -304,13 +303,15 @@ def func_mpr_find_pos(
                 dist_sq = (e_v1 + t * edge).norm_sqr()
                 if dist_sq_min < 0.0 or dist_sq < dist_sq_min:
                     dist_sq_min = dist_sq
-                    lambda_1 = (1.0 - t) if qd.static(i_edge == 0) else (t if qd.static(i_edge == 2) else 0.0)
-                    lambda_2 = t if qd.static(i_edge == 0) else ((1.0 - t) if qd.static(i_edge == 1) else 0.0)
-                    lambda_3 = t if qd.static(i_edge == 1) else ((1.0 - t) if qd.static(i_edge == 2) else 0.0)
+                    lambda_ = gs.qd_vec3(
+                        (1.0 - t) if qd.static(i_edge == 0) else (t if qd.static(i_edge == 2) else 0.0),
+                        t if qd.static(i_edge == 0) else ((1.0 - t) if qd.static(i_edge == 1) else 0.0),
+                        t if qd.static(i_edge == 1) else ((1.0 - t) if qd.static(i_edge == 2) else 0.0),
+                    )
             lambda_0, lambda_sum = 0.0, 1.0
 
-    witness_a = lambda_0 * simplex.va0 + lambda_1 * simplex.va1 + lambda_2 * simplex.va2 + lambda_3 * simplex.va3
-    witness_b = lambda_0 * simplex.vb0 + lambda_1 * simplex.vb1 + lambda_2 * simplex.vb2 + lambda_3 * simplex.vb3
+    witness_a = lambda_0 * simplex.va0 + lambda_[0] * simplex.va1 + lambda_[1] * simplex.va2 + lambda_[2] * simplex.va3
+    witness_b = lambda_0 * simplex.vb0 + lambda_[0] * simplex.vb1 + lambda_[1] * simplex.vb2 + lambda_[2] * simplex.vb3
 
     return (0.5 / lambda_sum) * (witness_a + witness_b)
 
@@ -648,21 +649,20 @@ def func_mpr_contact_from_centers(
                     penetration = direction.dot(simplex.v1)
                     normal = -direction
 
-                # Classify what the depth is worth by where the origin projects onto the portal triangle. lambda_1..3
-                # are the (unnormalized) barycentric coordinates of that projection: all >= 0 means the origin projects
+                # Classify what the depth is worth by where the origin projects onto the portal triangle. lambda_ are
+                # the (unnormalized) barycentric coordinates of that projection: all >= 0 means the origin projects
                 # inside, so the depth is exact (Thm 4.2 -> EXACT), otherwise it is read off the plane of the triangle
                 # (-> APPROXIMATE).
-                lambda_1 = simplex.v2.cross(simplex.v3).dot(direction)
-                lambda_2 = simplex.v3.cross(simplex.v1).dot(direction)
-                lambda_3 = simplex.v1.cross(simplex.v2).dot(direction)
-                lambda_sum = lambda_1 + lambda_2 + lambda_3
-                lambda_abs = qd.abs(lambda_1) + qd.abs(lambda_2) + qd.abs(lambda_3)
-                lambda_min = qd.min(lambda_1, qd.min(lambda_2, lambda_3))
+                lambda_ = gs.qd_vec3(
+                    simplex.v2.cross(simplex.v3).dot(direction),
+                    simplex.v3.cross(simplex.v1).dot(direction),
+                    simplex.v1.cross(simplex.v2).dot(direction),
+                )
                 if not is_tolerance_reached:
                     mpr_state.portal_status[i_wk] = PORTAL_STATUS.UNCONVERGED
-                elif lambda_min >= 0.0 and lambda_sum > mpr_info.CCD_EPS[None] * lambda_abs:
-                    # A portal spanning no area leaves every coordinate at zero, which satisfies lambda_min >= 0, so it
-                    # is excluded explicitly or a portal whose depth means nothing reads as exact.
+                elif lambda_.min() >= 0.0 and lambda_.sum() > mpr_info.CCD_EPS[None] * qd.abs(lambda_).sum():
+                    # A portal spanning no area leaves every coordinate at zero, which satisfies lambda_.min() >= 0, so
+                    # it is excluded explicitly or a portal whose depth means nothing reads as exact.
                     mpr_state.portal_status[i_wk] = PORTAL_STATUS.EXACT
                 else:
                     mpr_state.portal_status[i_wk] = PORTAL_STATUS.APPROXIMATE
@@ -677,7 +677,7 @@ def func_mpr_contact_from_centers(
                 mpr_state.simplex_support.v_b[1, i_wk] = simplex.vb2
                 mpr_state.simplex_support.v_b[2, i_wk] = simplex.vb3
 
-                contact_pos = func_mpr_find_pos(lambda_1, lambda_2, lambda_3, simplex, mpr_info, rigid_config)
+                contact_pos = func_mpr_find_pos(lambda_, simplex, mpr_info, rigid_config)
                 is_col = True
                 stage = MPR_STAGE.DONE
             else:

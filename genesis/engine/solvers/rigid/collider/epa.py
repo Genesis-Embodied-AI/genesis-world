@@ -14,7 +14,7 @@ from genesis.engine.solvers.rigid.data import DynInfo, RigidInfo
 
 from .constants import EPA_POLY_INIT_RETURN_CODE, RETURN_CODE
 from .data import ColliderState, GJKInfo, GJKState
-from .gjk_support import func_support
+from .gjk_support import func_copy_md_vertex, func_support, func_write_md_vertex
 from .gjk_utils import (
     func_origin_tetra_intersection,
     func_point_triangle_intersection,
@@ -390,29 +390,13 @@ def func_delete_face_from_polytope(i_wk: int, i_f: int, i_f_map: int, gjk_state:
 
 
 @qd.func
-def func_epa_insert_vertex_to_polytope(
-    i_wk: int,
-    i_va: int,
-    i_vb: int,
-    v_a: qd.types.vector(3),
-    v_b: qd.types.vector(3),
-    v_a_local: qd.types.vector(3),
-    v_b_local: qd.types.vector(3),
-    mink: qd.types.vector(3),
-    gjk_state: GJKState,
-):
-    """
-    Copy vertex information into the polytope.
-    """
+def func_epa_insert_simplex_vertex(i_s: int, i_wk: int, gjk_state: GJKState):
+    """Copy simplex vertex i_s into the EPA polytope and return its new polytope vertex index."""
     i_v = gjk_state.polytope.n_verts[i_wk]
-    gjk_state.polytope_verts.pos_a[i_v, i_wk] = v_a
-    gjk_state.polytope_verts.pos_b[i_v, i_wk] = v_b
-    gjk_state.polytope_verts.local_pos_a[i_v, i_wk] = v_a_local
-    gjk_state.polytope_verts.local_pos_b[i_v, i_wk] = v_b_local
-    gjk_state.polytope_verts.vert_a_idx[i_v, i_wk] = i_va
-    gjk_state.polytope_verts.vert_b_idx[i_v, i_wk] = i_vb
-    gjk_state.polytope_verts.mink[i_v, i_wk] = mink
-    gjk_state.polytope_verts_support_norm_sq[i_v, i_wk] = v_a.norm_sqr() + v_b.norm_sqr()
+    func_copy_md_vertex(i_v, i_s, i_wk, gjk_state.polytope_verts, gjk_state.simplex_verts)
+    gjk_state.polytope_verts_support_norm_sq[i_v, i_wk] = (
+        gjk_state.simplex_verts.pos_a[i_s, i_wk].norm_sqr() + gjk_state.simplex_verts.pos_b[i_s, i_wk].norm_sqr()
+    )
     gjk_state.polytope.n_verts[i_wk] = i_v + 1
     return i_v
 
@@ -471,17 +455,7 @@ def func_epa_init_polytope_2d(
     # Insert the first two vertices into the polytope
     verts_idx = qd.Vector([0, 0, 0, 0, 0], dt=qd.i32)
     for i_s in range(2):
-        verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
-            i_wk,
-            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_verts.pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.mink[i_s, i_wk],
-            gjk_state,
-        )
+        verts_idx[i_s] = func_epa_insert_simplex_vertex(i_s, i_wk, gjk_state)
 
     # Find three more vertices using [d1, d2, d3] as support vectors, and insert them into the polytope
     for i_dir in range(3):
@@ -606,17 +580,7 @@ def func_epa_init_polytope_3d(
     # Save vertices in the polytope
     verts_idx = qd.Vector([0, 0, 0, 0, 0], dt=qd.i32)
     for i_s in range(3):
-        verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
-            i_wk,
-            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_verts.pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.mink[i_s, i_wk],
-            gjk_state,
-        )
+        verts_idx[i_s] = func_epa_insert_simplex_vertex(i_s, i_wk, gjk_state)
 
     # Find the fourth and fifth vertices using the normal
     # as the support vector. We form a hexahedron (6 faces)
@@ -727,17 +691,7 @@ def func_epa_init_polytope_4d(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo)
     # Insert simplex vertices into the polytope
     verts_idx = qd.Vector([0, 0, 0, 0], dt=qd.i32)
     for i_s in range(4):
-        verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
-            i_wk,
-            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_verts.pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.mink[i_s, i_wk],
-            gjk_state,
-        )
+        verts_idx[i_s] = func_epa_insert_simplex_vertex(i_s, i_wk, gjk_state)
 
     # If origin is on any face of the tetrahedron, replace the simplex with a 2-simplex (triangle)
     dist_sq_min = gjk_info.FLOAT_MAX[None]
@@ -828,7 +782,7 @@ def func_epa_support(
     if dir_norm > gjk_info.FLOAT_MIN[None]:
         d = dir / dir_norm
 
-    v_a, v_b, v_a_local, v_b_local, i_va, i_vb, mink = func_support(
+    vert = func_support(
         i_ga,
         i_gb,
         i_wk,
@@ -848,7 +802,10 @@ def func_epa_support(
     )
 
     # Insert the support points into the polytope
-    i_v = func_epa_insert_vertex_to_polytope(i_wk, i_va, i_vb, v_a, v_b, v_a_local, v_b_local, mink, gjk_state)
+    i_v = gjk_state.polytope.n_verts[i_wk]
+    func_write_md_vertex(i_v, i_wk, vert, gjk_state.polytope_verts)
+    gjk_state.polytope_verts_support_norm_sq[i_v, i_wk] = vert.pos_a.norm_sqr() + vert.pos_b.norm_sqr()
+    gjk_state.polytope.n_verts[i_wk] = i_v + 1
 
     return i_v
 
@@ -916,13 +873,7 @@ def func_replace_simplex_3(i_wk: int, i_v1: int, i_v2: int, i_v3: int, gjk_state
             i_v = i_v2
         elif i_s == 2:
             i_v = i_v3
-        gjk_state.simplex_verts.pos_a[i_s, i_wk] = gjk_state.polytope_verts.pos_a[i_v, i_wk]
-        gjk_state.simplex_verts.pos_b[i_s, i_wk] = gjk_state.polytope_verts.pos_b[i_v, i_wk]
-        gjk_state.simplex_verts.local_pos_a[i_s, i_wk] = gjk_state.polytope_verts.local_pos_a[i_v, i_wk]
-        gjk_state.simplex_verts.local_pos_b[i_s, i_wk] = gjk_state.polytope_verts.local_pos_b[i_v, i_wk]
-        gjk_state.simplex_verts.vert_a_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_a_idx[i_v, i_wk]
-        gjk_state.simplex_verts.vert_b_idx[i_s, i_wk] = gjk_state.polytope_verts.vert_b_idx[i_v, i_wk]
-        gjk_state.simplex_verts.mink[i_s, i_wk] = gjk_state.polytope_verts.mink[i_v, i_wk]
+        func_copy_md_vertex(i_s, i_v, i_wk, gjk_state.simplex_verts, gjk_state.polytope_verts)
 
     # Reset polytope
     gjk_state.polytope.n_verts[i_wk] = 0
@@ -1257,17 +1208,7 @@ def func_safe_epa_init(i_wk: int, gjk_state: GJKState, gjk_info: GJKInfo, rigid_
     # Insert simplex vertices into the polytope
     verts_idx = qd.Vector([0, 0, 0, 0], dt=qd.i32)
     for i_s in range(4):
-        verts_idx[i_s] = func_epa_insert_vertex_to_polytope(
-            i_wk,
-            gjk_state.simplex_verts.vert_a_idx[i_s, i_wk],
-            gjk_state.simplex_verts.vert_b_idx[i_s, i_wk],
-            gjk_state.simplex_verts.pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_a[i_s, i_wk],
-            gjk_state.simplex_verts.local_pos_b[i_s, i_wk],
-            gjk_state.simplex_verts.mink[i_s, i_wk],
-            gjk_state,
-        )
+        verts_idx[i_s] = func_epa_insert_simplex_vertex(i_s, i_wk, gjk_state)
 
     for i_f in range(4):
         # Vertex indices for the faces in the tetrahedron
