@@ -42,7 +42,7 @@ class ArticulatedEntityData:
     ref_dof_prev: np.ndarray
     qpos_stored: np.ndarray
     qpos_current: np.ndarray
-    qpos_new: np.ndarray
+    qpos_next: np.ndarray
     delta_theta_tilde: np.ndarray
     delta_theta_ipc: np.ndarray
 

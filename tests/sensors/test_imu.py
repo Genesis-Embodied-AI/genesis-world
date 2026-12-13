@@ -40,31 +40,27 @@ def test_sensor(free_box, show_viewer, tol, n_envs):
         ),
     )
 
-    imu = scene.add_sensor(
+    imu = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_delayed = scene.add_sensor(
+    imu_delayed = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             delay=DT * DELAY_STEPS,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_coupled = scene.add_sensor(
+    imu_coupled = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_cross_axis_coupling=0.1,
             gyro_cross_axis_coupling=0.1,
             mag_cross_axis_coupling=0.1,
             magnetic_field=MAG_FIELD,
         )
     )
-    imu_noisy = scene.add_sensor(
+    imu_noisy = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_cross_axis_coupling=0.01,
             gyro_cross_axis_coupling=(0.02, 0.03, 0.04),
             mag_cross_axis_coupling=0.01,
@@ -224,9 +220,8 @@ def test_lone_sensor_resolution_and_offset_setter(show_viewer, n_envs):
             pos=(0.0, 0.0, 0.05),
         ),
     )
-    imu = scene.add_sensor(
+    imu = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             acc_resolution=RESOLUTION,
         ),
     )

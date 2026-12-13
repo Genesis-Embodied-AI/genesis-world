@@ -71,7 +71,7 @@ class Rigid(Kinematic["RigidEntity"]):
         articulated robots, ``'two_way_soft_constraint'`` for floating-base robots, and
         ``'ipc_only'`` for non-articulated objects. Valid values:
           - 'two_way_soft_constraint': Two-way soft coupling.
-          - 'external_articulation': Joint-level coupling for articulated bodies. Joint positions will be coupled at
+          - 'external_articulation': Joint-level coupling for articulated entities. Joint positions will be coupled at
             the DOF level.
           - 'ipc_only': IPC controls entity, transforms copied to Genesis (one-way). Only supported by rigid
             non-articulated objects.

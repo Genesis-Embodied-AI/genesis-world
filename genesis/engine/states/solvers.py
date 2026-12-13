@@ -31,13 +31,15 @@ class SolverCheckpoint:
 class SimulatorCheckpoint:
     """The state a simulation stands in.
 
-    How many steps each environment has run, what every active solver reads from one step to the next, and whether each
-    one changed since it last computed the quantities deriving from its state, all under the name of its class.
+    How many steps each environment has run, what every active solver reads from one step to the next, whether each one
+    changed since it last computed the quantities deriving from its state, and whether its inputs were stale, all under
+    the name of its class.
     """
 
     steps: np.ndarray | torch.Tensor
     solvers: dict[str, SolverCheckpoint]
     solvers_is_modified: dict[str, bool]
+    solvers_is_input_stale: dict[str, bool]
 
 
 class SimState(RBC):

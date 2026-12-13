@@ -7,6 +7,7 @@ import torch
 
 import genesis as gs
 from genesis.constants import link_ref_frame
+from genesis.engine.render_context import DynamicTextureMixin
 from genesis.typing import UnitVec4FType, Vec3FType
 from genesis.utils import geom as gu
 from genesis.utils.misc import DeprecationError, broadcast_tensor, qd_to_torch
@@ -68,30 +69,30 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
     axis, and a free joint takes the world vertical axis at the origin of its link.
     """
     links_idx = np.array([link.idx for entity in entities for link in entity.links])
-    links_parent_idx = np.array([link.parent_idx for entity in entities for link in entity.links])
-    links_parent_idx = np.where(links_parent_idx == -1, -1, np.searchsorted(links_idx, links_parent_idx))
+    links_parent_global_idx = np.array([link.parent_idx for entity in entities for link in entity.links])
+    links_parent_idx = np.where(links_parent_global_idx == -1, -1, np.searchsorted(links_idx, links_parent_global_idx))
     links_n_joints = np.array([link.n_joints for entity in entities for link in entity.links])
     links_joint_start = np.cumsum(links_n_joints) - links_n_joints
     joints_type = np.array([joint.type for entity in entities for joint in entity.joints])
     joints_n_qs = np.array([joint.n_qs for entity in entities for joint in entity.joints])
     joints_q_start = np.cumsum(joints_n_qs) - joints_n_qs
     geoms_link_idx = np.searchsorted(links_idx, [geom.link.idx for entity in entities for geom in entity.geoms])
-    geoms_pos = np.array([geom.init_pos for entity in entities for geom in entity.geoms]).reshape((-1, 3))
-    geoms_quat = np.array([geom.init_quat for entity in entities for geom in entity.geoms]).reshape((-1, 4))
+    geoms_init_pos = np.array([geom.init_pos for entity in entities for geom in entity.geoms]).reshape((-1, 3))
+    geoms_init_quat = np.array([geom.init_quat for entity in entities for geom in entity.geoms]).reshape((-1, 4))
     # Homogeneous entities at their neutral configuration stand at the same poses in every environment
     n_envs_computed = 1 if qpos is None and not any([entity.desc.variants for entity in entities]) else n_envs
 
     # The parameters of every variant of every entity, then the row each environment reads from
     links_pos_table, links_quat_table, joints_pos_table, joints_axis_table, qpos0_table = [], [], [], [], []
-    links_row, joints_row, qs_row = [], [], []
+    links_table_idx, joints_table_idx, qs_table_idx = [], [], []
     for entity in entities:
         variants_links, variants_joints, variants_qpos0, envs_variant_idx = get_variants_kinematics(
             entity, n_envs=n_envs_computed
         )
         envs_variant_idx = envs_variant_idx[:, None]
-        links_row.append(len(links_pos_table) + envs_variant_idx * entity.n_links + np.arange(entity.n_links))
-        joints_row.append(len(joints_pos_table) + envs_variant_idx * entity.n_joints + np.arange(entity.n_joints))
-        qs_row.append(len(qpos0_table) + envs_variant_idx * entity.n_qs + np.arange(entity.n_qs))
+        links_table_idx.append(len(links_pos_table) + envs_variant_idx * entity.n_links + np.arange(entity.n_links))
+        joints_table_idx.append(len(joints_pos_table) + envs_variant_idx * entity.n_joints + np.arange(entity.n_joints))
+        qs_table_idx.append(len(qpos0_table) + envs_variant_idx * entity.n_qs + np.arange(entity.n_qs))
         for links, joints in zip(variants_links, variants_joints):
             links_pos_table += [l_desc.pos for l_desc in links]
             links_quat_table += [l_desc.quat for l_desc in links]
@@ -109,11 +110,11 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
                 for j_desc in joints
             ]
         qpos0_table += [q for qpos0 in variants_qpos0 for q in qpos0]
-    links_pos = np.array(links_pos_table)[np.concatenate(links_row, axis=1)]
-    links_quat = np.array(links_quat_table)[np.concatenate(links_row, axis=1)]
-    joints_pos = np.array(joints_pos_table).reshape((-1, 3))[np.concatenate(joints_row, axis=1)]
-    joints_axis = np.array(joints_axis_table).reshape((-1, 3))[np.concatenate(joints_row, axis=1)]
-    qpos0 = np.array(qpos0_table)[np.concatenate(qs_row, axis=1)]
+    links_pos = np.array(links_pos_table)[np.concatenate(links_table_idx, axis=1)]
+    links_quat = np.array(links_quat_table)[np.concatenate(links_table_idx, axis=1)]
+    joints_pos = np.array(joints_pos_table).reshape((-1, 3))[np.concatenate(joints_table_idx, axis=1)]
+    joints_axis = np.array(joints_axis_table).reshape((-1, 3))[np.concatenate(joints_table_idx, axis=1)]
+    qpos0 = np.array(qpos0_table)[np.concatenate(qs_table_idx, axis=1)]
     if qpos is None:
         qpos = qpos0
     joints_xanchor = np.empty_like(joints_pos)
@@ -122,9 +123,9 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
     links_depth = np.zeros_like(links_parent_idx)
     links_ancestor_idx = links_parent_idx.copy()
     while (links_ancestor_idx != -1).any():
-        is_ancestor = links_ancestor_idx != -1
-        links_depth += is_ancestor
-        links_ancestor_idx[is_ancestor] = links_parent_idx[links_ancestor_idx[is_ancestor]]
+        has_ancestor_mask = links_ancestor_idx != -1
+        links_depth += has_ancestor_mask
+        links_ancestor_idx[has_ancestor_mask] = links_parent_idx[links_ancestor_idx[has_ancestor_mask]]
 
     # Walk the kinematic trees one depth level at a time, the parents of a level being final once it is reached
     for depth in range(links_depth.max() + 1):
@@ -150,36 +151,39 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
             xanchor = pos + gu.transform_by_quat(joints_pos[:, joints_slot_idx], quat)
             xaxis = gu.transform_by_quat(joints_axis[:, joints_slot_idx], quat)
 
-            is_free = joints_slot_type == gs.JOINT_TYPE.FREE
-            q_free = qpos[:, joints_slot_q_start[is_free, None] + np.arange(7)]
-            pos[:, is_free] = xanchor[:, is_free] = q_free[..., :3]
-            quat[:, is_free] = q_free[..., 3:] / np.linalg.norm(q_free[..., 3:], axis=-1, keepdims=True)
-            xaxis[:, is_free] = (0.0, 0.0, 1.0)
+            free_mask = joints_slot_type == gs.JOINT_TYPE.FREE
+            q_free = qpos[:, joints_slot_q_start[free_mask, None] + np.arange(7)]
+            pos[:, free_mask] = xanchor[:, free_mask] = q_free[..., :3]
+            quat[:, free_mask] = q_free[..., 3:] / np.linalg.norm(q_free[..., 3:], axis=-1, keepdims=True)
+            xaxis[:, free_mask] = (0.0, 0.0, 1.0)
 
-            is_prismatic = joints_slot_type == gs.JOINT_TYPE.PRISMATIC
-            q_prismatic = joints_slot_q_start[is_prismatic]
-            pos[:, is_prismatic] += xaxis[:, is_prismatic] * (qpos[:, q_prismatic] - qpos0[:, q_prismatic])[..., None]
+            prismatic_mask = joints_slot_type == gs.JOINT_TYPE.PRISMATIC
+            q_prismatic_idx = joints_slot_q_start[prismatic_mask]
+            q_prismatic_delta = qpos[:, q_prismatic_idx] - qpos0[:, q_prismatic_idx]
+            pos[:, prismatic_mask] += xaxis[:, prismatic_mask] * q_prismatic_delta[..., None]
 
-            is_revolute = joints_slot_type == gs.JOINT_TYPE.REVOLUTE
-            is_spherical = joints_slot_type == gs.JOINT_TYPE.SPHERICAL
-            is_rotation = is_revolute | is_spherical
-            q_revolute = joints_slot_q_start[is_revolute]
-            angle = qpos[:, q_revolute] - qpos0[:, q_revolute]
-            qloc = np.empty((n_envs_computed, is_rotation.sum(), 4))
-            qloc[:, is_revolute[is_rotation]] = gu.axis_angle_to_quat(
-                angle, joints_axis[:, joints_slot_idx[is_revolute]]
+            revolute_mask = joints_slot_type == gs.JOINT_TYPE.REVOLUTE
+            spherical_mask = joints_slot_type == gs.JOINT_TYPE.SPHERICAL
+            rotation_mask = revolute_mask | spherical_mask
+            q_revolute_idx = joints_slot_q_start[revolute_mask]
+            angle = qpos[:, q_revolute_idx] - qpos0[:, q_revolute_idx]
+            joint_quat = np.empty((n_envs_computed, rotation_mask.sum(), 4))
+            joint_quat[:, revolute_mask[rotation_mask]] = gu.axis_angle_to_quat(
+                angle, joints_axis[:, joints_slot_idx[revolute_mask]]
             )
-            qloc[:, is_spherical[is_rotation]] = qpos[:, joints_slot_q_start[is_spherical, None] + np.arange(4)]
-            quat[:, is_rotation] = gu.transform_quat_by_quat(qloc, quat[:, is_rotation])
-            anchor = gu.transform_by_quat(joints_pos[:, joints_slot_idx[is_rotation]], quat[:, is_rotation])
-            pos[:, is_rotation] = xanchor[:, is_rotation] - anchor
+            joint_quat[:, spherical_mask[rotation_mask]] = qpos[
+                :, joints_slot_q_start[spherical_mask, None] + np.arange(4)
+            ]
+            quat[:, rotation_mask] = gu.transform_quat_by_quat(joint_quat, quat[:, rotation_mask])
+            anchor_offset = gu.transform_by_quat(joints_pos[:, joints_slot_idx[rotation_mask]], quat[:, rotation_mask])
+            pos[:, rotation_mask] = xanchor[:, rotation_mask] - anchor_offset
 
             links_pos[:, links_slot_idx], links_quat[:, links_slot_idx] = pos, quat
             joints_xanchor[:, joints_slot_idx], joints_xaxis[:, joints_slot_idx] = xanchor, xaxis
 
     geoms_pos, geoms_quat = gu.transform_pos_quat_by_trans_quat(
-        np.tile(geoms_pos, (n_envs_computed, 1, 1)),
-        np.tile(geoms_quat, (n_envs_computed, 1, 1)),
+        np.tile(geoms_init_pos, (n_envs_computed, 1, 1)),
+        np.tile(geoms_init_quat, (n_envs_computed, 1, 1)),
         links_pos[:, geoms_link_idx],
         links_quat[:, geoms_link_idx],
     )
@@ -187,7 +191,7 @@ def compute_forward_kinematics(entities, n_envs: int, qpos=None):
     return tuple([np.broadcast_to(values, (n_envs, *values.shape[1:])) for values in poses])
 
 
-class KinematicEntity(Entity):
+class KinematicEntity(DynamicTextureMixin, Entity):
     """
     Base entity class for articulated rigid-body systems (morphology, FK, Jacobian, IK).
 
@@ -202,13 +206,10 @@ class KinematicEntity(Entity):
 
     def __init__(self, scene: "Scene", solver: "KinematicSolver", idx: int, desc: KinematicEntityDescription):
         # Set heterogeneous support before super().__init__() because _get_morph_identifier() needs it
-        self._desc = desc
         self._morph_heterogeneous = desc.spec.morphs[1:]
-        self._enable_heterogeneous = bool(self._morph_heterogeneous)
+        self._is_heterogeneous = bool(self._morph_heterogeneous)
 
-        super().__init__(idx, scene, solver, desc.surface, desc.spec)
-        # The scene names an entity as it is added, so the description takes the spec recording that name
-        desc.spec = self._spec
+        super().__init__(idx, scene, solver, desc)
 
         # Where this entity's links, joints and geoms begin in the solver: right after those of the entities it holds
         self._idx_in_solver = solver.n_entities
@@ -221,7 +222,6 @@ class KinematicEntity(Entity):
         self._vface_start = solver.n_vfaces
 
         self._is_attached: bool = False
-        self._is_vverts_overridden: bool = False
 
         self._load_model()
 
@@ -434,7 +434,7 @@ class KinematicEntity(Entity):
 
         # Attaching reshapes the kinematic tree, but the post-build pass that anchors each heterogeneous variant's
         # inertia and frame runs per free root and cannot follow a reparented (or absorbed) base link.
-        if self._enable_heterogeneous or parent_entity._enable_heterogeneous:
+        if self._is_heterogeneous or parent_entity._is_heterogeneous:
             gs.raise_exception("Attaching heterogeneous entities is not supported.")
 
         # Check if base link was fixed but no longer is
@@ -536,7 +536,7 @@ class KinematicEntity(Entity):
         # The anchor of an aligned free root is the center of mass and principal axes of the body the build described,
         # and the attached links now extend that body. Its frame and qpos stay where they are, so the anchor stops
         # standing for the body: the mass block keeps its off-diagonal terms and the midpoint pass turns the body about
-        # its actual center of mass (see '_init_tree_fields' and 'func_midpoint_is_aligned').
+        # its actual center of mass (see '_init_tree_fields' and 'func_is_midpoint_aligned').
         root_link.desc.is_aligned = False
 
         # Apply the explicit mounting transform. Forward kinematics interprets the base link's local pose relative to
@@ -778,16 +778,16 @@ class KinematicEntity(Entity):
             gs.raise_exception("Entity has no visual geometries.")
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for vgeom in self.vgeoms:
                 vgeom_aabb = vgeom.get_vAABB(envs_idx)
-                active_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], vgeom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], vgeom_aabb[active_mask, 1])
+                active_envs_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], vgeom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], vgeom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         aabbs = torch.stack([vgeom.get_vAABB(envs_idx) for vgeom in self._vgeoms], dim=-3)
@@ -1051,7 +1051,7 @@ class KinematicEntity(Entity):
     # ------------------------------------------------------------------------------------
 
     def _get_morph_identifier(self) -> str:
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             return "heterogeneous"
         return self._morph._identifier()
 
@@ -1090,7 +1090,7 @@ class KinematicEntity(Entity):
         Raises an exception for heterogeneous entities, which have multiple morph variants: use morphs for all
         variants, or main_morph for the first one.
         """
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             gs.raise_exception(
                 "Heterogeneous entities have multiple morph variants. Use `.morphs` for all variants, "
                 "or `.main_morph` only when explicitly using the first variant."
@@ -1117,7 +1117,7 @@ class KinematicEntity(Entity):
         return self._desc
 
     def _repr_morph(self):
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             return f"{len(self.morphs)} morph variants"
         return f"{self.main_morph}"
 
@@ -1359,7 +1359,9 @@ class KinematicEntity(Entity):
         max_solver_iters : int, optional
             Maximum number of solver iterations per sample. Defaults to 20.
         damping : float, optional
-            Damping for damped least squares. Defaults to 0.01.
+            Damping for damped least squares. A larger value takes shorter, more stable steps near singular
+            configurations, but more iterations to converge. In single precision, values <1e-3 can stall convergence.
+            Defaults to 0.01.
         pos_tol : float, optional
             Position tolerance for normalized position error (in meter). Defaults to 1e-4.
         rot_tol : float, optional
@@ -1465,7 +1467,9 @@ class KinematicEntity(Entity):
         max_solver_iters : int, optional
             Maximum number of solver iterations per sample. Defaults to 20.
         damping : float, optional
-            Damping for damped least squares. Defaults to 0.01.
+            Damping for damped least squares. A larger value takes shorter, more stable steps near singular
+            configurations, but more iterations to converge. In single precision, values <1e-3 can stall convergence.
+            Defaults to 0.01.
         pos_tol : float, optional
             Position tolerance for normalized position error (in meter). Defaults to 1e-4.
         rot_tol : float, optional
@@ -1538,6 +1542,9 @@ class KinematicEntity(Entity):
             if pos is None and quat is None:
                 gs.raise_exception("At least one of `poss` or `quats` must be provided.")
             link_pos_mask.append(pos is not None)
+            # The mask zeroes the residual by multiplication, which an uninitialized NaN would survive
+            if pos is None:
+                pos = (0.0, 0.0, 0.0)
             poss[i] = broadcast_tensor(pos, gs.tc_float, (len(envs_idx), 3), ("envs_idx", "")).contiguous()
             link_rot_mask.append(quat is not None)
             if quat is None:
@@ -1548,7 +1555,7 @@ class KinematicEntity(Entity):
         poss = torch.stack(poss, dim=0)
         quats = torch.stack(quats, dim=0)
 
-        custom_init_qpos = init_qpos is not None
+        has_custom_init_qpos = init_qpos is not None
         init_qpos = broadcast_tensor(
             init_qpos, gs.tc_float, (len(envs_idx), self.n_qs), ("envs_idx", "qs_idx")
         ).contiguous()
@@ -1556,8 +1563,9 @@ class KinematicEntity(Entity):
         # pos and rot mask
         pos_mask = broadcast_tensor(pos_mask, gs.tc_bool, (3,)).contiguous()
         rot_mask = broadcast_tensor(rot_mask, gs.tc_bool, (3,)).contiguous()
+        err_rot_mask = rot_mask
         if (num_axis := rot_mask.sum()) == 1:
-            rot_mask = ~rot_mask if gs.tc_bool == torch.bool else 1 - rot_mask
+            err_rot_mask = ~rot_mask if gs.tc_bool == torch.bool else 1 - rot_mask
         elif num_axis == 2:
             gs.raise_exception("You can only align 0, 1 axis or all 3 axes.")
 
@@ -1581,12 +1589,12 @@ class KinematicEntity(Entity):
             local_points,
             init_qpos,
             pos_mask,
-            rot_mask,
+            err_rot_mask,
             link_pos_mask,
             link_rot_mask,
             self.n_qs,
             self.n_dofs,
-            custom_init_qpos,
+            has_custom_init_qpos,
             max_samples,
             max_solver_iters,
             damping,
@@ -1789,12 +1797,14 @@ class RigidEntity(KinematicEntity):
             root_idx += self._link_start
         link_idx = self.n_links + self._link_start
         joint_start = self.n_joints + self._joint_start
+        geom_start = self._geom_start
         free_verts_start, fixed_verts_start = self._free_verts_state_start, self._fixed_verts_state_start
-        for link in self.links:
-            if link.is_fixed and not self._batch_fixed_verts:
-                fixed_verts_start += link.n_verts
+        for added_link in self.links:
+            geom_start += added_link.n_geoms
+            if added_link.is_fixed and not self._batch_fixed_verts:
+                fixed_verts_start += added_link.n_verts
             else:
-                free_verts_start += link.n_verts
+                free_verts_start += added_link.n_verts
 
         joints = self._create_joints(l_desc.joints, link_idx, joint_start)
 
@@ -1806,7 +1816,7 @@ class RigidEntity(KinematicEntity):
             root_idx=root_idx,
             joint_start=joint_start,
             n_joints=len(l_desc.joints),
-            geom_start=sum([link.n_geoms for link in self._links]) + self._geom_start,
+            geom_start=geom_start,
             vert_start=self.n_verts + self._vert_start,
             face_start=self.n_faces + self._face_start,
             edge_start=self.n_edges + self._edge_start,
@@ -2040,7 +2050,7 @@ class RigidEntity(KinematicEntity):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
-        if self._enable_heterogeneous and self._solver.n_envs > 0:
+        if self._is_heterogeneous and self._solver.n_envs > 0:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
@@ -2048,9 +2058,13 @@ class RigidEntity(KinematicEntity):
             for geom in self.geoms:
                 # See RigidLink.get_AABB
                 geom_aabb = geom.get_AABB().expand((self._solver.n_envs, 2, 3))
-                active_mask = geom.active_envs_mask[envs_idx] if geom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], geom_aabb[envs_idx[active_mask], 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], geom_aabb[envs_idx[active_mask], 1])
+                active_envs_mask = geom.active_envs_mask[envs_idx] if geom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(
+                    aabb_min[active_envs_mask], geom_aabb[envs_idx[active_envs_mask], 0]
+                )
+                aabb_max[active_envs_mask] = torch.maximum(
+                    aabb_max[active_envs_mask], geom_aabb[envs_idx[active_envs_mask], 1]
+                )
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         # Compute the AABB on-the-fly based on the positions of all the vertices
@@ -2376,28 +2390,28 @@ class RigidEntity(KinematicEntity):
         verts : torch.Tensor, shape (n_envs, n_verts, 3)
             The vertices of the entity.
         """
-        if self._enable_heterogeneous:
+        if self._is_heterogeneous:
             gs.raise_exception("This method is not supported by heterogeneous entities.")
 
         self._solver.update_verts_for_geoms(slice(self.geom_start, self.geom_end))
 
-        n_fixed_verts, n_free_vertices = len(self._fixed_verts_idx_local), len(self._free_verts_idx_local)
-        tensor = torch.empty(
-            (self._solver.n_envs_, n_fixed_verts + n_free_vertices, 3), dtype=gs.tc_float, device=gs.device
+        n_fixed_verts, n_free_verts = len(self._fixed_verts_idx_local), len(self._free_verts_idx_local)
+        verts_pos = torch.empty(
+            (self._solver.n_envs_, n_fixed_verts + n_free_verts, 3), dtype=gs.tc_float, device=gs.device
         )
 
         if n_fixed_verts > 0:
             verts_idx = slice(self._fixed_verts_state_start, self._fixed_verts_state_start + n_fixed_verts)
-            fixed_verts_state = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx)
-            tensor[:, self._fixed_verts_idx_local] = fixed_verts_state
-        if n_free_vertices > 0:
-            verts_idx = slice(self._free_verts_state_start, self._free_verts_state_start + n_free_vertices)
-            free_verts_state = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True)
-            tensor[:, self._free_verts_idx_local] = free_verts_state
+            fixed_verts_pos = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx)
+            verts_pos[:, self._fixed_verts_idx_local] = fixed_verts_pos
+        if n_free_verts > 0:
+            verts_idx = slice(self._free_verts_state_start, self._free_verts_state_start + n_free_verts)
+            free_verts_pos = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True)
+            verts_pos[:, self._free_verts_idx_local] = free_verts_pos
 
         if self._solver.n_envs == 0:
-            tensor = tensor[0]
-        return tensor
+            verts_pos = verts_pos[0]
+        return verts_pos
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- qpos get/set -------------------------------------
@@ -3046,6 +3060,10 @@ class RigidEntity(KinematicEntity):
         - 'position'   : The contact position in world frame.
         - 'force_a'    : The contact force applied to geom A.
         - 'force_b'    : The contact force applied to geom B.
+        - 'torque_a'   : The contact torque from torsional and rolling friction applied to geom A
+                         (present when torsional friction is enabled).
+        - 'torque_b'   : The contact torque from torsional and rolling friction applied to geom B
+                         (present when torsional friction is enabled).
         - 'valid_mask' : A boolean mask indicating whether the contact information is valid.
                         (Only when scene is parallelized)
 
@@ -3070,7 +3088,11 @@ class RigidEntity(KinematicEntity):
             added or removed included, until the next step or detection, which finds the contacts anew. 'force_a' and
             'force_b' are None after any other change or a detection, until the next step.
         """
-        contact_data = self._solver.collider.get_contacts(as_tensor=True, to_torch=True, is_padded=is_padded)
+        # The masking of the trimmed contacts of a scene without parallel environments makes new tensors
+        is_passed_through = self._solver.n_envs > 0 or is_padded
+        contact_data = self._solver.collider.get_contacts(
+            as_tensor=True, to_torch=True, is_padded=is_padded, copy=is_passed_through
+        )
         if contact_data is None:
             return None
         n_contacts = contact_data["n_contacts"] if is_padded else None
@@ -3108,13 +3130,19 @@ class RigidEntity(KinematicEntity):
                 valid_mask = torch.logical_and(valid_mask, slots[None, :] < n_contacts[:, None])
 
         force = contact_data.pop("force")
+        has_torque = "torque" in contact_data
+        torque = contact_data.pop("torque", None)
         if self._solver.n_envs == 0 and not is_padded:
             contact_data = {key: value[valid_mask] for key, value in contact_data.items()}
             force = None if force is None else force[valid_mask]
+            torque = None if torque is None else torque[valid_mask]
         else:
             contact_data["valid_mask"] = valid_mask
         contact_data["force_a"] = None if force is None else -force
         contact_data["force_b"] = None if force is None else +force
+        if has_torque:
+            contact_data["torque_a"] = None if torque is None else -torque
+            contact_data["torque_b"] = None if torque is None else +torque
 
         return contact_data
 
@@ -3162,14 +3190,15 @@ class RigidEntity(KinematicEntity):
 
         self._solver.set_geoms_friction_ratio(geoms_friction_ratio, geoms_idx, envs_idx)
 
+    @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the sliding friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
         The friction coefficient associated with a pair of geometries in contact is defined as the maximum between
-        their respective values, so one must be careful the set the friction coefficient properly for both of them.
+        their respective values, so one must be careful to set the friction coefficient properly for both of them.
 
         Warning
         -------
@@ -3177,19 +3206,15 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction : float
+        friction : float | torch.Tensor
             The friction coefficient to set.
         """
+        self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
 
-        if friction < 1e-2 or friction > 5.0:
-            gs.raise_exception("`friction` must be in the range [1e-2, 5.0] for simulation stability.")
-
-        for link in self._links:
-            link.set_friction(friction)
-
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the torsional friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
@@ -3199,18 +3224,15 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction_torsional : float
+        friction_torsional : float | torch.Tensor
             The torsional friction coefficient to set.
         """
-        if friction_torsional < 0:
-            gs.raise_exception("`friction_torsional` must be non-negative.")
+        self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
 
-        for link in self._links:
-            link.set_friction_torsional(friction_torsional)
-
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction coefficient of all the links (and in turn, geometries) of the rigid entity.
+        Set the rolling friction coefficient of all geometries of the rigid entity.
 
         Note
         ----
@@ -3220,14 +3242,10 @@ class RigidEntity(KinematicEntity):
 
         Parameters
         ----------
-        friction_rolling : float
+        friction_rolling : float | torch.Tensor
             The rolling friction coefficient to set.
         """
-        if friction_rolling < 0:
-            gs.raise_exception("`friction_rolling` must be non-negative.")
-
-        for link in self._links:
-            link.set_friction_rolling(friction_rolling)
+        self._solver.set_geoms_friction_rolling(friction_rolling, slice(self.geom_start, self.geom_end))
 
     # ------------------------------------------------------------------------------------
     # --------------------------------- mass / inertia -----------------------------------

@@ -27,7 +27,7 @@ def test_link_velocity(gs_sim, tol):
     (gs_robot,) = gs_sim.entities
 
     gs_robot.set_dofs_velocity([0.0, 1.0])
-    assert_allclose(qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel), 0, tol=tol)
+    assert_allclose(gs_sim.rigid_solver.dyn_state.links.cd_vel, 0, tol=tol)
 
     gs_robot.set_dofs_velocity([1.0, 0.0])
     cvel_0, cvel_1 = qd_to_numpy(gs_sim.rigid_solver.dyn_state.links.cd_vel)[:, 0]
@@ -144,7 +144,7 @@ def test_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[2], np.array([-np.sin(theta) * g, 0.0, 0.0]), tol=tol)
         # Linear spatial acceleration:
         # * acc_spatial_lin_y = sin(theta) * g
-        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_lin.to_numpy()
+        acc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()
         assert_allclose(acc_spatial_lin_world[0], 0, tol=tol)
         R = np.array(
             [
@@ -204,7 +204,7 @@ def test_double_pendulum_links_acc(gs_sim, tol):
         assert_allclose(acc_ang[-1], [theta_ddot[0] + theta_ddot[1], 0.0, 0.0], tol=tol)
 
         # Linear spatial acceleration
-        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_lin.to_numpy()[[0, 2, 4], 0]
+        cacc_spatial_lin_world = gs_sim.rigid_solver.dyn_state.links.cacc_vel.to_numpy()[[0, 2, 4], 0]
         com = tensor_to_array(robot.get_links_pos(ref=gs.link_ref_frame.root_COM))[-1]
         pos = tensor_to_array(robot.get_links_pos())[[0, 2, 4]]
         assert_allclose(cacc_spatial_lin_world[1], np.cross(acc_ang[2], com), tol=tol)
@@ -293,7 +293,7 @@ def test_jacobian(gs_sim, tol):
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
-def test_joint_get_anchor_pos_and_axis(n_envs):
+def test_joint_anchor_getters(n_envs):
     scene = gs.Scene(
         show_viewer=False,
         show_FPS=False,
@@ -321,7 +321,8 @@ def test_joint_get_anchor_pos_and_axis(n_envs):
 @pytest.mark.slow("gpu")  # gpu ~250s
 @pytest.mark.required
 @pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
-def test_inverse_kinematics_multilink(show_viewer, tol):
+@pytest.mark.parametrize("model_name", ["pendulum"])
+def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
     scene = gs.Scene(
         vis_options=gs.options.VisOptions(
             rendered_envs_idx=(1,),
@@ -342,6 +343,13 @@ def test_inverse_kinematics_multilink(show_viewer, tol):
     robot = scene.add_entity(
         morph=gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
+        ),
+    )
+    pendulum = scene.add_entity(
+        morph=gs.morphs.URDF(
+            file=xml_path,
+            pos=(0.0, -0.5, 0.0),
+            fixed=True,
         ),
     )
     scene.build(n_envs=2)
@@ -371,6 +379,35 @@ def test_inverse_kinematics_multilink(show_viewer, tol):
     assert_allclose(index_finger_distal.get_pos(envs_idx=(1,)), index_finger_pos, tol=tol)
     assert_allclose(middle_finger_distal.get_pos(envs_idx=(1,)), middle_finger_pos, tol=tol)
     assert_allclose(wrist.get_pos(envs_idx=(1,)), wrist_pos, tol=tol)
+
+    # An orientation-only target ignores its position error, so one damped step turns the arm by theta / (1 + damping^2)
+    arm, base = pendulum.get_link("PendulumArm_0"), pendulum.get_link("base")
+    theta, damping = 0.3, 0.01
+    qpos, err = pendulum.inverse_kinematics_multilink(
+        links=(arm, base),
+        poss=(None, base.get_pos()),
+        quats=((np.cos(0.5 * theta), np.sin(0.5 * theta), 0.0, 0.0), None),
+        local_points=((0.0, 0.0, 1.0), None),
+        max_samples=1,
+        max_solver_iters=1,
+        damping=damping,
+        return_error=True,
+    )
+    assert_allclose(qpos, theta / (1.0 + damping**2), tol=tol)
+    assert_allclose(err[:, 0, 3], theta * damping**2 / (1.0 + damping**2), tol=tol)
+    assert_allclose(err[:, 0, 4:], 0.0, tol=tol)
+
+    # A position-only target ignores its orientation error, so one damped step is sin(theta) / (1 + damping^2)
+    qpos = pendulum.inverse_kinematics_multilink(
+        links=(arm, base),
+        poss=((0.0, -0.5 - np.sin(theta), np.cos(theta)), None),
+        quats=(None, base.get_quat()),
+        local_points=((0.0, 0.0, 1.0), None),
+        max_samples=1,
+        max_solver_iters=1,
+        damping=damping,
+    )
+    assert_allclose(qpos, np.sin(theta) / (1.0 + damping**2), tol=tol)
 
 
 @pytest.mark.parametrize("n_envs", [0, pytest.param(2, marks=pytest.mark.required)])
@@ -601,6 +638,7 @@ def test_multi_robot_inverse_kinematics(show_viewer, tol):
             pos_tol=tol,
             rot_tol=tol,
             max_solver_iters=100,
+            dofs_idx_local=[1, 3, 5, 6],
             return_error=True,
         )
         assert_allclose(err, 0.0, atol=tol)
@@ -729,8 +767,8 @@ def test_path_planning_avoidance(backend, n_envs, batch_dofs_info, show_viewer, 
             n_contacts = collider_state.n_contacts.to_numpy()
             for i_b in range(max(scene.n_envs, 1)):
                 for i_c in range(n_contacts[i_b]):
-                    contact_link_a = collider_state.contact_data.link_a[i_c, i_b]
-                    contact_link_b = collider_state.contact_data.link_b[i_c, i_b]
+                    contact_link_a = collider_state.contact_data.link_a_idx[i_c, i_b]
+                    contact_link_b = collider_state.contact_data.link_b_idx[i_c, i_b]
                     penetration = collider_state.contact_data.penetration[i_c, i_b]
                     if any(i_g < len(cubes) for i_g in (contact_link_a, contact_link_b)):
                         max_penetration = max(max_penetration, penetration)
@@ -1026,6 +1064,9 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
         entity.set_qpos(qpos)
         assert_allclose(end_effector.get_pos(), target_pos, tol=tol)
 
+    with pytest.raises(gs.GenesisException):
+        franka.inverse_kinematics(link=end_effector, pos=target_pos, damping=5e-6)
+
     # Carrying more targets than the error buffer is sized for is rejected, rather than written past.
     n_tgts = franka.solver.options.IK_max_targets
     with pytest.raises(gs.GenesisException):
@@ -1036,7 +1077,7 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
 
 
 @pytest.mark.required
-def test_derived_quantities_follow_state(show_viewer, tol):
+def test_derived_quantities_state_consistency(show_viewer, tol):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, 1.0, 1.2),

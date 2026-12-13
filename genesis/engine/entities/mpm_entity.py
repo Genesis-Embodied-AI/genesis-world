@@ -7,10 +7,10 @@ import quadrants as qd
 
 import genesis as gs
 from genesis.constants import STRUCTURE
-from genesis.options.surfaces import Surface
+from genesis.typing import IndexType
 from genesis.utils.misc import broadcast_tensor
 
-from .particle_entity import ParticleEntity, assert_active
+from .particle_entity import ParticleEntity, ParticleEntityDescription, assert_active
 
 if TYPE_CHECKING:
     from genesis.engine.scene import Scene
@@ -27,6 +27,10 @@ def assert_muscle(method):
     return wrapper
 
 
+class MPMEntityDescription(ParticleEntityDescription):
+    """Describe one MPM entity as its resolution left it: its sampled particles and its posed visual mesh."""
+
+
 @qd.data_oriented
 class MPMEntity(ParticleEntity):
     """
@@ -38,10 +42,8 @@ class MPMEntity(ParticleEntity):
         Scene object this entity belongs to.
     solver : Solver
         The solver responsible for simulating this entity.
-    spec : gs.entities.MPM
-        The entity spec the entity is constructed from, whose morph gives its geometry.
-    surface : Surface
-        Surface or texture representation.
+    desc : MPMEntityDescription
+        The description the entity is created from, holding its spec, its surface and its sampled particles.
     particle_size : float
         Particle size for discretization.
     idx : int
@@ -50,26 +52,19 @@ class MPMEntity(ParticleEntity):
         Starting particle index.
     """
 
+    _description_cls = MPMEntityDescription
+
     def __init__(
         self,
         scene: "Scene",
         solver: "MPMSolver",
-        surface: Surface,
+        desc: MPMEntityDescription,
         particle_size: float,
         idx: int,
         particle_start: int,
-        spec: "gs.entities.MPM",
     ) -> None:
-        super().__init__(
-            scene,
-            solver,
-            surface,
-            particle_size,
-            idx,
-            particle_start,
-            need_skinning=spec.material.structure == STRUCTURE.TEARABLE,
-            spec=spec,
-        )
+        need_skinning = desc.spec.material.structure == STRUCTURE.TEARABLE
+        super().__init__(scene, solver, desc, particle_size, idx, particle_start, need_skinning)
 
     def _add_to_solver(self):
         super()._add_to_solver()
@@ -84,25 +79,24 @@ class MPMEntity(ParticleEntity):
     # ------------------------------------------------------------------------------------
 
     @gs.assert_built
-    def get_particles_stress(self, envs_idx=None):
-        """
-        Read the Cauchy stress of elastic particles in world coordinates.
+    def get_particles_stress(self, envs_idx: IndexType | None = None) -> torch.Tensor:
+        """Return the world-frame Cauchy stress of each elastic particle in pascals.
 
-        Supports ``MPM.Elastic`` with either constitutive model. Stress is evaluated from the current deformation
-        gradient on demand, in pascals (force per current area). Inactive particles return zero. Active particles must
-        have positive volume. The returned snapshot has no gradient connection to the simulation.
+        For the material point method (MPM), both models of `MPM.Elastic` support this observation. The current
+        deformation determines the stress. Active particles require positive volume. Inactive particles return zero.
+        The snapshot is detached from the simulation's gradient graph.
 
         Parameters
         ----------
         envs_idx : None | int | array_like, shape (M,), optional
-            Environments to read. If None, all environments are selected.
+            Environments to read in the given order. If None, read all environments. Defaults to None.
 
         Returns
         -------
         stress : torch.Tensor, shape ([M,] n_particles, 3, 3)
-            Cauchy stress tensors. The batch dimension is omitted for a non-parallelized scene.
+            Stress tensors in particle position order. A scene without parallel environments omits the batch axis.
         """
-        return self._solver.get_particles_stress(self.material, slice(self.particle_start, self.particle_end), envs_idx)
+        return self._solver.get_particles_stress(self, envs_idx)
 
     @assert_muscle
     def set_actuation(self, actus, envs_idx=None):

@@ -30,12 +30,12 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -63,7 +63,7 @@ jobs:
           echo "QUADRANTS_VERSION=${QUADRANTS_VERSION}" >> $GITHUB_OUTPUT
 
       - name: Restore cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .cache
           key: ubuntu-24.04-3.12-examples-${{ steps.quadrants_version.outputs.QUADRANTS_VERSION }}
@@ -76,7 +76,7 @@ jobs:
 
       - name: Save cache
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .cache
           key: ubuntu-24.04-3.12-examples-${{ steps.quadrants_version.outputs.QUADRANTS_VERSION }}-${{ github.run_id }}-${{ github.run_attempt }}

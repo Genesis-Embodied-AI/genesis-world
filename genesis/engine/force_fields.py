@@ -29,26 +29,26 @@ class ForceField(RBC):
     """
 
     def __init__(self):
-        self._active = qd.field(gs.qd_bool, shape=())
-        self._active[None] = True
+        self._is_active = qd.field(gs.qd_bool, shape=())
+        self._is_active[None] = True
 
     def activate(self):
         """
         Activate the force field.
         """
-        self._active[None] = True
+        self._is_active[None] = True
 
     def deactivate(self):
         """
         Deactivate the force field.
         """
-        self._active[None] = False
+        self._is_active[None] = False
 
     @qd.func
-    def get_acc(self, pos, vel, t, i):
+    def func_get_acc(self, pos, vel, t, i_p):
         acc = qd.Vector.zero(gs.qd_float, 3)
-        if self._active[None]:
-            acc = self._get_acc(pos, vel, t, i)
+        if self._is_active[None]:
+            acc = self._func_get_acc(pos, vel, t, i_p)
         return acc
 
     @property
@@ -56,7 +56,7 @@ class ForceField(RBC):
         """
         Whether the force field is active.
         """
-        return self._active[None]
+        return self._is_active[None]
 
 
 class Constant(ForceField):
@@ -79,7 +79,7 @@ class Constant(ForceField):
         self._acc_qd = qd.Vector(self._direction * self._strength, dt=gs.qd_float)
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         return self._acc_qd
 
     @property
@@ -124,7 +124,7 @@ class Wind(ForceField):
         self._acc_qd = qd.Vector(self._direction * self._strength, dt=gs.qd_float)
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         # distance to the center of the cylinder pointing in the direction of the wind
         dist = (pos - self._center_qd).cross(self._direction_qd).norm()
         acc = self._acc_qd
@@ -178,13 +178,13 @@ class Point(ForceField):
         self._flow = flow
 
         self._position_qd = qd.Vector(self._position, dt=gs.qd_float)
-        self._eps = qd.field(gs.qd_float, shape=())
-        self._eps[None] = gs.EPS
+        self._EPS = qd.field(gs.qd_float, shape=())
+        self._EPS[None] = gs.EPS
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         relative_pos = pos - self._position_qd
-        radius = relative_pos.norm(self._eps[None])
+        radius = relative_pos.norm(self._EPS[None])
         direction = relative_pos / radius
         falloff = 1 / (radius + 1.0) ** self._falloff_pow
         acc = self._strength * direction
@@ -224,7 +224,7 @@ class Drag(ForceField):
         self._quadratic = quadratic
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         return -self._linear * vel - self._quadratic * vel.norm() * vel
 
     @property
@@ -247,7 +247,7 @@ class Noise(ForceField):
         self._strength = strength
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         noise = (
             qd.Vector(
                 [
@@ -321,12 +321,12 @@ class Vortex(ForceField):
         self._center_qd = qd.Vector(self._center, dt=gs.qd_float)
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         relative_pos = pos - self._center_qd
         radial_pos = relative_pos - relative_pos.dot(self._direction_qd) * self._direction_qd
         radius = radial_pos.norm()
-        perpendicular = self._direction_qd.cross(radial_pos)
-        radial = -radial_pos
+        flow_perpendicular = self._direction_qd.cross(radial_pos)
+        flow_radial = -radial_pos
 
         falloff = gs.qd_float(0.0)
         if radius < self._falloff_min:
@@ -336,11 +336,11 @@ class Vortex(ForceField):
         else:
             falloff = 0.0
 
-        acceleration = falloff * (self._strength_perpendicular * perpendicular + self._strength_radial * radial)
+        acc = falloff * (self._strength_perpendicular * flow_perpendicular + self._strength_radial * flow_radial)
 
-        acceleration -= self._damping * vel
+        acc -= self._damping * vel
 
-        return acceleration
+        return acc
 
     @property
     def direction(self):
@@ -399,7 +399,7 @@ class Turbulence(ForceField):
         self._perlin_z = PerlinNoiseField(frequency=self._frequency, seed=seed, seed_offset=2)
 
     @qd.func
-    def _get_acc(self, pos, vel, t, i):
+    def _func_get_acc(self, pos, vel, t, i_p):
         acc = qd.Vector(
             [
                 self._perlin_x._noise(pos[0], pos[1], pos[2]),
@@ -425,31 +425,33 @@ class Turbulence(ForceField):
 
 class Custom(ForceField):
     """
-    Custom force field with a user-defined force(acceleration) function `f(pos, vel, t, i)`.
+    Custom force field with a user-defined force(acceleration) function `f(pos, vel, t, i_p)`.
 
     Parameters:
     -----------
     func: A callable Quadrants func (a python function wrapped by `@qd.func`)
         The acceleration function. Must have the signature
-        `f(pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i: int) -> qd.types.vector(3)`, its arguments
-        being those of `ForceFields.add_acc`.
+        `f(pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i_p: int) -> qd.types.vector(3)`, its arguments
+        being those of `ForceFields.func_add_acc`.
     """
 
     def __init__(self, func):
         super().__init__()
 
-        self._get_acc = func
+        self._func_get_acc = func
 
 
 @qd.data_oriented
 class ForceFields:
     """The force fields acting on the entities of a solver, which its kernels take as a template."""
 
-    def __init__(self) -> None:
-        self.fields: list[ForceField] = []
+    def __init__(self, fields: tuple[ForceField, ...] = ()) -> None:
+        self.fields: tuple[ForceField, ...] = tuple(fields)
 
     @qd.func
-    def add_acc(self, acc: qd.types.vector(3), pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i_p: int):
+    def func_add_acc(
+        self, acc: qd.types.vector(3), pos: qd.types.vector(3), vel: qd.types.vector(3), t: float, i_p: int
+    ):
         """
         Return an acceleration plus those of the force fields at a point, added one field after the other.
 
@@ -457,7 +459,7 @@ class ForceFields:
         the particles of the solver, -1 for a point of no particle.
         """
         for i_ff in qd.static(range(len(self.fields))):
-            acc += self.fields[i_ff].get_acc(pos, vel, t, i_p)
+            acc += self.fields[i_ff].func_get_acc(pos, vel, t, i_p)
         return acc
 
 

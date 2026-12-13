@@ -187,7 +187,7 @@ def test_offset_pos(box_obj_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_halt_on_nan(show_viewer):
+def test_nan_halt(show_viewer):
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.6, 0.6, 0.5),
@@ -288,8 +288,8 @@ def test_implicit_falling_sphere_box(coupler_type, material_model, show_viewer):
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=SPHERE_POS,
             radius=SPHERE_RADIUS,
+            pos=SPHERE_POS,
         ),
         material=gs.materials.FEM.Elastic(
             E=SPHERE_E,
@@ -308,8 +308,8 @@ def test_implicit_falling_sphere_box(coupler_type, material_model, show_viewer):
     # keeps stable at this time step.
     bar = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=BAR_POS,
             size=(BAR_WIDTH, BAR_WIDTH, BAR_LENGTH),
+            pos=BAR_POS,
         ),
         material=gs.materials.FEM.Elastic(
             E=BAR_E,
@@ -420,8 +420,7 @@ def test_implicit_falling_sphere_box(coupler_type, material_model, show_viewer):
 @pytest.mark.parametrize("requires_grad, n_linesearch_iterations", [(False, 0), (True, 4)])
 def test_implicit_newton_dx_threshold(requires_grad, n_linesearch_iterations, show_viewer):
     # A truncated PCG solve leaves the first Newton iteration short of the solution, so that later iterations move the
-    # vertices, unless a threshold above the first displacement ends them. A differentiable scene runs the iterations
-    # from the host when its data are ndarrays.
+    # vertices, unless a threshold above the first displacement ends them.
     N_PCG_ITERATIONS = 5
 
     verts_pos = []
@@ -446,8 +445,8 @@ def test_implicit_newton_dx_threshold(requires_grad, n_linesearch_iterations, sh
         )
         sphere = scene.add_entity(
             morph=gs.morphs.Sphere(
-                pos=(0.0, 0.0, 0.5),
                 radius=0.1,
+                pos=(0.0, 0.0, 0.5),
             ),
             material=gs.materials.FEM.Elastic(
                 model="linear_corotated",
@@ -595,8 +594,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
     free_boxes = [
         scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(pos_x, 0.0, HEIGHT + BOX_SIZE / 2),
                 size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+                pos=(pos_x, 0.0, HEIGHT + BOX_SIZE / 2),
             ),
             material=free_material,
         )
@@ -604,8 +603,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
     ]
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-BOX_SIZE / 2, BOX_SIZE / 2 + MOTION_RADIUS, HEIGHT + BOX_SIZE / 2),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(-BOX_SIZE / 2, BOX_SIZE / 2 + MOTION_RADIUS, HEIGHT + BOX_SIZE / 2),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -616,8 +615,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
     )
     vibrating_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-1.5, 0.0, HEIGHT + BOX_SIZE / 2),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(-1.5, 0.0, HEIGHT + BOX_SIZE / 2),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -628,8 +627,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
     )
     anchor = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(10.0, 0.0, HEIGHT),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(10.0, 0.0, HEIGHT),
             fixed=True,
         ),
         material=gs.materials.Rigid(),
@@ -638,8 +637,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
     # the rotation of the morph turns into a side face of the entity.
     rotated_box_spec = gs.entities.FEM(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, HEIGHT),
             size=(2.0 * BOX_SIZE, 2.0 * BOX_SIZE, 2.0 * BOX_SIZE),
+            pos=(1.0, 0.0, HEIGHT),
             euler=(90.0, 0.0, 0.0),
         ),
         material=gs.materials.FEM.Elastic(
@@ -665,8 +664,8 @@ def test_hard_constraint(use_implicit_solver, precision, show_viewer):
         top_face_selection = top_face_selection | gs.indices.Vertex.closest_to(pos, max_distance=1e-3)
     hanging_box_spec = gs.entities.FEM(
         morph=gs.morphs.Box(
-            pos=(1.5, 0.0, HEIGHT),
             size=(2.0 * BOX_SIZE, 2.0 * BOX_SIZE, 2.0 * BOX_SIZE),
+            pos=(1.5, 0.0, HEIGHT),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e4,
@@ -1016,8 +1015,8 @@ def test_soft_constraint(asset_tmp_path, show_viewer):
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.3, 0.3, 0.0),
             size=(0.05, 0.05, 0.05),
+            pos=(0.3, 0.3, 0.0),
         ),
     )
     scene.build(n_envs=2)
@@ -1050,7 +1049,7 @@ def test_soft_constraint(asset_tmp_path, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("coupler_type", [gs.options.LegacyCouplerOptions, gs.options.SAPCouplerOptions])
-def test_stiffness_damping_spares_rigid_motion(coupler_type, precision, show_viewer):
+def test_stiffness_damping_rigid_motion_invariance(coupler_type, precision, show_viewer):
     DT = 0.01
     N_STEPS = 10
     BLOCK_SIZE = (0.1, 0.05, 0.05)
@@ -1106,7 +1105,7 @@ def test_stiffness_damping_spares_rigid_motion(coupler_type, precision, show_vie
 
 
 @pytest.mark.required
-def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show_viewer):
+def test_implicit_sap_coupler_sphere_box(precision, asset_tmp_path, show_viewer):
     SPHERE_RADIUS = 0.1
     BOX_SIZE = 0.015
     CUBE_HALFSIZE = 0.05
@@ -1144,8 +1143,8 @@ def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(
             friction_mu=1.0,
@@ -1170,8 +1169,8 @@ def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show
     bottom_cube, top_cube = [
         scene.add_entity(
             morph=gs.morphs.Box(
-                pos=(0.3, -0.3, (2 * i + 1) * CUBE_HALFSIZE),
                 size=(2 * CUBE_HALFSIZE, 2 * CUBE_HALFSIZE, 2 * CUBE_HALFSIZE),
+                pos=(0.3, -0.3, (2 * i + 1) * CUBE_HALFSIZE),
             ),
             material=gs.materials.FEM.Elastic(
                 rho=CUBE_RHO,
@@ -1183,15 +1182,15 @@ def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show
     # A ball resting on a fixed rigid pedestal, the rigid solver holding no dofs
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.3, 0.3, PEDESTAL_HALFSIZE),
             size=(2 * PEDESTAL_HALFSIZE, 2 * PEDESTAL_HALFSIZE, 2 * PEDESTAL_HALFSIZE),
+            pos=(-0.3, 0.3, PEDESTAL_HALFSIZE),
             fixed=True,
         ),
     )
     ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(-0.3, 0.3, 2 * PEDESTAL_HALFSIZE + BALL_RADIUS),
             radius=BALL_RADIUS,
+            pos=(-0.3, 0.3, 2 * PEDESTAL_HALFSIZE + BALL_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(),
     )
@@ -1216,8 +1215,8 @@ def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show
     # A rigid lid resting on a light cube whose vertices are all pinned, which hold the lid whatever their mass
     pinned_cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.3, -0.3, CUBE_HALFSIZE),
             size=(2 * CUBE_HALFSIZE, 2 * CUBE_HALFSIZE, 2 * CUBE_HALFSIZE),
+            pos=(-0.3, -0.3, CUBE_HALFSIZE),
         ),
         material=gs.materials.FEM.Elastic(
             rho=10.0,
@@ -1226,8 +1225,8 @@ def test_implicit_sap_coupler_collide_sphere_box(precision, asset_tmp_path, show
     )
     lid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.3, -0.3, 2 * CUBE_HALFSIZE + LID_HALFHEIGHT),
             size=(2 * LID_HALFSIZE, 2 * LID_HALFSIZE, 2 * LID_HALFHEIGHT),
+            pos=(-0.3, -0.3, 2 * CUBE_HALFSIZE + LID_HALFHEIGHT),
         ),
     )
     scene.build()
@@ -1325,16 +1324,16 @@ def test_sap_coupler_capacity(
     )
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(),
     )
     # A tilted box landing on the sphere, the boxes of its large faces spanning many tets that do not cross them
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 1.8 * SPHERE_RADIUS + 0.12),
             size=(0.3, 0.3, 0.1),
+            pos=(0.0, 0.0, 1.8 * SPHERE_RADIUS + 0.12),
             euler=(45.0, 35.0, 0.0),
         ),
     )
@@ -1383,8 +1382,8 @@ def test_sap_coupler_default_capacity(show_viewer):
     # A coarse rigid box landing on a FEM sphere, and a rigid box resting flat on a larger one far apart
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(
             friction_mu=1.0,
@@ -1393,34 +1392,34 @@ def test_sap_coupler_default_capacity(show_viewer):
     )
     landing_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.6),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(0.0, 0.0, 0.6),
         ),
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, BOX_SIZE),
             size=(2 * BOX_SIZE, 2 * BOX_SIZE, 2 * BOX_SIZE),
+            pos=(1.0, 0.0, BOX_SIZE),
         ),
     )
     stacked_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 2 * BOX_SIZE + BOX_SIZE / 2 + 1e-3),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(1.0, 0.0, 2 * BOX_SIZE + BOX_SIZE / 2 + 1e-3),
         ),
     )
     # A FEM cube falling onto another one, away from the rigid boxes
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-1.0, 0.0, BOX_SIZE),
             size=(2 * BOX_SIZE, 2 * BOX_SIZE, 2 * BOX_SIZE),
+            pos=(-1.0, 0.0, BOX_SIZE),
         ),
         material=gs.materials.FEM.Elastic(),
     )
     stacked_cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-1.0, 0.0, 3 * BOX_SIZE + 1e-3),
             size=(2 * BOX_SIZE, 2 * BOX_SIZE, 2 * BOX_SIZE),
+            pos=(-1.0, 0.0, 3 * BOX_SIZE + 1e-3),
         ),
         material=gs.materials.FEM.Elastic(),
     )
@@ -1477,8 +1476,8 @@ def test_implicit_sap_coupler_hard_constraint_and_collision(xml_path, tol, show_
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-BOX_SIZE / 2, BOX_SIZE / 2 + MOTION_RADIUS, HEIGHT + BOX_SIZE / 2),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(-BOX_SIZE / 2, BOX_SIZE / 2 + MOTION_RADIUS, HEIGHT + BOX_SIZE / 2),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -1489,8 +1488,8 @@ def test_implicit_sap_coupler_hard_constraint_and_collision(xml_path, tol, show_
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(MOTION_RADIUS + BOX_SIZE, -SPHERE_RADIUS, HEIGHT - BOX_SIZE / 2),
             radius=SPHERE_RADIUS,
+            pos=(MOTION_RADIUS + BOX_SIZE, -SPHERE_RADIUS, HEIGHT - BOX_SIZE / 2),
         ),
         material=gs.materials.FEM.Elastic(
             model="linear_corotated",
@@ -1498,8 +1497,8 @@ def test_implicit_sap_coupler_hard_constraint_and_collision(xml_path, tol, show_
     )
     anchor = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(10.0, 0.0, HEIGHT),
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
+            pos=(10.0, 0.0, HEIGHT),
             fixed=True,
         ),
         material=gs.materials.Rigid(),

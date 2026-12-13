@@ -207,8 +207,8 @@ def test_cloth_attach_rigid_link(show_viewer):
 
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.25, 0.25, box_height),
             size=(0.25, 0.25, 0.25),
+            pos=(0.25, 0.25, box_height),
         ),
         material=gs.materials.Rigid(
             needs_coup=True,
@@ -285,15 +285,15 @@ def test_force_fields(show_viewer, tol):
     )
     particles = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.5),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, 0.0, 0.5),
         ),
         material=gs.materials.PBD.Particle(),
     )
     particles_vortex = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 1.0, 0.5),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, 1.0, 0.5),
         ),
         material=gs.materials.PBD.Particle(),
     )

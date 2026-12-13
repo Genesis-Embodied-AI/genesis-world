@@ -168,6 +168,7 @@ def parse_glb_material(glb, material_index, surface, images=None):
     roughness_texture = None
     metallic_texture = None
     normal_texture = None
+    occlusion_texture = None
     emissive_texture = None
 
     double_sided = None
@@ -186,13 +187,18 @@ def parse_glb_material(glb, material_index, surface, images=None):
         if normal_image is not None:
             normal_texture = mu.create_texture(normal_image, None, "linear")
 
-    # TODO: Parse occlusion
+    # parse occlusion map, read from its red channel and blended with no occlusion by its strength
     if material.occlusionTexture is not None:
         texture = glb.textures[material.occlusionTexture.index]
         if material.occlusionTexture.texCoord is not None:
             uvs_used = material.occlusionTexture.texCoord
         occlusion_image = get_glb_image(glb, texture.source, images)
         if occlusion_image is not None:
+            if occlusion_image.ndim == 3:
+                occlusion_image = occlusion_image[..., 0]
+            strength = material.occlusionTexture.strength
+            if strength is not None and abs(strength - 1.0) > gs.EPS:
+                occlusion_image = np.round(255.0 - strength * (255.0 - occlusion_image)).astype(np.uint8)
             occlusion_texture = mu.create_texture(occlusion_image, None, "linear")
 
     # parse alpha mode
@@ -327,12 +333,14 @@ def parse_glb_material(glb, material_index, surface, images=None):
         roughness_texture=roughness_texture,
         metallic_texture=metallic_texture,
         normal_texture=normal_texture,
+        occlusion_texture=occlusion_texture,
         emissive_texture=emissive_texture,
         ior=ior,
         double_sided=double_sided,
     )
 
-    return material_surface, uvs_used, material.name
+    asset_textures = mu.AssetTextures(color=color_texture, emission=emissive_texture, opacity=opacity_texture)
+    return material_surface, uvs_used, material.name, asset_textures
 
 
 def parse_glb_tree(glb, node_index):
@@ -360,11 +368,11 @@ def parse_glb_tree(glb, node_index):
         sub_mesh_list = parse_glb_tree(glb, sub_node_index)
         mesh_list += sub_mesh_list
     if non_identity:
-        for _, mesh_transform in mesh_list:
+        for *_, mesh_transform in mesh_list:
             mesh_transform @= transform
 
     if node.mesh is not None:
-        mesh_list.append([node.mesh, transform])
+        mesh_list.append([node_index, node.mesh, transform])
     return mesh_list
 
 
@@ -386,20 +394,20 @@ def parse_mesh_glb(path, group_by_material, scale, is_mesh_zup, surface):
     materials_images = {}
     is_visual_overwritten = surface.texture is not None
 
-    for i_node, (mesh_index, mesh_transform) in enumerate(mesh_list):
+    for node_index, mesh_index, mesh_transform in mesh_list:
         mesh_glb = glb.meshes[mesh_index]
         mesh_name = mesh_glb.name
 
         for primitive in mesh_glb.primitives:
             if primitive.material is not None:
-                material, uv_used, material_name = materials.get(primitive.material, (None, 0, ""))
-                if material is None:
+                if primitive.material not in materials:
                     material_images = materials_images.setdefault(primitive.material, {})
-                    material, uv_used, material_name = materials.setdefault(
-                        primitive.material, parse_glb_material(glb, primitive.material, surface, material_images)
+                    materials[primitive.material] = parse_glb_material(
+                        glb, primitive.material, surface, material_images
                     )
+                material, uv_used, material_name, asset_textures = materials[primitive.material]
             else:
-                material, uv_used, material_name = surface.model_copy(), 0, ""
+                material, uv_used, material_name, asset_textures = surface.model_copy(), 0, "", None
 
             uvs = None
             if "KHR_draco_mesh_compression" in primitive.extensions:
@@ -469,21 +477,24 @@ def parse_mesh_glb(path, group_by_material, scale, is_mesh_zup, surface):
             # A single glTF mesh may hold several primitives with distinct materials. When not grouping by material,
             # primitives must still be separated by material so each keeps its own surface and texture; otherwise
             # primitives sharing a mesh would be merged under the first primitive's material and the rest lost.
-            group_idx = primitive.material if group_by_material else (i_node, primitive.material)
+            group_idx = primitive.material if group_by_material else (node_index, primitive.material)
             mesh_info, first_created = mesh_infos.get(group_idx)
             if first_created:
                 metadata = {"mesh_path": path, "name": material_name if group_by_material else mesh_name}
                 if not group_by_material:
                     # Record the source mesh node so per-material submeshes can be regrouped into one physical body
                     # (e.g. merged into a single collision geom) while still rendering with their own textures.
-                    metadata["node_index"] = i_node
-                mesh_info.set_property(surface=material, metadata=metadata)
+                    metadata["node_index"] = node_index
+                mesh_info.set_property(surface=material, metadata=metadata, asset_textures=asset_textures)
             mesh_info.append(points, triangles, normals, uvs)
     meshes = mesh_infos.export_meshes(scale=scale, is_mesh_zup=is_mesh_zup)
+    asset_scale = tuple(np.broadcast_to(1.0 if scale is None else scale, 3).tolist())
     # The meshes come in the order of their groups, each mesh owning the images of its material alone
     for group_idx, mesh in zip(mesh_infos.infos, meshes):
         mesh.metadata["is_visual_overwritten"] = is_visual_overwritten
         material_idx = group_idx if group_by_material else group_idx[1]
+        node_idx = None if group_by_material else group_idx[0]
+        mesh.metadata["asset"] = mu.GltfAsset(path, node_idx, material_idx, scale=asset_scale, is_zup=is_mesh_zup)
         for key, image_array in materials_images.get(material_idx, {}).items():
             _GLB_IMAGES_CACHE.own(mesh, key, image_array)
     images_owner = _ACTIVE_IMAGES_OWNER.get()

@@ -98,12 +98,12 @@ jobs:
           }
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.PYTHON_VERSION }}
 
@@ -149,7 +149,7 @@ jobs:
       # The image a mismatching snapshot test rendered
       - name: Upload the artifacts of the failed tests
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: failure-artifacts-${{ matrix.OS }}-${{ matrix.PYTHON_VERSION }}-${{ matrix.GS_BACKEND }}-${{ matrix.GS_ENABLE_NDARRAY == '0' && 'field' || 'ndarray' }}
           path: ${{ runner.temp }}/failure_artifacts
@@ -167,7 +167,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -176,7 +176,7 @@ jobs:
           pip wheel --no-deps . -w wheelhouse
 
       - name: Publish the wheels on PyPI
-        uses: pypa/gh-action-pypi-publish@v1.12.4
+        uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: wheelhouse
           verify-metadata: true

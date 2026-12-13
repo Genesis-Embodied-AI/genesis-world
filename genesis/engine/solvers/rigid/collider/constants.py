@@ -126,7 +126,7 @@ class CONTACT_ORDER(IntEnum):
 
 class MULTICONTACT_SLOT(IntEnum):
     """
-    What a candidate slot of the split multi-contact pass holds, which decides how the gather accepts it.
+    What a contact slot of the split multi-contact pass holds, which decides how the gather accepts it.
     """
 
     # No contact, either a detection that found none or one that did not run
@@ -143,9 +143,9 @@ class MULTICONTACT_ENTRY(IntEnum):
     runs for it (see func_narrowphase_multicontact).
     """
 
-    # Stored in slot 0 without Gilbert-Johnson-Keerthi (GJK): the Minkowski portal refinement (MPR) seed of the contact0
-    # kernel, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it resolves
-    # analytically
+    # Stored in slot 0 without Gilbert-Johnson-Keerthi (GJK): the Minkowski portal refinement (MPR) seed of the
+    # contact 0 pass, or the analytic detection that the first stage of the pass runs in place of GJK for a pair it
+    # resolves analytically
     SEED = 0
     # Left to the first stage of the pass, which detects it with Gilbert-Johnson-Keerthi (GJK)
     GJK = 1

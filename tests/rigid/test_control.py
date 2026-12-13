@@ -177,8 +177,8 @@ def test_drone_propellers_force_application(n_envs, substeps, show_viewer, tol):
     )
     drone = scene.add_entity(
         morph=gs.morphs.Drone(
-            pos=(0.0, 0.0, 1.0),
             file="urdf/drones/cf2x.urdf",
+            pos=(0.0, 0.0, 1.0),
         ),
     )
     scene.build(n_envs=n_envs)
@@ -278,8 +278,8 @@ def test_drone_advanced(show_viewer):
         drone = scene.add_entity(
             morph=gs.morphs.Drone(
                 file=f"{asset_path}/drone_sus/drone_sus.urdf",
-                merge_fixed_links=merge_fixed_links,
                 pos=(0.0, offset, 1.5),
+                merge_fixed_links=merge_fixed_links,
             ),
             visualize_contact=True,
         )

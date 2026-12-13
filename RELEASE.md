@@ -1,5 +1,115 @@
 # Genesis Release Note
 
+## 1.5.1
+
+This release brings a major visual overhaul to the rasterizer while making it faster and adding richer debug views. Scene export and trajectory recording now cover all entity types. Terrain collision has been reworked to fix drifting, chattering, and sinking. On the performance side, differentiable rigid simulation is ~1.8x faster, scene resets and contact queries are faster and free of GPU syncs, and migrating to Quadrants 1.5.0 cuts compilation time by up to 30% across the board.
+
+### Breaking / Changing
+
+* [FEATURE] Render metals, glass, water and transparent shadows in the rasterizer. (@duburcqa) (#3943)
+* [BUG FIX] Fix geoms drifting, rocking, oscillating, chattering or sinking on terrain. (@Milotrince, @duburcqa) (#3998, #4015, #4036, #4038)
+
+### New Features
+
+* Improve floor reflections and point-light shadows in the rasterizer. (@duburcqa) (#3944)
+* Add spot lights, normal maps and occlusion maps to the rasterizer. (@duburcqa) (#3954)
+* Add fisheye cameras to the rasterizer. (@duburcqa) (#3957)
+* Add contact island and hibernation visualization in the debug view. (@duburcqa) (#3364)
+* Show collision mesh edges and applied external forces in the debug view. (@duburcqa) (#4025, #4039, #4045)
+* Add circular arrows for external torques, IMU gyroscopes, and contact friction torques. (@duburcqa) (#4046, #4048)
+* Support scene export and trajectory recording for all entities. (@Milotrince) (#3598, #3859)
+* Add sensors through the entity or link they belong to. (@duburcqa) (#3989, #3990)
+* Select joints, DOFs and kinematic paths with smart indices. (@duburcqa) (#3993, #4005)
+* Add capsule and ellipsoid primitive morphs. (@Milotrince) (#4033)
+
+### Bug Fixes
+
+* Fix smooth primitives sinking too deep into non-convex meshes. (@duburcqa) (#4013)
+* Fix meshes losing contacts on CUDA in fp64. (@duburcqa) (#4023)
+* Fix spurious deep contacts causing objects to jump under GJK collision. (@duburcqa) (#4028)
+* Fix edge cases in capsule-capsule collision detection. (@Milotrince) (#4043)
+* Fix broken watertightness and convexity of small capsules. (@duburcqa) (#4059)
+* Fix rigid constraint solver warm-start breaking contact island isolation. (@duburcqa) (#4035)
+* Fix NaN in elliptic friction cone under tangential underflow in fp32. (@Milotrince) (#4041)
+* Fix NaN divergence in elliptic-cone constraint solves under stiff contact. (@duburcqa) (#4057, #4064)
+* Fix rigid model setters breaking differentiable rollouts and unify friction accessors. (@duburcqa) (#4065)
+* Fix non-refreshable getters returning None when querying unmodified environments. (@duburcqa) (#3994)
+* Fix upside-down height fields when sampling Y-up terrain meshes. (@sudongtan) (#3982)
+* Fix terrain generation failing with fewer than 4 coarse random uniform samples. (@eust-w) (#3934)
+* Fix missing joint drives when loading single-DOF USD generic joints. (@jeongseok-meta) (#3903)
+* Fix spikes and kinks on the visual mesh of MPM and PBD entities. (@duburcqa) (#3947)
+* Fix SPH liquid starting inside a coupled rigid body failing on CPU. (@duburcqa) (#4063)
+* Fix particle overflow, reset, and foam emission bugs in particle emitters and samplers. (@singhharsh1708) (#3742)
+* Fix stale camera renders on Metal and render passes disagreeing along edges. (@duburcqa) (#3922)
+* Fix non-deterministic rendering on macOS. (@duburcqa) (#3935)
+* Fix objects behind transparent texels being hidden in the rasterizer. (@Kashu7100) (#3924)
+* Fix debug and regular views casting shadows from each other's meshes. (@duburcqa) (#4007)
+* Fix z-fighting between collinear contact normal and force arrows. (@duburcqa) (#4054)
+* Fix viewer overlay crashing with latest imgui-bundle. (@hughperkins) (#3988)
+* Fix mouse drag spring scaling when dragging articulated entities. (@duburcqa) (#4003)
+* Fix adding sensors failing when options hold native renderer assets. (@duburcqa) (#4000)
+* Fix plot recorders failing on exit. (@singhharsh1708) (#3930)
+* Fix 'inv_T' failing on batches of homogeneous transforms. (@MohammadHijjawi97) (#3866)
+
+### Miscellaneous
+
+* Speed up compilation and differentiable steps by upgrading Quadrants to 1.5.0. (@hughperkins) (#3931, #3932, #3991)
+* Speed up small GPU loops by sizing their grid to two waves of the device. (@duburcqa) (#3945)
+* Speed up rasterizer cameras and the interactive viewer. (@duburcqa) (#3936, #3960)
+* Speed up scene reset by reducing Python overhead and avoiding GPU syncs. (@duburcqa) (#4049)
+* Speed up repeated and padded 'get_contacts' queries. (@duburcqa) (#4021, #4053)
+* Speed up the backward pass of differentiable rigid simulation. (@duburcqa) (#3926)
+* Speed up and fix edge cases in inverse kinematics. (@Milotrince) (#3857)
+* Speed up the coupling of SPH liquids with decomposed rigid geoms. (@duburcqa) (#3968)
+* Speed up 'transform_by_quat' on torch tensors. (@Kashu7100) (#3913)
+* Support switching performance mode dynamically in the same process. (@duburcqa) (#4062)
+* Require torch 2.11 on AMD GPU. (@duburcqa) (#3921)
+* Fix loop serialization warnings when building rigid scenes. (@duburcqa) (#4006)
+* Keep contact arrows legible on slender and small links. (@duburcqa) (#4027)
+* Always clear contacts and constraints during rigid state restore. (@duburcqa) (#3995)
+* Add lazy cleanup of stale cache and input quantities. (@duburcqa) (#4026, #4029, #4031)
+* Expose original asset provenance of rigid geometries. (@duburcqa) (#3999, #4002)
+* Add MPM muscle group coloring in the debug view and clean up legacy helpers and unused API. (@Milotrince, @duburcqa) (#3927, #3965)
+* Disable cache when sampling a point cloud with no seed. (@Revinand) (#3848)
+
+## 1.5.0
+
+This release adds support for dynamic visual textures, useful for applications ranging from animated screens to painting. It also improves support for third-party rendering backends by providing an efficient interoperability layer with a stable API and protocol. Finally, setter calls between steps are much cheaper because stale derived quantities are refreshed lazily when read.
+
+### Breaking / Changing
+
+* [FEATURE] Add debug view mode and dynamic vertices of visual geoms. (@duburcqa) (#3849)
+* [MISC] Interpret unset or zero effort in URDF as unbounded. (@jih0-kim) (#3503)
+
+### New Features
+
+* Add support of dynamic visual texture. (@Milotrince) (#3828⁠)
+
+### Bug fixes
+
+* Fix polar decomposition returning a reflection for matrices of negative det. (@duburcqa) (#3856)
+* Fix decimating a mesh with duplicate faces. (@realquantumcookie) (#3491)
+* Fix liquid scenes hanging on macOS in the debug view. (@duburcqa) (#3860)
+* Fix the gradient of the orientation set on a fixed-base entity. (@duburcqa) (#3867)
+* Fix debug mode leaking its settings of torch into later sessions. (@duburcqa) (#3869)
+* Fix mesh caches breaking across dependency versions. (@Milotrince) (#3672)
+* Fix animation frame timing and drop moviepy. (@Milotrince) (#3858)
+* Fix crashes on arrays loaded from the on-disk mesh caches. (@Milotrince) (#3874)
+* Fix recorders raising at exit after stop_recording. (@b84330808) (#3905)
+* Fix thin-lens cameras ignoring their focal length. (@duburcqa) (#3870)
+* Fix force fields ignoring their direction or deactivation, and activate them once created. (@MohammadHijjawi97) (#3486)
+* Fix USD parsing of angular joint stiffness and damping. (@jeongseok-meta) (#3872)
+* Fix creating a surface from an emission read from an HDR file. (@duburcqa) (#3915)
+
+### Miscellaneous
+
+* Fix type checkers unable to resolve genesis dtypes. (@Milotrince) (#3645)
+* Migrate examples and tests off deprecated visual options. (@duburcqa) (#3855)
+* Keep the poses of fixed root links apart from the link poses derived from the state. (@duburcqa) (#3862)
+* Add support of draw_debug for camera sensors. (@duburcqa) (#3868)
+* Let solver getters return a view on request. (@duburcqa) (#3909)
+* Refresh stale derived quantities lazily as they are read. (@duburcqa) (#3863)
+
 ## 1.4.7
 
 This release keeps polishing our non-rigid solvers and couplers. Multi-physics simulation should be faster and more reliable with a much reduced memory footprint. All solvers are now fully deterministic in `gs.init(use_deterministic_algorithms=True)` mode, at the cost of about a 15% speed drop.

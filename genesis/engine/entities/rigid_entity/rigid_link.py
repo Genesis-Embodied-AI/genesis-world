@@ -13,7 +13,9 @@ from .description import KinematicLinkDescription, RigidGeomDescription, RigidLi
 from .rigid_geom import RigidGeom, RigidVisGeom
 
 if TYPE_CHECKING:
+    from genesis.engine.sensors.base_sensor import Sensor
     from genesis.engine.solvers.rigid import RigidSolver
+    from genesis.options.sensors.options import SensorOptions
 
     from .rigid_entity import KinematicEntity, RigidEntity
     from .rigid_joint import RigidJoint
@@ -183,16 +185,16 @@ class KinematicLink(BuildableMixin, RBC):
             gs.raise_exception("Link has no visual geometries.")
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
             n_envs = len(envs_idx)
             aabb_min = torch.full((n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for vgeom in self.vgeoms:
                 vgeom_aabb = vgeom.get_vAABB(envs_idx)
-                active_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], vgeom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], vgeom_aabb[active_mask, 1])
+                active_envs_mask = vgeom.active_envs_mask[envs_idx] if vgeom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], vgeom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], vgeom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         aabbs = torch.stack([vgeom.get_vAABB(envs_idx) for vgeom in self._vgeoms], dim=-3)
@@ -323,6 +325,26 @@ class KinematicLink(BuildableMixin, RBC):
         The local index of the link in the entity.
         """
         return self._idx - self._entity.link_start
+
+    @gs.assert_unbuilt
+    def add_sensor[SensorT: "Sensor"](self, options: "SensorOptions[SensorT]") -> SensorT:
+        """
+        Attach a sensor to this link.
+
+        The options describe the sensor relative to the link, so the same options attach the same sensor to the same
+        link of any identical entity.
+
+        Parameters
+        ----------
+        options : SensorOptions
+            The options for the sensor, whose offsets are taken in the frame of the link.
+
+        Returns
+        -------
+        sensor : Sensor
+            The sensor, which the ``sensors`` of the entity of the link list from then on.
+        """
+        return self._entity.scene.add_sensor(self, options)
 
     @property
     def is_fixed(self):
@@ -499,7 +521,7 @@ class RigidLink(KinematicLink):
         """
         Get the vertices of the link's collision body (concatenation of all `link.geoms`) in the world frame.
         """
-        if self.entity._enable_heterogeneous:
+        if self.entity._is_heterogeneous:
             gs.raise_exception("This method is not supported for heterogeneous entity.")
 
         geoms_idx = slice(self.geom_start, self.geom_end)
@@ -507,12 +529,12 @@ class RigidLink(KinematicLink):
 
         verts_idx = slice(self._verts_state_start, self._verts_state_start + self.n_verts)
         if self.is_fixed and not self._entity._batch_fixed_verts:
-            tensor = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.fixed_verts.pos, verts_idx, copy=True)
         else:
-            tensor = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
+            verts_pos = qd_to_torch(self._solver.dyn_state.free_verts.pos, None, verts_idx, transpose=True, copy=True)
             if self._solver.n_envs == 0:
-                tensor = tensor[0]
-        return tensor
+                verts_pos = verts_pos[0]
+        return verts_pos
 
     @gs.assert_built
     def get_AABB(self):
@@ -525,15 +547,15 @@ class RigidLink(KinematicLink):
 
         # For heterogeneous entities, compute AABB per-environment respecting active_envs_idx.
         # FIXME: Remove this branch after implementing 'get_verts'.
-        if self.entity._enable_heterogeneous and self._solver.n_envs > 0:
+        if self.entity._is_heterogeneous and self._solver.n_envs > 0:
             aabb_min = torch.full((self._solver.n_envs, 3), float("inf"), dtype=gs.tc_float, device=gs.device)
             aabb_max = torch.full((self._solver.n_envs, 3), float("-inf"), dtype=gs.tc_float, device=gs.device)
             for geom in self.geoms:
                 # A fixed geom without batched fixed vertices holds a single copy of them for every environment
                 geom_aabb = geom.get_AABB().expand((self._solver.n_envs, 2, 3))
-                active_mask = geom.active_envs_mask if geom.active_envs_mask is not None else ()
-                aabb_min[active_mask] = torch.minimum(aabb_min[active_mask], geom_aabb[active_mask, 0])
-                aabb_max[active_mask] = torch.maximum(aabb_max[active_mask], geom_aabb[active_mask, 1])
+                active_envs_mask = geom.active_envs_mask if geom.active_envs_mask is not None else ()
+                aabb_min[active_envs_mask] = torch.minimum(aabb_min[active_envs_mask], geom_aabb[active_envs_mask, 0])
+                aabb_max[active_envs_mask] = torch.maximum(aabb_max[active_envs_mask], geom_aabb[active_envs_mask, 1])
             return torch.stack((aabb_min, aabb_max), dim=-2)
 
         verts = self.get_verts()
@@ -685,26 +707,41 @@ class RigidLink(KinematicLink):
         """
         return self._solver.get_links_mass(self._idx, envs_idx)[..., 0]
 
+    @gs.assert_built
     def set_friction(self, friction):
         """
-        Set the friction of all the link's geoms.
-        """
-        for geom in self._geoms:
-            geom.set_friction(friction)
+        Set the sliding friction coefficient of all the link's geoms.
 
+        Parameters
+        ----------
+        friction : float | torch.Tensor
+            The sliding friction coefficient to set, in [1e-2, 5.0] for simulation stability.
+        """
+        self._solver.set_geoms_friction(friction, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_torsional(self, friction_torsional):
         """
-        Set the torsional friction of all the link's geoms (see 'gs.materials.Rigid').
-        """
-        for geom in self._geoms:
-            geom.set_friction_torsional(friction_torsional)
+        Set the torsional friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
 
+        Parameters
+        ----------
+        friction_torsional : float | torch.Tensor
+            The torsional friction coefficient to set, non-negative.
+        """
+        self._solver.set_geoms_friction_torsional(friction_torsional, slice(self.geom_start, self.geom_end))
+
+    @gs.assert_built
     def set_friction_rolling(self, friction_rolling):
         """
-        Set the rolling friction of all the link's geoms (see 'gs.materials.Rigid').
+        Set the rolling friction coefficient of all the link's geoms (see 'gs.materials.Rigid').
+
+        Parameters
+        ----------
+        friction_rolling : float | torch.Tensor
+            The rolling friction coefficient to set, non-negative.
         """
-        for geom in self._geoms:
-            geom.set_friction_rolling(friction_rolling)
+        self._solver.set_geoms_friction_rolling(friction_rolling, slice(self.geom_start, self.geom_end))
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

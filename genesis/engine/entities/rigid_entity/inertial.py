@@ -44,9 +44,9 @@ def get_local_inertial_from_geom(
         I = (2.0 / 5.0) * geom_mass * radius**2
         geom_inertia_local = np.diag([I, I, I])
     elif geom_type == gs.GEOM_TYPE.ELLIPSOID:
-        hx, hy, hz = data[:3]
-        geom_mass = (4.0 / 3.0) * np.pi * hx * hy * hz * rho
-        geom_inertia_local = (geom_mass / 5.0) * np.diag([hy**2 + hz**2, hx**2 + hz**2, hx**2 + hy**2])
+        rx, ry, rz = data[:3]
+        geom_mass = (4.0 / 3.0) * np.pi * rx * ry * rz * rho
+        geom_inertia_local = (geom_mass / 5.0) * np.diag([ry**2 + rz**2, rx**2 + rz**2, rx**2 + ry**2])
     elif geom_type == gs.GEOM_TYPE.CYLINDER:
         radius, height = data[:2]
         geom_mass = np.pi * radius**2 * height * rho
@@ -64,9 +64,9 @@ def get_local_inertial_from_geom(
         I_h = 0.5 * m_cyl * radius**2 + (2.0 / 5.0) * m_sph * radius**2
         geom_inertia_local = np.diag([I_r, I_r, I_h])
     elif geom_type == gs.GEOM_TYPE.BOX:
-        hx, hy, hz = data[:3]
-        geom_mass = (hx * hy * hz) * rho
-        geom_inertia_local = (geom_mass / 12.0) * np.diag([hy**2 + hz**2, hx**2 + hz**2, hx**2 + hy**2])
+        lx, ly, lz = data[:3]
+        geom_mass = (lx * ly * lz) * rho
+        geom_inertia_local = (geom_mass / 12.0) * np.diag([ly**2 + lz**2, lx**2 + lz**2, lx**2 + ly**2])
     else:
         # MESH type: reuse the mesh's cached unit-density mass properties; mass and inertia scale linearly with density.
         geom_mass = mesh.inertial.mass * rho
@@ -89,38 +89,36 @@ def compose_inertial_properties(geoms_inertial_info: Sequence[GeomInertialInfo])
     """
     Compose mass, center of mass, and inertia tensor from multiple geometries.
     """
-    global_mass = 0.0
+    mass = 0.0
     if geoms_inertial_info:
         geoms_inertial, geoms_pos, geoms_quat = zip(*geoms_inertial_info)
         geoms_mass = np.asarray([inertial.mass for inertial in geoms_inertial])
-        global_mass = geoms_mass.sum()
+        mass = geoms_mass.sum()
 
-    if global_mass == 0.0:
+    if mass == 0.0:
         return InertialProperties(0.0, np.zeros(3, dtype=np.float64), np.zeros((3, 3), dtype=np.float64))
 
     geoms_com_local = [inertial.com for inertial in geoms_inertial]
     geoms_I_local = [inertial.i for inertial in geoms_inertial]
 
-    # Compute world COMs of each geom
-    geoms_com_world = np.stack(
+    # Compute the COM of each geom in the frame of the geom poses
+    geoms_com = np.stack(
         tuple(starmap(gu.transform_by_trans_quat, zip(geoms_com_local, geoms_pos, geoms_quat))), axis=0
     )
 
-    # Compute total COM
-    global_com = (geoms_mass[:, None] * geoms_com_world).sum(axis=0) / global_mass
+    # Compute the composite COM
+    com = (geoms_mass[:, None] * geoms_com).sum(axis=0) / mass
 
-    # Accumulate inertia about global COM
-    global_inertia = np.zeros((3, 3), dtype=np.float64)
+    # Accumulate the inertia about the composite COM
+    inertia = np.zeros((3, 3), dtype=np.float64)
 
-    # Transform local inertias directly to global COM frame using parallel axis theorem
-    for geom_mass, geom_I_local, geom_quat, geom_com_world in zip(
-        geoms_mass, geoms_I_local, geoms_quat, geoms_com_world
-    ):
-        T_offset = gu.trans_quat_to_T(global_com - geom_com_world, geom_quat)
-        geom_I_world = gu.transform_inertia_by_T(geom_I_local, T_offset, geom_mass)
-        global_inertia += geom_I_world
+    # Transform the local inertias directly to the composite COM using the parallel axis theorem
+    for geom_mass, geom_I_local, geom_quat, geom_com in zip(geoms_mass, geoms_I_local, geoms_quat, geoms_com):
+        T_offset = gu.trans_quat_to_T(com - geom_com, geom_quat)
+        geom_I = gu.transform_inertia_by_T(geom_I_local, T_offset, geom_mass)
+        inertia += geom_I
 
-    return InertialProperties(global_mass, global_com, global_inertia)
+    return InertialProperties(mass, com, inertia)
 
 
 def compose_inertial_from_g_infos(g_infos: Sequence[dict], rho: float) -> InertialProperties:

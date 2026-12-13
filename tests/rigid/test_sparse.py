@@ -37,8 +37,8 @@ def test_noslip_resting_stability(show_viewer):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, 0, TABLE_Z / 2),
             size=(0.8, 0.6, TABLE_Z / 2),
+            pos=(0.5, 0, TABLE_Z / 2),
             fixed=True,
         )
     )
@@ -55,8 +55,8 @@ def test_noslip_resting_stability(show_viewer):
             # Drop from just above the resting height: a high drop makes the landing chaotic across precisions,
             # while the point here is the stability of the resting contacts.
             morph=gs.morphs.Box(
-                pos=(x, y, 0.75 * TABLE_Z + 0.025),
                 size=(0.04, 0.04, 0.04),
+                pos=(x, y, 0.75 * TABLE_Z + 0.025),
             ),
             surface=gs.surfaces.Default(
                 color=(0.3 + 0.7 * (i % 4) / 3, 0.3 + 0.7 * (i // 4) / 3, 0.5, 1.0),

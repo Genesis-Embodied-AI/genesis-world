@@ -1,12 +1,13 @@
-from typing import Any, ClassVar
+from typing import ClassVar
+
+from pydantic import StrictBool, model_validator
 
 import quadrants as qd
-from pydantic import StrictBool, model_validator
 
 import genesis as gs
 from genesis.constants import STRUCTURE
 
-from .base import SamplerType
+from ..base import SamplerType
 from .elasto_plastic import ElastoPlastic
 
 
@@ -49,28 +50,25 @@ class Snow(ElastoPlastic):
         data["use_von_mises"] = False
         return data
 
-    def model_post_init(self, context: Any) -> None:
-        super().model_post_init(context)
-        self.update_F_S_Jp = self._update_F_S_Jp_snow
-        self.update_stress = self._update_stress_snow
+    @qd.func
+    def update_F_S_Jp(self, J, F_tmp, U, S, V, Jp, eps):
+        S_proj = qd.Matrix.zero(gs.qd_float, 3, 3)
+        Jp_proj = Jp
+        for i in qd.static(range(3)):
+            S_proj[i, i] = min(max(S[i, i], 1 - self.yield_lower), 1 + self.yield_higher)
+            Jp_proj *= S[i, i] / S_proj[i, i]
+        F_proj = U @ S_proj @ V.transpose()
+        return F_proj, S_proj, Jp_proj
 
     @qd.func
-    def _update_F_S_Jp_snow(self, J, F_tmp, U, S, V, Jp, eps):
-        S_new = qd.Matrix.zero(gs.qd_float, 3, 3)
-        Jp_new = Jp
-        for d in qd.static(range(3)):
-            S_new[d, d] = min(max(S[d, d], 1 - self.yield_lower), 1 + self.yield_higher)
-            Jp_new *= S[d, d] / S_new[d, d]
-        F_new = U @ S_new @ V.transpose()
-        return F_new, S_new, Jp_new
-
-    @qd.func
-    def _update_stress_snow(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
+    def update_stress(self, U, S, V, F_tmp, F_new, J, Jp, actu, m_dir):
         # Hardening coefficient: material harder when compressed
-        h = qd.exp(10 * (1.0 - Jp))
-        mu, lam = self.mu * h, self.lam * h
+        hardening = qd.exp(10 * (1.0 - Jp))
+        mu_hardened, lam_hardened = self.mu * hardening, self.lam * hardening
 
-        r = U @ V.transpose()
-        stress = 2 * mu * (F_new - r) @ F_new.transpose() + qd.Matrix.identity(gs.qd_float, 3) * lam * J * (J - 1)
+        R = U @ V.transpose()
+        stress = 2 * mu_hardened * (F_new - R) @ F_new.transpose() + qd.Matrix.identity(
+            gs.qd_float, 3
+        ) * lam_hardened * J * (J - 1)
 
         return stress

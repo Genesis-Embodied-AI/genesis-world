@@ -36,10 +36,20 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
     (pkg_dir / "options.py").write_text(
         textwrap.dedent(
             """\
+        from typing import Annotated
+
+        from pydantic import ConfigDict, Field
+
         from genesis.options.sensors.options import SensorOptions
 
+        class FakeAsset:
+            def __reduce_ex__(self, protocol):
+                raise TypeError("cannot pickle 'FakeAsset' object")
+
         class FakeSensorOptions(SensorOptions["FakeSensor"]):
-            pass
+            model_config = ConfigDict(arbitrary_types_allowed=True)
+
+            assets: Annotated[tuple[FakeAsset, ...], Field(strict=False)] = ()
 
         class MissingSensorOptions(SensorOptions["MissingSensor"]):
             pass
@@ -112,10 +122,10 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
         with pytest.raises(gs.GenesisException, match="fake_sensor_plugin.optional"):
             SensorManager._resolve_sensor_cls(options_mod.MissingSensorOptions)
 
-        # Verify it works end-to-end with a scene
+        # Verify it works end-to-end with a scene, the options holding a native object that cannot be copied
         scene = gs.Scene(show_viewer=show_viewer)
         scene.add_entity(gs.morphs.Plane())
-        sensor = scene.add_sensor(FakeSensorOptions())
+        sensor = scene.add_sensor(FakeSensorOptions(assets=(options_mod.FakeAsset(),)))
         scene.build()
         scene.step()
         data = sensor.read()
@@ -129,7 +139,7 @@ def test_lazy_sensor_discovery(show_viewer, tmp_path):
 
 
 @pytest.mark.required
-def test_post_process_requires_intermediate_override():
+def test_post_process_missing_intermediate_override():
     # Strict-override rule: a subclass overriding `_post_process` without also overriding `_get_intermediate_format`
     # or `_get_intermediate_dtype` must raise TypeError at class-definition time. The intermediate buffer is
     # structurally distinct from the return buffer (timeline ring is in intermediate space); the explicit override
@@ -301,12 +311,38 @@ def test_pipeline_contract(tol):
         )
     )
     s_baseline = scene.add_sensor(FakeSimpleOptions())
-    s_history = scene.add_sensor(FakeSimpleOptions(history_length=HISTORY_LEN))
-    s_delay = scene.add_sensor(FakeSimpleOptions(delay=DELAY_STEPS * DT))
-    s_both = scene.add_sensor(FakeSimpleOptions(history_length=HISTORY_LEN, delay=DELAY_STEPS * DT))
-    s_jitter = scene.add_sensor(FakeSimpleOptions(delay=DELAY_STEPS * DT, jitter=DT))
-    s_late_jitter = scene.add_sensor(FakeSimpleOptions(delay=DEEP_DELAY_STEPS * DT))
-    s_substep_delay = scene.add_sensor(FakeSimpleOptions(delay=DT / 4))
+    s_history = scene.add_sensor(
+        FakeSimpleOptions(
+            history_length=HISTORY_LEN,
+        )
+    )
+    s_delay = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DELAY_STEPS * DT,
+        )
+    )
+    s_both = scene.add_sensor(
+        FakeSimpleOptions(
+            history_length=HISTORY_LEN,
+            delay=DELAY_STEPS * DT,
+        )
+    )
+    s_jitter = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DELAY_STEPS * DT,
+            jitter=DT,
+        )
+    )
+    s_late_jitter = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DEEP_DELAY_STEPS * DT,
+        )
+    )
+    s_substep_delay = scene.add_sensor(
+        FakeSimpleOptions(
+            delay=DT / 4,
+        )
+    )
     scene.build()
     scene.reset()  # zero the build-warmup counter increment so step 1 sees raw = 1.
     # `set_jitter` enables jitter on a sensor built without it, so the ring reservation keys off the delay.
@@ -440,7 +476,11 @@ def test_pipeline_contract_uint8_delay(tol):
         show_viewer=False,
     )
     scene.add_entity(gs.morphs.Plane())
-    sensor = scene.add_sensor(FakeQuantizedOptions(delay=DELAY_STEPS * DT))
+    sensor = scene.add_sensor(
+        FakeQuantizedOptions(
+            delay=DELAY_STEPS * DT,
+        )
+    )
     scene.build()
     scene.reset()
 
@@ -458,7 +498,7 @@ def test_pipeline_contract_uint8_delay(tol):
 
 @pytest.mark.slow  # ~200s
 @pytest.mark.required
-def test_add_and_read_all_registered_sensors():
+def test_registered_sensors_compatibility():
     from genesis.engine.sensors.sensor_manager import SensorManager
 
     scene = gs.Scene(show_viewer=False)
@@ -473,7 +513,8 @@ def test_add_and_read_all_registered_sensors():
         gs.morphs.Sphere(
             radius=0.1,
             pos=(0.2, 0.0, 0.1),
-        )
+        ),
+        name="sphere",
     )
 
     sensors = []
@@ -482,10 +523,7 @@ def test_add_and_read_all_registered_sensors():
         sensor_kwargs = {}
         if issubclass(option_cls, gs.sensors.BaseCameraOptions):
             continue  # skip camera options
-        if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin):
-            sensor_kwargs.update(
-                entity_idx=box.idx,
-            )
+        anchor = box if issubclass(option_cls, gs.sensors.RigidSensorOptionsMixin) else None
         if issubclass(option_cls, gs.sensors.Raycaster):
             sensor_kwargs.update(
                 pattern=gs.sensors.raycaster.DepthCameraPattern(),
@@ -495,16 +533,14 @@ def test_add_and_read_all_registered_sensors():
             (gs.sensors.SurfaceDistanceProbe, gs.sensors.ProximityTaxel, gs.sensors.ElastomerTaxel),
         ):
             sensor_kwargs.update(
-                track_link_idx=(sphere.base_link_idx,),
+                track_link_idx=gs.indices.Entity.named("sphere"),
             )
         if issubclass(option_cls, gs.sensors.TemperatureGrid):
             sensor_kwargs.update(
-                properties_dict={
-                    -1: gs.sensors.TemperatureProperties(),
-                },
+                default_properties=gs.sensors.TemperatureProperties(),
             )
 
-        sensor = scene.add_sensor(option_cls(**sensor_kwargs))
+        sensor = scene.add_sensor(anchor, option_cls(**sensor_kwargs))
         sensors.append(sensor)
 
     scene.build(n_envs=2)
@@ -540,23 +576,17 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
         ),
     )
 
-    contact_h = scene.add_sensor(
+    contact_h = box.add_sensor(
         gs.sensors.Contact(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_h = scene.add_sensor(
+    imu_h = box.add_sensor(
         gs.sensors.IMU(
-            entity_idx=box.idx,
             history_length=HISTORY_LEN,
         )
     )
-    imu_ref = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        )
-    )
+    imu_ref = box.add_sensor(gs.sensors.IMU())
 
     scene.build(n_envs=n_envs)
 
@@ -621,7 +651,7 @@ def test_shared_context(show_viewer):
             pos_offset=(0.0, 0.0, 2.0),
         )
     )
-    imu = scene.add_sensor(gs.sensors.IMU(entity_idx=box.idx))
+    imu = box.add_sensor(gs.sensors.IMU())
     scene.build()
 
     contexts = list(raycaster._manager._shared_contexts.values())
@@ -673,41 +703,13 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     # camera) and heterogeneous per-sensor cache sizes within the float dtype (9 cells for IMU vs 3 for ContactForce).
     # Two IMUs on box_a, one IMU on box_b. ContactForce and Contact sensors on both boxes. A static camera not attached
     # to any entity (entity_idx defaults to -1).
-    imu_a1 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_a2 = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_a.idx,
-        ),
-    )
-    imu_b = scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box_b.idx,
-        ),
-    )
-    force_a = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_a.idx,
-        ),
-    )
-    force_b = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_b.idx,
-        ),
-    )
-    contact_a = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_a.idx,
-        ),
-    )
-    contact_b = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_b.idx,
-        ),
-    )
+    imu_a1 = box_a.add_sensor(gs.sensors.IMU())
+    imu_a2 = box_a.add_sensor(gs.sensors.IMU())
+    imu_b = box_b.add_sensor(gs.sensors.IMU())
+    force_a = box_a.add_sensor(gs.sensors.ContactForce())
+    force_b = box_b.add_sensor(gs.sensors.ContactForce())
+    contact_a = box_a.add_sensor(gs.sensors.Contact())
+    contact_b = box_b.add_sensor(gs.sensors.Contact())
     static_cam = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
             res=(32, 32),
@@ -717,6 +719,9 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
     scene.build(n_envs=n_envs)
     for _ in range(5):
         scene.step()
+
+    assert box_a.sensors == [imu_a1, imu_a2, force_a, contact_a]
+    assert box_b.sensors == [imu_b, force_b, contact_b]
 
     # Scene-wide read returns every sensor class. Per-entity reads restrict to classes present on that entity, so the
     # static camera class is excluded from both box_a and box_b reads. Each call allocates a fresh tensor per class.
@@ -785,3 +790,53 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
         for env_idx in range(n_envs):
             assert_equal(scene.read_sensors()[gs.sensors.types.IMU][env_idx, 0:3], imu_a1.read().lin_acc[env_idx])
             assert_equal(scene.read_sensors()[gs.sensors.types.Contact][env_idx, 0:1], contact_a.read()[env_idx])
+
+
+@pytest.mark.required
+def test_sensor_options_reuse(show_viewer, tol):
+    # The same options, reused across scenes whose identical entities are added in a different order
+    contact_options = gs.sensors.Contact()
+    force_options = gs.sensors.ContactForce()
+    imu_options = gs.sensors.IMU(
+        pos_offset=(0.05, 0.0, 0.0),
+    )
+
+    readings_by_order = []
+    for is_box1_first in (True, False):
+        scene = gs.Scene(
+            viewer_options=gs.options.ViewerOptions(
+                camera_pos=(1.5, -1.5, 1.0),
+                camera_lookat=(0.0, 0.3, 0.0),
+            ),
+            show_viewer=show_viewer,
+        )
+        scene.add_entity(
+            morph=gs.morphs.Plane(),
+        )
+        boxes = [
+            scene.add_entity(
+                morph=gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                ),
+            )
+            for _ in range(2)
+        ]
+        box1, box2 = boxes if is_box1_first else boxes[::-1]
+        sensors = (
+            box1.add_sensor(contact_options),
+            box1.add_sensor(force_options),
+            box1.base_link.add_sensor(imu_options),
+            scene.add_sensor(box2, imu_options),
+        )
+        scene.build(n_envs=2)
+        box1.set_mass(1.0)
+        box1.set_pos((0.0, 0.0, 0.15))
+        box2.set_pos((0.0, 0.6, 0.5))
+        for _ in range(20):
+            scene.step()
+        readings_by_order.append([sensor.read() for sensor in sensors])
+
+    readings_box1_first, readings_box2_first = readings_by_order
+    assert readings_box1_first[0].all()
+    for reading_box1_first, reading_box2_first in zip(readings_box1_first, readings_box2_first):
+        assert_allclose(reading_box1_first, reading_box2_first, tol=tol)

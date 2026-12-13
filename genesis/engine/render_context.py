@@ -1,12 +1,14 @@
 """The visual data of a scene, which every renderer, the ray casting on visual geoms and the visual queries read."""
 
 import dataclasses
+import enum
 import functools
 import itertools
 import types
+import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, NamedTuple, TypeVar, get_args, get_origin
 
 import numpy as np
 import torch
@@ -14,21 +16,25 @@ import torch
 import quadrants as qd
 
 import genesis as gs
+import genesis.utils.mesh as mu
+from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
-from genesis.typing import (
-    PositiveVec2FType,
-    PositiveVec3FType,
-    UnitIntervalVec4Type,
-    UnitVec3FType,
-    UnitVec4FType,
-    Vec3FType,
+from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
+from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
+from genesis.utils.misc import (
+    BuildableMixin,
+    assign_indexed_tensor,
+    broadcast_tensor,
+    indices_to_mask,
+    qd_to_torch,
+    tensor_to_array,
 )
-from genesis.utils.misc import qd_to_torch, tensor_to_array
 
 if TYPE_CHECKING:
     import trimesh
 
     from genesis.engine.entities.base_entity import Entity
+    from genesis.engine.mesh import Mesh
     from genesis.engine.solvers.base_solver import Solver
     from genesis.options.surfaces import Surface
     from genesis.typing import IndexType
@@ -88,68 +94,6 @@ class SegmentationKeys(NamedTuple):
     geom: int | GeomKey | MeshKey
     """The key of the part at the geom level, for a part without links the index of its entity (particles) or the key of
     its mesh (FEM)."""
-
-
-class TexturePaths(NamedTuple):
-    """The files shipped with Genesis holding the textures of a surface, None for a texture of another origin."""
-
-    diffuse: str | None
-    normal: str | None
-    emissive: str | None
-
-
-class PrimitiveAsset(NamedTuple):
-    """The primitive shape a mesh is made from, as the morph making it states it."""
-
-    geom_type: gs.GEOM_TYPE
-    """The type of the primitive shape."""
-    size: tuple[float, ...]
-    """The size of the primitive shape."""
-
-
-class MeshSource(NamedTuple):
-    """The origin of the vertices of a mesh loaded unmodified from a file or made from a primitive shape."""
-
-    file: str | None
-    """The file holding the mesh, None for a mesh made from a primitive shape."""
-    is_zup: bool
-    """Whether the file states its vertices with the z axis up."""
-    primitive: PrimitiveAsset | None
-    """The primitive shape the mesh is made from, None for a mesh loaded from a file."""
-    scale: PositiveVec3FType
-    """The scale applied to the vertices."""
-    is_visual_overwritten: bool
-    """Whether the surface replaces the materials of the file."""
-    textures_path: TexturePaths
-    """The files of the textures of the surface shipped with Genesis."""
-
-
-class EntityAsset(NamedTuple):
-    """The file an entity is loaded from, holding the meshes of all its links, which its meshes share."""
-
-    file: str
-    """The file the entity is loaded from."""
-    is_zup: bool
-    """Whether the file states its vertices with the z axis up."""
-    is_merged: bool
-    """Whether the fixed links of the file were merged into their parent."""
-    scale: PositiveVec3FType
-    """The scale the entity places the file at as the scene builds."""
-    pos: Vec3FType
-    """The position the entity places the file at as the scene builds."""
-    quat: UnitVec4FType
-    """The orientation the entity places the file at as the scene builds."""
-
-
-class MeshAsset(NamedTuple):
-    """The place of a mesh in the file its entity is loaded from."""
-
-    entity: EntityAsset
-    """The file the entity of the mesh is loaded from."""
-    link_name: str
-    """The link holding the mesh."""
-    index: int
-    """The position of the mesh among the visual meshes of its link."""
 
 
 class ShapeRoles(NamedTuple):
@@ -237,14 +181,42 @@ class ArrayRef(NamedTuple):
         """Return the elements of the array, one row per environment for an array holding a value per environment,
         viewing the array with zero-copy and copying it otherwise."""
         if isinstance(self.array, (torch.Tensor, np.ndarray)):
-            # An array of the host, such as a mesh computed in memory, is copied to the device
-            array = _to_device(self.array) if isinstance(self.array, np.ndarray) else self.array
+            # An array of the host, such as a mesh computed in memory, is copied to the device. The view being
+            # read-only, a read-only host array, such as the cached vertices of a mesh, may back it on CPU.
+            array = self.array
+            if isinstance(array, np.ndarray):
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+                    array = _to_device(array)
             if is_per_env:
                 return array if self.cols is None else array[:, self.cols]
             return array if self.cols is None else array[self.cols]
         if is_per_env:
             return qd_to_torch(self.array, None, self.cols, keepdim=False, transpose=True)
         return qd_to_torch(self.array, self.cols, keepdim=False, transpose=True)
+
+
+@dataclass(frozen=True, eq=False)
+class TextureVariants:
+    """The images a dynamic texture of a mesh switches between, and the one each environment shows.
+
+    See ``gs.textures.DynamicTexture``.
+    """
+
+    map_type: TEXTURE_MAP_TYPE
+    """The map of the surface of the mesh the texture fills, which sets the format of the images: 8-bit sRGB values in
+    the diffuse map, 16-bit linear values in the emissive map."""
+    variants: torch.Tensor
+    """The RGBA image of each variant declared other than None, then of the texture the asset gives the map."""
+    batched: torch.Tensor | None
+    """The image of the batched variant in each environment of the scene, None for a texture without."""
+    variants_idx: torch.Tensor
+    """The image each environment of the scene shows, -1 for the batched one."""
+    is_base_color: bool
+    """Whether the surface draws its color with the texture, its emission otherwise."""
+    changelog: ChangeLog
+    """The changes of the image each environment shows, a change of VISUAL in the environments each write or reset
+    reaches, which a renderer tracks."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -260,11 +232,11 @@ class MeshGeometry:
     surface alone."""
     seg_keys: SegmentationKeys | None = None
     """The segmentation keys of the mesh, None for a marker."""
-    source: MeshSource | None = None
-    """Where the vertices of the mesh come from, None whenever 'asset' is."""
-    asset: MeshAsset | None = None
-    """The place of the mesh in the file its entity is loaded from, for a renderer loading the meshes from their files.
-    None for a mesh computed in memory, of an entity whose meshes are drawn apart, or of the debug representation."""
+    asset: "mu.GeomAsset | None" = None
+    """What a renderer may load the mesh from, None for a mesh computed in memory, a marker or the debug
+    representation."""
+    is_visual_overwritten: bool = False
+    """Whether the surface replaces the materials the asset gives the mesh."""
     floor: Floor | None = None
     """The plane the mesh stands for, None for another mesh."""
     verts_ref: ArrayRef = dataclasses.field(kw_only=True, repr=False)
@@ -277,6 +249,10 @@ class MeshGeometry:
     """Whether the ray casting on visual geoms hits the mesh (see ``gs.entities.Rigid.use_visual_raycasting``)."""
     is_smooth: bool = dataclasses.field(default=False, kw_only=True)
     """Whether a marker is drawn smooth, the surface of another mesh deciding."""
+    is_wireframe: bool = dataclasses.field(default=False, kw_only=True)
+    """Whether the mesh is drawn as the edges of its triangles."""
+    textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
+    """The dynamic textures of the mesh, one per map its surface fills with one."""
 
     # The views are made at each read: a consumer reads them once to make its own resources, and keeping the triangles
     # counted from the first vertex of the mesh would hold device memory for the life of the scene.
@@ -376,6 +352,8 @@ class StaticMesh(Shape):
     """Whether each environment holds the mesh, None when every environment does."""
     scale: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
     """The linear map applied to the mesh in the frame of its pose in each environment (see 'StaticMeshBatch.scale')."""
+    tint: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """The RGBA tint of the mesh in each environment (see 'StaticMeshBatch.tint')."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -403,6 +381,9 @@ class StaticMeshBatch(Shape):
     scale: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
     """The 3x3 linear map applied to each mesh in each environment in the frame of its pose, its scale and its shear.
     None for meshes drawn at the size of their geometry, such as those of the entities."""
+    tint: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """The RGBA tint of each mesh in each environment, which the debug views alone draw. The mesh takes the hue of the
+    rgb and keeps its own brightness, and the alpha weighs the tint. None for meshes drawn as they look."""
 
     @functools.cached_property
     def _meshes(self) -> tuple[StaticMesh, ...]:
@@ -413,6 +394,7 @@ class StaticMeshBatch(Shape):
                 self.quat[:, i_m],
                 is_active=None if self.is_active is None else self.is_active[:, i_m],
                 scale=None if self.scale is None else self.scale[:, i_m],
+                tint=None if self.tint is None else self.tint[:, i_m],
                 envs_idx=self.envs_idx,
                 is_shared=self.is_shared,
                 _views=self._views,
@@ -458,8 +440,12 @@ class DynamicMesh(Shape):
     """Whether each environment shows the mesh, None when every environment does."""
     colors: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
     """The RGBA color of each vertex of a marker in each environment."""
+    tint: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """The RGBA tint of the mesh in each environment (see 'StaticMeshBatch.tint')."""
     is_ray_target: bool = dataclasses.field(default=False, kw_only=True)
     """Whether the ray casting on visual geoms hits the mesh (see 'MeshGeometry.is_ray_target')."""
+    textures: tuple[TextureVariants, ...] = dataclasses.field(default=(), kw_only=True)
+    """The dynamic textures of the mesh (see 'MeshGeometry.textures')."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -507,6 +493,31 @@ class Arrows(Shape):
 
 
 @dataclass(frozen=True, eq=False)
+class CircularArrows(Shape):
+    """Circular arrows revolving around an axis in each environment.
+
+    Each arrow lies in the plane perpendicular to its vector, sweeping counterclockwise around it (right-hand rule) at a
+    ring radius equal to the norm of the vector, with a translucent cylinder marking the axis. An arrow of zero vector
+    is left out, which pads the environments holding fewer arrows.
+    """
+
+    pos: torch.Tensor = dataclasses.field(metadata=PER_ENV)
+    """The center of each circular arrow in each environment."""
+    vec: torch.Tensor = dataclasses.field(metadata=PER_ENV)
+    """The axis of each circular arrow in each environment, whose norm is its ring radius."""
+    radius: "float | torch.Tensor" = 0.006
+    """The radius of the tubes, one for every circular arrow or one per circular arrow, in each environment or in all
+    of them."""
+    color: "UnitIntervalVec4Type | torch.Tensor" = (1.0, 0.0, 0.0, 1.0)
+    """The RGBA color, one for every circular arrow or one per circular arrow."""
+    is_active: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """Whether each circular arrow is drawn in each environment, None for all of them."""
+    up: torch.Tensor | None = dataclasses.field(default=None, metadata=PER_ENV)
+    """Optional reference direction placing the open gap along ``up x vec`` so orthogonal co-located rings do not
+    intersect."""
+
+
+@dataclass(frozen=True, eq=False)
 class Lines(Shape):
     """Lines in each environment.
 
@@ -543,6 +554,9 @@ class Frames(Shape):
 CONSTRAINT_POINT_RADIUS = 0.01
 CONSTRAINT_LINE_RADIUS = 0.003
 CONSTRAINT_COLOR = (1.0, 0.5, 0.0, 1.0)
+# The hue of the color of a label (an island, a muscle group) steps by the golden ratio conjugate from one label to the
+# next, so that close labels get distant hues whatever their number
+LABELS_HUE_STEP = 0.618034
 
 
 def select_view_shapes(shapes: "Iterable[Shape]", view: str) -> tuple[Shape, ...]:
@@ -604,6 +618,10 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
 
     def __init__(self, owner: OwnerT, context: "RenderContext") -> None:
         self.owner = owner
+        # The dynamic textures of the meshes of the scoped context, set as it builds, None for one drawing none
+        self.dynamic_textures: DynamicTextures | None = None
+        # The kinds of appearance set at runtime of each entity, which a file exporting the scene leaves out
+        self.entities_written: dict["Entity", set[RuntimeAppearance]] = {}
         self._context = context
         # The markers the user hides (see 'set_hidden')
         self._hidden_markers: set[Shape] = set()
@@ -690,6 +708,23 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         """Whether the user hides a marker of the scoped context (see 'set_hidden')."""
         return marker in self._hidden_markers
 
+    def set_texture(
+        self,
+        owner: Any,
+        texture: "TextureValueType | None",
+        envs_idx: "IndexType | None",
+        variant: "int | str | Sequence[int | str] | None",
+        map_type: TEXTURE_MAP_TYPE | None,
+    ) -> None:
+        """Write the batched variant of a dynamic texture and show it, or show one of its variants.
+
+        See 'DynamicTextures.set_texture' for the parameters.
+        """
+        entity = self.dynamic_textures.set_texture(owner, texture, envs_idx, variant, map_type)
+        self.entities_written.setdefault(entity, set()).add(RuntimeAppearance.DYNAMIC_TEXTURES)
+        # The renderers follow each texture (see 'TextureVariants.changelog'), and draw the scene again at once
+        self._context.invalidate((), change=StateChange.VISUAL)
+
     def resize_marker(self, marker: Shape, n_items: int) -> Shape:
         """Return a marker holding a number of points, arrows, lines or frames, its arrays viewing that many rows.
 
@@ -745,8 +780,347 @@ class ScopedRenderContext(TrackableMixin, Generic[OwnerT]):
         """Return the surfaces reconstructed from particles standing for them, one per environment."""
         raise NotImplementedError(f"{type(self).__name__} reconstructs no surface.")
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
-        """Reset the appearance the scoped context holds in some environments, as a reset of the scene asks."""
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
+        """Reset the appearance the scoped context holds in some environments, as a reset of the scene asks.
+
+        The dynamic textures show their first variant there again. A scoped context holding appearance of its own resets
+        it too, after this.
+        """
+        # A reset of every environment shows the authored appearance again, which a file exporting the scene holds
+        if self.entities_written:
+            envs_idx_sanitized = (
+                self._context._envs_idx if envs_idx is None else self._context._sanitize_envs_idx(envs_idx)
+            )
+            if envs_idx_sanitized.numel() == self._context._envs_idx.numel():
+                self.entities_written.clear()
+        if self.dynamic_textures is not None:
+            self.dynamic_textures.reset(envs_idx)
+
+
+# ------------------------------------------------------------------------------------
+# -------------------------------- dynamic appearance --------------------------------
+# ------------------------------------------------------------------------------------
+
+# The pixels to write into the batched variant of a dynamic texture (see 'DynamicTextures.set_texture')
+TextureValueType = np.ndarray | torch.Tensor | ColorTexture | ImageTexture
+
+
+# The variant an environment shows for the asset, its mesh or its texture, whatever the variants declared, the batched
+# variant being -1.
+ASSET_VARIANT_IDX = -2
+# The image of the texture of the asset among the images of a dynamic texture, where the asset gives none
+NO_ASSET_IMAGE_IDX = -3
+
+
+class RuntimeAppearance(enum.Enum):
+    """A kind of appearance an entity has set at runtime, which a file exporting the scene leaves out."""
+
+    VISUAL_VERTICES = "visual vertices"
+    DYNAMIC_TEXTURES = "dynamic textures"
+
+
+def get_variants_idx(variants: tuple | dict, value: "str | int | Sequence[str | int | None] | None") -> int | list[int]:
+    """Return the positions of variants given by position or by name, among variants declared as a tuple or a mapping.
+
+    Parameters
+    ----------
+    variants : tuple | dict
+        The variants declared.
+    value : str | int | Sequence[str | int | None] | None
+        One variant or a sequence of them, each an integer position, the name of a variant of a mapping, or None for the
+        asset whatever the variants (see ASSET_VARIANT_IDX).
+
+    Returns
+    -------
+    int | list[int]
+        The position of each variant, a single variant giving its position alone, which a setter shows in every
+        environment it selects.
+    """
+    variants_name = tuple(variants) if isinstance(variants, dict) else ()
+    variants_idx = []
+    for variant in np.atleast_1d(np.array(value, dtype=object)).tolist():
+        if variant is None:
+            variant = ASSET_VARIANT_IDX
+        elif isinstance(variant, str):
+            if variant not in variants_name:
+                gs.raise_exception(f"No variant is named '{variant}'. Existing names: {list(variants_name)}.")
+            variant = variants_name.index(variant)
+        elif not isinstance(variant, (int, np.integer)) or isinstance(variant, bool):
+            gs.raise_exception(f"A variant is given by an integer position or a name, got {variant!r}.")
+        elif not 0 <= variant < len(variants):
+            gs.raise_exception(f"Variant {variant} is out of range for {len(variants)} variants.")
+        variants_idx.append(variant)
+    if not variants_idx:
+        gs.raise_exception("No variant given.")
+    return variants_idx if len(variants_idx) > 1 else variants_idx[0]
+
+
+class _TextureRecord(NamedTuple):
+    options: DynamicTexture
+    # The image each variant declared shows, then the image of the texture of the asset
+    images_idx: np.ndarray
+    entity: "Entity"
+
+
+class DynamicTextures:
+    """The dynamic textures of the visual meshes a scoped context draws (see ``gs.textures.DynamicTexture``).
+
+    Every environment shows the first variant at build and after a reset. The textures are appearance alone, which no
+    checkpoint holds.
+
+    Parameters
+    ----------
+    vmeshes_owner : Iterable[tuple[Mesh, Entity, Any]]
+        Each visual mesh, with its entity and the visual geom holding it, the entity itself for an entity drawn with its
+        own mesh.
+    n_envs : int
+        The number of parallel environments of the scene, 0 for a scene without them.
+    """
+
+    def __init__(self, vmeshes_owner: "Iterable[tuple[Mesh, Entity, Any]]", n_envs: int) -> None:
+        self._n_envs = n_envs
+        # The dynamic textures of each visual mesh showing some, the record of each texture, and the visual meshes each
+        # visual geom and each entity calling the texture accessors stands for (see 'DynamicTextureMixin').
+        self._vmeshes_textures: dict["Mesh", tuple[TextureVariants, ...]] = {}
+        self._textures_record: dict[TextureVariants, _TextureRecord] = {}
+        self._owners_vmeshes: dict[Any, list["Mesh"]] = {}
+        for vmesh, entity, vgeom in vmeshes_owner:
+            fields = dict(vmesh.surface)
+            textures = []
+            for map_type, options in (
+                (TEXTURE_MAP_TYPE.DIFFUSE, fields.get("diffuse_texture")),
+                (TEXTURE_MAP_TYPE.EMISSIVE, fields.get("emissive_texture")),
+            ):
+                if not isinstance(options, DynamicTexture):
+                    continue
+                # The surface draws the texture as its base color where it stands for its color, which a black base
+                # color leaves to the emission. 'Surface.get_rgba' returns a dynamic texture drawn as the color itself.
+                is_base_color = options is vmesh.surface.get_rgba()
+                # The color map shows the color the asset gives and the emissive map its emission, so that a surface
+                # drawing its color in the emissive map shows the color the asset gives, with the opacity of the asset
+                # going with the color as for a static texture.
+                asset_texture, asset_opacity = None, None
+                if vmesh.asset_textures is not None:
+                    is_color_map = options is vmesh.surface.texture
+                    asset_texture = vmesh.asset_textures.color if is_color_map else vmesh.asset_textures.emission
+                    if is_base_color:
+                        asset_opacity = vmesh.asset_textures.opacity
+                variants = tuple(options.variants.values() if isinstance(options.variants, dict) else options.variants)
+                is_asset = np.array([variant is None for variant in variants])
+                if asset_texture is None and is_asset.any():
+                    gs.raise_exception(
+                        "A variant of a DynamicTexture left to None shows the texture the asset gives the map, which "
+                        "this asset gives none. Declare the image of the variant instead."
+                    )
+                # The images are those of the variants declared other than None, then the texture the asset gives the
+                # map, which every variant left to None shows.
+                images_idx = np.cumsum(~is_asset) - 1
+                images_idx[is_asset] = np.count_nonzero(~is_asset)
+                sources = [(variant, None) for variant in variants if variant is not None]
+                if asset_texture is not None:
+                    sources.append((asset_texture, asset_opacity))
+                images_rgba = [
+                    mu.texture_to_rgba(
+                        source, options.resolution, map_type, as_base_color=is_base_color, opacity=opacity
+                    )
+                    for source, opacity in sources
+                ]
+                images = torch.as_tensor(np.stack(images_rgba), device=gs.device)
+                batched = None
+                if options.is_batched:
+                    batched = torch.zeros((max(n_envs, 1), *images.shape[1:]), dtype=images.dtype, device=gs.device)
+                variants_idx = torch.full((max(n_envs, 1),), images_idx[0], dtype=gs.tc_int, device=gs.device)
+                texture = TextureVariants(
+                    map_type, images, batched, variants_idx, is_base_color, ChangeLog(max(n_envs, 1))
+                )
+                asset_image_idx = len(images) - 1 if asset_texture is not None else NO_ASSET_IMAGE_IDX
+                self._textures_record[texture] = _TextureRecord(options, np.append(images_idx, asset_image_idx), entity)
+                textures.append(texture)
+            if textures:
+                self._vmeshes_textures[vmesh] = tuple(textures)
+                for owner in dict.fromkeys((vgeom, entity)):
+                    self._owners_vmeshes.setdefault(owner, []).append(vmesh)
+
+    def get(self, vmesh: "Mesh") -> tuple[TextureVariants, ...]:
+        """Return the dynamic textures of a visual mesh, none for a visual mesh showing none."""
+        return self._vmeshes_textures.get(vmesh, ())
+
+    def _get_texture(self, owner: Any, map_type: TEXTURE_MAP_TYPE | None) -> TextureVariants:
+        vmeshes = self._owners_vmeshes.get(owner, ())
+        if len(vmeshes) > 1:
+            gs.raise_exception(
+                f"This entity shows dynamic textures on {len(vmeshes)} visual geoms. Use 'vgeom.set_texture' of its "
+                "visual geoms instead."
+            )
+        textures = self._vmeshes_textures[vmeshes[0]] if vmeshes else ()
+        if map_type is not None:
+            textures = tuple(texture for texture in textures if texture.map_type == map_type)
+        if not textures:
+            in_map = "" if map_type is None else f" in the {map_type.name.lower()} map"
+            gs.raise_exception(f"This visual geom or entity shows no dynamic texture{in_map}.")
+        if len(textures) > 1:
+            gs.raise_exception("This visual geom shows a dynamic texture in both maps. Pick one by 'texture_map_type'.")
+        return textures[0]
+
+    def _get_envs_mask(self, envs_idx: "IndexType | None") -> tuple:
+        if self._n_envs == 0:
+            if envs_idx is not None:
+                gs.raise_exception("`envs_idx` is not supported for non-parallelized scene.")
+            return (0,)
+        if isinstance(envs_idx, (int, np.integer)) and not -self._n_envs <= envs_idx < self._n_envs:
+            gs.raise_exception(f"`envs_idx` out of range: {envs_idx} not in [{-self._n_envs}, {self._n_envs}).")
+        return indices_to_mask(envs_idx)
+
+    def set_texture(
+        self,
+        owner: Any,
+        texture: TextureValueType | None,
+        envs_idx: "IndexType | None",
+        variant: "int | str | Sequence[int | str] | None",
+        map_type: TEXTURE_MAP_TYPE | None,
+    ) -> "Entity":
+        """Write the batched variant of a dynamic texture and show it, or show one of its variants.
+
+        See 'DynamicTextureMixin.set_texture', `owner` being the visual geom or the entity it is called on. Returns the
+        entity of the texture.
+        """
+        if texture is not None and variant is not None:
+            gs.raise_exception("'set_texture' takes either the pixels of the batched variant or a variant, not both.")
+        texture_variants = self._get_texture(owner, map_type)
+        record = self._textures_record[texture_variants]
+        mask = self._get_envs_mask(envs_idx)
+        if texture is None:
+            variants_idx = np.array(get_variants_idx(record.options.variants, variant))
+            variants_idx[variants_idx == ASSET_VARIANT_IDX] = len(record.options.variants)
+            images_idx = record.images_idx[variants_idx]
+            if (images_idx == NO_ASSET_IMAGE_IDX).any():
+                gs.raise_exception(
+                    "The asset gives no texture to the map of this dynamic texture, so no variant shows it."
+                )
+            assign_indexed_tensor(texture_variants.variants_idx, mask, images_idx.tolist())
+        else:
+            if isinstance(texture, (ColorTexture, ImageTexture)):
+                texture = mu.texture_to_rgba(
+                    texture,
+                    record.options.resolution,
+                    texture_variants.map_type,
+                    as_base_color=texture_variants.is_base_color,
+                )
+            # The pixels are only read, so a read-only array, such as an image read from a file, may back them on CPU
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+                image = torch.as_tensor(texture, device=gs.device)
+            if texture_variants.batched is None:
+                gs.raise_exception(
+                    "Pixels are written into the batched variant of a dynamic texture, which this one lacks. Declare "
+                    "it with 'is_batched=True'."
+                )
+            width, height = record.options.resolution
+            envs_shape = texture_variants.variants_idx[mask].shape
+            image = broadcast_tensor(image, image.dtype, (*envs_shape, height, width, -1))
+            n_channels = image.shape[-1]
+            if n_channels not in (3, 4):
+                gs.raise_exception(f"Pixels are written as RGB or RGBA, got {n_channels} channels.")
+            # The images hold uint8 sRGB values in the diffuse map, and float16 linear values in the emissive map, which
+            # may exceed 1, a float array standing for 1.0 where an integer one stands for 255.
+            if texture_variants.map_type == TEXTURE_MAP_TYPE.EMISSIVE:
+                alpha = 1.0
+                if image.is_floating_point():
+                    image = image.clamp(0.0, torch.finfo(texture_variants.batched.dtype).max)
+                else:
+                    image = image.clamp(0, 255) / 255.0
+            else:
+                alpha = 255
+                if image.is_floating_point():
+                    image = image.mul(255.0).clamp_(0.0, 255.0).round_()
+                else:
+                    image = image.clamp(0, 255)
+            if n_channels == 3:
+                image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+            assign_indexed_tensor(texture_variants.batched, mask, image)
+            assign_indexed_tensor(texture_variants.variants_idx, mask, -1)
+        # The change log keeps the selection until a renderer reads it (see 'ChangeLog.add'), so it records the mask,
+        # which the caller holds no reference to.
+        texture_variants.changelog.add(StateChange.VISUAL, envs_idx=mask[0] if mask else None)
+        return record.entity
+
+    def get_texture(self, owner: Any, envs_idx: "IndexType | None", map_type: TEXTURE_MAP_TYPE | None) -> torch.Tensor:
+        """Return a copy of the image a dynamic texture shows in some environments (see 'DynamicTextureMixin')."""
+        texture_variants = self._get_texture(owner, map_type)
+        mask = self._get_envs_mask(envs_idx)
+        variants_idx = texture_variants.variants_idx[mask]
+        # Indexing by a 1-d selection copies the images, where a scene without parallel environments gives a scalar
+        images = texture_variants.variants[variants_idx.clamp(min=0).reshape(-1)]
+        images = images.reshape(*variants_idx.shape, *images.shape[1:])
+        if texture_variants.batched is not None:
+            images = torch.where((variants_idx < 0)[..., None, None, None], texture_variants.batched[mask], images)
+        return images
+
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
+        """Show the first variant of every dynamic texture in some environments."""
+        if not self._textures_record:
+            return
+        envs_mask = self._get_envs_mask(envs_idx)
+        recorded_envs_idx = envs_mask[0] if envs_mask else None
+        for texture, record in self._textures_record.items():
+            assign_indexed_tensor(texture.variants_idx, envs_mask, int(record.images_idx[0]))
+            texture.changelog.add(StateChange.VISUAL, envs_idx=recorded_envs_idx)
+
+
+class DynamicTextureMixin(BuildableMixin):
+    """The accessors of the dynamic textures of a visual geom, or of an entity standing for its single visual geom
+    showing one (see ``gs.textures.DynamicTexture``)."""
+
+    @gs.assert_built
+    def set_texture(
+        self,
+        texture: TextureValueType | None = None,
+        envs_idx: "IndexType | None" = None,
+        *,
+        variant: "int | str | Sequence[int | str] | None" = None,
+        texture_map_type: TEXTURE_MAP_TYPE | None = None,
+    ) -> None:
+        """Show a variant of a dynamic texture in some environments, or write its batched variant there and show it.
+
+        Parameters
+        ----------
+        texture : None | array_like | gs.textures.ColorTexture | gs.textures.ImageTexture, optional
+            The pixels of the batched variant, exclusive with `variant`: RGB or RGBA pixels broadcast against
+            (len(envs_idx), height, width, channels) at the resolution of the texture, such as a color, a color per
+            environment or an image, or a color or an image texture resized to it. Integer pixels hold values up to 255
+            and float ones values up to 1.0, clamped to [0, 1] in the diffuse map and to nonnegative values in the
+            emissive map, whose emission may exceed 1. Defaults to None.
+        envs_idx : None | int | array_like, optional
+            The environments to set. If None, every environment is set. Defaults to None.
+        variant : None | int | str | sequence of int or str, optional
+            A variant, by position or by name, for every selected environment or one per selected environment, None for
+            the texture the asset gives the map. Defaults to None.
+        texture_map_type : gs.TEXTURE_MAP_TYPE | None, optional
+            The map whose dynamic texture to set, which may be None when the surface fills a single map with one.
+            Defaults to None.
+        """
+        self.solver.render_context.set_texture(self, texture, envs_idx, variant, texture_map_type)
+
+    @gs.assert_built
+    def get_texture(
+        self, envs_idx: "IndexType | None" = None, *, texture_map_type: TEXTURE_MAP_TYPE | None = None
+    ) -> torch.Tensor:
+        """Return a copy of the image a dynamic texture shows in each environment, as drawn.
+
+        Parameters
+        ----------
+        envs_idx : None | int | array_like, optional
+            The environments to read. If None, every environment is read. Defaults to None.
+        texture_map_type : gs.TEXTURE_MAP_TYPE | None, optional
+            The map whose dynamic texture to read, which may be None when the surface fills a single map with one.
+            Defaults to None.
+
+        Returns
+        -------
+        torch.Tensor
+            The RGBA images, 8-bit sRGB values for the diffuse map and 16-bit linear values for the emissive map.
+        """
+        return self.solver.render_context.dynamic_textures.get_texture(self, envs_idx, texture_map_type)
 
 
 # ------------------------------------------------------------------------------------
@@ -890,8 +1264,11 @@ class RenderContext:
                 values[name] = value.view(is_per_env=True)
             elif isinstance(value, np.ndarray) and "torch.Tensor" in str(shape_field.type):
                 # The arrays a scoped context computes on the host are copied to the device once, the texture
-                # coordinates of a mesh staying on the host where the renderers read them.
-                values[name] = _to_device(value)
+                # coordinates of a mesh staying on the host where the renderers read them. The device arrays are only
+                # read, so that a read-only host array, such as the cached faces of an asset, may back them on CPU.
+                with warnings.catch_warnings():
+                    warnings.filterwarnings("ignore", message="The given NumPy array is not writable")
+                    values[name] = _to_device(value)
         envs_idx = self._envs_idx if shape.envs_idx is None else shape.envs_idx
         reads = self._get_reads(record, shape)
         resolved = shape.fork(envs_idx=envs_idx, refs=refs, reads=reads, **values)
@@ -995,7 +1372,7 @@ class RenderContext:
         for subscriber in self._subscribers:
             subscriber.notify(change)
 
-    def reset(self, envs_idx: torch.Tensor) -> None:
+    def reset(self, envs_idx: "IndexType | None" = None) -> None:
         """Reset the appearance the scoped contexts hold in some environments, as a reset of the scene asks."""
         for record in self._records:
             record.scoped_context.reset(envs_idx)
@@ -1128,6 +1505,10 @@ class RenderContext:
                 for dst, ref in shape_copies:
                     dst.copy_(ref.view(is_per_env=True))
             scoped_context.changelog.add(StateChange.GEOMETRY, envs_idx=envs_idx)
+        # Quadrants kernels write the arrays of the shapes, and torch reads them. On Metal, torch does not wait for these
+        # kernels to finish, so wait for them here, or the shapes would show the state before the last change.
+        if gs.backend == gs.metal:
+            qd.sync()
 
     def _update_markers(self, record: _ScopedRecord, envs_idx: torch.Tensor) -> None:
         scoped_context = record.scoped_context
@@ -1175,7 +1556,7 @@ class RenderContext:
         # items going back and forth reallocates seldom.
         storage = self._markers_storage.get(marker)
         items = marker.start if isinstance(marker, Lines) else marker.pos
-        n_items_before = items.shape[1] if storage is None else storage.n_items
+        n_items_prev = items.shape[1] if storage is None else storage.n_items
         capacity = 0 if storage is None else storage.capacity
         # The rows past the number of items are hidden through the flags, which a resized marker is made with
         assert marker.is_active is not None
@@ -1185,7 +1566,7 @@ class RenderContext:
             for field in dataclasses.fields(marker)
             if isinstance(value := getattr(marker, field.name), torch.Tensor)
             and value.ndim >= 2
-            and value.shape[1] == n_items_before
+            and value.shape[1] == n_items_prev
         ]
         if storage is None or n_items > capacity or n_items < capacity // 4:
             if n_items > capacity:
@@ -1193,7 +1574,7 @@ class RenderContext:
             while n_items < capacity // 4:
                 capacity //= 2
             arrays = {}
-            n_kept = min(n_items_before, n_items)
+            n_kept = min(n_items_prev, n_items)
             for name in names:
                 value = getattr(marker, name)
                 array = torch.zeros((value.shape[0], capacity, *value.shape[2:]), dtype=value.dtype, device=gs.device)
@@ -1205,7 +1586,7 @@ class RenderContext:
                 self._shapes_record.pop(storage.static, None)
             storage = self._markers_storage[marker] = _MarkerStorage(marker, static, capacity, n_items)
         is_active = storage.static.is_active
-        is_active[:, n_items_before:n_items] = True
+        is_active[:, n_items_prev:n_items] = True
         is_active[:, n_items:] = False
         storage.n_items = n_items
         storage.marker = marker.fork(**{name: getattr(storage.static, name)[:, :n_items] for name in names})

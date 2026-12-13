@@ -386,6 +386,30 @@ def box_box():
     return mjcf
 
 
+@pytest.fixture(scope="session")
+def ridged_pads():
+    """Generate an MJCF model of the two pads of a parallel gripper, ridged with box nubs, sliding along y.
+
+    Each pad carries two rows of narrow box nubs along x, 5 mm apart either side of a groove, on a backing plate. The
+    faces of the nubs of both pads stand 7 mm away from the x axis at height 0.5 m, and each pad slides towards it.
+    """
+    N_COLUMNS = 160
+    PITCH = 5e-4
+    nub_size = f"{0.25 * PITCH} 0.002 0.003"
+    plate_size = f"{0.5 * N_COLUMNS * PITCH} 0.004 0.0085"
+    mjcf = ET.Element("mujoco", model="ridged_pads")
+    base = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body", name="base", pos="0 0 0.5")
+    for side, sign in (("left", 1.0), ("right", -1.0)):
+        pad = ET.SubElement(base, "body", name=side, pos=f"0 {sign * 0.007} 0")
+        ET.SubElement(pad, "joint", name=f"{side}_slide", type="slide", axis=f"0 {-sign} 0", damping="100")
+        ET.SubElement(pad, "inertial", pos="0 0 0", mass="0.1", diaginertia="1e-5 1e-5 1e-5")
+        for x in (np.arange(N_COLUMNS) - 0.5 * (N_COLUMNS - 1)) * PITCH:
+            for z in (0.0055, -0.0055):
+                ET.SubElement(pad, "geom", type="box", size=nub_size, pos=f"{x} {sign * 0.002} {z}")
+        ET.SubElement(pad, "geom", type="box", size=plate_size, pos=f"0 {sign * 0.0055} 0")
+    return ET.tostring(mjcf, encoding="unicode")
+
+
 @pytest.fixture
 def collision_edge_cases(asset_tmp_path, mode):
     assets = {}
@@ -987,21 +1011,6 @@ def hinge_slide():
     return mjcf
 
 
-def ellipsoid_mjcf(semi_axes, body_name="obj", joint_name="root"):
-    a, b, c = semi_axes
-    mjcf = ET.Element("mujoco", model="ellipsoid")
-    worldbody = ET.SubElement(mjcf, "worldbody")
-    body = ET.SubElement(worldbody, "body", name=body_name, pos="0 0 0.0")
-    ET.SubElement(body, "joint", name=joint_name, type="free")
-    ET.SubElement(body, "geom", type="ellipsoid", size=f"{a} {b} {c}")
-    return mjcf
-
-
-@pytest.fixture(scope="session")
-def ellipsoid():
-    return ellipsoid_mjcf((0.05, 0.05, 0.02))
-
-
 @pytest.fixture(scope="session")
 def general_actuator():
     """Generate an MJCF model with mixed actuator types: PD, general, and non-actuated."""
@@ -1475,7 +1484,7 @@ def damped_flap():
     ET.SubElement(flap, "joint", name="hinge", type="hinge", axis="0 1 0", damping="1e-3")
     ET.SubElement(flap, "inertial", pos="0.05 0 0", mass="0.01", diaginertia="1e-6 1e-6 1e-6")
     ET.SubElement(flap, "geom", type="box", pos="0.05 0 0", size="0.04 0.01 0.01", condim="6", friction="1 0.01 0.01")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
 
 
 @pytest.fixture(scope="session")
@@ -1487,7 +1496,7 @@ def resting_light_stick():
     ET.SubElement(stick, "freejoint")
     ET.SubElement(stick, "inertial", pos="0 0 0", mass="0.01", diaginertia="1.4e-6 2.0e-6 1.7e-6")
     ET.SubElement(stick, "geom", type="box", size="0.04 0.0116 0.007", condim="6", friction="1 0.01 0.01")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
 
 
 @pytest.fixture(scope="session")
@@ -1515,4 +1524,95 @@ def damped_pendulum_and_tilted_light_capsule():
         friction="1.0 0.01 0.01",
         solref="0.004 1",
     )
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def stiff_contact_chain():
+    """Generate an MJCF model of a 16-DOF hinge chain carrying a heavy flat tip box over a stiff-contact plane."""
+    N_JOINTS = 16
+    mjcf = ET.Element("mujoco")
+    parent = ET.SubElement(mjcf, "worldbody")
+    ET.SubElement(
+        parent,
+        "geom",
+        type="plane",
+        size="6 6 0.1",
+        condim="4",
+        friction="0.4 0.005 0.0001",
+        solref="0.002 1.0",
+        solimp="0.95 0.99 0.001 0.5 2.0",
+    )
+    for i in range(N_JOINTS):
+        axis = ("0 1 0", "1 0 0", "0 0 1")[i % 3]
+        pos = "0 0 0.03" if i == 0 else "0.3 0 0"
+        mass = 10.0 if i == N_JOINTS - 1 else 0.1
+        inertia = mass * 0.0075
+        body = ET.SubElement(parent, "body", name=f"link_{i}", pos=pos)
+        ET.SubElement(body, "joint", name=f"joint_{i}", type="hinge", axis=axis)
+        if i < N_JOINTS - 1:
+            ET.SubElement(
+                body, "inertial", pos="0.15 0 0", mass=f"{mass}", diaginertia=f"{inertia} {inertia} {inertia}"
+            )
+            ET.SubElement(
+                body, "geom", type="capsule", fromto="0 0 0 0.3 0 0", size="0.02", contype="0", conaffinity="0"
+            )
+        else:
+            ET.SubElement(body, "inertial", pos="0 0 0", mass=f"{mass}", diaginertia=f"{inertia} {inertia} {inertia}")
+            ET.SubElement(
+                body,
+                "geom",
+                type="box",
+                pos="0 0 0",
+                size="0.15 0.15 0.032",
+                condim="4",
+                friction="0.4 0.005 0.0001",
+                solref="0.002 1.0",
+                solimp="0.95 0.99 0.001 0.5 2.0",
+            )
+        parent = body
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def neutral_self_collision_cases(asset_tmp_path):
+    outer_mesh = trimesh.creation.box(extents=(0.4, 0.4, 0.4))
+    inner_mesh = trimesh.creation.box(extents=(0.24, 0.24, 0.24))
+    inner_mesh.invert()
+    hollow_path = asset_tmp_path / "neutral_hollow.obj"
+    trimesh.util.concatenate([outer_mesh, inner_mesh]).export(hollow_path)
+
+    multi_path = asset_tmp_path / "neutral_multi.obj"
+    shell_a = trimesh.creation.box(extents=(0.06, 0.06, 0.06))
+    shell_b = trimesh.creation.box(extents=(0.06, 0.06, 0.06)).apply_translation([0.5, 0.0, 0.0])
+    trimesh.util.concatenate([shell_a, shell_b]).export(multi_path)
+
+    mjcf = ET.Element("mujoco", model="neutral_self_collision_cases")
+    asset = ET.SubElement(mjcf, "asset")
+    ET.SubElement(asset, "mesh", name="hollow", file=str(hollow_path))
+    ET.SubElement(asset, "mesh", name="multi", file=str(multi_path))
+    worldbody = ET.SubElement(mjcf, "worldbody")
+
+    cases = (
+        ("hollow", "2.0 0 0.5", {"type": "mesh", "mesh": "hollow"}, "0 0 1", {"type": "sphere", "size": "0.05"}),
+        ("solid", "3.5 0 0.5", {"type": "box", "size": "0.2 0.2 0.2"}, "0 0 1", {"type": "sphere", "size": "0.05"}),
+        ("enclosing", "5.0 0 0.5", {"type": "box", "size": "0.2 0.2 0.2"}, "0 0 1", {"type": "mesh", "mesh": "multi"}),
+        (
+            "grazing",
+            "6.5 0 0.5",
+            {"type": "box", "size": "0.2 0.2 0.2"},
+            "0.25 0 1",
+            {"type": "box", "size": "0.05 0.05 0.05"},
+        ),
+    )
+    for prefix, base_pos, base_geom, mid_pos, tip_geom in cases:
+        body_base = ET.SubElement(worldbody, "body", name=f"{prefix}_box", pos=base_pos)
+        ET.SubElement(body_base, "geom", **base_geom)
+        body_mid = ET.SubElement(body_base, "body", name=f"{prefix}_mid", pos=mid_pos)
+        ET.SubElement(body_mid, "joint", name=f"{prefix}_j1", type="hinge", axis="0 0 1")
+        ET.SubElement(body_mid, "geom", type="sphere", size="0.01")
+        body_tip = ET.SubElement(body_mid, "body", name=f"{prefix}_tip", pos="0 0 -1")
+        ET.SubElement(body_tip, "joint", name=f"{prefix}_j2", type="slide", axis="1 0 0")
+        ET.SubElement(body_tip, "geom", **tip_geom)
+
+    return mjcf

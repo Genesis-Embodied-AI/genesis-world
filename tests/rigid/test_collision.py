@@ -16,23 +16,6 @@ from genesis.utils.misc import tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.assets import get_hf_dataset
-from .conftest import ellipsoid_mjcf
-
-
-def _capsule_mjcf_path(tmp_path, radius, length, name="capsule"):
-    mjcf = ET.Element("mujoco", model=name)
-    body = ET.SubElement(ET.SubElement(mjcf, "worldbody"), "body")
-    ET.SubElement(body, "geom", type="capsule", size=f"{radius} {0.5 * length}")
-    ET.SubElement(body, "joint", type="free")
-    path = tmp_path / f"{name}.xml"
-    ET.ElementTree(mjcf).write(path)
-    return str(path)
-
-
-def _ellipsoid_mjcf_path(tmp_path, semi_axes):
-    path = tmp_path / "ellipsoid.xml"
-    ET.ElementTree(ellipsoid_mjcf(semi_axes)).write(path)
-    return str(path)
 
 
 @pytest.mark.required("sparse")
@@ -63,8 +46,8 @@ def test_plane_convex(show_viewer, tol):
     for morph in (
         gs.morphs.Plane(),
         gs.morphs.Box(
-            pos=(0.5, 0.0, -0.5),
             size=(1.0, 1.0, 1.0),
+            pos=(0.5, 0.0, -0.5),
             fixed=True,
         ),
     ):
@@ -106,8 +89,7 @@ def test_plane_convex(show_viewer, tol):
 
 
 @pytest.mark.required
-@pytest.mark.parametrize("model_name", ["ellipsoid"])
-def test_ellipsoid(xml_path, show_viewer):
+def test_ellipsoid(show_viewer):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -123,9 +105,9 @@ def test_ellipsoid(xml_path, show_viewer):
     )
     scene.add_entity(gs.morphs.Plane())
     entity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=xml_path,
+        gs.morphs.Ellipsoid(
             pos=(0, 0, 0.2),
+            radii=(0.05, 0.05, 0.02),
         ),
         visualize_contact=True,
     )
@@ -170,7 +152,7 @@ def test_ellipsoid(xml_path, show_viewer):
     ],
 )
 @pytest.mark.parametrize("gjk_collision", [False, True])
-def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer, tmp_path):
+def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_viewer):
     WORLD_TILT_ANGLE = 50.0
     HEIGHT = 0.02
     # The smooth-primitive characteristic length must be small enough to amplify the bias and make drift evident
@@ -256,76 +238,79 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
     else:  # if ground_type == "prim":
         scene.add_entity(
             morph=gs.morphs.Box(
+                size=(2.0 * BOX_HALF_EXTENT, 2.0 * BOX_HALF_EXTENT, HEIGHT),
                 pos=box_pos_world,
                 quat=tilt_quat,
-                size=(2.0 * BOX_HALF_EXTENT, 2.0 * BOX_HALF_EXTENT, HEIGHT),
                 fixed=True,
             ),
             visualize_contact=True,
         )
 
-    if entity_kind == "sphere":
-        if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
-            sphere_mesh = trimesh.creation.icosphere(
-                radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
-            )
-            # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
-            # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
-            # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
-            # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
-            # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
-            bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
-            cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
-            sin_t = float(np.linalg.norm(cross_axis))
-            if sin_t > 1e-12:
-                cross_axis = cross_axis / sin_t
-                angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
-                sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
-            is_entity_convex = entity_type == "mesh"
+    match entity_kind:
+        case "sphere":
+            if entity_kind == "sphere" and entity_type in ("mesh", "nonconvex"):
+                sphere_mesh = trimesh.creation.icosphere(
+                    radius=SMOOTH_RADIUS, subdivisions=SPHERE_TESSELLATION_SUBDIVISIONS
+                )
+                # Rotate the icosphere so that one face plane is perpendicular to the body -z axis. With the sphere oriented
+                # to match the box tilt, this puts that face squarely against the box's top, eliminating the discretization
+                # xy shift the sphere would otherwise pick up while rocking onto its nearest supporting feature. We align
+                # the face's OUTWARD NORMAL with -z; aligning the centroid direction instead leaves the face plane slightly
+                # tilted because for subdivided icosphere faces the centroid is not exactly along the face normal.
+                bottom_dir = sphere_mesh.face_normals[int(np.argmin(sphere_mesh.face_normals[:, 2]))]
+                cross_axis = np.cross(bottom_dir, np.array([0.0, 0.0, -1.0]))
+                sin_t = float(np.linalg.norm(cross_axis))
+                if sin_t > 1e-12:
+                    cross_axis = cross_axis / sin_t
+                    angle = np.arctan2(sin_t, float(np.dot(bottom_dir, np.array([0.0, 0.0, -1.0]))))
+                    sphere_mesh.apply_transform(trimesh.transformations.rotation_matrix(angle, cross_axis))
+                is_entity_convex = entity_type == "mesh"
+                entity = scene.add_entity(
+                    morph=gs.morphs.MeshSet(
+                        files=(sphere_mesh,),
+                        convexify=is_entity_convex,
+                        decimate=False,
+                    ),
+                    # visualize_contact=True,
+                )
+                # Manually overwrite convex flag to forcibly exercise non-convex collision path
+                entity.geoms[0]._is_convex = is_entity_convex
+            else:
+                entity = scene.add_entity(
+                    morph=gs.morphs.Sphere(
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+        case "cylinder":
             entity = scene.add_entity(
-                morph=gs.morphs.MeshSet(
-                    files=(sphere_mesh,),
-                    convexify=is_entity_convex,
-                    decimate=False,
-                ),
-                # visualize_contact=True,
-            )
-            # Manually overwrite convex flag to forcibly exercise non-convex collision path
-            entity.geoms[0]._is_convex = is_entity_convex
-        else:
-            entity = scene.add_entity(
-                morph=gs.morphs.Sphere(
+                morph=gs.morphs.Cylinder(
                     radius=SMOOTH_RADIUS,
+                    height=CYLINDER_HEIGHT,
                 ),
             )
-    elif entity_kind == "cylinder":
-        entity = scene.add_entity(
-            morph=gs.morphs.Cylinder(
-                radius=SMOOTH_RADIUS,
-                height=CYLINDER_HEIGHT,
-            ),
-        )
-    elif entity_kind == "capsule":
-        # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
-        # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
-        # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
-        # contact). MuJoCo rejects an exact zero length so we use a tiny positive value.
-        entity = scene.add_entity(
-            morph=(
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, gs.EPS, name="capsule_v"),
-                ),
-                gs.morphs.MJCF(
-                    file=_capsule_mjcf_path(tmp_path, SMOOTH_RADIUS, CYLINDER_HEIGHT, name="capsule_h"),
+        case "capsule":
+            # Two capsule lengths exist as separate entities: the zero-length capsule (sphere-like, used by "vertical-axis"
+            # envs because a full-length capsule standing on its cap is a tippy-pencil configuration that is numerically
+            # unstable regardless of the bias fix) and the full-length capsule (used by "horizontal-axis" envs, barrel
+            # contact). The height of a capsule must be positive, so we use a tiny positive value.
+            entity = scene.add_entity(
+                morph=(
+                    gs.morphs.Capsule(
+                        height=gs.EPS,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                    gs.morphs.Capsule(
+                        height=CYLINDER_HEIGHT,
+                        radius=SMOOTH_RADIUS,
+                    ),
+                )
+            )
+        case _:  # if entity_kind == "ellipsoid":
+            entity = scene.add_entity(
+                morph=gs.morphs.Ellipsoid(
+                    radii=ELLIPSOID_SEMI_AXES,
                 ),
             )
-        )
-    else:  # if entity_kind == "ellipsoid":
-        entity = scene.add_entity(
-            morph=gs.morphs.MJCF(
-                file=_ellipsoid_mjcf_path(tmp_path, ELLIPSOID_SEMI_AXES),
-            ),
-        )
     scene.build(n_envs=N_ENVS)
 
     # Randomly sample position in local frame.
@@ -382,7 +367,7 @@ def test_no_drift(gjk_collision, entity_kind, entity_type, ground_type, show_vie
 @pytest.mark.required
 @pytest.mark.xfail(reason="Flickering contact points make the entities drift at rest.", strict=False)
 @pytest.mark.parametrize("precision", ["32"])
-def test_convex_on_primitive_at_rest(show_viewer, tol):
+def test_convex_primitive_rest(show_viewer, tol):
     # The tilt is generic, so that the faces of the supports are aligned with no world axis. The gravity vector is
     # rotated by the same tilt, which leaves the entities nothing to slide down.
     tilt_quat = gu.xyz_to_quat(np.radians((3.5, 1.2, 23.0)), rpy=True)
@@ -402,34 +387,34 @@ def test_convex_on_primitive_at_rest(show_viewer, tol):
     )
     scene.add_entity(
         gs.morphs.Cylinder(
+            radius=0.05,
+            height=0.008,
             pos=(0.0, 0.0, 0.1),
             quat=tilt_quat,
             fixed=True,
-            height=0.008,
-            radius=0.05,
         ),
     )
     scene.add_entity(
         gs.morphs.Box(
+            size=(0.1, 0.1, 0.008),
             pos=(0.2, 0.0, 0.1),
             quat=tilt_quat,
             fixed=True,
-            size=(0.1, 0.1, 0.008),
         ),
     )
     entity_on_cylinder = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.0, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
     entity_on_box = scene.add_entity(
         gs.morphs.MeshSet(
+            files=(cube_mesh,),
             pos=(0.2, 0.0, 0.1) + R @ (0.004, -0.003, 0.034),
             quat=tilt_quat,
-            files=(cube_mesh,),
         ),
         visualize_contact=True,
     )
@@ -441,6 +426,194 @@ def test_convex_on_primitive_at_rest(show_viewer, tol):
         scene.step()
         assert_allclose(entity_on_cylinder.get_dofs_velocity(), 0.0, tol=tol)
         assert_allclose(entity_on_box.get_dofs_velocity(), 0.0, tol=tol)
+
+
+@pytest.mark.required
+def test_cylinder_ridged_pads_pinch_contact_depth(ridged_pads, show_viewer):
+    # Two ridged pads pressed into a cylinder touch it along the edges of their nubs, at any tilt of the cylinder and
+    # any press depth: every contact lies within the depth of a nub into the cylinder. The many narrow nubs give each
+    # environment hundreds of detections, which probe the edge cases of the penetration search.
+    N_ENVS = 128
+    RADIUS = 0.007
+    EDGE_Z = 0.0025
+    PRESS_MIN = 1e-4
+    PRESS_MAX = 7e-4
+    TILT_MAX = 1.0
+    DEPTH_TOL = 2e-3
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            use_gjk_collision=True,
+            max_collision_pairs=640,
+        ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+            rendered_envs_idx=range(0, N_ENVS, 4),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.12, -0.2, 0.6),
+            camera_lookat=(0.0, 0.0, 0.5),
+            camera_fov=22,
+        ),
+        show_viewer=show_viewer,
+    )
+    pads = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ridged_pads,
+        ),
+    )
+    cylinder = scene.add_entity(
+        gs.morphs.Cylinder(
+            radius=RADIUS,
+            height=0.08,
+            pos=(0.0, 0.0, 0.5),
+            euler=(0.0, 90.0, 0.0),
+        ),
+        visualize_contact=True,
+    )
+    scene.build(n_envs=N_ENVS)
+
+    tilt = np.random.uniform(-TILT_MAX, TILT_MAX, (N_ENVS, 2))
+    euler = np.stack((np.zeros(N_ENVS), 90.0 + tilt[:, 0], tilt[:, 1]), axis=-1)
+    cylinder.set_quat(gu.xyz_to_quat(euler, degrees=True))
+    # The axial offset spans the pitch of the nubs
+    offset = np.random.uniform(-2.5e-4, 2.5e-4, N_ENVS)
+    cylinder.set_pos(np.stack((offset, np.zeros(N_ENVS), np.full(N_ENVS, 0.5)), axis=-1))
+    # The edges of the nubs next to the groove touch the cylinder once the pads slide in by 'RADIUS - edge_y'
+    edge_y = np.sqrt(RADIUS**2 - EDGE_Z**2)
+    press = RADIUS - edge_y + np.random.uniform(PRESS_MIN, PRESS_MAX, (N_ENVS, 1))
+    pads.set_dofs_position(np.tile(press, (1, 2)))
+    pads.control_dofs_force(35.0)
+    scene.step()
+
+    contacts = cylinder.get_contacts(with_entity=pads)
+    assert contacts["valid_mask"].any(dim=-1).all()
+    assert (contacts["penetration"][contacts["valid_mask"]] < DEPTH_TOL).all()
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("backend, precision, mpr_tolerance", [(gs.cpu, "64", 1e-9), (gs.gpu, "32", None)])
+def test_smooth_primitive_groove_rest(mpr_tolerance, monkeypatch, show_viewer):
+    ANGLE = np.deg2rad(15.0)
+    N_STEPS = 80
+
+    # Two fixed convex box meshes tilted towards each other form a V-groove along y with its crease at the origin, so
+    # that every geom rests on two faces of different geoms. The detection of a smooth primitive against a convex mesh
+    # converges to its tolerance alone, which the solver turns into a residual motion of the geoms along the directions
+    # the V leaves free. On CPU, the tolerance is tight enough for the rounding of double precision alone to bound that
+    # motion, while the default options cover single precision on GPU.
+    if mpr_tolerance is not None:
+        from genesis.engine.solvers.rigid.collider.mpr import MPRInfo
+
+        init_orig = MPRInfo.__init__
+
+        def init_forced(self, *args, **kwargs):
+            kwargs["values"]["CCD_TOLERANCE"] = mpr_tolerance
+            init_orig(self, *args, **kwargs)
+
+        monkeypatch.setattr(MPRInfo, "__init__", init_forced)
+
+    scene = gs.Scene(
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.3, 0.0),
+            camera_fov=40,
+        ),
+        show_viewer=show_viewer,
+    )
+    for side in (-1.0, 1.0):
+        slab_mesh = trimesh.creation.box(extents=(1.0, 4.0, 0.1))
+        slab_mesh.apply_translation((0.5 * side, 0.0, -0.05))
+        slab_mesh.apply_transform(trimesh.transformations.rotation_matrix(-side * ANGLE, (0.0, 1.0, 0.0)))
+        scene.add_entity(
+            gs.morphs.MeshSet(
+                files=(slab_mesh,),
+                decimate=False,
+                fixed=True,
+            ),
+        )
+
+    # Every geom comes with the height of its center above the crease when it rests in the V. The capsule and the
+    # cylinder bridge the V across with their ends on both faces, and lie along it with their length on both faces.
+    tan_angle = np.tan(ANGLE)
+    capsule_radius, capsule_half_length = 0.03, 0.1
+    cylinder_radius, cylinder_half_height = 0.02, 0.06
+    spheroid_a, spheroid_c = 0.05, 0.02
+    entities = []
+    for y, morph, height in (
+        (
+            -1.2,
+            gs.morphs.Sphere(
+                radius=0.04,
+            ),
+            0.04 / np.cos(ANGLE),
+        ),
+        (
+            -0.6,
+            gs.morphs.Ellipsoid(
+                radii=(spheroid_a, spheroid_a, spheroid_c),
+            ),
+            np.hypot(spheroid_a * np.sin(ANGLE), spheroid_c * np.cos(ANGLE)) / np.cos(ANGLE),
+        ),
+        (
+            0.0,
+            gs.morphs.Capsule(
+                euler=(0.0, 90.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
+            ),
+            tan_angle * capsule_half_length + capsule_radius / np.cos(ANGLE),
+        ),
+        (
+            0.6,
+            gs.morphs.Cylinder(
+                radius=cylinder_radius,
+                height=2.0 * cylinder_half_height,
+                euler=(0.0, 90.0, 0.0),
+            ),
+            tan_angle * cylinder_half_height + cylinder_radius,
+        ),
+        (
+            1.2,
+            gs.morphs.Capsule(
+                euler=(90.0, 0.0, 0.0),
+                height=2.0 * capsule_half_length,
+                radius=capsule_radius,
+            ),
+            capsule_radius / np.cos(ANGLE),
+        ),
+        (
+            1.8,
+            gs.morphs.Cylinder(
+                radius=cylinder_radius,
+                height=2.0 * cylinder_half_height,
+                euler=(90.0, 0.0, 0.0),
+            ),
+            cylinder_radius / np.cos(ANGLE),
+        ),
+    ):
+        entity = scene.add_entity(
+            morph=morph,
+            visualize_contact=True,
+        )
+        entities.append((entity, y, height))
+    scene.build(n_envs=2)
+
+    # They start 0.1 mm deep in both faces, so that the V catches them on the first step whatever the rounding
+    for entity, y, height in entities:
+        entity.set_pos((0.0, y, height - 1e-4))
+
+    # The geoms settle within the first half of the steps, then stay at rest
+    vels_max = [torch.zeros_like(entity.get_dofs_velocity()) for entity, *_ in entities]
+    for i_step in range(N_STEPS):
+        scene.step()
+        if i_step >= N_STEPS // 2:
+            for vel_max, (entity, *_) in zip(vels_max, entities):
+                torch.maximum(vel_max, entity.get_dofs_velocity().abs(), out=vel_max)
+    linvel_tol, angvel_tol = (5e-8, 2e-9) if mpr_tolerance is not None else (2e-5, 5e-4)
+    for vel_max in vels_max:
+        assert_allclose(vel_max[..., :3], 0.0, atol=linvel_tol)
+        assert_allclose(vel_max[..., 3:], 0.0, atol=angvel_tol)
 
 
 @pytest.mark.required
@@ -459,8 +632,8 @@ def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
     )
     scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.005),
             size=(0.002, 0.02, 0.01),
+            pos=(0.0, 0.0, 0.005),
             fixed=True,
         ),
         surface=gs.surfaces.Default(
@@ -469,8 +642,8 @@ def test_mpr_thin_box_stack_no_lateral_phantom(show_viewer, tol):
     )
     box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 0.01495),
             size=(0.002, 0.0199, 0.01),
+            pos=(0.0, 0.0, 0.01495),
         ),
         surface=gs.surfaces.Default(
             color=(1, 0, 0),
@@ -544,7 +717,7 @@ def test_box_contact_minimal_separation(detection, show_viewer, tol):
             [
                 scene.add_entity(
                     morph=[
-                        gs.morphs.Box(pos=pair_pos + (0.0, 0.0, 3.0 * scale * i_box), size=scale * box_size)
+                        gs.morphs.Box(size=scale * box_size, pos=pair_pos + (0.0, 0.0, 3.0 * scale * i_box))
                         for box_size in boxes_size[i_box]
                     ],
                 )
@@ -835,15 +1008,15 @@ def test_box_stacks_stability(detection, show_viewer, tol):
         pile_pos = 5.0 * scale * np.array((view_x, 1.0, -0.1)) + (0.0, 0.0, scale * BASE_SIZE[2])
         base = scene.add_entity(
             gs.morphs.Box(
-                pos=pile_pos - (0.0, 0.0, 0.5 * scale * BASE_SIZE[2]),
                 size=scale * BASE_SIZE,
+                pos=pile_pos - (0.0, 0.0, 0.5 * scale * BASE_SIZE[2]),
                 fixed=True,
             ),
         )
         boxes = [
             scene.add_entity(
                 morph=[
-                    gs.morphs.Box(pos=(*pile_pos[:2], pile_pos[2] + (i_b + 1) * scale), size=scale * box_size)
+                    gs.morphs.Box(size=scale * box_size, pos=(*pile_pos[:2], pile_pos[2] + (i_b + 1) * scale))
                     for box_size in np.random.permutation(BOXES_SIZE)
                 ],
                 visualize_contact=True,
@@ -1089,7 +1262,7 @@ def test_box_stacks_stability(detection, show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
 @pytest.mark.parametrize("gjk_collision", [True, False])
-def test_convex_collision_across_geom_scales(gjk_collision, show_viewer, tol):
+def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     YAW = 1.1
     BOX_SIZE = 16.0
     GEOM_SIZE = 0.016
@@ -1119,23 +1292,23 @@ def test_convex_collision_across_geom_scales(gjk_collision, show_viewer, tol):
     )
     box = scene.add_entity(
         gs.morphs.Box(
+            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.5 * BOX_SIZE),
             euler=(0.0, 0.0, math.degrees(YAW)),
-            size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             fixed=True,
         ),
     )
     geom_grazing = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 2.0 * BOX_SIZE),
             size=(GEOM_SIZE, GEOM_SIZE, GEOM_SIZE),
+            pos=(0.0, 0.0, 2.0 * BOX_SIZE),
         ),
         visualize_contact=True,
     )
     geom_pressed = scene.add_entity(
         gs.morphs.Box(
-            pos=(0.0, 0.0, 3.0 * BOX_SIZE),
             size=(GEOM_SIZE, GEOM_SIZE, GEOM_SIZE),
+            pos=(0.0, 0.0, 3.0 * BOX_SIZE),
         ),
         visualize_contact=True,
     )
@@ -1364,8 +1537,8 @@ def test_contact_pruning(gjk_collision, show_viewer):
     # box comes after a sphere apart from everything and two walls come after the box
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(10.0, 10.0, 10.0),
             radius=0.01,
+            pos=(10.0, 10.0, 10.0),
             fixed=True,
         ),
     )
@@ -1711,22 +1884,22 @@ def test_contact_pruning_degenerated_hull(model_name, xml_path, show_viewer):
 @pytest.mark.parametrize(
     "scene_kind, max_collision_pairs, max_contacts, error_pattern, is_warned_by_build",
     [
-        # Post-pruning contact budget overflow, with the candidate buffer large enough (2x margin) that it cannot
+        # Post-pruning contact budget overflow, with the raw-contact buffer large enough (2x margin) that it cannot
         # trip first. The automatic budget resolves to 32 contact points per link pair floored at 512, far below
         # what the bowls produce once they pile up. Its phase is left unpinned: the coincident bowls put the contact
         # count of the step taken by the build close to the budget, on either side depending on rounding.
         pytest.param(
             "bowls", 1_000, None, "max number of post-pruning contact points", None, marks=pytest.mark.required
         ),
-        # Candidate contact buffer overflow. The explicit contact budget is clamped down to the buffer size, so only
+        # Raw-contact buffer overflow. The explicit contact budget is clamped down to the buffer size, so only
         # the buffer itself can overflow. Its phase is left unpinned, for the same reason as above. Debug mode is
-        # forced, as fast-math moves the candidate count of the steps after the build across the buffer size.
+        # forced, as fast-math moves the raw-contact count of the steps after the build across the buffer size.
         pytest.param(
-            "bowls", 150, 1_000, "max number of candidate contact points", None, marks=pytest.mark.debug(True)
+            "bowls", 150, 1_000, "max number of contact points before pruning", None, marks=pytest.mark.debug(True)
         ),
-        # Broad phase candidate pair overflow on the step taken by the build, the bowls starting fully overlapping.
+        # Broad pair overflow on the step taken by the build, the bowls starting fully overlapping.
         pytest.param(
-            "bowls", 20, None, "max number of broad phase candidate contact pairs", True, marks=pytest.mark.required
+            "bowls", 20, None, "max number of geom pairs whose bounding boxes overlap", True, marks=pytest.mark.required
         ),
         # Buffers large enough for the whole pile: no overflow at all. Both values keep a 2x margin over the peaks
         # reached within the stepped window (about 500 colliding geom pairs and 1040 post-pruning contact points).
@@ -1787,8 +1960,8 @@ def test_num_contact_overflow(
         for i in range(2):
             scene.add_entity(
                 morph=gs.morphs.Sphere(
-                    pos=(0.5 * i, 0.0, 0.0999),
                     radius=0.1,
+                    pos=(0.5 * i, 0.0, 0.0999),
                 ),
             )
 
@@ -1811,15 +1984,12 @@ def test_num_contact_overflow(
         expected_max_contacts = max(32 * n_link_pairs, 512)
     else:
         expected_max_contacts = max_contacts
-    expected_max_contacts = min(expected_max_contacts, int(collider_info.max_candidate_contacts[None]))
+    expected_max_contacts = min(expected_max_contacts, int(collider_info.max_raw_contacts[None]))
     assert int(collider_info.max_contacts[None]) == expected_max_contacts
-    expected_len_constraints = (
-        4 * expected_max_contacts
-        + solver.n_dofs
-        + 6 * solver.n_candidate_equalities_
-        + rigid_options.max_dynamic_constraints
+    expected_max_constraint_rows = (
+        4 * expected_max_contacts + solver.n_dofs + 6 * solver.max_equalities_ + rigid_options.max_dynamic_constraints
     )
-    assert solver.constraint_solver.len_constraints == expected_len_constraints
+    assert solver.constraint_solver.max_constraint_rows == expected_max_constraint_rows
 
     # An error flagged by a step raises at the beginning of the next step on CPU, and at worst of the one after it on
     # GPU, where the check may not block, so an error flagged by the first step raises within that many steps. The
@@ -1864,17 +2034,27 @@ def test_num_contact_overflow(
 
 
 @pytest.mark.required
-def test_filter_neutral_self_collisions(show_viewer):
+@pytest.mark.parametrize("model_name", ["neutral_self_collision_cases"])
+def test_filter_neutral_self_collisions(xml_path, show_viewer):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             enable_self_collision=True,
             enable_neutral_collision=False,
             enable_adjacent_collision=False,
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(3.0, -5.0, 2.0),
+            camera_lookat=(3.0, 0.0, 0.5),
+        ),
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        gs.morphs.MJCF(file="xml/franka_emika_panda/panda.xml"),
+        gs.morphs.MJCF(
+            file="xml/franka_emika_panda/panda.xml",
+        ),
     )
     sphere = scene.add_entity(
         gs.morphs.Sphere(
@@ -1892,7 +2072,18 @@ def test_filter_neutral_self_collisions(show_viewer):
             color=(1.0, 0.0, 0.0, 1.0),
         ),
     )
-    sphere.attach(robot, "hand")
+    sphere.attach(robot, parent_link_name="hand")
+
+    # Single MJCF covering a link inside a hollow cavity (kept active), links contained in a solid box (single-shell
+    # and multi-volume, filtered), and a face-to-face grazing box pair (filtered by normal inflation).
+    cases = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+            convexify=False,
+            decimate=False,
+        ),
+    )
+
     scene.build()
     eq_type = scene.rigid_solver.dyn_info.equalities.eq_type.to_numpy()[: scene.rigid_solver.n_equalities, 0]
     eq_obj1id = scene.rigid_solver.dyn_info.equalities.eq_obj1id.to_numpy()[: scene.rigid_solver.n_equalities, 0]
@@ -1901,6 +2092,29 @@ def test_filter_neutral_self_collisions(show_viewer):
     scene.rigid_solver.collider.detection()
     contacts_data = scene.rigid_solver.collider.get_contacts()
     assert ((contacts_data["link_a"] == 12) & (contacts_data["link_b"] == 0)).any()
+
+    # Contained links produce no contacts with their enclosing solid boxes
+    contact_pairs = {
+        frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
+    }
+    assert {cases.get_link("solid_box").idx, cases.get_link("solid_tip").idx} not in contact_pairs
+    assert {cases.get_link("enclosing_box").idx, cases.get_link("enclosing_tip").idx} not in contact_pairs
+    assert {cases.get_link("hollow_box").idx, cases.get_link("hollow_tip").idx} not in contact_pairs
+
+    # Displacing the cavity link into the hollow wall detects contact, while pushing the grazing box into its partner
+    # produces no contact because the grazing neutral pair was filtered.
+    slide_dofs = [
+        cases.get_joint("hollow_j2").dofs_idx_local[0],
+        cases.get_joint("grazing_j2").dofs_idx_local[0],
+    ]
+    cases.set_dofs_position([0.10, -0.05], dofs_idx_local=slide_dofs)
+    scene.rigid_solver.collider.detection()
+    contacts_data = scene.rigid_solver.collider.get_contacts()
+    contact_pairs = {
+        frozenset(pair) for pair in zip(contacts_data["link_a"].tolist(), contacts_data["link_b"].tolist())
+    }
+    assert {cases.get_link("hollow_box").idx, cases.get_link("hollow_tip").idx} in contact_pairs
+    assert {cases.get_link("grazing_box").idx, cases.get_link("grazing_tip").idx} not in contact_pairs
 
     for i in range(2):
         for i_ga in range(robot.geom_start, box.geom_start):
@@ -2232,7 +2446,7 @@ def test_nan_reset(gs_sim, mode):
 
 
 @pytest.mark.required
-def test_neutral_self_collision_masks_across_merged_entities(merged_overlapping_models, show_viewer):
+def test_attach_neutral_self_collision_masks(merged_overlapping_models, show_viewer):
     # attach() merges the hand into the arm's kinematic tree, and self-collision masking (adjacency and neutral overlap)
     # keys on root_idx, so it must span the merge boundary. The palm geom overlaps the non-adjacent a2 link at the
     # neutral pose, so that cross-entity pair must be masked out.
@@ -2261,8 +2475,8 @@ def test_neutral_self_collision_masks_across_merged_entities(merged_overlapping_
     assert {geom.link.root_idx for geom in arm.geoms} == {geom.link.root_idx for geom in hand.geoms}
 
     # The palm overlaps the non-adjacent a2 link at qpos0, so the neutral-overlap check masks this cross-entity pair.
-    collision_pair_idx = scene.rigid_solver.collider.collider_info.collision_pair_idx.to_numpy()
+    geom_pair_idx = scene.rigid_solver.collider.collider_info.geom_pair_idx.to_numpy()
     a2_geom = arm.get_link("a2").geoms[0].idx
     palm_geom = hand.get_link("palm").geoms[0].idx
-    assert_equal(collision_pair_idx[a2_geom, palm_geom], -1)
-    assert_equal(collision_pair_idx[palm_geom, a2_geom], -1)
+    assert_equal(geom_pair_idx[a2_geom, palm_geom], -1)
+    assert_equal(geom_pair_idx[palm_geom, a2_geom], -1)

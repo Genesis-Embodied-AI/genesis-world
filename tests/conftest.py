@@ -186,9 +186,6 @@ def _skip_reason(reason):
 
 SKIP_NO_GPU = _skip_reason("No GPU available on this machine")
 SKIP_METAL_64BIT = _skip_reason("Apple Metal GPU does not support 64bits precision.")
-SKIP_NDARRAY_PERFORMANCE_MODE = _skip_reason(
-    "Skipping unit tests requiring performance mode when running with Quadrants dynamic array mode."
-)
 SKIP_BACKEND_UNAVAILABLE = _skip_reason("Backend not available on this machine")
 SKIP_NO_MADRONA = _skip_reason("BatchRenderer is not supported because 'gs_madrona' is not available.")
 SKIP_NO_LUISA = _skip_reason("RayTracer is not supported because 'LuisaRenderPy' is not available.")
@@ -353,6 +350,11 @@ def pytest_cmdline_main(config: pytest.Config) -> None:
     # Force disabling forked for non-linux systems
     if not sys.platform.startswith("linux"):
         config.option.forked = False
+
+    # With '--forked', each test runs in a child process, so the main process never sees which snapshots were used. A
+    # session selecting every test would then fail on all of them as unused, so only warn about unused snapshots.
+    if config.option.forked:
+        config.option.warn_unused_snapshots = True
 
     # Snapshot regeneration must run serially: syrupy writes updated snapshots at session end in the main process, so
     # it is incompatible with xdist and pytest-forked. Coerce the default '-n auto' to serial like the viewer does,
@@ -1135,10 +1137,6 @@ def initialize_genesis(
         if sys.platform == "darwin" and backend != gs.cpu:
             if os.environ.get("QD_ENABLE_METAL", "1") != "0" and precision == "64":
                 pytest.skip(SKIP_METAL_64BIT)
-
-        # Skip test if performance mode is required but 'GS_ENABLE_NDARRAY' != '0' because it cannot be updated
-        if performance_mode is not None and ((os.environ.get("GS_ENABLE_NDARRAY", "1") == "0") ^ performance_mode):
-            pytest.skip(SKIP_NDARRAY_PERFORMANCE_MODE)
 
         gs.init(
             backend=backend,

@@ -3,23 +3,29 @@
 import gc
 import itertools
 import os
+import weakref
 
 import numpy as np
 import pytest
 import torch
+
 import trimesh
 
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
+from genesis.engine.interactive_scene import InteractiveScene
+from genesis.engine.solvers.rigid.collider.collider import kernel_detection
+from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.required
-def test_scene_destroy_cleans_up_simulator():
+def test_scene_destroy_simulator_cleanup():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Plane(),
@@ -52,7 +58,8 @@ def test_scene_destroy_idempotent():
 
 
 @pytest.mark.required
-def test_rebuild_keeps_cached_data():
+def test_rebuild_cache_persistence():
+    force_field = gs.force_fields.Constant()
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
         morph=gs.morphs.Mesh(
@@ -60,11 +67,15 @@ def test_rebuild_keeps_cached_data():
             scale=0.001,
         ),
     )
+    scene.add_force_field(force_field)
     scene.build()
+    scene.step()
     duck_verts = scene.entities[0].vgeoms[0].trimesh.vertices
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
 
-    # A rebuilt scene shares the data of the destroyed one while its release is disabled, and loads it anew otherwise.
-    # The destroyed scene sits in reference cycles, which only a garbage collection frees.
+    # A rebuilt scene shares the cached mesh data and already-materialized kernels while release is disabled, and loads
+    # meshes anew otherwise. The destroyed scene sits in reference cycles, which only a garbage collection frees.
     for is_release_disabled in (True, False):
         if is_release_disabled:
             disable_owned_cache_release()
@@ -77,13 +88,180 @@ def test_rebuild_keeps_cached_data():
                 scale=0.001,
             ),
         )
+        scene.add_force_field(force_field)
+        scene.build()
+        scene.step()
         enable_owned_cache_release()
         assert np.shares_memory(scene.entities[0].vgeoms[0].trimesh.vertices, duck_verts) == is_release_disabled
+        if is_release_disabled and gs.use_ndarray:
+            for kernel in kernels:
+                assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+
+    # Dropping a scene with a force field without calling destroy() must still release the cached container
+    scene_ref = weakref.ref(scene)
+    del scene
+    gc.collect()
+    assert scene_ref() is None
+
+
+@pytest.mark.required
+@pytest.mark.parametrize("performance_mode", [False])
+def test_interactive_scene_rebuild(show_viewer, tol):
+    scene = gs.Scene(
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.0, 2.0, 1.5),
+            camera_lookat=(0.5, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        morph=gs.morphs.Plane(),
+        name="plane",
+    )
+    parent_a = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 0.0, 0.5),
+        ),
+        name="parent_a",
+    )
+    child_a1 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.8),
+        ),
+        name="child_a1",
+    )
+    child_a1.attach(parent_a, parent_a.base_link.name)
+    child_a2 = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.3, 0.8),
+        ),
+        name="child_a2",
+    )
+    child_a2.attach(parent_a, parent_a.base_link.name)
+    parent_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 1.0, 0.5),
+        ),
+        name="parent_b",
+    )
+    child_b = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 1.0, 0.8),
+        ),
+        name="child_b",
+    )
+    child_b.attach(parent_b, parent_b.base_link.name)
+    parent_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.2, 0.2, 0.2),
+            pos=(0.0, 2.0, 0.5),
+        ),
+        name="parent_c",
+    )
+    child_c = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.0, 2.0, 0.8),
+        ),
+        name="child_c",
+    )
+    child_c.attach(parent_c, parent_c.base_link.name)
+    scene.build()
+    interactive_scene = InteractiveScene(scene)
+    scene.step()
+    kernels = (kernel_substep_dynamics._primal, kernel_detection._primal)
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+
+    # Rebuilding without entities_kwargs preserves the existing entities, attachments, and materialized kernels
+    interactive_scene.rebuild()
+    scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a1",
+        "child_a2",
+        "parent_b",
+        "child_b",
+        "parent_c",
+        "child_c",
+    ]
+
+    # Stepping with lateral velocity on parent_a carries attached children along at a constant relative offset
+    parent_a_rebuilt = scene.get_entity("parent_a")
+    child_a1_rebuilt = scene.get_entity("child_a1")
+    child_a2_rebuilt = scene.get_entity("child_a2")
+    rel_offset_a1 = child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    rel_offset_a2 = child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos()
+    parent_a_rebuilt.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_rebuilt.get_pos()[0] > 0.01
+    assert_allclose(child_a1_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a1, tol=tol)
+    assert_allclose(child_a2_rebuilt.get_pos() - parent_a_rebuilt.get_pos(), rel_offset_a2, tol=tol)
+
+    # Removing child_a1 preserves the surviving child_a2 attachment on parent_a, while removing parent_b and child_c
+    # leaves child_b and parent_c as independent free entities and adding parent_copy places it at the requested pose.
+    kernels_n_materialized = {kernel: len(kernel.materialized_kernels) for kernel in kernels}
+    interactive_scene.rebuild(
+        entities_kwargs={
+            "plane": {"spec": scene.get_entity("plane").spec},
+            "parent_a": {"spec": parent_a_rebuilt.spec},
+            "child_a2": {"spec": child_a2_rebuilt.spec},
+            "child_b": {"spec": scene.get_entity("child_b").spec},
+            "parent_c": {"spec": scene.get_entity("parent_c").spec},
+            "parent_copy": {
+                "morph": gs.morphs.Box(
+                    size=(0.2, 0.2, 0.2),
+                    pos=(1.0, 0.0, 0.5),
+                ),
+            },
+        }
+    )
+    scene.step()
+    if gs.use_ndarray:
+        for kernel in kernels:
+            assert len(kernel.materialized_kernels) == kernels_n_materialized[kernel]
+    assert [entity.name for entity in scene.entities] == [
+        "plane",
+        "parent_a",
+        "child_a2",
+        "child_b",
+        "parent_c",
+        "parent_copy",
+    ]
+    parent_a_kept = scene.get_entity("parent_a")
+    child_a2_kept = scene.get_entity("child_a2")
+    child_b_solo = scene.get_entity("child_b")
+    parent_c_solo = scene.get_entity("parent_c")
+    parent_copy = scene.get_entity("parent_copy")
+    assert child_b_solo.n_dofs == 6
+    assert parent_c_solo.n_dofs == 6
+    assert_allclose(parent_copy.get_pos(), (1.0, 0.0, 0.5), tol=tol)
+    rel_offset_kept = child_a2_kept.get_pos() - parent_a_kept.get_pos()
+    parent_a_kept.set_dofs_velocity([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])
+    for _ in range(5):
+        scene.step()
+    assert parent_a_kept.get_pos()[0] > 0.01
+    assert_allclose(child_a2_kept.get_pos() - parent_a_kept.get_pos(), rel_offset_kept, tol=tol)
+    assert child_b_solo.get_pos()[2] < 0.8
+    assert parent_c_solo.get_pos()[2] < 0.5
+    assert parent_copy.get_pos()[2] < 0.5
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("raise_before_build", [True, False])
-def test_destroy_after_aborted_camera_build(monkeypatch, raise_before_build):
+def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
     from genesis.engine.sensors.camera import RasterizerCameraSensor
 
     scene = gs.Scene(show_viewer=False)
@@ -176,7 +354,7 @@ def test_auto_and_user_names():
 
 
 @pytest.mark.required
-def test_get_entity_by_name():
+def test_entity_lookup_name():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -193,7 +371,7 @@ def test_get_entity_by_name():
 
 
 @pytest.mark.required
-def test_get_entity_by_uid():
+def test_entity_lookup_uid():
     scene = gs.Scene()
 
     box = scene.add_entity(
@@ -333,13 +511,13 @@ def test_sanitize_index(index, expected):
         torch.tensor((True,), dtype=torch.bool),
     ),
 )
-def test_sanitize_index_rejects_invalid_collections(index):
+def test_sanitize_index_invalid_collections_rejection(index):
     with pytest.raises(gs.GenesisException):
         sanitize_index(index, -1, 4, 0, "index")
 
 
 @pytest.mark.required
-def test_tensor_read_write_by_mixed_selection():
+def test_tensor_read_write_mixed_selection():
     tensor_ref = np.arange(20).reshape((4, 5))
     # Every form a selection of one axis takes, with the entries it selects. A trailing None leaves a single axis.
     selections = [
@@ -410,11 +588,70 @@ def test_tensor_read_write_by_mixed_selection():
                         expected[i_0, i_1] = entry
                 assert_equal(tensor, expected)
 
+    # Device index tensors of one or several entries stay on the device for reads and writes unless 'allow_fancy=False'.
+    device_selections = (
+        (torch.tensor((2,), dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((-1,), dtype=torch.int64, device=gs.device), np.array((3,))),
+        (torch.tensor(2, dtype=torch.int32, device=gs.device), np.array((2,))),
+        (torch.tensor((3, 0), dtype=torch.int32, device=gs.device), np.array((3, 0))),
+    )
+    col_int32 = torch.tensor((1, 4), dtype=torch.int32, device=gs.device)
+    col_bool = torch.tensor((True, False, True, False, False), dtype=torch.bool, device=gs.device)
+    for selection_0, idx_0 in device_selections:
+        for selection_1, idx_1, is_bool_col in (
+            (None, np.arange(5), False),
+            (col_int32, np.array((1, 4)), False),
+            (col_bool, np.array((0, 2)), True),
+        ):
+            idx = np.ix_(idx_0, idx_1)
+            if not is_bool_col:
+                tensor_read = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+                with no_cuda_sync():
+                    read_out = tensor_read[indices_to_mask(selection_0, selection_1, boolean_mask=False)]
+                assert_equal(read_out, tensor_ref[idx])
+            for dtype in (gs.tc_float, torch.uint32):
+                tensor_scalar = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                tensor_block = torch.as_tensor(tensor_ref, dtype=dtype, device=gs.device)
+                block = np.arange(len(idx_0) * len(idx_1)).reshape((len(idx_0), len(idx_1)))
+                block_t = torch.as_tensor(block, dtype=dtype, device=gs.device)
+                with no_cuda_sync():
+                    mask = indices_to_mask(selection_0, selection_1)
+                    assign_indexed_tensor(tensor_scalar, mask, 7)
+                    assign_indexed_tensor(tensor_block, mask, block_t)
+                expected_scalar = tensor_ref.copy()
+                expected_scalar[idx] = 7
+                assert_equal(tensor_scalar, expected_scalar)
+                expected_block = tensor_ref.copy()
+                expected_block[idx] = block
+                assert_equal(tensor_block, expected_block)
+
+    # 'allow_fancy=False' turns a single-element device tensor into a slice view and rejects multi-element selections.
+    single_idx = torch.tensor((2,), dtype=torch.int32, device=gs.device)
+    assert isinstance(indices_to_mask(single_idx)[0], slice if gs.device.type == "cpu" else torch.Tensor)
+    tensor_view_src = torch.as_tensor(tensor_ref, dtype=gs.tc_float, device=gs.device)
+    view_mask = indices_to_mask(single_idx, allow_fancy=False)
+    assert isinstance(view_mask[0], slice)
+    view = tensor_view_src[view_mask]
+    view.fill_(99)
+    expected_view = tensor_ref.copy()
+    expected_view[2:3] = 99
+    assert_equal(tensor_view_src, expected_view)
+    assert_equal(tensor_ref[indices_to_mask(single_idx, to_torch=False)], tensor_ref[2:3])
+    for fancy_selection in (col_int32, col_bool):
+        with pytest.raises(gs.GenesisException):
+            indices_to_mask(fancy_selection, allow_fancy=False)
+
 
 @pytest.mark.required
-def test_init_preserves_torch_defaults():
-    assert torch.get_default_device() == torch.device("cpu")
-    assert torch.get_default_dtype() == torch.float32
+@pytest.mark.parametrize("backend", [None])
+def test_init_no_torch_set_defaults(monkeypatch):
+    def torch_set_default(*args, **kwargs):
+        raise AssertionError("Genesis must leave the global defaults of torch alone.")
+
+    for name in ("set_default_device", "set_default_dtype", "set_default_tensor_type"):
+        monkeypatch.setattr(torch, name, torch_set_default)
+    gs.init(backend=gs.cpu)
+    gs.destroy()
 
 
 @pytest.mark.required
@@ -436,12 +673,15 @@ def test_fps_algorithm_core():
         pc.furthest_point_sample(np.zeros((5, 3)), 10, seed=None)
 
 
+@pytest.mark.cache(False)
 @pytest.mark.required
-def test_fps_mesh_sampling_end_to_end():
+def test_fps_mesh_sampling_end_to_end(monkeypatch, tmp_path):
     # Shape/dtype/determinism, on-surface points, minimum separation, and box-aligned normals all in one scene.
     mesh = trimesh.creation.box((1.0, 1.0, 1.0))
-    points_a = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7, use_cache=False)
-    points_b = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7, use_cache=False)
+    points_a = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7)
+    # An empty cache directory makes the second call sample from scratch
+    monkeypatch.setenv("GS_CACHE_FILE_PATH", str(tmp_path / "empty_cache"))
+    points_b = pc.sample_mesh_point_cloud(mesh.vertices, mesh.faces, 16, n_candidates=400, seed=7)
     assert points_a.shape == (16, 3)
     assert points_a.dtype == gs.np_float
     assert_equal(points_a, points_b)
@@ -456,7 +696,7 @@ def test_fps_mesh_sampling_end_to_end():
     # Box face normals are axis-aligned unit vectors. Unit-length + `max(|n|) == 1` is sufficient: by Pythagoras the
     # other two components must be ~0.
     _, normals = pc.sample_mesh_point_cloud(
-        mesh.vertices, mesh.faces, 32, n_candidates=800, seed=0, use_cache=False, return_normals=True
+        mesh.vertices, mesh.faces, 32, n_candidates=800, seed=0, return_normals=True
     )
     assert_allclose(np.linalg.norm(normals, axis=1), 1.0, tol=1e-5)
     assert_allclose(np.abs(normals).max(axis=1), 1.0, tol=1e-4)
@@ -478,16 +718,17 @@ def test_fps_cache_round_trip():
             return_normals=return_normals,
             seed=7,
         )
-        first = pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs, use_cache=True)
-        assert_equal(first, pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs, use_cache=True))
-        assert_equal(first, pc.sample_mesh_point_cloud(verts=reexported_verts, **kwargs, use_cache=True))
+        first = pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs)
+        assert_equal(first, pc.sample_mesh_point_cloud(verts=mesh.vertices, **kwargs))
+        assert_equal(first, pc.sample_mesh_point_cloud(verts=reexported_verts, **kwargs))
 
 
+@pytest.mark.cache(False)
 @pytest.mark.required
 def test_gs_mesh_sample_point_cloud_wrapper():
     mesh = trimesh.creation.box((0.2, 0.4, 0.6))
     gmesh = gs.Mesh.from_trimesh(mesh)
-    points, normals = gmesh.sample_point_cloud(10, n_candidates=300, seed=67, use_cache=False, return_normals=True)
+    points, normals = gmesh.sample_point_cloud(10, n_candidates=300, seed=67, return_normals=True)
     assert points.shape == (10, 3)
     assert normals.shape == (10, 3)
     _, dist, _ = mesh.nearest.on_surface(points)
@@ -548,7 +789,7 @@ def test_solver_state_change_trackers(show_viewer):
     # A setter targeting some environments reports them alone
     cube.set_pos([[0.0, 0.0, 3.0]], envs_idx=[1], zero_velocity=False)
     assert eager_events[1] == (StateChange.GEOMETRY, [1])
-    assert_equal(tensor_to_array(geometry_tracker.pull().envs), [False, True])
+    assert_equal(geometry_tracker.pull().envs, [False, True])
 
     # A velocity setter changes DYNAMICS alone, and a default set_pos both categories
     cube.set_dofs_velocity(0.0)
@@ -570,65 +811,65 @@ def test_solver_state_change_trackers(show_viewer):
     scene.step()
     assert not solver.changelog.is_modified()
     assert geometry_tracker.pull().envs is None
+    dynamics_tracker.pull()
+
+    # The external wrench changes INPUT alone, and leaves the quantities derived from the state as they were
+    links_acc = cube.get_links_acc()
+    input_tracker = solver.changelog.track(StateChange.INPUT)
+    input_tracker.pull()
+    cube.base_link.apply_external_wrench(force=[0.0, 0.0, 1.0], torque=[0.0, 0.0, 1.0])
+    assert input_tracker.pull().changes == frozenset({StateChange.INPUT})
+    assert geometry_tracker.pull() is None
+    assert dynamics_tracker.pull() is None
+    assert_equal(cube.get_links_acc(), links_acc)
+    assert not solver.changelog.is_modified()
 
     # A whole-state restore reaches every environment
     scene.reset()
     assert geometry_tracker.pull().envs is None
 
 
-@pytest.mark.parametrize("backend", [None])
 def test_per_solver_gravity():
-    # Field-backed storage is what a solver whose kernels reach gravity through the solver itself holds, and the array
-    # mode is forced to fields here so both kinds of solver are on that storage at once.
-    os.environ["GS_ENABLE_NDARRAY"] = "0"
-    try:
-        gs.init(backend=gs.cpu, seed=0)
-
-        scene = gs.Scene(
-            sim_options=gs.options.SimOptions(
-                gravity=(0.0, 0.0, -9.81),
-            ),
-            show_viewer=False,
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            gravity=(0.0, 0.0, -9.81),
+        ),
+    )
+    scene.add_entity(gs.morphs.Plane())
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.4, 0.4, 0.4),
+            pos=(0.0, 0.0, 0.5),
         )
-        scene.add_entity(gs.morphs.Plane())
-        scene.add_entity(
-            gs.morphs.Box(
-                size=(0.4, 0.4, 0.4),
-                pos=(0.0, 0.0, 0.5),
-            )
-        )
-        scene.add_entity(
-            gs.morphs.Sphere(
-                pos=(0.0, 0.0, 0.5),
-                radius=0.1,
-            ),
-            material=gs.materials.MPM.Liquid(),
-        )
-        scene.build(n_envs=2)
+    )
+    scene.add_entity(
+        gs.morphs.Sphere(
+            radius=0.1,
+            pos=(0.0, 0.0, 0.5),
+        ),
+        material=gs.materials.MPM.Liquid(),
+    )
+    scene.build(n_envs=2)
 
-        new_gravity = [0.0, 0.0, -5.0]
+    new_gravity = [0.0, 0.0, -5.0]
 
-        rigid = scene.rigid_solver
-        rigid.set_gravity(new_gravity)
-        assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
+    rigid = scene.rigid_solver
+    rigid.set_gravity(new_gravity)
+    assert_allclose(rigid.get_gravity(), new_gravity, atol=1e-6)
 
-        mpm = scene.mpm_solver
-        mpm.set_gravity(new_gravity)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    mpm = scene.mpm_solver
+    mpm.set_gravity(new_gravity)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # Gravity is per solver, so setting one leaves the other where it was.
-        rigid.set_gravity(0.0)
-        assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
-        assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
+    # Gravity is per solver, so setting one leaves the other where it was.
+    rigid.set_gravity(0.0)
+    assert_allclose(rigid.get_gravity(), 0.0, atol=1e-6)
+    assert_allclose(mpm.get_gravity(), new_gravity, atol=1e-6)
 
-        # It is per environment too, so naming one leaves the others where they were.
-        rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
-        assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
-        assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
-
-    finally:
-        gs.destroy()
-        os.environ.pop("GS_ENABLE_NDARRAY", None)
+    # It is per environment too, so naming one leaves the others where they were.
+    rigid.set_gravity([0.0, 0.0, -1.0], envs_idx=1)
+    assert_allclose(rigid.get_gravity(envs_idx=0), 0.0, atol=1e-6)
+    assert_allclose(rigid.get_gravity(envs_idx=1), [0.0, 0.0, -1.0], atol=1e-6)
 
 
 @pytest.mark.required
@@ -713,8 +954,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -754,8 +995,8 @@ def test_derived_substeps(show_viewer, tol):
     )
     scene_from_substeps.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 1.0),
             size=(0.02, 0.02, 0.02),
+            pos=(1.0, 0.0, 1.0),
         ),
         material=gs.materials.PBD.Particle(),
     )
@@ -813,7 +1054,7 @@ def test_derived_substeps(show_viewer, tol):
             show_viewer=False,
         )
         scene.add_entity(gs.morphs.Sphere(pos=(0.0, 0.0, 1.0)))
-        scene.add_entity(gs.morphs.Box(pos=(1.0, 0.0, 1.0), size=(0.02, 0.02, 0.02)), gs.materials.PBD.Particle())
+        scene.add_entity(gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(1.0, 0.0, 1.0)), gs.materials.PBD.Particle())
         scene.build()
 
     # A rate is settled for the solvers the entities made active, and only for those: what an interval would imply for
@@ -869,8 +1110,8 @@ def test_warn_solver_numerical_stability(boxes_size, caplog):
     for i, size in enumerate(boxes_size):
         scene.add_entity(
             gs.morphs.Box(
-                pos=(float(i), 0.0, 0.5 * size),
                 size=(size, size, size),
+                pos=(float(i), 0.0, 0.5 * size),
             ),
         )
     with caplog.at_level("WARNING"):

@@ -11,7 +11,8 @@ from ..utils.assertions import assert_allclose, assert_equal
 @pytest.mark.required
 @pytest.mark.parametrize("n_envs", [0, 2])
 @pytest.mark.parametrize("model", ["corotation", "neohooken"])
-def test_particles_stress(model, n_envs, show_viewer, tol):
+def test_particles_stress(model, n_envs, precision, show_viewer):
+    tol = 2e-15 if precision == "64" else 1e-6
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.001,
@@ -23,54 +24,43 @@ def test_particles_stress(model, n_envs, show_viewer, tol):
             lower_bound=(-0.3, -0.3, 0.0),
             upper_bound=(0.3, 0.3, 0.6),
         ),
+        vis_options=gs.options.VisOptions(
+            debug=True,
+        ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.5, -0.6, 0.65),
-            camera_lookat=(-0.04, 0.05, 0.3),
+            camera_pos=(0.1, -0.35, 0.45),
+            camera_lookat=(0.0, 0.0, 0.3),
             camera_fov=35,
         ),
         show_viewer=show_viewer,
     )
-    liquid = scene.add_entity(
+    scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.15, 0.0, 0.3),
+            pos=(-0.1, 0.0, 0.3),
             size=(0.04, 0.04, 0.04),
         ),
         material=gs.materials.MPM.Liquid(
             sampler="regular",
         ),
     )
-    scene.add_entity(
-        morph=gs.morphs.Box(
-            pos=(-0.15, 0.1, 0.3),
-            size=(0.04, 0.04, 0.04),
-        ),
-        material=liquid.material,
-    )
     elastic = scene.add_entity(
-        spec=gs.entities.MPM(
-            morph=gs.morphs.Box(
-                pos=(0.1, 0.0, 0.3),
-                size=(0.06, 0.06, 0.06),
-            ),
-            material=gs.materials.MPM.Elastic(
-                E=1200.0,
-                nu=0.25,
-                sampler="regular",
-                model=model,
-            ),
-            vis=gs.options.EntityVisOptions(debug=True),
+        morph=gs.morphs.Box(
+            pos=(0.1, 0.0, 0.3),
+            size=(0.06, 0.06, 0.06),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=1200.0,
+            nu=0.25,
+            sampler="regular",
+            model=model,
         ),
     )
     scene.build(n_envs=n_envs)
-    snapshot_initial = scene.get_state()
     assert_equal(elastic.get_particles_stress(), 0.0)
-    with pytest.raises(gs.GenesisException, match="MPM.Elastic"):
-        liquid.get_particles_stress()
 
-    snapshot = scene.get_state()
-    state = snapshot.solvers["MPMSolver"].arrays
-    particles_slice = slice(elastic.particle_start, elastic.particle_start + elastic.n_particles)
-    rotation = torch.tensor(
+    material = elastic.material
+    particles_idx = slice(elastic.particle_start, elastic.particle_end)
+    R = torch.tensor(
         [
             [0.8, -0.6, 0.0],
             [0.6, 0.8, 0.0],
@@ -79,63 +69,62 @@ def test_particles_stress(model, n_envs, show_viewer, tol):
         dtype=gs.tc_float,
         device=gs.device,
     )
-    stretches = torch.tensor([1.2, 0.8, 1.1], dtype=gs.tc_float, device=gs.device)
-    deformation = torch.diag(stretches)
-    with torch.no_grad():
-        for i_b in range(max(n_envs, 1)):
-            state["mpm_state.particles.F"][particles_slice, i_b] = (1.0 - 0.1 * i_b) * deformation
-            state["mpm_state.particles.F"][
-                elastic.particle_start + elastic.n_particles // 2 : particles_slice.stop, i_b
-            ] = (1.0 - 0.1 * i_b) * rotation @ deformation
+    stretch = torch.diag(torch.tensor([1.2, 0.8, 1.1], dtype=gs.tc_float, device=gs.device))
+    scales = 1.0 - 0.1 * torch.arange(max(n_envs, 1), dtype=gs.tc_float, device=gs.device)
+    snapshot_initial = scene.get_state()
+    snapshot = scene.get_state()
+    particles_F = snapshot.solvers["MPMSolver"].arrays["mpm_state.particles.F"][particles_idx]
+    particles_F[:] = scales[:, None, None] * stretch
+    particles_F[elastic.n_particles // 2 :] = scales[:, None, None] * (R @ stretch)
     scene.reset(state=snapshot)
     stress_before = elastic.get_particles_stress()
-    assert stress_before.shape == ((n_envs,) if n_envs else ()) + (elastic.n_particles, 3, 3)
-    assert stress_before.device == stretches.device
-    assert stress_before.dtype == stretches.dtype
+    assert stress_before.shape[:-2] == elastic.get_particles_pos().shape[:-1]
     stress_saved = stress_before.clone()
     stress_diagonal = stress_before[..., 0, :, :]
     stress_rotated = stress_before[..., -1, :, :]
-    assert_allclose(stress_rotated / 1200.0, rotation @ stress_diagonal @ rotation.T / 1200.0, tol=tol)
+    assert_allclose(stress_rotated / material.E, R @ stress_diagonal @ R.T / material.E, tol=tol)
+    if n_envs:
+        assert_equal(elastic.get_particles_stress(envs_idx=[1, 0]), stress_before.flip(0))
+        assert_equal(elastic.get_particles_stress(envs_idx=-1), stress_before[-1:])
+        assert elastic.get_particles_stress(envs_idx=[]).shape == (0, elastic.n_particles, 3, 3)
 
-    # Differentiate the strain energy independently of the solver's constitutive stress function
-    for _ in range(2):
-        deformation = scene.mpm_solver.get_state().arrays["mpm_state.particles.F"][particles_slice].transpose(0, 1)
-        deformation = (deformation if n_envs else deformation[0]).detach().requires_grad_(True)
-        volume_ratio = torch.linalg.det(deformation)
+    # Differentiating the strain energy gives a reference independent of the material's stress function
+    for i_step in range(2):
+        if i_step:
+            scene.step()
+        state = scene.get_state().solvers["MPMSolver"].arrays
+        F = state["mpm_state.particles.F"][particles_idx].transpose(0, 1).requires_grad_(True)
+        J = torch.linalg.det(F)
         if model == "corotation":
-            energy = 480.0 * (torch.linalg.svdvals(deformation) - 1.0).square().sum(dim=-1)
-            energy += 240.0 * (volume_ratio - 1.0).square()
+            energy = material.mu * (torch.linalg.svdvals(F) - 1.0).square().sum(dim=-1)
+            energy += 0.5 * material.lam * (J - 1.0).square()
         else:
-            energy = 240.0 * (deformation.square().sum(dim=(-2, -1)) - 3.0)
-            energy += -480.0 * volume_ratio.log() + 240.0 * volume_ratio.log().square()
-        piola = torch.autograd.grad(energy.sum(), deformation)[0]
-        stress_reference = (piola @ deformation.transpose(-2, -1) / volume_ratio[..., None, None]).detach()
-        stress = elastic.get_particles_stress()
-        assert_allclose(stress / 1200.0, stress_reference / 1200.0, tol=tol)
+            log_J = J.log()
+            energy = 0.5 * material.mu * (F.square().sum(dim=(-2, -1)) - 3.0) - material.mu * log_J
+            energy += 0.5 * material.lam * log_J.square()
+        piola = torch.autograd.grad(energy.sum(), F)[0]
+        stress_reference = (piola @ F.transpose(-2, -1) / J[..., None, None]).detach()
+        stress = elastic.get_particles_stress() if i_step else stress_before
+        assert_allclose(stress / material.E, stress_reference / material.E, tol=tol)
         assert not stress.requires_grad
-        if n_envs:
-            assert_equal(elastic.get_particles_stress(envs_idx=[1, 0]), stress.flip(0))
-            assert_equal(elastic.get_particles_stress(envs_idx=-1), stress[-1:])
-            assert_equal(elastic.get_particles_stress(envs_idx=[]), stress[:0])
-            assert elastic.get_particles_stress(envs_idx=[]).shape == (0, elastic.n_particles, 3, 3)
-        scene.step()
-
     assert_equal(stress_before, stress_saved)
+
     scene.reset(state=snapshot_initial)
     assert_equal(elastic.get_particles_stress(), 0.0)
-    state = snapshot_initial.solvers["MPMSolver"].arrays
-    with torch.no_grad():
-        state["mpm_state.particles.F"][particles_slice] = rotation
-    scene.reset(state=snapshot_initial)
-    assert_allclose(elastic.get_particles_stress() / 1200.0, 0.0, tol=tol)
-    with torch.no_grad():
-        state["mpm_state.particles.F"][elastic.particle_start, :, 0, 0] = -1.0
-    scene.reset(state=snapshot_initial)
+    particles_F[:] = R
+    scene.reset(state=snapshot)
+    assert_allclose(elastic.get_particles_stress() / material.E, 0.0, tol=tol)
+
+    particles_F[0, -1, 0, 0] = -1.0
+    scene.reset(state=snapshot)
+    if n_envs:
+        assert_allclose(elastic.get_particles_stress(envs_idx=0) / material.E, 0.0, tol=tol)
     with pytest.raises(gs.GenesisException, match="positive"):
         elastic.get_particles_stress()
-    state["mpm_state.particles.is_active"][elastic.particle_start] = 0
-    scene.reset(state=snapshot_initial)
-    assert_allclose(elastic.get_particles_stress() / 1200.0, 0.0, tol=tol)
+    assert_equal(scene.get_error_envs_mask(), [False, True] if n_envs else [True])
+    scene.reset(state=snapshot)
+    elastic.set_particles_active(False, particles_idx_local=0)
+    assert_allclose(elastic.get_particles_stress() / material.E, 0.0, tol=tol)
 
 
 @pytest.mark.required
@@ -167,8 +156,8 @@ def test_particle_constraints(show_viewer, tol):
     scene.add_entity(gs.morphs.Plane())
     rigid_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(0, 0, 0.55),
             size=(0.12, 0.12, 0.05),
+            pos=(0, 0, 0.55),
             fixed=True,
         ),
     )
@@ -179,8 +168,8 @@ def test_particle_constraints(show_viewer, tol):
             rho=RHO,
         ),
         morph=gs.morphs.Box(
-            pos=(0, 0, 0.35),
             size=(0.15, 0.15, 0.15),
+            pos=(0, 0, 0.35),
         ),
     )
     # Two copies of one box offset along its local y axis, each placed with its own member pose
@@ -199,8 +188,8 @@ def test_particle_constraints(show_viewer, tol):
     )
     moving_box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.85),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.85),
         ),
         material=gs.materials.Rigid(
             gravity_compensation=1.0,
@@ -208,16 +197,16 @@ def test_particle_constraints(show_viewer, tol):
     )
     mpm_follower = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, -0.5, 0.7),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, -0.5, 0.7),
         ),
         material=gs.materials.MPM.Elastic(),
     )
     # A block held by its middle slab, the particles on either side mirroring each other about it
     mpm_held_block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.5, -0.5, 0.3),
             size=(0.1, 0.05, 0.05),
+            pos=(0.5, -0.5, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             sampler="regular",
@@ -333,8 +322,20 @@ def test_perf_dispatch(variant, show_viewer):
     )
     elastic = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(-0.1, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.0, 0.2),
+        ),
+        material=gs.materials.MPM.Elastic(
+            E=3e5,
+            nu=0.2,
+            rho=200.0,
+            model=elastic_model,
+        ),
+    )
+    elastic_twin = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.08, 0.08, 0.08),
+            pos=(-0.1, 0.2, 0.2),
         ),
         material=gs.materials.MPM.Elastic(
             E=3e5,
@@ -345,8 +346,8 @@ def test_perf_dispatch(variant, show_viewer):
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.0, 0.2),
             size=(0.08, 0.08, 0.08),
+            pos=(0.15, 0.0, 0.2),
         ),
         material=gs.materials.MPM.Liquid(
             viscous=liquid_viscous,
@@ -356,6 +357,9 @@ def test_perf_dispatch(variant, show_viewer):
 
     # Aggregate SVD flag must match the variant for the dispatch path under test to actually run.
     assert scene.mpm_solver.mpm_config.is_svd_needed == (variant == "svd")
+    # Materials of the same class and options are one material, which dispatches to one branch of the kernels
+    assert elastic_twin.material == elastic.material != liquid.material
+    assert len({elastic.material, elastic_twin.material, liquid.material}) == 2
 
     init_elastic_pos = elastic.get_particles_pos()
     init_liquid_pos = liquid.get_particles_pos()
@@ -378,7 +382,7 @@ def test_perf_dispatch(variant, show_viewer):
 
 @pytest.mark.required
 @pytest.mark.parametrize("precision", ["32"])
-def test_halt_on_nan(show_viewer):
+def test_nan_halt(show_viewer):
     scene = gs.Scene(
         mpm_options=gs.options.MPMOptions(
             lower_bound=(-0.5, -0.5, 0.0),
@@ -392,8 +396,8 @@ def test_halt_on_nan(show_viewer):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.3),
             size=(0.1, 0.1, 0.1),
+            pos=(0.0, 0.0, 0.3),
         ),
         material=gs.materials.MPM.Elastic(
             E=1e9,

@@ -27,6 +27,16 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
 
+    # A kinematic entity added first, so that the index of each rigid entity in the scene differs from its index in
+    # the rigid solver
+    scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(-2.0, 0.0, 0.5),
+            fixed=True,
+        ),
+        material=gs.materials.Kinematic(),
+    )
     floor = scene.add_entity(
         morph=gs.morphs.Plane(),
     )
@@ -77,29 +87,13 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         ),
     )
 
-    bool_sensor_floor = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=floor.idx,
-        )
-    )
-    bool_sensor_box_2 = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_2.idx,
-        )
-    )
-    force_sensor = scene.add_sensor(
+    bool_sensor_floor = floor.add_sensor(gs.sensors.Contact())
+    bool_sensor_box_2 = box_2.add_sensor(gs.sensors.Contact())
+    bool_sensor_box_3 = box_3.add_sensor(gs.sensors.Contact())
+    force_sensor = box.add_sensor(gs.sensors.ContactForce())
+    force_sensor_box_2 = box_2.add_sensor(gs.sensors.ContactForce())
+    force_sensor_noisy = box.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=box.idx,
-        )
-    )
-    force_sensor_box_2 = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box_2.idx,
-        )
-    )
-    force_sensor_noisy = scene.add_sensor(
-        gs.sensors.ContactForce(
-            entity_idx=box.idx,
             min_force=0.01,
             max_force=(10.0, 20.0, -GRAVITY / 2),
             noise=NOISE,
@@ -110,15 +104,11 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         )
     )
     # Adding extra sensor sharing same dtype to force discontinuous memory layout for ground truth when batched
-    scene.add_sensor(
-        gs.sensors.IMU(
-            entity_idx=box.idx,
-        )
-    )
+    box.add_sensor(gs.sensors.IMU())
 
-    with pytest.raises(gs.GenesisException, match="requires entity_idx >= 0"):
+    with pytest.raises(gs.GenesisException, match="is attached to an entity"):
         scene.add_sensor(gs.sensors.Contact())
-    with pytest.raises(gs.GenesisException, match="requires entity_idx >= 0"):
+    with pytest.raises(gs.GenesisException, match="is attached to an entity"):
         scene.add_sensor(gs.sensors.ContactForce())
     scene.build(n_envs=n_envs)
 
@@ -156,6 +146,7 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         scene.step()
 
     assert bool_sensor_box_2.read().all(), "ContactSensor for box_2 should detect contact with the ground"
+    assert bool_sensor_box_3.read().all(), "ContactSensor for box_3 should detect contact with box_2"
 
     # Moving force back in world frame because box is not perfectly flat on the ground due to CoM offset
     with np.testing.assert_raises(AssertionError):
@@ -186,6 +177,7 @@ def test_filter_link_idx(show_viewer, tol):
     )
     floor = scene.add_entity(
         morph=gs.morphs.Plane(),
+        name="floor",
     )
     box_on_floor = scene.add_entity(
         morph=gs.morphs.Box(
@@ -199,26 +191,21 @@ def test_filter_link_idx(show_viewer, tol):
             pos=(0.0, 0.5, 0.1),
         ),
     )
-    sensor = scene.add_sensor(
+    sensor = box_on_floor.add_sensor(gs.sensors.Contact())
+    sensor_filtered = box_on_floor.add_sensor(
         gs.sensors.Contact(
-            entity_idx=box_on_floor.idx,
+            filter_link_idx=gs.indices.Entity.named("floor"),
         )
     )
-    sensor_filtered = scene.add_sensor(
-        gs.sensors.Contact(
-            entity_idx=box_on_floor.idx,
-            filter_link_idx=(floor.link_start,),
-        )
-    )
-    force_sensor = scene.add_sensor(
+    force_sensor = box_on_floor.add_sensor(gs.sensors.ContactForce())
+    force_sensor_filtered = box_on_floor.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=box_on_floor.idx,
+            filter_link_idx=gs.indices.Entity.named("floor"),
         )
     )
-    force_sensor_filtered = scene.add_sensor(
+    force_sensor_selected = box_on_floor.add_sensor(
         gs.sensors.ContactForce(
-            entity_idx=box_on_floor.idx,
-            filter_link_idx=(floor.link_start,),
+            filter_link_idx=gs.indices.Entity.named("floor"),
         )
     )
     scene.build(n_envs=2)
@@ -249,3 +236,5 @@ def test_filter_link_idx(show_viewer, tol):
     # filtering the floor must change the result
     with np.testing.assert_raises(AssertionError):
         assert_allclose(force[1], force_filtered[1], tol=tol)
+    # a selector filters the same links as their raw indices
+    assert_allclose(force_sensor_selected.read(), force_filtered, tol=tol)

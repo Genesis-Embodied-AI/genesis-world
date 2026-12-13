@@ -7,9 +7,11 @@ import torch
 
 import genesis as gs
 import genesis.utils.geom as gu
+from genesis.engine.state_change import no_read_guard
 from genesis.utils.misc import qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
+from ..utils.misc import no_cuda_sync
 
 
 @pytest.mark.slow  # ~200s
@@ -95,7 +97,7 @@ def test_data_accessor(n_envs, batched, tol):
 
     # 'is_padded' returns a fixed capacity (independent of the live contact count) plus per-env 'n_contacts',
     # with the live prefix identical to the trimmed result, for every (as_tensor, to_torch) and batching.
-    capacity = max(gs_s.collider.collider_info.max_candidate_contacts[None], 1)
+    capacity = max(gs_s.collider.collider_info.max_raw_contacts[None], 1)
     for as_tensor in (False, True):
         for to_torch in (False, True):
             trimmed = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=False)
@@ -213,6 +215,20 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.dyn_state.geoms.friction_ratio,
         ),
         (gs_s.n_geoms, -1, gs_s.get_geoms_friction, gs_s.set_geoms_friction, gs_s.dyn_info.geoms.friction),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_torsional,
+            gs_s.set_geoms_friction_torsional,
+            gs_s.dyn_info.geoms.friction_torsional,
+        ),
+        (
+            gs_s.n_geoms,
+            -1,
+            gs_s.get_geoms_friction_rolling,
+            gs_s.set_geoms_friction_rolling,
+            gs_s.dyn_info.geoms.friction_rolling,
+        ),
         (gs_s.n_qs, n_envs, gs_s.get_qpos, gs_s.set_qpos, gs_s.qpos),
         # ROBOT
         (gs_robot.n_links, n_envs, gs_robot.get_links_pos, None, None),
@@ -242,6 +258,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, n_envs, gs_robot.get_pos, gs_robot.set_pos, None),
         (-1, n_envs, gs_robot.get_quat, gs_robot.set_quat, None),
         (-1, -1, gs_robot.get_mass, gs_robot.set_mass, None),
+        (-1, -1, (), gs_robot.set_friction, None),
+        (-1, -1, (), gs_robot.set_friction_torsional, None),
+        (-1, -1, (), gs_robot.set_friction_rolling, None),
         (-1, -1, gs_robot.get_verts, None, None),
         (-1, -1, gs_robot.get_AABB, None, None),
         (-1, -1, gs_robot.get_vAABB, None, None),
@@ -249,6 +268,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_link.get_pos, None, None),
         (-1, -1, gs_link.get_quat, None, None),
         (-1, -1, gs_link.get_mass, gs_link.set_mass, None),
+        (-1, -1, (), gs_link.set_friction, None),
+        (-1, -1, (), gs_link.set_friction_torsional, None),
+        (-1, -1, (), gs_link.set_friction_rolling, None),
         (-1, -1, gs_link.get_verts, None, None),
         (-1, -1, gs_link.get_AABB, None, None),
         (-1, -1, gs_link.get_vAABB, None, None),
@@ -257,6 +279,9 @@ def test_data_accessor(n_envs, batched, tol):
         (-1, -1, gs_geom.get_quat, None, None),
         (-1, -1, gs_geom.get_verts, None, None),
         (-1, -1, gs_geom.get_AABB, None, None),
+        (-1, -1, gs_geom.get_friction, gs_geom.set_friction, None),
+        (-1, -1, gs_geom.get_friction_torsional, gs_geom.set_friction_torsional, None),
+        (-1, -1, gs_geom.get_friction_rolling, gs_geom.set_friction_rolling, None),
         # VGEOM
         (-1, -1, gs_vgeom.get_pos, None, None),
         (-1, -1, gs_vgeom.get_quat, None, None),
@@ -309,6 +334,10 @@ def test_data_accessor(n_envs, batched, tol):
                     if val.ndim > 1 and val.shape[-2] == 3 and val.shape[-1] == 3:
                         factor = torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)
                         val[()] = factor @ factor.transpose(-1, -2) + torch.eye(3, dtype=gs.tc_float, device=gs.device)
+                    elif setter in (gs_s.set_geoms_friction, gs_geom.set_friction):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(1e-2, 5.0)
+                    elif setter in (gs_geom.set_friction_torsional, gs_geom.set_friction_rolling):
+                        val[()] = torch.empty(val.shape, dtype=gs.tc_float, device=gs.device).uniform_(0.0, 5.0)
                     else:
                         val[()] = torch.abs(torch.randn(val.shape, dtype=gs.tc_float, device=gs.device)) + gs.EPS
                         val /= torch.linalg.norm(val, dim=-1, keepdims=True)
@@ -673,16 +702,16 @@ def test_set_root_pose(batch_fixed_verts, relative, show_viewer, tol):
     )
     plain_box = scene.add_entity(
         gs.morphs.Box(
-            pos=(2.0, 0.0, 0.2),
             size=(0.04, 0.04, 0.04),
+            pos=(2.0, 0.0, 0.2),
         ),
     )
     POSED_BOX_POS = (2.0, 0.5, 0.3)
     POSED_BOX_OFFSET_EULER = (0.0, 0.0, 45.0)
     posed_box = scene.add_entity(
         gs.morphs.Box(
-            pos=POSED_BOX_POS,
             size=(0.04, 0.04, 0.04),
+            pos=POSED_BOX_POS,
             offset_pos=(0.0, 0.0, 0.5),
             offset_euler=POSED_BOX_OFFSET_EULER,
         ),
@@ -1081,8 +1110,6 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     # which is what the body above does; a primitive shape cannot.
     with pytest.raises(gs.GenesisException, match="align=False"):
         solver.set_links_COM([OFFSET, 0.0, 0.0], links_idx=free_bodies.links[0].idx)
-    with pytest.raises(gs.GenesisException, match="not supported yet"):
-        solver.set_links_inertia(SKEWED_INERTIA, links_idx=het_link.idx)
     # The anchor covers fixed children too, so the setters hold their center of mass and inertia like the root's. A mass
     # written on one link alone moves the anchor, so the setter rejects it. A mass set on the whole entity keeps the
     # anchor and the mass ratios.
@@ -1157,8 +1184,8 @@ def test_axis_aligned_bounding_boxes(n_envs, coupler_options, enable_collision, 
     )
     cylinder = scene.add_entity(
         gs.morphs.Cylinder(
-            height=0.8,
             radius=0.06,
+            height=0.8,
             pos=(1.0, 0, 0.5),
         ),
     )
@@ -1299,8 +1326,8 @@ def test_reset(
     scene.build(n_envs=4)
 
     # Every position- and velocity-level accessor must read the same in a restored state as it did at capture, starting
-    # before the first step that follows the reset. Acceleration only matches from the first step onwards: a restored
-    # state derives it from the restored velocity, while the capture reflects the refresh the setter left pending.
+    # before the first step that follows the reset. Acceleration and force only match from the first step onwards: a
+    # restored state derives them from itself, while the capture reflects the refresh the setter left pending.
     GETTERS = (
         scene.rigid_solver.get_qpos,
         scene.rigid_solver.get_dofs_velocity,
@@ -1319,6 +1346,7 @@ def test_reset(
     ACC_GETTERS = (
         box.get_links_acc,
         box.get_links_acc_ang,
+        box.get_dofs_force,
     )
 
     init_state = scene.get_state()
@@ -1348,6 +1376,26 @@ def test_reset(
         for actual, continued_ref in zip(resumed_getters, continued_getters):
             assert_allclose(actual, continued_ref, tol=tol)
 
+        # A write of the configuration of an environment leaves the warm starts of the others as they stand, and the
+        # step after it stays on the device.
+        scene.reset(state=fallen_state)
+        box.set_dofs_position(box.get_dofs_position(envs_idx=[1]), envs_idx=[1])
+        with no_cuda_sync():
+            scene.step()
+        envs_idx_untouched = [0, 2, 3]
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
+        # A zero-copy read/write and the following step stay on the device for a single-element device index tensor.
+        scene.reset(state=fallen_state)
+        env_idx = torch.tensor([1], device=gs.device)
+        with no_cuda_sync() if gs.use_zerocopy else nullcontext():
+            box.set_pos(box.get_pos(envs_idx=env_idx), envs_idx=env_idx)
+        with no_cuda_sync():
+            scene.step()
+        for getter, continued_ref in zip(GETTERS, continued_getters):
+            assert_allclose(getter()[envs_idx_untouched], continued_ref[envs_idx_untouched], tol=tol)
+
     # A restored state reads as captured. Under MuJoCo compatibility, the quantities derived from the state were
     # captured as the last step left them, that is derived from the state it started from, while a restored state
     # derives them from itself.
@@ -1373,6 +1421,18 @@ def test_reset(
     replayed_acc_getters = tuple(getter() for getter in ACC_GETTERS)
     for actual, fallen_ref in (*zip(replayed_getters, fallen_getters), *zip(replayed_acc_getters, fallen_acc_getters)):
         assert_equal(actual[BOOL_MASK], fallen_ref[BOOL_MASK])
+
+    # A reset of some environments leaves the results of the last step readable in the others, and in every environment
+    # once the read guard is lifted
+    scene.reset(state=init_state, envs_idx=BOOL_MASK)
+    for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+        assert getter(envs_idx=BOOL_MASK) is None
+        assert_equal(getter(envs_idx=~BOOL_MASK), replayed[~BOOL_MASK])
+    with no_read_guard():
+        for getter, replayed in zip(ACC_GETTERS, replayed_acc_getters):
+            assert_equal(getter()[~BOOL_MASK], replayed[~BOOL_MASK])
+        # The reset environments read the forces as the last step left them
+        assert_equal(box.get_dofs_force(), replayed_acc_getters[-1])
 
 
 @pytest.mark.required

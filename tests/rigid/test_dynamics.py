@@ -1,3 +1,4 @@
+from itertools import product
 import math
 
 import numpy as np
@@ -10,7 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.engine.solvers.rigid.constraint import solver as constraint_solver
 from genesis.engine.solvers.rigid.data import RigidConfig
-from genesis.utils.misc import qd_to_numpy, tensor_to_array
+from genesis.utils.misc import get_gpu_shared_tile_sizes, qd_to_numpy, qd_to_torch, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -143,16 +144,15 @@ def test_box_box_dynamics(gs_sim):
 
 @pytest.mark.debug(False)  # Disable debug for speedup
 @pytest.mark.parametrize(
-    "box_box_detection, gjk_collision, dynamics",
+    "box_box_detection, gjk_collision, dynamics, n_envs",
     [
-        (True, False, False),
-        (False, False, False),
-        (False, False, True),
-        (False, True, False),
+        (True, False, False, 2),
+        (False, False, False, 0),
+        (False, False, True, 0),
+        (False, True, False, 0),
     ],
 )
-@pytest.mark.parametrize("backend", [gs.cpu])  # TODO: Cannot afford GPU test for this one
-def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_viewer):
+def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs, show_viewer):
     N_SIDE = 5
 
     scene = gs.Scene(
@@ -160,8 +160,8 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
             dt=0.01,
         ),
         rigid_options=gs.options.RigidOptions(
-            # Count unordered face, edge and corner neighbors, then add the bottom layer contacting the floor.
-            max_collision_pairs=((3 * N_SIDE - 2) ** 3 - N_SIDE**3) // 2 + N_SIDE**2,
+            # Count unordered face, edge and corner neighbors, then add the bottom layer and lone box on the floor.
+            max_collision_pairs=((3 * N_SIDE - 2) ** 3 - N_SIDE**3) // 2 + N_SIDE**2 + 1,
             box_box_detection=box_box_detection,
             use_gjk_collision=gjk_collision,
         ),
@@ -174,55 +174,71 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, show_vi
     scene.add_entity(
         gs.morphs.Plane(),
     )
-    for n in range(N_SIDE**3):
-        i, j, k = n // N_SIDE**2, (n // N_SIDE) % N_SIDE, n % N_SIDE
+    pile_boxes = [
         scene.add_entity(
             gs.morphs.Box(
-                pos=(i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5),
                 size=(1.0, 1.0, 1.0),
+                pos=(i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5),
             ),
             surface=gs.surfaces.Default(
                 color=(*np.random.rand(3), 0.7),
             ),
         )
-    scene.build()
+        for i, j, k in product(range(N_SIDE), repeat=3)
+    ]
+    box_alone = scene.add_entity(
+        gs.morphs.Box(
+            size=(1.0, 1.0, 1.0),
+            pos=(N_SIDE + 2.0, 0.0, 0.5),
+        ),
+    )
+    scene.build(n_envs=n_envs)
 
     if dynamics:
-        for entity in scene.entities[1:]:
+        for entity in pile_boxes:
             entity.set_dofs_velocity(4.0 * np.random.rand(6))
-    num_steps_min, num_steps_max = (700, 1200) if dynamics else (100, 150)
+    island_state = scene.rigid_solver.constraint_solver.constraint_state.island
+    num_steps_min, num_steps_max = (700, 1500) if dynamics else (100, 200)
     num_steps_rest = 0
     for i in range(num_steps_max):
         scene.step()
+        if i == 0:
+            # All N_SIDE^3 boxes start overlapping in one large contact island beside the lone box.
+            assert_equal(island_state.n_islands, 2)
         if i >= num_steps_min:
-            qvel = scene.rigid_solver.get_dofs_velocity().reshape((6, -1))
+            qvel = scene.rigid_solver.get_dofs_velocity()
+            qvel = qvel.reshape((*qvel.shape[:-1], -1, 6))
             # Checking the average velocity because is always one cube moving depending on the machine.
-            is_at_rest = torch.linalg.norm(qvel, dim=0).mean() < 0.01
+            is_at_rest = (torch.linalg.norm(qvel, dim=-1).mean(dim=-1) < 0.01).all()
             num_steps_rest = num_steps_rest + 1 if is_at_rest else 0
             if num_steps_rest == 50:
                 break
     else:
         raise AssertionError
 
-    for n, entity in enumerate(scene.entities[1:]):
-        i, j, k = n // N_SIDE**2, (n // N_SIDE) % N_SIDE, n % N_SIDE
+    for (i, j, k), entity in zip(product(range(N_SIDE), repeat=3), pile_boxes):
         qpos = entity.get_dofs_position()
         if dynamics:
-            assert qpos[:2].norm() < 20.0
-            assert qpos[2] < 5.0
+            assert (qpos[..., :2].norm(dim=-1) < 20.0).all()
+            assert (qpos[..., 2] < 5.0).all()
         else:
-            qpos0 = np.array((i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5))
-            assert_allclose(qpos[:3], qpos0, atol=0.05)
-            assert_allclose(qpos[3:], 0, atol=0.03)
+            qpos0 = (i * (1.0 - 1e-3), j * (1.0 - 1e-3), k * (1.0 - 1e-3) + 0.5)
+            assert_allclose(qpos[..., :3], qpos0, atol=0.05)
+            assert_allclose(qpos[..., 3:], 0, atol=0.03)
+    if not dynamics:
+        assert_allclose(box_alone.get_pos()[..., 2], 0.5, tol=5e-3)
+        assert (box_alone.get_dofs_velocity().abs() < 1e-4).all()
 
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["double_ball_pendulum"])
 def test_apply_external_wrench(xml_path, show_viewer, tol):
     GRAVITY = 2.0
+    DT = 0.01
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
+            dt=DT,
             substeps=2,
             gravity=(0, 0, -GRAVITY),
         ),
@@ -252,8 +268,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
             collision=False,
         ),
     )
-    scene.build()
+    scene.build(n_envs=2)
     rigid_solver = scene.rigid_solver
+    links_state = rigid_solver.dyn_state.links
 
     end_effector_link = robot.links[-1]
     duck_link_idx = duck.links[0].idx
@@ -264,7 +281,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # so that the moment arm of 'pos' is exercised: the spurious torque it generates is undone by an opposite torque
     # about the very same frame, hence any error in the arm leaves the duck accelerating.
     duck_lever_arm = (0.2, -0.15, 0.1)
-    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[2])
+    duck_force_local = tensor_to_array(duck_mass * GRAVITY * duck_init_link_R[..., 2, :])
     for step in range(801):
         ee_pos = end_effector_link.get_pos()
         duck_pos = duck.base_link.get_pos(relative=False)
@@ -301,9 +318,31 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
         end_effector_link.apply_external_wrench(force=force, torque=torque)
         scene.step()
 
+    # A step consumes the wrench applied before it, so the duck falls through the next step. A checkpoint holds what
+    # the next step reads, and the reset of an environment leaves the others as the last step left them.
+    for i, envs_steps_falling in enumerate(((1, 1), (2, 2), (3, 1))):
+        duck.base_link.apply_external_force((0.0, 0.0, duck_mass * GRAVITY), ref=gs.link_ref_frame.link_COM)
+        scene.step()
+        # The wrench stays as the step left it, until the next write of it or the next step
+        assert_allclose(
+            qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx],
+            (0.0, 0.0, -duck_mass * GRAVITY),
+            tol=gs.EPS,
+        )
+        if i == 1:
+            scene.__setstate__(scene.__getstate__())
+        elif i == 2:
+            scene.reset(envs_idx=[1])
+        scene.step()
+        assert_allclose(duck.get_vel()[..., 2], -GRAVITY * DT * np.array(envs_steps_falling), tol=tol)
+
     duck.base_link.apply_external_torque((0, 1, 0), ref=gs.link_ref_frame.link_COM, local=True)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[duck_link_idx, 0], 0, tol=gs.EPS)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_ang[duck_link_idx, 0], -duck_init_link_R[:, 1], tol=gs.EPS)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, duck_link_idx], 0, tol=gs.EPS)
+    assert_allclose(
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, duck_link_idx],
+        -duck_init_link_R[..., :, 1],
+        tol=gs.EPS,
+    )
 
     # A local force and a local application point are both expressed in the frame that 'ref' designates, which only
     # shows on a link whose inertial frame is rotated with respect to its own frame. The kernel rotates by quaternion
@@ -325,9 +364,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_origin, local=True)
     force_world = base_link_R @ force_local
     point_world = base_link_pos + base_link_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -335,9 +374,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     # A world application point locates the point on its own, so it reproduces the local one it is derived from.
     rigid_solver.clear_external_force()
     base_link.apply_external_force(force_world, pos=point_world)
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -346,9 +385,9 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     base_link.apply_external_wrench(force=force_local, pos=lever_arm, ref=gs.link_ref_frame.link_COM, local=True)
     force_world = base_inertial_R @ force_local
     point_world = base_link_COM + base_inertial_R @ lever_arm
-    assert_allclose(rigid_solver.dyn_state.links.cfrc_input_vel[base_link.idx, 0], -force_world, tol=5e-7)
+    assert_allclose(qd_to_torch(links_state.cfrc_input_vel, transpose=True)[:, base_link.idx], -force_world, tol=5e-7)
     assert_allclose(
-        rigid_solver.dyn_state.links.cfrc_input_ang[base_link.idx, 0],
+        qd_to_torch(links_state.cfrc_input_ang, transpose=True)[:, base_link.idx],
         -torch.linalg.cross(point_world - base_root_COM, force_world),
         tol=5e-7,
     )
@@ -366,12 +405,12 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
     ARMATURE, TORQUE = 0.002, (0.02, -0.01, 0.015)
     duck_inertia = duck.base_link.desc.inertia + ARMATURE * np.eye(3)
     duck_inertial_R = gu.quat_to_R(duck.base_link.desc.inertial_quat)
-    duck_ang = duck.get_dofs_velocity()[3:]
+    duck_ang = duck.get_dofs_velocity()[..., 3:]
     duck.set_dofs_armature(ARMATURE, dofs_idx_local=[3, 4, 5])
     duck.base_link.apply_external_torque(TORQUE, ref=gs.link_ref_frame.link_COM, local=True)
     scene.step()
     duck_spin = duck_inertial_R @ np.linalg.solve(duck_inertia, np.array(TORQUE) * scene.dt)
-    assert_allclose(duck.get_dofs_velocity()[3:] - duck_ang, duck_spin, tol=1e-4)
+    assert_allclose(duck.get_dofs_velocity()[..., 3:] - duck_ang, duck_spin, tol=1e-4)
 
 
 @pytest.mark.required
@@ -572,8 +611,9 @@ def test_energy_analytical_and_conservation(
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["damped_flap"])
 @pytest.mark.parametrize("integrator", [gs.integrator.Euler, gs.integrator.implicitfast])
-def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
+def test_contact_energy_dissipation(xml_path, integrator, show_viewer):
     scene = gs.Scene(
         rigid_options=gs.options.RigidOptions(
             integrator=integrator,
@@ -592,7 +632,7 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_flap,
+            file=xml_path,
         ),
     )
     scene.build()
@@ -609,8 +649,9 @@ def test_contact_energy_dissipation(damped_flap, integrator, show_viewer):
 
 
 @pytest.mark.required
+@pytest.mark.parametrize("model_name", ["resting_light_stick"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer):
+def test_dofs_force_balance(xml_path, contact_resolution, show_viewer):
     G = 9.81
     DT = 0.002
 
@@ -643,7 +684,7 @@ def test_dofs_force_balance(resting_light_stick, contact_resolution, show_viewer
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=resting_light_stick,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
@@ -754,9 +795,14 @@ def test_dofs_force_balance_advanced(contact_resolution, show_viewer, tol):
 
 @pytest.mark.required
 @pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["damped_pendulum_and_tilted_light_capsule"])
 @pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
-def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_resolution, show_viewer):
+def test_static_equilibrium(xml_path, contact_resolution, show_viewer, tol):
     N_STEPS = 100
+    # A slight tilt and a shallow depth make the narrowphase add contacts of zero depth past the edge of the patch, and
+    # a tiny spin gives them a slip velocity whose cube underflows in float32.
+    BOX_TILT_DEG = 0.1
+    BOX_TILT = math.radians(BOX_TILT_DEG)
 
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -770,8 +816,8 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
             contact_resolution=contact_resolution,
         ),
         viewer_options=gs.options.ViewerOptions(
-            camera_pos=(0.12, -0.16, 0.07),
-            camera_lookat=(0.0, 0.0, 0.0),
+            camera_pos=(0.15, -0.16, 0.1),
+            camera_lookat=(0.0, 0.03, 0.0),
         ),
         show_viewer=show_viewer,
     )
@@ -784,11 +830,24 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     )
     entity = scene.add_entity(
         gs.morphs.MJCF(
-            file=damped_pendulum_and_tilted_light_capsule,
+            file=xml_path,
         ),
         surface=gs.surfaces.Default(
             color=(0.2, 0.4, 0.9),
             smooth=False,
+        ),
+    )
+    scene.add_entity(
+        gs.morphs.Box(
+            size=(0.06, 0.06, 0.01),
+            pos=(0.0, 0.06, 0.005),
+        ),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.02, 0.02, 0.02),
+            pos=(0.0, 0.06, 0.01 + 0.01 * (math.cos(BOX_TILT) + math.sin(BOX_TILT)) - 1e-5),
+            euler=(BOX_TILT_DEG, 0.0, 0.0),
         ),
     )
     scene.build()
@@ -796,15 +855,73 @@ def test_static_equilibrium(damped_pendulum_and_tilted_light_capsule, contact_re
     capsule_dofs_idx = capsule.joints[0].dofs_idx_local
 
     entity.set_dofs_velocity(2.0, entity.get_joint("shoulder").dofs_idx_local)
+    box.set_dofs_velocity([0.0, 0.0, 0.0, 0.0, 0.0, 1e-15])
     for _ in range(80):
         scene.step()
 
-    # The capsule has rocked onto its length and lies still, and a light link at rest must stay at rest
+    # The capsule has rocked onto its length and the box has settled on its base, and a link at rest must stay at rest
     for _ in range(N_STEPS):
         scene.step()
         vel = entity.get_dofs_velocity(capsule_dofs_idx)
         assert_allclose(vel[:3], 0.0, atol=2e-5)
         assert_allclose(vel[3:], 0.0, atol=1e-3)
+        assert_allclose(box.get_dofs_velocity(), 0.0, tol=tol)
+
+
+@pytest.mark.required
+@pytest.mark.precision("32")
+@pytest.mark.parametrize("model_name", ["stiff_contact_chain"])
+@pytest.mark.parametrize("contact_resolution", [gs.contact_resolution.convex, gs.contact_resolution.signorini])
+@pytest.mark.parametrize("backend", [gs.cpu, gs.gpu])
+def test_stiff_contact_chain_dynamics(xml_path, contact_resolution, show_viewer, tol):
+    DT = 0.001
+    N_STEPS = 10
+    TIP_HALF_Z = 0.032
+
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=DT,
+        ),
+        rigid_options=gs.options.RigidOptions(
+            integrator=gs.integrator.Euler,
+            friction_cone=gs.friction_cone.elliptic,
+            contact_resolution=contact_resolution,
+            enable_torsional_friction=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(2.3, -4.4, 1.55),
+            camera_lookat=(2.3, 0.0, 0.2),
+        ),
+        show_viewer=show_viewer,
+    )
+    chain = scene.add_entity(
+        gs.morphs.MJCF(
+            file=xml_path,
+        ),
+    )
+    scene.build(n_envs=2)
+
+    # Slight 3D bend couples every DOF into the 6D contact twist of the heavy tip box, producing a nearly rank-deficient
+    # Hessian whose float32 Cholesky pivots cancel without diagonal regularization.
+    qpos = [0.05 * ((-1) ** i) for i in range(chain.n_dofs)]
+    chain.set_dofs_position(qpos)
+    for _ in range(4):
+        tip_z = float(chain.links[-1].get_pos()[0, 2])
+        qpos[0] += (tip_z - (TIP_HALF_Z - 1e-3)) / (chain.n_dofs * 0.3)
+        chain.set_dofs_position(qpos)
+
+    for _ in range(N_STEPS):
+        vel_prev = chain.get_dofs_velocity()
+        mass_mat = chain.get_mass_mat()
+        scene.step()
+        acc = chain.get_dofs_acc()
+        force = chain.get_dofs_force()
+        force_scale = force.abs().amax(dim=-1, keepdim=True).clamp(min=1.0)
+        assert_allclose(chain.get_dofs_velocity(), vel_prev + DT * acc, tol=tol)
+        # Pinned to ~3.4x the worst measured fp32 Newton residual (2.95e-3 on GPU convex, <5e-4 elsewhere) at default
+        # tolerance=1e-5 on this ill-conditioned chain; unregularized pivot cancellation diverges to ~1.0.
+        assert_allclose((mass_mat @ acc[..., None])[..., 0] / force_scale, force / force_scale, atol=1e-2)
+        assert (chain.links[-1].get_pos()[..., 2] >= TIP_HALF_Z - 1e-3).all()
 
 
 @pytest.mark.slow  # ~250s
@@ -981,7 +1098,7 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         ("inside_target", 2),
     ],
 )
-def test_merge_matches_single_equivalent_entity(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
+def test_merged_vs_attached_entities_consistency(merged_arm_hand_models, box_position, n_envs, show_viewer, tol):
     # A tree merged across several entities by attach() - a hand on the arm tip, a second chained onto that hand's
     # palm, a third on another branch - has the same mass matrix, LTDL factor, and one-step dynamics as the single
     # equivalent entity, and a free body stays block-diagonal from it. Layouts interleaving the free body's DOFs
@@ -1168,9 +1285,9 @@ def test_cholesky_tiling(monkeypatch, tol):
 
         scene.step()
         assert not scene.get_error_envs_mask().any()
-        assert (scene.rigid_solver.constraint_solver.constraint_state.n_constraints.to_numpy() > 0).all()
+        assert (qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.n_rows) > 0).all()
 
-        Mgrad = scene.rigid_solver.constraint_solver.constraint_state.Mgrad.to_numpy()
+        Mgrad = qd_to_numpy(scene.rigid_solver.constraint_solver.constraint_state.Mgrad)
         assert np.linalg.norm(Mgrad) > 5.0
         values.append(Mgrad)
 
@@ -1182,17 +1299,25 @@ def test_cholesky_tiling(monkeypatch, tol):
 @pytest.mark.use_deterministic_algorithms(False)
 @pytest.mark.parametrize("backend", [gs.gpu])
 @pytest.mark.parametrize(
-    "n_stack, n_grid",
+    "n_stack, n_grid, n_envs",
     [
-        (3, 9),
+        (3, 9, 2),
         # In performance mode, two boxes carry too few dofs for the tiled factor seed, so both arms seed and factor the
         # solve one env per thread
-        pytest.param(1, 0, marks=pytest.mark.performance_mode(True)),
+        pytest.param(1, 0, 2, marks=pytest.mark.performance_mode(True)),
+        # Above island_tile_cap_last across multiple waves with heterogeneous island sizes and an interleaved below-cap env
+        (3, None, 5),
     ],
 )
-def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
+def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer, tol):
     SIZE = 0.1
     N_STEPS = 12
+    is_above_cap = n_grid is None
+    if is_above_cap:
+        tile_cap = get_gpu_shared_tile_sizes(8)[-1]
+        n_pile_small = tile_cap // 6 + 1
+        n_blocks_small = (6 * n_pile_small + 31) // 32
+        n_grid = (n_blocks_small * 32) // 6 + 1
 
     # The choice of arm is left open, so that the dispatcher deems both of them eligible whatever the scene
     init_orig = RigidConfig.__init__
@@ -1202,12 +1327,20 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         init_orig(self, *args, **kwargs)
 
     monkeypatch.setattr(RigidConfig, "__init__", init_open_choice)
+    if is_above_cap:
+        monkeypatch.setattr(constraint_solver, "_ABOVE_CAP_WAVE_MAX", 2)
 
+    rigid_options = None
+    if is_above_cap:
+        rigid_options = gs.options.RigidOptions(
+            max_collision_pairs=max(500, 12 * n_grid),
+        )
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.01,
             gravity=(0.0, 0.0, -9.81),
         ),
+        rigid_options=rigid_options,
         vis_options=gs.options.VisOptions(
             debug=True,
         ),
@@ -1221,19 +1354,47 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
     # Islands of one body, a stack and a grid at once, each sunk a ten-thousandth of its height so contact has depth
     positions = [(0.0, 0.0, (1 - 1e-4) * SIZE / 2)]
     positions += [(10 * SIZE, 0.0, (1 - 1e-4) * SIZE * (0.5 + i)) for i in range(n_stack)]
-    positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
-    for pos in positions:
+    if is_above_cap:
+        grid_cols = math.ceil(math.sqrt(n_grid))
+        positions += [
+            (
+                20 * SIZE + (1 - 1e-4) * SIZE * (i % grid_cols),
+                (1 - 1e-4) * SIZE * (i // grid_cols),
+                (1 - 1e-4) * SIZE / 2,
+            )
+            for i in range(n_grid)
+        ]
+    else:
+        positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
+    boxes = [
         scene.add_entity(
             morph=gs.morphs.Box(
                 size=(SIZE, SIZE, SIZE),
                 pos=pos,
             ),
         )
-    scene.build(n_envs=2)
+        for pos in positions
+    ]
+    scene.build(n_envs=n_envs, env_spacing=(6.0, 6.0))
+    if is_above_cap:
+        # Envs 0 & 3 keep the full n_grid island (n_blocks_small + 1 tile blocks). Envs 1 & 4 pull out the trailing
+        # boxes to leave n_pile_small (n_blocks_small tile blocks), putting heterogeneous island sizes in the same wave.
+        # Env 2 spaces all grid boxes apart (0 above-cap islands, skipped between waves 1 and 2).
+        grid_boxes = boxes[1 + n_stack :]
+        for i_box, box in enumerate(grid_boxes):
+            box_pos = (
+                20 * SIZE + 2.5 * SIZE * (i_box % grid_cols),
+                2.5 * SIZE * (i_box // grid_cols),
+                (1 - 1e-4) * SIZE / 2,
+            )
+            box.set_pos(box_pos, envs_idx=2)
+        for i_moved, box in enumerate(grid_boxes[n_pile_small:]):
+            box.set_pos((35 * SIZE + 2.5 * SIZE * i_moved, 0.0, (1 - 1e-4) * SIZE / 2), envs_idx=[1, 4])
     solver = scene.rigid_solver
     constraint_state = solver.constraint_solver.constraint_state
     dofs = solver.dyn_state.dofs
     assert solver.rigid_config.enable_tiled_island_seed == (n_grid > 0)
+    assert solver.rigid_config.enable_multiblock_island_factor == is_above_cap
 
     # Selecting by index into the candidates the dispatcher deems eligible replaces its whole decision, the timing it
     # would do and any QD_PERFDISPATCH_FORCE in the environment alike, and demanding more than one candidate means a
@@ -1255,14 +1416,14 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
     solve_inputs = (
         constraint_state.qacc_ws,
         constraint_state.is_warmstart,
-        constraint_state.active,
-        constraint_state.prev_active,
+        constraint_state.is_active,
+        constraint_state.was_active,
         constraint_state.incr_changed_idx,
-        constraint_state.incr_n_changed,
+        constraint_state.n_incr_changed,
         constraint_state.nt_H,
         constraint_state.nt_jacobi,
-        constraint_state.solver_iter_counter,
-        constraint_state.improved,
+        constraint_state.n_solver_iters,
+        constraint_state.is_improved,
         dofs.force,
     )
 
@@ -1278,10 +1439,10 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
         for selected in (1, 0):
             for tensor, value in zip(solve_inputs, inputs):
                 tensor.from_numpy(value)
-            constraint_solver.func_solve_body(*args)
+            constraint_solver.solve_body(*args)
             accelerations.append(qd_to_numpy(constraint_state.qacc, copy=True))
 
-    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.func_solve_body", solve_compared)
+    monkeypatch.setattr("genesis.engine.solvers.rigid.rigid_solver.solve_body", solve_compared)
 
     # Every box is pushed and twisted by a new random wrench each step, a fraction of what tips or slides it, so that no
     # solve starts from a warm start that already resolves it: resting boxes would leave both implementations returning
@@ -1289,11 +1450,11 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
     dofs_force_scale = np.tile((1.0, 1.0, 1.0, 0.02, 0.02, 0.02), len(positions))
     accelerations_gap = np.empty(N_STEPS)
     for i_step in range(N_STEPS):
-        solver.control_dofs_force(np.random.uniform(-1.0, 1.0, size=(2, solver.n_dofs)) * dofs_force_scale)
+        solver.control_dofs_force(np.random.uniform(-1.0, 1.0, size=(n_envs, solver.n_dofs)) * dofs_force_scale)
         scene.step()
         assert not solver.get_error_envs_mask().any()
         # Neither implementation may be compared on a solve that had nothing to resolve
-        assert (qd_to_numpy(constraint_state.n_constraints) >= 16 * len(positions)).all()
+        assert (qd_to_numpy(constraint_state.n_rows) >= 16 * len(positions)).all()
 
         compared, reference = accelerations
         assert not np.allclose(reference, *warmstarts, rtol=0.0, atol=tol)
@@ -1312,9 +1473,6 @@ def test_solve_arm_equivalence(n_stack, n_grid, monkeypatch, show_viewer, tol):
 @pytest.mark.precision("32")
 @pytest.mark.parametrize("backend", [gs.cuda])
 def test_cholesky_tiling_large_shared_memory(show_viewer):
-    if gs.device.type != "cuda":
-        pytest.skip("Requires CUDA device")
-
     from cuda.bindings import runtime  # Transitive dependency of torch CUDA
 
     _, max_shared_mem = runtime.cudaDeviceGetAttribute(

@@ -25,7 +25,7 @@ import genesis as gs
 from genesis.constants import EQUALITY_TYPE, GEOM_TYPE, JOINT_TYPE
 from genesis.engine.materials.base import Material
 from genesis.engine.mesh import InertialProperties
-from genesis.options.morphs import Morph
+from genesis.options.morphs import Morph, Primitive
 from genesis.options.options import Options
 from genesis.options.patches import resolve_patches_fields
 from genesis.options.surfaces import DynamicVertices, Surface
@@ -57,6 +57,21 @@ POSE_EPS = 1e-9
 # Resolution of the signed distance field of a primitive, which resolves its shape exactly whatever its size
 PRIMITIVE_SDF_MAX_RES = 32
 
+# The types of geom shaped as a primitive of the dimensions its data states (see 'mu.PrimitiveAsset')
+PRIMITIVE_GEOM_TYPES = (
+    GEOM_TYPE.PLANE,
+    GEOM_TYPE.SPHERE,
+    GEOM_TYPE.ELLIPSOID,
+    GEOM_TYPE.CYLINDER,
+    GEOM_TYPE.CAPSULE,
+    GEOM_TYPE.BOX,
+)
+
+# Friction coefficients of a geom whose options and asset both leave them unset
+DEFAULT_FRICTION = 1.0
+DEFAULT_FRICTION_TORSIONAL = 0.005
+DEFAULT_FRICTION_ROLLING = 0.0001
+
 
 @dataclass(kw_only=True)
 class BaseRigidGeomDescription:
@@ -71,6 +86,9 @@ class RigidVisGeomDescription(BaseRigidGeomDescription):
     """Describe one geometry a link is drawn with: where it sits on the link, and the mesh drawn there."""
 
     vmesh: "gs.Mesh"
+    # What the geom is loaded from, which post-processing leaves as is, None for a mesh computed in memory (see
+    # 'mu.GeomAsset')
+    asset: "mu.GeomAsset | None"
     dynamic_vertices: DynamicVertices | None = None
 
 
@@ -165,6 +183,8 @@ class RigidGeomDescription(BaseRigidGeomDescription):
     friction_torsional: float
     friction_rolling: float
     sol_params: np.ndarray
+    # What the geoms that post-processing turned into this geom are loaded from (see 'mu.GeomAsset')
+    assets: "tuple[mu.GeomAsset, ...]"
     # Whether the contacts of the geom are drawn as markers (see 'gs.options.Geom.visualize_contact')
     visualize_contact: bool = False
 
@@ -411,10 +431,13 @@ class KinematicEntityDescription(EntityDescription):
     how the geoms are drawn.
     """
 
-    surface: Surface
     links: list[KinematicLinkDescription] = field(default_factory=list)
     variants: list[KinematicVariantDescription] = field(default_factory=list)
     attachment: KinematicAttachmentDescription | None = None
+
+    @property
+    def coupled_entities(self) -> tuple[str, ...]:
+        return () if self.attachment is None else (self.attachment.entity_name,)
 
     @classmethod
     def resolve(
@@ -717,7 +740,9 @@ class KinematicEntityDescription(EntityDescription):
             vgeoms=[description_from_info(RigidVisGeomDescription, vg_info) for vg_info in vg_infos],
         )
 
-    def _load_primitive(self, morph, resolution: Resolution, load_geom_only_for_heterogeneous=False):
+    def _load_primitive(
+        self, morph: Primitive, resolution: Resolution, load_geom_only_for_heterogeneous: bool = False
+    ) -> list[dict[str, Any]]:
         if morph.fixed:
             joint_type = gs.JOINT_TYPE.FIXED
             n_qs = 0
@@ -731,45 +756,52 @@ class KinematicEntityDescription(EntityDescription):
 
         metadata: dict[str, Any] = {"texture_path": None}
 
-        if isinstance(morph, gs.options.morphs.Box):
-            extents = np.array(morph.size)
-            tmesh = mu.create_box(extents=extents)
-            cmesh = tmesh
-            geom_data = extents
-            geom_type = gs.GEOM_TYPE.BOX
-            link_name_prefix = "box"
-        elif isinstance(morph, gs.options.morphs.Sphere):
-            tmesh = mu.create_sphere(radius=morph.radius)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius])
-            geom_type = gs.GEOM_TYPE.SPHERE
-            link_name_prefix = "sphere"
-        elif isinstance(morph, gs.options.morphs.Cylinder):
-            tmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
-            cmesh = tmesh
-            geom_data = np.array([morph.radius, morph.height])
-            geom_type = gs.GEOM_TYPE.CYLINDER
-            link_name_prefix = "cylinder"
-        elif isinstance(morph, gs.options.morphs.Plane):
-            metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
-            tmesh, cmesh = mu.create_plane(
-                normal=morph.normal,
-                plane_size=morph.plane_size,
-                tile_size=morph.tile_size,
-                color_or_texture=metadata["texture_path"],
-            )
-            geom_data = np.array(morph.normal)
-            geom_type = gs.GEOM_TYPE.PLANE
-            link_name_prefix = "plane"
-        else:
-            gs.raise_exception("Unsupported primitive shape")
+        match morph:
+            case gs.morphs.Box():
+                geom_data = np.array(morph.size)
+                tmesh = cmesh = mu.create_box(extents=geom_data)
+                geom_type = gs.GEOM_TYPE.BOX
+            case gs.morphs.Sphere():
+                tmesh = cmesh = mu.create_ellipsoid(radii=morph.radius)
+                geom_data = np.array([morph.radius])
+                geom_type = gs.GEOM_TYPE.SPHERE
+            case gs.morphs.Cylinder():
+                tmesh = cmesh = mu.create_cylinder(radius=morph.radius, height=morph.height)
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CYLINDER
+            case gs.morphs.Capsule():
+                tmesh = mu.create_capsule(radius=morph.radius, height=morph.height)
+                cmesh = mu.create_capsule(radius=morph.radius, height=morph.height, count=mu.COLLISION_CAPSULE_COUNT)
+                geom_data = np.array([morph.radius, morph.height])
+                geom_type = gs.GEOM_TYPE.CAPSULE
+            case gs.morphs.Ellipsoid():
+                tmesh = mu.create_ellipsoid(radii=morph.radii)
+                cmesh = mu.create_ellipsoid(radii=morph.radii, subdivisions=2)
+                geom_data = np.array(morph.radii)
+                geom_type = gs.GEOM_TYPE.ELLIPSOID
+            case gs.morphs.Plane():
+                metadata["texture_path"] = mu.DEFAULT_PLANE_TEXTURE_PATH
+                tmesh, cmesh = mu.create_plane(
+                    normal=morph.normal,
+                    plane_size=morph.plane_size,
+                    tile_size=morph.tile_size,
+                    color_or_texture=metadata["texture_path"],
+                )
+                geom_data = np.array(morph.normal)
+                geom_type = gs.GEOM_TYPE.PLANE
+            case _:
+                gs.raise_exception("Unsupported primitive shape")
 
         # contains one visual geom (vgeom) and one collision geom (geom)
         g_infos = []
         if morph.visualization:
             g_infos.append(
                 dict(
-                    contype=0, conaffinity=0, vmesh=gs.Mesh.from_trimesh(tmesh, surface=self.surface, metadata=metadata)
+                    contype=0,
+                    conaffinity=0,
+                    vmesh=gs.Mesh.from_trimesh(tmesh, surface=self.surface, metadata=metadata),
+                    type=geom_type,
+                    data=geom_data,
                 )
             )
         if (morph.contype or morph.conaffinity) and morph.collision:
@@ -788,7 +820,7 @@ class KinematicEntityDescription(EntityDescription):
         if load_geom_only_for_heterogeneous:
             return g_infos
 
-        link_name = f"{link_name_prefix}_baselink"
+        link_name = f"{geom_type.name.lower()}_baselink"
         self._resolve_geoms_values(morph, [(link_name,)], [g_infos], resolution)
         self._resolve_link(
             l_info=dict(
@@ -807,7 +839,7 @@ class KinematicEntityDescription(EntityDescription):
             ),
             j_infos=[
                 dict(
-                    name=f"{link_name_prefix}_baselink_joint",
+                    name=f"{link_name}_joint",
                     n_qs=n_qs,
                     n_dofs=n_dofs,
                     type=joint_type,
@@ -868,6 +900,8 @@ class KinematicEntityDescription(EntityDescription):
                 else:
                     tmesh = trimesh.util.concatenate([submesh.trimesh for submesh in group])
                     mesh = gs.Mesh.from_trimesh(mesh=tmesh, surface=gs.surfaces.Collision())
+                # A geom concatenating meshes holds what each of them is loaded from, as a merged geom does
+                group_assets = (submesh.metadata.get("asset") for submesh in group)
                 g_infos.append(
                     dict(
                         contype=morph.contype,
@@ -877,6 +911,7 @@ class KinematicEntityDescription(EntityDescription):
                         sol_params=gu.default_solver_params(),
                         pos=gu.zero_pos(),
                         quat=gu.identity_quat(),
+                        assets=tuple(asset for asset in group_assets if asset is not None),
                     )
                 )
 
@@ -1245,43 +1280,43 @@ class KinematicEntityDescription(EntityDescription):
         links = self.links
         variants = self.variants
         links_alignment_inv = {}
-        for i_root, root in enumerate(links):
-            if root.parent_idx != -1 or not root.is_aligned:
+        for i_rl, root_link in enumerate(links):
+            if root_link.parent_idx != -1 or not root_link.is_aligned:
                 continue
 
             # Gather the fixed subtree (root + transitive n_dofs == 0 descendants); links are in build order so a
             # parent is always visited before its children. A DOF-bearing descendant makes the root an articulated
             # chain rather than a single rigid body: its joint-space mass is not diagonal and the frames of its moving
             # children are not re-expressed here, so such roots are skipped.
-            subtree = [i_root]
+            subtree_links_idx = [i_rl]
             is_articulated = False
             for i_l, l_desc in enumerate(links):
-                if i_l == i_root or l_desc.parent_idx not in subtree:
+                if i_l == i_rl or l_desc.parent_idx not in subtree_links_idx:
                     continue
                 if any(j_desc.n_dofs for j_desc in l_desc.joints):
                     is_articulated = True
                     break
-                subtree.append(i_l)
+                subtree_links_idx.append(i_l)
             if is_articulated:
-                root.is_aligned = False
+                root_link.is_aligned = False
                 continue
 
             # Each variant anchors on its own resolved inertia and geoms, which kinematic and rigid entities both
             # have. The anchor composes the fixed subtree's inertia and moves the body frame to its center of mass
             # and principal axes. It re-expresses the variant geoms, so the geometry keeps its world pose, and folds
             # into the variant offset and init_qpos.
-            for i_v in range(len(resolution.links_inertial_info[i_root])):
-                variant_links = links if i_v == 0 else variants[i_v].links
-                pose_in_root = {i_root: (gu.zero_pos(), gu.identity_quat())}
-                for i_l in subtree[1:]:
+            for i_variant in range(len(resolution.links_inertial_info[i_rl])):
+                variant_links = links if i_variant == 0 else variants[i_variant].links
+                pose_in_root = {i_rl: (gu.zero_pos(), gu.identity_quat())}
+                for i_l in subtree_links_idx[1:]:
                     pose_in_root[i_l] = gu.transform_pos_quat_by_trans_quat(
                         variant_links[i_l].pos, variant_links[i_l].quat, *pose_in_root[links[i_l].parent_idx]
                     )
 
                 inertial_info = []
                 explicit_mass_flags = set()
-                for i_l in subtree:
-                    props, is_mass_explicit, _, _ = resolution.links_inertial_info[i_l][i_v]
+                for i_l in subtree_links_idx:
+                    props, is_mass_explicit, _, _ = resolution.links_inertial_info[i_l][i_variant]
                     # The stash holds the unit-density estimate, so a mass however small is a body of the composite, and
                     # only a link without geometry or authored mass is left out.
                     if props.mass <= 0.0:
@@ -1302,72 +1337,78 @@ class KinematicEntityDescription(EntityDescription):
                 # all-or-none and raise otherwise.
                 if None in explicit_mass_flags:
                     gs.raise_exception(
-                        f"Link '{root.name}': a link of its aligned free body mixes geoms with and without an "
+                        f"Link '{root_link.name}': a link of its aligned free body mixes geoms with and without an "
                         "authored density. Author a density on all of its geoms or none of them."
                     )
                 if len(explicit_mass_flags) > 1:
                     gs.raise_exception(
-                        f"Link '{root.name}': its aligned free body mixes explicit (mass or authored per-geom "
+                        f"Link '{root_link.name}': its aligned free body mixes explicit (mass or authored per-geom "
                         "densities) and geometry-estimated link masses. Specify the mass or density of all of its "
                         "links or none of them."
                     )
                 # A body without inertia gets no anchor and keeps its frame, like the articulated body above. The solver
-                # and the setters then read it as unaligned (see 'func_midpoint_is_aligned' and '_init_tree_fields').
+                # and the setters then read it as unaligned (see 'func_is_midpoint_aligned' and '_init_tree_fields').
                 if not inertial_info:
-                    root.is_aligned = False
+                    root_link.is_aligned = False
                     continue
                 mass_total, com_root, inertia_root = compose_inertial_properties(inertial_info)
                 if mass_total <= 0.0:
-                    root.is_aligned = False
+                    root_link.is_aligned = False
                     continue
                 principal_quat = gu.R_to_quat(uu.principal_axes_rot(inertia_root))
 
                 # Re-express the variant's visual geoms across the subtree so the body frame can move to (com_root,
                 # principal axes) while the world geometry stays fixed. The anchoring is undone by a transform
                 # conjugated into each link frame of the variant.
-                for i_l in subtree:
+                for i_l in subtree_links_idx:
                     link_pos, link_quat = pose_in_root[i_l]
-                    pos, quat = gu.inv_transform_pos_quat_by_trans_quat(link_pos, link_quat, com_root, principal_quat)
-                    pos, quat = gu.inv_transform_pos_quat_by_trans_quat(pos, quat, link_pos, link_quat)
-                    links_alignment_inv[(i_v, i_l)] = (pos, quat)
+                    anchor_pos, anchor_quat = gu.inv_transform_pos_quat_by_trans_quat(
+                        link_pos, link_quat, com_root, principal_quat
+                    )
+                    alignment_inv = gu.inv_transform_pos_quat_by_trans_quat(
+                        anchor_pos, anchor_quat, link_pos, link_quat
+                    )
+                    links_alignment_inv[(i_variant, i_l)] = alignment_inv
                     for geom in variant_links[i_l].vgeoms:
-                        geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, pos, quat)
+                        geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, *alignment_inv)
 
                 # Fold the anchoring into the offset (relative getters keep reporting the authored frame) and the root
                 # free-joint init_qpos (the body frame moves to old_pose o (com_root, principal), keeping the
                 # re-expressed geoms in world).
                 if variants:
-                    off_pos, off_quat = variants[i_v].offset_pos, variants[i_v].offset_quat
-                    variants[i_v].offset_pos = gu.transform_by_trans_quat(com_root, off_pos, off_quat)
-                    variants[i_v].offset_quat = gu.transform_quat_by_quat(principal_quat, off_quat)
+                    off_pos, off_quat = variants[i_variant].offset_pos, variants[i_variant].offset_quat
+                    variants[i_variant].offset_pos = gu.transform_by_trans_quat(com_root, off_pos, off_quat)
+                    variants[i_variant].offset_quat = gu.transform_quat_by_quat(principal_quat, off_quat)
                     # The solver broadcasts '_links_offset_*' (not '_variant_offset_*') when all variants share an
                     # offset, so keep the base link offset in sync with the primary variant's aligned offset.
-                    if i_v == 0:
-                        root.offset_pos = variants[0].offset_pos
-                        root.offset_quat = variants[0].offset_quat
-                    qpos = variants[i_v].init_qpos
+                    if i_variant == 0:
+                        root_link.offset_pos = variants[0].offset_pos
+                        root_link.offset_quat = variants[0].offset_quat
+                    qpos = variants[i_variant].init_qpos
                     new_pos = gu.transform_by_trans_quat(com_root, qpos[:3], qpos[3:7])
                     new_quat = gu.transform_quat_by_quat(principal_quat, qpos[3:7])
                     qpos[:3], qpos[3:7] = new_pos, new_quat
                 else:
-                    root.offset_pos = gu.transform_by_trans_quat(com_root, root.offset_pos, root.offset_quat)
-                    root.offset_quat = gu.transform_quat_by_quat(principal_quat, root.offset_quat)
-                    for j_desc in root.joints:
+                    root_link.offset_pos = gu.transform_by_trans_quat(
+                        com_root, root_link.offset_pos, root_link.offset_quat
+                    )
+                    root_link.offset_quat = gu.transform_quat_by_quat(principal_quat, root_link.offset_quat)
+                    for j_desc in root_link.joints:
                         if j_desc.type == gs.JOINT_TYPE.FREE:
                             init_qpos = j_desc.init_qpos
                             new_pos = gu.transform_by_trans_quat(com_root, init_qpos[:3], init_qpos[3:7])
                             new_quat = gu.transform_quat_by_quat(principal_quat, init_qpos[3:7])
                             j_desc.init_qpos = np.concatenate([new_pos, new_quat])
-                    root.pos = gu.transform_by_trans_quat(com_root, root.pos, root.quat)
-                    root.quat = gu.transform_quat_by_quat(principal_quat, root.quat)
+                    root_link.pos = gu.transform_by_trans_quat(com_root, root_link.pos, root_link.quat)
+                    root_link.quat = gu.transform_quat_by_quat(principal_quat, root_link.quat)
 
             # Densities set on links or geoms may move the center of mass off the anchor, so the body is unaligned
-            if any(info.has_set_density for i_l in subtree for info in resolution.links_inertial_info[i_l]):
-                root.is_aligned = False
+            if any(info.has_set_density for i_l in subtree_links_idx for info in resolution.links_inertial_info[i_l]):
+                root_link.is_aligned = False
                 gs.logger.warning(
-                    f"A density set on links or geoms of the body of link '{root.name}' may move its center of mass "
-                    "off its frame. The body is simulated unaligned, its frame staying where 'align' puts it from the "
-                    "densities of the asset."
+                    f"A density set on links or geoms of the body of link '{root_link.name}' may move its center of "
+                    "mass off its frame. The body is simulated unaligned, its frame staying where 'align' puts it from "
+                    "the densities of the asset."
                 )
 
         # Only the estimates and the anchors need the inertial info. The alignment now lives in the persistent
@@ -1424,20 +1465,37 @@ class KinematicEntityDescription(EntityDescription):
         links_g_infos: list[list[dict[str, Any]]],
         resolution: Resolution,
     ) -> None:
-        """Write into the parsed visual geoms of one morph the surface and the DynamicVertices they take.
+        """Record what the parsed geoms of one morph are loaded from, and write the surface and the DynamicVertices of
+        its visual geoms.
 
         A value set through ``select`` overrides the surface and the DynamicVertices of the entity, and a surface given
         as None keeps that of the entity. The values are written before post-processing, so that every piece of a geom
         takes them. 'links_path' holds the names from the tree root down to each link. Each heterogeneous variant holds
         what the entity selects: a selection holding no geom of the morph raises.
         """
-        vg_infos, vgeoms_link_idx = [], []
+        cg_infos, vg_infos, vgeoms_link_idx = [], [], []
         for i_l, link_g_infos in enumerate(links_g_infos):
             for g_info in link_g_infos:
-                if morph.visualization and not (g_info["contype"] or g_info["conaffinity"]):
+                is_col = g_info["contype"] or g_info["conaffinity"]
+                if morph.collision and is_col:
+                    cg_infos.append(g_info)
+                if morph.visualization and not is_col:
                     g_info["dynamic_vertices"] = self.spec.dynamic_vertices
                     vg_infos.append(g_info)
                     vgeoms_link_idx.append(i_l)
+        # What each geom of the morph is loaded from, which the geoms built from it record (see 'mu.GeomAsset'): the
+        # primitive shape it states, else the asset its parser loads its mesh from, nothing for a mesh computed in
+        # memory. A collision geom concatenating meshes already holds theirs.
+        for kind_g_infos, mesh_key in ((cg_infos, "mesh"), (vg_infos, "vmesh")):
+            for g_info in kind_g_infos:
+                if g_info.get("type") in PRIMITIVE_GEOM_TYPES and g_info.get("data") is not None:
+                    asset = mu.PrimitiveAsset(g_info["type"], tuple(map(float, g_info["data"])))
+                else:
+                    asset = g_info[mesh_key].metadata.get("asset")
+                if mesh_key == "vmesh":
+                    g_info["asset"] = asset
+                else:
+                    g_info.setdefault("assets", () if asset is None else (asset,))
         patches = [patch for patch in self.spec.patches if isinstance(patch.options, gs.options.VGeom)]
         if not patches:
             return
@@ -1520,7 +1578,7 @@ class KinematicEntityDescription(EntityDescription):
 
             cg_infos = []
             for (convexify, decimate, threshold), options_cg_infos in cg_infos_by_options:
-                cg_infos += mu.postprocess_collision_geoms(
+                for cg_info in mu.postprocess_collision_geoms(
                     options_cg_infos,
                     decimate,
                     morph.decimate_face_num,
@@ -1529,7 +1587,12 @@ class KinematicEntityDescription(EntityDescription):
                     threshold,
                     morph.coacd_options,
                     morph.watertighten,
-                )
+                ):
+                    sources_idx = cg_info.pop("sources_idx")
+                    cg_info["assets"] = tuple(
+                        dict.fromkeys(asset for i_g in sources_idx for asset in options_cg_infos[i_g]["assets"])
+                    )
+                    cg_infos.append(cg_info)
 
         # Randomize collision mesh colors. This is especially useful to check convex decomposition.
         for g_info in cg_infos:
@@ -1554,10 +1617,10 @@ class KinematicEntityDescription(EntityDescription):
         if is_mass_given:
             is_mass_explicit = True
         else:
-            geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
-            if geoms_with_density == 0:
+            n_geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
+            if n_geoms_with_density == 0:
                 is_mass_explicit = False
-            elif geoms_with_density == len(cg_infos):
+            elif n_geoms_with_density == len(cg_infos):
                 is_mass_explicit = True
             else:
                 is_mass_explicit = None
@@ -1612,11 +1675,11 @@ class KinematicEntityDescription(EntityDescription):
             # Auto: True for basic rigid objects (root with free joint only, no articulated descendants). A link
             # mixing geoms with and without an authored density (see 'LinkInertialInfo.is_mass_explicit') quietly
             # declines auto-alignment; asking for it with an explicit align=True raises at build instead.
-            geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
+            n_geoms_with_density = sum(g_info.get("density") is not None for g_info in cg_infos)
             is_aligned = (
                 not bool(l_info["is_robot"])
                 and all(j_info["type"] == gs.JOINT_TYPE.FREE for j_info in j_infos)
-                and geoms_with_density in (0, len(cg_infos))
+                and n_geoms_with_density in (0, len(cg_infos))
             )
 
         # A free body opting into alignment (or any primitive, which is inherently principal-axis and COM-centered) has
@@ -1702,8 +1765,8 @@ class RigidEntityDescription(KinematicEntityDescription):
         # anchored frame. Getters and wrenches read the inertial frame as 'link_COM', and the inverse weight derives
         # from it. The solver composes the body from its links each step, so the composite is diagonal there, see
         # '_init_tree_fields'.
-        for (i_v, i_l), alignment_inv in links_alignment_inv.items():
-            link_desc = (self.links if i_v == 0 else self.variants[i_v].links)[i_l]
+        for (i_variant, i_l), alignment_inv in links_alignment_inv.items():
+            link_desc = (self.links if i_variant == 0 else self.variants[i_variant].links)[i_l]
             for geom in link_desc.geoms:
                 geom.pos, geom.quat = gu.transform_pos_quat_by_trans_quat(geom.pos, geom.quat, *alignment_inv)
             link_desc.inertial_pos, link_desc.inertial_quat = gu.transform_pos_quat_by_trans_quat(
@@ -1711,23 +1774,24 @@ class RigidEntityDescription(KinematicEntityDescription):
             )
 
         # The anchors and the relative orientation of a connect or a weld are stated in the authored frames of its
-        # links, which the anchoring moves (see 'func_equality_links' for the data layout).
+        # links, which the anchoring moves (see 'func_equality_link_rows' for the data layout).
         transform_identity = (gu.zero_pos(), gu.identity_quat())
         links_idx = {link_desc.name: i_l for i_l, link_desc in enumerate(self.links)}
         for eq_desc in self.equalities:
             if eq_desc.type == EQUALITY_TYPE.JOINT:
                 continue
-            (pos1, quat1), (pos2, quat2) = [
+            alignment1_inv, alignment2_inv = [
                 links_alignment_inv.get((0, links_idx.get(name)), transform_identity) for name in eq_desc.objs_name
             ]
             data = eq_desc.data
             if eq_desc.type == EQUALITY_TYPE.CONNECT:
-                data[:3] = gu.transform_by_trans_quat(data[:3], pos1, quat1)
-                data[3:6] = gu.transform_by_trans_quat(data[3:6], pos2, quat2)
+                data[:3] = gu.transform_by_trans_quat(data[:3], *alignment1_inv)
+                data[3:6] = gu.transform_by_trans_quat(data[3:6], *alignment2_inv)
             else:
-                data[:3] = gu.transform_by_trans_quat(data[:3], pos2, quat2)
-                data[3:6] = gu.transform_by_trans_quat(data[3:6], pos1, quat1)
-                data[6:10] = gu.transform_quat_by_quat(gu.transform_quat_by_quat(gu.inv_quat(quat2), data[6:10]), quat1)
+                data[:3] = gu.transform_by_trans_quat(data[:3], *alignment2_inv)
+                data[3:6] = gu.transform_by_trans_quat(data[3:6], *alignment1_inv)
+                quat_rel = gu.transform_quat_by_quat(gu.inv_quat(alignment2_inv[1]), data[6:10])
+                data[6:10] = gu.transform_quat_by_quat(quat_rel, alignment1_inv[1])
 
     def _resolve_geoms_values(
         self,
@@ -1773,9 +1837,9 @@ class RigidEntityDescription(KinematicEntityDescription):
             )
             patches_values = [patch.options.model_dump() for patch in patches]
             default_coefficients = {
-                "friction": gu.default_friction,
-                "friction_torsional": gu.default_friction_torsional,
-                "friction_rolling": gu.default_friction_rolling,
+                "friction": DEFAULT_FRICTION,
+                "friction_torsional": DEFAULT_FRICTION_TORSIONAL,
+                "friction_rolling": DEFAULT_FRICTION_ROLLING,
             }
             for name, geoms_patch_idx in fields_patch_idx.items():
                 for i_g in np.flatnonzero(geoms_patch_idx >= 0):
@@ -1795,7 +1859,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                     else:
                         # The coefficient of the asset, or the solver default when it states none
                         asset_value = geoms_asset_values[i_g][name]
-                        g_info[name] = default_coefficients[name]() if asset_value is None else asset_value
+                        g_info[name] = default_coefficients[name] if asset_value is None else asset_value
         super()._resolve_geoms_values(morph, links_path, links_g_infos, resolution)
 
     def _resolve_inertial(
@@ -1827,7 +1891,7 @@ class RigidEntityDescription(KinematicEntityDescription):
         ]
         return inertial_info._replace(hint=compose_inertial_from_g_infos(dynamics_g_infos, rho))
 
-    def _describe_geoms(self, cg_infos):
+    def _describe_geoms(self, cg_infos: list[dict]) -> list[RigidGeomDescription]:
         """Resolve what a parse stated about each collision geom into the description the geom is built from.
 
         A coefficient comes from the parsed geom (see '_resolve_geoms_values'), else the material, else the default.
@@ -1839,12 +1903,12 @@ class RigidEntityDescription(KinematicEntityDescription):
         for g_info in cg_infos:
             coefficients = []
             for name, material_coefficient, default_coefficient in (
-                ("friction", self.spec.material.friction, gu.default_friction),
-                ("friction_torsional", self.spec.material.friction_torsional, gu.default_friction_torsional),
-                ("friction_rolling", self.spec.material.friction_rolling, gu.default_friction_rolling),
+                ("friction", self.spec.material.friction, DEFAULT_FRICTION),
+                ("friction_torsional", self.spec.material.friction_torsional, DEFAULT_FRICTION_TORSIONAL),
+                ("friction_rolling", self.spec.material.friction_rolling, DEFAULT_FRICTION_ROLLING),
             ):
                 coefficient = g_info.get(name, material_coefficient)
-                coefficients.append(default_coefficient() if coefficient is None else coefficient)
+                coefficients.append(default_coefficient if coefficient is None else coefficient)
             friction, friction_torsional, friction_rolling = coefficients
             cg_descs.append(
                 RigidGeomDescription(
@@ -1860,6 +1924,7 @@ class RigidEntityDescription(KinematicEntityDescription):
                     friction_torsional=friction_torsional,
                     friction_rolling=friction_rolling,
                     sol_params=g_info.get("sol_params", gu.default_solver_params()),
+                    assets=g_info["assets"],
                     visualize_contact=g_info.get("visualize_contact", self.spec.visualize_contact),
                     sdf=SignedDistanceFieldDescription.from_geometry(
                         g_info["mesh"],

@@ -46,8 +46,8 @@ def test_rigid_mpm_muscle(show_viewer):
     )
     cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.85, 0.1, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.85, 0.1, 0.1),
         ),
         material=gs.materials.MPM.Elastic(),
     )
@@ -75,8 +75,8 @@ def test_rigid_mpm_muscle(show_viewer):
     )
     ball = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=BALL_POS_INIT,
             radius=0.12,
+            pos=BALL_POS_INIT,
         ),
         material=gs.materials.Rigid(
             rho=1000,
@@ -118,7 +118,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
             enable_CPIC=True,
             lower_bound=(-0.5, -1.0, 0.0),
             upper_bound=(0.5, 1.0, 1),
-            vis=gs.options.ParticleVisOptions(
+            vis=gs.options.MPMVisOptions(
                 boundary=True,
             ),
         ),
@@ -140,8 +140,8 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
             rho=1.0,
         ),
         morph=gs.morphs.Box(
-            pos=(0.0, -0.25, 0.1),
             size=(0.2, 0.2, 0.2),
+            pos=(0.0, -0.25, 0.1),
         ),
         surface=gs.surfaces.Default(
             color=(1.0, 0.4, 0.4),
@@ -151,8 +151,8 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     obj_sand = scene.add_entity(
         material=gs.materials.MPM.Liquid(),
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.2),
             size=(0.3, 0.3, 0.3),
+            pos=(0.0, 0.0, 0.2),
         ),
         surface=gs.surfaces.Default(
             color=(0.3, 0.3, 1.0),
@@ -191,17 +191,84 @@ def test_mesh_mpm_build(show_viewer):
         show_viewer=show_viewer,
         show_FPS=False,
     )
-    scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file="meshes/duck.obj",
-            scale=0.15,
-        ),
-        material=gs.materials.Hybrid(
-            material_rigid=gs.materials.Rigid(),
-            material_soft=gs.materials.MPM.Muscle(),
-        ),
+    material = gs.materials.Hybrid(
+        material_rigid=gs.materials.Rigid(),
+        material_soft=gs.materials.MPM.Muscle(),
     )
+    ducks = [
+        scene.add_entity(
+            morph=gs.morphs.Mesh(
+                file="meshes/duck.obj",
+                scale=0.15,
+                pos=(pos_x, 0.0, 0.0),
+            ),
+            material=material,
+        )
+        for pos_x in (-0.25, 0.25)
+    ]
     scene.build()
+
+    for duck in ducks:
+        assert scene.entities[duck.idx] is duck
+        assert duck.part_rigid.material.needs_coup
+
+
+@pytest.mark.required
+@pytest.mark.parametrize(
+    "liquid_material_type",
+    [
+        gs.materials.SPH.Liquid,
+        pytest.param(
+            gs.materials.PBD.Liquid,
+            marks=pytest.mark.xfail(
+                reason="PBD particles each take the whole momentum their MPM cell loses, and weigh their density."
+            ),
+        ),
+    ],
+)
+def test_mpm_particle_momentum_exchange(liquid_material_type, tol, show_viewer):
+    scene = gs.Scene(
+        sim_options=gs.options.SimOptions(
+            dt=1e-4,
+        ),
+        mpm_options=gs.options.MPMOptions(
+            lower_bound=(-0.15, -0.1, 0.0),
+            upper_bound=(0.15, 0.1, 0.2),
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(0.0, -0.5, 0.3),
+            camera_lookat=(0.0, 0.0, 0.1),
+        ),
+        show_viewer=show_viewer,
+    )
+    cube = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.06, 0.06, 0.06),
+            pos=(0.0, 0.0, 0.1),
+        ),
+        material=gs.materials.MPM.Elastic(),
+    )
+    liquid = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.06, 0.06, 0.06),
+            pos=(0.0, 0.0, 0.1),
+        ),
+        material=liquid_material_type(),
+    )
+    scene.build(n_envs=2)
+
+    cube.set_velocity((1.0, 0.0, 0.0), envs_idx=0)
+    cube.set_velocity((-1.0, 0.0, 0.0), envs_idx=1)
+    momentum_init = cube.get_mass() * cube.get_particles_vel()[..., 0].mean(dim=-1)
+    scene.step()
+
+    # The cube moving through a liquid at rest slows down, and the liquid takes the momentum it loses. The opposite
+    # velocities of the two environments check that each exchanges momentum with its own particles.
+    cube_vel = cube.get_particles_vel()[..., 0].mean(dim=-1)
+    liquid_vel = liquid.get_particles_vel()[..., 0].mean(dim=-1)
+    momentum = cube.get_mass() * cube_vel + liquid.get_mass() * liquid_vel
+    assert (cube_vel.abs() < 0.9).all()
+    assert_allclose(momentum, momentum_init, tol=tol)
 
 
 @pytest.mark.debug(False)  # Disable debug for speedup
@@ -259,8 +326,8 @@ def test_deformable_parallel(show_viewer):
     )
     water = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.15, 0.15, 0.22),
             size=(0.25, 0.25, 0.4),
+            pos=(0.15, 0.15, 0.22),
         ),
         material=gs.materials.SPH.Liquid(),
         surface=gs.surfaces.Default(
@@ -269,8 +336,8 @@ def test_deformable_parallel(show_viewer):
     )
     mpm_cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.6, 0, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.6, 0, 0.1),
         ),
         material=gs.materials.MPM.Elastic(
             rho=200,
@@ -281,8 +348,8 @@ def test_deformable_parallel(show_viewer):
     )
     entity_fem = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.8, 0.8, 0.1),
             size=(0.1, 0.1, 0.1),
+            pos=(0.8, 0.8, 0.1),
         ),
         material=gs.materials.FEM.Elastic(
             E=3.0e4,
@@ -359,8 +426,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     )
     block = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.0675),
             size=(0.1, 0.1, 0.035),
+            pos=(0.0, 0.0, 0.0675),
         ),
         material=gs.materials.MPM.Elastic(),
     )
@@ -371,8 +438,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     # stay under the tolerance. Meanwhile, single precision takes a softer material.
     box = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.0, 0.0, 0.12),
             size=(0.05, 0.05, 0.05),
+            pos=(0.0, 0.0, 0.12),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e6 if precision == "64" else 1e5,
@@ -380,8 +447,8 @@ def test_fem_mpm_coupling(precision, show_viewer, tol):
     )
     fem = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(0.4, 0.0, 0.5),
             size=(0.1, 0.1, 0.1),
+            pos=(0.4, 0.0, 0.5),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e6 if precision == "64" else 1e5,
@@ -461,13 +528,45 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
             color=(0.7, 0.85, 1.0, 0.7),
         ),
     )
+    box = scene.add_entity(
+        morph=gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(0.5, -1.0, 0.2),
+        ),
+        material=material_type(),
+    )
     scene.build(n_envs=n_envs)
 
-    emitter.emit_omni()
+    # The particles of the box follow those of the emitter, so an emission running past its last particle moves them.
+    # Small emissions fill just over half of the emitter, then a source of twice the radius emits eight times as many
+    # particles, more than the emitter has left.
+    particle_size = emitter.entity.particle_size
+    while emitter.next_particle <= emitter.max_particles // 2:
+        emitter.emit(droplet_shape="omni", droplet_size=10.0 * particle_size)
+    box_pos = box.get_particles_pos()
+    emitter.emit(droplet_shape="omni", droplet_size=20.0 * particle_size)
+    assert_equal(box.get_particles_pos(), box_pos)
+
+    for droplet_size in (0.0, float("nan"), float("inf")):
+        with pytest.raises(gs.GenesisException):
+            emitter.emit(droplet_shape="omni", droplet_size=droplet_size)
+
     for i in range(5):
         emitter.emit(droplet_shape="circle", droplet_size=0.25)
         scene.step()
     scene.step()
+
+    # A reset must drop the partial droplet of the steps before it. Two steps of 0.4 particle size leave 0.8, which
+    # would complete a droplet on the first step after the reset, where a fresh emitter needs three (0.4, 0.8, 1.2).
+    speed = 0.4 * particle_size / scene.dt
+    for _ in range(2):
+        emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+    scene.reset()
+    for _ in range(2):
+        emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+        assert emitter.next_particle == 0
+    emitter.emit(droplet_shape="circle", droplet_size=0.25, speed=speed)
+    assert emitter.next_particle > 0
 
 
 @pytest.mark.required("sparse")
@@ -1038,8 +1137,8 @@ def test_sap_fem_vs_robot(enable_lagged_friction, show_viewer):
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, PLANE_HEIGHT + SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, PLANE_HEIGHT + SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(
             E=1e5,
@@ -1114,15 +1213,15 @@ def test_sap_coupler_implicit_damping(integrator, show_viewer):
     # A resting FEM sphere keeps the SAP solve running, which the damped cube floating away from it goes through
     scene.add_entity(
         morph=gs.morphs.Sphere(
-            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
             radius=SPHERE_RADIUS,
+            pos=(0.0, 0.0, 0.9 * SPHERE_RADIUS),
         ),
         material=gs.materials.FEM.Elastic(),
     )
     cube = scene.add_entity(
         morph=gs.morphs.Box(
-            pos=(1.0, 0.0, 0.5),
             size=(0.1, 0.1, 0.1),
+            pos=(1.0, 0.0, 0.5),
         ),
     )
     scene.build()

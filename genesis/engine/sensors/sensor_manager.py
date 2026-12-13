@@ -1,4 +1,5 @@
 import importlib
+import inspect
 import pkgutil
 import sys
 import traceback
@@ -7,15 +8,18 @@ from typing import TYPE_CHECKING, ForwardRef, get_args, get_origin
 import torch
 
 import genesis as gs
-from genesis.engine.state_change import StateChange
 from genesis.options.sensors import types as _sensor_types_namespace
 from genesis.options.sensors.options import SensorOptions
+from genesis.utils.data import namespace
 from genesis.utils.misc import BatchedMixin, BuildableMixin
 from genesis.utils.ring_buffer import TensorRingBuffer
+from genesis.utils.warnings import warn_once
 
-from .base_sensor import Sensor, SharedSensorContext, SharedSensorMetadata
+from .base_sensor import Sensor, SharedSensorContext, SharedSensorMetadata, sensor_init_args
 
 if TYPE_CHECKING:
+    from genesis.engine.entities import Entity
+    from genesis.engine.entities.rigid_entity.rigid_link import KinematicLink
     from genesis.engine.simulator import Simulator
 
 
@@ -56,28 +60,36 @@ class SensorManager(BuildableMixin, BatchedMixin):
         # history reads.
         self._hist_idx_by_class: dict[type["Sensor"], torch.Tensor] = {}
         self._cache_slices_by_type: dict[type["Sensor"], slice] = {}
-        # (sensor class, entity_idx) -> slice within the class cache. entity_idx == -1 means static sensors.
+        # (sensor class, entity index) -> slice within the class cache. Index -1 means static sensors.
         self._entity_slice_in_class: dict[type["Sensor"], dict[int, slice]] = {}
         self._max_history_by_class: dict[type["Sensor"], int] = {}
 
-    def create_sensor(self, sensor_options: "SensorOptions") -> "Sensor":
-        sensor_options._validate(self._sim)
+    def create_sensor(self, sensor_options: "SensorOptions", anchor: "Entity | KinematicLink | None") -> "Sensor":
+        # The sensor completes its options as it is constructed, so it takes a copy, leaving the options of the user
+        # free to attach the same sensor to another entity. The copy is shallow: the sensor assigns whole fields, and
+        # options of plugins may hold native objects that cannot be copied (the assets of a renderer).
+        sensor_options = sensor_options.model_copy()
         sensor_cls = SensorManager._resolve_sensor_cls(type(sensor_options))
         self._sensors_by_type.setdefault(sensor_cls, [])
-        if sensor_cls not in self._sensors_metadata:
-            self._sensors_metadata[sensor_cls] = sensor_cls._metadata_cls()
-        # Create the shared context before the sensor, so the instance exists to hand to it. ``NoneType`` marks
-        # "no context"; the sensor then receives ``None``.
+        shared_metadata = self._sensors_metadata.setdefault(sensor_cls, sensor_cls._metadata_cls())
         context_cls = sensor_cls._shared_context_cls
         if context_cls is not type(None) and context_cls not in self._shared_contexts:
             self._shared_contexts[context_cls] = context_cls(self._sim)
-        sensor = sensor_cls(
-            sensor_options,
-            len(self._sensors_by_type[sensor_cls]),
-            self._shared_contexts.get(context_cls),
-            self._sensors_metadata[sensor_cls],
-            self,
-        )
+        shared_context = self._shared_contexts.get(context_cls)
+        with sensor_init_args(self, anchor, shared_metadata, shared_context):
+            # A constructor taking more than the options follows the previous interface, which the camera of Nyx uses
+            parameters = inspect.signature(sensor_cls).parameters.values()
+            if sum(param.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD for param in parameters) > 1:
+                msg = (
+                    f"The constructor of '{sensor_cls.__name__}' follows a deprecated interface. Define "
+                    "'__init__(self, options)' calling 'super().__init__(options)'. The camera holds '_manager', "
+                    "'_shared_metadata', '_shared_context', 'entity' and 'link'."
+                )
+                warn_once(self, msg)
+                sensor_idx = len(self._sensors_by_type[sensor_cls])
+                sensor = sensor_cls(sensor_options, sensor_idx, shared_context, shared_metadata, self)
+            else:
+                sensor = sensor_cls(sensor_options)
         self._sensors_by_type[sensor_cls].append(sensor)
         return sensor
 
@@ -148,11 +160,11 @@ class SensorManager(BuildableMixin, BatchedMixin):
         super().build(n_envs)
         self._sim.step_timer.add_phases(*(f"sensors/{sensor_cls.__name__}" for sensor_cls in self._sensors_by_type))
 
-        # Sort each class by entity_idx so sensors attached to the same entity occupy a contiguous slice of the class
-        # cache. Static sensors have entity_idx=-1 and group together. Python's sort is stable, so registration order is
+        # Sort each class by entity index so sensors attached to the same entity occupy a contiguous slice of the class
+        # cache. Static sensors take index -1 and group together. Python's sort is stable, so registration order is
         # preserved within each entity bucket.
         for sensors in self._sensors_by_type.values():
-            sensors.sort(key=lambda s: s._options.entity_idx)
+            sensors.sort(key=lambda s: s.entity_idx)
             for new_idx, sensor in enumerate(sensors):
                 sensor._idx = new_idx
 
@@ -190,7 +202,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
                         max_history_per_dtype.get(intermediate_dtype, 0), hist
                     )
                     cls_max_history = max(cls_max_history, hist)
-                eid = sensor._options.entity_idx
+                eid = sensor.entity_idx
                 if eid in entity_offsets:
                     entity_offsets[eid][1] = cls_offset + sensor._cache_size
                 else:
@@ -453,7 +465,7 @@ class SensorManager(BuildableMixin, BatchedMixin):
         ----------
         entity_idx : int | None
             - None (default): include every sensor in the scene.
-            - k >= 0: include only sensors whose `entity_idx == k`.
+            - k >= 0: include only the sensors attached to the entity of index k.
             - -1: include only static sensors (those not attached to any entity).
         envs_idx : array-like | int | slice | None
             Environment selection. Defaults to all environments.
@@ -499,16 +511,6 @@ class SensorManager(BuildableMixin, BatchedMixin):
             type_id = getattr(_sensor_types_namespace, options_cls.__name__)
             result[type_id] = tensor
         return result
-
-    def get_sensors_by_entity(self, entity_idx: int) -> "gs.List[Sensor]":
-        """List of all sensors attached to the given entity (or static sensors for entity_idx == -1)."""
-        target_eid = -1 if entity_idx < 0 else entity_idx
-        return gs.List(
-            sensor
-            for sensor_list in self._sensors_by_type.values()
-            for sensor in sensor_list
-            if sensor._options.entity_idx == target_eid
-        )
 
     @property
     def sim(self) -> "Simulator":
