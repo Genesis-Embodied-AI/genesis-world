@@ -434,8 +434,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.constraint_solver = ConstraintSolver(self)
 
         # The islands of the kinematic trees, rebuilt every substep once the contacts are detected (see
-        # func_build_islands in abd/island.py), whose contact lists hold the contacts the constraint solve takes at most
-        # (see the option 'max_contacts', which the collider resolves)
+        # func_build_islands in abd/island.py), whose neighbor lists of the trees hold two entries per contact the
+        # constraint solve takes at most (see the option 'max_contacts', which the collider resolves)
         # No kernel runs since the constraint state was allocated: fields allocated between launches share one buffer
         self.island_state = IslandState(
             sizes=dict(

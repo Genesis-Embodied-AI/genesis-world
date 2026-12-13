@@ -426,174 +426,140 @@ def func_build_single_island_per_env(
 
 
 @qd.func
-def func_contact_island(i_c: int, i_b: int, island_state: IslandState, collider_state: ColliderState):
-    # A contact belongs to the island of its dof-carrying endpoint: both endpoints share an island when both carry dofs,
-    # since the contact unioned them, otherwise one side is a fixed link.
-    i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
-    i_island = island_state.links_island_idx[i_la, i_b]
-    if i_island < 0:
-        i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
-        i_island = island_state.links_island_idx[i_lb, i_b]
-    return i_island
-
-
-@qd.func
-def func_contact_tree_slots(
-    i_c: int, i_b: int, island_state: IslandState, collider_state: ColliderState, rigid_info: RigidInfo
-):
-    """Island-local tree slots (rcm_trees_slot_idx) of a contact's two endpoints, -1 for a fixed / dof-less side."""
+def func_contact_trees(i_c: int, i_b: int, collider_state: ColliderState, rigid_info: RigidInfo):
+    """Return the kinematic trees of the two sides of a contact, -1 for both where it couples no two trees."""
     i_la = collider_state.contact_data.link_a_idx[i_c, i_b]
     i_lb = collider_state.contact_data.link_b_idx[i_c, i_b]
     i_ta = rigid_info.links_tree_idx[i_la]
     i_tb = rigid_info.links_tree_idx[i_lb]
-    i_ta_ = -1
-    if i_ta >= 0 and island_state.trees_island_idx[i_ta, i_b] >= 0:
-        i_ta_ = island_state.rcm_trees_slot_idx[i_ta, i_b]
-    i_tb_ = -1
-    if i_tb >= 0 and island_state.trees_island_idx[i_tb, i_b] >= 0:
-        i_tb_ = island_state.rcm_trees_slot_idx[i_tb, i_b]
-    return i_ta_, i_tb_
+    if i_ta < 0 or i_tb < 0 or i_ta == i_tb:
+        i_ta = -1
+        i_tb = -1
+    return i_ta, i_tb
 
 
 @qd.func
 def func_reorder_island_dofs_per_env(
     i_b: int, island_state: IslandState, collider_state: ColliderState, rigid_info: RigidInfo
 ):
-    """Fill-reducing DOF reordering for the CPU per-island skyline path: rebuild each island's dofs_idx in reverse
-    Cuthill-McKee order of its kinematic trees over the contact adjacency, instead of ascending tree order.
+    """Order the dofs of every island of one env by the reverse Cuthill-McKee order of its trees over the contacts.
 
-    The build-time DOF order says nothing about which trees end up in contact, so a settled pile otherwise produces a
-    near-dense skyline; ordering trees by contact adjacency shrinks the envelope the factor, rank-1 updates and
-    triangular solves sweep. Trees stay contiguous with each tree's DOFs in leaves-to-root (post-order) sequence (see
-    dofs_postorder_idx in rigid/data.py), eliminating branches before their ancestors. Every per-island consumer
-    addresses nt_H through (dofs_idx, dofs_slot_idx) pairs with island-local triangle orientation, so a non-monotonic
-    dofs_idx only changes where blocks are stored.
+    The build order of the dofs ignores which trees touch, so a settled pile gives a near-dense skyline. Ordering the
+    trees by contact adjacency shrinks it to a band, which bounds the sweeps of the factor, the rank-1 updates and the
+    triangular solves of the CPU per-island skyline path. The dofs of each tree stay contiguous in leaves-to-root
+    sequence (see dofs_postorder_idx in rigid/data.py), which keeps its mass blocks local and eliminates its branches
+    before their ancestors. Every per-island consumer addresses nt_H through (dofs_idx, dofs_slot_idx) pairs with an
+    island-local triangle orientation, so the order only changes where the blocks are stored.
     """
     n_trees = rigid_info.trees_root_idx.shape[0]
     n_islands = island_state.n_islands[i_b]
     i_c_live_start = collider_state.n_contacts_hibernated[i_b]
-    n_contacts = collider_state.n_contacts[i_b]
+    n_contacts_live = collider_state.n_contacts[i_b] - i_c_live_start
 
-    # Per-island contact lists (island -> contact ranges in contacts_idx) over the live contacts, in contact_sort_idx
-    # order
+    # The trees of each island in ascending order, the slots of an island following those of the earlier ones
     for i_island in range(n_islands):
-        island_state.contact_slices.n_items[i_island, i_b] = 0
-    for i_c_ in range(n_contacts - i_c_live_start):
-        i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
-        i_island = func_contact_island(i_c, i_b, island_state, collider_state)
+        island_state.tree_slices.n_items[i_island, i_b] = 0
+    for i_t in range(n_trees):
+        island_state.rcm_trees_degree[i_t, i_b] = 0
+        island_state.rcm_trees_is_ordered[i_t, i_b] = False
+        i_island = island_state.trees_island_idx[i_t, i_b]
         if i_island >= 0:
-            island_state.contact_slices.n_items[i_island, i_b] = island_state.contact_slices.n_items[i_island, i_b] + 1
-    i_c_start = 0
-    for i_island in range(n_islands):
-        island_state.contact_slices.start[i_island, i_b] = i_c_start
-        island_state.contact_slices.next_idx[i_island, i_b] = i_c_start
-        i_c_start = i_c_start + island_state.contact_slices.n_items[i_island, i_b]
-    for i_c_ in range(n_contacts - i_c_live_start):
-        i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
-        i_island = func_contact_island(i_c, i_b, island_state, collider_state)
-        if i_island >= 0:
-            i_c_next = island_state.contact_slices.next_idx[i_island, i_b]
-            island_state.contacts_idx[i_c_next, i_b] = i_c
-            island_state.contact_slices.next_idx[i_island, i_b] = i_c_next + 1
-
-    # The per-island scratch rows live side by side: island i_island's slots start where the earlier islands' end
+            island_state.tree_slices.n_items[i_island, i_b] = island_state.tree_slices.n_items[i_island, i_b] + 1
     i_t_start = 0
     for i_island in range(n_islands):
-        i_c_start = island_state.contact_slices.start[i_island, i_b]
-        n_contacts_island = island_state.contact_slices.n_items[i_island, i_b]
+        island_state.tree_slices.start[i_island, i_b] = i_t_start
+        island_state.tree_slices.next_idx[i_island, i_b] = i_t_start
+        i_t_start = i_t_start + island_state.tree_slices.n_items[i_island, i_b]
+    for i_t in range(n_trees):
+        i_island = island_state.trees_island_idx[i_t, i_b]
+        if i_island >= 0:
+            i_t_next = island_state.tree_slices.next_idx[i_island, i_b]
+            island_state.trees_idx[i_t_next, i_b] = i_t
+            island_state.tree_slices.next_idx[i_island, i_b] = i_t_next + 1
 
-        # Island-local tree slots, in ascending tree order
-        n_trees_island = 0
-        for i_t in range(n_trees):
-            if island_state.trees_island_idx[i_t, i_b] == i_island:
-                island_state.rcm_trees_slot_idx[i_t, i_b] = n_trees_island
-                n_trees_island = n_trees_island + 1
+    # The neighbors of each tree, in the order of the live contacts. Both trees of a contact join one island, the
+    # contact being an edge of the partition. A duplicate contact inflates the degrees, which only biases the
+    # tie-break. The end of the neighbors of a tree starts at its first slot and moves past each neighbor written.
+    for i_c_ in range(n_contacts_live):
+        i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
+        i_ta, i_tb = func_contact_trees(i_c, i_b, collider_state, rigid_info)
+        if i_ta >= 0:
+            island_state.rcm_trees_degree[i_ta, i_b] = island_state.rcm_trees_degree[i_ta, i_b] + 1
+            island_state.rcm_trees_degree[i_tb, i_b] = island_state.rcm_trees_degree[i_tb, i_b] + 1
+    j_t_start = 0
+    for i_t in range(n_trees):
+        island_state.rcm_trees_neighbor_end[i_t, i_b] = j_t_start
+        j_t_start = j_t_start + island_state.rcm_trees_degree[i_t, i_b]
+    for i_c_ in range(n_contacts_live):
+        i_c = collider_state.contact_sort_idx[i_c_live_start + i_c_, i_b]
+        i_ta, i_tb = func_contact_trees(i_c, i_b, collider_state, rigid_info)
+        if i_ta >= 0:
+            for i_side in qd.static(range(2)):
+                i_t = i_ta if qd.static(i_side == 0) else i_tb
+                j_t = i_tb if qd.static(i_side == 0) else i_ta
+                j_t_next = island_state.rcm_trees_neighbor_end[i_t, i_b]
+                island_state.rcm_neighbor_trees_idx[j_t_next, i_b] = j_t
+                island_state.rcm_trees_neighbor_end[i_t, i_b] = j_t_next + 1
 
-        # Reordering cannot shrink the envelope of at most two trees; keep the ascending build order there so small
-        # islands stay bit-identical to the unordered path (and the common tiny-island case costs nothing).
+    for i_island in range(n_islands):
+        i_t_start = island_state.tree_slices.start[i_island, i_b]
+        n_trees_island = island_state.tree_slices.n_items[i_island, i_b]
+        # Reordering cannot shrink the envelope of at most two trees, which keep the ascending build order, so that the
+        # common small islands cost nothing.
         if n_trees_island > 2:
-            # Contact degree per tree (duplicate contacts inflate degrees, which only biases the tie-break)
-            for i_t_ in range(n_trees_island):
-                island_state.rcm_trees_degree[i_t_start + i_t_, i_b] = 0
-                island_state.rcm_trees_is_ordered[i_t_start + i_t_, i_b] = False
-            for i_c_ in range(n_contacts_island):
-                i_c = island_state.contacts_idx[i_c_start + i_c_, i_b]
-                i_ta_, i_tb_ = func_contact_tree_slots(i_c, i_b, island_state, collider_state, rigid_info)
-                if i_ta_ >= 0 and i_tb_ >= 0 and i_ta_ != i_tb_:
-                    island_state.rcm_trees_degree[i_t_start + i_ta_, i_b] = (
-                        island_state.rcm_trees_degree[i_t_start + i_ta_, i_b] + 1
-                    )
-                    island_state.rcm_trees_degree[i_t_start + i_tb_, i_b] = (
-                        island_state.rcm_trees_degree[i_t_start + i_tb_, i_b] + 1
-                    )
-
-            # Cuthill-McKee: BFS from the lowest-degree unordered tree, appending each frontier sorted by degree. Every
-            # tree is expanded once, in visit order, a new BFS seeding whenever the expansion catches up with the trees
-            # ordered so far.
+            # Cuthill-McKee: a breadth-first search from the unordered tree of lowest degree, each frontier appended
+            # sorted by ascending degree. Every tree is expanded once, in visit order, a new search seeding whenever the
+            # expansion catches up with the trees ordered so far.
             n_trees_ordered = 0
             for i_t_rank_ in range(n_trees_island):
                 if i_t_rank_ == n_trees_ordered:
-                    i_t_seed_ = -1
+                    i_t_seed = -1
                     for i_t_ in range(n_trees_island):
-                        if not island_state.rcm_trees_is_ordered[i_t_start + i_t_, i_b] and (
-                            i_t_seed_ == -1
-                            or island_state.rcm_trees_degree[i_t_start + i_t_, i_b]
-                            < island_state.rcm_trees_degree[i_t_start + i_t_seed_, i_b]
+                        i_t = island_state.trees_idx[i_t_start + i_t_, i_b]
+                        if not island_state.rcm_trees_is_ordered[i_t, i_b] and (
+                            i_t_seed == -1
+                            or island_state.rcm_trees_degree[i_t, i_b] < island_state.rcm_trees_degree[i_t_seed, i_b]
                         ):
-                            i_t_seed_ = i_t_
-                    island_state.rcm_trees_sort_idx[i_t_start + n_trees_ordered, i_b] = i_t_seed_
-                    island_state.rcm_trees_is_ordered[i_t_start + i_t_seed_, i_b] = True
+                            i_t_seed = i_t
+                    island_state.rcm_trees_sort_idx[i_t_start + n_trees_ordered, i_b] = i_t_seed
+                    island_state.rcm_trees_is_ordered[i_t_seed, i_b] = True
                     n_trees_ordered = n_trees_ordered + 1
-                i_t_ = island_state.rcm_trees_sort_idx[i_t_start + i_t_rank_, i_b]
+                i_t = island_state.rcm_trees_sort_idx[i_t_start + i_t_rank_, i_b]
                 k_t_start = n_trees_ordered
-                for i_c_ in range(n_contacts_island):
-                    i_c = island_state.contacts_idx[i_c_start + i_c_, i_b]
-                    i_ta_, i_tb_ = func_contact_tree_slots(i_c, i_b, island_state, collider_state, rigid_info)
-                    j_t_ = -1
-                    if i_ta_ == i_t_ and i_tb_ >= 0:
-                        j_t_ = i_tb_
-                    elif i_tb_ == i_t_ and i_ta_ >= 0:
-                        j_t_ = i_ta_
-                    if j_t_ >= 0 and not island_state.rcm_trees_is_ordered[i_t_start + j_t_, i_b]:
+                j_t_end = island_state.rcm_trees_neighbor_end[i_t, i_b]
+                for j_t_ in range(j_t_end - island_state.rcm_trees_degree[i_t, i_b], j_t_end):
+                    j_t = island_state.rcm_neighbor_trees_idx[j_t_, i_b]
+                    if not island_state.rcm_trees_is_ordered[j_t, i_b]:
                         # Insert into the current frontier keeping it sorted by ascending degree, the trees of higher
                         # degree moving one slot up
-                        degree_j = island_state.rcm_trees_degree[i_t_start + j_t_, i_b]
+                        degree_j = island_state.rcm_trees_degree[j_t, i_b]
                         k_t_ = n_trees_ordered
                         is_shifting = True
                         for _ in range(n_trees_ordered - k_t_start):
                             if is_shifting:
-                                k_t_prev_ = island_state.rcm_trees_sort_idx[i_t_start + k_t_ - 1, i_b]
-                                if island_state.rcm_trees_degree[i_t_start + k_t_prev_, i_b] > degree_j:
-                                    island_state.rcm_trees_sort_idx[i_t_start + k_t_, i_b] = k_t_prev_
+                                k_t_prev = island_state.rcm_trees_sort_idx[i_t_start + k_t_ - 1, i_b]
+                                if island_state.rcm_trees_degree[k_t_prev, i_b] > degree_j:
+                                    island_state.rcm_trees_sort_idx[i_t_start + k_t_, i_b] = k_t_prev
                                     k_t_ = k_t_ - 1
                                 else:
                                     is_shifting = False
-                        island_state.rcm_trees_sort_idx[i_t_start + k_t_, i_b] = j_t_
-                        island_state.rcm_trees_is_ordered[i_t_start + j_t_, i_b] = True
+                        island_state.rcm_trees_sort_idx[i_t_start + k_t_, i_b] = j_t
+                        island_state.rcm_trees_is_ordered[j_t, i_b] = True
                         n_trees_ordered = n_trees_ordered + 1
 
-            # Rebuild dofs_idx with trees in REVERSE Cuthill-McKee order and each tree's dofs in leaves-to-root
-            # (post-order) sequence (see dofs_postorder_idx in rigid/data.py). The per-slot tree scan is
-            # O(n_trees_island * n_trees), dominated by the BFS neighbor sweep above (O(n_trees_island *
-            # n_contacts_island)), so it is not worth a per-slot tree buffer. The list leaves build order, so the sweeps
-            # read it.
+            # The dof list takes the trees in reverse visit order, which leaves the build order, so the sweeps index
+            # the list
             island_state.dof_range_start[i_island, i_b] = -1
             i_d_island_start = island_state.dof_slices.start[i_island, i_b]
             i_d_next = i_d_island_start
             for i_t_ in range(n_trees_island):
-                j_t_ = island_state.rcm_trees_sort_idx[i_t_start + (n_trees_island - 1 - i_t_), i_b]
-                for i_t in range(n_trees):
-                    if (
-                        island_state.trees_island_idx[i_t, i_b] == i_island
-                        and island_state.rcm_trees_slot_idx[i_t, i_b] == j_t_
-                    ):
-                        i_d_tree_start = rigid_info.trees_dof_start[i_t]
-                        for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
-                            i_d = rigid_info.dofs_postorder_idx[i_d_tree_start + i_d_]
-                            island_state.dofs_idx[i_d_next, i_b] = i_d
-                            island_state.dofs_slot_idx[i_d, i_b] = i_d_next - i_d_island_start
-                            i_d_next = i_d_next + 1
-        i_t_start = i_t_start + n_trees_island
+                i_t = island_state.rcm_trees_sort_idx[i_t_start + n_trees_island - 1 - i_t_, i_b]
+                i_d_tree_start = rigid_info.trees_dof_start[i_t]
+                for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
+                    i_d = rigid_info.dofs_postorder_idx[i_d_tree_start + i_d_]
+                    island_state.dofs_idx[i_d_next, i_b] = i_d
+                    island_state.dofs_slot_idx[i_d, i_b] = i_d_next - i_d_island_start
+                    i_d_next = i_d_next + 1
 
 
 @qd.func
