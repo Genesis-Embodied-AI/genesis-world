@@ -1331,6 +1331,24 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
             quat=(-0.04015674069523811, 0.15293818712234497, 0.14172174036502838, 0.9771961569786072),
         ),
     )
+    # Two unit boxes offset from the origin and barely grazing with a slight relative tilt: their penetration depth
+    # (~7.5 um) sits near world-coordinate rounding, where each face distance rounds with the world coordinates of its
+    # support points.
+    graze_box_a = scene.add_entity(
+        gs.morphs.Box(
+            size=(1.0, 1.0, 1.0),
+            pos=(2.9980125427246094, 1.9979850053787231, -3.500335782766342),
+            quat=(1.0, -8.715222065802664e-06, -2.813393439282663e-05, 2.3079142010828946e-06),
+        ),
+        visualize_contact=True,
+    )
+    graze_box_b = scene.add_entity(
+        gs.morphs.Box(
+            size=(1.0, 1.0, 1.0),
+            pos=(2.998018264770508, 2.9980227947235107, -3.500408202409744),
+            quat=(1.0, 3.3405212889192626e-05, -3.360924529260956e-05, -8.771751254244009e-07),
+        ),
+    )
     scene.build()
 
     face_offset = 0.5 * (BOX_SIZE + GEOM_SIZE)
@@ -1344,6 +1362,9 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     finger_verts = tensor_to_array(finger.geoms[0].get_verts(), dtype=np.float64)
     lamp_verts = tensor_to_array(lamp.geoms[0].get_verts(), dtype=np.float64)
     hull_depth = -ConvexHull((finger_verts[:, None] - lamp_verts).reshape((-1, 3))).equations[:, 3].max()
+    graze_a_verts = tensor_to_array(graze_box_a.geoms[0].get_verts(), dtype=np.float64)
+    graze_b_verts = tensor_to_array(graze_box_b.geoms[0].get_verts(), dtype=np.float64)
+    graze_depth = -ConvexHull((graze_a_verts[:, None] - graze_b_verts).reshape((-1, 3))).equations[:, 3].max()
 
     scene.step()
     contacts = scene.rigid_solver.collider.get_contacts()
@@ -1359,6 +1380,9 @@ def test_convex_collision_size_ratio(gjk_collision, show_viewer, tol):
     # MPR stops refining the depth once it moves by less than its convergence tolerance, relative to the pair scale
     depth_tol = 1e-7 if gjk_collision else 1e-5 * 0.5 * np.linalg.norm(np.ptp(finger_verts, axis=0))
     assert_allclose(contacts["penetration"][is_lamp].max(), hull_depth, atol=depth_tol)
+    is_graze_box = contacts["geom_b"] == graze_box_b.geoms[0].idx
+    assert is_graze_box.any()
+    assert_allclose(contacts["penetration"][is_graze_box].max(), graze_depth, atol=1e-6)
     offset = (geom_grazing.get_pos() - box.get_pos()) @ face_normal
     assert face_offset - tol <= offset <= face_offset + GEOM_SIZE
 

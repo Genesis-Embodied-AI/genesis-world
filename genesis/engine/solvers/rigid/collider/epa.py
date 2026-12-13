@@ -270,10 +270,12 @@ def func_epa_horizon(
     the face attached to that edge would have no orientation. Zero keeps the strict visibility test.
     """
     v_added_support_norm_sq = gs.qd_float(0.0)
+    plane_tol_factor = gs.qd_float(0.0)
     flat_tol_factor = gs.qd_float(0.0)
     if rounding_eps > 0.0:
         v_added_support_norm_sq = gjk_state.polytope_verts_support_norm_sq[i_v_added, i_wk]
-        flat_tol_factor = 48.0 * rounding_eps * rounding_eps
+        plane_tol_factor = rounding_eps * rounding_eps
+        flat_tol_factor = 48.0 * plane_tol_factor
 
     # Initialize the stack by inserting the nearest face, packed as (face_idx << 2) | edge_idx
     gjk_state.polytope_horizon_stack[0, i_wk] = i_f_nearest << 2
@@ -302,26 +304,33 @@ def func_epa_horizon(
         if not is_first:
             i_v0 = verts & 0xFF
             v = gjk_state.polytope_verts.mink[i_v0, i_wk]
-            is_visible = gjk_state.polytope_faces.normal[i_f, i_wk].dot(v_added - v) > gjk_info.FLOAT_MIN[None]
+            signed_dist = gjk_state.polytope_faces.normal[i_f, i_wk].dot(v_added - v)
+            is_visible = signed_dist > gjk_info.FLOAT_MIN[None]
             if rounding_eps > 0.0 and not is_visible:
                 # Every vertex of the polytope is the difference of the support points of both geoms, which rounds with
-                # their magnitude. The cross product of two edges from v_added is exact up to the sum of the lengths of
-                # the edges times the rounding of the three vertices, doubled to cover the rounding of the products. Both
-                # sides are compared squared, the sums of norms bounded by their sums of squares as
-                # (a + b)^2 <= 2 (a^2 + b^2) and (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound
-                # by at most root twelve.
-                i_v1 = (verts >> (i_edge << 3)) & 0xFF
-                i_v2 = (verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
-                edge_1 = gjk_state.polytope_verts.mink[i_v1, i_wk] - v_added
-                edge_2 = gjk_state.polytope_verts.mink[i_v2, i_wk] - v_added
-                supports_norm_sq = (
-                    v_added_support_norm_sq
-                    + gjk_state.polytope_verts_support_norm_sq[i_v1, i_wk]
-                    + gjk_state.polytope_verts_support_norm_sq[i_v2, i_wk]
-                )
-                edges_norm_sq = edge_1.norm_sqr() + edge_2.norm_sqr()
-                if edge_1.cross(edge_2).norm_sqr() <= flat_tol_factor * edges_norm_sq * supports_norm_sq:
-                    is_visible = True
+                # their magnitude (at most 0.5 * eps per support point, so Cauchy-Schwarz over the four support points
+                # of v_added and v bounds |signed_dist|^2 by eps^2 times the sum of their squared norms). A face in
+                # front of v_added beyond that plane rounding leaves a non-degenerate triangle on the horizon and must
+                # not be deleted, as deleting it shrinks the polytope inward past depth_lo. Otherwise, check whether the
+                # triangle formed with the horizon edge is flat up to rounding: the cross product of two edges from
+                # v_added is exact up to the sum of the lengths of the edges times the rounding of the three vertices,
+                # doubled to cover the rounding of the products. Both sides are compared squared, the sums of norms
+                # bounded by their sums of squares as (a + b)^2 <= 2 (a^2 + b^2) and
+                # (sum of 6 norms)^2 <= 6 (sum of their squares), which widens the bound by at most root twelve.
+                plane_norm_sq = v_added_support_norm_sq + gjk_state.polytope_verts_support_norm_sq[i_v0, i_wk]
+                if signed_dist * signed_dist <= plane_tol_factor * plane_norm_sq:
+                    i_v1 = (verts >> (i_edge << 3)) & 0xFF
+                    i_v2 = (verts >> (((i_edge + 1) % 3) << 3)) & 0xFF
+                    edge_1 = gjk_state.polytope_verts.mink[i_v1, i_wk] - v_added
+                    edge_2 = gjk_state.polytope_verts.mink[i_v2, i_wk] - v_added
+                    supports_norm_sq = (
+                        v_added_support_norm_sq
+                        + gjk_state.polytope_verts_support_norm_sq[i_v1, i_wk]
+                        + gjk_state.polytope_verts_support_norm_sq[i_v2, i_wk]
+                    )
+                    edges_norm_sq = edge_1.norm_sqr() + edge_2.norm_sqr()
+                    if edge_1.cross(edge_2).norm_sqr() <= flat_tol_factor * edges_norm_sq * supports_norm_sq:
+                        is_visible = True
 
         if is_visible:
             # If visible, delete the face from the polytope
@@ -922,6 +931,7 @@ def func_safe_epa(
     if is_discrete:
         # If the geoms are discrete, we do not use tolerance.
         tolerance = rigid_info.EPS[None]
+    step_tol = tolerance
 
     max_iters = gjk_info.max_iters_epa[None]
     for _ in range(max_iters):
@@ -940,7 +950,7 @@ def func_safe_epa(
 
         # A nearest face past the upper bound by less than the tolerance has converged, the rounding of both bounds
         # allowing it. A face farther than that is invalid, which leaves the previous nearest face.
-        if i_f_nearest != -1 and depth_lo_sq > depth_hi_sq and qd.sqrt(depth_lo_sq) - depth_hi < tolerance:
+        if i_f_nearest != -1 and depth_lo_sq > depth_hi_sq and qd.sqrt(depth_lo_sq) - depth_hi < step_tol:
             break
         if depth_lo_sq > depth_hi_sq or i_f_nearest == -1:
             i_f_nearest = i_f_nearest_prev
@@ -985,7 +995,8 @@ def func_safe_epa(
             gjk_state.polytope_verts.pos_a[i_v_added, i_wk].norm()
             + gjk_state.polytope_verts.pos_b[i_v_added, i_wk].norm()
         )
-        if (depth_hi_k - depth_lo) < qd.max(tolerance, rigid_info.EPS[None] * supports_norm):
+        step_tol = qd.max(tolerance, rigid_info.EPS[None] * supports_norm)
+        if (depth_hi_k - depth_lo) < step_tol:
             break
 
         if is_discrete:
@@ -1029,8 +1040,8 @@ def func_safe_epa(
         # The depth bounds only tighten, so a new face closer than the lower bound is a dent that rounding cut into
         # the polytope, and its witness would extrapolate far outside it. The slack applies to the distance itself,
         # since a slack on its square grows relative to the depth as the depth shrinks.
-        dist_sq_lo_bound = qd.max(depth_lo - tolerance, 0.0) ** 2
-        dist_sq_hi_bound = (depth_hi + tolerance) ** 2
+        dist_sq_lo_bound = qd.max(depth_lo - step_tol, 0.0) ** 2
+        dist_sq_hi_bound = (depth_hi + step_tol) ** 2
         n_map_faces = gjk_state.polytope.n_map_faces[i_wk]
         attach_status = RETURN_CODE.SUCCESS
         for i_edge_ in range(n_edges):
