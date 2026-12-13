@@ -266,11 +266,8 @@ def func_mpr_find_pos(
     rigid_config: qd.template(),
 ):
     lambda_0 = gs.qd_float(0.0)
-    l1 = lambda_1
-    l2 = lambda_2
-    l3 = lambda_3
-    lambda_sum = l1 + l2 + l3
-    lambda_abs = qd.abs(l1) + qd.abs(l2) + qd.abs(l3)
+    lambda_sum = lambda_1 + lambda_2 + lambda_3
+    lambda_abs = qd.abs(lambda_1) + qd.abs(lambda_2) + qd.abs(lambda_3)
 
     # Only look into the direction of the portal for consistency with penetration depth computation
     if qd.static(rigid_config.enable_mujoco_compatibility):
@@ -281,24 +278,20 @@ def func_mpr_find_pos(
         t_sum = t0 + t1 + t2 + t3
         t_abs = qd.abs(t0) + qd.abs(t1) + qd.abs(t2) + qd.abs(t3)
         if t_sum > mpr_info.CCD_EPS[None] * t_abs:
-            lambda_0, l1, l2, l3 = t0, t1, t2, t3
+            lambda_0, lambda_1, lambda_2, lambda_3 = t0, t1, t2, t3
             lambda_sum, lambda_abs = t_sum, t_abs
 
     # A portal spanning no volume along its own direction leaves every weight at zero, and the position is a ratio of
     # them: weighting the three portal vertices equally puts the contact at their centroid, which lies on the portal
     # and keeps the ratio finite.
     if lambda_sum <= mpr_info.CCD_EPS[None] * lambda_abs:
-        lambda_0 = 0.0
-        l1 = 1.0
-        l2 = 1.0
-        l3 = 1.0
-        lambda_sum = 3.0
+        lambda_0, lambda_1, lambda_2, lambda_3, lambda_sum = 0.0, 1.0, 1.0, 1.0, 3.0
 
     if qd.static(not rigid_config.enable_mujoco_compatibility):
         # The origin projecting outside the portal triangle leaves a negative weight, which extrapolates both witnesses
         # past the support points of their own geom, out of both geoms. The point of the triangle closest to the origin
         # lies on one of its edges, where the weights of its two ends place each witness on a segment of its own geom.
-        if l1 < 0.0 or l2 < 0.0 or l3 < 0.0:
+        if lambda_1 < 0.0 or lambda_2 < 0.0 or lambda_3 < 0.0:
             dist_sq_min = gs.qd_float(-1.0)
             for i_edge in qd.static(range(3)):
                 e_v1 = simplex.v1 if qd.static(i_edge == 0) else (simplex.v2 if qd.static(i_edge == 1) else simplex.v3)
@@ -311,14 +304,13 @@ def func_mpr_find_pos(
                 dist_sq = (e_v1 + t * edge).norm_sqr()
                 if dist_sq_min < 0.0 or dist_sq < dist_sq_min:
                     dist_sq_min = dist_sq
-                    lambda_0 = 0.0
-                    l1 = (1.0 - t) if qd.static(i_edge == 0) else (t if qd.static(i_edge == 2) else 0.0)
-                    l2 = t if qd.static(i_edge == 0) else ((1.0 - t) if qd.static(i_edge == 1) else 0.0)
-                    l3 = t if qd.static(i_edge == 1) else ((1.0 - t) if qd.static(i_edge == 2) else 0.0)
-            lambda_sum = 1.0
+                    lambda_1 = (1.0 - t) if qd.static(i_edge == 0) else (t if qd.static(i_edge == 2) else 0.0)
+                    lambda_2 = t if qd.static(i_edge == 0) else ((1.0 - t) if qd.static(i_edge == 1) else 0.0)
+                    lambda_3 = t if qd.static(i_edge == 1) else ((1.0 - t) if qd.static(i_edge == 2) else 0.0)
+            lambda_0, lambda_sum = 0.0, 1.0
 
-    witness_a = lambda_0 * simplex.va0 + l1 * simplex.va1 + l2 * simplex.va2 + l3 * simplex.va3
-    witness_b = lambda_0 * simplex.vb0 + l1 * simplex.vb1 + l2 * simplex.vb2 + l3 * simplex.vb3
+    witness_a = lambda_0 * simplex.va0 + lambda_1 * simplex.va1 + lambda_2 * simplex.va2 + lambda_3 * simplex.va3
+    witness_b = lambda_0 * simplex.vb0 + lambda_1 * simplex.vb1 + lambda_2 * simplex.vb2 + lambda_3 * simplex.vb3
 
     return (0.5 / lambda_sum) * (witness_a + witness_b)
 
