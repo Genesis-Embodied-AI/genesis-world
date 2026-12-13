@@ -200,7 +200,7 @@ def func_forward_kinematics_link_bw(
 
     # Reverse the arm-base composition (slot 0):
     #   arm_base_pos  = parent_pos + transform(link_offset_pos, parent_quat)
-    #   arm_base_quat = quat_mul(parent_quat, link_offset_quat)
+    #   arm_base_quat = normalize(quat_mul(parent_quat, link_offset_quat))
     # propagating slot-0 grad (pos_grad, quat_grad) into the parent's pose grad. A root hanging from the fixed root link
     # of another root reads the pose of that link from its state (see func_forward_kinematics_link), so its grad goes
     # there, along with that of the other roots hanging from it and of the link itself, whose threads add concurrently.

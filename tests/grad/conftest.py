@@ -53,6 +53,7 @@ def step_overwrites(backend, monkeypatch):
     # values before its open entry, the launches of that entry, and the entry itself.
     arrays_used, values_before, launches_open, entry_open = (weakref.WeakKeyDictionary() for _ in range(4))
     overwrites = set()
+    writes_untracked = set()
     # The copies of the checker are kernel launches of their own without zero-copy views, which it does not record, nor
     # the launches a recorder leaves out of its entries (see 'LaunchRecorder.paused')
     is_copying = False
@@ -93,9 +94,14 @@ def step_overwrites(backend, monkeypatch):
         if not launches:
             return
         arrays_saved = {id(array) for array, _ in open_entry.arrays_saved}
+        recorder_arrays_used = arrays_used.get(recorder, set())
+        is_reversible = open_entry.is_autodiff or open_entry.backward is not None
         is_copying = True
         for key, (path, array, value) in values.items():
-            if key not in arrays_saved:
+            raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+            check_overwrite = key in recorder_arrays_used and key not in arrays_saved
+            check_write = is_reversible and array.has_grad() and raw_id not in open_entry.grad_arrays_written
+            if check_overwrite or check_write:
                 with no_read_guard():
                     value_after = qd_to_torch(array, copy=True)
                 # Entries the solver leaves at NaN compare equal to themselves
@@ -104,7 +110,10 @@ def step_overwrites(backend, monkeypatch):
                 else:
                     is_unchanged = torch.equal(value_after, value)
                 if not is_unchanged:
-                    overwrites.add(f"{launches[0][0].func.__name__} overwrites {path}")
+                    if check_overwrite:
+                        overwrites.add(f"{launches[0][0].func.__name__} overwrites {path}")
+                    if check_write:
+                        writes_untracked.add(f"{launches[0][0].func.__name__} writes {path}")
         is_copying = False
         recorder_arrays_used = arrays_used.setdefault(recorder, set())
         for kernel, args in launches:
@@ -124,12 +133,17 @@ def step_overwrites(backend, monkeypatch):
         if entry_open.get(recorder) is not recorder.entries[-1]:
             close_entry(recorder)
         entry_open[recorder] = recorder.entries[-1]
+        is_reversible = entry_open[recorder].is_autodiff or entry_open[recorder].backward is not None
         recorder_arrays_used = arrays_used.get(recorder, set())
         values = values_before.setdefault(recorder, {})
         is_copying = True
         with no_read_guard():
             for path, array in iter_arrays_used(kernel, args):
-                if id(array) in recorder_arrays_used and id(array) not in values:
+                raw_id = id(array._unwrap() if isinstance(array, qd.Tensor) else array)
+                needs_check = id(array) in recorder_arrays_used or (
+                    is_reversible and array.has_grad() and raw_id not in entry_open[recorder].grad_arrays_written
+                )
+                if needs_check and id(array) not in values:
                     values[id(array)] = (".".join(path), array, qd_to_torch(array, copy=True))
         is_copying = False
         launches_open.setdefault(recorder, []).append((kernel, args))
@@ -193,6 +207,7 @@ def step_overwrites(backend, monkeypatch):
     monkeypatch.setattr(bridge, "_run_unrecorded", checked_run_unrecorded)
     yield
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
+    assert not writes_untracked, f"Differentiable writes missing from grad_arrays_written: {sorted(writes_untracked)}"
     assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
     assert not cleanings_repeated, f"Cleaners a replayed substep runs again: {sorted(cleanings_repeated)}"
 
@@ -273,6 +288,8 @@ def _check_adjoint(
                     magnitudes[key] = magnitudes[key] + abs(weight) * value.abs()
             projection = sum(float((grads_before[key] * differences[key]).sum()) for key in keys_written)
             magnitude = sum(float((grads_before[key].abs() * magnitudes[key]).sum()) for key in keys_written)
+            # Multi-kernel entries (e.g. constraint solve on grad_cartpole) accumulate ~10 ulps of fp64 rounding in the
+            # fourth-order stencil difference, so allow 16 ulps of output magnitude as the rounding floor.
             return projection / (12.0 * STEP), 16.0 * torch.finfo(gs.tc_float).eps * magnitude / (12.0 * STEP)
 
         fd_all, fd_noise = run_fd(key_moved=None)
