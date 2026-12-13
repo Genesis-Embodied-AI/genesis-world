@@ -38,12 +38,12 @@ def test_gravity_force(free_box, n_envs, show_viewer, tol):
         material=gs.materials.Kinematic(),
     )
     floor = scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     # Add duck (with convex decomposition enabled) to offset geom index vs link index
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.04,
             pos=(0.0, 1.0, 0.2),
@@ -180,13 +180,13 @@ def test_filter_link_idx(show_viewer, tol):
         name="floor",
     )
     box_on_floor = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.1),
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.5, 0.1),
         ),

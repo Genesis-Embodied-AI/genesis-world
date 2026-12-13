@@ -29,14 +29,14 @@ def test_noslip_resting_stability(show_viewer):
     )
 
     franka = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/panda_bullet/panda.urdf",
             pos=(0, 0, TABLE_Z),
             fixed=True,
         )
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.8, 0.6, TABLE_Z / 2),
             pos=(0.5, 0, TABLE_Z / 2),
             fixed=True,
@@ -96,7 +96,7 @@ def test_self_collision_sparse_dense_consistency(tol):
             show_viewer=False,
         )
         franka = scene.add_entity(
-            morph=gs.morphs.MJCF(
+            gs.morphs.MJCF(
                 file="xml/franka_emika_panda/panda.xml",
             ),
         )

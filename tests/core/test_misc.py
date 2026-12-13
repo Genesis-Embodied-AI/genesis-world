@@ -28,7 +28,7 @@ from ..utils.misc import no_cuda_sync
 def test_scene_destroy_simulator_cleanup():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.build()
     scene.step()
@@ -45,7 +45,7 @@ def test_scene_destroy_simulator_cleanup():
 def test_scene_destroy_idempotent():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.build()
     scene.step()
@@ -62,7 +62,7 @@ def test_rebuild_cache_persistence():
     force_field = gs.force_fields.Constant()
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck/duck.obj",
             scale=0.001,
         ),
@@ -83,7 +83,7 @@ def test_rebuild_cache_persistence():
         scene = gs.Scene(show_viewer=False)
         gc.collect()
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file="meshes/duck/duck.obj",
                 scale=0.001,
             ),
@@ -890,7 +890,7 @@ def test_per_env_time(show_viewer, n_envs, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
@@ -948,7 +948,7 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=show_viewer,
     )
     ball = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
@@ -989,7 +989,7 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=False,
     )
     ball_from_substeps = scene_from_substeps.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )
@@ -1033,7 +1033,7 @@ def test_derived_substeps(show_viewer, tol):
         show_viewer=False,
     )
     ball_differentiable = scene_differentiable.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             pos=(0.0, 0.0, 1.0),
         ),
     )

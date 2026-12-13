@@ -558,10 +558,10 @@ def test_lidar_cache_offset_parallel_env(show_viewer, tol):
     scene = gs.Scene(show_viewer=show_viewer)
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 1.0),
             pos=(0.0, 0.0, 0.5),
         ),

@@ -1332,7 +1332,7 @@ def test_maximum_contact_area(show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=[gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
+        [gs.morphs.MeshSet(files=(mesh,), fixed=True) for mesh in bases_mesh],
     )
     top = scene.add_entity(
         morph=[gs.morphs.MeshSet(files=(mesh,)) for mesh in tops_mesh],
@@ -1426,7 +1426,7 @@ def test_mesh_support_exactness(show_viewer, tol):
     )
     entities = [
         scene.add_entity(
-            morph=gs.morphs.MeshSet(
+            gs.morphs.MeshSet(
                 files=(mesh,),
                 pos=(4.0 * i_e, 0.0, 0.0),
             ),

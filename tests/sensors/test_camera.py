@@ -234,7 +234,7 @@ def test_rasterizer_batched(show_viewer, png_snapshot):
 
     scene = gs.Scene(show_viewer=show_viewer)
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(-2.0, 0.0, 0.0),
             plane_size=(8.0, 3.0),
         ),
@@ -284,7 +284,7 @@ def test_rasterizer_attached_batched(show_viewer, png_snapshot, tol):
 
     # Add a plane
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     # Add a sphere
@@ -388,7 +388,7 @@ def test_batch_renderer(n_envs, png_snapshot):
 
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -464,7 +464,7 @@ def test_batch_renderer_destroy():
     scene = gs.Scene(show_viewer=False)
     # FIXME: This test fails without any entities in the scene.
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     cam1 = scene.add_sensor(
         gs.sensors.BatchRendererCameraOptions(
@@ -514,7 +514,7 @@ def test_raytracer(n_envs, png_snapshot):
         show_viewer=False,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     sphere = scene.add_entity(
         morph=gs.morphs.Sphere(
@@ -616,7 +616,7 @@ def test_raytracer_thin_lens(show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
         morph=gs.morphs.Box(
@@ -786,7 +786,7 @@ def test_lookat_entity(show_viewer, png_snapshot):
 def test_destroy_unbuilt_scene_with_camera():
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(

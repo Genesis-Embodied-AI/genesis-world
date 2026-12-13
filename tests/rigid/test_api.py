@@ -505,7 +505,7 @@ def test_batched_info(batch_links_info, batch_joints_info, batch_dofs_info, tol)
     )
     scene.add_entity(gs.morphs.Terrain())
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
@@ -966,10 +966,10 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     het_obj = scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(size=(0.01, 0.01, 0.01), pos=(0.0, 3.0, 0.3)),
             gs.morphs.Box(size=(0.02, 0.02, 0.02), pos=(0.0, 3.0, 0.3)),
             gs.morphs.Sphere(radius=0.01, pos=(0.0, 3.0, 0.3)),
@@ -978,24 +978,24 @@ def test_inertial_property_setters(sliding_ball_pair, xml_path, implicit_inertia
     )
     authored, per_link, whole_entity = (
         scene.add_entity(
-            morph=gs.morphs.URDF(file=sliding_ball_pair(*masses), pos=(x, 0.0, 0.3)),
+            gs.morphs.URDF(file=sliding_ball_pair(*masses), pos=(x, 0.0, 0.3)),
         )
         for x, masses in ((1.0, (1.0, 2.0)), (2.0, (1.0, 1.5)), (3.0, (0.5, 1.0)))
     )
     free_bodies = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
         ),
     )
     unaligned = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             pos=(0.0, 10.0, 8.0),
             align=False,
         ),
     )
     chain = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=implicit_inertial_origin_chain,
             pos=(0.0, -3.0, 0.5),
             merge_fixed_links=False,
@@ -1481,25 +1481,25 @@ def test_object_repr():
 
     scene = gs.Scene(show_viewer=False)
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
         )
     )
     panda = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         )
     )
     inline = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=inline_mjcf,
         )
     )
     het = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Box(size=(0.2, 0.2, 0.2)),
             gs.morphs.Cylinder(radius=0.05, height=0.2),
         ),

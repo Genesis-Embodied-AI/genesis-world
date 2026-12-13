@@ -155,7 +155,7 @@ def test_mesh_yup(show_viewer):
     asset_path = get_hf_dataset(pattern="yup_zup_coverage/*")
 
     glb_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y.glb",
             convexify=False,
             fixed=True,
@@ -163,7 +163,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     glb_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z.glb",
             convexify=False,
             fixed=True,
@@ -171,7 +171,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     stl_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.stl",
             convexify=False,
             fixed=True,
@@ -179,14 +179,14 @@ def test_mesh_yup(show_viewer):
         ),
     )
     stl_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z_y.stl",
             convexify=False,
             fixed=True,
         ),
     )
     obj_y = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_y_-z.obj",
             convexify=False,
             fixed=True,
@@ -194,7 +194,7 @@ def test_mesh_yup(show_viewer):
         ),
     )
     obj_z = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=f"{asset_path}/yup_zup_coverage/cannon_z_y.obj",
             convexify=False,
             fixed=True,
@@ -726,7 +726,7 @@ def test_float_texture_conversion(show_viewer, n_channels, float_type):
         show_FPS=False,
     )
     entity = scene.add_entity(
-        morph=gs.morphs.MeshSet(
+        gs.morphs.MeshSet(
             files=(mesh,),
         ),
     )
@@ -859,7 +859,7 @@ def test_mjcf_2d_texture_mapping(textured_mjcf):
 
     scene = gs.Scene()
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=textured_mjcf,
             scale=SCALE,
         ),
@@ -1040,7 +1040,7 @@ def test_convex_decompose_cache(monkeypatch, tmp_path, asset_tmp_path):
     for file, scale, pos, quat in zip(files, SCALES, POSES, QUATS):
         scene = gs.Scene(show_viewer=False)
         scene.add_entity(
-            morph=gs.morphs.Mesh(
+            gs.morphs.Mesh(
                 file=file,
                 scale=scale,
                 pos=pos,
@@ -1080,14 +1080,14 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     scene = gs.Scene()
     tori = [
         scene.add_entity(
-            morph=gs.morphs.MJCF(
+            gs.morphs.MJCF(
                 file=mjcf,
             ),
         )
         for mjcf in two_tori_mjcfs
     ]
     axis = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=mesh_urdf,
         ),
     )

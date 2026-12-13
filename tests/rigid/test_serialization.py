@@ -41,25 +41,25 @@ def checkpoint_scene(mimic_hinges, requires_grad, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     # Lands on the plane within the first steps, so contacts and their warm start are part of the state
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(0.0, 0.0, 0.15),
         ),
     )
     # Articulated, driven, and tied by an equality, so joints, control targets and constraints are all part of it
     scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=ET.tostring(mimic_hinges, encoding="unicode"),
             pos=(0.6, 0.0, 0.5),
         ),
     )
     # A convex mesh, whose contacts with the plane go through the general narrowphase
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.05,
             pos=(0.0, 0.6, 0.1),
@@ -94,7 +94,7 @@ def test_export_and_load(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box = scene.add_entity(
         morph=gs.morphs.Box(
@@ -129,14 +129,14 @@ def test_export_and_load(
         pos=(0.0, 0.0, 0.2),
     )
     brick = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
         ),
     )
     # Articulated and tied by an equality, so the per-degree-of-freedom arrays and the constraints both travel
     # non-trivially.
     articulated = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=ET.tostring(mimic_hinges, encoding="unicode"),
             pos=(-0.5, 0.0, 0.5),
         ),
@@ -145,7 +145,7 @@ def test_export_and_load(
     pieces = [trimesh.creation.box(extents=(0.08, 0.08, 0.08)) for _ in range(2)]
     pieces[1].apply_translation((0.1, 0.0, 0.0))
     mesh_set = scene.add_entity(
-        morph=gs.morphs.MeshSet(
+        gs.morphs.MeshSet(
             files=pieces,
             pos=(0.0, 0.5, 0.5),
         ),
@@ -180,7 +180,7 @@ def test_export_and_load(
     # A height field, coefficients only the asset states, and a variant per environment, none of it held by a link.
     # Placed away from the rest so none of them ever meets another.
     terrain = scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             horizontal_scale=1.0,
             vertical_scale=0.2,
             height_field=torch.zeros((8, 8)),
@@ -188,13 +188,13 @@ def test_export_and_load(
         ),
     )
     drone = scene.add_entity(
-        morph=gs.morphs.Drone(
+        gs.morphs.Drone(
             file="urdf/drones/cf2x.urdf",
             pos=(20.0, 20.0, 1.0),
         ),
     )
     heterogeneous = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Box(
                 size=(0.2, 0.2, 0.2),
                 pos=(30.0, 30.0, 1.0),
@@ -214,7 +214,7 @@ def test_export_and_load(
     )
     # A second entity from the same asset as 'anchored', so both share its geometry in the written file
     twin = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.05,
             pos=(0.0, -1.4, 0.7),
@@ -224,7 +224,7 @@ def test_export_and_load(
     )
     # An entity attached to another is simulated as one tree with it, so a restored scene must hold the pair
     holder = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.2, 0.2, 0.2),
             pos=(50.0, 50.0, 1.0),
             quat=(1.0, 0.0, 0.0, 1.0),
@@ -232,7 +232,7 @@ def test_export_and_load(
         ),
     )
     mounted = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(50.0, 50.0, 1.3),
         ),
@@ -266,7 +266,7 @@ def test_export_and_load(
     )
     # A XACRO is expanded at creation, so this morph holds the model its file was parsed into
     expanded = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=xacro_robot,
             pos=(70.0, 70.0, 1.0),
         ),
@@ -274,7 +274,7 @@ def test_export_and_load(
     # An asset may name a mesh outside its own directory, which the mesh states as an absolute path of its own
     urdf_node = ET.fromstring(urdf_with_external_assets)
     far_mesh = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=urdfpy.URDF._from_xml(urdf_node, urdf_node, path=str(tmp_path)),
             pos=(80.0, 80.0, 1.0),
         ),
@@ -295,7 +295,7 @@ def test_export_and_load(
     )
     # The same document given inline rather than as a model built in memory
     inline_urdf = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=urdf_with_external_assets,
             pos=(100.0, 100.0, 1.0),
         ),
@@ -1129,7 +1129,7 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
         show_viewer=show_viewer,
     )
     plane = deformable_scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     mpm_cube = deformable_scene.add_entity(
         morph=gs.morphs.Box(

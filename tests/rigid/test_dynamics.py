@@ -260,7 +260,7 @@ def test_apply_external_wrench(xml_path, show_viewer, tol):
         ),
     )
     duck = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/duck.obj",
             scale=0.04,
             pos=(1.0, 0.0, 1.0),
@@ -1044,16 +1044,16 @@ def test_mass_matrix_getter(integrator, use_hibernation, show_viewer, tol):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box_rest = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.0, 0.0, 0.5 * BOX_SIZE),
         ),
     )
     box_drop = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(BOX_SIZE, BOX_SIZE, BOX_SIZE),
             pos=(0.03, 0.0, 0.3),
         ),
@@ -1368,7 +1368,7 @@ def test_solve_arm_equivalence(n_stack, n_grid, n_envs, monkeypatch, show_viewer
         positions += [(20 * SIZE + SIZE * (i % 3), SIZE * (i // 3), (1 - 1e-4) * SIZE / 2) for i in range(n_grid)]
     boxes = [
         scene.add_entity(
-            morph=gs.morphs.Box(
+            gs.morphs.Box(
                 size=(SIZE, SIZE, SIZE),
                 pos=pos,
             ),

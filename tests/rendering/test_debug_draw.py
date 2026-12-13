@@ -154,7 +154,7 @@ def test_sensors_draw_debug(n_envs, renderer_type, renderer, png_snapshot):
 
     # A small ground whose corners all stay in view, since a software renderer misdraws geometry that leaves the view
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.3, 0.0),
             plane_size=(1.0, 1.2),
         ),
@@ -623,7 +623,7 @@ def test_circular_arrows(renderer, png_snapshot, show_viewer):
         visualize_contact=True,
     )
     box_imu = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.14, 0.14, 0.14),
             pos=(0.35, 0.0, 0.40),
         ),

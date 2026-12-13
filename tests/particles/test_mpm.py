@@ -199,7 +199,7 @@ def test_perf_dispatch(variant, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     elastic = scene.add_entity(
         morph=gs.morphs.Box(

@@ -32,13 +32,13 @@ def test_liquid_removal_inside_entities(n_envs):
         material=gs.materials.SPH.Liquid(),
     )
     ball = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=BALL_RADIUS,
             pos=(-0.1, 0.0, 0.15),
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=BOX_SIZE,
             pos=(0.1, 0.0, 0.15),
             euler=(30.0, 0.0, 0.0),
@@ -108,7 +108,7 @@ def test_flotation(n_envs, show_viewer):
     )
     # The floor of the liquid is the plane, which its offset places above the floor of the domain
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.0, -0.1),
             offset_pos=(0.0, 0.0, 0.1),
         ),
@@ -191,7 +191,7 @@ def test_flotation(n_envs, show_viewer):
     )
     # This pillar stands outside of the domain at build, and is moved into the liquid at a corner of the domain after it
     pillar = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=PILLAR_SIZE,
             pos=(1.0, 0.0, 0.5),
             fixed=True,
@@ -324,7 +324,7 @@ def test_hibernation(n_envs, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     liquid = scene.add_entity(
         morph=gs.morphs.Box(

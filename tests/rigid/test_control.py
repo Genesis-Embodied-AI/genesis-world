@@ -124,7 +124,7 @@ def test_reset_control(robot_path, tol):
         show_FPS=False,
     )
     robot = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=robot_path,
         )
     )
@@ -176,7 +176,7 @@ def test_drone_propellers_force_application(n_envs, substeps, show_viewer, tol):
         show_viewer=show_viewer,
     )
     drone = scene.add_entity(
-        morph=gs.morphs.Drone(
+        gs.morphs.Drone(
             file="urdf/drones/cf2x.urdf",
             pos=(0.0, 0.0, 1.0),
         ),

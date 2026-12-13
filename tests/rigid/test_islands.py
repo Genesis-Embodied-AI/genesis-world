@@ -542,8 +542,8 @@ def test_dof_length_scaling_with_link_size(offset_hinge_box, mujoco_compatibilit
         show_viewer=False,
     )
     spheres = [scene.add_entity(gs.morphs.Sphere(radius=r, pos=(2.0 * i, 0.0, 1.0))) for i, r in enumerate(radii)]
-    het = scene.add_entity(morph=tuple(gs.morphs.Sphere(radius=r, pos=(0.0, 2.0, 1.0)) for r in variant_radii))
-    het_hinge = scene.add_entity(morph=tuple(gs.morphs.MJCF(file=offset_hinge_box, scale=s) for s in hinge_scales))
+    het = scene.add_entity(tuple(gs.morphs.Sphere(radius=r, pos=(0.0, 2.0, 1.0)) for r in variant_radii))
+    het_hinge = scene.add_entity(tuple(gs.morphs.MJCF(file=offset_hinge_box, scale=s) for s in hinge_scales))
     scene.build(n_envs=4)
 
     dof_length = qd_to_numpy(scene.rigid_solver.dyn_info.dofs.dof_length)

@@ -61,7 +61,7 @@ def test_mpm_rigid_push_grad(show_viewer):
     )
     # A second stick, far from the object, whose position the loss reads: it moves by its velocity times the step
     stick_far = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/stirrer.obj",
             scale=0.6,
             pos=(0.8, -0.8, 0.4),
@@ -286,7 +286,7 @@ def test_coupling_wrench_grad(use_implicit_solver, precision, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.08, 0.08, 0.08),
             pos=(0.0, 0.01, 0.0),
         ),

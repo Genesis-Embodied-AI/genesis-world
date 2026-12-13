@@ -109,7 +109,7 @@ def func_collision_clear(
                 if not func_is_geom_boxes_overlap(i_ga, i_gb, i_b, dyn_state, dyn_info, rigid_info):
                     i_pair = collider_info.geom_pair_idx[i_ga, i_gb]
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                    collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+                    collider_state.contact_cache.depth_bound[i_pair, i_b] = 0.0
 
         # The box of a link is the box of the link frame moved with the link, which bounds its geoms since their pose
         # in the link is fixed. A link carrying no geom in an environment gets an empty box, which overlaps nothing.

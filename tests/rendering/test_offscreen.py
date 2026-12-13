@@ -57,14 +57,14 @@ def test_render_api(show_viewer, renderer_type, renderer):
             intensity=0.5,
         )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=1.0,
             pos=(0.0, 0.0, 0.0),
             fixed=True,
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.5, 0.5, 0.5),
             pos=(2.0, 0.0, 0.0),
         ),
@@ -136,7 +136,7 @@ def test_emissive_composites(base_plus_emissive_glb, show_viewer, renderer):
         show_FPS=False,
     )
     image_quad = scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file=base_plus_emissive_glb,
             pos=(-4.5, 0.0, 0.0),
             fixed=True,
@@ -1007,7 +1007,7 @@ def test_deterministic(tmp_path, renderer_type, renderer, show_viewer, tol):
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Mesh(
+        gs.morphs.Mesh(
             file="meshes/wooden_sphere_OBJ/wooden_sphere.obj",
             scale=0.025,
             pos=(0.2, -0.5, 0.2),
@@ -1113,7 +1113,7 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             plane_size=(5.0, 5.0),
         ),
     )
@@ -1126,7 +1126,7 @@ def test_renders_heterogeneous_entities(n_envs, show_viewer, png_snapshot, rende
         ),
     )
     heterogeneous = scene.add_entity(
-        morph=(
+        (
             gs.morphs.Sphere(
                 radius=0.3,
             ),
@@ -1259,7 +1259,7 @@ def test_segmentation_map(segmentation_level, is_debug, renderer_type, renderer,
     )
 
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/simple/two_link_arm.urdf",
             pos=(-1.0, -1.0, 0.5),
             euler=(0, 0, 90),
@@ -1474,14 +1474,14 @@ def test_point_cloud(renderer_type, renderer, show_viewer):
             intensity=0.5,
         )
     scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=SPHERE_RADIUS,
             pos=(0.0, OBJ_OFFSET, 0.0),
             fixed=True,
         ),
     )
     scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(2.0 * BOX_HALFSIZE, 2.0 * BOX_HALFSIZE, 2.0 * BOX_HALFSIZE),
             pos=(0.0, -OBJ_OFFSET, 0.0),
             fixed=True,
@@ -1648,7 +1648,7 @@ def test_context_isolation(renderer_type):
         show_FPS=False,
     )
     scene_a.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
             pos=(0.0, 0.0, 0.5),
         )
@@ -1668,7 +1668,7 @@ def test_context_isolation(renderer_type):
         show_FPS=False,
     )
     scene_b.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.3, 0.3, 0.3),
             pos=(0.0, 0.0, 5.0),
         )
@@ -2647,7 +2647,7 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
     )
     # A sphere drawn as the scene looks, and a larger box drawn by the debug views, at the same place
     sphere = scene.add_entity(
-        morph=gs.morphs.Sphere(
+        gs.morphs.Sphere(
             radius=0.1,
             pos=PARKED,
             fixed=True,
@@ -2655,7 +2655,7 @@ def test_debug_view_collision_geom_shadows(renderer, show_viewer):
         ),
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.6, 0.6, 0.6),
             pos=PARKED,
             fixed=True,
@@ -3045,7 +3045,7 @@ def test_fisheye_camera(renderer, show_viewer):
     spheres_pos = CAM_POS + DIST * rays_cv @ np.array(((0.0, -1.0, 0.0), (0.0, 0.0, -1.0), (1.0, 0.0, 0.0)))
     spheres = [
         scene.add_entity(
-            morph=gs.morphs.Sphere(
+            gs.morphs.Sphere(
                 radius=RADIUS,
                 pos=sphere_pos,
             ),

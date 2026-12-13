@@ -341,12 +341,12 @@ def test_inverse_kinematics_multilink(xml_path, show_viewer, tol):
         ),
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
         ),
     )
     pendulum = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file=xml_path,
             pos=(0.0, -0.5, 0.0),
             fixed=True,
@@ -422,12 +422,12 @@ def test_inverse_kinematics_local_point(n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
     floating = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.0, 1.5, 0.42),
         ),
@@ -562,7 +562,7 @@ def test_inverse_kinematics_multilink_local_points(show_viewer, tol):
         show_viewer=show_viewer,
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/shadow_hand/shadow_hand.urdf",
         ),
     )
@@ -839,7 +839,7 @@ def test_setters(show_viewer, tol):
         ),
     )
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/simple/two_cube_prismatic.urdf",
             fixed=False,
         ),
@@ -949,7 +949,7 @@ def test_track_rigid(show_viewer, tol):
 
     scene.add_entity(gs.morphs.Plane())
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0, 0.5, 0.42),
         ),
@@ -996,18 +996,18 @@ def test_kinematics_queries(n_envs, show_viewer, tol):
         show_viewer=show_viewer,
     )
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
     go2 = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.0, 1.5, 0.42),
         ),
     )
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(1.0, 0.0, 0.05),
             fixed=True,
@@ -1086,7 +1086,7 @@ def test_derived_quantities_state_consistency(show_viewer, tol):
         show_viewer=show_viewer,
     )
     franka = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file="xml/franka_emika_panda/panda.xml",
         ),
     )
@@ -1129,7 +1129,7 @@ def test_host_forward_kinematics(
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Terrain(
+        gs.morphs.Terrain(
             pos=(-3.0, -3.0, -0.2),
             n_subterrains=(1, 1),
             subterrain_size=(2.0, 2.0),
@@ -1138,13 +1138,13 @@ def test_host_forward_kinematics(
         ),
     )
     trees = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=trees_and_slider_mjcf,
         ),
     )
     # A chain of attached entities: a free-based robot whose fixed links merge at load, a free box, then a fixed box
     robot = scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/go2/urdf/go2.urdf",
             pos=(0.3, -0.1, 0.2),
             euler=(5.0, -10.0, 15.0),
@@ -1152,7 +1152,7 @@ def test_host_forward_kinematics(
     )
     robot.attach(trees, "chain_tip", pos=(0.02, -0.03, -0.1), quat=(0.9, 0.1, -0.2, 0.3))
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.05, 0.04, 0.03),
             pos=(0.1, 0.2, 0.3),
             euler=(20.0, -5.0, 10.0),
@@ -1160,7 +1160,7 @@ def test_host_forward_kinematics(
     )
     box.attach(robot, "FL_calf", pos=(0.03, 0.02, -0.05), quat=(0.8, -0.3, 0.1, 0.2))
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.03, 0.03, 0.03),
             pos=(-0.1, 0.1, 0.2),
             euler=(-15.0, 25.0, 5.0),
@@ -1170,7 +1170,7 @@ def test_host_forward_kinematics(
     )
     fixed_box.attach(box, box.base_link.name, pos=(0.04, -0.01, 0.02), quat=(0.7, 0.2, 0.4, -0.1))
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(
                 size=(0.1, 0.06, 0.04),
                 pos=(0.0, 1.0, 0.3),
@@ -1184,7 +1184,7 @@ def test_host_forward_kinematics(
         ],
     )
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.Box(
                 size=(0.1, 0.1, 0.1),
                 pos=(0.0, -1.0, 0.05),
@@ -1201,7 +1201,7 @@ def test_host_forward_kinematics(
         ],
     )
     scene.add_entity(
-        morph=[
+        [
             gs.morphs.URDF(
                 file=fixed_base_dual_arm,
                 pos=(1.0, -1.0, 0.5),
@@ -1254,7 +1254,7 @@ def test_host_forward_kinematics(
         show_viewer=show_viewer,
     )
     scene_without_dofs.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=welded_to_world_mjcf,
         ),
     )

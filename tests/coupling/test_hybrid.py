@@ -42,7 +42,7 @@ def test_rigid_mpm_muscle(show_viewer):
     )
 
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     cube = scene.add_entity(
         morph=gs.morphs.Box(
@@ -132,7 +132,7 @@ def test_rigid_mpm_legacy_coupling(substeps, tol, show_viewer):
     )
 
     plane = scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
 
     obj_rigid = scene.add_entity(
@@ -513,7 +513,7 @@ def test_fluid_emitter(n_envs, material_type, show_viewer):
     )
     scene.add_entity(gs.morphs.Plane())
     scene.add_entity(
-        morph=gs.morphs.URDF(
+        gs.morphs.URDF(
             file="urdf/wheel/fancy_wheel.urdf",
             pos=(0.5, 0.25, 1.6),
             euler=(0, 0, 0),
@@ -600,10 +600,10 @@ def test_sap_rigid_rigid_hydroelastic_contact(batch_links_info, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     fixed_box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.5),
             fixed=True,
@@ -772,12 +772,12 @@ def test_sap_equality_constraints(show_viewer, xml_path, n_envs, is_batched, tol
         show_viewer=show_viewer,
     )
     ground = scene.add_entity(
-        morph=gs.morphs.Plane(
+        gs.morphs.Plane(
             pos=(0.0, 0.0, GROUND_HEIGHT),
         ),
     )
     entity = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             scale=SCALE,
         ),
@@ -1086,10 +1086,10 @@ def test_sap_long_kinematic_chain(xml_path, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     chain = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=xml_path,
             pos=(0.0, 0.0, CHAIN_HALF_HEIGHT),
         ),
@@ -1208,7 +1208,7 @@ def test_sap_coupler_implicit_damping(integrator, show_viewer):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     # A resting FEM sphere keeps the SAP solve running, which the damped cube floating away from it goes through
     scene.add_entity(
@@ -1219,7 +1219,7 @@ def test_sap_coupler_implicit_damping(integrator, show_viewer):
         material=gs.materials.FEM.Elastic(),
     )
     cube = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(1.0, 0.0, 0.5),
         ),

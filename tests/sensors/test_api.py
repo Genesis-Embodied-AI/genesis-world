@@ -570,7 +570,7 @@ def test_sensor_history_length_contact_and_imu(show_viewer, tol, n_envs):
     )
     scene.add_entity(gs.morphs.Plane())
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.2),
         ),
@@ -633,7 +633,7 @@ def test_shared_context(show_viewer):
     scene = gs.Scene(show_viewer=show_viewer)
     scene.add_entity(gs.morphs.Plane())
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.4, 0.4, 0.4),
             pos=(0.0, 0.0, 1.0),
         )
@@ -684,16 +684,16 @@ def test_read_sensors_bulk_api(show_viewer, n_envs):
         show_viewer=show_viewer,
     )
     scene.add_entity(
-        morph=gs.morphs.Plane(),
+        gs.morphs.Plane(),
     )
     box_a = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.0, 0.0, 0.2),
         ),
     )
     box_b = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
             pos=(0.5, 0.0, 0.2),
         ),
@@ -811,11 +811,11 @@ def test_sensor_options_reuse(show_viewer, tol):
             show_viewer=show_viewer,
         )
         scene.add_entity(
-            morph=gs.morphs.Plane(),
+            gs.morphs.Plane(),
         )
         boxes = [
             scene.add_entity(
-                morph=gs.morphs.Box(
+                gs.morphs.Box(
                     size=(0.2, 0.2, 0.2),
                 ),
             )
