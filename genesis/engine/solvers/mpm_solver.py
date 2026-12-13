@@ -29,7 +29,7 @@ from genesis.engine.solvers.rigid.abd.misc import func_add_external_wrench
 from genesis.engine.solvers.rigid.data import GEOMS, GeomsInfo, GeomsState, LinksState, RigidData, RigidInfo
 from genesis.engine.state_change import StateChange, mutates
 from genesis.engine.states.solvers import SolverCheckpoint
-from genesis.grad.bridge import no_grad, register_custom_backward, reversed_with
+from genesis.grad.bridge import custom_backward, register_custom_backward
 from genesis.options.solvers import MPMOptions
 from genesis.options.surfaces import Surface
 from genesis.utils.cache import OwnedCache
@@ -544,14 +544,12 @@ Please decrease the simulation timestep or adjust the material parameters."""
 
     def substep_pre_coupling(self) -> None:
         if self._requires_grad:
-            kernel_reset_grid_and_grad(self.mpm_state)
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, compute_svd=False)
-            kernel_svd(self.mpm_state, self.mpm_info)
         else:
             # The sparse reset at the end of the previous substep leaves the grid zeroed for this one
             kernel_compute_F_tmp(self.mpm_state, self.mpm_info, self.mpm_config.is_svd_needed)
         rigid_solver = self._sim.rigid_solver
-        kernel_transfer_particles_to_grid(
+        transfer_args = (
             self.mpm_state,
             rigid_solver.dyn_state.geoms,
             self.mpm_info,
@@ -561,8 +559,27 @@ Please decrease the simulation timestep or adjust the material parameters."""
             self.mpm_config,
             rigid_solver.collider.collider_config,
             self._mpm_materials,
-            is_backward=False,
         )
+        # The factors of the decomposition are unique up to their signs and the order of repeated singular values, which
+        # the transfer to the grid reads alike, so both reverse together, with the reset of the grid the transfer fills
+        # (see '_transfer_particles_to_grid_grad')
+        with custom_backward(self._transfer_particles_to_grid_grad, *transfer_args):
+            if self._requires_grad:
+                kernel_reset_grid_and_grad(self.mpm_state)
+                kernel_svd(self.mpm_state, self.mpm_info)
+            kernel_transfer_particles_to_grid(*transfer_args, is_backward=False)
+
+    def _transfer_particles_to_grid_grad(self, *transfer_args) -> None:
+        """
+        Reverse the reset of the grid, the singular value decomposition and the transfer of the particles to the grid.
+
+        The variant of the transfer autodiff reverses scatters where the one the step runs may gather (see
+        kernel_transfer_particles_to_grid), and the decomposition is reversed in closed form, which autodiff cannot
+        derive. The reset overwrites the grid, whose adjoint the reversal consumes.
+        """
+        kernel_transfer_particles_to_grid.grad(*transfer_args, is_backward=True)
+        kernel_svd_grad(self.mpm_state, self.mpm_info)
+        kernel_reset_grid_and_grad(self.mpm_state)
 
     def substep_post_coupling(self) -> None:
         rigid_solver = self._sim.rigid_solver
@@ -924,8 +941,6 @@ def kernel_svd_grad(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V.grad[i_p, i_b] = qd.Matrix.zero(gs.qd_float, 3, 3)
 
 
-# The decomposition is reversed in closed form, which autodiff cannot derive
-@register_custom_backward(kernel_svd_grad)
 @qd.kernel(fastcache=True)
 def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
     """Compute the singular value decomposition of the advected deformation gradient of the active particles."""
@@ -937,7 +952,6 @@ def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
             mpm_state.particles.V[i_p, i_b] = V
 
 
-@reversed_with(is_backward=True)
 @qd.kernel
 def kernel_transfer_particles_to_grid(
     mpm_state: MPMState,
@@ -1524,7 +1538,6 @@ def kernel_copy_next_to_state(mpm_state: MPMState, errno: qd.Tensor):
             mpm_state.particles.Jp[i_p, i_b] = mpm_state.particles.Jp_next[i_p, i_b]
 
 
-@no_grad
 @qd.kernel(fastcache=True)
 def kernel_reset_grid_and_grad(mpm_state: MPMState):
     """Zero the grid of a substep, its adjoint included."""
