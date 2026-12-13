@@ -371,7 +371,10 @@ def func_build_islands_per_env(
         # dof-less tree trips on its island of -1. The guard skips that loop, which iterates over no dof anyway.
         if i_island >= 0:
             i_d_tree_start = rigid_info.trees_dof_start[i_t]
-            for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
+            for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
+                i_d = i_d_tree_start + i_d_
+                if qd.static(rigid_config.sparse_solve):
+                    i_d = rigid_info.dofs_postorder_idx[i_d]
                 i_d_next = constraint_state.island.dof_slices.next_idx[i_island, i_b]
                 constraint_state.island.dofs_idx[i_d_next, i_b] = i_d
                 constraint_state.island.dofs_slot_idx[i_d, i_b] = (
@@ -383,9 +386,12 @@ def func_build_islands_per_env(
                     constraint_state.island.inertia[i_island, i_b] + rigid_info.mass_mat[i_d, i_d, i_b]
                 )
     for i_island in range(n_islands):
-        constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start_per_island(
-            i_island, i_b, constraint_state
-        )
+        if qd.static(rigid_config.sparse_solve):
+            constraint_state.island.dof_range_start[i_island, i_b] = -1
+        else:
+            constraint_state.island.dof_range_start[i_island, i_b] = func_dof_range_start_per_island(
+                i_island, i_b, constraint_state
+            )
 
     # An island is hibernated unless one of its links is awake. The sleeping links of an awake island then wake, so an
     # island is solved whole or sleeps whole: a sleeper an awake dynamic link reaches, by a contact or an equality
@@ -766,9 +772,10 @@ def func_reorder_island_dofs_per_env(
 
     The build-time DOF order says nothing about which trees end up in contact, so a settled pile otherwise produces a
     near-dense skyline; ordering trees by contact adjacency shrinks the envelope the factor, rank-1 updates and
-    triangular solves sweep. Trees stay contiguous with their DOFs in original relative order, preserving the local
-    contiguity of the mass blocks. Every per-island consumer addresses nt_H through (dofs_idx, dofs_slot_idx) pairs with
-    island-local triangle orientation, so a non-monotonic dofs_idx only changes where blocks are stored.
+    triangular solves sweep. Trees stay contiguous with each tree's DOFs in leaves-to-root (post-order) sequence (see
+    dofs_postorder_idx in rigid/data.py), eliminating branches before their ancestors. Every per-island consumer
+    addresses nt_H through (dofs_idx, dofs_slot_idx) pairs with island-local triangle orientation, so a non-monotonic
+    dofs_idx only changes where blocks are stored.
     """
     n_trees = rigid_info.trees_root_idx.shape[0]
     n_islands = constraint_state.island.n_islands[i_b]
@@ -881,10 +888,10 @@ def func_reorder_island_dofs_per_env(
                         n_trees_ordered = n_trees_ordered + 1
                 n_trees_expanded = n_trees_expanded + 1
 
-        # Rebuild dofs_idx with trees in REVERSE Cuthill-McKee order, each tree's dofs in ascending order. The per-slot
-        # tree scan is O(n_trees_island * n_trees), dominated by the BFS neighbor sweep above (O(n_trees_island *
-        # n_contacts_island)), so it is not worth a per-slot tree buffer. The list leaves build order, so the sweeps
-        # read it.
+        # Rebuild dofs_idx with trees in REVERSE Cuthill-McKee order and each tree's dofs in leaves-to-root
+        # (post-order) sequence (see dofs_postorder_idx in rigid/data.py). The per-slot tree scan is O(n_trees_island *
+        # n_trees), dominated by the BFS neighbor sweep above (O(n_trees_island * n_contacts_island)), so it is not
+        # worth a per-slot tree buffer. The list leaves build order, so the sweeps read it.
         constraint_state.island.dof_range_start[i_island, i_b] = -1
         i_d_next = constraint_state.island.dof_slices.start[i_island, i_b]
         for i_t_ in range(n_trees_island):
@@ -895,7 +902,8 @@ def func_reorder_island_dofs_per_env(
                     and constraint_state.island.rcm_trees_slot_idx[i_t, i_b] == j_t_
                 ):
                     i_d_tree_start = rigid_info.trees_dof_start[i_t]
-                    for i_d in range(i_d_tree_start, i_d_tree_start + rigid_info.trees_n_dofs[i_t]):
+                    for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
+                        i_d = rigid_info.dofs_postorder_idx[i_d_tree_start + i_d_]
                         constraint_state.island.dofs_idx[i_d_next, i_b] = i_d
                         constraint_state.island.dofs_slot_idx[i_d, i_b] = (
                             i_d_next - constraint_state.island.dof_slices.start[i_island, i_b]

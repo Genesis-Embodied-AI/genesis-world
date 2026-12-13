@@ -172,16 +172,6 @@ class ConstraintSolver:
         self.max_constraint_rows_ = max(1, self.max_constraint_rows)
 
         solver, config = self._solver, rigid_solver.rigid_config
-        # A Jacobian row reaches the dofs of the kinematic chains of the two links it couples. Each pass of the walk
-        # moves every link one ancestor up, adding the dofs of the ancestor it passes to its chain.
-        links_n_dofs = np.array([link.n_dofs for link in solver.links], dtype=gs.np_int)
-        links_parent_idx = np.array([link.parent_idx for link in solver.links], dtype=gs.np_int)
-        links_chain_n_dofs = links_n_dofs.copy()
-        links_ancestor_idx = links_parent_idx
-        while (links_ancestor_idx >= 0).any():
-            has_ancestor = links_ancestor_idx >= 0
-            links_chain_n_dofs += np.where(has_ancestor, links_n_dofs[links_ancestor_idx], 0)
-            links_ancestor_idx = np.where(has_ancestor, links_parent_idx[links_ancestor_idx], -1)
         # One update slot per fused update of the per-island factor, one for the whole-env factor of a single island
         nt_vec_n_slots = config.hessian_rank_update_k if self.sparse_solve or not config.is_single_island else 1
         n_tile_classes = len(island_tile_caps(config.island_tile_cap_first, config.island_tile_cap_last))
@@ -201,7 +191,7 @@ class ConstraintSolver:
                 contacts=rigid_solver._options.max_contacts,
                 rows_per_contact=rows_per_contact,
                 nt_vec_slots=nt_vec_n_slots,
-                jac_dofs=min(solver.n_dofs_, max(2, 2 * links_chain_n_dofs.max(initial=0))),
+                jac_dofs=min(solver.n_dofs_, max(2, 2 * solver._links_chain_n_dofs.max(initial=0))),
                 noslip_lanes=32 if config.enable_cooperative_noslip else 1,
                 tile_classes=n_tile_classes,
                 above_cap_wave=above_cap_wave,
@@ -2315,8 +2305,9 @@ def func_compute_envelope_per_island(
     - constraint supports: a constraint couples all DOFs in its support, so its smallest local DOF bounds the others;
     - mass: the kinematic tree (mass_parent_mask) couples a DOF with its ancestors and same-link DOFs.
 
-    The island's DOFs are gathered in ascending global order (dofs_idx), so local order matches global order and the
-    envelope is a valid band. Computed once per step (structural) and reused across Newton iterations.
+    The island's dofs are gathered in island-local order (dofs_idx: post-order per tree on the CPU skyline path,
+    reordered across trees by reverse Cuthill-McKee for multi-tree islands), and the envelope is computed once per step
+    (structural) and reused across Newton iterations.
     """
     n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
     if qd.static(rigid_config.is_single_island):
@@ -2343,15 +2334,15 @@ def func_compute_envelope_per_island(
             if i_d_min_ < constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b]:
                 constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b] = i_d_min_
 
-    # Mass coupling: the smallest dof the mass matrix couples to each dof is a property of the kinematic tree
-    # (dofs_mass_envelope_start), and it lies in the same island, so its local position bounds the envelope directly.
+    # Mass coupling: the earliest dof the mass matrix couples to each dof in the active tree ordering is a property of
+    # the kinematic tree (dofs_mass_envelope_start), and it lies in the same island, so its local position bounds the
+    # envelope directly.
     for i_d_ in range(n_dofs):
         i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
         j_d = rigid_info.dofs_mass_envelope_start[i_d]
-        if j_d < i_d:
-            j_d_ = constraint_state.island.dofs_slot_idx[j_d, i_b]
-            if j_d_ < constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b]:
-                constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b] = j_d_
+        j_d_ = constraint_state.island.dofs_slot_idx[j_d, i_b]
+        if j_d_ < constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b]:
+            constraint_state.island.dofs_envelope_col_start[i_d_start + i_d_, i_b] = j_d_
 
     # Transpose the envelope into per-column heights: dofs_envelope_row_last holds the last row whose envelope reaches
     # column i_d_. The column-oriented sweeps (rank-1 update, direct factor, backward substitution) iterate the rows
@@ -2811,12 +2802,13 @@ def func_hessian_direct_per_island(
                         contrib = contrib * constraint_state.nt_jacobi[i_d2, i_b]
                     constraint_state.nt_H[i_b, i_d, j_d] = constraint_state.nt_H[i_b, i_d, j_d] + contrib
         i_row_ = i_row_ + n_rows_block
-    # H += M over the island's dofs, bounded by each dof's mass block (dofs_mass_block_start, mapped to local through
-    # dofs_slot_idx): the mass couples no dofs across blocks, and a block lies within the envelope.
+    # H += M over the island's dofs, bounded by each dof's mass envelope (dofs_mass_envelope_start, mapped to local
+    # through dofs_slot_idx): the mass couples no dofs across blocks, and in leaves-to-root (post-order) sequence on
+    # the CPU skyline path every slot in [j_d_start, i_d_] is a structural nonzero of M.
     for i_d_ in range(n_dofs):
         i_d = constraint_state.island.dofs_idx[i_d_start + i_d_, i_b]
-        i_d_block_start = rigid_info.dofs_mass_block_start[i_d]
-        j_d_start = constraint_state.island.dofs_slot_idx[i_d_block_start, i_b]
+        j_d_mass = rigid_info.dofs_mass_envelope_start[i_d]
+        j_d_start = constraint_state.island.dofs_slot_idx[j_d_mass, i_b]
         for j_d_ in range(j_d_start, i_d_ + 1):
             j_d = constraint_state.island.dofs_idx[i_d_start + j_d_, i_b]
             mass = rigid_info.mass_mat[i_d, j_d, i_b]
@@ -4509,27 +4501,51 @@ def func_hessian_and_cholesky_factor_incremental_per_env(
     elif qd.static(rigid_config.is_single_island):
         # The env's one island maintains its factor as the whole env, through the changed-row list, the dense block
         # taking a dof count the compiler knows. A shifted factor rebuilds from the unshifted Hessian once anything
-        # changes so stale diagonal damping cannot persist across iterations.
+        # changes so stale diagonal damping cannot persist across iterations. On CPU, a direct refactor also replaces
+        # the rank-1 sweeps once their O(n_rank1 * n_dofs^2) cost exceeds the O(n_dofs^3) factorization.
         func_build_changed_row_list_per_env(i_b, constraint_state)
-        is_degenerated = (
-            constraint_state.island.is_factor_shifted[0, i_b] != 0 and constraint_state.n_incr_changed[i_b] > 0
-        )
+        n_changed = constraint_state.n_incr_changed[i_b]
+        n_cone_passes = 0
+        n_rank1 = n_changed
         if qd.static(rigid_config.enable_elliptic_friction):
-            if constraint_state.island.is_factor_shifted[0, i_b] != 0:
-                is_degenerated = True
-        if not is_degenerated:
-            is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_per_env(
-                i_b, constraint_state, rigid_info, rigid_config
-            )
-        # The active-set update above maintains the per-row J^T D J of the flipped rows; the coupled middle-zone cone
-        # block varies with the residual each iteration, so it rides the same factor via its block update here. Only
-        # the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above).
-        if qd.static(rigid_config.enable_elliptic_friction):
-            if not is_degenerated:
-                if func_cone_rank_update_per_env(i_b, constraint_state, rigid_info, rigid_config):
+            CONE_DIM = qd.static(rigid_config.rows_per_contact)
+            nef = constraint_state.n_rows_equality[i_b] + constraint_state.n_rows_frictionloss[i_b]
+            n_cones = constraint_state.n_rows_cone[i_b] // CONE_DIM
+            for i_cone in range(n_cones):
+                if _func_cone_head_is_middle(nef + i_cone * CONE_DIM, i_b, nef, constraint_state, rigid_config):
+                    n_cone_passes = n_cone_passes + 1
+            n_rank1 = n_rank1 + 2 * CONE_DIM * n_cone_passes
+        if n_rank1 > 0:
+            n_dofs = constraint_state.nt_H.shape[1]
+            is_degenerated = constraint_state.island.is_factor_shifted[0, i_b] != 0
+            if qd.static(rigid_config.backend == gs.cpu):
+                # Without cone-free Hessian reuse, a direct refactor also reassembles J^T D J over the active rows
+                # (sum_active_tri), so compare n_rank1 * sum_span against 2 * sum_span_sq + sum_active_tri on the dense
+                # lower triangle (see func_factor_incremental_or_direct_per_island).
+                sum_active_tri = gs.qd_float(0.0)
+                for i_row in range(constraint_state.n_rows[i_b]):
+                    if constraint_state.is_active[i_row, i_b]:
+                        n_dofs_row = gs.qd_float(constraint_state.jac_n_dofs[i_row, i_b])
+                        sum_active_tri = sum_active_tri + 0.5 * n_dofs_row * (n_dofs_row + 1.0)
+                n_dofs_f = gs.qd_float(n_dofs)
+                sum_span = 0.5 * n_dofs_f * (n_dofs_f - 1.0)
+                sum_span_sq = n_dofs_f * (n_dofs_f - 1.0) * (2.0 * n_dofs_f - 1.0) / 6.0
+                if gs.qd_float(n_rank1) * sum_span > 2.0 * sum_span_sq + sum_active_tri:
                     is_degenerated = True
-        if is_degenerated:
-            func_hessian_and_cholesky_factor_direct_per_island(i_b, 0, constraint_state, rigid_info, rigid_config)
+            if not is_degenerated:
+                if n_changed > 0:
+                    is_degenerated = func_hessian_and_cholesky_factor_incremental_dense_per_env(
+                        i_b, constraint_state, rigid_info, rigid_config
+                    )
+            # The active-set update above maintains the per-row J^T D J of the flipped rows; the coupled middle-zone
+            # cone block varies with the residual each iteration, so it rides the same factor via its block update
+            # here. Only the CPU backend reaches this incremental path for elliptic (a GPU scalar factor rebuilt above).
+            if qd.static(rigid_config.enable_elliptic_friction):
+                if not is_degenerated and n_cone_passes > 0:
+                    if func_cone_rank_update_per_env(i_b, constraint_state, rigid_info, rigid_config):
+                        is_degenerated = True
+            if is_degenerated:
+                func_hessian_and_cholesky_factor_direct_per_island(i_b, 0, constraint_state, rigid_info, rigid_config)
     else:
         # Each island still iterating maintains its own factor by the fused rank-1 updates of its flipped rows over its
         # dof list, then of its middle-zone cone blocks, refactored directly where a downdate went indefinite or where
