@@ -407,7 +407,27 @@ def ridged_pads():
             for z in (0.0055, -0.0055):
                 ET.SubElement(pad, "geom", type="box", size=nub_size, pos=f"{x} {sign * 0.002} {z}")
         ET.SubElement(pad, "geom", type="box", size=plate_size, pos=f"0 {sign * 0.0055} 0")
-    return ET.tostring(mjcf, encoding="unicode")
+    return mjcf
+
+
+@pytest.fixture(scope="session")
+def rim_entry_rods():
+    """Two vertical-slide rods (a 60-deg rotated square box rod and a cylindrical rod) positioned 0.2 mm above
+    x=0.005 walls with 0.1226 mm lateral overhang."""
+    OVERHANG = 0.00375 * (np.cos(np.pi / 3) + np.sin(np.pi / 3)) - 0.005
+    ROD_RADIUS = 0.005 + OVERHANG
+    QUAT_60 = f"{np.cos(np.pi / 6):.16g} 0 0 {np.sin(np.pi / 6):.16g}"
+    mjcf = ET.Element("mujoco", model="rim_entry_rods")
+    ET.SubElement(mjcf, "compiler", angle="radian")
+    worldbody = ET.SubElement(mjcf, "worldbody")
+    for name, y_offset, geom_attrs, quat in (
+        ("box", 0.0, {"type": "box", "size": "0.00375 0.00375 0.08625"}, QUAT_60),
+        ("cyl", 0.025, {"type": "cylinder", "size": f"{ROD_RADIUS:.16g} 0.08625"}, "1 0 0 0"),
+    ):
+        rod = ET.SubElement(worldbody, "body", name=f"{name}_rod", pos=f"0 {y_offset} 0.23645", quat=quat)
+        ET.SubElement(rod, "joint", name=f"{name}_slide_z", type="slide", axis="0 0 1")
+        ET.SubElement(rod, "geom", name=f"{name}_rod_geom", density="500", friction="1 0.005 0.0001", **geom_attrs)
+    return mjcf
 
 
 @pytest.fixture

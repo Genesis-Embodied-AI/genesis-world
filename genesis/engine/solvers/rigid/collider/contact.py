@@ -166,13 +166,13 @@ def func_rotmatx(
 def func_collider_reset_per_env(i_b: int, collider_state: ColliderState):
     """Drop what the collision detection of env i_b carries over from the previous steps.
 
-    The cache of contact normals and penetrations warm-starts the next detection, which also runs as the first one.
+    The cache of contact normals and depth bounds warm-starts the next detection, which also runs as the first one.
     """
     collider_state.is_first_time[i_b] = True
 
     for i_pair in range(collider_state.contact_cache.normal.shape[0]):
         collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-        collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+        collider_state.contact_cache.depth_bound[i_pair, i_b] = 0.0
 
 
 @no_grad
@@ -194,7 +194,7 @@ def kernel_masked_collider_reset(
     envs_mask: qd.types.ndarray(),
     is_first_time: qd.Tensor,
     contact_cache_normal: qd.Tensor,
-    contact_cache_penetration: qd.Tensor,
+    contact_cache_depth_bound: qd.Tensor,
     rigid_config: qd.template(),
 ):
     # The contact cache is env-first (see Collider._init_collision_fields), so running i_b outer keeps the mask
@@ -205,7 +205,7 @@ def kernel_masked_collider_reset(
             if i_pair == 0:
                 is_first_time[i_b] = True
             contact_cache_normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-            contact_cache_penetration[i_pair, i_b] = 0.0
+            contact_cache_depth_bound[i_pair, i_b] = 0.0
 
 
 @qd.func

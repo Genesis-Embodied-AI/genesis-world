@@ -913,9 +913,9 @@ class Collider:
 
             pairs_mask = (slice(None), *envs_mask)
             normal = qd_to_torch(self.collider_state.contact_cache.normal, copy=False)
-            penetration = qd_to_torch(self.collider_state.contact_cache.penetration, copy=False)
+            depth_bound = qd_to_torch(self.collider_state.contact_cache.depth_bound, copy=False)
             assign_indexed_tensor(normal, pairs_mask, 0.0)
-            assign_indexed_tensor(penetration, pairs_mask, 0.0)
+            assign_indexed_tensor(depth_bound, pairs_mask, 0.0)
 
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
@@ -928,7 +928,7 @@ class Collider:
                 envs_idx,
                 self.collider_state.is_first_time,
                 self.collider_state.contact_cache.normal,
-                self.collider_state.contact_cache.penetration,
+                self.collider_state.contact_cache.depth_bound,
                 self._solver.rigid_config,
             )
             return

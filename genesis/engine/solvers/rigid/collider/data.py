@@ -108,14 +108,15 @@ class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):
 
 
 class ContactCache(Data, kind=DataKind.STATE, shape=(VALID_GEOM_PAIRS, ENVS), invalidated_by=(StateChange.GEOMETRY,)):
-    """The contact normal and penetration of each geom pair at the previous step, in each environment.
+    """The contact normal and certified depth bound of each geom pair from earlier steps, in each environment.
 
     It warm-starts the next detection, until a write of the configuration leaves it stale (see 'Collider.reset').
     """
 
     normal: qd.Tensor = field((float, 3))
-    # Penetration of each pair at the previous step, 0 out of contact, which gates the fallback from MPR to GJK
-    penetration: qd.Tensor = field(float)
+    # Lower bound on the overlap along every non-aligned frame axis when the contact normal was last verified, 0 out of
+    # contact, which gates the fallback from MPR to GJK
+    depth_bound: qd.Tensor = field(float)
 
 
 class NarrowphaseWorkQueue(Data, kind=DataKind.SCRATCH, shape=(BROAD_PAIRS * ENVS,)):

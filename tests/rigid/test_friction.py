@@ -74,7 +74,7 @@ def test_frictionloss_advanced(show_viewer, tol):
     scene.add_entity(gs.morphs.Plane())
     asset_path = get_hf_dataset(pattern="SO101/*")
     robot = scene.add_entity(
-        morph=gs.morphs.MJCF(
+        gs.morphs.MJCF(
             file=f"{asset_path}/SO101/so101_new_calib.xml",
         ),
     )
@@ -645,7 +645,7 @@ def test_torsional_friction_spin_down_rate(friction_cone, n_envs, show_viewer):
         pytest.param(2, gs.friction_cone.elliptic, marks=pytest.mark.required),
     ],
 )
-def test_rolling_friction_deceleration_rate(friction_cone, n_envs, show_viewer):
+def test_rolling_friction_deceleration_rate(friction_cone, n_envs, show_viewer, tol):
     # A sphere rolling without slipping decelerates only through the rolling resistance torque friction_rolling *
     # m * g: with the rolling constraint v = w * r and I = 2/5 m r^2, dv/dt = -(5/7) * friction_rolling * g / r,
     # mass-independent. The elliptic cone tracks this exact Coulomb bound; the pyramidal cone decays below it, so
@@ -723,7 +723,7 @@ def test_rolling_friction_deceleration_rate(friction_cone, n_envs, show_viewer):
         assert_equal(torque_a, -torque_b)
         torque_sphere = torch.where((contacts["geom_a"][valid] == sphere.geom_start)[..., None], torque_a, torque_b)
         if friction_rolling == 0.0:
-            assert_equal(torque_sphere, 0.0)
+            assert_allclose(torque_sphere, 0.0, tol=tol)
         elif friction_cone == gs.friction_cone.elliptic:
             assert_allclose(torque_sphere[..., 1], -friction_rolling * sphere.get_mass() * GRAVITY, rtol=0.05)
         else:

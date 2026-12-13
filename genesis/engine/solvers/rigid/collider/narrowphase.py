@@ -3212,6 +3212,7 @@ def func_prefer_gjk_refinement(
     i_b: int,
     i_wk: int,
     portal_status: int,
+    normal: qd.types.vector(3),
     penetration: float,
     pos_a: qd.types.vector(3),
     quat_a: qd.types.vector(4),
@@ -3227,70 +3228,86 @@ def func_prefer_gjk_refinement(
     rigid_config: qd.template(),
     collider_config: qd.template(),
 ):
-    """Whether GJK should refine the contact MPR resolved, on an unconverged portal or a cold non-minimal one.
+    """Whether Gilbert-Johnson-Keerthi (GJK) should refine the contact Minkowski portal refinement (MPR) resolved.
 
-    A depth MPR could not converge on always refines. A cold contact is also checked against the overlap of both geoms
-    along the frame axes of either: a depth exceeding it along one of them proves the portal non-minimal and refines. MPR
-    searches along the line joining the geom centers, which runs sideways between flat geoms stacked near their edges,
-    so a shallow depth may still come with a wrong normal. Every other contact keeps the portal of MPR, whose depth may
-    exceed the minimal one by a margin that leaves the dynamics plausible.
+    A depth MPR could not converge on always refines. Otherwise, the contact is checked against the overlap of both
+    geoms along the frame axes of either whenever it is cold or its depth outgrew the certified lateral overlap bound
+    cached at the last check: a depth exceeding the overlap along any frame axis proves the portal non-minimal and
+    refines. When the check passes, it certifies a new lower bound on the overlap along every non-aligned frame axis so
+    steady warm contacts skip support queries.
     """
-    cached_penetration = collider_state.contact_cache.penetration[i_pair, i_b]
+    depth_bound = gs.qd_float(0.0)
     is_gjk_preferred = portal_status == PORTAL_STATUS.UNCONVERGED
-    # The support queries are too costly for every contact, so only a cold one is checked
-    if not is_gjk_preferred and cached_penetration <= 0.0 and 0.0 < penetration:
-        EPS = rigid_info.EPS[None]
-        R_a = gu.qd_quat_to_R(quat_a, EPS)
-        R_b = gu.qd_quat_to_R(quat_b, EPS)
-        # Both senses of the frame axes of either geom, one per row
-        directions = qd.Matrix.zero(gs.qd_float, 12, 3)
-        for i_dir in qd.static(range(12)):
-            for i in qd.static(range(3)):
-                if qd.static(i_dir < 6):
-                    directions[i_dir, i] = R_a[i, i_dir // 2]
-                else:
-                    directions[i_dir, i] = R_b[i, i_dir // 2 - 3]
-                if qd.static(i_dir % 2 == 1):
-                    directions[i_dir, i] = -directions[i_dir, i]
+    if not is_gjk_preferred and 0.0 < penetration:
+        depth_bound = collider_state.contact_cache.depth_bound[i_pair, i_b]
         # The MPR convergence tolerance absorbs the depth error of a portal that is the minimal one
         depth_max = penetration - mpr_info.CCD_TOLERANCE[None] * geom_pair_scale
-        # Any known point of the Minkowski difference bounds from below its depth along every direction, so a direction
-        # is only queried while no known point rules it out. The portal vertices come first when MPR built a portal,
-        # its degenerate paths leaving them unwritten, then every support found.
-        depths_lower = qd.Vector([-1e20] * 12, dt=gs.qd_float)
-        is_portal_non_minimal = False
-        for i_point in range(15):
-            has_point = False
-            point = qd.Vector.zero(gs.qd_float, 3)
-            if i_point < 3:
-                if portal_status != PORTAL_STATUS.NONE:
-                    point = mpr_state.simplex_support.v[i_point, i_wk]
+        # Support queries are too costly on every warm step, so only re-check when cold or when the depth outgrew the
+        # certified lateral bound
+        if depth_bound <= 0.0 or depth_max > depth_bound:
+            EPS = rigid_info.EPS[None]
+            R_a = gu.qd_quat_to_R(quat_a, EPS)
+            R_b = gu.qd_quat_to_R(quat_b, EPS)
+            # Both senses of the frame axes of either geom, one per row
+            directions = qd.Matrix.zero(gs.qd_float, 12, 3)
+            for i_dir in qd.static(range(12)):
+                for i in qd.static(range(3)):
+                    if qd.static(i_dir < 6):
+                        directions[i_dir, i] = R_a[i, i_dir // 2]
+                    else:
+                        directions[i_dir, i] = R_b[i, i_dir // 2 - 3]
+                    if qd.static(i_dir % 2 == 1):
+                        directions[i_dir, i] = -directions[i_dir, i]
+            # Any known point of the Minkowski difference bounds from below its depth along every direction, so a
+            # direction is only queried while no known point rules it out. The center difference and portal vertices
+            # come first when MPR built a portal, its degenerate paths leaving the vertices unwritten, then every
+            # support found.
+            depths_lower = qd.Vector([-1e20] * 12, dt=gs.qd_float)
+            is_portal_non_minimal = False
+            for i_point in range(16):
+                has_point = False
+                point = qd.Vector.zero(gs.qd_float, 3)
+                if i_point == 0:
+                    point = (pos_a + R_a @ dyn_info.geoms.center[i_ga]) - (pos_b + R_b @ dyn_info.geoms.center[i_gb])
                     has_point = True
-            elif not is_portal_non_minimal:
-                i_dir = i_point - 3
-                direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
-                if depths_lower[i_dir] < depth_max:
-                    point, _, _ = mpr.func_compute_support(
-                        i_ga,
-                        i_gb,
-                        i_b,
-                        direction,
-                        pos_a,
-                        quat_a,
-                        pos_b,
-                        quat_b,
-                        collider_state,
-                        dyn_info,
-                        support_field_info,
-                        rigid_config,
-                        collider_config,
-                    )
-                    is_portal_non_minimal = direction.dot(point) < depth_max
-                    has_point = True
-            if has_point:
-                depths_lower = qd.max(depths_lower, directions @ point)
-        is_gjk_preferred = is_portal_non_minimal
-    return is_gjk_preferred and 0.0 < penetration
+                elif i_point < 4:
+                    if portal_status != PORTAL_STATUS.NONE:
+                        point = mpr_state.simplex_support.v[i_point - 1, i_wk]
+                        has_point = True
+                elif not is_portal_non_minimal:
+                    i_dir = i_point - 4
+                    direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
+                    if depths_lower[i_dir] < depth_max:
+                        point, _, _ = mpr.func_compute_support(
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            direction,
+                            pos_a,
+                            quat_a,
+                            pos_b,
+                            quat_b,
+                            collider_state,
+                            dyn_info,
+                            support_field_info,
+                            rigid_config,
+                            collider_config,
+                        )
+                        is_portal_non_minimal = direction.dot(point) < depth_max
+                        has_point = True
+                if has_point:
+                    depths_lower = qd.max(depths_lower, directions @ point)
+            is_gjk_preferred = is_portal_non_minimal
+            if not is_portal_non_minimal:
+                # Certify the smallest lower bound along any frame axis not aligned with the outward portal direction
+                # (-normal): while future depth stays within this bound, none of those axes can become shallower.
+                depth_bound_new = gs.qd_float(1e20)
+                for i_dir in qd.static(range(12)):
+                    direction = qd.Vector([directions[i_dir, 0], directions[i_dir, 1], directions[i_dir, 2]])
+                    if direction.dot(-normal) < 0.95:
+                        depth_bound_new = qd.min(depth_bound_new, depths_lower[i_dir])
+                depth_bound = depth_bound_new
+    return is_gjk_preferred and 0.0 < penetration, depth_bound
 
 
 @qd.func
@@ -4060,6 +4077,7 @@ def func_convex_convex_contact(
             )
             # Whether GJK ran, which the analytic detections and the plane bypass whatever the algorithm prefers
             is_gjk_used = False
+            depth_bound = gs.qd_float(0.0)
 
             # Apply perturbations to thread-local state, starting from the unperturbed state
             if is_multi_contact and is_col_0:
@@ -4152,28 +4170,34 @@ def func_convex_convex_contact(
 
                         if qd.static(collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR):
                             if is_col:
-                                is_gjk_preferred = func_prefer_gjk_refinement(
-                                    i_ga,
-                                    i_gb,
-                                    i_pair,
-                                    i_b,
-                                    i_b,
-                                    mpr_state.portal_status[i_b],
-                                    penetration,
-                                    pos_a,
-                                    quat_a,
-                                    pos_b,
-                                    quat_b,
-                                    geom_pair_scale,
-                                    collider_state,
-                                    mpr_state,
-                                    dyn_info,
-                                    rigid_info,
-                                    mpr_info,
-                                    support_field_info,
-                                    rigid_config,
-                                    collider_config,
-                                )
+                                if i_det == 0:
+                                    is_gjk_preferred, depth_bound = func_prefer_gjk_refinement(
+                                        i_ga,
+                                        i_gb,
+                                        i_pair,
+                                        i_b,
+                                        i_b,
+                                        mpr_state.portal_status[i_b],
+                                        normal,
+                                        penetration,
+                                        pos_a,
+                                        quat_a,
+                                        pos_b,
+                                        quat_b,
+                                        geom_pair_scale,
+                                        collider_state,
+                                        mpr_state,
+                                        dyn_info,
+                                        rigid_info,
+                                        mpr_info,
+                                        support_field_info,
+                                        rigid_config,
+                                        collider_config,
+                                    )
+                                else:
+                                    is_gjk_preferred = (
+                                        mpr_state.portal_status[i_b] == PORTAL_STATUS.UNCONVERGED and 0.0 < penetration
+                                    )
 
                     ### GJK, MJ_GJK
                     # TODO: Add support of smooth refinement to differentiable contact.
@@ -4368,12 +4392,14 @@ def func_convex_convex_contact(
 
                     if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
                         collider_state.contact_cache.normal[i_pair, i_b] = normal
-                        collider_state.contact_cache.penetration[i_pair, i_b] = penetration
+                        collider_state.contact_cache.depth_bound[i_pair, i_b] = (
+                            depth_bound if (not is_gjk_used and penetration > 0.0) else penetration
+                        )
                 else:
-                    # Clear the cached normal AND penetration when not in contact, so a later re-contact is treated as
-                    # cold (warm-start penetration 0) instead of reading a stale penetration across the gap.
+                    # Clear the cached normal AND depth bound when not in contact, so a later re-contact is treated as
+                    # cold (warm-start bound 0) instead of reading a stale bound across the gap.
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                    collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+                    collider_state.contact_cache.depth_bound[i_pair, i_b] = 0.0
             elif is_multi_contact and is_col:
                 # For perturbed iterations (i_det > 0), recompute the contact from the deepest contact points
                 # discovered by the perturbed detection, evaluated on the unperturbed geometries. This applies to all
@@ -4786,29 +4812,7 @@ def _func_multicontact_detect(
                         # When the refinement is called for it applies to this perturbed contact only, rather than
                         # upgrading the whole pair, which keeps the MPR-first model.
                         if not is_initial_detection and is_col and not is_gjk_requested:
-                            is_gjk_preferred = func_prefer_gjk_refinement(
-                                i_ga,
-                                i_gb,
-                                i_pair,
-                                i_b,
-                                i_wk,
-                                mpr_state.portal_status[i_wk],
-                                penetration,
-                                pos_a,
-                                quat_a,
-                                pos_b,
-                                quat_b,
-                                geom_pair_scale,
-                                collider_state,
-                                mpr_state,
-                                dyn_info,
-                                rigid_info,
-                                mpr_info,
-                                support_field_info,
-                                rigid_config,
-                                collider_config,
-                            )
-                            if is_gjk_preferred:
+                            if mpr_state.portal_status[i_wk] == PORTAL_STATUS.UNCONVERGED and 0.0 < penetration:
                                 is_gjk_requested = True
                                 is_detected = False
 
@@ -4870,11 +4874,11 @@ def _func_multicontact_detect(
                         slot_penetration = penetration
                     # The cache holds the refined depth, as on the monolithic path
                     collider_state.contact_cache.normal[i_pair, i_b] = normal
-                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
+                    collider_state.contact_cache.depth_bound[i_pair, i_b] = penetration
                     has_contact_0 = True
                 else:
                     collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                    collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+                    collider_state.contact_cache.depth_bound[i_pair, i_b] = 0.0
             elif is_col:
                 # The perturbed contact is refined inside func_recompute_perturbed_contact (after the perturbation is
                 # reverted, on the canonical pose); no pre-reversal refinement is needed here.
@@ -5501,6 +5505,7 @@ def func_narrowphase_contact_0(
 
             is_col = False
             penetration = gs.qd_float(0.0)
+            depth_bound = gs.qd_float(0.0)
             normal = qd.Vector.zero(gs.qd_float, 3)
             contact_pos = qd.Vector.zero(gs.qd_float, 3)
             is_gjk_preferred = (
@@ -5601,13 +5606,14 @@ def func_narrowphase_contact_0(
 
                         if qd.static(collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR):
                             if is_col:
-                                is_gjk_preferred = func_prefer_gjk_refinement(
+                                is_gjk_preferred, depth_bound = func_prefer_gjk_refinement(
                                     i_ga,
                                     i_gb,
                                     i_pair,
                                     i_b,
                                     i_wk,
                                     mpr_state.portal_status[i_wk],
+                                    normal,
                                     penetration,
                                     pos_a,
                                     quat_a,
@@ -5642,10 +5648,12 @@ def func_narrowphase_contact_0(
                     dyn_info,
                     rigid_config,
                 )
-                # The cache holds the refined depth, as on the monolithic path, which decides a cold contact from it
+                # The cache holds the certified lateral bound for MPR, or the refined depth otherwise
                 if qd.static(collider_config.ccd_algorithm in (CCD_ALGORITHM_CODE.MPR, CCD_ALGORITHM_CODE.GJK)):
                     collider_state.contact_cache.normal[i_pair, i_b] = normal
-                    collider_state.contact_cache.penetration[i_pair, i_b] = penetration
+                    collider_state.contact_cache.depth_bound[i_pair, i_b] = (
+                        depth_bound if (not is_gjk_preferred and penetration > 0.0) else penetration
+                    )
                 if is_multi_contact or is_gjk_preferred:
                     # Enqueue for the multicontact pass, which writes all contacts (including contact 0) contiguously
                     # via a single atomic reservation. The flag is_gjk_preferred selects GJK for contact 0. Under the
@@ -5674,7 +5682,7 @@ def func_narrowphase_contact_0(
                     )
             elif not is_col:
                 collider_state.contact_cache.normal[i_pair, i_b] = qd.Vector.zero(gs.qd_float, 3)
-                collider_state.contact_cache.penetration[i_pair, i_b] = 0.0
+                collider_state.contact_cache.depth_bound[i_pair, i_b] = 0.0
 
 
 @qd.func
