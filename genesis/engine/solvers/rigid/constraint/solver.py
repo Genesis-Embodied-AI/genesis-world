@@ -322,33 +322,18 @@ class ConstraintSolver:
         """Remove the constraint rows of the environments 'envs_idx' (None for all of them), their warm start aside."""
 
         if gs.use_zerocopy:
-            n_rows = qd_to_torch(self.constraint_state.n_rows, copy=False)
-            n_rows_equality = qd_to_torch(self.constraint_state.n_rows_equality, copy=False)
-            n_rows_frictionloss = qd_to_torch(self.constraint_state.n_rows_frictionloss, copy=False)
-            n_rows_cone = qd_to_torch(self.constraint_state.n_rows_cone, copy=False)
-            if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
-                n_rows.masked_fill_(envs_idx, 0)
-                n_rows_equality.masked_fill_(envs_idx, 0)
-                n_rows_frictionloss.masked_fill_(envs_idx, 0)
-                n_rows_cone.masked_fill_(envs_idx, 0)
-            elif isinstance(envs_idx, torch.Tensor):
-                n_rows.scatter_(0, envs_idx, 0)
-                n_rows_equality.scatter_(0, envs_idx, 0)
-                n_rows_frictionloss.scatter_(0, envs_idx, 0)
-                n_rows_cone.scatter_(0, envs_idx, 0)
-            else:
-                env_mask = indices_to_mask(envs_idx)
-                assign_indexed_tensor(n_rows, env_mask, 0)
-                assign_indexed_tensor(n_rows_equality, env_mask, 0)
-                assign_indexed_tensor(n_rows_frictionloss, env_mask, 0)
-                assign_indexed_tensor(n_rows_cone, env_mask, 0)
+            envs_mask = indices_to_mask(envs_idx)
+            cs = self.constraint_state
+            for array in (cs.n_rows, cs.n_rows_equality, cs.n_rows_frictionloss, cs.n_rows_cone):
+                view = qd_to_torch(array, transpose=True, copy=False)
+                assign_indexed_tensor(view, envs_mask, 0)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
             return
 
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._solver.sim.sanitize_envs_idx(envs_idx)
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+        if envs_idx.dtype == torch.bool:
             fn = kernel_masked_constraint_solver_clear
         else:
             fn = kernel_constraint_solver_clear
