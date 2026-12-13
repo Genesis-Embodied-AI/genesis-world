@@ -87,7 +87,7 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     # Support core of the convex geom of a plane-convex contact (box vertex, sphere center, nearest capsule endpoint),
     # in its local frame
     core_local: qd.Tensor = field((float, 3))
-    # Plane-convex contacts only: whether the detection returned a zero penetration (see
+    # Plane-convex contacts only: whether the detection clamped the penetration to zero (see
     # func_differentiable_plane_contact)
     has_zero_penetration: qd.Tensor = field(bool)
     ref_idx: qd.Tensor = field(int)
@@ -97,6 +97,9 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     is_valid: qd.Tensor = field(int)
     # Penetration depth weighting the contact, the input the gradients flow to
     penetration_ref: qd.Tensor = field(float, grad=True)
+    # Plane-convex contacts only: whether the multi-contact search moved the contact towards contact 0 of its pair (see
+    # func_recompute_perturbed_contact), set by the narrow phase and cleared by func_fill_diff_contact_input_plane
+    is_moved_to_patch_edge: qd.Tensor = field(bool)
 
 
 class SortBuffer(Data, kind=DataKind.STATE, shape=(2 * LINKS, ENVS)):

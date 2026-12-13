@@ -2938,7 +2938,8 @@ def func_recompute_perturbed_contact(
     'is_gjk_used_0' says whether Gilbert-Johnson-Keerthi (GJK) rather than Minkowski portal refinement (MPR) detected
     contact 0, which sets the accuracy of its depth.
 
-    Returns the normal, the non-negative depth and the position.
+    Returns the normal, the non-negative depth and the position, then whether the contact moved towards contact 0 and
+    the point of the surface of geom B where its depth was measured, before any move.
     """
     EPS = rigid_info.EPS[None]
 
@@ -3198,10 +3199,12 @@ def func_recompute_perturbed_contact(
             depth_noise = qd.max(depth_noise, gjk_info.TOLERANCE[None])
     else:
         depth_noise = qd.max(depth_noise, mpr_info.CCD_TOLERANCE[None] * geom_pair_scale)
-    if has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise:
+    surface_b = contact_pos + 0.5 * depth * contact_normal
+    is_moved = has_depth_estimate and depth < 0.0 and penetration_0 - depth > depth_noise
+    if is_moved:
         contact_pos += depth / (depth - penetration_0) * (contact_pos_0 - contact_pos)
     depth = qd.max(depth, 0.0)
-    return contact_normal, depth, contact_pos
+    return contact_normal, depth, contact_pos, is_moved, surface_b
 
 
 @qd.func
@@ -4081,6 +4084,10 @@ def func_convex_convex_contact(
             is_col = False
             # Slot of the contact added by this detection, -1 if none
             i_c_added = -1
+            # Whether the contact of a perturbed detection moved towards contact 0, from the point 'surface_b' of geom B
+            # (see func_recompute_perturbed_contact)
+            is_moved = False
+            surface_b = qd.Vector.zero(gs.qd_float, 3)
             is_detection_run = (is_multi_contact and is_col_0 and has_target_corner) or (i_det == 0)
             is_analytic = False
             if is_detection_run:
@@ -4382,34 +4389,36 @@ def func_convex_convex_contact(
                 if qd.static(
                     collider_config.ccd_algorithm not in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)
                 ):
-                    normal_added, penetration_added, contact_pos_added = func_recompute_perturbed_contact(
-                        i_ga,
-                        i_gb,
-                        i_b,
-                        normal,
-                        penetration,
-                        contact_pos,
-                        normal_0,
-                        contact_pos_0,
-                        penetration_0,
-                        quat_rot,
-                        pos_a_unperturbed,
-                        quat_a_unperturbed,
-                        pos_b_unperturbed,
-                        quat_b_unperturbed,
-                        mpr_state,
-                        gjk_state,
-                        dyn_info,
-                        rigid_info,
-                        collider_info,
-                        mpr_info,
-                        gjk_info,
-                        rigid_config,
-                        geom_pair_scale,
-                        collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR,
-                        True,
-                        is_gjk_used,
-                        is_gjk_used_0,
+                    normal_added, penetration_added, contact_pos_added, is_moved, surface_b = (
+                        func_recompute_perturbed_contact(
+                            i_ga,
+                            i_gb,
+                            i_b,
+                            normal,
+                            penetration,
+                            contact_pos,
+                            normal_0,
+                            contact_pos_0,
+                            penetration_0,
+                            quat_rot,
+                            pos_a_unperturbed,
+                            quat_a_unperturbed,
+                            pos_b_unperturbed,
+                            quat_b_unperturbed,
+                            mpr_state,
+                            gjk_state,
+                            dyn_info,
+                            rigid_info,
+                            collider_info,
+                            mpr_info,
+                            gjk_info,
+                            rigid_config,
+                            geom_pair_scale,
+                            collider_config.ccd_algorithm == CCD_ALGORITHM_CODE.MPR,
+                            True,
+                            is_gjk_used,
+                            is_gjk_used_0,
+                        )
                     )
 
                 # For MuJoCo-compatible GJK, set penetration of perturbed contacts to equal the initial contact's
@@ -4470,6 +4479,17 @@ def func_convex_convex_contact(
                     collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
                     collider_state.diff_contact_input.detection_idx[i_c_added, i_b] = i_det
                     collider_state.diff_contact_input.is_valid[i_c_added, i_b] = 1
+                # A contact moved towards contact 0 slides along the edge of the patch as the poses change, so that its
+                # reconstruction starts from the point of geom B it moved from rather than from its own position (see
+                # func_fill_diff_contact_input_plane)
+                if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE and is_moved and i_c_added >= 0:
+                    normal_plane, radius = diff_gjk.func_plane_contact_frame(i_b, i_ga, i_gb, dyn_state, dyn_info)
+                    core_world = surface_b - radius * normal_plane
+                    collider_state.diff_contact_input.core_local[i_c_added, i_b] = gu.qd_inv_transform_by_trans_quat(
+                        core_world, pos_b_unperturbed, quat_b_unperturbed
+                    )
+                    collider_state.diff_contact_input.ref_idx[i_c_added, i_b] = i_c0
+                    collider_state.diff_contact_input.is_moved_to_patch_edge[i_c_added, i_b] = True
             if is_manifold_done:
                 break
 
@@ -4881,7 +4901,7 @@ def _func_multicontact_detect(
                 if qd.static(
                     collider_config.ccd_algorithm not in (CCD_ALGORITHM_CODE.MJ_MPR, CCD_ALGORITHM_CODE.MJ_GJK)
                 ):
-                    slot_normal, slot_penetration, slot_pos = func_recompute_perturbed_contact(
+                    slot_normal, slot_penetration, slot_pos, _is_moved, _surface_b = func_recompute_perturbed_contact(
                         i_ga,
                         i_gb,
                         i_wk,
@@ -5882,36 +5902,49 @@ def kernel_narrowphase_diff_convex_vs_convex(
                             )
                         )
                         geom_pair_scale = func_compute_geom_pair_scale(i_ga, i_gb, dyn_info, rigid_info)
-                        contact_normal, penetration, contact_pos = func_recompute_perturbed_contact(
-                            i_ga,
-                            i_gb,
-                            i_b,
-                            normal_perturbed,
-                            penetration_perturbed,
-                            contact_pos_perturbed,
-                            normal_0,
-                            contact_pos_0,
-                            penetration_0,
-                            quat_rot,
-                            pos_a,
-                            quat_a,
-                            pos_b,
-                            quat_b,
-                            mpr_state,
-                            gjk_state,
-                            dyn_info,
-                            rigid_info,
-                            collider_info,
-                            mpr_info,
-                            gjk_info,
-                            rigid_config,
-                            geom_pair_scale,
-                            allow_mpr=True,
-                            allow_gjk=False,
-                            is_gjk_used=False,
-                            is_gjk_used_0=False,
+                        contact_normal, penetration, contact_pos, _is_moved, _surface_b = (
+                            func_recompute_perturbed_contact(
+                                i_ga,
+                                i_gb,
+                                i_b,
+                                normal_perturbed,
+                                penetration_perturbed,
+                                contact_pos_perturbed,
+                                normal_0,
+                                contact_pos_0,
+                                penetration_0,
+                                quat_rot,
+                                pos_a,
+                                quat_a,
+                                pos_b,
+                                quat_b,
+                                mpr_state,
+                                gjk_state,
+                                dyn_info,
+                                rigid_info,
+                                collider_info,
+                                mpr_info,
+                                gjk_info,
+                                rigid_config,
+                                geom_pair_scale,
+                                allow_mpr=True,
+                                allow_gjk=False,
+                                is_gjk_used=False,
+                                is_gjk_used_0=False,
+                            )
                         )
                         weight = 1.0
+                    elif dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
+                        # The contact moves from the point of geom B where its depth is measured towards contact 0, to
+                        # where the depth interpolated between both vanishes, as func_recompute_perturbed_contact does.
+                        # Contact 0 is read back from the contact data that the reference loop above writes.
+                        contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_plane_contact(
+                            i_ga, i_gb, i_b, i_c, dyn_state, diff_contact_input, dyn_info
+                        )
+                        contact_pos_0 = collider_state.contact_data.pos[i_c0, i_b]
+                        penetration_0 = collider_state.contact_data.penetration[i_c0, i_b]
+                        contact_pos += penetration / (penetration - penetration_0) * (contact_pos_0 - contact_pos)
+                        penetration = 0.0
                     else:
                         penetration_ref = collider_state.diff_contact_input.penetration_ref[i_c0, i_b]
                         contact_pos, contact_normal, penetration, weight = diff_gjk.func_differentiable_contact(
@@ -5947,6 +5980,9 @@ def func_fill_diff_contact_input_plane(
     convex support point is recovered as v = contact_pos + 0.5 * penetration * normal, and its pose-independent "core"
     (box vertex / sphere center / capsule nearest endpoint) as v - radius * normal, stored in the convex geom's local
     frame. PLANE is the smallest GEOM_TYPE so it is always geom_a_idx after the canonical type-ordered swap.
+
+    A contact that the multi-contact search moved towards contact 0 keeps the core of the point of geom B it moved from
+    and contact 0 as its reference, both stored by func_convex_convex_contact.
     """
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_c, i_b in qd.ndrange(
@@ -5956,23 +5992,30 @@ def func_fill_diff_contact_input_plane(
             i_ga = collider_state.contact_data.geom_a_idx[i_c, i_b]
             i_gb = collider_state.contact_data.geom_b_idx[i_c, i_b]
             if dyn_info.geoms.type[i_ga] == gs.GEOM_TYPE.PLANE:
-                pos_b = dyn_state.geoms.pos[i_gb, i_b]
-                quat_b = dyn_state.geoms.quat[i_gb, i_b]
-
-                normal, radius = diff_gjk.func_plane_contact_frame(i_b, i_ga, i_gb, dyn_state, dyn_info)
-
                 penetration = collider_state.contact_data.penetration[i_c, i_b]
-                contact_pos = collider_state.contact_data.pos[i_c, i_b]
-                support_pos = contact_pos + 0.5 * penetration * normal
-                core_world = support_pos - radius * normal
-                core_local = gu.qd_transform_by_quat(core_world - pos_b, gu.qd_inv_quat(quat_b))
+                is_moved = collider_state.diff_contact_input.is_moved_to_patch_edge[i_c, i_b]
+                if not is_moved:
+                    pos_b = dyn_state.geoms.pos[i_gb, i_b]
+                    quat_b = dyn_state.geoms.quat[i_gb, i_b]
+
+                    normal, radius = diff_gjk.func_plane_contact_frame(i_b, i_ga, i_gb, dyn_state, dyn_info)
+
+                    contact_pos = collider_state.contact_data.pos[i_c, i_b]
+                    support_pos = contact_pos + 0.5 * penetration * normal
+                    core_world = support_pos - radius * normal
+                    core_local = gu.qd_transform_by_quat(core_world - pos_b, gu.qd_inv_quat(quat_b))
+
+                    collider_state.diff_contact_input.core_local[i_c, i_b] = core_local
+                    collider_state.diff_contact_input.ref_idx[i_c, i_b] = i_c
 
                 collider_state.diff_contact_input.geom_a_idx[i_c, i_b] = i_ga
                 collider_state.diff_contact_input.geom_b_idx[i_c, i_b] = i_gb
-                collider_state.diff_contact_input.core_local[i_c, i_b] = core_local
-                collider_state.diff_contact_input.has_zero_penetration[i_c, i_b] = penetration <= 0.0
-                collider_state.diff_contact_input.ref_idx[i_c, i_b] = i_c
+                # The depth of a moved contact vanishes by construction rather than by a clamp, and its reconstruction
+                # needs the depth at the point it moved from
+                collider_state.diff_contact_input.has_zero_penetration[i_c, i_b] = penetration <= 0.0 and not is_moved
                 collider_state.diff_contact_input.is_valid[i_c, i_b] = 1
+        # The narrow phase of the next detection sets the flags of its own moved contacts alone
+        collider_state.diff_contact_input.is_moved_to_patch_edge[i_c, i_b] = False
 
 
 @qd.func

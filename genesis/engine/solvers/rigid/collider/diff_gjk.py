@@ -888,9 +888,10 @@ def func_differentiable_plane_contact(
     both geom poses through the geoms state pos / quat. For a sphere, [core_local] is the local origin, so the
     orientation gradient is zero, matching the rotation-invariant forward contact.
 
-    A contact whose penetration the detection returned as zero keeps it, with zero derivative: the detection clamps the
-    penetration of a grazing contact, and slides a contact of the multi-contact search past the edge of the patch to
-    where its depth vanishes, so that its penetration stays zero as the poses move.
+    A contact whose penetration the detection clamped to zero keeps it, with zero derivative. A contact that the
+    multi-contact search moved past the edge of the patch to where its depth vanishes comes out at the point of geom B
+    it moved from, with the negative depth there, from which the caller moves it again (see
+    kernel_narrowphase_diff_convex_vs_convex).
     """
     pos_a = dyn_state.geoms.pos[i_ga, i_b]
     pos_b = dyn_state.geoms.pos[i_gb, i_b]
