@@ -55,13 +55,12 @@ from .contact import (
 from .data import ColliderConfig, ColliderInfo, ColliderState, DiffContactInput, GJKInfo, GJKScratch, GJKState
 from .mpr import MPRInfo, MPRScratch, MPRState
 from .narrowphase import (
-    func_fill_diff_contact_input_plane,
     func_narrowphase_any_vs_terrain,
+    func_narrowphase_contact_0,
     func_narrowphase_convex_specializations,
     func_narrowphase_convex_vs_convex,
-    func_narrowphase_nonconvex_vs_nonterrain,
-    func_narrowphase_contact_0,
     func_narrowphase_multicontact,
+    func_narrowphase_nonconvex_vs_nonterrain,
     kernel_narrowphase_diff_convex_vs_convex,
 )
 from .support_field import SupportFieldInfo
@@ -1408,8 +1407,6 @@ def func_detection(
             func_clamp_prune_contacts(
                 dyn_state, collider_state, rigid_info, collider_info, rigid_config, collider_config, errno
             )
-        if qd.static(rigid_config.requires_grad):
-            func_fill_diff_contact_input_plane(dyn_state, collider_state, dyn_info, rigid_config)
 
 
 @qd.kernel(graph=True, fastcache=True)

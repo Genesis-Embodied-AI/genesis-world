@@ -87,7 +87,7 @@ class DiffContactInput(Data, kind=DataKind.SCRATCH):
     # Support core of the convex geom of a plane-convex contact (box vertex, sphere center, nearest capsule endpoint),
     # in its local frame
     core_local: qd.Tensor = field((float, 3))
-    # Plane-convex contacts only: whether the detection returned a zero penetration (see
+    # Plane-convex contacts only: whether the detection clamped the penetration to zero (see
     # func_differentiable_plane_contact)
     has_zero_penetration: qd.Tensor = field(bool)
     ref_idx: qd.Tensor = field(int)
