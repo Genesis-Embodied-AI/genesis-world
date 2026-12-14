@@ -999,6 +999,23 @@ def test_changelog_warm_start_and_static_branches():
     item_log.add(item_data.vel, envs_idx=[1])
     assert item_log.is_fresh(item_data.derived, excluded=(item_data.pos,))
 
+    @qd.kernel
+    def kernel_refresh_derived(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.derived[i_b] = data.vel[i_b]
+
+    def refresh_derived(envs_mask=None):
+        kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, item_data)
+
+    # Registering a derived refresh after is_fresh was queried must invalidate cached checks so reads follow its sources.
+    item_log.commit()
+    assert item_log.is_fresh(item_data.derived)
+    item_log.register_refresh(refresh_derived)
+    item_log.commit()
+    item_log.add(item_data.vel, envs_idx=[0])
+    assert not item_log.is_fresh(item_data.derived)
+
     refreshed = []
 
     def refresh_item_warm_start(record):
@@ -1015,6 +1032,28 @@ def test_changelog_warm_start_and_static_branches():
     item_log.refresh_states()
     assert len(refreshed) == 1
     assert_equal(refreshed[0].envs, [False, True, False])
+
+    # A closure-based state refresh capturing its owner must not leak the owner through module-level caches.
+    class _DummyOwner:
+        def __init__(self):
+            self.data = _DummyData(sizes={ENVS: n_envs})
+            self.changelog = ChangeLog(n_envs)
+
+    def make_ephemeral_trackable():
+        owner = _DummyOwner()
+        owner.changelog.register_arrays(iter_data(owner, "data"))
+
+        def refresh_ws(envs_mask=None):
+            kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, owner.data)
+
+        owner.changelog.register_refresh(refresh_ws)
+        kernel_optional_write(env_0, owner.data, True)
+        _ = qd_to_torch(owner.data.warm_start)
+        return weakref.ref(owner)
+
+    owner_ref = make_ephemeral_trackable()
+    gc.collect()
+    assert owner_ref() is None
 
 
 def test_per_solver_gravity():
