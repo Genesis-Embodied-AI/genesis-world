@@ -39,7 +39,9 @@ class SpatialRTBatchRendererAdapter:
 
     Exports fixed rigid visual geometry into a shared SpatialRT scene capsule and streams live poses of movable rigid
     visual geometries into ``SplitSpaceSensor`` across parallel environments. Image-textured surfaces are shaded by
-    combining their mean texel color with ``image_color`` and the surface ``base_color_factor`` tint.
+    combining their mean texel color with ``image_color`` and the surface ``base_color_factor`` tint. Authored vertex
+    or face colors on untextured meshes are baked per triangle for fixed visual geometries and averaged into a uniform
+    color for movable visual geometries.
 
     Parameters
     ----------
@@ -129,7 +131,11 @@ class SpatialRTBatchRendererAdapter:
                     mesh_face_rgbs: np.ndarray | None = None
                     mesh_mean_rgb: tuple[float, float, float] | None = None
                     if raw_tex_spec is None:
-                        opacity_tex = vgeom.surface.opacity_texture
+                        opacity_tex = (
+                            vgeom.surface.opacity_texture
+                            if isinstance(vgeom.surface, (gs.surfaces.BSDF, gs.surfaces.Metal, gs.surfaces.Plastic))
+                            else None
+                        )
                         if isinstance(opacity_tex, gs.textures.ImageTexture):
                             op_tint = np.atleast_1d(opacity_tex.image_color)
                             has_op_alpha = (
