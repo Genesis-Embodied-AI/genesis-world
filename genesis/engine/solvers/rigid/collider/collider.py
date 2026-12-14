@@ -24,7 +24,7 @@ from genesis.engine.entities.rigid_entity.description import _balanced_variant_m
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind
+from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind, untracked_launches
 from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
@@ -1031,17 +1031,43 @@ class Collider:
         # Full reads cache per layout (except copy=True with is_padded, where gathering directly into fresh padded
         # buffers avoids caching and cloning full-capacity tensors). Partial reads gather only 'envs_idx' directly.
         use_cache = envs_idx is None and not (bool(copy) and is_padded)
+        n_contacts_sel = None
+        width = None
+        needs_metal_sync = False
         contacts_results = []
         for keys, cache in self._contacts_caches:
             results = cache.get(envs_idx_t if envs_idx is not None else None)
             if results is None:
                 contacts_results.append(None)
-            elif not use_cache:
-                contacts_results.append(self._get_contacts_fields(keys, envs_idx, envs_idx_t, *layout))
+            elif not use_cache or layout not in results:
+                if width is None:
+                    if is_padded:
+                        width = self.collider_state.contact_sort_idx.shape[0]
+                    elif len(envs_idx_t) == 0:
+                        width = 0
+                    else:
+                        with no_read_guard():
+                            n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
+                        n_contacts_sel = n_contacts_all if envs_idx is None else n_contacts_all[envs_idx_t]
+                        width = int(n_contacts_sel.max().item())
+                if n_contacts_sel is None and (
+                    (is_padded and keys is _CONTACT_POINT_KEYS)
+                    or (self._solver.n_envs > 0 and not as_tensor and not is_padded)
+                ):
+                    with no_read_guard():
+                        n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
+                    n_contacts_sel = n_contacts_all if envs_idx is None else n_contacts_all[envs_idx_t]
+                fields_data, launched = self._get_contacts_fields(
+                    keys, envs_idx, envs_idx_t, n_contacts_sel, width, *layout
+                )
+                needs_metal_sync = needs_metal_sync or launched
+                if use_cache:
+                    results[layout] = fields_data
+                contacts_results.append(fields_data)
             else:
-                if layout not in results:
-                    results[layout] = self._get_contacts_fields(keys, None, envs_idx_t, *layout)
                 contacts_results.append(results[layout])
+        if needs_metal_sync and gs.backend == gs.metal:
+            qd.sync()
         contact_points, contact_forces = contacts_results
         if contact_points is None:
             return None
@@ -1078,7 +1104,7 @@ class Collider:
             tensor = torch.empty((self._solver.n_envs_, self._solver.n_links_, 3), dtype=gs.tc_float, device=gs.device)
             if gs.backend == gs.metal:
                 torch.mps.synchronize()
-            with no_read_guard():
+            with untracked_launches():
                 kernel_get_links_net_contact_force(tensor, self.collider_state, self._solver.rigid_config)
             if gs.backend == gs.metal:
                 qd.sync()
@@ -1090,48 +1116,41 @@ class Collider:
         keys: tuple[str, ...],
         envs_idx,
         envs_idx_t: torch.Tensor,
+        n_contacts_sel: torch.Tensor | None,
+        width: int,
         as_tensor: bool,
         to_torch: bool,
         keep_batch_dim: bool,
         is_padded: bool,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], bool]:
         n_envs = self._solver.n_envs
         n_envs_sel = len(envs_idx_t)
-        with no_read_guard():
-            n_contacts_all = qd_to_torch(self.collider_state.n_contacts, copy=None)
-        n_contacts_sel = n_contacts_all if envs_idx is None else n_contacts_all[envs_idx_t]
-        if is_padded:
-            width = max(self.collider_info.max_raw_contacts[None], 1)
-        elif n_envs_sel == 0:
-            width = 0
-        else:
-            width = int(n_contacts_sel.max().item())
+        launched = n_envs_sel > 0 and width > 0
 
         if keys is _CONTACT_POINT_KEYS:
             iout = torch.full((4, n_envs_sel, width), -1, dtype=gs.tc_int, device=gs.device)
             penetration = torch.zeros((n_envs_sel, width), dtype=gs.tc_float, device=gs.device)
             vout = torch.zeros((2, n_envs_sel, width, 3), dtype=gs.tc_float, device=gs.device)
-            if n_envs_sel > 0 and width > 0:
+            if launched:
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
-                with no_read_guard():
+                with untracked_launches():
                     kernel_collider_get_contact_points(
                         envs_idx_t, iout, penetration, vout, self.collider_state, self._solver.rigid_config
                     )
-                if gs.backend == gs.metal:
-                    qd.sync()
             fields = (*iout.unbind(0), penetration, *vout.unbind(0))
         else:
             vout = torch.zeros((len(keys), n_envs_sel, width, 3), dtype=gs.tc_float, device=gs.device)
-            if n_envs_sel > 0 and width > 0:
+            if launched:
                 if gs.backend == gs.metal:
                     torch.mps.synchronize()
-                with no_read_guard():
+                with untracked_launches():
                     kernel_collider_get_contact_forces(envs_idx_t, vout, self.collider_state, self._solver.rigid_config)
-                if gs.backend == gs.metal:
-                    qd.sync()
             fields = vout.unbind(0)
 
+        if launched and not to_torch and gs.backend == gs.metal:
+            qd.sync()
+            launched = False
         n_contacts_list = n_contacts_sel.tolist() if n_envs > 0 and not as_tensor and not is_padded else None
         contact_data = {}
         for key, data in zip(keys, fields):
@@ -1152,7 +1171,7 @@ class Collider:
             n_contacts_out = n_contacts_sel.clone() if envs_idx is None else n_contacts_sel
             contact_data["n_contacts"] = n_contacts_out if to_torch else tensor_to_array(n_contacts_out)
 
-        return contact_data
+        return contact_data, launched
 
     def backward(self, dL_dposition, dL_dnormal, dL_dpenetration):
         kernel_set_upstream_grad(dL_dposition, dL_dnormal, dL_dpenetration, self.collider_state)

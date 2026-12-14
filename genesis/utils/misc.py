@@ -1332,7 +1332,7 @@ def qd_from_torch(value: qd.Tensor | qd.Field | qd.Ndarray, tensor: torch.Tensor
     """
     if isinstance(value, qd.Tensor):
         value = value._unwrap()
-    if gs.use_zerocopy.is_supported:
+    if gs.use_zerocopy.is_supported and (isinstance(value, qd.Ndarray) or bool(value.shape)):
         view = qd_to_torch(value, copy=False)
         # A host tensor goes to the device by chunks, as a single copy holds a staging buffer as large as the tensor,
         # which a unified-memory GPU counts as device memory
