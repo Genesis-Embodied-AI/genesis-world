@@ -211,8 +211,6 @@ class SpatialRTBatchRendererAdapter:
                     )
 
                     rgba_spec = vgeom.surface.get_rgba(batch=True)
-                    if isinstance(rgba_spec, gs.textures.DynamicTexture):
-                        gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                     geom_textures = (
                         rgba_spec.textures if isinstance(rgba_spec, gs.textures.BatchTexture) else (rgba_spec,)
                     )
@@ -226,31 +224,32 @@ class SpatialRTBatchRendererAdapter:
                                 geom_texture.image_array is not None and geom_texture.image_array[..., 3].min() < 255
                             )
                             has_tint_alpha = geom_texture.image_color[3] < 1.0 - gs.EPS
-                            if not is_forced_opaque and (has_tex_alpha or has_tint_alpha):
-                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            if raw_cand is None and mesh_mean_rgb is not None:
-                                geom_rgbs.append(mesh_mean_rgb)
-                            elif isinstance(raw_cand, gs.textures.ColorTexture):
-                                raw_c = raw_cand.color
-                                geom_rgbs.append(raw_c[:3] if len(raw_c) >= 3 else (raw_c[0],) * 3)
-                            else:
-                                tex_mean = (
-                                    geom_texture.image_array[:, :, :3].mean(axis=(0, 1)) / 255.0
-                                    if geom_texture.image_array is not None
-                                    else np.ones(shape=(3,))
-                                )
-                                shaded = tex_mean * np.array(object=geom_texture.image_color[:3])
-                                geom_rgbs.append(tuple(shaded.tolist()))
+                            has_entry_alpha = has_tex_alpha or has_tint_alpha
                         elif isinstance(geom_texture, gs.textures.ColorTexture):
-                            rgba = geom_texture.color
-                            if not is_forced_opaque and rgba[3] < 1.0 - gs.EPS:
-                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            if raw_cand is None and mesh_mean_rgb is not None:
-                                geom_rgbs.append(mesh_mean_rgb)
-                            else:
-                                geom_rgbs.append(rgba[:3])
+                            has_entry_alpha = geom_texture.color[3] < 1.0 - gs.EPS
                         else:
-                            geom_rgbs.append((0.75, 0.77, 0.80))
+                            has_entry_alpha = False
+                        if not is_forced_opaque and has_entry_alpha:
+                            gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+
+                        if raw_cand is None and mesh_mean_rgb is not None:
+                            entry_rgb = mesh_mean_rgb
+                        elif isinstance(raw_cand, gs.textures.ColorTexture):
+                            raw_c = raw_cand.color
+                            entry_rgb = raw_c[:3] if len(raw_c) >= 3 else (raw_c[0],) * 3
+                        elif isinstance(geom_texture, gs.textures.ImageTexture):
+                            tex_mean = (
+                                geom_texture.image_array[:, :, :3].mean(axis=(0, 1)) / 255.0
+                                if geom_texture.image_array is not None
+                                else np.ones(shape=(3,))
+                            )
+                            shaded = tex_mean * np.array(object=geom_texture.image_color[:3])
+                            entry_rgb = tuple(shaded.tolist())
+                        elif isinstance(geom_texture, gs.textures.ColorTexture):
+                            entry_rgb = geom_texture.color[:3]
+                        else:
+                            entry_rgb = (0.75, 0.77, 0.80)
+                        geom_rgbs.append(entry_rgb)
                     if len(geom_rgbs) > 1 and any(
                         not np.allclose(geom_rgbs[0], other_rgb, rtol=0.0, atol=gs.EPS) for other_rgb in geom_rgbs[1:]
                     ):
