@@ -13,6 +13,7 @@ except ImportError:
 
 import genesis as gs
 from genesis.options.surfaces import _resolve_albedo
+import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 if TYPE_CHECKING:
@@ -99,10 +100,10 @@ class SpatialRTBatchRendererAdapter:
         self._rigid_solver: "RigidSolver | None" = None
         self._dyn_vgeoms_idx: tuple[int, ...] = ()
 
-        static_verts_parts: list[np.ndarray] = []
         static_faces_parts: list[np.ndarray] = []
         static_colors_parts: list[np.ndarray] = []
         vert_offset = 0
+        fixed_vgeoms = []
         dyn_vgeoms = []
         seen_solver: "RigidSolver | None" = None
 
@@ -274,46 +275,66 @@ class SpatialRTBatchRendererAdapter:
                     rgb = (albedo_rgb[0] * factor[0], albedo_rgb[1] * factor[1], albedo_rgb[2] * factor[2])
 
                     if vgeom.is_fixed:
-                        if vgeom.solver.n_envs > 1:
-                            fixed_pos = vgeom.solver.get_vgeoms_pos(vgeom.idx, copy=None)
-                            fixed_quat = vgeom.solver.get_vgeoms_quat(vgeom.idx, copy=None)
-                            flipped_quat_mask = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True) < 0.0
-                            aligned_quat = torch.where(flipped_quat_mask, input=-fixed_quat, other=fixed_quat)
-                            ref_pos = fixed_pos[:1].expand_as(fixed_pos)
-                            ref_quat = fixed_quat[:1].expand_as(aligned_quat)
-                            is_same_pos = (
-                                torch.isfinite(fixed_pos).all().item()
-                                and torch.allclose(fixed_pos, ref_pos, rtol=0.0, atol=gs.EPS)
-                            )
-                            is_same_quat = (
-                                torch.isfinite(aligned_quat).all().item()
-                                and torch.allclose(aligned_quat, ref_quat, rtol=0.0, atol=gs.EPS)
-                            )
-                            if not (is_same_pos and is_same_quat):
-                                gs.raise_exception(
-                                    "SpatialRTBatchRendererAdapter shares one static scene capsule across "
-                                    "environments. Fixed visual geometry with per-environment pose "
-                                    "differences is unsupported."
-                                )
-                        envs_idx_0 = [0] if vgeom.solver.n_envs > 0 else None
-                        world_verts = tensor_to_array(vgeom.get_vverts(envs_idx=envs_idx_0))
-                        if not np.isfinite(world_verts).all():
-                            gs.raise_exception(
-                                "SpatialRTBatchRendererAdapter requires finite static visual geometry vertices."
-                            )
-                        if world_verts.ndim == 3:
-                            world_verts = world_verts[0]
-                        faces = vgeom.init_vfaces
-                        if len(world_verts) > 0 and len(faces) > 0:
-                            static_verts_parts.append(world_verts)
-                            static_faces_parts.append(faces + vert_offset)
-                            if mesh_face_rgbs is not None and len(mesh_face_rgbs) == len(faces):
-                                static_colors_parts.append(mesh_face_rgbs * factor)
-                            else:
-                                static_colors_parts.append(np.tile(rgb, reps=(len(faces), 1)))
-                            vert_offset += len(world_verts)
+                        fixed_vgeoms.append((vgeom, mesh_face_rgbs, factor, rgb))
                     else:
                         dyn_vgeoms.append((vgeom, rgb))
+
+        static_verts: np.ndarray | None = None
+        static_faces: np.ndarray | None = None
+        static_colors: np.ndarray | None = None
+        if fixed_vgeoms and seen_solver is not None:
+            fixed_indices = [vgeom.idx for vgeom, _, _, _ in fixed_vgeoms]
+            fixed_pos = seen_solver.get_vgeoms_pos(fixed_indices, copy=None)
+            fixed_quat = seen_solver.get_vgeoms_quat(fixed_indices, copy=None)
+            if seen_solver.n_envs > 1:
+                flipped_quat_mask = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True) < 0.0
+                aligned_quat = torch.where(flipped_quat_mask, input=-fixed_quat, other=fixed_quat)
+                ref_pos = fixed_pos[:1].expand_as(fixed_pos)
+                ref_quat = fixed_quat[:1].expand_as(aligned_quat)
+                is_same_pos = (
+                    torch.isfinite(fixed_pos).all().item()
+                    and torch.allclose(fixed_pos, ref_pos, rtol=0.0, atol=gs.EPS)
+                )
+                is_same_quat = (
+                    torch.isfinite(aligned_quat).all().item()
+                    and torch.allclose(aligned_quat, ref_quat, rtol=0.0, atol=gs.EPS)
+                )
+                if not (is_same_pos and is_same_quat):
+                    gs.raise_exception(
+                        "SpatialRTBatchRendererAdapter shares one static scene capsule across environments. "
+                        "Fixed visual geometry with per-environment pose differences is unsupported."
+                    )
+            pos_0 = fixed_pos[0] if seen_solver.n_envs > 0 else fixed_pos
+            quat_0 = fixed_quat[0] if seen_solver.n_envs > 0 else fixed_quat
+            init_verts_parts: list[np.ndarray] = []
+            vert_counts_list: list[int] = []
+            nonempty_slots: list[int] = []
+            for slot, (vgeom, mesh_face_rgbs, factor, rgb) in enumerate(fixed_vgeoms):
+                init_verts = vgeom.init_vverts
+                faces = vgeom.init_vfaces
+                if len(init_verts) == 0 or len(faces) == 0:
+                    continue
+                nonempty_slots.append(slot)
+                init_verts_parts.append(init_verts)
+                vert_counts_list.append(len(init_verts))
+                static_faces_parts.append(faces + vert_offset)
+                if mesh_face_rgbs is not None and len(mesh_face_rgbs) == len(faces):
+                    static_colors_parts.append(mesh_face_rgbs * factor)
+                else:
+                    static_colors_parts.append(np.tile(rgb, reps=(len(faces), 1)))
+                vert_offset += len(init_verts)
+            if nonempty_slots:
+                init_verts_cat = np.concatenate(init_verts_parts)
+                init_verts_t = torch.as_tensor(init_verts_cat, dtype=gs.tc_float, device=pos_0.device)
+                vert_counts = torch.tensor(vert_counts_list, device=pos_0.device)
+                verts_pos = pos_0[nonempty_slots].repeat_interleave(vert_counts, dim=0)
+                verts_quat = quat_0[nonempty_slots].repeat_interleave(vert_counts, dim=0)
+                world_verts_t = gu.transform_by_trans_quat(init_verts_t, verts_pos, verts_quat)
+                if not torch.isfinite(world_verts_t).all().item():
+                    gs.raise_exception("SpatialRTBatchRendererAdapter requires finite static visual geometry vertices.")
+                static_verts = tensor_to_array(world_verts_t)
+                static_faces = np.concatenate(static_faces_parts)
+                static_colors = np.concatenate(static_colors_parts)
 
         dyn_registry = None
         if dyn_vgeoms:
@@ -328,10 +349,7 @@ class SpatialRTBatchRendererAdapter:
         if capsule_path is None:
             self._tmp_dir = tempfile.TemporaryDirectory()
             auto_cap = pathlib.Path(self._tmp_dir.name) / "genesis_spatialrt_capsule.npz"
-            if static_verts_parts:
-                static_verts = np.concatenate(static_verts_parts)
-                static_faces = np.concatenate(static_faces_parts)
-                static_colors = np.concatenate(static_colors_parts)
+            if static_verts is not None and static_faces is not None and static_colors is not None:
                 if probe_positions is None:
                     bounds_min = static_verts.min(axis=0)
                     bounds_max = static_verts.max(axis=0)
@@ -395,8 +413,11 @@ class SpatialRTBatchRendererAdapter:
             ``+X``-forward, ``+Y``-left, ``+Z``-up camera frame. Convert an orientation ``quat_gl`` from Genesis's
             ``-Z``-forward, ``+Y``-up optical frame (such as ``Camera.get_quat()`` or
             ``gu.T_to_quat(gu.pos_lookat_up_to_T(pos, lookat, up))``) via
-            ``gu.transform_quat_by_quat(q_gl_to_srt, quat_gl)`` with ``q_gl_to_srt = (0.5, -0.5, 0.5, 0.5)`` (from
-            ``gu.xyz_to_quat(np.array([-0.5 * np.pi, 0.0, 0.5 * np.pi]))``).
+            ``gu.transform_quat_by_quat(q_gl_to_srt, quat_gl)``: build ``q_gl_to_srt`` from
+            ``euler = torch.tensor([-0.5 * torch.pi, 0.0, 0.5 * torch.pi], device=quat_gl.device)`` with
+            ``q_gl_to_srt = gu.xyz_to_quat(euler)`` for Torch tensors, or from
+            ``euler = np.array([-0.5 * np.pi, 0.0, 0.5 * np.pi])`` with
+            ``q_gl_to_srt = np.broadcast_to(gu.xyz_to_quat(euler), quat_gl.shape)`` for NumPy arrays.
         depth : bool, optional
             Whether to return the metric depth channel alongside color. Defaults to ``True``.
 
