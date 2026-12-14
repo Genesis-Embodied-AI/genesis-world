@@ -68,11 +68,14 @@ def test_surface_shortcut_resolution(tmp_path):
     assert override.default_roughness == 0.5
 
     # Polymorphic opacity on DiffuseSurface: float multiplies static RGBA alpha (glTF baseColorFactor.a), 'opaque'
-    # discards alpha even on forced updates, and 'transparent' sets opacity_mode while leaving DynamicTexture unset.
+    # discards alpha even on forced updates, and opacity_mode resolves statically unless DynamicTexture has opacity=1.
+    assert rough.opacity_mode is gs.OPACITY_MODE.OPAQUE
+    assert glass.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     rgba = np.full((2, 2, 4), (200, 100, 50, 128), dtype=np.uint8)
     rgba[0, 0, 3] = 200
     scaled = gs.surfaces.Default(opacity=0.5, diffuse_texture=ImageTexture(image_array=rgba.copy()))
     scaled_rgba = scaled.get_rgba()
+    assert scaled.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     assert_allclose(scaled_rgba.image_array[..., 3] * scaled_rgba.image_color[3], rgba[..., 3] * 0.5, tol=gs.EPS)
     scaled_color = gs.surfaces.Default(color=(1.0, 0.0, 0.0, 0.8), opacity=0.5)
     assert_allclose(scaled_color.opacity_texture.color, (0.4,), tol=gs.EPS)
@@ -85,6 +88,11 @@ def test_surface_shortcut_resolution(tmp_path):
     opaque.update_texture(opacity_texture=ColorTexture(color=(0.2,)), force=True)
     assert_allclose(opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
 
+    assert gs.surfaces.Default(diffuse_texture=DynamicTexture(resolution=(2, 2))).opacity_mode is None
+    assert (
+        gs.surfaces.Default(opacity=0.5, diffuse_texture=DynamicTexture(resolution=(2, 2))).opacity_mode
+        is gs.OPACITY_MODE.TRANSPARENT
+    )
     dyn_trans = gs.surfaces.Default(
         opacity=gs.OPACITY_MODE.TRANSPARENT, diffuse_texture=DynamicTexture(resolution=(2, 2))
     )
@@ -92,7 +100,10 @@ def test_surface_shortcut_resolution(tmp_path):
     assert dyn_trans.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     assert dyn_trans.opacity_texture is None
 
-    mesh = Mesh.from_trimesh(trimesh.creation.box(), surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0), opacity=0.5))
+    mesh = Mesh.from_trimesh(trimesh.creation.box(), surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0)))
+    assert mesh.surface.opacity_mode is gs.OPACITY_MODE.OPAQUE
+    mesh.set_color((1.0, 0.0, 0.0, 0.5))
+    assert mesh.surface.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     mesh.set_surface(gs.surfaces.Default(opacity="transparent"))
     assert mesh.surface.opacity_mode == "transparent"
     assert_allclose(mesh.surface.opacity_texture.color, (0.5,), tol=gs.EPS)

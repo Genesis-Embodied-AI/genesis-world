@@ -51,7 +51,7 @@ def _get_material_factors(surface: "gs.surfaces.Surface | None") -> _MaterialFac
     # A mesh drawn without a surface (a marker, a debug geometry) takes the factors of the default surface
     if surface is None:
         return _MaterialFactors()
-    opacity_mode = surface.opacity_mode if isinstance(surface, gs.surfaces.DiffuseSurface) else None
+    opacity_mode = surface.opacity_mode
     return _MaterialFactors(
         surface.metallic_factor,
         surface.roughness_factor,

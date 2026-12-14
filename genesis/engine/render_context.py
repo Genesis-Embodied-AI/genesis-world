@@ -922,7 +922,7 @@ class DynamicTextures:
                 # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
                 # multiplies the alpha of every variant and batched write, while OPACITY_MODE.OPAQUE discards it.
                 is_diffuse = is_base_color and isinstance(vmesh.surface, DiffuseSurface)
-                discard_alpha = is_diffuse and vmesh.surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+                discard_alpha = is_diffuse and vmesh.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
                 surface_opacity = None if (not is_diffuse or discard_alpha) else vmesh.surface.opacity_texture
                 if (
                     isinstance(surface_opacity, ColorTexture)

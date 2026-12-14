@@ -4,7 +4,7 @@ from typing import Annotated, Any, ClassVar, Literal, Self
 import numpy as np
 from PIL import Image
 
-from pydantic import Field, StrictBool, field_validator, model_validator
+from pydantic import Field, StrictBool, computed_field, field_validator, model_validator
 
 import genesis as gs
 from genesis.typing import FArrayType, FGridArrayType, StrEnumType, UnitInterval, ValidFloat
@@ -255,6 +255,12 @@ class Surface(Options):
         """
         return 0.0
 
+    @computed_field
+    @property
+    def opacity_mode(self) -> gs.OPACITY_MODE | None:
+        """Resolved opacity mode: OPAQUE, TRANSPARENT, or None when resolved dynamically (e.g. DynamicTexture)."""
+        return gs.OPACITY_MODE.OPAQUE
+
     def get_rgba(self, batch: bool = False) -> BatchTexture | Texture:
         return _make_rgba(_resolve_albedo(self.texture, self.emission), None, batch)
 
@@ -319,12 +325,8 @@ class DiffuseSurface(Surface):
         multiplying any alpha carried by `diffuse_texture` or `emissive_texture` (matching glTF ``baseColorFactor.a``).
         ``gs.OPACITY_MODE.OPAQUE`` (or ``"opaque"``) forces the opaque render path and discards alpha for the lifetime
         of the surface. ``gs.OPACITY_MODE.TRANSPARENT`` (or ``"transparent"``) forces the transparent render path
-        without modifying the texture's alpha channel. Defaults to 1.0 (preserves texture alpha and resolves opacity
-        mode automatically).
-    opacity_mode : gs.OPACITY_MODE | None, optional
-        Static opacity mode forcing the opaque or transparent render path for the lifetime of the surface, or None to
-        resolve automatically from the surface's alpha. Populated automatically when ``opacity`` is
-        ``gs.OPACITY_MODE.OPAQUE`` or ``gs.OPACITY_MODE.TRANSPARENT``. Defaults to None.
+        without modifying the texture's alpha channel. Defaults to 1.0 (preserves texture alpha and resolves
+        ``opacity_mode`` automatically).
     diffuse_texture : gs.textures.Texture | None, optional
         Diffuse (basic color) texture of the surface.
     opacity_texture : gs.textures.Texture | None, optional
@@ -343,7 +345,7 @@ class DiffuseSurface(Surface):
 
     opacity: UnitInterval | StrEnumType[gs.OPACITY_MODE] = Field(default=1.0, exclude=True, repr=False)
 
-    opacity_mode: StrEnumType[gs.OPACITY_MODE] | None = None
+    forced_opacity_mode: StrEnumType[gs.OPACITY_MODE] | None = Field(default=None, repr=False)
     diffuse_texture: Texture | None = None
     opacity_texture: Texture | None = None
     roughness_texture: Texture | None = None
@@ -364,9 +366,9 @@ class DiffuseSurface(Surface):
         if isinstance(value, str):
             if value in gs.OPACITY_MODE:
                 mode = gs.OPACITY_MODE(value)
-                if data.get("opacity_mode") is not None:
-                    gs.raise_exception("'opacity' and 'opacity_mode' cannot both be set.")
-                data["opacity_mode"] = mode
+                if data.get("forced_opacity_mode") is not None:
+                    gs.raise_exception("'opacity' and 'forced_opacity_mode' cannot both be set.")
+                data["forced_opacity_mode"] = mode
                 if mode == gs.OPACITY_MODE.OPAQUE:
                     if data.get("opacity_texture") is not None:
                         gs.raise_exception("'opacity' and 'opacity_texture' cannot both be set.")
@@ -379,13 +381,9 @@ class DiffuseSurface(Surface):
 
     @model_validator(mode="after")
     def _post_init(self) -> Self:
-        discard_alpha = self.opacity_mode == gs.OPACITY_MODE.OPAQUE
+        discard_alpha = self.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
         if discard_alpha:
-            if self.opacity_texture is not None and not (
-                isinstance(self.opacity_texture, ColorTexture)
-                and len(self.opacity_texture.color) == 1
-                and math.isclose(self.opacity_texture.color[0], 1.0)
-            ):
+            if _is_translucent_opacity(self.opacity_texture):
                 gs.raise_exception("An opaque surface cannot have a translucent 'opacity_texture'.")
             self.opacity_texture = ColorTexture(color=(1.0,))
         extracted = self._extract_opacity_from(
@@ -394,6 +392,22 @@ class DiffuseSurface(Surface):
         if extracted is not self.opacity_texture:
             self.opacity_texture = extracted
         return self
+
+    @computed_field
+    @property
+    def opacity_mode(self) -> gs.OPACITY_MODE | None:
+        if self.forced_opacity_mode is not None:
+            return self.forced_opacity_mode
+        if _is_translucent_opacity(self.opacity_texture):
+            return gs.OPACITY_MODE.TRANSPARENT
+        if isinstance(self.diffuse_texture, DynamicTexture) or (
+            isinstance(self.emissive_texture, DynamicTexture)
+            and (self.diffuse_texture is None or (gs.EPS is not None and isinstance(self.get_rgba(), DynamicTexture)))
+        ):
+            return None
+        if self.diffuse_texture is None and self.emissive_texture is None:
+            return None
+        return gs.OPACITY_MODE.OPAQUE
 
     @property
     def roughness_factor(self) -> float:
@@ -444,7 +458,7 @@ class DiffuseSurface(Surface):
         is_dynamic_color = isinstance(self.diffuse_texture, DynamicTexture) or (
             isinstance(self.emissive_texture, DynamicTexture) and isinstance(self.get_rgba(), DynamicTexture)
         )
-        if self.opacity_mode == gs.OPACITY_MODE.OPAQUE:
+        if self.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE:
             self.opacity_texture = ColorTexture(color=(1.0,))
         elif not is_dynamic_color:
             if not force and not has_diffuse and self.opacity_texture is not None and opacity_texture is not None:
@@ -483,6 +497,23 @@ class DiffuseSurface(Surface):
         if opacity is None:
             return extracted
         return multiply_opacity(opacity, extracted)
+
+
+def _is_translucent_opacity(texture: Texture | None) -> bool:
+    """Return True if a single-channel opacity texture has any alpha value strictly below 1.0 (255)."""
+    if texture is None:
+        return False
+    if isinstance(texture, BatchTexture):
+        return any(_is_translucent_opacity(tex) for tex in texture.textures)
+    if isinstance(texture, ColorTexture):
+        return texture.color[0] < 1.0 and not math.isclose(texture.color[0], 1.0)
+    if isinstance(texture, ImageTexture):
+        if texture.image_color[0] < 1.0 and not math.isclose(texture.image_color[0], 1.0):
+            return True
+        if texture.image_array is not None:
+            arr = texture.image_array[..., 0] if texture.image_array.ndim == 3 else texture.image_array
+            return bool(arr.min(axis=0).min() < 255)
+    return False
 
 
 def multiply_opacity(a: StaticTexture, b: StaticTexture) -> StaticTexture:
@@ -716,6 +747,11 @@ class Glass(Surface):
     def roughness_factor(self) -> float:
         return _get_texture_mean_value(self.roughness_texture, self.default_roughness)
 
+    @computed_field
+    @property
+    def opacity_mode(self) -> gs.OPACITY_MODE | None:
+        return gs.OPACITY_MODE.TRANSPARENT
+
     @property
     def transmission_factor(self) -> float:
         return 1.0
@@ -901,13 +937,22 @@ class BSDF(DiffuseSurface):
 
     @model_validator(mode="after")
     def _check_transmission(self) -> Self:
-        if self.opacity_mode == gs.OPACITY_MODE.OPAQUE and (self.specular_trans > 0.0 or self.diffuse_trans > 0.0):
+        if self.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE and (
+            self.specular_trans > 0.0 or self.diffuse_trans > 0.0
+        ):
             gs.raise_exception("A surface with nonzero transmission cannot be opaque.")
         return self
 
     @property
     def metallic_factor(self) -> float:
         return _get_texture_mean_value(self.metallic_texture, 0.0)
+
+    @computed_field
+    @property
+    def opacity_mode(self) -> gs.OPACITY_MODE | None:
+        if self.specular_trans > 0.0 or self.diffuse_trans > 0.0:
+            return gs.OPACITY_MODE.TRANSPARENT
+        return super().opacity_mode
 
     @property
     def transmission_factor(self) -> float:

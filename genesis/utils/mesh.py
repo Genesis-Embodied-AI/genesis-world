@@ -768,7 +768,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
             is_diffuse_base = map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
-            discard_alpha = is_diffuse_base and surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
+            discard_alpha = is_diffuse_base and surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
             opacity_scale = None if (not is_diffuse_base or discard_alpha) else surface.opacity_texture
             seed = texture_to_rgba(
                 first_variant,
@@ -851,7 +851,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
                     surface.base_color_factor,
                     surface.transmission_factor,
                     surface.ior,
-                    surface.opacity_mode if isinstance(surface, gs.surfaces.DiffuseSurface) else None,
+                    surface.opacity_mode,
                     get_hashkey(emission) if emissive_kwargs else None,
                     tuple((map_name, weakref.ref(map_texture)) for map_name, map_texture in maps_texture.items()),
                 ),
