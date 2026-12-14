@@ -258,17 +258,12 @@ class ImageTexture(StaticTexture, SerializationMixin):
 
     def check_dim(self, dim: int) -> "StaticTexture | None":
         if self.image_array is not None:
-            if dim == 3 and self.channel in (2, 4):
-                alpha_idx = self.channel - 1
+            split_idx = 1 if (dim == 3 and self.channel == 2) else (dim if self.channel > dim else None)
+            if split_idx is not None:
                 # Both parts are copied to contiguous memory once, so that hashing them never copies them again
-                res_array = np.ascontiguousarray(self.image_array[:, :, alpha_idx])
-                self.image_array = np.ascontiguousarray(self.image_array[:, :, :alpha_idx])
-                self.image_color, res_color = self.image_color[:alpha_idx], self.image_color[alpha_idx:]
-                return ImageTexture(image_array=res_array, image_color=res_color, encoding="linear").check_simplify()
-            if self.channel > dim:
-                res_array = np.ascontiguousarray(self.image_array[:, :, dim])
-                self.image_array = np.ascontiguousarray(self.image_array[:, :, :dim])
-                self.image_color, res_color = self.image_color[:dim], self.image_color[dim:]
+                res_array = np.ascontiguousarray(self.image_array[:, :, split_idx])
+                self.image_array = np.ascontiguousarray(self.image_array[:, :, :split_idx])
+                self.image_color, res_color = self.image_color[:split_idx], self.image_color[split_idx:]
                 return ImageTexture(image_array=res_array, image_color=res_color, encoding="linear").check_simplify()
         return None
 
