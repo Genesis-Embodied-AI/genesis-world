@@ -506,7 +506,6 @@ class ConstraintSolver:
             self._solver.rigid_info,
             self._solver.rigid_config,
         )
-        self._solver._has_dynamic_constraints = True
 
     def delete_dynamic_constraint(self, eq_type, link1_idx, link2_idx, envs_idx=None):
         envs_idx = torch.unique(self._solver.sim.sanitize_envs_idx(envs_idx))

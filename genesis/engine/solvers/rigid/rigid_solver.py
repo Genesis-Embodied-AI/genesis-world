@@ -320,7 +320,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._geoms: list[RigidGeom] = gs.List()
         self._equalities: list[RigidEquality] = gs.List()
-        self._has_dynamic_constraints = False
         self._n_verts = 0
         self._n_free_verts = 0
         self._n_fixed_verts = 0
@@ -331,6 +330,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.constraint_solver = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
+        # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
+        self._dynamic_constraints_tracker = None
 
         self.qpos: qd.Tensor | qd.Field | qd.Ndarray | None = None
 
@@ -575,6 +576,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 items_changes=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT),
             )
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
+        self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
+        self._dynamic_constraints_tracker.pull()
 
     def refresh_forward_kinematics(self, envs_idx: torch.Tensor | None) -> None:
         # The geoms are refreshed alongside the links, collision and ray casting reading the poses of the geoms
@@ -1849,11 +1852,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         super().set_state(state, envs_idx)
         is_full_reset = envs_idx is None
+        has_dynamic_constraints = self._dynamic_constraints_tracker.is_modified()
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
         # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
-        if gs.use_zerocopy and (self._has_dynamic_constraints or self._use_hibernation):
+        if gs.use_zerocopy and (has_dynamic_constraints or self._use_hibernation):
             envs_mask = indices_to_mask(envs_idx)
-            if self._has_dynamic_constraints:
+            if has_dynamic_constraints:
                 n_dynamic_constraints = qd_to_torch(
                     self.dyn_info.equalities.n_dynamic_constraints, transpose=True, copy=False
                 )
@@ -1878,7 +1882,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
-        if self._has_dynamic_constraints:
+        if has_dynamic_constraints:
             if gs.use_zerocopy:
                 # The launches of this call record their own writes alone, so a write through a view records itself,
                 # for the trackers of the model to see the reset (see 'ChangeLog.add')
@@ -1892,7 +1896,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 )
                 kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
             if is_full_reset:
-                self._has_dynamic_constraints = False
+                self._dynamic_constraints_tracker.pull()
         if self._use_hibernation and not gs.use_zerocopy:
             kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
             kernel_reset(
@@ -1926,9 +1930,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     @mutates
     def __setstate__(self, state: SolverCheckpoint) -> None:
         super().__setstate__(state)
-        self._has_dynamic_constraints = bool(
-            qd_to_numpy(self.dyn_info.equalities.n_dynamic_constraints, transpose=True).any()
-        )
         self._restart()
 
     # ------------------------------------------------------------------------------------
