@@ -257,10 +257,14 @@ class SpatialRTBatchRendererAdapter:
                         if vgeom.solver.n_envs > 1:
                             fixed_pos = vgeom.solver.get_vgeoms_pos(vgeom.idx, copy=None)
                             fixed_quat = vgeom.solver.get_vgeoms_quat(vgeom.idx, copy=None)
-                            quat_dot = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True)
-                            quat_signs = torch.where(quat_dot < 0.0, -1.0, 1.0)
+                            if not (torch.isfinite(fixed_pos).all() and torch.isfinite(fixed_quat).all()):
+                                gs.raise_exception(
+                                    "SpatialRTBatchRendererAdapter requires finite fixed visual geometry poses."
+                                )
+                            flipped_quat_mask = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True) < 0.0
+                            aligned_quat = torch.where(flipped_quat_mask, input=-fixed_quat, other=fixed_quat)
                             has_pos_diff = ((fixed_pos - fixed_pos[:1]).abs().max() > gs.EPS).item()
-                            has_quat_diff = ((fixed_quat * quat_signs - fixed_quat[:1]).abs().max() > gs.EPS).item()
+                            has_quat_diff = ((aligned_quat - fixed_quat[:1]).abs().max() > gs.EPS).item()
                             if has_pos_diff or has_quat_diff:
                                 gs.raise_exception(
                                     "SpatialRTBatchRendererAdapter shares one static scene capsule across "
@@ -269,6 +273,10 @@ class SpatialRTBatchRendererAdapter:
                                 )
                         envs_idx_0 = [0] if vgeom.solver.n_envs > 0 else None
                         world_verts = tensor_to_array(vgeom.get_vverts(envs_idx=envs_idx_0), dtype=np.float32)
+                        if not np.isfinite(world_verts).all():
+                            gs.raise_exception(
+                                "SpatialRTBatchRendererAdapter requires finite static visual geometry vertices."
+                            )
                         if world_verts.ndim == 3:
                             world_verts = world_verts[0]
                         faces = vgeom.init_vfaces
@@ -309,7 +317,7 @@ class SpatialRTBatchRendererAdapter:
                     ys = np.linspace(bounds_min[1], bounds_max[1], num=3, dtype=np.float32)
                     grid_x, grid_y = np.meshgrid(xs, ys, indexing="ij")
                     clearance_z = bounds_max[2] + DEFAULT_PROBE_CLEARANCE_Z
-                    probe_z = np.full((grid_x.size,), fill_value=clearance_z, dtype=np.float32)
+                    probe_z = np.full(shape=(grid_x.size,), fill_value=clearance_z, dtype=np.float32)
                     resolved_probes = np.stack((grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
                 else:
                     resolved_probes = np.asarray(probe_positions, dtype=np.float32)
