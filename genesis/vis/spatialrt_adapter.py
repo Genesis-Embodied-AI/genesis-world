@@ -34,6 +34,8 @@ class SpatialRTBatchRendererAdapter:
 
     Exports fixed rigid visual geometry into a shared SpatialRT scene capsule and streams live poses
     of movable rigid visual geometries into ``SplitSpaceSensor`` across parallel environments.
+    Image-textured surfaces (``gs.textures.ImageTexture``) are shaded uniformly using their mean
+    texel color tinted by ``image_color``.
 
     Parameters
     ----------
@@ -120,8 +122,8 @@ class SpatialRTBatchRendererAdapter:
                     if isinstance(geom_texture, gs.textures.DynamicTexture):
                         gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                     if isinstance(geom_texture, gs.textures.ImageTexture):
-                        base_rgb = np.broadcast_to(geom_texture.mean_color[:3], (3,))
-                        tint_rgb = np.broadcast_to(geom_texture.image_color[:3], (3,))
+                        base_rgb = np.broadcast_to(np.atleast_1d(geom_texture.mean_color)[:3], (3,))
+                        tint_rgb = np.broadcast_to(np.atleast_1d(geom_texture.image_color)[:3], (3,))
                         shaded = base_rgb * tint_rgb
                         rgb = (float(shaded[0]), float(shaded[1]), float(shaded[2]))
                     elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
