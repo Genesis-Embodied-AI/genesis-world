@@ -188,7 +188,6 @@ class KinematicSolver(Solver):
     def __init__(self, sim: "Simulator", options: "KinematicOptions", *, sim_options: SimOptions) -> None:
         super().__init__(sim, options)
 
-        self._enable_collision = False
         self._sim_options = sim_options
         # See 'is_differentiable' above
         self._requires_grad = False

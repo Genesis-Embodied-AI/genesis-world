@@ -718,7 +718,9 @@ class RigidData(Data):
             fixed_roots=solver.n_fixed_roots_,
             trees=solver.n_trees_,
             entities=solver.n_entities_,
-            link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1 if solver._requires_grad else 1,
+            link_bw_slots=max([link.n_joints for link in solver.links], default=0) + 1
+            if solver.rigid_config.requires_grad
+            else 1,
             entity_dofs=max_entity_dofs,
         )
         if not solver.rigid_config.batch_dofs_info:
@@ -772,11 +774,11 @@ class RigidData(Data):
                 tiled_mass=not (is_dynamic and config.enable_register_tiled_mass),
                 sparse_solve=not (is_dynamic and config.sparse_solve),
                 midpoint=not (is_dynamic and config.integrator != gs.integrator.Euler),
-                backward=not solver._requires_grad,
+                backward=not solver.rigid_config.requires_grad,
                 kinematics=max_entity_dofs == 0,
                 hibernation=not config.use_hibernation,
             ),
-            requires_grad=solver._requires_grad,
+            requires_grad=solver.rigid_config.requires_grad,
         )
         if is_external_wrench_exact:
             # Units from 2^-120 up to 2^104 N or N.m, 2^32 apart (see ExactSums)
