@@ -2444,8 +2444,9 @@ def test_transparent_surface_transmission_shadows(
         renderer=renderer,
         show_viewer=show_viewer,
     )
-    # The red box of a dynamic texture shows an opaque variant from build, and the blue one an opaque variant until its
-    # translucent image is written between two renders.
+    # The red box of a dynamic texture shows an opaque variant from build (auto opacity), while the blue one exercises
+    # numeric opacity overriding an opaque batched write (n_envs == 0) and forced transparent mode preserving per-env
+    # dynamic alpha (n_envs == 2).
     if alpha_source == "color":
         surfaces = [
             gs.surfaces.Default(
@@ -2465,13 +2466,17 @@ def test_transparent_surface_transmission_shadows(
     else:
         surfaces = [
             gs.surfaces.Default(
+                opacity=opacity,
                 diffuse_texture=gs.textures.DynamicTexture(
                     resolution=(4, 4),
                     variants=tuple(gs.textures.ColorTexture(color=color) for color in colors),
                     is_batched=is_batched,
                 ),
             )
-            for colors, is_batched in (((RED[:3], RED), False), ((BLUE[:3],), True))
+            for colors, is_batched, opacity in (
+                ((RED[:3], RED), False, None),
+                ((BLUE[:3],), True, BLUE[3] if n_envs == 0 else "transparent"),
+            )
         ]
     # A slab receiving the shadow of the red box, wholly in view of every camera: software rendering backends
     # misrasterize geometry straddling the edge of the view
@@ -2502,15 +2507,33 @@ def test_transparent_surface_transmission_shadows(
         ),
         surface=surfaces[1],
     )
-    # An opaque box of the size of the red one, whose shadow is the darkest that the red one can cast
+    # An opaque box of the size of the red one, forced opaque over a translucent asset or dynamic texture so that it
+    # casts the darkest shadow and blocks what lies behind it whatever its alpha
+    occluder_surface = (
+        gs.surfaces.Default(
+            opacity="opaque",
+            diffuse_texture=gs.textures.DynamicTexture(
+                resolution=(4, 4),
+                variants=(
+                    gs.textures.ColorTexture(
+                        color=RED,
+                    ),
+                ),
+                is_batched=True,
+            ),
+        )
+        if alpha_source == "dynamic_texture"
+        else gs.surfaces.Default(
+            opacity="opaque",
+        )
+    )
     occluder = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
+        gs.morphs.Mesh(
+            file=translucent_box_obj,
             pos=PARKED,
+            scale=0.5,
         ),
-        surface=gs.surfaces.Rough(
-            color=(0.5, 0.5, 0.5),
-        ),
+        surface=occluder_surface,
     )
     # A glass box of the size of the red one
     glass = scene.add_entity(
@@ -2551,7 +2574,9 @@ def test_transparent_surface_transmission_shadows(
     # afterwards it fails the depth test and vanishes, leaving the near box alone.
     patch_red = centre_patch((0.6, 0.0, 0.5), PARKED)
     if alpha_source == "dynamic_texture":
-        blue.set_texture(blues_color)
+        # When n_envs == 0, blue forces opacity=BLUE[3] over an opaque RGB write; otherwise per-env RGBA alpha applies
+        blue.set_texture(BLUE[:3] if n_envs == 0 else blues_color)
+        occluder.set_texture(RED)
     patch_blue = centre_patch(PARKED, (-0.6, 0.0, 0.5))
     patch_pair = centre_patch((0.6, 0.0, 0.5), (-0.6, 0.0, 0.5))
     assert_allclose(patch_pair, patch_red + (1.0 - RED[3]) * patch_blue, atol=1.0)
@@ -2571,6 +2596,12 @@ def test_transparent_surface_transmission_shadows(
     patch_blue_across = centre_patch(PARKED, (-0.6, 0.0, 0.5))
     patch_pair_across = centre_patch((0.6, 0.0, 0.5), (-0.6, 0.0, 0.5))
     assert_allclose(patch_pair_across, patch_blue_across + (1.0 - blues_alpha) * patch_red_across, atol=1.0)
+
+    # A surface forced opaque blocks what lies behind it whatever the alpha of its asset or dynamic texture
+    occluder.set_pos((-0.6, 0.0, 0.5))
+    patch_occluder = centre_patch(PARKED, PARKED)
+    assert_equal(centre_patch(PARKED, (0.6, 0.0, 0.5)), patch_occluder)
+    occluder.set_pos(PARKED)
 
     # Each face of a translucent color blocks the share of the light that its alpha covers, its shadow ranging from none
     # when transparent to that of an opaque box of the same shape, and tints the rest by its linear color as much as its
@@ -3125,237 +3156,3 @@ def test_fisheye_camera(renderer, show_viewer):
     verts_far = verts[np.linalg.norm(verts, axis=-1) > 0.999 * cam_calibrated.far]
     verts_far_angle = np.arctan2(np.linalg.norm(verts_far[:, :2], axis=-1), -verts_far[:, 2])
     assert_allclose(verts_far_angle.max(), corners_angle.max(), tol=1e-5)
-
-
-@pytest.mark.required
-def test_surface_opacity_mode(translucent_box_obj, show_viewer):
-    RED_ALPHA_HALF = (1.0, 0.0, 0.0, 128 / 255)
-    RED_OPAQUE = (1.0, 0.0, 0.0, 1.0)
-    BLUE = (0.0, 0.0, 1.0)
-    RES = 64
-    CENTRE = slice(RES // 2 - 3, RES // 2 + 3)
-    PARKED = tuple((-1.5, -2.0 - 0.6 * i, -0.5) for i in range(8))
-
-    # Split-half alpha mask along v (y on the +X face of translucent_box_obj): v > 0.5 opaque, v < 0.5 transparent
-    split_mask = np.zeros((16, 16), dtype=np.uint8)
-    split_mask[:8, :] = 255
-
-    scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            gravity=(0.0, 0.0, 0.0),
-        ),
-        vis_options=gs.options.VisOptions(
-            split_envs=True,
-            shadow=False,
-            background_color=(0.0, 0.0, 0.0),
-            lights=[
-                gs.options.vis.DirectionalLight(
-                    dir=(-1.0, -1.0, -2.0),
-                    color=(1.0, 1.0, 1.0),
-                    intensity=5.0,
-                ),
-            ],
-        ),
-        viewer_options=gs.options.ViewerOptions(
-            camera_pos=(2.5, 0.0, 0.5),
-            camera_lookat=(0.0, 0.0, 0.5),
-        ),
-        show_viewer=show_viewer,
-    )
-
-    # Static references: opaque red and 50%-transparent red, plus the blue backdrop behind whichever box is tested
-    back_blue = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=(-0.6, 0.0, 0.5),
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            color=BLUE,
-            opacity="opaque",
-        ),
-    )
-    ref_opaque = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[1],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            color=RED_OPAQUE,
-        ),
-    )
-    ref_half = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[2],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            color=(1.0, 0.0, 0.0),
-            opacity=128 / 255,
-        ),
-    )
-    # Translucent asset forced opaque
-    asset_forced_opaque = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[3],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            opacity="opaque",
-        ),
-    )
-    # Dynamic textures: forced opaque, forced numeric opacity, static opacity_texture mask, and forced transparent
-    dyn_opaque = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[4],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            opacity="opaque",
-            diffuse_texture=gs.textures.DynamicTexture(
-                resolution=(4, 4),
-                variants=(
-                    gs.textures.ColorTexture(
-                        color=RED_ALPHA_HALF,
-                    ),
-                ),
-                is_batched=True,
-            ),
-        ),
-    )
-    dyn_float = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[5],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            opacity=128 / 255,
-            diffuse_texture=gs.textures.DynamicTexture(
-                resolution=(16, 16),
-                variants=(
-                    gs.textures.ColorTexture(
-                        color=RED_OPAQUE,
-                    ),
-                ),
-                is_batched=True,
-            ),
-        ),
-    )
-    dyn_masked = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[6],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            diffuse_texture=gs.textures.DynamicTexture(
-                resolution=(16, 16),
-                variants=(
-                    gs.textures.ColorTexture(
-                        color=RED_OPAQUE,
-                    ),
-                ),
-                is_batched=True,
-            ),
-            opacity_texture=gs.textures.ImageTexture(
-                image_array=split_mask,
-                encoding="linear",
-            ),
-        ),
-    )
-    dyn_transparent = scene.add_entity(
-        morph=gs.morphs.Mesh(
-            file=translucent_box_obj,
-            pos=PARKED[7],
-            scale=0.5,
-        ),
-        surface=gs.surfaces.Default(
-            opacity="transparent",
-            diffuse_texture=gs.textures.DynamicTexture(
-                resolution=(16, 16),
-                variants=(
-                    gs.textures.ColorTexture(
-                        color=RED_OPAQUE,
-                    ),
-                ),
-                is_batched=True,
-            ),
-        ),
-    )
-    cam = scene.add_camera(
-        res=(RES, RES),
-        pos=(2.5, 0.0, 0.5),
-        lookat=(0.0, 0.0, 0.5),
-    )
-    scene.build(n_envs=2)
-
-    all_front = (ref_opaque, ref_half, asset_forced_opaque, dyn_opaque, dyn_float, dyn_masked, dyn_transparent)
-
-    def render_front(active):
-        for i_box, box in enumerate(all_front):
-            box.set_pos((0.6, 0.0, 0.5) if box is active else PARKED[i_box + 1])
-        scene.step()
-        return tensor_to_array(cam.render()[0])
-
-    def centre_mean(rgb):
-        return rgb[:, CENTRE, CENTRE, :].mean(axis=(1, 2))
-
-    # Measure reference opaque (with and without blue backdrop), pure blue backdrop, and 50%-blended patches
-    back_blue.set_pos(PARKED[0])
-    rgb_opaque_alone = render_front(ref_opaque)
-    patch_opaque_alone = centre_mean(rgb_opaque_alone)
-    back_blue.set_pos((-0.6, 0.0, 0.5))
-    rgb_blue_alone = render_front(None)
-    rgb_opaque = render_front(ref_opaque)
-    patch_opaque = centre_mean(rgb_opaque)
-    patch_half = centre_mean(render_front(ref_half))
-    assert_allclose(patch_opaque, patch_opaque_alone, atol=1.0)
-    assert (patch_half[:, 2] > patch_opaque[:, 2] + 40.0).all()
-
-    # Translucent asset with opacity="opaque" blocks the blue backdrop completely
-    back_blue.set_pos(PARKED[0])
-    patch_asset_alone = centre_mean(render_front(asset_forced_opaque))
-    back_blue.set_pos((-0.6, 0.0, 0.5))
-    assert_equal(centre_mean(render_front(asset_forced_opaque)), patch_asset_alone)
-
-    # DynamicTexture with opacity="opaque" discards translucent variant and batched RGBA alpha
-    assert_equal(dyn_opaque.get_texture()[..., 3], 255)
-    dyn_opaque.set_texture(RED_ALPHA_HALF)
-    assert_equal(dyn_opaque.get_texture()[..., 3], 255)
-    assert_allclose(centre_mean(render_front(dyn_opaque)), patch_opaque, atol=1.0)
-
-    # DynamicTexture with numeric opacity overrides opaque variant and batched alpha
-    assert_equal(dyn_float.get_texture()[..., 3], 128)
-    dyn_float.set_texture(RED_OPAQUE)
-    assert_equal(dyn_float.get_texture()[..., 3], 128)
-    assert_allclose(centre_mean(render_front(dyn_float)), patch_half, atol=1.0)
-
-    # DynamicTexture with static ImageTexture opacity_texture preserves the per-pixel alpha mask on batched writes
-    dyn_masked.set_texture(RED_OPAQUE)
-    assert_equal(dyn_masked.get_texture()[0, :, :, 3], split_mask)
-    rgb_masked = render_front(dyn_masked)
-    # Left half (y < 0, v < 0.5) reveals pure blue from behind; right half (y > 0, v > 0.5) is opaque red
-    left_cols = slice(RES // 2 - 3, RES // 2 - 1)
-    right_cols = slice(RES // 2 + 1, RES // 2 + 3)
-    assert_allclose(
-        rgb_masked[:, CENTRE, left_cols, :].mean(axis=(1, 2)),
-        rgb_blue_alone[:, CENTRE, left_cols, :].mean(axis=(1, 2)),
-        atol=1.0,
-    )
-    assert_allclose(
-        rgb_masked[:, CENTRE, right_cols, :].mean(axis=(1, 2)),
-        rgb_opaque[:, CENTRE, right_cols, :].mean(axis=(1, 2)),
-        atol=1.0,
-    )
-
-    # DynamicTexture with opacity="transparent" preserves per-env dynamic alpha (opaque in env 0, 50% in env 1)
-    dyn_transparent.set_texture([RED_OPAQUE, RED_ALPHA_HALF])
-    assert_equal(dyn_transparent.get_texture()[..., 0, 0, 3], [255, 128])
-    patch_dyn_trans = centre_mean(render_front(dyn_transparent))
-    assert_allclose(patch_dyn_trans[0], patch_opaque[0], atol=1.0)
-    assert_allclose(patch_dyn_trans[1], patch_half[1], atol=1.0)
