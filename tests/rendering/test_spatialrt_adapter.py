@@ -1,6 +1,6 @@
+from importlib.util import find_spec
 import sys
 import types
-from importlib.util import find_spec
 
 import numpy as np
 import pytest
@@ -152,7 +152,6 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
-            gravity=(0.0, 0.0, -9.81),
         ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.0, -1.8, 0.8),
