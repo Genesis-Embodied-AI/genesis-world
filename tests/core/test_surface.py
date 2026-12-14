@@ -79,6 +79,7 @@ def test_surface_shortcut_resolution(tmp_path):
     assert_allclose(scaled_rgba.image_array[..., 3] * scaled_rgba.image_color[3], rgba[..., 3] * 0.5, tol=gs.EPS)
     scaled_color = gs.surfaces.Default(color=(1.0, 0.0, 0.0, 0.8), opacity=0.5)
     assert_allclose(scaled_color.opacity_texture.color, (0.4,), tol=gs.EPS)
+    assert_allclose(gs.surfaces.Default(opacity=0.5).get_rgba().color, (1.0, 1.0, 1.0, 0.5), tol=gs.EPS)
     opaque = gs.surfaces.Metal(
         metal_type="copper", opacity="opaque", diffuse_texture=ImageTexture(image_array=rgba.copy())
     )

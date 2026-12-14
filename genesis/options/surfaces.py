@@ -521,7 +521,7 @@ def multiply_opacity(a: StaticTexture, b: StaticTexture) -> StaticTexture:
         return ImageTexture(image_array=arr, image_color=scale, encoding=img_tex.encoding).check_simplify()
     assert isinstance(a, ImageTexture) and isinstance(b, ImageTexture)
     if a.image_array is None or b.image_array is None:
-        return a if a.image_array is not None else b
+        gs.raise_exception("Opacity textures backed by HDR/EXR files cannot be multiplied.")
     a_arr = a.image_array[..., 0] if a.image_array.ndim == 3 else a.image_array
     b_arr = b.image_array[..., 0] if b.image_array.ndim == 3 else b.image_array
     if a_arr.shape != b_arr.shape:
@@ -609,19 +609,7 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
             color_texture = color_textures[i % num_colors]
             opacity_texture = opacity_textures[i % num_opacities]
 
-            if isinstance(color_texture, ColorTexture):
-                if isinstance(opacity_texture, ColorTexture):
-                    rgba_texture = ColorTexture(color=(*color_texture.color, *opacity_texture.color))
-                elif isinstance(opacity_texture, ImageTexture) and opacity_texture.image_array is not None:
-                    rgb_color = mu.color_f32_to_u8(color_texture.color)
-                    rgb_array = np.full((*opacity_texture.image_array.shape[:2], 3), rgb_color, dtype=np.uint8)
-                    rgba_array = np.dstack((rgb_array, opacity_texture.image_array))
-                    rgba_scale = (1.0, 1.0, 1.0, *opacity_texture.image_color)
-                    rgba_texture = ImageTexture(image_array=rgba_array, image_color=rgba_scale)
-                else:
-                    rgba_texture = ColorTexture(color=(*color_texture.color, 1.0))
-
-            elif isinstance(color_texture, ImageTexture) and color_texture.image_array is not None:
+            if isinstance(color_texture, ImageTexture) and color_texture.image_array is not None:
                 if isinstance(opacity_texture, ColorTexture):
                     a_color = mu.color_f32_to_u8(opacity_texture.color)
                     a_array = np.full((*color_texture.image_array.shape[:2],), a_color, dtype=np.uint8)
@@ -645,7 +633,17 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                 rgba_texture = ImageTexture(image_array=rgba_array, image_color=rgba_scale)
 
             else:
-                rgba_texture = ColorTexture(color=(1.0, 1.0, 1.0, 1.0))
+                base_color = color_texture.color if isinstance(color_texture, ColorTexture) else (1.0, 1.0, 1.0)
+                if isinstance(opacity_texture, ColorTexture):
+                    rgba_texture = ColorTexture(color=(*base_color, *opacity_texture.color))
+                elif isinstance(opacity_texture, ImageTexture) and opacity_texture.image_array is not None:
+                    rgb_color = mu.color_f32_to_u8(base_color)
+                    rgb_array = np.full((*opacity_texture.image_array.shape[:2], 3), rgb_color, dtype=np.uint8)
+                    rgba_array = np.dstack((rgb_array, opacity_texture.image_array))
+                    rgba_scale = (1.0, 1.0, 1.0, *opacity_texture.image_color)
+                    rgba_texture = ImageTexture(image_array=rgba_array, image_color=rgba_scale)
+                else:
+                    rgba_texture = ColorTexture(color=(*base_color, 1.0))
 
             rgba_textures.append(rgba_texture)
 
@@ -886,8 +884,8 @@ class BSDF(DiffuseSurface):
     ior: float | None = 1.0
 
     metallic_texture: Texture | None = None
-    specular_trans: float = 0.0
-    diffuse_trans: float = 0.0
+    specular_trans: UnitInterval = 0.0
+    diffuse_trans: UnitInterval = 0.0
 
     @model_validator(mode="after")
     def _check_transmission(self) -> Self:
