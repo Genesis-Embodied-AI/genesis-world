@@ -5,6 +5,8 @@ from time import perf_counter
 
 import torch
 
+import quadrants as qd
+
 import genesis as gs
 from genesis.vis.spatialrt_adapter import SpatialRTBatchRendererAdapter
 
@@ -41,7 +43,7 @@ def main():
     )
     scene.build(n_envs=num_envs)
 
-    if is_in_pytest and (find_spec("spatialrt") is None or gs.backend != gs.cuda):
+    if is_in_pytest and find_spec("spatialrt") is None:
         for _ in range(steps):
             scene.step()
         return
@@ -58,11 +60,21 @@ def main():
     for _ in range(3):
         scene.step()
         adapter.render(cam_pos, cam_quat)
+    qd.sync()
+    if adapter.device.type == "cuda":
+        torch.cuda.synchronize(adapter.device)
+    elif adapter.device.type == "mps":
+        torch.mps.synchronize()
 
     t0 = perf_counter()
     for _ in range(steps):
         scene.step()
         adapter.render(cam_pos, cam_quat)
+    qd.sync()
+    if adapter.device.type == "cuda":
+        torch.cuda.synchronize(adapter.device)
+    elif adapter.device.type == "mps":
+        torch.mps.synchronize()
     elapsed = max(perf_counter() - t0, 1e-9)
     print(f"[Genesis x SpatialRT] {num_envs} envs @ 128x128 RGB-D: {(num_envs * steps) / elapsed:,.1f} FPS")
     adapter.close()
