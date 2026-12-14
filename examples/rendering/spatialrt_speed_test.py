@@ -1,6 +1,6 @@
 import argparse
-import os
 from importlib.util import find_spec
+import os
 from time import perf_counter
 
 import torch
