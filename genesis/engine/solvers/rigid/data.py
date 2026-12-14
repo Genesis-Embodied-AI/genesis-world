@@ -487,6 +487,75 @@ class DynState(Data):
     fixed_roots: FixedRootsState
 
 
+# The live contacts of an environment that the constraint solve takes at most (see the option 'max_contacts')
+CONTACTS = Size("contacts")
+
+# The arrays of the islands and of the constraint state the cooperative kernels read, one env per block, which they
+# read from consecutive addresses once stored environment-first
+COOPERATIVE = "cooperative"
+# The links of the islands and their sleeping flags, which hibernation alone reads
+HIBERNATION = "hibernation"
+# The reverse Cuthill-McKee tree reorder of the CPU per-island skyline path (see rcm_trees_sort_idx)
+RCM = "rcm"
+
+
+class IslandSlices(Data, kind=DataKind.SCRATCH, shape=(TREES, ENVS)):
+    """The slice of a packed index array that each island of each environment owns."""
+
+    # Slices of a packed index array per (island, env): the items of island i_island are idx[start[i_island, i_b] :
+    # start[i_island, i_b] + n_items[i_island, i_b]]. next_idx is the write cursor of the partition build, start +
+    # n_items once built. An island holds at least one tree, hence one slice per tree.
+    next_idx: qd.Tensor = field(int, labels=COOPERATIVE)
+    n_items: qd.Tensor = field(int, labels=COOPERATIVE)
+    start: qd.Tensor = field(int, labels=COOPERATIVE)
+
+
+class IslandState(Data, kind=DataKind.SCRATCH):
+    """The islands of the kinematic trees of each environment, with their members and their sleeping flags."""
+
+    # Partition of the dof-carrying kinematic trees (see trees_root_idx in RigidInfo) into islands, the connected
+    # components of the trees under the contact, equality and hibernation couplings, rebuilt every step by
+    # abd/island.py. trees_parent_idx is the forest the hooking of the build grows over the trees, trees_island_idx the
+    # island of each tree and links_island_idx that of each link, -1 for a static link and for a dof-less tree and its
+    # links. link_slices maps an island to its slice of links_idx, dof_slices to its slice of dofs_idx (island-local dof
+    # -> global dof, ascending unless the CPU skyline path reorders it by contact adjacency).
+    trees_parent_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
+    trees_island_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
+    links_island_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), labels=COOPERATIVE)
+    n_islands: qd.Tensor = field(int, shape=(ENVS,))
+    link_slices: IslandSlices = field(labels=HIBERNATION)
+    links_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), labels=(COOPERATIVE, HIBERNATION))
+    dof_slices: IslandSlices
+    dofs_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    # Inverse of dofs_idx: dofs_slot_idx[d] is the island-local position of global dof d
+    dofs_slot_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    dofs_island_idx: qd.Tensor = field(int, shape=(DOFS, ENVS), labels=COOPERATIVE)
+    # First dof of an island whose dof list holds consecutive dofs in ascending order, -1 otherwise (see func_list_item
+    # in abd/misc.py).
+    dof_range_start: qd.Tensor = field(int, shape=(TREES, ENVS), labels=COOPERATIVE)
+    # The trees of each island in ascending order, for the CPU skyline reorder (see rcm_trees_sort_idx)
+    tree_slices: IslandSlices = field(labels=RCM)
+    trees_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    # is_hibernated marks an island whose every link is asleep. hibernated_next_link_idx chains the links of a sleeping
+    # component, which the partition build re-unions before labeling, so the component stays one island across steps
+    # although its links generate no live contacts.
+    is_hibernated: qd.Tensor = field(int, shape=(TREES, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
+    hibernated_next_link_idx: qd.Tensor = field(int, shape=(LINKS, ENVS), kind=DataKind.STATE, labels=HIBERNATION)
+    # Scratch of the reverse Cuthill-McKee tree reorder of the CPU per-island skyline path. The trees in contact with
+    # tree i_t are rcm_neighbor_trees_idx[rcm_trees_neighbor_end[i_t] - rcm_trees_degree[i_t] : rcm_trees_neighbor_end[
+    # i_t]], once per contact between them. rcm_trees_sort_idx holds the visit order of the trees of each island, in its
+    # slots of trees_idx.
+    rcm_trees_neighbor_end: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    rcm_trees_degree: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    rcm_trees_is_ordered: qd.Tensor = field(bool, shape=(TREES, ENVS), labels=RCM)
+    rcm_trees_sort_idx: qd.Tensor = field(int, shape=(TREES, ENVS), labels=RCM)
+    # The trace of the mass matrix over the dofs of each island, the scale of the convergence tests of its solve (see
+    # linesearch.py)
+    inertia: qd.Tensor = field(float, shape=(TREES, ENVS), labels=COOPERATIVE)
+    # A contact between two trees lists each of them among the neighbors of the other (see rcm_trees_neighbor_end)
+    rcm_neighbor_trees_idx: qd.Tensor = field(int, shape=(CONTACTS * 2, ENVS), labels=RCM)
+
+
 class RigidConfig(Config):
     """The compile-time configuration of the kernels of the rigid solver."""
 

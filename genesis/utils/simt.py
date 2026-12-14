@@ -22,25 +22,37 @@ def qd_block_sum(value, log2_size: qd.template() = 5):
     """Sum a value over the lanes of a block, every lane receiving the bits the first lane of its block holds.
 
     A block is 2**log2_size consecutive lanes of the subgroup, so a subgroup wider than the block (64-lane AMDGPU
-    wavefronts) holds several blocks, each summed on its own.
+    wavefronts) holds several blocks, each summed on its own. A block of a single lane returns its value, so that code
+    written over a lane count runs on a backend without subgroups.
     """
-    # The butterfly adds the same operands on the two lanes of every pair, but the compiler contracts the multiply that
-    # produced a lane's own operand into that add, so the two lanes round differently, and a decision every lane takes
-    # on the sum then diverges. The source lane differs between the blocks of a subgroup, which SPIR-V allows for a
-    # shuffle alone, its broadcast requiring the same source lane on every lane of the subgroup.
-    value_sum = qd.simt.subgroup.reduce_all_add_tiled(value, log2_size)
-    return qd.simt.subgroup.shuffle(value_sum, qd.u32(qd.simt.subgroup.invocation_id() >> log2_size << log2_size))
+    value_sum = value
+    if qd.static(log2_size > 0):
+        # The butterfly adds the same operands on the two lanes of every pair, but the compiler contracts the multiply
+        # that produced a lane's own operand into that add, so the two lanes round differently, and a decision every
+        # lane takes on the sum then diverges. The source lane differs between the blocks of a subgroup, which SPIR-V
+        # allows for a shuffle alone, its broadcast requiring the same source lane on every lane of the subgroup.
+        value_sum = qd.simt.subgroup.reduce_all_add_tiled(value, log2_size)
+        value_sum = qd.simt.subgroup.shuffle(
+            value_sum, qd.u32(qd.simt.subgroup.invocation_id() >> log2_size << log2_size)
+        )
+    return value_sum
 
 
 @qd.func
-def qd_block_scan(value):
-    """Inclusive prefix sum of a value over the 32 lanes of a block, returning this lane's prefix and the block total.
+def qd_block_scan(value, log2_size: qd.template() = 5):
+    """Inclusive prefix sum of a value over the lanes of a block, returning this lane's prefix and the block total.
 
     Every lane receives as total the bits the last lane of its block holds, so every lane carries the same running
-    count across chunks. See qd_block_sum for the blocks and the source lane.
+    count across chunks. See qd_block_sum for the blocks, the source lane and a single-lane block.
     """
-    value_incl = qd.simt.subgroup.inclusive_add_tiled(value, 5)
-    return value_incl, qd.simt.subgroup.shuffle(value_incl, qd.u32(qd.simt.subgroup.invocation_id() | 31))
+    value_incl = value
+    value_total = value
+    if qd.static(log2_size > 0):
+        value_incl = qd.simt.subgroup.inclusive_add_tiled(value, log2_size)
+        value_total = qd.simt.subgroup.shuffle(
+            value_incl, qd.u32(qd.simt.subgroup.invocation_id() | ((1 << log2_size) - 1))
+        )
+    return value_incl, value_total
 
 
 @qd.func
@@ -95,12 +107,15 @@ def qd_block_all(predicate):
 
 
 @qd.func
-def qd_block_any(predicate):
-    """Whether a predicate holds on any of the 32 lanes of a block, every lane of the block receiving the answer.
+def qd_block_any(predicate, log2_size: qd.template() = 5):
+    """Whether a predicate holds on any of the lanes of a block, every lane of the block receiving the answer.
 
-    See qd_block_all for the lanes taking part in the vote.
+    See qd_block_all for the lanes taking part in the vote, and qd_block_sum for the blocks and a single-lane block.
     """
-    return qd.simt.subgroup.any_true_tiled(predicate, 5) != 0
+    is_any = predicate
+    if qd.static(log2_size > 0):
+        is_any = qd.simt.subgroup.any_true_tiled(predicate, log2_size) != 0
+    return is_any
 
 
 @qd.func
