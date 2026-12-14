@@ -143,9 +143,13 @@ class SpatialRTBatchRendererAdapter:
                         or vgeom.surface.transmission_factor > gs.EPS
                     ):
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                    is_forced_opaque = (
+                        isinstance(vgeom.surface, gs.surfaces.DiffuseSurface)
+                        and vgeom.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
+                    )
                     opacity_spec = (
                         vgeom.surface.opacity_texture
-                        if isinstance(vgeom.surface, (gs.surfaces.BSDF, gs.surfaces.Metal, gs.surfaces.Plastic))
+                        if isinstance(vgeom.surface, gs.surfaces.DiffuseSurface)
                         else None
                     )
                     opacity_textures = (
@@ -157,15 +161,15 @@ class SpatialRTBatchRendererAdapter:
                         if isinstance(opacity_tex, gs.textures.DynamicTexture):
                             gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                         if isinstance(opacity_tex, gs.textures.ImageTexture):
-                            op_tint = np.atleast_1d(opacity_tex.image_color)
-                            has_op_alpha = (
-                                opacity_tex.image_array is not None and opacity_tex.image_array.min() < 255
-                            ) or (op_tint.size > 0 and op_tint[0] < 1.0 - gs.EPS)
+                            op_raw = opacity_tex.image_array
+                            op_arr = op_raw[..., 0] if (op_raw is not None and op_raw.ndim == 3) else op_raw
+                            has_op_alpha = (op_arr is not None and op_arr.min() < 255) or (
+                                opacity_tex.image_color[0] < 1.0 - gs.EPS
+                            )
                             if has_op_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                        elif isinstance(opacity_tex, gs.textures.ColorTexture) and opacity_tex.color is not None:
-                            op_col = np.atleast_1d(opacity_tex.color)
-                            if op_col.size > 0 and op_col[0] < 1.0 - gs.EPS:
+                        elif isinstance(opacity_tex, gs.textures.ColorTexture):
+                            if opacity_tex.color[0] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                     raw_tex_spec = _resolve_albedo(vgeom.surface.texture, vgeom.surface.emission)
                     mesh_face_rgbs: np.ndarray | None = None
@@ -180,7 +184,12 @@ class SpatialRTBatchRendererAdapter:
                                 colors_f = raw_arr if is_unit else raw_arr / 255.0
                                 if colors_f.ndim == 1:
                                     colors_f = colors_f[None]
-                                if colors_f.shape[-1] in (2, 4) and (colors_f[..., -1] < 1.0 - gs.EPS).any():
+                                has_mesh_alpha = (
+                                    not is_forced_opaque
+                                    and colors_f.shape[-1] in (2, 4)
+                                    and (colors_f[..., -1] < 1.0 - gs.EPS).any()
+                                )
+                                if has_mesh_alpha:
                                     gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                                 authored_rgb = (
                                     np.broadcast_to(colors_f[..., :1], shape=(len(colors_f), 3))
@@ -200,14 +209,6 @@ class SpatialRTBatchRendererAdapter:
                         if isinstance(raw_tex_spec, gs.textures.BatchTexture)
                         else (raw_tex_spec,)
                     )
-                    for raw_tex in raw_textures:
-                        if isinstance(raw_tex, gs.textures.ImageTexture) and raw_tex.channel == 2:
-                            raw_tint = np.atleast_1d(raw_tex.image_color)
-                            has_la_alpha = (
-                                raw_tex.image_array is not None and raw_tex.image_array[..., 1].min() < 255
-                            ) or (raw_tint.size >= 2 and raw_tint[1] < 1.0 - gs.EPS)
-                            if has_la_alpha:
-                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
 
                     rgba_spec = vgeom.surface.get_rgba(batch=True)
                     if isinstance(rgba_spec, gs.textures.DynamicTexture):
@@ -221,51 +222,28 @@ class SpatialRTBatchRendererAdapter:
                         if isinstance(geom_texture, gs.textures.DynamicTexture):
                             gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                         if isinstance(geom_texture, gs.textures.ImageTexture):
-                            tint_1d = np.atleast_1d(geom_texture.image_color)
-                            alpha_channels = (
-                                (3,)
-                                if isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2
-                                else (2, 4)
-                            )
                             has_tex_alpha = (
-                                geom_texture.image_array is not None
-                                and geom_texture.image_array.ndim == 3
-                                and geom_texture.image_array.shape[2] in alpha_channels
-                                and geom_texture.image_array[..., -1].min() < 255
+                                geom_texture.image_array is not None and geom_texture.image_array[..., 3].min() < 255
                             )
-                            has_tint_alpha = tint_1d.size in alpha_channels and tint_1d[-1] < 1.0 - gs.EPS
-                            if has_tex_alpha or has_tint_alpha:
+                            has_tint_alpha = geom_texture.image_color[3] < 1.0 - gs.EPS
+                            if not is_forced_opaque and (has_tex_alpha or has_tint_alpha):
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            if isinstance(raw_cand, gs.textures.ColorTexture):
+                            if raw_cand is None and mesh_mean_rgb is not None:
+                                geom_rgbs.append(mesh_mean_rgb)
+                            elif isinstance(raw_cand, gs.textures.ColorTexture):
                                 raw_c = raw_cand.color
-                                shaded = np.array(object=raw_c[:3] if len(raw_c) >= 3 else (raw_c[0],) * 3)
-                            elif isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
-                                raw_mean = (
-                                    raw_cand.image_array.mean(axis=(0, 1)) / 255.0
-                                    if raw_cand.image_array is not None
-                                    else np.ones(shape=(2,))
-                                )
-                                raw_m = np.atleast_1d(raw_mean)
-                                raw_t = np.atleast_1d(raw_cand.image_color)
-                                base_rgb = np.broadcast_to(raw_m[:1], shape=(3,))
-                                tint_rgb = np.broadcast_to(raw_t[:1], shape=(3,))
-                                shaded = base_rgb * tint_rgb
+                                geom_rgbs.append(raw_c[:3] if len(raw_c) >= 3 else (raw_c[0],) * 3)
                             else:
                                 tex_mean = (
-                                    geom_texture.image_array.mean(axis=(0, 1)) / 255.0
+                                    geom_texture.image_array[:, :, :3].mean(axis=(0, 1)) / 255.0
                                     if geom_texture.image_array is not None
                                     else np.ones(shape=(3,))
                                 )
-                                mean_1d = np.atleast_1d(tex_mean)
-                                base_ch = mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3]
-                                tint_ch = tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3]
-                                base_rgb = np.broadcast_to(base_ch, shape=(3,))
-                                tint_rgb = np.broadcast_to(tint_ch, shape=(3,))
-                                shaded = base_rgb * tint_rgb
-                            geom_rgbs.append(tuple(shaded.tolist()))
+                                shaded = tex_mean * np.array(object=geom_texture.image_color[:3])
+                                geom_rgbs.append(tuple(shaded.tolist()))
                         elif isinstance(geom_texture, gs.textures.ColorTexture):
                             rgba = geom_texture.color
-                            if rgba[3] < 1.0 - gs.EPS:
+                            if not is_forced_opaque and rgba[3] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                             if raw_cand is None and mesh_mean_rgb is not None:
                                 geom_rgbs.append(mesh_mean_rgb)
@@ -475,5 +453,3 @@ class SpatialRTBatchRendererAdapter:
         if self._tmp_dir is not None:
             self._tmp_dir.cleanup()
             self._tmp_dir = None
-            
-
