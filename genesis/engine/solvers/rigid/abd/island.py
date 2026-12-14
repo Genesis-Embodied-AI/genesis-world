@@ -3,11 +3,9 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.collider.data import ColliderState
-from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, RigidInfo
 
 from ..collider.contact import func_promote_woken_contacts_per_env
-from ..constraint.solver import func_append_factor_worklist_per_island, island_tile_caps
 from .misc import func_equality_links, func_wake_up_link
 
 
@@ -227,17 +225,16 @@ def func_build_islands_per_env(
             i_island = island_state.trees_island_idx[i_t, i_b]
             if i_island >= 0:
                 n_dofs_tree = rigid_info.trees_n_dofs[i_t]
-                n_links_tree = rigid_info.trees_n_links[i_t]
                 if qd.static(N_LANES > 1):
                     qd.atomic_add(island_state.dof_slices.n_items[i_island, i_b], n_dofs_tree)
                     if qd.static(rigid_config.use_hibernation):
-                        qd.atomic_add(island_state.link_slices.n_items[i_island, i_b], n_links_tree)
+                        qd.atomic_add(island_state.link_slices.n_items[i_island, i_b], rigid_info.trees_n_links[i_t])
                 else:
                     n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
                     island_state.dof_slices.n_items[i_island, i_b] = n_dofs_island + n_dofs_tree
                     if qd.static(rigid_config.use_hibernation):
                         n_links_island = island_state.link_slices.n_items[i_island, i_b]
-                        island_state.link_slices.n_items[i_island, i_b] = n_links_island + n_links_tree
+                        island_state.link_slices.n_items[i_island, i_b] = n_links_island + rigid_info.trees_n_links[i_t]
     if qd.static(N_LANES > 1):
         qd.simt.block.sync()
 
@@ -247,27 +244,27 @@ def func_build_islands_per_env(
     i_d_start = 0
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
-        n_links_island = 0
         n_dofs_island = 0
         if i_island < n_islands:
             n_dofs_island = island_state.dof_slices.n_items[i_island, i_b]
-            if qd.static(rigid_config.use_hibernation):
-                n_links_island = island_state.link_slices.n_items[i_island, i_b]
-        n_links_incl, n_links_chunk = su.qd_block_scan(n_links_island, LOG2_N_LANES)
         n_dofs_incl, n_dofs_chunk = su.qd_block_scan(n_dofs_island, LOG2_N_LANES)
         if i_island < n_islands:
-            i_l_island_start = i_l_start + n_links_incl - n_links_island
             i_d_island_start = i_d_start + n_dofs_incl - n_dofs_island
-            if qd.static(rigid_config.use_hibernation):
-                island_state.link_slices.start[i_island, i_b] = i_l_island_start
-                island_state.link_slices.next_idx[i_island, i_b] = i_l_island_start
             island_state.dof_slices.start[i_island, i_b] = i_d_island_start
             island_state.dof_slices.next_idx[i_island, i_b] = i_d_island_start
             island_state.inertia[i_island, i_b] = 0.0
-            if qd.static(rigid_config.use_hibernation):
-                island_state.is_hibernated[i_island, i_b] = 1
-        i_l_start = i_l_start + n_links_chunk
         i_d_start = i_d_start + n_dofs_chunk
+        if qd.static(rigid_config.use_hibernation):
+            n_links_island = 0
+            if i_island < n_islands:
+                n_links_island = island_state.link_slices.n_items[i_island, i_b]
+            n_links_incl, n_links_chunk = su.qd_block_scan(n_links_island, LOG2_N_LANES)
+            if i_island < n_islands:
+                i_l_island_start = i_l_start + n_links_incl - n_links_island
+                island_state.link_slices.start[i_island, i_b] = i_l_island_start
+                island_state.link_slices.next_idx[i_island, i_b] = i_l_island_start
+                island_state.is_hibernated[i_island, i_b] = 1
+            i_l_start = i_l_start + n_links_chunk
     if qd.static(N_LANES > 1):
         qd.simt.block.sync()
 
@@ -277,19 +274,34 @@ def func_build_islands_per_env(
     for i_chunk_ in range((n_trees + N_LANES - 1) // N_LANES):
         i_t = i_chunk_ * N_LANES + tid
         i_island = -1
+        n_dofs_tree = 0
+        n_links_tree = 0
         if i_t < n_trees:
             i_island = island_state.trees_island_idx[i_t, i_b]
+            if i_island >= 0:
+                n_dofs_tree = rigid_info.trees_n_dofs[i_t]
+                if qd.static(rigid_config.use_hibernation):
+                    n_links_tree = rigid_info.trees_n_links[i_t]
+        i_d_rank = 0
+        i_l_rank = 0
+        if qd.static(N_LANES > 1):
+            for j_lane in range(N_LANES):
+                i_island_j = su.qd_block_shuffle(i_island, j_lane)
+                n_dofs_j = su.qd_block_shuffle(n_dofs_tree, j_lane)
+                if j_lane < tid and i_island_j == i_island:
+                    i_d_rank = i_d_rank + n_dofs_j
+                if qd.static(rigid_config.use_hibernation):
+                    n_links_j = su.qd_block_shuffle(n_links_tree, j_lane)
+                    if j_lane < tid and i_island_j == i_island:
+                        i_l_rank = i_l_rank + n_links_j
+        if i_t < n_trees:
             i_rl = rigid_info.trees_root_idx[i_t]
             i_l_next = 0
             i_d_next = 0
             if i_island >= 0:
-                i_d_next = island_state.dof_slices.next_idx[i_island, i_b]
+                i_d_next = island_state.dof_slices.next_idx[i_island, i_b] + i_d_rank
                 if qd.static(rigid_config.use_hibernation):
-                    i_l_next = island_state.link_slices.next_idx[i_island, i_b]
-                for j_t in range(i_chunk_ * N_LANES, i_t):
-                    if island_state.trees_island_idx[j_t, i_b] == i_island:
-                        i_l_next = i_l_next + rigid_info.trees_n_links[j_t]
-                        i_d_next = i_d_next + rigid_info.trees_n_dofs[j_t]
+                    i_l_next = island_state.link_slices.next_idx[i_island, i_b] + i_l_rank
             for i_l in range(i_rl, rigid_info.trees_link_end[i_t]):
                 if rigid_info.links_tree_idx[i_l] == i_t:
                     island_state.links_island_idx[i_l, i_b] = i_island
@@ -302,7 +314,7 @@ def func_build_islands_per_env(
             if i_island >= 0:
                 i_d_tree_start = rigid_info.trees_dof_start[i_t]
                 i_d_island_start = island_state.dof_slices.start[i_island, i_b]
-                for i_d_ in range(rigid_info.trees_n_dofs[i_t]):
+                for i_d_ in range(n_dofs_tree):
                     i_d = i_d_tree_start + i_d_
                     if qd.static(rigid_config.sparse_solve):
                         i_d = rigid_info.dofs_postorder_idx[i_d]
@@ -324,9 +336,9 @@ def func_build_islands_per_env(
         if qd.static(N_LANES > 1):
             qd.simt.block.sync()
             if i_island >= 0:
-                qd.atomic_add(island_state.dof_slices.next_idx[i_island, i_b], rigid_info.trees_n_dofs[i_t])
+                qd.atomic_add(island_state.dof_slices.next_idx[i_island, i_b], n_dofs_tree)
                 if qd.static(rigid_config.use_hibernation):
-                    qd.atomic_add(island_state.link_slices.next_idx[i_island, i_b], rigid_info.trees_n_links[i_t])
+                    qd.atomic_add(island_state.link_slices.next_idx[i_island, i_b], n_links_tree)
             qd.simt.block.sync()
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
@@ -567,7 +579,6 @@ def func_build_islands(
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -577,23 +588,12 @@ def func_build_islands(
     Where the cooperative kernels run, a block serves each env and its lanes build the partition together, elsewhere one
     thread per env builds it (see func_build_islands_per_env). Waking a struck sleeper promotes its kept contacts among
     the live ones (see func_promote_woken_contacts_per_env). A single-island scene writes its partition outright
-    (func_build_single_island_per_env), off the CPU skyline path and in every env where nothing sleeps. Where the solve
-    factors its islands by size class, each env then lists its islands in the factor work-lists of the constraint
-    solver (see func_append_factor_worklist_per_island).
+    (func_build_single_island_per_env), off the CPU skyline path and in every env where nothing sleeps.
     """
     B = island_state.n_islands.shape[0]
     N_LANES = qd.static(32 if rigid_config.enable_cooperative_constraint_kernels else 1)
     # Under hibernation the trivial partition serves the envs where nothing sleeps, the full build the others
     has_trivial_partition = qd.static(rigid_config.is_single_island and not rigid_config.sparse_solve)
-    has_factor_worklists = qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island)
-    if qd.static(has_factor_worklists):
-        # The per-env appends below count from zero
-        N_CLASSES = qd.static(
-            len(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
-        )
-        qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL))
-        for i_class in range(N_CLASSES):
-            constraint_state.island.factor_worklist_n_islands[i_class] = 0
     if qd.static(rigid_config.enable_cooperative_constraint_kernels):
         qd.loop_config(name="build_islands", block_dim=N_LANES)
     else:
@@ -614,14 +614,8 @@ def func_build_islands(
             func_build_islands_per_env(
                 i_b, tid, dyn_state, island_state, collider_state, dyn_info, rigid_info, rigid_config
             )
-        if qd.static(rigid_config.sparse_solve and not has_trivial_partition):
+        if qd.static(rigid_config.sparse_solve):
             func_reorder_island_dofs_per_env(i_b, island_state, collider_state, rigid_info)
-        if qd.static(has_factor_worklists):
-            n_islands = island_state.n_islands[i_b]
-            for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
-                i_island = i_chunk_ * N_LANES + tid
-                if i_island < n_islands:
-                    func_append_factor_worklist_per_island(i_b, i_island, island_state, constraint_state, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -629,10 +623,9 @@ def kernel_build_islands(
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
-    constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
     """Run func_build_islands on its own, outside the substep graph that captures it."""
-    func_build_islands(dyn_state, island_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
+    func_build_islands(dyn_state, island_state, collider_state, dyn_info, rigid_info, rigid_config)

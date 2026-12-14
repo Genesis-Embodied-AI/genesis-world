@@ -7,6 +7,38 @@ from genesis.engine.solvers.rigid.data import IslandState
 from .data import ConstraintState
 
 
+def island_tile_caps(cap_first, cap_last):
+    """Return the ascending dof caps of the shared tiles of the per-island factor (see island_tile_cap_first)."""
+    caps = []
+    cap = cap_first
+    while cap < cap_last:
+        caps.append(cap)
+        cap *= 2
+    caps.append(cap_last)
+    return tuple(caps)
+
+
+@qd.func
+def func_append_factor_worklist_per_island(
+    i_b: int, i_island: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+):
+    """Append awake island i_island of env i_b to the factor work-list of its size class, the smallest tile cap holding
+    the island's dofs and the last class for the islands above every cap (see island_tile_caps).
+    """
+    CAPS = qd.static(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
+    N_CLASSES = qd.static(len(CAPS))
+    max_islands_per_class = constraint_state.island.factor_worklist_env_idx.shape[0] // N_CLASSES
+    n_dofs = island_state.dof_slices.n_items[i_island, i_b]
+    i_class = N_CLASSES - 1
+    for i in qd.static(range(N_CLASSES - 2, -1, -1)):
+        if n_dofs <= CAPS[i]:
+            i_class = i
+    i_work_ = qd.atomic_add(constraint_state.island.factor_worklist_n_islands[i_class], 1)
+    i_work = i_class * max_islands_per_class + i_work_
+    constraint_state.island.factor_worklist_env_idx[i_work] = i_b
+    constraint_state.island.factor_worklist_island_idx[i_work] = i_island
+
+
 @qd.func
 def func_row_island(i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState):
     """Return the island of a constraint row, -1 for a row whose support holds no dof.
@@ -107,7 +139,9 @@ def func_group_rows_by_island_per_env(
                 qd.simt.block.sync()
 
     # Every awake island starts iterating, a constraint-free one included, so that the seed factors its block, which
-    # the backward pass reads. It stands still from the seed on (see kernel_solve_init in solver.py).
+    # the backward pass reads. It stands still from the seed on (see kernel_solve_init in solver.py). Where the solve
+    # factors its islands by size class, each awake island is listed in its class work-list here. A hibernated or
+    # row-free island is left off the lists and skipped for the whole step.
     for i_chunk_ in range((n_islands + N_LANES - 1) // N_LANES):
         i_island = i_chunk_ * N_LANES + tid
         if i_island < n_islands:
@@ -117,3 +151,6 @@ def func_group_rows_by_island_per_env(
             constraint_state.island.is_improved[i_island, i_b] = is_awake
             if qd.static(rigid_config.solver_type == gs.constraint_solver.Newton):
                 constraint_state.island.is_factor_shifted[i_island, i_b] = False
+            if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
+                if is_awake:
+                    func_append_factor_worklist_per_island(i_b, i_island, island_state, constraint_state, rigid_config)

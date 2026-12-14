@@ -147,33 +147,6 @@ def kernel_wake_up_entities_by_dofs(
 
 
 @qd.kernel(fastcache=True)
-def kernel_wake_up_entities_by_qs(
-    qs_idx: qd.types.ndarray(),
-    envs_idx: qd.types.ndarray(),
-    dyn_state: DynState,
-    island_state: IslandState,
-    dyn_info: DynInfo,
-    rigid_info: RigidInfo,
-    rigid_config: qd.template(),
-):
-    """Wake up the island of the link owning each generalized coordinate given, in every environment given.
-
-    It is the by-q analogue of kernel_wake_up_entities_by_links, used by set_qpos.
-    """
-    n_links = dyn_info.links.q_start.shape[0]
-    qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
-    for i_q_, i_b_ in qd.ndrange(
-        qs_idx.shape[0], envs_idx.shape[0], axes=qd.static(eoa(dyn_state.links.is_hibernated))
-    ):
-        i_b = envs_idx[i_b_]
-        i_q = qs_idx[i_q_]
-        for i_l in range(n_links):
-            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            if dyn_info.links.q_start[I_l] <= i_q and i_q < dyn_info.links.q_end[I_l]:
-                func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
-
-
-@qd.kernel(fastcache=True)
 def kernel_set_links_quat(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),

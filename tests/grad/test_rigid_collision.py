@@ -687,7 +687,6 @@ def test_constraint_solver_backward(monkeypatch):
         rigid_solver.dyn_state,
         rigid_solver.island_state,
         rigid_solver.collider.collider_state,
-        constraint_solver.constraint_state,
         rigid_solver.dyn_info,
         rigid_solver.rigid_info,
         rigid_solver.rigid_config,

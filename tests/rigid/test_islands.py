@@ -58,18 +58,16 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
         show_viewer=show_viewer,
     )
     scene.add_entity(gs.morphs.Plane())
-    box_bottom = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.05),
+    # Four-box stack exercises multi-hop contact chaining across hooking rounds.
+    box_stack = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(0.0, 0.0, 0.05 + i * 0.105),
+            )
         )
-    )
-    box_top = scene.add_entity(
-        gs.morphs.Box(
-            size=(0.1, 0.1, 0.1),
-            pos=(0.0, 0.0, 0.16),
-        )
-    )
+        for i in range(4)
+    ]
     box_weld_a = scene.add_entity(
         gs.morphs.Box(
             size=(0.1, 0.1, 0.1),
@@ -109,19 +107,19 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     island_of = {
         name: island_idx[entity.base_link_idx]
         for name, entity in (
-            ("bottom", box_bottom),
-            ("top", box_top),
+            ("stack_0", box_stack[0]),
             ("weld_a", box_weld_a),
             ("weld_b", box_weld_b),
             ("alone", box_alone),
         )
     }
     assert all((v >= 0).all() for v in island_of.values())
-    assert_equal(island_of["top"], island_of["bottom"])
+    for box in box_stack[1:]:
+        assert_equal(island_idx[box.base_link_idx], island_of["stack_0"])
     assert_equal(island_of["weld_a"], island_of["weld_b"])
     # The stack, the welded pair and the lone box land in three distinct islands in every env.
-    assert (island_of["bottom"] != island_of["weld_a"]).all()
-    assert (island_of["bottom"] != island_of["alone"]).all()
+    assert (island_of["stack_0"] != island_of["weld_a"]).all()
+    assert (island_of["stack_0"] != island_of["alone"]).all()
     assert (island_of["weld_a"] != island_of["alone"]).all()
 
     # The multi-free-body entity splits into one island per free body (b0, b1, b2), each distinct from the others and
@@ -142,9 +140,9 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     # Three box islands plus three free-body islands.
     assert_equal(island_state.n_islands, 6)
 
-    # Per env: each free box has 6 dofs (stack and welded pair hold 12 each, lone box 6; the free bodies hold 6, 7 with
-    # the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds exactly
-    # the lone box's dofs.
+    # Per env: each free box has 6 dofs (4-box stack holds 24, welded pair 12, lone box 6; the free bodies hold 6, 7
+    # with the hinge child, and 6); per-island constraint counts sum back to the env total; and the lone island holds
+    # exactly the lone box's dofs.
     n_islands = qd_to_numpy(island_state.n_islands)
     island_dof_n = qd_to_numpy(island_state.dof_slices.n_items)
     island_dof_start = qd_to_numpy(island_state.dof_slices.start)
@@ -154,7 +152,7 @@ def test_partition_logics(show_viewer, n_envs, multi_free_body_path):
     alone_dofs = list(range(box_alone.dof_start, box_alone.dof_start + box_alone.n_dofs))
     for i_env in range(island_idx.shape[1]):
         n = n_islands[i_env]
-        assert sorted(island_dof_n[:n, i_env].tolist()) == [6, 6, 6, 7, 12, 12]
+        assert sorted(island_dof_n[:n, i_env].tolist()) == [6, 6, 6, 7, 12, 24]
         assert island_row_n[:n, i_env].sum() == n_rows[i_env]
         assert island_row_n[island_of["weld_a"][i_env], i_env] >= 1
         k = island_of["alone"][i_env]
@@ -623,13 +621,37 @@ def test_sparsity(show_viewer, n_envs):
             pos=(1.0, 0.0, 0.3),
         )
     )
+    # Three non-touching movable trees coupled only by welds form an equality-only >2-tree island with zero contact
+    # degree, exercising multi-seed BFS re-entry in the CPU reverse Cuthill-McKee reorder.
+    weld_anchor = scene.add_entity(
+        gs.morphs.Box(
+            size=(0.1, 0.1, 0.1),
+            pos=(2.0, 0.0, 1.5),
+            fixed=True,
+        )
+    )
+    weld_chain = [
+        scene.add_entity(
+            gs.morphs.Box(
+                size=(0.1, 0.1, 0.1),
+                pos=(2.0, 0.0, 1.2 - 0.3 * i),
+            )
+        )
+        for i in range(3)
+    ]
     scene.build(n_envs=n_envs)
+
+    scene.rigid_solver.add_weld_constraint(weld_anchor.base_link_idx, weld_chain[0].base_link_idx)
+    scene.rigid_solver.add_weld_constraint(weld_chain[0].base_link_idx, weld_chain[1].base_link_idx)
+    scene.rigid_solver.add_weld_constraint(weld_chain[1].base_link_idx, weld_chain[2].base_link_idx)
 
     for _ in range(50):
         scene.step()
 
     assert_allclose(box_a.get_pos()[..., 2], 0.05, atol=2e-3)
     assert_allclose(box_b.get_pos()[..., 2], 0.05, atol=2e-3)
+    for i, box in enumerate(weld_chain):
+        assert_allclose(box.get_pos()[..., 2], 1.2 - 0.3 * i, atol=0.1)
 
 
 @pytest.mark.required

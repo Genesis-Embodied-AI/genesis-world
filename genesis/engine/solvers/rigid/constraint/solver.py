@@ -25,7 +25,7 @@ from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_
 
 from . import backward as backward_constraint_solver, linesearch, noslip as constraint_noslip
 from .data import ConstraintState
-from .island import func_group_rows_by_island_per_env
+from .island import func_group_rows_by_island_per_env, island_tile_caps
 
 
 def cholesky_tile_size_for(n_dofs):
@@ -48,17 +48,6 @@ def cholesky_packed_tile_shape(max_dofs):
     n_blocks = (max_dofs + tile_size - 1) // tile_size
     n_rows = min(tile_size, max_dofs)
     return int(n_blocks * (n_blocks + 1) // 2 * n_rows), int(n_rows + 1)
-
-
-def island_tile_caps(cap_first, cap_last):
-    """Return the ascending dof caps of the shared tiles of the per-island factor (see island_tile_cap_first)."""
-    caps = []
-    cap = cap_first
-    while cap < cap_last:
-        caps.append(cap)
-        cap *= 2
-    caps.append(cap_last)
-    return tuple(caps)
 
 
 @qd.func
@@ -133,8 +122,7 @@ class ConstraintSolver:
     def __init__(self, rigid_solver: "RigidSolver"):
         self._solver = rigid_solver
         self._collider = rigid_solver.collider
-        # The island partition of the rigid solver, which every solve reads (see 'build')
-        self._island_state = None
+        self._island_state = rigid_solver.island_state
 
         self._solver_type = rigid_solver._options.constraint_solver
         self._n_iterations = int(rigid_solver._options.iterations)
@@ -252,13 +240,6 @@ class ConstraintSolver:
             self.nt_H = cs.nt_H
             self.nt_vec = cs.nt_vec
 
-    def build(self, island_state: IslandState):
-        """Complete the build of the constraint solver with the island partition of the rigid solver, then reset it.
-
-        The rigid solver calls it once it has allocated the islands, which every solve reads. It launches the first
-        kernels of the constraint solver.
-        """
-        self._island_state = island_state
         self.reset()
 
     @property
@@ -1521,34 +1502,6 @@ def kernel_add_equality_constraints(
 ):
     """Run func_add_equality_constraints on its own, outside the substep graph that captures it."""
     func_add_equality_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
-
-
-@qd.func
-def func_append_factor_worklist_per_island(
-    i_b: int, i_island: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
-):
-    """Append island i_island of env i_b to the factor work-list of its size class, the smallest tile cap holding the
-    island's dofs and the last class for the islands above every cap (see island_tile_caps).
-
-    A hibernated island is left off the lists: its factor and solve are skipped for the whole step, every pass reading
-    its gradient or direction being gated on is_improved (see IslandSolve).
-    """
-    is_listed = True
-    if qd.static(rigid_config.use_hibernation):
-        is_listed = island_state.is_hibernated[i_island, i_b] == 0
-    if is_listed:
-        CAPS = qd.static(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
-        N_CLASSES = qd.static(len(CAPS))
-        max_islands_per_class = constraint_state.island.factor_worklist_env_idx.shape[0] // N_CLASSES
-        n_dofs = island_state.dof_slices.n_items[i_island, i_b]
-        i_class = N_CLASSES - 1
-        for i in qd.static(range(N_CLASSES - 2, -1, -1)):
-            if n_dofs <= CAPS[i]:
-                i_class = i
-        i_work_ = qd.atomic_add(constraint_state.island.factor_worklist_n_islands[i_class], 1)
-        i_work = i_class * max_islands_per_class + i_work_
-        constraint_state.island.factor_worklist_env_idx[i_work] = i_b
-        constraint_state.island.factor_worklist_island_idx[i_work] = i_island
 
 
 @qd.func
@@ -3544,7 +3497,7 @@ def func_island_tiled_factor_solve_all(
                         i_island = constraint_state.island.factor_worklist_island_idx[i_work]
                     if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
                         # An island converged in the iterations keeps its factor and solve; a hibernated one is off the
-                        # lists (see func_append_factor_worklist_per_island)
+                        # lists (see func_append_factor_worklist_per_island in constraint/island.py)
                         if constraint_state.island.is_improved[i_island, i_b]:
                             is_within_cap = True
                             if qd.static(
@@ -5724,6 +5677,17 @@ def func_solve_init_pre(
             *constraint_state.cone_latch.shape, axes=qd.static(eoa(constraint_state.cone_latch))
         ):
             constraint_state.cone_latch[i_cone, i_b] = -1.0
+
+    if qd.static(rigid_config.enable_tiled_island_seed and not rigid_config.is_single_island):
+        # The per-env appends in func_group_rows_by_island_per_env count from zero
+        N_CLASSES = qd.static(
+            len(island_tile_caps(rigid_config.island_tile_cap_first, rigid_config.island_tile_cap_last))
+        )
+        qd.loop_config(
+            name="reset_factor_worklists", serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
+        )
+        for i_class in range(N_CLASSES):
+            constraint_state.island.factor_worklist_n_islands[i_class] = 0
 
     # The rigid solver builds the island partition (links_island_idx, dofs_idx) before the contact constraints are
     # assembled. Grouping the rows by island needs the assembled Jacobian alone, so it runs first here, ahead of the
