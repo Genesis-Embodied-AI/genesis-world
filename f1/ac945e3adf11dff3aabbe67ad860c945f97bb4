@@ -1,0 +1,23 @@
+genesis/engine/couplers/legacy_coupler.py
+  s_c03af9ab6190de::t_df1a5ae64bebb7 1947,1953-1954
+  s_c03af9ab6190de::t_152166d6cfa60f 1960-1969,2013-2020,2056,2058-2077
+  s_c03af9ab6190de::t_833af19bf9b085 2088,2095,2101
+  s_c03af9ab6190de::t_61fc4bf0f8c7d0 2098-2100
+  s_c03af9ab6190de::t_69f17d1af5c8ca 2041-2042
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f1ac945e3adf11dff3aabbe67ad860c945f97bb4",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
