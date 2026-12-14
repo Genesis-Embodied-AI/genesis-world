@@ -87,9 +87,11 @@ def test_link_attachment(show_viewer):
         skin_spec.select(gs.indices.Particle.nearest(arm_links, link)).set_attached_link(link)
     skin_spec.select(gs.indices.Particle.nearest(arm_links, arm_links[1])).set_stiffness(5e2)
     skin = scene.add_entity(spec=skin_spec)
-    scene.build(n_envs=2)
-    # The skin stays attached in each environment whatever the activeness of the particles of another entity
+    scene.build(n_envs=3)
+    # The skin stays attached in each environment whatever the activeness of the particles of another entity, and an
+    # inactive skin neither weighs on the links nor moves
     cube.set_particles_active(gs.INACTIVE, envs_idx=[1])
+    skin.set_particles_active(gs.INACTIVE, envs_idx=[2])
 
     # The link each particle is attached to is the one nearest to it as the scene builds
     links_dist = np.stack(
@@ -106,19 +108,21 @@ def test_link_attachment(show_viewer):
     # The weight of the skin turns the arm down about its base hinge, through the reaction of the springs on the links
     for _ in range(10):
         scene.step()
-    assert (robot.get_qpos()[:, 0] > 5e-3).all()
+    assert (robot.get_qpos()[:2, 0] > 5e-3).all()
+    assert_allclose(robot.get_qpos()[2], 0.0, tol=gs.EPS)
 
     # Each joint turns its own way, so that a particle attached to the wrong link leaves the skin
     for _ in range(50):
-        robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0]])
+        robot.control_dofs_velocity([[4.0, -4.0], [-4.0, 4.0], [4.0, -4.0]])
         scene.step()
     assert (robot.get_qpos().abs() > 0.1).all()
+    assert_allclose(skin.get_particles_vel()[2], 0.0, tol=gs.EPS)
 
     # Each particle stands within the thickness of the skin of the geom of the link it is attached to, and outside of it
     particles_pos = tensor_to_array(skin.get_particles_pos())
     for i_l, link in enumerate(arm_links):
         geom_verts = tensor_to_array(link.geoms[0].get_verts())
-        for i_b in range(scene.n_envs):
+        for i_b in range(2):
             link_particles_pos = particles_pos[i_b, particles_link == i_l]
             particles_dist = igl.signed_distance(link_particles_pos, geom_verts[i_b], link.geoms[0].init_faces)[0]
             assert ((particles_dist > -2e-3) & (particles_dist < THICKNESS + 0.01)).all()
