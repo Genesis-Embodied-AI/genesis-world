@@ -17,7 +17,7 @@ import genesis.utils.geom as gu
 from genesis.utils.misc import tensor_to_array
 
 if TYPE_CHECKING:
-    from genesis.engine.entities.rigid_entity import RigidEntity
+    from genesis.engine.entities.rigid_entity import RigidEntity, RigidVisGeom
     from genesis.engine.solvers.rigid.rigid_solver import RigidSolver
 
 # Vertical clearance [m] above the upper static z bound for auto-generated light-field probes so cubemap rays
@@ -32,6 +32,18 @@ class SpatialRTRenderResult(NamedTuple):
     """Color tensor with shape ``(n_envs, height, width, 3)``."""
     depth: torch.Tensor | None
     """Metric depth tensor with shape ``(n_envs, height, width)`` when requested, otherwise ``None``."""
+
+
+class _FixedVGeomRecord(NamedTuple):
+    vgeom: "RigidVisGeom"
+    mesh_face_rgbs: np.ndarray | None
+    factor: tuple[float, float, float]
+    rgb: tuple[float, float, float]
+
+
+class _DynamicVGeomRecord(NamedTuple):
+    vgeom: "RigidVisGeom"
+    rgb: tuple[float, float, float]
 
 
 @gs.assert_initialized
@@ -103,8 +115,8 @@ class SpatialRTBatchRendererAdapter:
         static_faces_parts: list[np.ndarray] = []
         static_colors_parts: list[np.ndarray] = []
         vert_offset = 0
-        fixed_vgeoms = []
-        dyn_vgeoms = []
+        fixed_vgeoms: list[_FixedVGeomRecord] = []
+        dyn_vgeoms: list[_DynamicVGeomRecord] = []
         seen_solver: "RigidSolver | None" = None
 
         for entity in entities:
@@ -275,15 +287,17 @@ class SpatialRTBatchRendererAdapter:
                     rgb = (albedo_rgb[0] * factor[0], albedo_rgb[1] * factor[1], albedo_rgb[2] * factor[2])
 
                     if vgeom.is_fixed:
-                        fixed_vgeoms.append((vgeom, mesh_face_rgbs, factor, rgb))
+                        fixed_vgeoms.append(
+                            _FixedVGeomRecord(vgeom=vgeom, mesh_face_rgbs=mesh_face_rgbs, factor=factor, rgb=rgb)
+                        )
                     else:
-                        dyn_vgeoms.append((vgeom, rgb))
+                        dyn_vgeoms.append(_DynamicVGeomRecord(vgeom=vgeom, rgb=rgb))
 
         static_verts: np.ndarray | None = None
         static_faces: np.ndarray | None = None
         static_colors: np.ndarray | None = None
         if fixed_vgeoms and seen_solver is not None:
-            fixed_indices = [vgeom.idx for vgeom, _, _, _ in fixed_vgeoms]
+            fixed_indices = [rec.vgeom.idx for rec in fixed_vgeoms]
             fixed_pos = seen_solver.get_vgeoms_pos(fixed_indices, copy=None)
             fixed_quat = seen_solver.get_vgeoms_quat(fixed_indices, copy=None)
             if seen_solver.n_envs > 1:
@@ -309,19 +323,19 @@ class SpatialRTBatchRendererAdapter:
             init_verts_parts: list[np.ndarray] = []
             vert_counts_list: list[int] = []
             nonempty_slots: list[int] = []
-            for slot, (vgeom, mesh_face_rgbs, factor, rgb) in enumerate(fixed_vgeoms):
-                init_verts = vgeom.init_vverts
-                faces = vgeom.init_vfaces
+            for slot, rec in enumerate(fixed_vgeoms):
+                init_verts = rec.vgeom.init_vverts
+                faces = rec.vgeom.init_vfaces
                 if len(init_verts) == 0 or len(faces) == 0:
                     continue
                 nonempty_slots.append(slot)
                 init_verts_parts.append(init_verts)
                 vert_counts_list.append(len(init_verts))
                 static_faces_parts.append(faces + vert_offset)
-                if mesh_face_rgbs is not None and len(mesh_face_rgbs) == len(faces):
-                    static_colors_parts.append(mesh_face_rgbs * factor)
+                if rec.mesh_face_rgbs is not None and len(rec.mesh_face_rgbs) == len(faces):
+                    static_colors_parts.append(rec.mesh_face_rgbs * rec.factor)
                 else:
-                    static_colors_parts.append(np.tile(rgb, reps=(len(faces), 1)))
+                    static_colors_parts.append(np.tile(rec.rgb, reps=(len(faces), 1)))
                 vert_offset += len(init_verts)
             if nonempty_slots:
                 init_verts_cat = np.concatenate(init_verts_parts)
@@ -340,9 +354,9 @@ class SpatialRTBatchRendererAdapter:
         if dyn_vgeoms:
             dyn_registry = spatialrt.DynamicMeshRegistry()
             dyn_indices: list[int] = []
-            for vgeom, rgb in dyn_vgeoms:
-                dyn_registry.add_link_mesh(vgeom.init_vverts, vgeom.init_vfaces, color_rgb=rgb)
-                dyn_indices.append(vgeom.idx)
+            for rec in dyn_vgeoms:
+                dyn_registry.add_link_mesh(rec.vgeom.init_vverts, rec.vgeom.init_vfaces, color_rgb=rec.rgb)
+                dyn_indices.append(rec.vgeom.idx)
             self._rigid_solver = seen_solver
             self._dyn_vgeoms_idx = tuple(dyn_indices)
 
@@ -353,12 +367,12 @@ class SpatialRTBatchRendererAdapter:
                 if probe_positions is None:
                     bounds_min = static_verts.min(axis=0)
                     bounds_max = static_verts.max(axis=0)
-                    xs = np.linspace(bounds_min[0], bounds_max[0], num=3)
-                    ys = np.linspace(bounds_min[1], bounds_max[1], num=3)
+                    xs = np.linspace(start=bounds_min[0], stop=bounds_max[0], num=3)
+                    ys = np.linspace(start=bounds_min[1], stop=bounds_max[1], num=3)
                     grid_x, grid_y = np.meshgrid(xs, ys, indexing="ij")
                     clearance_z = bounds_max[2] + DEFAULT_PROBE_CLEARANCE_Z
                     probe_z = np.full(shape=(grid_x.size,), fill_value=clearance_z)
-                    resolved_probes = np.stack((grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
+                    resolved_probes = np.stack(arrays=(grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
                 else:
                     resolved_probes = tensor_to_array(probe_positions)
                     if (
@@ -407,17 +421,23 @@ class SpatialRTBatchRendererAdapter:
         Parameters
         ----------
         cam_pos : torch.Tensor | np.ndarray
-            Camera world positions in meters with shape ``(n_envs, 3)``.
+            Camera positions in per-environment simulation coordinates in meters with shape ``(n_envs, 3)`` (excluding
+            ``scene.envs_offset`` display shifts). When importing ``pos_gl = camera.get_pos()`` from a rasterizer,
+            raytracer, or debug camera in a scene with ``env_spacing`` and ``split_envs=False``, subtract the bound
+            environment's offset via
+            ``offset = torch.as_tensor(scene.envs_offset[env_idx], dtype=gs.tc_float, device=pos_gl.device)``
+            (where ``env_idx`` defaults to ``rendered_envs_idx[0]``, or ``0``) and broadcast a single-view ``(3,)``
+            position to ``(n_envs, 3)``.
         cam_quat_wxyz : torch.Tensor | np.ndarray
-            Camera world orientations in ``(w, x, y, z)`` order with shape ``(n_envs, 4)``, expressed in SpatialRT's
+            Camera orientations in ``(w, x, y, z)`` order with shape ``(n_envs, 4)``, expressed in SpatialRT's
             ``+X``-forward, ``+Y``-left, ``+Z``-up camera frame. Convert an orientation ``quat_gl`` from Genesis's
-            ``-Z``-forward, ``+Y``-up optical frame (such as ``Camera.get_quat()`` or
-            ``gu.T_to_quat(gu.pos_lookat_up_to_T(pos, lookat, up))``) via
-            ``gu.transform_quat_by_quat(q_gl_to_srt, quat_gl)``: build ``q_gl_to_srt`` from
-            ``euler = torch.tensor([-0.5 * torch.pi, 0.0, 0.5 * torch.pi], device=quat_gl.device)`` with
+            ``-Z``-forward, ``+Y``-up optical frame (such as ``camera.get_quat()`` or
+            ``gu.T_to_quat(gu.pos_lookat_up_to_T(pos, lookat, up))``, broadcast to ``(n_envs, 4)`` when single-view)
+            via ``gu.transform_quat_by_quat(q_gl_to_srt, quat_gl)``: build ``q_gl_to_srt`` from
+            ``euler = torch.tensor(data=[-0.5 * torch.pi, 0.0, 0.5 * torch.pi], device=quat_gl.device)`` with
             ``q_gl_to_srt = gu.xyz_to_quat(euler)`` for Torch tensors, or from
-            ``euler = np.array([-0.5 * np.pi, 0.0, 0.5 * np.pi])`` with
-            ``q_gl_to_srt = np.broadcast_to(gu.xyz_to_quat(euler), quat_gl.shape)`` for NumPy arrays.
+            ``euler = np.array(object=[-0.5 * np.pi, 0.0, 0.5 * np.pi])`` with
+            ``q_gl_to_srt = np.broadcast_to(gu.xyz_to_quat(euler), shape=quat_gl.shape)`` for NumPy arrays.
         depth : bool, optional
             Whether to return the metric depth channel alongside color. Defaults to ``True``.
 
@@ -443,7 +463,7 @@ class SpatialRTBatchRendererAdapter:
                 vgeom_quat = vgeom_quat[None]
             pos_w = torch.as_tensor(vgeom_pos, dtype=torch.float32, device=self.device)
             quat_w = torch.as_tensor(vgeom_quat, dtype=torch.float32, device=self.device)
-            dyn_states = torch.cat((pos_w, quat_w), dim=-1)
+            dyn_states = torch.cat(tensors=(pos_w, quat_w), dim=-1)
 
         rgbd = self._sensor.render_from_isaac_states(
             base_pos_w=pos_t, base_quat_wxyz=quat_t, dynamic_link_states_w=dyn_states
