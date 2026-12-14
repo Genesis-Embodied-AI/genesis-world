@@ -175,9 +175,9 @@ EDGES = Size("edges")
 FREE_VERTS = Size("free_verts")
 FIXED_VERTS = Size("fixed_verts")
 EQUALITIES = Size("equalities")
-DOFS_INFO_ENVS = Size("dofs_info_envs")
-LINKS_INFO_ENVS = Size("links_info_envs")
-JOINTS_INFO_ENVS = Size("joints_info_envs")
+DOFS_INFO_ENVS = Size("dofs_info_envs", is_envs=True)
+LINKS_INFO_ENVS = Size("links_info_envs", is_envs=True)
+JOINTS_INFO_ENVS = Size("joints_info_envs", is_envs=True)
 # The backward slots of a link, one per joint plus the link itself
 LINK_BW_SLOTS = Size("link_bw_slots")
 

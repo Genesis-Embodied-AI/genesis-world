@@ -16,7 +16,8 @@ import trimesh
 import genesis as gs
 from genesis.engine.scene import SCENE_FORMAT, description_digest
 from genesis.ext import urdfpy
-from genesis.recorders.trajectory import CHUNK_MAGIC, TRAJECTORY_FORMAT, Trajectory
+from genesis.recorders.trajectory import CHUNK_MAGIC, INFO_KEYFRAME_INTERVAL, TRAJECTORY_FORMAT, Trajectory
+from genesis.utils.data import DataKind
 from genesis.utils.misc import get_assets_dir
 from genesis.utils.serialization import ARRAY_MEMBER, MANIFEST_NAME
 
@@ -1171,6 +1172,109 @@ def test_trajectory_replay(n_envs, checkpoint_scene, tmp_path, show_viewer, tol)
     # A step from the last frame holds the particles attached as the recorded run did
     deformable_trajectory.scene.step()
     assert_equal(replay_mpm_cube.get_particles_pos(), final_mpm_pos)
+
+
+@pytest.mark.required
+def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
+    N_ENVS = 64
+    # Cross INFO_KEYFRAME_INTERVAL so both sparse IPAT patches and periodic INFO keyframe rollover are validated
+    N_STEPS = INFO_KEYFRAME_INTERVAL + 6
+
+    scene = gs.Scene(
+        rigid_options=gs.options.RigidOptions(
+            batch_dofs_info=True,
+            batch_links_info=True,
+        ),
+        viewer_options=gs.options.ViewerOptions(
+            camera_pos=(1.5, -1.5, 1.0),
+            camera_lookat=(0.0, 0.0, 0.5),
+        ),
+        show_viewer=show_viewer,
+    )
+    scene.add_entity(
+        gs.morphs.Plane(),
+    )
+    box = scene.add_entity(
+        gs.morphs.Box(
+            pos=(0.0, 0.0, 0.5),
+            size=(0.1, 0.1, 0.1),
+        ),
+    )
+    arm = scene.add_entity(
+        gs.morphs.MJCF(
+            file=ET.tostring(mimic_hinges, encoding="unicode"),
+            pos=(0.5, 0.0, 0.0),
+        ),
+    )
+    path = tmp_path / f"sparse_info{TRAJECTORY_FORMAT}"
+    scene.start_recording(
+        gs.recorders.TrajectoryFile(
+            filename=str(path),
+            mode="minimal",
+        ),
+    )
+    scene.build(n_envs=N_ENVS)
+    rigid = scene.rigid_solver
+
+    # Record per-step sparse domain randomization on 2 environments plus an unbatched edit and a no-op edit
+    masses, friction_ratios, kps, geom_frictions = [], [], [], []
+    box_link = box.base_link.idx
+    box_geom = box.geoms[0].idx
+    arm_dofs = [arm.dof_start, arm.dof_start + 1]
+    for i_step in range(N_STEPS):
+        if i_step == 20:
+            rigid.set_geoms_friction(0.42, geoms_idx=[box_geom])
+        elif i_step == 35:
+            # No-op rewrite of existing values must produce identical replay without corrupting patch chaining
+            rigid.set_links_mass(rigid.get_links_mass([box_link], [0]), links_idx=[box_link], envs_idx=[0])
+        else:
+            envs = [i_step % N_ENVS, (i_step + 7) % N_ENVS]
+            rigid.set_links_mass([[1.0 + 0.05 * i_step], [2.0 + 0.05 * i_step]], links_idx=[box_link], envs_idx=envs)
+            rigid.set_geoms_friction_ratio(
+                [[0.5 + 0.01 * i_step], [0.8 + 0.01 * i_step]], geoms_idx=[box_geom], envs_idx=envs
+            )
+            rigid.set_dofs_kp(
+                [[100.0 + i_step, 200.0 + i_step], [150.0 + i_step, 250.0 + i_step]],
+                dofs_idx=arm_dofs,
+                envs_idx=envs,
+            )
+        masses.append(rigid.get_links_mass())
+        friction_ratios.append(rigid.get_geoms_friction_ratio())
+        kps.append(rigid.get_dofs_kp(arm_dofs))
+        geom_frictions.append(rigid.get_geoms_friction())
+        scene.step()
+    scene.stop_recording()
+
+    trajectory = Trajectory(path, scene=scene)
+    # Holding earlier frame() outputs across subsequent frame() calls must not alias the cached info buffer
+    frame_a = trajectory.frame(5)
+    mass_a_copy = frame_a["RigidSolver.dyn_info.links.inertial_mass"].copy()
+    _ = trajectory.frame(6)
+    assert_equal(frame_a["RigidSolver.dyn_info.links.inertial_mass"], mass_a_copy)
+
+    # Forward playback, backward seek, and random seek across the keyframe boundary all restore exact model parameters
+    check_indices = list(range(N_STEPS)) + [
+        N_STEPS - 1,
+        INFO_KEYFRAME_INTERVAL,
+        INFO_KEYFRAME_INTERVAL - 1,
+        35,
+        20,
+        19,
+        0,
+        N_STEPS - 2,
+        10,
+    ]
+    for index in check_indices:
+        trajectory.seek(index)
+        assert_equal(rigid.get_links_mass(), masses[index])
+        assert_equal(rigid.get_geoms_friction_ratio(), friction_ratios[index])
+        assert_equal(rigid.get_dofs_kp(arm_dofs), kps[index])
+        assert_equal(rigid.get_geoms_friction(), geom_frictions[index])
+
+    # File size check: 70 sparse per-env edits must stay far smaller than storing 70 full INFO snapshots
+    initial_info = trajectory.frame(0, frozenset((DataKind.INFO,)))
+    full_info_bytes = sum(arr.nbytes for arr in initial_info.values())
+    assert path.stat().st_size < 0.05 * N_STEPS * full_info_bytes
 
 
 @pytest.mark.precision("32")

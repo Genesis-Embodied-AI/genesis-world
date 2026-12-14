@@ -30,7 +30,7 @@ import zstandard
 import quadrants as qd
 
 import genesis as gs
-from genesis.engine.state_change import StateChange
+from genesis.engine.state_change import StateChange, Tracker
 from genesis.engine.states.solvers import SimulatorCheckpoint, SolverCheckpoint
 from genesis.options.recorders import TrajectoryFile
 from genesis.utils import serialization
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 
 TRAJECTORY_FORMAT = ".gstraj"
-MAGIC = b"GSTRAJ4\n"
+MAGIC = b"GSTRAJ5\n"
 # The magic of any version of the format, which a file from another version shares up to its version number
 MAGIC_PREFIX = b"GSTRAJ"
 # The fastest level of zstd, so that the compression thread keeps pace with the fastest stepping scene. The levels
@@ -88,8 +88,16 @@ CHUNK_MAGIC = b"CHNK"
 # A chunk record: frame count, payload length, payload checksum.
 CHUNK_HEADER = struct.Struct("<IQI")
 INFO_MAGIC = b"INFO"
+# A sparse patch of the model parameters changed since the preceding INFO/IPAT record, laid out as back-to-back
+# INFO_PATCH_ENTRY entries (field index, stored env axis, changed env count: 0 for a whole-field XOR delta, >0 for a
+# sparse env slice of uint32 env indices followed by the raw slice bytes).
+INFO_PATCH_MAGIC = b"IPAT"
 # A record of the model parameters the frames from a given one on hold: that frame, payload length, payload checksum.
 INFO_HEADER = struct.Struct("<QQI")
+INFO_PATCH_ENTRY = struct.Struct("<IBI")
+# Full INFO keyframe written at most every INFO_KEYFRAME_INTERVAL model edits (or once cumulative patch bytes reach the
+# full info size) so random seek stays bounded in O(1) patches.
+INFO_KEYFRAME_INTERVAL = 64
 LAST_MAGIC = b"LAST"
 # The record a trajectory ends with: payload length, payload checksum.
 LAST_HEADER = struct.Struct("<QI")
@@ -160,6 +168,33 @@ class InfoRecord(NamedTuple):
 
     i_frame: int
     payload: np.ndarray
+
+
+class InfoFieldSource(NamedTuple):
+    """One tracked model-parameter array watched for sparse info patches (see 'TrajectoryFileWriter')."""
+
+    i_field: int
+    field: FrameField
+    item: ArrayItem
+    tracker: Tracker
+    view: torch.Tensor | None
+    stored_envs_axis: int
+
+
+class InfoPatchEntry(NamedTuple):
+    """One changed model-parameter array or env slice handed to the compression thread."""
+
+    i_field: int
+    stored_envs_axis: int
+    envs_idx: np.ndarray | None
+    data: np.ndarray
+
+
+class InfoPatch(NamedTuple):
+    """The model parameters that changed ahead of a frame, for the compression thread to apply and encode."""
+
+    i_frame: int
+    entries: list[InfoPatchEntry]
 
 
 def _json_value(value):
@@ -442,6 +477,67 @@ def _encode_frames(
     return i_encoded
 
 
+def _encode_info_patch(info_state: np.ndarray, info_fields: list[FrameField], entries: list[InfoPatchEntry]) -> bytes:
+    """Apply 'entries' in place to 'info_state' and return the serialized uncompressed IPAT payload (empty if no byte
+    changed)."""
+    parts: list[bytes] = []
+    for entry in entries:
+        field = info_fields[entry.i_field]
+        dst_bytes = info_state[field.offset : field.offset + field.nbytes]
+        if entry.envs_idx is None:
+            if np.array_equal(dst_bytes, entry.data):
+                continue
+            delta = np.bitwise_xor(dst_bytes, entry.data)
+            dst_bytes[:] = entry.data
+            parts.append(INFO_PATCH_ENTRY.pack(entry.i_field, 0, 0))
+            parts.append(delta.tobytes())
+        else:
+            stored_shape = tuple(field.shape[i] for i in field.axes)
+            axis = entry.stored_envs_axis
+            n_envs = len(entry.envs_idx)
+            dtype = np.dtype(field.dtype)
+            dst = dst_bytes.view(dtype).reshape(stored_shape)
+            slice_shape = (*stored_shape[:axis], n_envs, *stored_shape[axis + 1 :])
+            src = entry.data.view(dtype).reshape(slice_shape)
+            idx = [slice(None)] * len(stored_shape)
+            idx[axis] = entry.envs_idx
+            if np.array_equal(dst[tuple(idx)], src):
+                continue
+            dst[tuple(idx)] = src
+            parts.append(INFO_PATCH_ENTRY.pack(entry.i_field, axis, n_envs))
+            parts.append(entry.envs_idx.tobytes())
+            parts.append(entry.data.tobytes())
+    return b"".join(parts)
+
+
+def _apply_info_patch(info_state: np.ndarray, info_fields: list[FrameField], payload: bytes) -> None:
+    """Apply a decompressed IPAT payload in place onto 'info_state'."""
+    offset = 0
+    payload_len = len(payload)
+    while offset < payload_len:
+        i_field, axis, n_envs = INFO_PATCH_ENTRY.unpack_from(payload, offset)
+        offset += INFO_PATCH_ENTRY.size
+        field = info_fields[i_field]
+        dst_bytes = info_state[field.offset : field.offset + field.nbytes]
+        if n_envs == 0:
+            delta = np.frombuffer(payload, dtype=np.uint8, count=field.nbytes, offset=offset)
+            offset += field.nbytes
+            np.bitwise_xor(dst_bytes, delta, out=dst_bytes)
+        else:
+            envs_idx = np.frombuffer(payload, dtype="<u4", count=n_envs, offset=offset)
+            offset += 4 * n_envs
+            stored_shape = tuple(field.shape[i] for i in field.axes)
+            slice_shape = (*stored_shape[:axis], n_envs, *stored_shape[axis + 1 :])
+            dtype = np.dtype(field.dtype)
+            n_elems = (field.nbytes // (dtype.itemsize * stored_shape[axis])) * n_envs
+            src = np.frombuffer(payload, dtype=dtype, count=n_elems, offset=offset).reshape(slice_shape)
+            offset += n_elems * dtype.itemsize
+            dst = dst_bytes.view(dtype).reshape(stored_shape)
+            idx = [slice(None)] * len(stored_shape)
+            idx[axis] = envs_idx
+            dst[tuple(idx)] = src
+
+
 def _header(
     source: "TrajectorySource",
     mode: str,
@@ -559,8 +655,34 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._info_scalars = [item for item in info_items if isinstance(item, ScalarItem)]
         self._info_size = sum(field.nbytes for field in self._info_fields)
         self._has_info = self._info_size > 0
-        # A frame records the info of the solvers once their model changed since the last frame recording it
-        self._solvers_model_tracker = [solver.changelog.track(StateChange.MODEL) for solver in sim.active_solvers]
+        # A frame records only the info arrays (and changed env slices) written since the last frame recording them,
+        # gated per solver by its coarse MODEL tracker so unchanged steps pay a single integer check per solver.
+        n_info_array_fields = len(self._info_fields) - len(self._info_scalars_fields)
+        solver_by_name = {type(solver).__name__: solver for solver in sim.active_solvers}
+        solver_sources: dict[str, list[InfoFieldSource]] = {name: [] for name in solver_by_name}
+        self._untracked_info_sources: list[tuple[int, FrameField, ArrayItem, torch.Tensor | None]] = []
+        for i_field, field in enumerate(self._info_fields[:n_info_array_fields]):
+            if not field.nbytes:
+                continue
+            item = self._info_arrays[field.name]
+            view = data_to_array(item.array, to_torch=True, copy=False) if gs.use_zerocopy else None
+            owner_name = field.name.split(".", 1)[0]
+            solver = solver_by_name.get(owner_name)
+            if solver is not None and not isinstance(item.array, torch.Tensor):
+                stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else -1
+                solver_sources[owner_name].append(
+                    InfoFieldSource(i_field, field, item, solver.changelog.track(item.array), view, stored_envs_axis)
+                )
+            else:
+                self._untracked_info_sources.append((i_field, field, item, view))
+        self._solvers_info_sources = [
+            (solver.changelog.track(StateChange.MODEL), solver_sources[type(solver).__name__])
+            for solver in sim.active_solvers
+        ]
+        self._info_scalars_entries = [
+            (n_info_array_fields + i_scalar, item, field)
+            for i_scalar, (item, field) in enumerate(zip(self._info_scalars, self._info_scalars_fields))
+        ]
         self._i_frame = 0
         self._steps_field = next(field for field in self._fields if field.name == STEPS_FIELD)
         # The scalars and the step timings close the frame (see '_frame_fields'). They live on the host, so a frame copy
@@ -697,7 +819,7 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._is_slot_full = False
         # The slots handed to the compression thread in step order, each preceded by the model parameters of its frames
         # that changed, then None at the stop
-        self._frames: queue.SimpleQueue[SlotFrames | InfoRecord | None] = queue.SimpleQueue()
+        self._frames: queue.SimpleQueue[SlotFrames | InfoRecord | InfoPatch | None] = queue.SimpleQueue()
 
         # The chunk the compression thread is filling: its compressor, its compressed pieces and its frame count
         self._compressor = zstandard.ZstdCompressor(
@@ -743,11 +865,67 @@ class TrajectoryFileWriter(BaseFileWriter):
         self._io_thread = threading.Thread(target=self._write_records, daemon=True)
         self._io_thread.start()
 
+    def _read_info_patch(self) -> list[InfoPatchEntry]:
+        """Read only the model-parameter arrays (and changed environment slices) modified since the last info record."""
+        entries: list[InfoPatchEntry] = []
+        for model_tracker, sources in self._solvers_info_sources:
+            if not model_tracker.is_modified():
+                continue
+            model_tracker.pull()
+            for source in sources:
+                record = source.tracker.pull()
+                if record is None:
+                    continue
+                field, item = source.field, source.item
+                if record.envs is not None and source.stored_envs_axis >= 0:
+                    envs_idx = torch.nonzero(record.envs, as_tuple=False)[:, 0]
+                    if envs_idx.numel() == 0:
+                        continue
+                    if envs_idx.numel() < field.shape[item.envs_axis]:
+                        envs_idx_np = tensor_to_array(envs_idx, dtype=np.dtype("<u4"))
+                        if source.view is not None:
+                            slice_tc = source.view.index_select(item.envs_axis, envs_idx).permute(field.axes)
+                            data = tensor_to_array(slice_tc.contiguous()).reshape(-1).view(np.uint8)
+                        else:
+                            arr = data_to_array(item.array)
+                            slice_arr = np.ascontiguousarray(
+                                np.take(arr, envs_idx_np, axis=item.envs_axis).transpose(field.axes)
+                            )
+                            data = slice_arr.reshape(-1).view(np.uint8)
+                        entries.append(InfoPatchEntry(source.i_field, source.stored_envs_axis, envs_idx_np, data))
+                        continue
+                if source.view is not None:
+                    # On CPU the view aliases live solver memory, so clone before handing off to the compression thread
+                    view_bytes = (
+                        tensor_to_array(source.view.permute(field.axes).contiguous()).reshape(-1).view(np.uint8)
+                    )
+                    data = view_bytes.copy() if gs.backend == gs.cpu else view_bytes
+                else:
+                    data = (
+                        np.ascontiguousarray(data_to_array(item.array).transpose(field.axes)).reshape(-1).view(np.uint8)
+                    )
+                entries.append(InfoPatchEntry(source.i_field, 0, None, data))
+        for i_field, field, item, view in self._untracked_info_sources:
+            if view is not None:
+                view_bytes = tensor_to_array(view.permute(field.axes).contiguous()).reshape(-1).view(np.uint8)
+                data = view_bytes.copy() if gs.backend == gs.cpu else view_bytes
+            else:
+                data = np.ascontiguousarray(data_to_array(item.array).transpose(field.axes)).reshape(-1).view(np.uint8)
+            entries.append(InfoPatchEntry(i_field, 0, None, data))
+        for i_field, item, field in self._info_scalars_entries:
+            scalar = np.array(item.value)
+            if scalar.dtype.str != field.dtype:
+                gs.raise_exception(
+                    f"'{field.name}' holds a {scalar.dtype} value, where a {np.dtype(field.dtype)} one was laid out."
+                )
+            entries.append(InfoPatchEntry(i_field, 0, None, scalar.reshape(-1).view(np.uint8)))
+        return entries
+
     def _get_frame(self):
         """Copy the frame of the current state into the slot being filled and return the slot.
 
-        The model parameters go to the compression thread ahead of the slot of the frame, when it is the first or a
-        setter or a reset changed them since the previous one.
+        The model parameters go to the compression thread ahead of the slot of the frame, whole on the first frame and
+        as sparse patches of the changed arrays or environment slices when a setter or a reset changes them afterward.
         """
         sim = self._source.sim
         # A full slot goes to the compression thread when the next frame comes, so that the stop can drop the frame it
@@ -763,14 +941,21 @@ class TrajectoryFileWriter(BaseFileWriter):
         # On Metal, the arrays are written by a queue torch does not wait for
         if self._frame_views is not None and gs.backend == gs.metal:
             qd.sync()
-        if self._has_info and any([tracker.is_modified() for tracker in self._solvers_model_tracker]):
-            for tracker in self._solvers_model_tracker:
-                tracker.pull()
-            info_arrays = _read_arrays(self._info_arrays, self._info_fields)
-            info = np.empty((self._info_size,), dtype=np.uint8)
-            info[: info_arrays.size] = info_arrays
-            _write_scalars(self._info_scalars, self._info_scalars_fields, info)
-            self._frames.put(InfoRecord(self._i_frame, info))
+        if self._has_info:
+            if self._i_frame == 0:
+                for model_tracker, sources in self._solvers_info_sources:
+                    model_tracker.pull()
+                    for source in sources:
+                        source.tracker.pull()
+                info_arrays = _read_arrays(self._info_arrays, self._info_fields)
+                info = np.empty((self._info_size,), dtype=np.uint8)
+                info[: info_arrays.size] = info_arrays
+                _write_scalars(self._info_scalars, self._info_scalars_fields, info)
+                self._frames.put(InfoRecord(self._i_frame, info))
+            elif any([model_tracker.is_modified() for model_tracker, _ in self._solvers_info_sources]):
+                entries = self._read_info_patch()
+                if entries:
+                    self._frames.put(InfoPatch(self._i_frame, entries))
         if self._frame_views is not None and gs.backend == gs.cpu:
             np.concatenate(self._frame_views, out=slot[: self._device_end])
         elif self._is_device_encoded:
@@ -827,6 +1012,9 @@ class TrajectoryFileWriter(BaseFileWriter):
             torch.cuda.set_stream(self._copy_stream)
         i_slot_prev: int | None = None
         n_frames_prev = 0
+        info_state: np.ndarray | None = None
+        n_info_patches = 0
+        info_patch_bytes = 0
         while True:
             item = self._frames.get()
             if item is None:
@@ -834,9 +1022,36 @@ class TrajectoryFileWriter(BaseFileWriter):
             if isinstance(item, InfoRecord):
                 if self._error is None and self._fault is None:
                     try:
-                        payload = self._info_compressor.compress(item.payload)
+                        info_state = item.payload
+                        n_info_patches = 0
+                        info_patch_bytes = 0
+                        payload = self._info_compressor.compress(info_state)
                         record = INFO_MAGIC + INFO_HEADER.pack(item.i_frame, len(payload), zlib.crc32(payload))
                         self._info_records.append(record + payload)
+                    except Exception as error:
+                        self._error = error
+                continue
+            if isinstance(item, InfoPatch):
+                if self._error is None and self._fault is None:
+                    try:
+                        patch = _encode_info_patch(info_state, self._info_fields, item.entries)
+                        if patch:
+                            if (
+                                n_info_patches + 1 >= INFO_KEYFRAME_INTERVAL
+                                or info_patch_bytes + len(patch) >= self._info_size
+                            ):
+                                payload = self._info_compressor.compress(info_state)
+                                record = INFO_MAGIC + INFO_HEADER.pack(item.i_frame, len(payload), zlib.crc32(payload))
+                                n_info_patches = 0
+                                info_patch_bytes = 0
+                            else:
+                                payload = self._info_compressor.compress(patch)
+                                record = INFO_PATCH_MAGIC + INFO_HEADER.pack(
+                                    item.i_frame, len(payload), zlib.crc32(payload)
+                                )
+                                n_info_patches += 1
+                                info_patch_bytes += len(patch)
+                            self._info_records.append(record + payload)
                     except Exception as error:
                         self._error = error
                 continue
@@ -1078,6 +1293,7 @@ class Trajectory:
             description = file.read(length)
             self._fields = _fields_from_json(self._manifest["fields"])
             self._info_fields = _fields_from_json(self._manifest["info_fields"])
+            self._info_size = sum(field.nbytes for field in self._info_fields)
             self._last_fields = _fields_from_json(self._manifest["last_fields"])
             self._frame_size = self._manifest["frame_size"]
             self._last_frame_size = self._manifest["last_frame_size"]
@@ -1085,9 +1301,11 @@ class Trajectory:
             self._chunk_offsets: list[int] = []
             self._chunk_ends: list[int] = []
             self._last_offset: int | None = None
-            # The records of model parameters, by the first frame each holds for, in the order they were written
+            # The records of model parameters, by the first frame each holds for, in the order they were written, with
+            # the index of the full INFO keyframe each patch builds upon
             self._info_frames: list[int] = []
             self._info_offsets: list[int] = []
+            self._info_keyframe: list[int] = []
             n_frames = 0
             while True:
                 offset = file.tell()
@@ -1103,7 +1321,9 @@ class Trajectory:
                     n_frames += n_chunk_frames
                     self._chunk_offsets.append(offset)
                     self._chunk_ends.append(n_frames)
-                elif magic == INFO_MAGIC:
+                elif magic in (INFO_MAGIC, INFO_PATCH_MAGIC):
+                    if magic == INFO_PATCH_MAGIC and not self._info_frames:
+                        break
                     header = file.read(INFO_HEADER.size)
                     if len(header) < INFO_HEADER.size:
                         break
@@ -1113,6 +1333,9 @@ class Trajectory:
                         break
                     self._info_frames.append(i_frame)
                     self._info_offsets.append(offset)
+                    self._info_keyframe.append(
+                        len(self._info_frames) - 1 if magic == INFO_MAGIC else self._info_keyframe[-1]
+                    )
                 elif magic == LAST_MAGIC:
                     header = file.read(LAST_HEADER.size)
                     if len(header) < LAST_HEADER.size:
@@ -1216,18 +1439,33 @@ class Trajectory:
         arrays = _frame_arrays(self._cached_frames[index - i_frame_start], self._fields, kinds)
         if DataKind.INFO in kinds and self._info_frames:
             # The model parameters of a frame are the ones of the latest record written for it or a frame before it,
-            # which the writer puts ahead of every frame they hold for
+            # which the writer puts ahead of every frame they hold for. Forward playback within one keyframe window
+            # applies only the intervening IPAT patches onto a copy of the cached info buffer.
             i_info = bisect.bisect_right(self._info_frames, index) - 1
             if i_info != self._i_cached_info:
                 with open(self._path, "rb") as file:
-                    file.seek(self._info_offsets[i_info] + len(INFO_MAGIC))
-                    _, length, _ = INFO_HEADER.unpack(file.read(INFO_HEADER.size))
-                    payload = self._decompressor.decompress(
-                        file.read(length), max_output_size=sum(field.nbytes for field in self._info_fields)
-                    )
+                    if (
+                        self._i_cached_info is not None
+                        and self._info_keyframe[i_info] == self._info_keyframe[self._i_cached_info]
+                        and i_info > self._i_cached_info
+                    ):
+                        info = self._cached_info.copy()
+                        i_patch_start = self._i_cached_info + 1
+                    else:
+                        i_key = self._info_keyframe[i_info]
+                        file.seek(self._info_offsets[i_key] + len(INFO_MAGIC))
+                        _, length, _ = INFO_HEADER.unpack(file.read(INFO_HEADER.size))
+                        payload = self._decompressor.decompress(file.read(length), max_output_size=self._info_size)
+                        # A writable buffer, as the restore wraps the arrays as tensors
+                        info = np.frombuffer(bytearray(payload), np.uint8)
+                        i_patch_start = i_key + 1
+                    for j_info in range(i_patch_start, i_info + 1):
+                        file.seek(self._info_offsets[j_info] + len(INFO_PATCH_MAGIC))
+                        _, length, _ = INFO_HEADER.unpack(file.read(INFO_HEADER.size))
+                        patch = self._decompressor.decompress(file.read(length), max_output_size=self._info_size)
+                        _apply_info_patch(info, self._info_fields, patch)
                 self._i_cached_info = i_info
-                # A writable buffer, as the restore wraps the arrays as tensors
-                self._cached_info = np.frombuffer(bytearray(payload), np.uint8)
+                self._cached_info = info
             arrays.update(_frame_arrays(self._cached_info, self._info_fields, kinds))
         return arrays
 
