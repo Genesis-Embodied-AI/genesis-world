@@ -197,14 +197,13 @@ def test_many_boxes_dynamics(box_box_detection, gjk_collision, dynamics, n_envs,
     if dynamics:
         for entity in pile_boxes:
             entity.set_dofs_velocity(4.0 * np.random.rand(6))
-    island_state = scene.rigid_solver.island_state
     num_steps_min, num_steps_max = (700, 1500) if dynamics else (100, 200)
     num_steps_rest = 0
     for i in range(num_steps_max):
         scene.step()
         if i == 0:
             # All N_SIDE^3 boxes start overlapping in one large contact island beside the lone box.
-            assert_equal(island_state.n_islands, 2)
+            assert_equal(scene.rigid_solver.island_state.n_islands, 2)
         if i >= num_steps_min:
             qvel = scene.rigid_solver.get_dofs_velocity()
             qvel = qvel.reshape((*qvel.shape[:-1], -1, 6))
