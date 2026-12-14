@@ -517,25 +517,6 @@ def _encode_frames(
     return i_encoded
 
 
-def _read_field_bytes(
-    field: FrameField,
-    item: ArrayItem,
-    view: torch.Tensor | None,
-    envs_idx: torch.Tensor | None = None,
-    envs_idx_np: np.ndarray | None = None,
-) -> np.ndarray:
-    """Read one INFO field (or its selected environment slices) as a flat uint8 host buffer in stored memory order."""
-    if view is not None:
-        src = view.index_select(item.envs_axis, envs_idx) if envs_idx is not None else view
-        data = tensor_to_array(src.permute(field.axes).contiguous()).reshape(-1).view(np.uint8)
-        # On CPU an unsliced zero-copy view aliases live solver memory, so clone before handing off to another thread
-        return data.copy() if envs_idx is None and gs.backend == gs.cpu else data
-    arr = data_to_array(item.array)
-    if envs_idx_np is not None:
-        arr = np.take(arr, envs_idx_np, axis=item.envs_axis)
-    return np.ascontiguousarray(arr.transpose(field.axes)).reshape(-1).view(np.uint8)
-
-
 def _field_slice_view(
     info_state: np.ndarray, field: FrameField, axis: int, envs_idx: np.ndarray
 ) -> tuple[np.ndarray, tuple, tuple[int, ...]]:
@@ -563,7 +544,8 @@ def _encode_info_patch(info_state: np.ndarray, info_fields: list[FrameField], en
             assert entry.stored_envs_axis is not None
             dst, idx, slice_shape = _field_slice_view(info_state, field, entry.stored_envs_axis, entry.envs_idx)
             src = entry.data.view(field.dtype).reshape(slice_shape)
-            if np.array_equal(dst[idx], src):
+            # Compare raw bytes so signed-zero edits (+0.0 -> -0.0) are preserved bit-for-bit
+            if np.array_equal(np.ascontiguousarray(dst[idx]).reshape(-1).view(np.uint8), entry.data):
                 continue
             dst[idx] = src
             parts.append(INFO_PATCH_ENTRY.pack(entry.i_field, entry.stored_envs_axis, len(entry.envs_idx)))
@@ -653,30 +635,73 @@ class _InfoRecorder:
             return InfoUpdate(i_frame, info)
         if not any(model_tracker.is_modified() for model_tracker, _ in self._solvers_sources):
             return None
-        entries: list[InfoPatchEntry] = []
+        dirty: list[tuple[InfoFieldSource, torch.Tensor | None]] = []
         for model_tracker, sources in self._solvers_sources:
             if not model_tracker.is_modified():
                 continue
             model_tracker.pull()
             for source in sources:
                 record = source.tracker.pull()
-                if record is None:
-                    continue
-                field, item = source.field, source.item
-                if record.envs is not None and source.stored_envs_axis is not None:
-                    envs_idx = torch.nonzero(record.envs, as_tuple=False)[:, 0]
-                    if envs_idx.numel() == 0:
-                        continue
-                    if envs_idx.numel() < field.shape[item.envs_axis]:
-                        envs_idx_np = tensor_to_array(envs_idx, dtype=np.dtype("<u4"))
-                        data = _read_field_bytes(field, item, source.view, envs_idx, envs_idx_np)
-                        entries.append(InfoPatchEntry(source.i_field, source.stored_envs_axis, envs_idx_np, data))
-                        continue
-                entries.append(InfoPatchEntry(source.i_field, None, None, _read_field_bytes(field, item, source.view)))
+                if record is not None:
+                    dirty.append((source, record.envs if source.stored_envs_axis is not None else None))
         for source in self._untracked_sources:
-            entries.append(
-                InfoPatchEntry(source.i_field, None, None, _read_field_bytes(source.field, source.item, source.view))
-            )
+            dirty.append((source, None))
+
+        # Resolve all sparse env masks in one bulk host transfer rather than syncing per field via torch.nonzero
+        masks = [envs for _, envs in dirty if envs is not None]
+        masks_np = iter(tensor_to_array(torch.stack(masks))) if masks else iter(())
+        resolved: list[tuple[InfoFieldSource, np.ndarray | None]] = []
+        for source, envs in dirty:
+            envs_idx_i32 = None
+            if envs is not None:
+                envs_idx_i32 = np.flatnonzero(next(masks_np)).astype(gs.np_int)
+                if envs_idx_i32.size == 0:
+                    continue
+                if envs_idx_i32.size == source.field.shape[source.item.envs_axis]:
+                    envs_idx_i32 = None
+            resolved.append((source, envs_idx_i32))
+
+        entries: list[InfoPatchEntry] = []
+        device_parts: list[torch.Tensor] = []
+        device_meta: list[tuple[int, int | None, np.ndarray | None, int]] = []
+        sparse_indices = [
+            envs_idx_i32 for source, envs_idx_i32 in resolved if source.view is not None and envs_idx_i32 is not None
+        ]
+        envs_idx_all = torch.as_tensor(np.concatenate(sparse_indices), device=gs.device) if sparse_indices else None
+        envs_idx_offset = 0
+        for source, envs_idx_i32 in resolved:
+            field, item = source.field, source.item
+            stored_axis = source.stored_envs_axis if envs_idx_i32 is not None else None
+            envs_idx_u32 = envs_idx_i32.astype("<u4") if envs_idx_i32 is not None else None
+            if source.view is not None:
+                if envs_idx_i32 is not None:
+                    n_sel = envs_idx_i32.size
+                    src = source.view.index_select(
+                        item.envs_axis, envs_idx_all[envs_idx_offset : envs_idx_offset + n_sel]
+                    )
+                    envs_idx_offset += n_sel
+                else:
+                    src = source.view
+                part = src.permute(field.axes).contiguous().reshape(-1).view(torch.uint8)
+                device_parts.append(part)
+                device_meta.append((source.i_field, stored_axis, envs_idx_u32, part.numel()))
+            else:
+                arr = data_to_array(item.array)
+                if envs_idx_i32 is not None:
+                    arr = np.take(arr, envs_idx_i32, axis=item.envs_axis)
+                data = np.ascontiguousarray(arr.transpose(field.axes)).reshape(-1).view(np.uint8)
+                entries.append(InfoPatchEntry(source.i_field, stored_axis, envs_idx_u32, data))
+        if device_parts:
+            # Concatenate all changed slices on device so they cross to the host in one bulk transfer. On CPU a single
+            # unsliced view aliases live solver memory, so clone before handing off to the compression thread.
+            buf = torch.cat(device_parts) if len(device_parts) > 1 else device_parts[0]
+            host_bytes = tensor_to_array(buf)
+            if len(device_parts) == 1 and gs.backend == gs.cpu and device_meta[0][2] is None:
+                host_bytes = host_bytes.copy()
+            offset = 0
+            for i_field, stored_axis, envs_idx_u32, nbytes in device_meta:
+                entries.append(InfoPatchEntry(i_field, stored_axis, envs_idx_u32, host_bytes[offset : offset + nbytes]))
+                offset += nbytes
         for i_field, item, field in self._scalar_entries:
             entries.append(InfoPatchEntry(i_field, None, None, _scalar_bytes(item, field)))
         return InfoUpdate(i_frame, entries) if entries else None
@@ -1468,7 +1493,8 @@ class Trajectory:
                         _apply_info_patch(info, self._info_fields, patch)
                 self._i_cached_info = i_info
                 self._cached_info = info
-            arrays.update(_frame_arrays(self._cached_info, self._info_fields, kinds))
+            # Return views of a fresh copy so caller edits never corrupt incremental patching from _cached_info
+            arrays.update(_frame_arrays(self._cached_info.copy(), self._info_fields, kinds))
         return arrays
 
     def time(self, index: int) -> np.ndarray:

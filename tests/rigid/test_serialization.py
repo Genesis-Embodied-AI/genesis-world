@@ -1227,6 +1227,11 @@ def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
         elif i_step == 35:
             # No-op rewrite of existing values must produce identical replay without corrupting patch chaining
             rigid.set_links_mass(rigid.get_links_mass([box_link], [0]), links_idx=[box_link], envs_idx=[0])
+        elif i_step == 36:
+            rigid.set_dofs_kp([[0.0, 0.0]], dofs_idx=arm_dofs, envs_idx=[0])
+        elif i_step == 37:
+            # Signed-zero sparse update (+0.0 -> -0.0) must be preserved bit-for-bit
+            rigid.set_dofs_kp([[-0.0, 0.0]], dofs_idx=arm_dofs, envs_idx=[0])
         else:
             envs = [i_step % N_ENVS, (i_step + 7) % N_ENVS]
             rigid.set_links_mass([[1.0 + 0.05 * i_step], [2.0 + 0.05 * i_step]], links_idx=[box_link], envs_idx=envs)
@@ -1246,11 +1251,13 @@ def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
     scene.stop_recording()
 
     trajectory = Trajectory(path, scene=scene)
-    # Holding earlier frame() outputs across subsequent frame() calls must not alias the cached info buffer
+    # Holding or mutating earlier frame() outputs must not alias or corrupt subsequent incremental patches
     frame_a = trajectory.frame(5)
     mass_a_copy = frame_a["RigidSolver.dyn_info.links.inertial_mass"].copy()
-    _ = trajectory.frame(6)
-    assert_equal(frame_a["RigidSolver.dyn_info.links.inertial_mass"], mass_a_copy)
+    frame_a["RigidSolver.dyn_info.links.inertial_mass"][:] = -999.0
+    frame_b = trajectory.frame(6)
+    assert_equal(frame_b["RigidSolver.dyn_info.links.inertial_mass"], masses[6].T)
+    assert_equal(trajectory.frame(5)["RigidSolver.dyn_info.links.inertial_mass"], mass_a_copy)
 
     # Forward playback, backward seek, and random seek across the keyframe boundary all restore exact model parameters
     check_indices = list(range(N_STEPS)) + [
@@ -1269,6 +1276,8 @@ def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
         assert_equal(rigid.get_links_mass(), masses[index])
         assert_equal(rigid.get_geoms_friction_ratio(), friction_ratios[index])
         assert_equal(rigid.get_dofs_kp(arm_dofs), kps[index])
+        if index == 37:
+            assert_equal(torch.signbit(rigid.get_dofs_kp(arm_dofs)), torch.signbit(kps[37]))
         assert_equal(rigid.get_geoms_friction(), geom_frictions[index])
 
     # File size check: 70 sparse per-env edits must stay far smaller than storing 70 full INFO snapshots
