@@ -169,6 +169,13 @@ def test_particle_constraints(show_viewer, tol):
         tol=tol,
     )
 
+    # Detached particles fall freely, the link no longer holding them
+    mpm_follower.remove_particle_constraints()
+    follower_vel_z = mpm_follower.get_particles_vel()[..., 2]
+    for _ in range(N_STEPS):
+        scene.step()
+    assert_allclose(mpm_follower.get_particles_vel()[..., 2] - follower_vel_z, -GRAVITY * N_STEPS * scene.dt, tol=1e-3)
+
     # Restoring the checkpoint brings back unconstrained particles, which fall freely
     scene.sim.__setstate__(checkpoint_unconstrained)
     for _ in range(N_STEPS):
