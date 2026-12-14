@@ -189,8 +189,12 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         face_res=48,
     )
     try:
-        cam_pos_near = torch.tensor([[0.20, 0.0, 0.50]], dtype=torch.float32, device=adapter.device).expand(n_views, -1)
-        cam_pos_far = torch.tensor([[-0.30, 0.0, 0.50]], dtype=torch.float32, device=adapter.device).expand(n_views, -1)
+        cam_pos_near = torch.tensor(
+            [[0.20 - 0.30 * env_idx, 0.0, 0.50] for env_idx in range(n_views)],
+            dtype=torch.float32,
+            device=adapter.device,
+        )
+        cam_pos_far = cam_pos_near - torch.tensor([0.50, 0.0, 0.0], dtype=torch.float32, device=adapter.device)
         cam_quat = torch.tensor(
             [[1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=adapter.device
         ).expand(n_views, -1)
@@ -198,8 +202,10 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         frame_near = adapter.render(cam_pos_near, cam_quat, depth=True)
         frame_far = adapter.render(cam_pos_far, cam_quat, depth=True)
 
-        # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.50 m farther from x=-0.30 than x=0.20.
+        # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.50 m farther from cam_pos_far.
         assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=0.05)
+        if n_views > 1:
+            assert_allclose(frame_near.depth[1, 16, 16] - frame_near.depth[0, 16, 16], 0.30, atol=0.05)
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 0.20).all()
 
         # Step simulation so the box falls below the z=0.50 optical axis, revealing background behind the center ray.
