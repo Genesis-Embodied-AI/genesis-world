@@ -1735,8 +1735,6 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         )
 
         # The errors of each env, raised at the beginning of the next step (see 'ErrnoMixin.register_errors')
-        self.build_errno(self.n_envs_)
-
         def report_overflow(code: SAP_ERROR_CODE) -> str:
             # One error flag serves every handler of a kind of contact, so the message reads the counts of the last
             # detection to name the handler and the environment past their capacity.

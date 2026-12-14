@@ -1097,23 +1097,24 @@ def test_geom_provenance(two_tori_mjcfs, mesh_urdf, asset_tmp_path):
     assert {vgeom.asset.file for vgeom in axis.vgeoms} == {axis_path}
 
     cap = PrimitiveAsset(gs.GEOM_TYPE.BOX, (0.04, 0.04, 0.04))
-    for entity, suffix in zip(tori, ("a", "b")):
+    for entity, mjcf, suffix in zip(tori, two_tori_mjcfs, ("a", "b", "c")):
         torus_path = str(asset_tmp_path / f"torus_{suffix}.obj")
         torus_a, torus_b = ((torus_path, mesh_name) for mesh_name in ("torus_a", "torus_b"))
+        tet = (mjcf, "tet") if os.path.isfile(mjcf) else None
         # The tori share their values, so post-processing merges them before decomposing the union into pieces, each of
-        # which comes from both, while the cap differs in friction and stays apart. The second entity reuses what the
-        # post-processing of the first gives, and its geoms still come from its own file.
+        # which comes from both, while the cap and inline tetrahedron differ in friction and stay apart. Later entities
+        # reuse what the post-processing of the first gives, and their geoms still come from their own files.
         geoms_assets = [
             tuple((asset.file, asset.mesh) if isinstance(asset, MjcfAsset) else asset for asset in geom.assets)
             for geom in entity.geoms
         ]
-        assert len(geoms_assets) > 2
-        assert set(geoms_assets) == {(torus_a, torus_b), (cap,)}
+        assert len(geoms_assets) > 3
+        assert set(geoms_assets) == {(torus_a, torus_b), (cap,), () if tet is None else (tet,)}
         vgeoms_asset = [
             (vgeom.asset.file, vgeom.asset.mesh) if isinstance(vgeom.asset, MjcfAsset) else vgeom.asset
             for vgeom in entity.vgeoms
         ]
-        assert vgeoms_asset == [torus_a, torus_b, cap]
+        assert vgeoms_asset == [torus_a, torus_b, cap, tet]
 
 
 # ==================== Decimation Tests ====================

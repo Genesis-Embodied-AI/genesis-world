@@ -324,7 +324,7 @@ def test_dynamic_texture(base_plus_emissive_glb, translucent_box_obj, show_viewe
     screen.set_texture(envs_idx=1, variant="red")
     label.set_texture([GREEN, YELLOW])
     lamp.set_texture(gs.textures.ColorTexture(color=GREEN))
-    assert_equal(screen.get_texture()[:, 4, 4], [(*BLUE, 1.0), (*RED, 1.0)])
+    assert_equal(screen.get_texture()[:, 4, 4], [BLUE, RED])
     assert_equal(label.get_texture(envs_idx=1)[:, 4, 4], (255, 255, 0, 255))
     # The camera shows the changes at its next render, while the sensor renders them at the next step. The lamp renders
     # as a static surface of the same base color and emission.
@@ -504,7 +504,7 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
     # The emissive map holds float16 values, rounded to a relative 2^-11
     assert_allclose(vgeom.get_texture()[..., 0, 0, :3], ((0.5 + 0.055) / 1.055) ** 2.4, rtol=5e-4)
     vgeom.set_texture(variant=[0, 1][:n_envs_])
-    assert_equal(vgeom.get_texture()[..., 0, 0, :], [(*RED, 1.0), (*BLUE, 1.0)][:n_envs_])
+    assert_equal(vgeom.get_texture()[..., 0, 0, :], [RED, BLUE][:n_envs_])
     colors = get_masks_mean_color(camera.render(rgb=True)[0], masks)
     assert_equal(get_shown_color(colors[:, 0], colors[:, 3], colors[:, 4]), [RED, BLUE][:n_envs_])
     vgeom.set_texture([GREEN, YELLOW][:n_envs_])
@@ -527,8 +527,8 @@ def test_dynamic_texture_side_by_side_envs(n_envs, translucent_box_obj, show_vie
     boxes_masks = (segmentation == boxes_seg_idx[:, None, None, None]) & envs_rows_mask[:, :, None]
     boxes_colors = get_masks_mean_color(deformable_camera.render(rgb=True)[0], boxes_masks)
     assert_equal(get_shown_color(boxes_colors[:2], boxes_colors[2], boxes_colors[3]), [BLUE, RED][:n_envs_])
-    assert_equal(block.vgeoms[0].get_texture()[..., 0, 0, :], [(*BLUE, 1.0), (*RED, 1.0)][:n_envs_])
-    assert_equal(block.get_texture()[..., 0, 0, :], [(*BLUE, 1.0), (*RED, 1.0)][:n_envs_])
+    assert_equal(block.vgeoms[0].get_texture()[..., 0, 0, :], [BLUE, RED][:n_envs_])
+    assert_equal(block.get_texture()[..., 0, 0, :], [BLUE, RED][:n_envs_])
 
 
 @pytest.mark.required
@@ -2383,7 +2383,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 )
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
 @pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
-def test_transparent_surface_transmission_shadows(
+def test_surface_opacity_and_transmission(
     alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_obj, renderer, show_viewer
 ):
     # Alphas that 8-bit texels store exactly, so that every source gives the same opacity
@@ -2444,8 +2444,9 @@ def test_transparent_surface_transmission_shadows(
         renderer=renderer,
         show_viewer=show_viewer,
     )
-    # The red box of a dynamic texture shows an opaque variant from build, and the blue one an opaque variant until its
-    # translucent image is written between two renders.
+    # The red box of a dynamic texture shows an opaque variant from build (auto opacity), while the blue one exercises
+    # numeric opacity multiplying RGBA alpha (static image_texture and dynamic_texture at n_envs == 0) and forced
+    # transparent mode preserving per-env dynamic alpha (n_envs == 2).
     if alpha_source == "color":
         surfaces = [
             gs.surfaces.Default(
@@ -2456,22 +2457,27 @@ def test_transparent_surface_transmission_shadows(
     elif alpha_source == "image_texture":
         surfaces = [
             gs.surfaces.Default(
+                opacity=opacity,
                 diffuse_texture=gs.textures.ImageTexture(
                     image_array=np.array([[color]]),
                 ),
             )
-            for color in (RED, BLUE)
+            for color, opacity in ((RED, 1.0), ((*BLUE[:3], 160 / 255), 0.8))
         ]
     else:
         surfaces = [
             gs.surfaces.Default(
+                opacity=opacity,
                 diffuse_texture=gs.textures.DynamicTexture(
                     resolution=(4, 4),
                     variants=tuple(gs.textures.ColorTexture(color=color) for color in colors),
                     is_batched=is_batched,
                 ),
             )
-            for colors, is_batched in (((RED[:3], RED), False), ((BLUE[:3],), True))
+            for colors, is_batched, opacity in (
+                ((RED[:3], RED), False, 1.0),
+                ((BLUE[:3],), True, 0.8 if n_envs == 0 else "transparent"),
+            )
         ]
     # A slab receiving the shadow of the red box, wholly in view of every camera: software rendering backends
     # misrasterize geometry straddling the edge of the view
@@ -2502,15 +2508,33 @@ def test_transparent_surface_transmission_shadows(
         ),
         surface=surfaces[1],
     )
-    # An opaque box of the size of the red one, whose shadow is the darkest that the red one can cast
+    # An opaque box of the size of the red one, forced opaque over a translucent asset or dynamic texture so that it
+    # casts the darkest shadow and blocks what lies behind it whatever its alpha
+    occluder_surface = (
+        gs.surfaces.Default(
+            opacity="opaque",
+            diffuse_texture=gs.textures.DynamicTexture(
+                resolution=(4, 4),
+                variants=(
+                    gs.textures.ColorTexture(
+                        color=RED,
+                    ),
+                ),
+                is_batched=True,
+            ),
+        )
+        if alpha_source == "dynamic_texture"
+        else gs.surfaces.Default(
+            opacity="opaque",
+        )
+    )
     occluder = scene.add_entity(
-        morph=gs.morphs.Box(
-            size=(0.2, 0.2, 0.2),
+        gs.morphs.Mesh(
+            file=translucent_box_obj,
             pos=PARKED,
+            scale=0.5,
         ),
-        surface=gs.surfaces.Rough(
-            color=(0.5, 0.5, 0.5),
-        ),
+        surface=occluder_surface,
     )
     # A glass box of the size of the red one
     glass = scene.add_entity(
@@ -2551,7 +2575,9 @@ def test_transparent_surface_transmission_shadows(
     # afterwards it fails the depth test and vanishes, leaving the near box alone.
     patch_red = centre_patch((0.6, 0.0, 0.5), PARKED)
     if alpha_source == "dynamic_texture":
-        blue.set_texture(blues_color)
+        # When n_envs == 0, opacity=0.8 multiplies the batched RGBA alpha (160/255 * 0.8 == 128/255 == BLUE[3])
+        blue.set_texture((*BLUE[:3], 160 / 255) if n_envs == 0 else blues_color)
+        occluder.set_texture(RED)
     patch_blue = centre_patch(PARKED, (-0.6, 0.0, 0.5))
     patch_pair = centre_patch((0.6, 0.0, 0.5), (-0.6, 0.0, 0.5))
     assert_allclose(patch_pair, patch_red + (1.0 - RED[3]) * patch_blue, atol=1.0)
@@ -2571,6 +2597,12 @@ def test_transparent_surface_transmission_shadows(
     patch_blue_across = centre_patch(PARKED, (-0.6, 0.0, 0.5))
     patch_pair_across = centre_patch((0.6, 0.0, 0.5), (-0.6, 0.0, 0.5))
     assert_allclose(patch_pair_across, patch_blue_across + (1.0 - blues_alpha) * patch_red_across, atol=1.0)
+
+    # A surface forced opaque blocks what lies behind it whatever the alpha of its asset or dynamic texture
+    occluder.set_pos((-0.6, 0.0, 0.5))
+    patch_occluder = centre_patch(PARKED, PARKED)
+    assert_equal(centre_patch(PARKED, (0.6, 0.0, 0.5)), patch_occluder)
+    occluder.set_pos(PARKED)
 
     # Each face of a translucent color blocks the share of the light that its alpha covers, its shadow ranging from none
     # when transparent to that of an opaque box of the same shape, and tints the rest by its linear color as much as its

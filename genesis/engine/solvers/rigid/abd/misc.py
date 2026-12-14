@@ -4,8 +4,7 @@ import quadrants as qd
 
 import genesis as gs
 import genesis.utils.geom as gu
-from genesis.engine.solvers.rigid.constraint.data import ConstraintState
-from genesis.engine.solvers.rigid.data import DynInfo, DynState, LinksState, RigidConfig, RigidInfo
+from genesis.engine.solvers.rigid.data import DynInfo, DynState, IslandState, LinksState, RigidConfig, RigidInfo
 from genesis.grad.bridge import no_grad
 from genesis.utils.data import eoa
 from genesis.utils.simt import func_exact_sum_add, func_exact_sum_take
@@ -60,7 +59,6 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
                     I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                     if dyn_info.links.dof_start[I_l] <= i_d < dyn_info.links.dof_end[I_l]:
                         i_l_joint = i_l
-                        break
             if qd.static(i_side == 0):
                 i_l1 = i_l_joint
             else:
@@ -72,11 +70,11 @@ def func_equality_links(i_eq: int, i_b: int, n_links: int, dyn_info: DynInfo, ri
 
 
 @qd.func
-def func_wake_up_island(
+def func_wake_up_island_links(
     i_island: int,
     i_b: int,
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -87,10 +85,26 @@ def func_wake_up_island(
     previous island at the next partition build.
     """
     if i_island >= 0:
-        i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
-        for i_l_ in range(constraint_state.island.link_slices.n_items[i_island, i_b]):
-            i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
-            func_wake_up_link(i_l, i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+        i_l_start = island_state.link_slices.start[i_island, i_b]
+        for i_l_ in range(island_state.link_slices.n_items[i_island, i_b]):
+            i_l = island_state.links_idx[i_l_start + i_l_, i_b]
+            func_wake_up_link(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
+
+
+@qd.func
+def func_wake_up_island(
+    i_l: int,
+    i_b: int,
+    dyn_state: DynState,
+    island_state: IslandState,
+    dyn_info: DynInfo,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
+):
+    """Wake every link of the island of link i_l of env i_b where i_l sleeps (see func_wake_up_island_links)."""
+    if dyn_state.links.is_hibernated[i_l, i_b]:
+        i_island = island_state.links_island_idx[i_l, i_b]
+        func_wake_up_island_links(i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
@@ -98,7 +112,7 @@ def func_wake_up_link(
     i_l: int,
     i_b: int,
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -112,7 +126,7 @@ def func_wake_up_link(
     was_hibernated = qd.atomic_exchange(dyn_state.links.is_hibernated[i_l, i_b], 0)
 
     if was_hibernated:
-        constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
+        island_state.hibernated_next_link_idx[i_l, i_b] = -1
         dyn_state.links.n_settled_steps[i_l, i_b] = 0
 
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
@@ -128,7 +142,8 @@ def func_wake_up_link(
             dyn_state.geoms.is_hibernated[i_g, i_b] = False
 
         # The entity owning this link now has an awake link
-        dyn_state.entities.is_hibernated[dyn_info.links.entity_idx[I_l], i_b] = False
+        i_e = dyn_info.links.entity_idx[I_l]
+        dyn_state.entities.is_hibernated[i_e, i_b] = False
 
 
 class MASS_MAT_ASSEMBLY(IntEnum):
@@ -275,7 +290,7 @@ def func_hibernate_island_if_settled(
     i_island: int,
     i_b: int,
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -289,34 +304,39 @@ def func_hibernate_island_if_settled(
     otherwise a ground plane held by an entity of several free links would keep that entity awake forever. Runs on the
     thread of its env, after the solve wrote the forces the sleepers keep reporting.
     """
-    if constraint_state.island.is_hibernated[i_island, i_b] == 0:
-        n_links = constraint_state.island.link_slices.n_items[i_island, i_b]
-        i_l_start = constraint_state.island.link_slices.start[i_island, i_b]
-        # The walk stops at the first unsettled link: a moving island costs one read per step
+    if island_state.is_hibernated[i_island, i_b] == 0:
+        n_links = island_state.link_slices.n_items[i_island, i_b]
+        i_l_start = island_state.link_slices.start[i_island, i_b]
+        # The walk reads the links up to the first unsettled one: a moving island costs one read per step
         is_settled = n_links > 0
         for i_l_ in range(n_links):
-            i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
-            if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
-                is_settled = False
-                break
+            if is_settled:
+                i_l = island_state.links_idx[i_l_start + i_l_, i_b]
+                if dyn_state.links.n_settled_steps[i_l, i_b] < rigid_config.hibernation_min_steps:
+                    is_settled = False
         if is_settled:
-            i_l_prev = constraint_state.island.links_idx[i_l_start + n_links - 1, i_b]
+            i_l_prev = island_state.links_idx[i_l_start + n_links - 1, i_b]
             for i_l_ in range(n_links):
-                i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
+                i_l = island_state.links_idx[i_l_start + i_l_, i_b]
                 func_hibernate_link(i_l, i_b, dyn_state, dyn_info, rigid_info, rigid_config)
-                constraint_state.island.hibernated_next_link_idx[i_l_prev, i_b] = i_l
+                island_state.hibernated_next_link_idx[i_l_prev, i_b] = i_l
                 i_l_prev = i_l
+            # The island lists its trees in ascending order of their first dof, and an entity holds a range of dofs, so
+            # the links of an entity come one after the other: its flag is derived once, at the first of them
+            i_e_prev = -1
             for i_l_ in range(n_links):
-                i_l = constraint_state.island.links_idx[i_l_start + i_l_, i_b]
+                i_l = island_state.links_idx[i_l_start + i_l_, i_b]
                 I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
                 i_e = dyn_info.links.entity_idx[I_l]
-                is_entity_hibernated = True
-                for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
-                    J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
-                    if not dyn_info.links.is_fixed[J_l] and not dyn_state.links.is_hibernated[j_l, i_b]:
-                        is_entity_hibernated = False
-                dyn_state.entities.is_hibernated[i_e, i_b] = is_entity_hibernated
-            constraint_state.island.is_hibernated[i_island, i_b] = 1
+                if i_e != i_e_prev:
+                    is_entity_hibernated = True
+                    for j_l in range(dyn_info.entities.link_start[i_e], dyn_info.entities.link_end[i_e]):
+                        J_l = [j_l, i_b] if qd.static(rigid_config.batch_links_info) else j_l
+                        if not dyn_info.links.is_fixed[J_l] and not dyn_state.links.is_hibernated[j_l, i_b]:
+                            is_entity_hibernated = False
+                    dyn_state.entities.is_hibernated[i_e, i_b] = is_entity_hibernated
+                i_e_prev = i_e
+            island_state.is_hibernated[i_island, i_b] = 1
 
 
 # --------------------------------------------------------------------------------------
@@ -397,7 +417,7 @@ def kernel_clear_hibernated_mass_mat_updated(envs_idx: qd.types.ndarray(), rigid
 def func_reset_hibernation_per_env(
     i_b: int,
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -411,13 +431,13 @@ def func_reset_hibernation_per_env(
     n_links = dyn_state.links.is_hibernated.shape[0]
     n_geoms = dyn_state.geoms.is_hibernated.shape[0]
     n_entities = dyn_state.entities.is_hibernated.shape[0]
-    max_islands = constraint_state.island.is_hibernated.shape[0]
+    max_islands = island_state.is_hibernated.shape[0]
 
     n_awake_dofs = 0
     for i_l in range(n_links):
         dyn_state.links.is_hibernated[i_l, i_b] = False
         dyn_state.links.n_settled_steps[i_l, i_b] = 0
-        constraint_state.island.hibernated_next_link_idx[i_l, i_b] = -1
+        island_state.hibernated_next_link_idx[i_l, i_b] = -1
         I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
         i_d_start = dyn_info.links.dof_start[I_l]
         for i_d_ in range(dyn_info.links.n_dofs[I_l]):
@@ -429,14 +449,14 @@ def func_reset_hibernation_per_env(
     for i_e in range(n_entities):
         dyn_state.entities.is_hibernated[i_e, i_b] = False
     for i_island in range(max_islands):
-        constraint_state.island.is_hibernated[i_island, i_b] = 0
+        island_state.is_hibernated[i_island, i_b] = 0
 
 
 @qd.kernel(fastcache=True)
 def kernel_reset_hibernation(
     envs_idx: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -445,14 +465,14 @@ def kernel_reset_hibernation(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        func_reset_hibernation_per_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+        func_reset_hibernation_per_env(i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
 def kernel_masked_reset_hibernation(
     envs_mask: qd.types.ndarray(),
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -461,7 +481,7 @@ def kernel_masked_reset_hibernation(
     qd.loop_config(serialize=qd.static(rigid_config.para_level < gs.PARA_LEVEL.ALL))
     for i_b in range(envs_mask.shape[0]):
         if envs_mask[i_b]:
-            func_reset_hibernation_per_env(i_b, dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
+            func_reset_hibernation_per_env(i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(fastcache=True)
@@ -992,7 +1012,7 @@ def kernel_flush_external_wrenches(links_state: LinksState):
 @qd.kernel(fastcache=True)
 def kernel_wake_up_coupled_links(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -1009,19 +1029,11 @@ def kernel_wake_up_coupled_links(
     for i_l, i_b in qd.ndrange(
         *dyn_state.links.is_hibernated.shape, axes=qd.static(eoa(dyn_state.links.is_hibernated))
     ):
-        if dyn_state.links.is_hibernated[i_l, i_b] and (
+        if (
             dyn_state.links.cfrc_external_vel[i_l, i_b].norm_sqr() > 0
             or dyn_state.links.cfrc_external_ang[i_l, i_b].norm_sqr() > 0
         ):
-            func_wake_up_island(
-                constraint_state.island.links_island_idx[i_l, i_b],
-                i_b,
-                dyn_state,
-                constraint_state,
-                dyn_info,
-                rigid_info,
-                rigid_config,
-            )
+            func_wake_up_island(i_l, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.func
@@ -1135,7 +1147,7 @@ def func_list_range_start(items_idx: qd.Tensor, i_item_start: int, i_item_end: i
     consecutive, -1 otherwise (0 for an empty slice).
 
     A sweep over a consecutive slice indexes its items directly, see func_list_item. The row list ascends by
-    construction, and the dof list only where dof_range_start (constraint/data.py) says so, since the CPU skyline path
+    construction, and the dof list only where dof_range_start (rigid/data.py) says so, since the CPU skyline path
     reorders it.
     """
     i_item_range_start = 0

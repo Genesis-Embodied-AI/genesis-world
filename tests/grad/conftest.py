@@ -63,11 +63,11 @@ def step_overwrites(backend, monkeypatch):
     tracker_insert = _LaunchTracker.insert
     n_reversals = 0
     launches_tracked = set()
-    # The replay of a substep runs each cleaner as many times as the substep did, once at most (see
-    # 'recorded_cleanings'), so a cleaner it runs again is reported
+    # The replay of a substep runs each refresh of the state as many times as the substep did, once at most (see
+    # 'recorded_state_refreshes'), so a refresh of the state it runs again is reported
     replaying, run_unrecorded = ReplayRecord.replaying, bridge._run_unrecorded
-    replayed_cleanings = None
-    cleanings_repeated = set()
+    replayed_refreshes = None
+    refreshes_repeated = set()
 
     def iter_arrays_used(kernel, args):
         key = kernel.ensure_compiled(*args)
@@ -178,20 +178,22 @@ def step_overwrites(backend, monkeypatch):
 
     @contextlib.contextmanager
     def checked_replaying(record, i_substep):
-        nonlocal replayed_cleanings
-        replayed_cleanings, replayed_cleanings_outer = collections.Counter(), replayed_cleanings
+        nonlocal replayed_refreshes
+        replayed_refreshes, replayed_refreshes_outer = collections.Counter(), replayed_refreshes
         try:
             with replaying(record, i_substep):
                 yield
         finally:
-            replayed_cleanings = replayed_cleanings_outer
+            replayed_refreshes = replayed_refreshes_outer
 
-    def checked_run_unrecorded(clean, args):
-        if replayed_cleanings is not None:
-            replayed_cleanings[clean] += 1
-            if replayed_cleanings[clean] > 1:
-                cleanings_repeated.add(clean.func.__qualname__ if isinstance(clean, functools.partial) else str(clean))
-        return run_unrecorded(clean, args)
+    def checked_run_unrecorded(refresh, args):
+        if replayed_refreshes is not None:
+            replayed_refreshes[refresh] += 1
+            if replayed_refreshes[refresh] > 1:
+                refreshes_repeated.add(
+                    refresh.func.__qualname__ if isinstance(refresh, functools.partial) else str(refresh)
+                )
+        return run_unrecorded(refresh, args)
 
     def checked_tracker_insert(tracker, kernel, args):
         if n_reversals and (not tracker.is_suspended or tracker.is_refreshing):
@@ -215,7 +217,7 @@ def step_overwrites(backend, monkeypatch):
     assert not overwrites, f"Overwrites the backward pass does not save: {sorted(overwrites)}"
     assert not writes_untracked, f"Differentiable writes missing from grad_arrays_written: {sorted(writes_untracked)}"
     assert not launches_tracked, f"Launches the change log tracks during a backward pass: {sorted(launches_tracked)}"
-    assert not cleanings_repeated, f"Cleaners a replayed substep runs again: {sorted(cleanings_repeated)}"
+    assert not refreshes_repeated, f"Refreshes of the state a replayed substep runs again: {sorted(refreshes_repeated)}"
 
 
 class _CheckedArray(NamedTuple):

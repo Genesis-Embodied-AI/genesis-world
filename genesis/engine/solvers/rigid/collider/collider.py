@@ -136,7 +136,7 @@ class Collider:
         self.clear()
 
         rigid_solver.changelog.register_arrays(self.data)
-        rigid_solver.changelog.register_cleaner(self.reset)
+        rigid_solver.changelog.register_refresh(self.reset)
         # The results of 'get_contacts' by layout, the contact points apart from their forces, which also follow the
         # dynamics (see 'invalidated_by' in collider/data.py).
         contact_data = self.collider_state.contact_data
@@ -917,7 +917,7 @@ class Collider:
         """Drop the warm start of the detection in the environments of a mask or of indices, all of them for None.
 
         The warm start is dropped where it is stale before the next detection reads it (see
-        'ChangeLog.register_cleaner').
+        'ChangeLog.register_refresh').
         """
         is_bool_mask = isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool
         # A sparse boolean mask over the env-first contact cache skips the unmasked environments in the kernel instead
