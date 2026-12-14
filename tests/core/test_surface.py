@@ -67,13 +67,13 @@ def test_surface_shortcut_resolution(tmp_path):
             color=(0.5, 1.0),
         ),
     )
-    assert_allclose(gray_alpha.get_rgba().color, (0.5, 0.5, 0.5, 1.0), tol=gs.EPS)
+    assert_equal(gray_alpha.get_rgba().color, (0.5, 0.5, 0.5, 1.0))
     gray_clear = gs.surfaces.BSDF(
         diffuse_texture=ColorTexture(
             color=(0.5, 0.0),
         ),
     )
-    assert_allclose(gray_clear.get_rgba().color, (0.5, 0.5, 0.5, 0.0), tol=gs.EPS)
+    assert_equal(gray_clear.get_rgba().color, (0.5, 0.5, 0.5, 0.0))
     assert gray_clear.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
     la_img = np.full(shape=(2, 2, 2), fill_value=(128, 64), dtype=np.uint8)
     la_img[0, 0, 1] = 200
