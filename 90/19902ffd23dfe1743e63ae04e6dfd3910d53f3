@@ -1,0 +1,69 @@
+tests/rigid/test_serialization.py
+  s_c03af9ab6190de::t_2d8de797c3b2d8 556,1154
+tests/grad/test_hybrid_push.py
+  s_c03af9ab6190de::t_2d8de797c3b2d8 319,324
+genesis/engine/couplers/sap_coupler.py
+  s_c03af9ab6190de::t_1854ce4b6e4b86 1293-1294
+tests/coupling/test_hybrid.py
+  s_c03af9ab6190de::t_d169d9e541ebbb 71-76,78
+examples/tutorials/advanced_soft_skin.py
+  s_c03af9ab6190de::t_d169d9e541ebbb 62,72
+genesis/engine/entities/mpm_entity.py
+  s_c03af9ab6190de::t_e499f13d2ac0b2 341
+  s_c03af9ab6190de::t_5ea161487fb8c7 2,16,323,325,327-328,332-337,339,342-355,357-363
+  s_c03af9ab6190de::t_84c6687bd84d5f 40-41,46,68-70,77,79-106,109,111,116
+  s_c03af9ab6190de::t_cd4ed126d8702f 340
+genesis/engine/solvers/mpm_solver.py
+  s_c03af9ab6190de::t_5ea161487fb8c7 694,697,699-702,708-712,718,722,752
+genesis/options/entities.py
+  s_c03af9ab6190de::t_89e3393abf508b 3
+  s_c03af9ab6190de::t_7bb49bed1bcd9f 516-517,520-522,727,729
+genesis/utils/morph_generator.py
+  s_c03af9ab6190de::t_d169d9e541ebbb 24
+examples/coupling/rigid_mpm_attachment.py
+  s_c03af9ab6190de::t_2d8de797c3b2d8 62
+genesis/engine/materials/hybrid.py
+  s_c03af9ab6190de::t_d169d9e541ebbb 8-9
+genesis/engine/couplers/legacy_coupler.py
+  s_c03af9ab6190de::t_44b3fce10bcf09 256-258,260,263,266,269-272,274-276,279,529,556-559,1265,1267-1268,1963,1971,1973,1982-1983,1985,2012-2015,2017-2029,2031-2045,2048-2060
+  s_c03af9ab6190de::t_da1f8e1d7aa8cc 259,261-262,264-265,267-268,273
+  s_c03af9ab6190de::t_d1d73b39b01286 1919-1920
+  s_c03af9ab6190de::t_e499f13d2ac0b2 242-244,1976
+  s_c03af9ab6190de::t_978e51f00445a2 241,253,1105,1889,1932,1956,2117
+  s_c03af9ab6190de::t_1b9b2159e92ad3 532-547
+  s_c03af9ab6190de::t_8ecd841ece93b5 549
+  s_c03af9ab6190de::t_b6a907d5a4e97d 254-255,525-527,530,1259-1264,1266,1269,1907,1916-1918,1921,1927,1933,1935-1938,1940-1955,1957-1962,1964-1970,1972,1974-1975,1977-1981,1984,1989-2011,2061-2089
+  s_c03af9ab6190de::t_a3b0317b1ff22e 584,587-589,594-595,1099,1120,1866
+  s_c03af9ab6190de::t_b6760fb89404dd 277-278,528,1986-1988,2016,2030,2046-2047
+  s_c03af9ab6190de::t_1854ce4b6e4b86 400-401,403-404
+tests/particles/test_mpm.py
+  s_c03af9ab6190de::t_2d8de797c3b2d8 132,140
+  s_c03af9ab6190de::t_02445bf8703d1c 79,85-87
+  s_c03af9ab6190de::t_dd16f42bb40e50 159-160,162
+  s_c03af9ab6190de::t_45aee19faf2bc7 152
+genesis/options/indices.py
+  s_c03af9ab6190de::t_9b0ef82d101463 906,908,914,919,928
+  s_c03af9ab6190de::t_3dd879b055b32f 25
+genesis/engine/simulator.py
+  s_c03af9ab6190de::t_1854ce4b6e4b86 285
+genesis/engine/couplers/ipc_coupler/coupler.py
+  s_c03af9ab6190de::t_1854ce4b6e4b86 143-144
+genesis/options/patches.py
+  s_c03af9ab6190de::t_7bb49bed1bcd9f 96-102,105-109,113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9019902ffd23dfe1743e63ae04e6dfd3910d53f3",
+  "prompts": {},
+  "sessions": {
+    "s_c03af9ab6190de": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "4fe9873c-c6a1-4d5c-8993-35adacfe0130",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "Trinity Chung <trinity.chung@genesis-ai.company>"
+    }
+  }
+}
