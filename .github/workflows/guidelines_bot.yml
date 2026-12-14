@@ -181,7 +181,9 @@ jobs:
       # The Anthropic SDK exchanges the identity token of the job for an access token through Workload Identity
       # Federation, so the repository stores no Anthropic key. The federation rule of the bot's workspace accepts this
       # workflow on the default branch alone. The identity token expires within minutes, so it is fetched last.
+      # An explicit bash shell runs with pipefail, so a failed token request fails the step.
       - name: Fetch the identity token of the job for the Anthropic API
+        shell: bash
         run: >-
           curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"
           "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=https://api.anthropic.com" | jq -r .value

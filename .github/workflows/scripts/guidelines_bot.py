@@ -166,13 +166,17 @@ def item_context(repo, number, kind):
     files = gh_json("api", f"repos/{repo}/pulls/{number}/files", "--paginate")
     context["changed_files"] = [f"{f['filename']} (+{f['additions']} -{f['deletions']})" for f in files]
     # A bare '#N' or a reference that names this repository links one of its issues, and a reference to an issue
-    # of another repository says nothing about this one. A reference may name the repository before a rename.
+    # of another repository says nothing about this one. A reference may name the repository before a rename, which
+    # keeps its owner, so only the names under that owner are looked up, which bounds the requests a body can cost.
     name = r"([\w.-]+/[\w.-]+)"
     link = rf"(?<![\w/.-]){name}?#(\d+)|github\.com/{name}/issues/(\d+)"
-    links = re.findall(link, item["body"] or "")
-    issues_numbers = sorted(
-        {int(a or b) for name_a, a, name_b, b in links if repo_full_name(name_a or name_b or repo) == repo} - {number}
-    )
+    owner = repo.split("/")[0].lower()
+    issues_numbers = set()
+    for name_a, a, name_b, b in re.findall(link, item["body"] or "", flags=re.IGNORECASE):
+        repo_name = (name_a or name_b or repo).lower()
+        if repo_name == repo.lower() or (repo_name.split("/")[0] == owner and repo_full_name(repo_name) == repo):
+            issues_numbers.add(int(a or b))
+    issues_numbers = sorted(issues_numbers - {number})
     context["linked_issues"] = []
     for issue_number in issues_numbers:
         # A number naming no issue, or a deleted one, links nothing.
@@ -258,7 +262,8 @@ def review(repo, number, kind):
         if not issues:
             violations.append("pr_no_issue")
         # The bot closes as not planned too, for violations its author can fix, which is no decision of a maintainer.
-        if issues and all(i["state_reason"] == "not_planned" and not i["is_closed_by_guidelines_bot"] for i in issues):
+        decided_issues = [i for i in issues if not i["is_closed_by_guidelines_bot"]]
+        if decided_issues and all(i["state_reason"] == "not_planned" for i in decided_issues):
             violations.append("pr_issue_not_planned")
     coding_violations = output["high_confidence_coding_guidelines_violations"]
     has_coding_violations = kind == "pr" and coding_violations > CODING_VIOLATIONS_UNREPORTED
