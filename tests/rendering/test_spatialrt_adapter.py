@@ -142,11 +142,24 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
     plane_la[1::2] = (156, 255)
     box_emit_rgb = np.empty(shape=(2, 2, 3), dtype=np.uint8)
     box_emit_rgb[:] = (230, 64, 38)
-    vert_box_path = asset_tmp_path / "spatialrt_vertex_blue_box.ply"
+    vert_alpha = 128 if n_envs == 0 else 255
+    vert_box_path = asset_tmp_path / f"spatialrt_vertex_blue_box_a{vert_alpha}.ply"
     if not vert_box_path.exists():
         blue_box = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
-        blue_box.visual.vertex_colors = (15, 30, 250, 255)
+        blue_box.visual.vertex_colors = (15, 30, 250, vert_alpha)
         blue_box.export(vert_box_path)
+    opaque_mask = np.full(shape=(2, 2), fill_value=255, dtype=np.uint8)
+    blue_surface = (
+        gs.surfaces.Default(
+            opacity="opaque",
+        )
+        if n_envs == 0
+        else gs.surfaces.Default(
+            opacity_texture=gs.textures.ImageTexture(
+                image_array=opaque_mask,
+            ),
+        )
+    )
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -212,7 +225,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
             pos=(1.0, 0.23, 0.50),
             file=vert_box_path,
         ),
-        surface=gs.surfaces.Emission(),
+        surface=blue_surface,
     )
     scene.build(n_envs=n_envs)
 
