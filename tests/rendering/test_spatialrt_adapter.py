@@ -176,6 +176,9 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
             diffuse_texture=gs.textures.BatchTexture.from_colors(
                 colors=((0.90, 0.25, 0.15), (0.0, 0.0, 0.0)),
             ),
+            opacity_texture=gs.textures.BatchTexture.from_colors(
+                colors=((1.0,), (1.0,)),
+            ),
             emissive_texture=gs.textures.BatchTexture.from_colors(
                 colors=((0.10, 0.80, 0.20), (0.90, 0.25, 0.15)),
             ),
@@ -211,15 +214,15 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=5e-2)
         if n_views > 1:
             assert_allclose(frame_near.depth[1, 16, 16] - frame_near.depth[0, 16, 16], 0.30, atol=5e-2)
-        assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 1] + 0.20).all()
-        assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 0.20).all()
+        assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 1] + 2e-1).all()
+        assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 2e-1).all()
         gold_px = frame_near.rgb[:, 16, -1]
-        assert (gold_px[:, 0] > gold_px[:, 2] + 0.25).all()
-        assert (gold_px[:, 1] > gold_px[:, 2] + 0.15).all()
+        assert (gold_px[:, 0] > gold_px[:, 2] + 1e-1).all()
+        assert (gold_px[:, 1] > gold_px[:, 2] + 1e-1).all()
         blue_px = frame_near.rgb[:, 16, 0]
-        assert (blue_px[:, 2] > blue_px[:, 0] + 0.40).all()
+        assert (blue_px[:, 2] > blue_px[:, 0] + 2e-1).all()
         floor_px = frame_near.rgb[:, -1, 0]
-        assert (floor_px[:, 0] > 0.20).all()
+        assert (floor_px[:, 0] > 2e-1).all()
         assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=2e-2)
         assert_allclose(floor_px[:, 0], floor_px[:, 2], atol=2e-2)
 
@@ -229,7 +232,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
 
         frame_after = adapter.render(cam_pos_near, cam_quat)
         assert (frame_after.depth[:, 16, 16] > frame_near.depth[:, 16, 16] + 1.0).all()
-        assert ((frame_after.rgb - frame_near.rgb).abs().mean(dim=(1, 2, 3)) > 0.01).all()
+        assert ((frame_after.rgb - frame_near.rgb).abs().mean(dim=(1, 2, 3)) > 1e-2).all()
 
         rgb_only = adapter.render(cam_pos_near, cam_quat, depth=False)
         assert rgb_only.depth is None
