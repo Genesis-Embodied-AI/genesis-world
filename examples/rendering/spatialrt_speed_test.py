@@ -40,7 +40,7 @@ def main():
     )
     scene.build(n_envs=num_envs)
 
-    adapter = SpatialRTBatchRendererAdapter(n_envs=num_envs, width=128, height=128, entities=scene.entities)
+    adapter = SpatialRTBatchRendererAdapter(n_envs=num_envs, entities=scene.entities)
     cam_pos = torch.tensor([[0.0, 0.0, 0.45]], dtype=torch.float32, device=adapter.device).expand(num_envs, -1)
     cam_quat = gu.xyz_to_quat(torch.zeros((1, 3), dtype=torch.float32, device=adapter.device)).expand(num_envs, -1)
 
@@ -57,7 +57,8 @@ def main():
         elif adapter.device.type == "mps":
             torch.mps.synchronize()
     elapsed = max(perf_counter() - t0, 1e-9)
-    print(f"[Genesis x SpatialRT] {num_envs} envs @ 128x128 RGB-D: {(num_envs * steps) / elapsed:,.1f} FPS")
+    fps = (num_envs * steps) / elapsed
+    print(f"[Genesis x SpatialRT] {num_envs} envs @ {adapter.width}x{adapter.height} RGB-D: {fps:,.1f} FPS")
     adapter.close()
 
 
