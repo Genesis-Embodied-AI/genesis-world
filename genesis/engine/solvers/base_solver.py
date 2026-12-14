@@ -123,10 +123,19 @@ class TimeBasedMixin:
         return self._substeps
 
 
+def _or_errno(errno: qd.Tensor, flags: torch.Tensor) -> None:
+    errno_t = qd_to_torch(errno, copy=not gs.use_zerocopy)
+    errno_t |= flags
+    if not gs.use_zerocopy:
+        qd_from_torch(errno, errno_t)
+    elif gs.backend == gs.metal:
+        torch.mps.synchronize()
+
+
 class _AsyncErrno:
     """Page-locked host copy and synchronization state for non-blocking CUDA error checks."""
 
-    __slots__ = ("host", "host_np", "device", "event", "context", "is_stale")
+    __slots__ = ("host", "host_np", "device", "event", "context")
 
     def __init__(self, errno: qd.Tensor) -> None:
         self.host = torch.zeros((errno.shape[0],), dtype=gs.tc_int, pin_memory=True)
@@ -134,7 +143,6 @@ class _AsyncErrno:
         self.device = qd_to_torch(errno, copy=False) if gs.use_zerocopy else None
         self.event = torch.cuda.Event()
         self.context: str | None = None
-        self.is_stale = False
 
 
 class ErrnoMixin:
@@ -168,15 +176,6 @@ class ErrnoMixin:
         if gs.device.type == "cuda" and self._error_reports and self._errno_async is None:
             self._errno_async = _AsyncErrno(errno)
 
-    def _or_errno(self, flags: torch.Tensor) -> None:
-        if gs.use_zerocopy:
-            errno = qd_to_torch(self._errno, copy=False)
-            errno |= flags
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
-        else:
-            qd_from_torch(self._errno, qd_to_torch(self._errno, copy=True) | flags)
-
     def get_error_envs_mask(self) -> torch.Tensor:
         """Return whether each env flagged an error since its last reset (see 'register_errors')."""
         if not self._error_reports or self._errno is None:
@@ -191,29 +190,22 @@ class ErrnoMixin:
         else:
             envs_is_flagged = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
             assign_indexed_tensor(envs_is_flagged, indices_to_mask(envs_idx), True)
-        self._or_errno(torch.where(envs_is_flagged, code, 0))
+        _or_errno(self._errno, torch.where(envs_is_flagged, code, 0))
 
     def clear_errno(self, envs_idx=None) -> None:
         """Clear the errors the component flagged for the given envs, all of them if None (see 'register_errors')."""
         if not self._error_reports or self._errno is None:
             return
-        if gs.use_zerocopy:
-            errno = qd_to_torch(self._errno, copy=False)
-            if envs_idx is None:
-                errno.zero_()
-            else:
-                assign_indexed_tensor(errno, indices_to_mask(envs_idx), 0)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
+        errno = qd_to_torch(self._errno, copy=not gs.use_zerocopy)
+        if envs_idx is None:
+            errno.zero_()
         else:
-            errno = qd_to_torch(self._errno, copy=True)
-            if envs_idx is None:
-                errno.zero_()
-            else:
-                assign_indexed_tensor(errno, indices_to_mask(envs_idx), 0)
+            assign_indexed_tensor(errno, indices_to_mask(envs_idx), 0)
+        if not gs.use_zerocopy:
             qd_from_torch(self._errno, errno)
+        elif gs.backend == gs.metal:
+            torch.mps.synchronize()
         if self._errno_async is not None:
-            self._errno_async.is_stale = True
             self._errno_async.context = None
 
     def check_errno(self, blocking: bool = True, *, context: str | None = None) -> None:
@@ -235,12 +227,12 @@ class ErrnoMixin:
             errno_envs = async_state.host_np
             has_error = bool(errno_envs.any())
             # A restore or clear since this copy was enqueued may have cleared the flagged envs on the device, while
-            # other envs may still be flagged: confirm against the device only when an error is actually present, so
-            # healthy runs pay no sync and per-step partial resets never starve active errors.
-            if has_error and async_state.is_stale:
+            # other envs may still be flagged: confirm forward errors against the device right before raising, so
+            # healthy runs pay no sync and restores/clears need no invalidation flag. Backward copies keep their
+            # snapshot since the next reversed step restores '_errno'.
+            if has_error and async_state.context is None:
                 errno_envs = qd_to_numpy(self._errno)
                 has_error = bool(errno_envs.any())
-            async_state.is_stale = False
             context, async_state.context = async_state.context, context
             if not has_error:
                 src = async_state.device if async_state.device is not None else qd_to_torch(self._errno)
@@ -256,7 +248,7 @@ class ErrnoMixin:
             # During a backward pass, the next reversed step may have restored '_errno' since this copy was enqueued:
             # OR the deferred flags back so 'get_error_envs_mask' still reports the failing envs.
             if context is not None:
-                self._or_errno(torch.as_tensor(errno_envs, dtype=gs.tc_int, device=gs.device))
+                _or_errno(self._errno, torch.as_tensor(errno_envs, dtype=gs.tc_int, device=gs.device))
         else:
             errno_envs = qd_to_numpy(self._errno)
             if async_state is not None:
@@ -487,8 +479,6 @@ class CheckpointMixin:
         self.load_checkpoint(state, boundary_only=True, envs_idx=envs_idx)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
-        if self._errno_async is not None:
-            self._errno_async.is_stale = True
 
     def __getstate__(self) -> SolverCheckpoint:
         """Return a SolverCheckpoint of this component, for '__setstate__' to restore (see 'CHECKPOINT_KINDS')."""
@@ -497,8 +487,6 @@ class CheckpointMixin:
     def __setstate__(self, state: SolverCheckpoint) -> None:
         """Write back the arrays of the kinds a record holds, rejecting a record read from another build."""
         self.load_checkpoint(state)
-        if self._errno_async is not None:
-            self._errno_async.is_stale = True
 
 
 class GravityMixin(BuildableMixin):
@@ -580,9 +568,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
-    # The names of the arguments of the tagged methods holding the indices of the items a write reaches (see
-    # 'ChangeLog')
-    _items_args: ClassVar[tuple[str, ...]] = ()
+    # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
+    items_args: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, sim: "Simulator", options):
         self._uid = gs.UID()
@@ -730,7 +717,7 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
 
         full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
         self.changelog = ChangeLog(
-            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self._items_args
+            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self.items_args
         )
         if self.requires_grad and self.is_active:
             self._error_reports = {
@@ -924,6 +911,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
         super().set_state(state, envs_idx)
+
+    @mutates
+    def __setstate__(self, state: SolverCheckpoint) -> None:
+        """Write back a checkpoint record, notifying the subscribers (see 'CheckpointMixin.__setstate__')."""
+        super().__setstate__(state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------
