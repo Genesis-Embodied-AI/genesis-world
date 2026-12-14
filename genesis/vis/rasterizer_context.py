@@ -58,7 +58,7 @@ def _get_material_factors(surface: "gs.surfaces.Surface | None") -> _MaterialFac
         surface.base_color_factor,
         surface.transmission_factor,
         surface.ior,
-        None if opacity_mode is None else opacity_mode == "transparent",
+        None if opacity_mode is None else opacity_mode == gs.opacity_mode.transparent,
     )
 
 

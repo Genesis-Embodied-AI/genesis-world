@@ -626,6 +626,8 @@ from .constants import (
     contact_resolution,
     broadphase_traversal,
     link_ref_frame,
+    metal_type,
+    opacity_mode,
     TEXTURE_MAP_TYPE,
 )
 

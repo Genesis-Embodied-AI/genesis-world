@@ -14,9 +14,6 @@ from .misc import FoamOptions
 from .options import Options
 from .textures import BatchTexture, ColorTexture, DynamicTexture, ImageTexture, StaticTexture, Texture
 
-MetalType = Literal["aluminium", "gold", "copper", "brass", "iron", "titanium", "vanadium", "lithium"]
-OpacityMode = Literal["opaque", "transparent"]
-
 
 ############################ Base ############################
 
@@ -316,16 +313,16 @@ class DiffuseSurface(Surface):
 
     Parameters
     ----------
-    opacity : float | Literal["opaque", "transparent"] | None, optional
+    opacity : float | gs.opacity_mode | None, optional
         Opacity of the surface. A float in [0, 1] sets a uniform opacity (shortcut for `opacity_texture`), overriding
-        any alpha carried by `diffuse_texture` or `emissive_texture`. ``"opaque"`` forces the opaque render path and
-        discards alpha for the lifetime of the surface. ``"transparent"`` forces the transparent render path without
-        overwriting the texture's alpha channel. ``None`` (the default) resolves opacity automatically from the
-        surface's alpha.
-    opacity_mode : Literal["opaque", "transparent"] | None, optional
+        any alpha carried by `diffuse_texture` or `emissive_texture`. ``gs.opacity_mode.opaque`` (or ``"opaque"``)
+        forces the opaque render path and discards alpha for the lifetime of the surface.
+        ``gs.opacity_mode.transparent`` (or ``"transparent"``) forces the transparent render path without overwriting
+        the texture's alpha channel. ``None`` (the default) resolves opacity automatically from the surface's alpha.
+    opacity_mode : gs.opacity_mode | None, optional
         Static opacity mode forcing the opaque or transparent render path for the lifetime of the surface, or None to
-        resolve automatically from the surface's alpha. Populated automatically when ``opacity`` is ``"opaque"`` or
-        ``"transparent"``. Defaults to None.
+        resolve automatically from the surface's alpha. Populated automatically when ``opacity`` is
+        ``gs.opacity_mode.opaque`` or ``gs.opacity_mode.transparent``. Defaults to None.
     diffuse_texture : gs.textures.Texture | None, optional
         Diffuse (basic color) texture of the surface.
     opacity_texture : gs.textures.Texture | None, optional
@@ -342,9 +339,9 @@ class DiffuseSurface(Surface):
         Emissive texture of the surface.
     """
 
-    opacity: UnitInterval | OpacityMode | None = Field(default=None, exclude=True, repr=False)
+    opacity: UnitInterval | gs.opacity_mode | None = Field(default=None, exclude=True, repr=False)
 
-    opacity_mode: OpacityMode | None = None
+    opacity_mode: gs.opacity_mode | None = None
     diffuse_texture: Texture | None = None
     opacity_texture: Texture | None = None
     roughness_texture: Texture | None = None
@@ -362,11 +359,12 @@ class DiffuseSurface(Surface):
             return data
         if isinstance(value, (bool, np.bool_)):
             gs.raise_exception("'opacity' must be a float in [0, 1], 'opaque', or 'transparent', not bool.")
-        if value in ("opaque", "transparent"):
+        if value in gs.opacity_mode:
             if data.get("opacity_mode") is not None:
                 gs.raise_exception("'opacity' and 'opacity_mode' cannot both be set.")
-            data["opacity_mode"] = value
-            if value == "opaque":
+            mode = gs.opacity_mode(value)
+            data["opacity_mode"] = mode
+            if mode == gs.opacity_mode.opaque:
                 if data.get("opacity_texture") is not None:
                     gs.raise_exception("'opacity' and 'opacity_texture' cannot both be set.")
                 data["opacity_texture"] = ColorTexture(color=(1.0,))
@@ -378,7 +376,7 @@ class DiffuseSurface(Surface):
 
     @model_validator(mode="after")
     def _post_init(self) -> Self:
-        if self.opacity_mode == "opaque":
+        if self.opacity_mode == gs.opacity_mode.opaque:
             if self.opacity_texture is not None and not (
                 isinstance(self.opacity_texture, ColorTexture)
                 and len(self.opacity_texture.color) == 1
@@ -439,7 +437,7 @@ class DiffuseSurface(Surface):
         is_dynamic_color = isinstance(self.diffuse_texture, DynamicTexture) or (
             isinstance(self.emissive_texture, DynamicTexture) and isinstance(self.get_rgba(), DynamicTexture)
         )
-        if self.opacity_mode == "opaque":
+        if self.opacity_mode == gs.opacity_mode.opaque:
             self.opacity_texture = ColorTexture(color=(1.0,))
         elif not is_dynamic_color:
             self.opacity_texture = self._update_field(
@@ -719,15 +717,15 @@ class Glass(Surface):
 # The sRGB encoding of the albedo of each metal (see 'Metal.base_color_factor'), which approximates its reflectance at
 # normal incidence. The linear values are those of the Nyx renderer plugin (gs-nyx), so that both renderers draw a metal
 # alike.
-_METALS_ALBEDO: dict[MetalType, tuple[float, float, float]] = {
-    "aluminium": (0.962, 0.965, 0.966),
-    "gold": (1.000, 0.893, 0.590),
-    "copper": (0.969, 0.811, 0.750),
-    "brass": (0.959, 0.895, 0.682),
-    "iron": (0.755, 0.744, 0.731),
-    "titanium": (0.695, 0.665, 0.635),
-    "vanadium": (0.757, 0.752, 0.765),
-    "lithium": (0.962, 0.950, 0.910),
+_METALS_ALBEDO: dict[gs.metal_type, tuple[float, float, float]] = {
+    gs.metal_type.aluminium: (0.962, 0.965, 0.966),
+    gs.metal_type.gold: (1.000, 0.893, 0.590),
+    gs.metal_type.copper: (0.969, 0.811, 0.750),
+    gs.metal_type.brass: (0.959, 0.895, 0.682),
+    gs.metal_type.iron: (0.755, 0.744, 0.731),
+    gs.metal_type.titanium: (0.695, 0.665, 0.635),
+    gs.metal_type.vanadium: (0.757, 0.752, 0.765),
+    gs.metal_type.lithium: (0.962, 0.950, 0.910),
 }
 
 
@@ -739,9 +737,10 @@ class Metal(DiffuseSurface):
     ----------
     color : tuple | None, optional
         Diffuse color of the surface. Shortcut for `diffuse_texture` with a single color.
-    metal_type : str, optional
-        Type of metal, indicating a specific index of refraction (IOR). Possible values are ['aluminium', 'gold',
-        'copper', 'brass', 'iron', 'titanium', 'vanadium', 'lithium']. Defaults to 'iron'.
+    metal_type : gs.metal_type, optional
+        Type of metal, indicating a specific index of refraction (IOR). Possible values are members of
+        ``gs.metal_type`` (['aluminium', 'gold', 'copper', 'brass', 'iron', 'titanium', 'vanadium', 'lithium']).
+        Defaults to ``gs.metal_type.iron``.
     diffuse_texture : gs.textures.Texture | None, optional
         Diffuse (basic color) texture of the surface.
     opacity_texture : gs.textures.Texture | None, optional
@@ -760,7 +759,7 @@ class Metal(DiffuseSurface):
 
     roughness: UnitInterval | None = Field(default=0.1, exclude=True, repr=False)
 
-    metal_type: MetalType = "iron"
+    metal_type: gs.metal_type = gs.metal_type.iron
 
     @property
     def metallic_factor(self) -> float:
@@ -848,7 +847,7 @@ class BSDF(DiffuseSurface):
 
     @model_validator(mode="after")
     def _check_transmission(self) -> Self:
-        if self.opacity_mode == "opaque" and (self.specular_trans > 0.0 or self.diffuse_trans > 0.0):
+        if self.opacity_mode == gs.opacity_mode.opaque and (self.specular_trans > 0.0 or self.diffuse_trans > 0.0):
             gs.raise_exception("A surface with nonzero transmission cannot be opaque.")
         return self
 
@@ -988,7 +987,7 @@ class Aluminium(Metal):
     Shortcut for a metallic surface with `metal_type = 'aluminium'`.
     """
 
-    metal_type: MetalType = "aluminium"
+    metal_type: gs.metal_type = gs.metal_type.aluminium
 
 
 class Copper(Metal):
@@ -996,7 +995,7 @@ class Copper(Metal):
     Shortcut for a metallic surface with `metal_type = 'copper'`.
     """
 
-    metal_type: MetalType = "copper"
+    metal_type: gs.metal_type = gs.metal_type.copper
 
 
 class Gold(Metal):
@@ -1004,4 +1003,4 @@ class Gold(Metal):
     Shortcut for a metallic surface with `metal_type = 'gold'`.
     """
 
-    metal_type: MetalType = "gold"
+    metal_type: gs.metal_type = gs.metal_type.gold

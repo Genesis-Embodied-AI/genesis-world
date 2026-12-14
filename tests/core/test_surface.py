@@ -72,15 +72,20 @@ def test_surface_shortcut_resolution(tmp_path):
     rgba = np.full((2, 2, 4), (200, 100, 50, 128), dtype=np.uint8)
     forced_float = gs.surfaces.Default(opacity=0.4, diffuse_texture=ImageTexture(image_array=rgba.copy()))
     assert_allclose(forced_float.opacity_texture.color, (0.4,), tol=gs.EPS)
-    opaque = gs.surfaces.Metal(opacity="opaque", diffuse_texture=ImageTexture(image_array=rgba.copy()))
-    assert opaque.opacity_mode == "opaque"
+    opaque = gs.surfaces.Metal(
+        metal_type="copper", opacity="opaque", diffuse_texture=ImageTexture(image_array=rgba.copy())
+    )
+    assert opaque.metal_type is gs.metal_type.copper
+    assert opaque.opacity_mode is gs.opacity_mode.opaque
     assert_equal(opaque.get_rgba().image_array[..., 3], 255)
     opaque.update_texture(opacity_texture=ColorTexture(color=(0.2,)), force=True)
     assert_allclose(opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
 
-    dyn_trans = gs.surfaces.Default(opacity="transparent", diffuse_texture=DynamicTexture(resolution=(2, 2)))
+    dyn_trans = gs.surfaces.Default(
+        opacity=gs.opacity_mode.transparent, diffuse_texture=DynamicTexture(resolution=(2, 2))
+    )
     dyn_trans.update_texture(opacity_texture=ColorTexture(color=(0.3,)))
-    assert dyn_trans.opacity_mode == "transparent"
+    assert dyn_trans.opacity_mode is gs.opacity_mode.transparent
     assert dyn_trans.opacity_texture is None
 
     mesh = Mesh.from_trimesh(trimesh.creation.box(), surface=gs.surfaces.Default(color=(1.0, 0.0, 0.0), opacity=0.5))
