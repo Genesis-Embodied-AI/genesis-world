@@ -648,10 +648,8 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                         gs.logger.warning(
                             "Color and opacity image shapes do not match. Fall back to fully opaque texture."
                         )
-                        a_array = (
-                            img_alpha if img_alpha is not None else np.full(rgb_array.shape[:2], 255, dtype=np.uint8)
-                        )
-                        a_scale = alpha_scale
+                        a_array = np.full(rgb_array.shape[:2], 255, dtype=np.uint8)
+                        a_scale = 1.0
                 else:
                     a_array = img_alpha if img_alpha is not None else np.full(rgb_array.shape[:2], 255, dtype=np.uint8)
                     a_scale = alpha_scale
