@@ -25,9 +25,6 @@ def main():
     gs.init(backend=gs.gpu if (args.gpu and not is_in_pytest) else gs.cpu)
 
     scene = gs.Scene(
-        sim_options=gs.options.SimOptions(
-            dt=0.01,
-        ),
         show_viewer=False,
     )
     scene.add_entity(
