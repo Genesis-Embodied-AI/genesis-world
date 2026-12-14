@@ -12,7 +12,7 @@ from ..utils.assertions import assert_allclose
 
 
 def test_pose_and_entity_motion(show_viewer, monkeypatch):
-    if find_spec("spatialrt") is None or gs.backend != gs.cuda:
+    if find_spec("spatialrt") is None:
         spatialrt_mod = types.ModuleType("spatialrt")
 
         class _DynamicMeshRegistry:
