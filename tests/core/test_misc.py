@@ -3,6 +3,7 @@
 import gc
 import itertools
 import os
+from types import SimpleNamespace
 import weakref
 
 import numpy as np
@@ -11,14 +12,27 @@ import torch
 
 import trimesh
 
+import quadrants as qd
+
 import genesis as gs
 import genesis.utils.geom as gu
 import genesis.utils.point_cloud as pc
 from genesis.engine.interactive_scene import InteractiveScene
+from genesis.engine.sensors.camera import RasterizerCameraSensor
 from genesis.engine.solvers.rigid.collider.collider import kernel_detection
 from genesis.engine.solvers.rigid.rigid_solver import kernel_substep_dynamics
+from genesis.engine.state_change import ChangeLog, StateChange, Subscriber
 from genesis.utils.cache import disable_owned_cache_release, enable_owned_cache_release
-from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, sanitize_index, tensor_to_array
+from genesis.utils.data import Data, DataKind, Size, field, iter_data
+from genesis.utils.misc import (
+    assign_indexed_tensor,
+    broadcast_tensor,
+    indices_to_mask,
+    qd_from_torch,
+    qd_to_torch,
+    sanitize_index,
+    tensor_to_array,
+)
 
 from ..utils.assertions import assert_allclose, assert_equal
 from ..utils.misc import no_cuda_sync
@@ -262,8 +276,6 @@ def test_interactive_scene_rebuild(show_viewer, tol):
 @pytest.mark.required
 @pytest.mark.parametrize("raise_before_build", [True, False])
 def test_destroy_aborted_camera_build(monkeypatch, raise_before_build):
-    from genesis.engine.sensors.camera import RasterizerCameraSensor
-
     scene = gs.Scene(show_viewer=False)
     camera = scene.add_sensor(
         gs.sensors.RasterizerCameraOptions(
@@ -738,9 +750,6 @@ def test_gs_mesh_sample_point_cloud_wrapper():
 
 @pytest.mark.required
 def test_solver_state_change_trackers(show_viewer):
-    # Imported lazily: the solver package pulls in quadrants kernels that need gs.qd_float, set only by gs.init.
-    from genesis.engine.state_change import StateChange, Subscriber
-
     scene = gs.Scene(
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(2.0, -2.0, 1.5),
@@ -824,20 +833,16 @@ def test_solver_state_change_trackers(show_viewer):
     assert_equal(cube.get_links_acc(), links_acc)
     assert not solver.changelog.is_modified()
 
-    # A whole-state restore reaches every environment
+    # A whole-state restore reaches every environment and leaves the model untouched when no dynamic constraints exist
+    model_tracker = solver.changelog.track(StateChange.MODEL)
+    model_tracker.pull()
     scene.reset()
     assert geometry_tracker.pull().envs is None
+    assert model_tracker.pull() is None
 
 
 @pytest.mark.required
 def test_changelog_warm_start_and_static_branches():
-    from types import SimpleNamespace
-
-    import quadrants as qd
-
-    from genesis.engine.state_change import ChangeLog, StateChange
-    from genesis.utils.data import Data, DataKind, Size, field, iter_data
-
     ENVS = Size("envs")
 
     class _DummyData(Data):
@@ -863,20 +868,30 @@ def test_changelog_warm_start_and_static_branches():
             if qd.static(reset_ws):
                 data.warm_start[i_b] = 0.0
 
+    @qd.kernel
+    def kernel_masked_clear_warm_start(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.warm_start[i_b] = 0.0
+
     n_envs = 3
     data = _DummyData(sizes={ENVS: n_envs})
     changelog = ChangeLog(n_envs)
     changelog.register_arrays(iter_data(SimpleNamespace(data=data), "data"))
 
-    clean_calls = []
+    all_envs = torch.arange(n_envs, dtype=gs.tc_int, device=gs.device)
+    sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
 
     def clean_warm_start(envs_mask=None):
-        clean_calls.append(None if envs_mask is None else envs_mask.clone())
-        # Touch the array in a kernel so register_cleaner discovers which state array this cleaner owns.
-        if False:
-            kernel_clear_warm_start(torch.zeros((0,), dtype=gs.tc_int, device=gs.device), data, True)
+        if envs_mask is None:
+            kernel_clear_warm_start(all_envs, data, True)
+        else:
+            kernel_masked_clear_warm_start(envs_mask, data)
 
     changelog.register_cleaner(clean_warm_start)
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.commit()
 
     env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
@@ -889,14 +904,14 @@ def test_changelog_warm_start_and_static_branches():
     kernel_optional_write(env_0, data, False)
     assert geom_tracker.pull() is None
     assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
-    assert not changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert clean_calls == []
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # Enabling the static branch on the same kernel must record the GEOMETRY write and warm-start update.
     kernel_optional_write(env_0, data, True)
     assert_equal(geom_tracker.pull().envs, [True, False, False])
-    assert not changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
 
     # Re-invoking with False must hit the False specialization and remain silent on GEOMETRY.
     kernel_optional_write(env_0, data, False)
@@ -904,46 +919,57 @@ def test_changelog_warm_start_and_static_branches():
     assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
 
     # Unrelated DYNAMICS change in env 1 followed by partial warm-start restore in env 0 must not cold-start env 1.
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.commit()
     changelog.add(data.vel, envs_idx=[1])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
-    assert not changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert clean_calls == []
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # GEOMETRY change in env 2 followed by partial warm-start restore in env 0 must clean env 2 alone.
     changelog.add(data.pos, envs_idx=[2])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
-    assert changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert len(clean_calls) == 1
-    assert_equal(clean_calls.pop(), [False, False, True])
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 2.0, 0.0])
 
     # A warm-start write reading no roots (e.g. a clear kernel) must still be invalidated by a later GEOMETRY change.
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     kernel_clear_warm_start(env_0, data, True)
-    assert not changelog.is_stale(data.warm_start)
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.add(data.pos, envs_idx=[0])
-    assert changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert len(clean_calls) == 1
-    assert_equal(clean_calls.pop(), [True, False, False])
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
 
     # A clear kernel with reset_ws=False must not trigger the warm-start cleaner or mask staleness.
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.add(data.pos, envs_idx=[1])
     kernel_clear_warm_start(env_0, data, False)
-    assert changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert len(clean_calls) == 1
-    assert_equal(clean_calls.pop(), [False, True, False])
+    assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
 
     # Restoring a modified checkpoint invalidates warm starts in every env; an unmodified restore leaves them fresh.
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.restore(is_modified=True)
-    assert changelog.is_stale(data.warm_start)
     changelog.clean()
-    assert clean_calls == [None]
-    clean_calls.clear()
+    assert_equal(qd_to_torch(data.warm_start), [0.0, 0.0, 0.0])
+
+    qd_from_torch(data.warm_start, sentinel)
+    if gs.backend == gs.metal:
+        torch.mps.synchronize()
     changelog.restore(is_modified=False)
-    assert not changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert_equal(qd_to_torch(data.warm_start), sentinel)
 
     # Partial is_fresh checks must respect invalidated_by categories rather than flagging unrelated state changes.
     changelog.commit()

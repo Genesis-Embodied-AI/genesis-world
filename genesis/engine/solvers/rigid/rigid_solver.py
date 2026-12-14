@@ -320,6 +320,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._geoms: list[RigidGeom] = gs.List()
         self._equalities: list[RigidEquality] = gs.List()
+        self._has_dynamic_constraints = False
         self._n_verts = 0
         self._n_free_verts = 0
         self._n_fixed_verts = 0
@@ -1847,16 +1848,16 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             The indices of the environments. If None, all environments will be considered. Defaults to None.
         """
         super().set_state(state, envs_idx)
+        is_full_reset = envs_idx is None
         # The equality constraints added at runtime are model data, which a state holds none of: they belong to the
-        # episode a reset ends (see 'add_weld_constraint').
-        if gs.use_zerocopy:
+        # episode a reset ends (see 'add_weld_constraint'). Scenes holding none leave the model untouched on reset.
+        if gs.use_zerocopy and (self._has_dynamic_constraints or self._use_hibernation):
             envs_mask = indices_to_mask(envs_idx)
-            equalities_info = self.dyn_info.equalities
-            n_dynamic_constraints = qd_to_torch(equalities_info.n_dynamic_constraints, transpose=True, copy=False)
-            assign_indexed_tensor(n_dynamic_constraints, envs_mask, 0)
-            # The launches of this call record their own writes alone, so a write through a view records itself, for the
-            # trackers of the model to see the reset (see 'ChangeLog.add')
-            self.changelog.add(equalities_info.n_dynamic_constraints, envs_idx=envs_idx)
+            if self._has_dynamic_constraints:
+                n_dynamic_constraints = qd_to_torch(
+                    self.dyn_info.equalities.n_dynamic_constraints, transpose=True, copy=False
+                )
+                assign_indexed_tensor(n_dynamic_constraints, envs_mask, 0)
             if self._use_hibernation:
                 links_state = self.dyn_state.links
                 for array, value in (
@@ -1877,22 +1878,31 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The kernels that follow take the selection sanitized once for all of them, a tensor as it is
         if not isinstance(envs_idx, torch.Tensor):
             envs_idx = self._sim.sanitize_envs_idx(envs_idx)
-        if not gs.use_zerocopy:
-            is_masked = envs_idx.dtype == torch.bool
-            kernel_reset_constraints = (
-                kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
-            )
-            kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
-            if self._use_hibernation:
-                kernel_reset = kernel_masked_reset_hibernation if is_masked else kernel_reset_hibernation
-                kernel_reset(
-                    envs_idx,
-                    self.dyn_state,
-                    self.constraint_solver.constraint_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
+        if self._has_dynamic_constraints:
+            if gs.use_zerocopy:
+                # The launches of this call record their own writes alone, so a write through a view records itself,
+                # for the trackers of the model to see the reset (see 'ChangeLog.add')
+                self.changelog.add(
+                    self.dyn_info.equalities.n_dynamic_constraints, envs_idx=None if is_full_reset else envs_idx
                 )
+            else:
+                is_masked = envs_idx.dtype == torch.bool
+                kernel_reset_constraints = (
+                    kernel_masked_reset_dynamic_constraints if is_masked else kernel_reset_dynamic_constraints
+                )
+                kernel_reset_constraints(envs_idx, self.dyn_info, self.rigid_config)
+            if is_full_reset:
+                self._has_dynamic_constraints = False
+        if self._use_hibernation and not gs.use_zerocopy:
+            kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
+            kernel_reset(
+                envs_idx,
+                self.dyn_state,
+                self.constraint_solver.constraint_state,
+                self.dyn_info,
+                self.rigid_info,
+                self.rigid_config,
+            )
         self.collider.clear(envs_idx, reset_warm_start=False)
         self.constraint_solver.clear(envs_idx)
         self._restart()
@@ -1916,6 +1926,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     @mutates
     def __setstate__(self, state: SolverCheckpoint) -> None:
         super().__setstate__(state)
+        self._has_dynamic_constraints = bool(
+            qd_to_numpy(self.dyn_info.equalities.n_dynamic_constraints, transpose=True).any()
+        )
         self._restart()
 
     # ------------------------------------------------------------------------------------
@@ -3237,9 +3250,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         Weld two links together, holding their current relative pose.
 
         The two links stop colliding with each other while the constraint holds, until 'delete_weld_constraint' or a
-        `scene.reset()` of the environment removes it. A reset thus changes the model parameters, which a trajectory
-        recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint restores the constraints held
-        when it was saved (see 'Scene.save_checkpoint').
+        'scene.reset()' of the environment removes it. While runtime constraints are in use, a reset changes the model
+        parameters, which a trajectory recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint
+        restores the constraints held when it was saved (see 'Scene.save_checkpoint').
 
         Parameters
         ----------
@@ -3295,9 +3308,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         Constrain a link to screw along an axis attached to another link, starting from their current relative pose.
 
         The two links stop colliding with each other while the constraint holds, until 'delete_screw_constraint' or a
-        `scene.reset()` of the environment removes it. A reset thus changes the model parameters, which a trajectory
-        recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint restores the constraints held
-        when it was saved (see 'Scene.save_checkpoint').
+        'scene.reset()' of the environment removes it. While runtime constraints are in use, a reset changes the model
+        parameters, which a trajectory recording stores again at its next frame (see 'TrajectoryFile'). A checkpoint
+        restores the constraints held when it was saved (see 'Scene.save_checkpoint').
 
         Parameters
         ----------

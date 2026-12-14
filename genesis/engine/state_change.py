@@ -387,6 +387,8 @@ class _WarmStart:
             else:
                 envs_stale = envs_stale.clone()
             envs_stale &= ~_selections_mask(log.n_envs, (envs_idx,), log._true)
+            # Leaving an all-False mask avoids a GPU-to-host sync on every partial write; at worst the next 'clean'
+            # runs a no-op masked pass before clearing 'stale_mask' to None.
             self.is_all_stale = False
             self.stale_mask = envs_stale
         self.mark.update(log)

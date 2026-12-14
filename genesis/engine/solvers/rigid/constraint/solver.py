@@ -19,6 +19,7 @@ from genesis.engine.solvers.rigid.abd.misc import (
 )
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, LinksState, RigidInfo
+from genesis.engine.state_change import untracked_launches
 from genesis.grad.bridge import no_grad, replayed_by
 from genesis.utils.data import DataItem, eoa, iter_data
 from genesis.utils.misc import assign_indexed_tensor, broadcast_tensor, indices_to_mask, qd_to_numpy, qd_to_torch
@@ -399,15 +400,16 @@ class ConstraintSolver:
 
         if n_eqs_max > 0:
             envs_eq_out_start = torch.tensor((0, *n_eqs_starts), dtype=gs.tc_int, device=gs.device)
-            kernel_get_equality_constraints(
-                envs_eq_out_start,
-                equalities_type_obj,
-                equalities_force,
-                self.constraint_state,
-                self._solver.dyn_info,
-                self._solver.rigid_info,
-                self._solver.rigid_config,
-            )
+            with untracked_launches():
+                kernel_get_equality_constraints(
+                    envs_eq_out_start,
+                    equalities_type_obj,
+                    equalities_force,
+                    self.constraint_state,
+                    self._solver.dyn_info,
+                    self._solver.rigid_info,
+                    self._solver.rigid_config,
+                )
 
         if as_tensor:
             equalities_type_obj = equalities_type_obj.reshape((n_envs, n_eqs_max, 3))
@@ -504,6 +506,7 @@ class ConstraintSolver:
             self._solver.rigid_info,
             self._solver.rigid_config,
         )
+        self._solver._has_dynamic_constraints = True
 
     def delete_dynamic_constraint(self, eq_type, link1_idx, link2_idx, envs_idx=None):
         envs_idx = torch.unique(self._solver.sim.sanitize_envs_idx(envs_idx))
@@ -546,6 +549,7 @@ class ConstraintSolver:
 # =====================================================================================================================
 
 
+@no_grad
 @qd.kernel(fastcache=True)
 def kernel_get_equality_constraints(
     envs_eq_out_start: qd.types.ndarray(),

@@ -521,18 +521,20 @@ def test_dynamic_constraints_reset_and_checkpoint(tmp_path, show_viewer, tol):
         scene.step()
     assert_allclose(box.get_pos()[..., 2], BOX_Z, atol=1e-3)
 
-    # The checkpoint of a state holding the weld, and the run that follows it
+    # The checkpoint and boundary state of a scene holding the weld, and the run that follows them
     checkpoint = scene.__getstate__()
+    state_welded = scene.get_state()
+    vel_z0 = box.get_vel(envs_idx=[0])[..., 2]
     for _ in range(N_STEPS):
         scene.step()
     links_pos = rigid.get_links_pos()
 
-    # A reset removes the dynamic constraints of the environments it resets alone: the box falls in the first one, and
-    # stays held in the second.
-    scene.reset(envs_idx=[0])
+    # A reset removes the dynamic constraints of the environments it resets alone, even when restoring a saved state
+    # captured while the weld held: the box falls in the first environment, and stays held in the second.
+    scene.reset(state=state_welded, envs_idx=[0])
     for _ in range(N_STEPS):
         scene.step()
-    assert_allclose(box.get_vel(envs_idx=[0])[..., 2], -GRAVITY * N_STEPS * DT, tol=tol)
+    assert_allclose(box.get_vel(envs_idx=[0])[..., 2] - vel_z0, -GRAVITY * N_STEPS * DT, tol=tol)
     assert_allclose(box.get_pos(envs_idx=[1])[..., 2], BOX_Z, atol=1e-3)
     links_pos_recorded = rigid.get_links_pos()
     scene.stop_recording()
@@ -551,9 +553,19 @@ def test_dynamic_constraints_reset_and_checkpoint(tmp_path, show_viewer, tol):
     )
     rigid.delete_weld_constraint(fixed_box.base_link.idx, box.base_link.idx, envs_idx=[1])
     scene.__setstate__(checkpoint)
+    eq = rigid.get_equality_constraints()
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.WELD).sum(dim=-1), (1, 1))
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.SCREW).sum(dim=-1), (0, 0))
     for _ in range(N_STEPS):
         scene.step()
     assert_equal(rigid.get_links_pos(), links_pos)
+
+    # A full reset followed by a checkpoint restore re-arms reset clearing of the restored dynamic constraints.
+    scene.reset()
+    scene.__setstate__(checkpoint)
+    scene.reset(envs_idx=[0])
+    eq = rigid.get_equality_constraints()
+    assert_equal((eq["type"] == gs.EQUALITY_TYPE.WELD).sum(dim=-1), (0, 1))
 
 
 @pytest.mark.required
