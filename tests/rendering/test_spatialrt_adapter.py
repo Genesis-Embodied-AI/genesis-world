@@ -143,7 +143,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
     vert_box_path = asset_tmp_path / "spatialrt_vertex_blue_box.ply"
     if not vert_box_path.exists():
         blue_box = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
-        blue_box.visual.vertex_colors = (30, 60, 230, 255)
+        blue_box.visual.vertex_colors = (15, 30, 250, 255)
         blue_box.export(vert_box_path)
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
@@ -193,8 +193,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
     )
     scene.add_entity(
         morph=gs.morphs.Mesh(
-            file=vert_box_path,
             pos=(1.0, 0.23, 0.50),
+            file=vert_box_path,
         ),
         surface=gs.surfaces.Emission(),
     )
@@ -217,10 +217,11 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 1] + 2e-1).all()
         assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 2e-1).all()
         gold_px = frame_near.rgb[:, 16, -1]
-        assert (gold_px[:, 0] > gold_px[:, 2] + 1e-1).all()
-        assert (gold_px[:, 1] > gold_px[:, 2] + 1e-1).all()
+        assert (gold_px[:, 0] > gold_px[:, 1] + 5e-2).all()
+        assert (gold_px[:, 1] > gold_px[:, 2] + 2e-1).all()
         blue_px = frame_near.rgb[:, 16, 0]
-        assert (blue_px[:, 2] > blue_px[:, 0] + 2e-1).all()
+        assert (blue_px[:, 2] > blue_px[:, 1] + 5e-1).all()
+        assert (blue_px[:, 1] > blue_px[:, 0] + 2e-2).all()
         floor_px = frame_near.rgb[:, -1, 0]
         assert (floor_px[:, 0] > 2e-1).all()
         assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=2e-2)
