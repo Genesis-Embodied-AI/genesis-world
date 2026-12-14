@@ -1,10 +1,10 @@
 """Tests for the entity naming system."""
 
+import functools
 import gc
 import itertools
-import os
-from types import SimpleNamespace
 import weakref
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -31,7 +31,6 @@ from genesis.utils.misc import (
     qd_from_torch,
     qd_to_torch,
     sanitize_index,
-    tensor_to_array,
 )
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -854,7 +853,7 @@ def test_solver_state_change_trackers(show_viewer):
 
 
 @pytest.mark.required
-def test_changelog_warm_start_and_static_branches():
+def test_changelog_refresh():
     ENVS = Size("envs")
 
     class _DummyData(Data):
@@ -862,6 +861,8 @@ def test_changelog_warm_start_and_static_branches():
         vel: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.DYNAMICS)
         warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
         derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
+        scratch: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.SCRATCH)
+        chained: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED)
 
     @qd.kernel
     def kernel_optional_write(envs_idx: qd.Tensor, data: _DummyData, write_geom: qd.template()):
@@ -873,11 +874,11 @@ def test_changelog_warm_start_and_static_branches():
                 data.warm_start[i_b] = 3.0
 
     @qd.kernel
-    def kernel_clear_warm_start(envs_idx: qd.Tensor, data: _DummyData, reset_ws: qd.template()):
+    def kernel_clear_warm_start(envs_idx: qd.Tensor, data: _DummyData, reset_warm_start: qd.template()):
         for i_e_ in range(envs_idx.shape[0]):
             i_b = envs_idx[i_e_]
             data.derived[i_b] = 0.0
-            if qd.static(reset_ws):
+            if qd.static(reset_warm_start):
                 data.warm_start[i_b] = 0.0
 
     @qd.kernel
@@ -885,6 +886,17 @@ def test_changelog_warm_start_and_static_branches():
         for i_b in range(envs_mask.shape[0]):
             if envs_mask[i_b]:
                 data.warm_start[i_b] = 0.0
+
+    @qd.kernel
+    def kernel_refresh_derived(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.derived[i_b] = data.vel[i_b]
+
+    @qd.kernel
+    def kernel_chain(data: _DummyData):
+        for i_b in range(data.chained.shape[0]):
+            data.chained[i_b] = 2.0 * data.derived[i_b]
 
     n_envs = 3
     data = _DummyData(sizes={ENVS: n_envs})
@@ -894,13 +906,19 @@ def test_changelog_warm_start_and_static_branches():
     all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
     sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
 
+    def write_array(array, values):
+        qd_from_torch(array, values)
+        if gs.backend == gs.metal:
+            torch.mps.synchronize()
+
     def refresh_warm_start(envs_mask=None):
         kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, data)
 
+    def refresh_derived(envs_mask=None):
+        kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, data)
+
     changelog.register_refresh(refresh_warm_start)
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    write_array(data.warm_start, sentinel)
     changelog.commit()
 
     env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
@@ -909,112 +927,94 @@ def test_changelog_warm_start_and_static_branches():
     geom_tracker.pull()
     dyn_tracker.pull()
 
-    # Dead qd.static(False) branches must not record GEOMETRY writes or touch warm-start tracking.
-    kernel_optional_write(env_0, data, False)
+    # Inactive qd.static(False) branches leave GEOMETRY and warm-start tracking untouched
+    kernel_optional_write(env_0, data, write_geom=False)
     assert geom_tracker.pull() is None
     assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
-    # Enabling the static branch on the same kernel must record the GEOMETRY write and warm-start update.
-    kernel_optional_write(env_0, data, True)
+    # Enabling the static branch on the same kernel records the GEOMETRY write and warm-start update
+    kernel_optional_write(env_0, data, write_geom=True)
     assert_equal(geom_tracker.pull().envs, [True, False, False])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [3.0, 2.0, 3.0])
 
-    # Re-invoking with False must hit the False specialization and remain silent on GEOMETRY.
-    kernel_optional_write(env_0, data, False)
+    # Re-invoking with False hits the False specialization and records DYNAMICS alone
+    kernel_optional_write(env_0, data, write_geom=False)
     assert geom_tracker.pull() is None
     assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
 
-    # Unrelated DYNAMICS change in env 1 followed by partial warm-start restore in env 0 must not cold-start env 1.
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    # An unrelated DYNAMICS change in env 1 followed by a partial warm-start restore in env 0 keeps env 1 warm
+    write_array(data.warm_start, sentinel)
     changelog.commit()
     changelog.add(data.vel, envs_idx=[1])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
-    # GEOMETRY change in env 2 followed by partial warm-start restore in env 0 must clean env 2 alone.
+    # A GEOMETRY change in env 2 followed by a partial warm-start restore in env 0 refreshes env 2 alone
     changelog.add(data.pos, envs_idx=[2])
     changelog.add(data.pos, data.warm_start, envs_idx=[0])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [1.0, 2.0, 0.0])
 
-    # A warm-start write reading no sources (e.g. a clear kernel) must still be invalidated by a later GEOMETRY change.
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
-    kernel_clear_warm_start(env_0, data, True)
+    # A warm-start write reading no sources stays invalidated by a subsequent GEOMETRY change
+    write_array(data.warm_start, sentinel)
+    kernel_clear_warm_start(env_0, data, reset_warm_start=True)
     assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    write_array(data.warm_start, sentinel)
     changelog.add(data.pos, envs_idx=[0])
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
 
-    # A clear kernel with reset_ws=False must not trigger the warm-start refresh or mask staleness.
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    # A clear kernel with reset_warm_start=False leaves warm-start staleness intact in other environments
+    write_array(data.warm_start, sentinel)
     changelog.add(data.pos, envs_idx=[1])
-    kernel_clear_warm_start(env_0, data, False)
+    kernel_clear_warm_start(env_0, data, reset_warm_start=False)
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [1.0, 0.0, 3.0])
 
-    # Restoring a modified checkpoint invalidates warm starts in every env; an unmodified restore leaves them fresh.
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    # Restoring a modified checkpoint invalidates warm starts in every env, while an unmodified restore keeps them fresh
+    write_array(data.warm_start, sentinel)
     changelog.restore(is_modified=True)
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 0.0, 0.0])
 
-    qd_from_torch(data.warm_start, sentinel)
-    if gs.backend == gs.metal:
-        torch.mps.synchronize()
+    write_array(data.warm_start, sentinel)
     changelog.restore(is_modified=False)
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), sentinel)
 
-    # Partial is_fresh checks must respect invalidated_by categories rather than flagging unrelated state changes.
+    # Partial is_fresh checks follow invalidated_by categories and excluded arrays
     changelog.commit()
     changelog.add(data.vel, envs_idx=[0])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
     changelog.add(data.pos, envs_idx=[1])
     assert not changelog.is_fresh(data.derived)
     assert changelog.is_fresh(data.derived, envs_idx=[0])
     assert not changelog.is_fresh(data.derived, envs_idx=[1])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
+    changelog.add(data.vel, envs_idx=[2])
+    assert changelog.is_fresh(data.derived, excluded=(data.pos,))
 
-    # Restoring a state drops pending item-tracking refreshes (the restored state already holds its saved item flags),
-    # while subsequent writes still trigger them.
+    # Registering a derived refresh makes subsequent reads and chained kernels follow its sources
+    kernel_chain(data)
+    changelog.register_refresh(refresh_derived)
+    changelog.commit()
+    write_array(data.vel, torch.tensor([4.0, 5.0, 6.0], dtype=gs.tc_float, device=gs.device))
+    changelog.add(data.vel)
+    assert not changelog.is_fresh(data.derived)
+    kernel_chain(data)
+    assert_equal(qd_to_torch(data.chained), [8.0, 10.0, 12.0])
+    changelog.add(data.vel, envs_idx=[1])
+    assert not changelog.is_fresh(data.chained)
+
+    # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
     item_data = _DummyData(sizes={ENVS: n_envs})
     item_log = ChangeLog(n_envs)
     item_log.register_arrays(iter_data(SimpleNamespace(data=item_data), "data"))
     item_log.commit()
-    item_log.add(item_data.pos, envs_idx=[0])
-    assert item_log.is_fresh(item_data.derived, excluded=(item_data.pos,))
-    item_log.add(item_data.vel, envs_idx=[1])
-    assert item_log.is_fresh(item_data.derived, excluded=(item_data.pos,))
-
-    @qd.kernel
-    def kernel_refresh_derived(envs_mask: qd.Tensor, data: _DummyData):
-        for i_b in range(envs_mask.shape[0]):
-            if envs_mask[i_b]:
-                data.derived[i_b] = data.vel[i_b]
-
-    def refresh_derived(envs_mask=None):
-        kernel_refresh_derived(all_envs_mask if envs_mask is None else envs_mask, item_data)
-
-    # Registering a derived refresh after is_fresh was queried must invalidate cached checks so reads follow its sources.
-    item_log.commit()
-    assert item_log.is_fresh(item_data.derived)
-    item_log.register_refresh(refresh_derived)
-    item_log.commit()
-    item_log.add(item_data.vel, envs_idx=[0])
-    assert not item_log.is_fresh(item_data.derived)
 
     refreshed = []
 
@@ -1022,10 +1022,15 @@ def test_changelog_warm_start_and_static_branches():
         refreshed.append(record)
         kernel_masked_clear_warm_start(all_envs_mask, item_data)
 
-    items_refresh_tracker = Tracker(item_log, StateChange.GEOMETRY, follow_commits=False, report_items=True)
+    items_refresh_tracker = Tracker(
+        item_log, StateChange.GEOMETRY, item_data.scratch, follow_commits=False, report_items=True
+    )
     item_log.register_refresh(refresh_item_warm_start, tracker=items_refresh_tracker)
+    scratch_tracker = item_log.track(item_data.scratch)
+    scratch_tracker.pull()
     item_log.add(item_data.pos, envs_idx=[0])
     item_log.restore(is_modified=False)
+    assert scratch_tracker.pull().envs is None
     item_log.refresh_states()
     assert not refreshed
     item_log.add(item_data.pos, envs_idx=[1])
@@ -1033,27 +1038,44 @@ def test_changelog_warm_start_and_static_branches():
     assert len(refreshed) == 1
     assert_equal(refreshed[0].envs, [False, True, False])
 
-    # A closure-based state refresh capturing its owner must not leak the owner through module-level caches.
-    class _DummyOwner:
-        def __init__(self):
-            self.data = _DummyData(sizes={ENVS: n_envs})
-            self.changelog = ChangeLog(n_envs)
 
-    def make_ephemeral_trackable():
-        owner = _DummyOwner()
-        owner.changelog.register_arrays(iter_data(owner, "data"))
+@pytest.mark.required
+def test_changelog_trackable_release():
+    ENVS = Size("envs")
 
-        def refresh_ws(envs_mask=None):
-            kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, owner.data)
+    class _DummyData(Data):
+        pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
+        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
 
-        owner.changelog.register_refresh(refresh_ws)
-        kernel_optional_write(env_0, owner.data, True)
-        _ = qd_to_torch(owner.data.warm_start)
-        return weakref.ref(owner)
+    @qd.kernel
+    def kernel_write_state(envs_idx: qd.Tensor, data: _DummyData):
+        for i_e_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_e_]
+            data.pos[i_b] = 2.0
+            data.warm_start[i_b] = 3.0
 
-    owner_ref = make_ephemeral_trackable()
+    @qd.kernel
+    def kernel_masked_clear_warm_start(envs_mask: qd.Tensor, data: _DummyData):
+        for i_b in range(envs_mask.shape[0]):
+            if envs_mask[i_b]:
+                data.warm_start[i_b] = 0.0
+
+    n_envs = 2
+    all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
+    env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
+
+    def refresh_owner_warm_start(owner, envs_mask=None):
+        kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, owner.data)
+
+    # A partial state refresh binding its owner allows the trackable and its data to be collected after kernel launches
+    owner = SimpleNamespace(data=_DummyData(sizes={ENVS: n_envs}), changelog=ChangeLog(n_envs))
+    owner.changelog.register_arrays(iter_data(owner, "data"))
+    owner.changelog.register_refresh(functools.partial(refresh_owner_warm_start, owner))
+    kernel_write_state(env_0, owner.data)
+    owner_data_ref = weakref.ref(owner.data)
+    del owner
     gc.collect()
-    assert owner_ref() is None
+    assert owner_data_ref() is None
 
 
 def test_per_solver_gravity():
