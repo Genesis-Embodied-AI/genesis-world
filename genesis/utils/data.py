@@ -171,11 +171,10 @@ class Size(_SizeArithmetic):
     through `+`, `-`, `*` and `//`, into the size of a dimension.
     """
 
-    __slots__ = ("_name", "is_envs")
+    __slots__ = ("_name",)
 
-    def __init__(self, name: str, *, is_envs: bool = False):
+    def __init__(self, name: str):
         self._name = name
-        self.is_envs = is_envs
 
     def size(self, sizes: Mapping[str, Any]) -> int:
         """Return the size, padded to one."""
@@ -214,7 +213,7 @@ class SizeExpr(_SizeArithmetic):
 
 
 # The environments, the last axis of every per-environment array in canonical order
-ENVS = Size("envs", is_envs=True)
+ENVS = Size("envs")
 # The workers of a detection scratch: one per environment, or one per thread of a pass draining a queue of pairs. They
 # stand for the environments in the memory order of the arrays (see 'env_first' in Data).
 WORKERS = Size("workers")
@@ -924,7 +923,7 @@ def iter_data(owner: object, attr: str, kind: DataKind | None = None) -> Iterato
             # A placeholder holds none of the dimensions of its field, and a size given as () drops its own (see 'Data')
             envs_axis = None
             if shape is not None and len(shape) == len(value.shape):
-                envs_axis = next((i for i, dim in enumerate(shape) if isinstance(dim, Size) and dim.is_envs), None)
+                envs_axis = next((i for i, dim in enumerate(shape) if dim is ENVS), None)
             yield ArrayItem(name, kind, value, change, invalidated_by, envs_axis)
             if not isinstance(value, torch.Tensor) and value.has_grad():
                 yield ArrayItem(f"{name}.grad", kind, value.grad)
