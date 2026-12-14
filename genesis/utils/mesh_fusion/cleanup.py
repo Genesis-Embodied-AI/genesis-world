@@ -48,12 +48,16 @@ def cleanup_surface(
     if not is_unchanged:
         vertices, faces = remove_needles(vertices, faces, config.needle_rel * resolution, config.move_rel * resolution)
     vertices, faces = split_pinches(vertices, faces, weld * resolution)
+    if len(faces) == 0:
+        return None
     sliver_depth = config.sliver_rel * resolution
     check_lo = check_hi = None
     has_slivers = True
     prev_n_sliv = -1
     use_region_normals = False
     for i_pass in range(config.max_repair_passes + 1):
+        if len(faces) == 0:
+            return None
         if check_lo is None:
             slivers = find_slivers_subset(vertices, faces, sliver_depth, None)
             is_full = True
@@ -83,7 +87,7 @@ def cleanup_surface(
             vertices, faces, slivers, sliver_depth, resolution, config, use_region_normals=use_region_normals
         )
         vertices, faces, check_lo, check_hi = repair.verts, repair.faces, repair.mod_lo, repair.mod_hi
-    if not has_slivers:
+    if not has_slivers and len(faces) > 0 and is_closed_oriented_edges(faces):
         n_f_before = len(faces)
         faces_before = faces
         vertices, faces = fill_cavities(vertices, faces, max_gap)

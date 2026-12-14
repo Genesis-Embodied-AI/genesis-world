@@ -11,7 +11,7 @@ from .exact import union_boundary
 from .gap_fill import append_gap_fill_solids
 from .prepare import prepare_meshes
 
-__all__ = ["fuse_meshes", "get_resolution"]
+__all__ = ["fuse_meshes"]
 
 
 def fuse_meshes(
@@ -54,6 +54,8 @@ def fuse_meshes(
     boundary = union_boundary(prepared.solids)
     # Classify thin cavities before rounding can change their connectivity.
     faces_exact = fill_thin_exact_cavities(boundary.vertices, boundary.faces, max_gap)
+    if len(faces_exact) == 0:
+        return None
     used_idx, inverse_idx = np.unique(faces_exact, return_inverse=True)
     points = boundary.vertices[used_idx]
     verts_init = (points[:, :3] / points[:, 3:4]).astype(np.float64)

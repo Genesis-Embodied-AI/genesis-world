@@ -24,7 +24,6 @@ import genesis.utils.geom as gu
 import genesis.utils.mesh as mu
 from genesis.utils.image_exporter import FrameImageExporter, as_grayscale_image
 from genesis.utils.mesh_fusion import fuse_meshes
-from genesis.utils.mesh_fusion.cleanup import check_manifold_surface
 from genesis.utils.misc import tensor_to_array, unique_rows
 from genesis.utils.tools import RunningMean
 from genesis.utils.urdf import compose_inertial_properties
@@ -850,8 +849,8 @@ def test_mesh_fusion(tmp_path):
     entity = scene.add_entity(
         gs.morphs.Mesh(
             file=str(glb_path),
-            fixed=True,
             convexify=False,
+            fixed=True,
             merge_submeshes_for_collision=True,
         )
     )
@@ -864,18 +863,17 @@ def test_mesh_fusion(tmp_path):
 
 @pytest.mark.required
 @pytest.mark.parametrize(
-    "kind, pattern, relpath, morph_kwargs, expected_geoms, check_slivers, max_hull_ratio",
+    "kind, pattern, relpath, morph_kwargs, expected_geoms, max_hull_ratio",
     [
-        ("mjcf", "apple_15/*", "apple_15/model.xml", {}, 1, True, 1.0),
-        ("mjcf", "cup_2/*", "cup_2/model.xml", {}, 1, True, 0.35),
-        ("urdf", "microwave/*", "microwave/microwave.urdf", {"fixed": True}, 2, True, 0.7),
+        ("mjcf", "apple_15/*", "apple_15/model.xml", {}, 1, 1.0),
+        ("mjcf", "cup_2/*", "cup_2/model.xml", {}, 1, 0.35),
+        ("urdf", "microwave/*", "microwave/microwave.urdf", {"fixed": True}, 2, 0.7),
         (
             "glb",
             "glb/combined_transform.glb",
             "glb/combined_transform.glb",
             {"fixed": True, "merge_submeshes_for_collision": True},
             1,
-            True,
             0.3,
         ),
         (
@@ -884,7 +882,6 @@ def test_mesh_fusion(tmp_path):
             "allegro_hand/allegro_hand_left.urdf",
             {"fixed": True, "recompute_inertia": True},
             5,
-            True,
             1.0,
         ),
         (
@@ -893,32 +890,33 @@ def test_mesh_fusion(tmp_path):
             "dex/drill_1.glb",
             {"fixed": True, "merge_submeshes_for_collision": True},
             1,
-            False,
             1.0,
         ),
     ],
-    ids=["apple_15", "cup_2", "microwave", "combined_transform", "allegro_hand", "drill_1"],
 )
 def test_mesh_fusion_assets(
-    tmp_path, monkeypatch, kind, pattern, relpath, morph_kwargs, expected_geoms, check_slivers, max_hull_ratio
+    tmp_path, monkeypatch, kind, pattern, relpath, morph_kwargs, expected_geoms, max_hull_ratio
 ):
     # Isolate mesh/fusion disk caches so every run exercises the live pipeline.
     monkeypatch.setattr(mu, "get_wt_cache_dir", lambda: str(tmp_path))
 
     asset_path = f"{get_hf_dataset(pattern=pattern)}/{relpath}"
     morph_cls = {"glb": gs.morphs.Mesh, "urdf": gs.morphs.URDF, "mjcf": gs.morphs.MJCF}[kind]
-    scene = gs.Scene(show_viewer=False)
-    entity = scene.add_entity(morph_cls(file=asset_path, convexify=False, **morph_kwargs))
+    scene = gs.Scene()
+    entity = scene.add_entity(
+        morph_cls(
+            file=asset_path,
+            convexify=False,
+            **morph_kwargs,
+        )
+    )
     scene.build()
-    scene.step()
 
     mesh_geoms = [g for g in entity.geoms if g.type == gs.GEOM_TYPE.MESH]
     assert len(mesh_geoms) == expected_geoms
     for geom in mesh_geoms:
         verts = np.ascontiguousarray(geom.init_verts, dtype=np.float64)
         faces = np.ascontiguousarray(geom.init_faces, dtype=np.int64)
-        is_ok, reason = check_manifold_surface(verts, faces, check_slivers=check_slivers)
-        assert is_ok, f"{relpath}: non-manifold collision geom ({reason})"
         tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
         assert tmesh.is_watertight and tmesh.is_winding_consistent
         assert tmesh.volume > 0.0

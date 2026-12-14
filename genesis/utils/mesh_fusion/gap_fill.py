@@ -682,7 +682,7 @@ def build_sweep(
         others = np.array(sorted(corners_tops[v_c] - {p, q}), dtype=np.int64)
         seg = verts[key[1]] - verts[key[0]]
         seg_sq = float(seg @ seg)
-        if seg_sq == 0.0:
+        if seg_sq <= 0.0:
             routes[key] = [key[0], key[1]]
             continue
         t = (verts[others] - verts[key[0]]) @ seg / seg_sq

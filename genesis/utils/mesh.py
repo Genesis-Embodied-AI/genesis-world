@@ -1144,12 +1144,13 @@ def postprocess_collision_geoms(
     return result
 
 
-def _is_valid_fusion_submesh(verts: np.ndarray, faces: np.ndarray, is_closed_oriented_edges) -> bool:
+def _is_valid_fusion_submesh(verts: np.ndarray, faces: np.ndarray) -> bool:
     if len(faces) == 0 or len(verts) == 0 or not np.isfinite(verts).all():
         return False
     if (faces[:, 0] == faces[:, 1]).any() or (faces[:, 1] == faces[:, 2]).any() or (faces[:, 2] == faces[:, 0]).any():
         return False
-    if not is_closed_oriented_edges(faces):
+    tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
+    if not (tmesh.is_watertight and tmesh.is_winding_consistent):
         return False
     normals = np.cross(verts[faces[:, 1]] - verts[faces[:, 0]], verts[faces[:, 2]] - verts[faces[:, 0]])
     norm_len = np.linalg.norm(normals, axis=1)
@@ -1160,7 +1161,6 @@ def _fuse_collision_submeshes(
     raw_submeshes: Sequence[tuple[np.ndarray, np.ndarray]], watertighten: int
 ) -> tuple[np.ndarray, np.ndarray] | None:
     from .mesh_fusion import fuse_meshes
-    from .mesh_fusion.needles import is_closed_oriented_edges
     from .watertighten import watertighten_mesh
 
     submeshes: list[tuple[np.ndarray, np.ndarray]] = []
@@ -1169,7 +1169,7 @@ def _fuse_collision_submeshes(
             continue
         verts_sub = np.ascontiguousarray(verts_raw, dtype=np.float64)
         faces_sub = np.ascontiguousarray(faces_raw, dtype=np.int64)
-        if not _is_valid_fusion_submesh(verts_sub, faces_sub, is_closed_oriented_edges):
+        if not _is_valid_fusion_submesh(verts_sub, faces_sub):
             cache_sub = get_wt_cache(verts_sub, faces_sub, watertighten)
             cached_sub = cache_sub.load()
             if cached_sub is None:
@@ -1177,7 +1177,7 @@ def _fuse_collision_submeshes(
                 cache_sub.save(cached_sub)
             verts_sub = np.ascontiguousarray(cached_sub[0], dtype=np.float64)
             faces_sub = np.ascontiguousarray(cached_sub[1], dtype=np.int64)
-            if not _is_valid_fusion_submesh(verts_sub, faces_sub, is_closed_oriented_edges):
+            if not _is_valid_fusion_submesh(verts_sub, faces_sub):
                 return None
         if get_signed_volume(verts_sub, faces_sub) < 0.0:
             faces_sub = faces_sub[:, [0, 2, 1]]
@@ -1409,6 +1409,7 @@ def _postprocess_collision_geoms_impl(
             if g_info["mesh"].metadata.get("watertightened", False):
                 continue
             tmesh = g_info["mesh"].trimesh
+            is_multi_shell = False
             if not is_fused and g_info["type"] == gs.GEOM_TYPE.MESH and len(tmesh.faces) > 0:
                 # A single mesh geom may contain multiple disconnected solid shells (for example, submeshes
                 # concatenated by merge_submeshes_for_collision or an authored multi-part OBJ/GLB). Fuse them
@@ -1427,6 +1428,7 @@ def _postprocess_collision_geoms_impl(
                             break
                         comp_submeshes.append((comp_v, comp_f))
                     if not has_cavity_shell:
+                        is_multi_shell = True
                         cached_fused = _fuse_collision_submeshes(comp_submeshes, watertighten)
                         if cached_fused is not None:
                             v_out, f_out = cached_fused
@@ -1438,7 +1440,11 @@ def _postprocess_collision_geoms_impl(
                                 mesh=fused, surface=gs.surfaces.Collision(), metadata=metadata
                             )
                             continue
-            if not is_fused and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex):
+            if (
+                not is_fused
+                and not is_multi_shell
+                and (g_info["type"] != gs.GEOM_TYPE.MESH or tmesh.is_watertight or tmesh.is_convex)
+            ):
                 continue
 
             # On-disk cache keyed by (vertices, faces, aggressiveness): a repeated build on the same geom is a file read
