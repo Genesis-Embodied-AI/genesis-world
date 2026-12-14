@@ -28,10 +28,7 @@ class StrEnum(enum.StrEnum):
     @classmethod
     def _missing_(cls, value):
         if isinstance(value, str):
-            lower = value.lower()
-            for member in cls:
-                if member.value.lower() == lower:
-                    return member
+            return cls._value2member_map_.get(value.lower())
         return None
 
     def __repr__(self):
@@ -95,15 +92,15 @@ class CTRL_MODE(IntEnum):
 ######### User accessible constants do not capitalize #########
 # rigid solver intergrator
 class integrator(StrEnum):
-    Euler = "Euler"
+    Euler = enum.auto()
     implicitfast = enum.auto()
     approximate_implicitfast = enum.auto()
 
 
 # rigid solver constraint solver
 class constraint_solver(StrEnum):
-    CG = "CG"
-    Newton = "Newton"
+    CG = enum.auto()
+    Newton = enum.auto()
 
 
 # rigid solver contact friction cone
@@ -188,8 +185,8 @@ class broadphase_traversal(StrEnum):
       empty boxes, which yield no candidate pair).
     """
 
-    SAP = "SAP"
-    ALL_VS_ALL = "ALL_VS_ALL"
+    SAP = enum.auto()
+    ALL_VS_ALL = enum.auto()
 
 
 class link_ref_frame(IntEnum):

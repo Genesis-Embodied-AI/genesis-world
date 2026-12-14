@@ -660,8 +660,15 @@ def load(path: str | os.PathLike, expect: dict) -> dict:
         if current is None:
             gs.raise_exception(f"'{path}' holds a '{name}', which this version of Genesis no longer declares.")
         if isinstance(written_layout, dict):
+            # StrEnum values are matched case-insensitively so files written before lowercase auto() keep loading
             moved = sorted(
-                f"{member}={value}" for member, value in written_layout.items() if current.get(member) != value
+                f"{member}={value}"
+                for member, value in written_layout.items()
+                if (
+                    current.get(member).lower() != value.lower()
+                    if isinstance(value, str) and isinstance(current.get(member), str)
+                    else current.get(member) != value
+                )
             )
             if moved:
                 gs.raise_exception(f"'{path}' was written where '{name}' stated {', '.join(moved)}, which has moved.")
