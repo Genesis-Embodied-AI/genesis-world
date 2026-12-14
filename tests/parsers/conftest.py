@@ -741,20 +741,30 @@ def non_uniform_node_scale_glb(asset_tmp_path):
 def two_tori_mjcfs(asset_tmp_path):
     torus = trimesh.creation.torus(major_radius=0.1, minor_radius=0.03)
     mjcfs = []
-    for suffix in ("a", "b"):
+    # The first model is a file stating its mesh file relative to its meshdir, the second an XML string stating it as an
+    # absolute path
+    for suffix, mjcf_path in (("a", asset_tmp_path / "two_tori" / "two_tori_a.xml"), ("b", None)):
         torus_path = asset_tmp_path / f"torus_{suffix}.obj"
         torus.export(torus_path)
         mjcf = ET.Element("mujoco", model=f"two_tori_{suffix}")
+        if mjcf_path is not None:
+            ET.SubElement(mjcf, "compiler", meshdir="..")
         asset = ET.SubElement(mjcf, "asset")
         for mesh_name in ("torus_a", "torus_b"):
-            ET.SubElement(asset, "mesh", name=mesh_name, file=str(torus_path))
+            mesh_file = str(torus_path) if mjcf_path is None else torus_path.name
+            ET.SubElement(asset, "mesh", name=mesh_name, file=mesh_file)
         worldbody = ET.SubElement(mjcf, "worldbody")
         body = ET.SubElement(worldbody, "body", name="body")
         ET.SubElement(body, "freejoint")
         ET.SubElement(body, "geom", name="torus_a", type="mesh", mesh="torus_a")
         ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.1")
         ET.SubElement(body, "geom", name="cap", type="box", size="0.02 0.02 0.02", pos="0 0 0.2", friction="0.5")
-        mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
+        if mjcf_path is None:
+            mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
+        else:
+            mjcf_path.parent.mkdir(exist_ok=True)
+            ET.ElementTree(mjcf).write(mjcf_path)
+            mjcfs.append(str(mjcf_path))
     return tuple(mjcfs)
 
 

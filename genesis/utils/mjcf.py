@@ -135,6 +135,11 @@ def build_model(
         for name in ("assetdir", "meshdir", "texturedir"):
             compiler.attrib[name] = str(Path(asset_path) / compiler.attrib.get(name, ""))
 
+        # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it against
+        # the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
+        for elem in mjcf.findall(".//asset/mesh[@file]"):
+            elem.attrib["file"] = os.path.join(compiler.attrib["meshdir"], elem.attrib["file"])
+
         # Set default constraint solver time constant.
         # Note that these default options are ignored when parsing URDF files.
         default = mjcf.find("default")
