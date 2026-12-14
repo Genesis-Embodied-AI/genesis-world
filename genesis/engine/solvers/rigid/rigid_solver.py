@@ -40,7 +40,15 @@ from genesis.engine.render_context import (
 from genesis.engine.solvers.rigid.collider.data import ColliderState
 from genesis.engine.solvers.rigid.constraint.data import ConstraintState
 from genesis.engine.solvers.rigid.constraint.solver import cholesky_tile_size_for
-from genesis.engine.solvers.rigid.data import RIGID_ERROR_CODE, DynInfo, DynState, RigidConfig, RigidData, RigidInfo
+from genesis.engine.solvers.rigid.data import (
+    RIGID_ERROR_CODE,
+    DynInfo,
+    DynState,
+    IslandState,
+    RigidConfig,
+    RigidData,
+    RigidInfo,
+)
 from genesis.engine.state_change import StateChange, guard_reads, mutates, scoped_kind, untracked_launches
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
@@ -48,7 +56,7 @@ from genesis.options.morphs import Drone, Morph, Terrain
 from genesis.options.solvers import RigidOptions
 from genesis.options.surfaces import Surface
 from genesis.typing import FArrayType, IndexType, Vec2FType, Vec3FType
-from genesis.utils.data import ConfigItem, DataItem, DataKind, is_opted_in
+from genesis.utils.data import ConfigItem, DataItem, DataKind, is_opted_in, iter_data
 from genesis.utils.misc import (
     DeprecationError,
     assign_indexed_tensor,
@@ -102,7 +110,6 @@ from .abd.accessor import (
     kernel_set_sol_params,
     kernel_wake_up_entities_by_dofs,
     kernel_wake_up_entities_by_links,
-    kernel_wake_up_entities_by_qs,
     kernel_wake_up_entities_held_by_links,
 )
 from .abd.diff import func_copy_next_to_state, kernel_copy_next_to_state_clear_coupling
@@ -129,9 +136,11 @@ from .abd.forward_kinematics import (
     kernel_update_cartesian_space,
     kernel_update_verts_for_geoms,
 )
+from .abd.island import func_build_islands, kernel_build_islands
 from .abd.misc import (
     FORWARD_STATUS,
     MASS_MAT_ASSEMBLY,
+    func_hibernate_island_if_settled,
     get_mass_mat_assembly,
     kernel_apply_links_external_wrench,
     kernel_apply_links_external_wrench_at_pos,
@@ -327,9 +336,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self._n_edges = 0
 
         self.collider = None
+        self.island_state = None
         self.constraint_solver = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
+        # Owning link of each generalized coordinate, built under hibernation for O(1) wake-up on set_qpos
+        self._qs_link_idx: torch.Tensor | None = None
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
@@ -420,7 +432,49 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
         self.collider = Collider(self)
+
+        # The islands of the kinematic trees, rebuilt every substep once the contacts are detected (see
+        # func_build_islands in abd/island.py), whose neighbor lists of the trees hold two entries per contact the
+        # constraint solve takes at most (see the option 'max_contacts', which the collider resolves). Allocated right
+        # before the constraint state with no kernel launch in between, so both share one buffer.
+        self.island_state = IslandState(
+            sizes=dict(
+                envs=self.n_envs_,
+                dofs=self.n_dofs_,
+                links=self.n_links_,
+                trees=self.n_trees_,
+                contacts=self._options.max_contacts,
+            ),
+            env_first=dict(cooperative=self.rigid_config.enable_constraint_env_first),
+            unused=dict(hibernation=not self._use_hibernation, rcm=not self.rigid_config.sparse_solve),
+        )
+        self.changelog.register_arrays(iter_data(self, "island_state"))
         self.constraint_solver = ConstraintSolver(self)
+        # A static link belongs to no tree, so the partition build labels it with no island (see
+        # func_build_islands_per_env): its slot of links_island_idx holds -1 for the life of the scene. The daisy chain
+        # of the sleeping islands starts empty (-1, no successor). It persists across steps, written when an island
+        # falls asleep and cleared when it wakes.
+        self.island_state.links_island_idx.fill(-1)
+        if self._use_hibernation:
+            self.island_state.hibernated_next_link_idx.fill(-1)
+        # A single-island scene keeps one island holding the links of its one tree. The labels of these links, and under
+        # hibernation the list of the links of the island that the sleep and wake paths read, are written once here. The
+        # partition build leaves them (see func_build_single_island_per_env). The reads are copies, since a view of an
+        # array on CPU is read-only.
+        if self.rigid_config.is_single_island:
+            links_idx = np.flatnonzero(qd_to_numpy(self.rigid_info.links_tree_idx) == 0)
+            links_island_idx = qd_to_numpy(self.island_state.links_island_idx, copy=True)
+            links_island_idx[links_idx] = 0
+            self.island_state.links_island_idx.from_numpy(links_island_idx)
+            if self._use_hibernation:
+                island_links_idx = qd_to_numpy(self.island_state.links_idx, copy=True)
+                island_links_idx[: len(links_idx)] = links_idx[:, None]
+                self.island_state.links_idx.from_numpy(island_links_idx)
+                for link_slice in (self.island_state.link_slices.n_items, self.island_state.link_slices.next_idx):
+                    link_slice_np = qd_to_numpy(link_slice, copy=True)
+                    link_slice_np[0] = len(links_idx)
+                    link_slice.from_numpy(link_slice_np)
+
         collider_info = self.collider.collider_info
         self.register_errors(
             self._errno,
@@ -570,6 +624,10 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
         self.changelog.register_cleaner(self.clear_external_force)
         if self._use_hibernation:
+            qs_link_idx = np.empty((self.n_qs,), dtype=gs.np_int)
+            for link in self.links:
+                qs_link_idx[link.q_start : link.q_end] = link.idx
+            self._qs_link_idx = torch.as_tensor(qs_link_idx, dtype=gs.tc_int, device=gs.device)
             self.changelog.register_cleaner(
                 self.wake_up_entities,
                 items_args=("links_idx", "dofs_idx", "qs_idx"),
@@ -1111,6 +1169,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         kernel_refresh_invweight_and_meaninertia(
             envs_idx,
             self.dyn_state,
+            self.island_state,
             self.constraint_solver.constraint_state,
             self.dyn_info,
             self.rigid_info,
@@ -1503,11 +1562,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         is_ipc_coupled = isinstance(self.sim.coupler, IPCCoupler) and self.sim.coupler.has_any_rigid_coupling
         if self._use_hibernation and (len(self.sim.active_solvers) > 1 or is_ipc_coupled):
             kernel_wake_up_coupled_links(
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
+                self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
 
         # A differentiable scene has no SAP coupler, which a scene with 'requires_grad' refuses at build
@@ -1517,12 +1572,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 envs_idx, self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config
             )
             kernel_forward_dynamics_without_qacc(
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-                is_backward=False,
+                self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config, is_backward=False
             )
             # The detection is an entry of its own, which the backward pass reverses after the constraint solve reading
             # its contacts (see reverse_detection in collider/collider.py).
@@ -1544,12 +1594,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         elif isinstance(self.sim.coupler, SAPCoupler):
             # A SAP-coupled substep replaces the constraint solve by the coupler's own, so it keeps its own launches.
             kernel_step_1(
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-                substep_status,
+                self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config, substep_status
             )
             kernel_update_qvel(self.dyn_state, self.rigid_info, self.rigid_config)
         else:
@@ -1561,6 +1606,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             constraint_solver = self.constraint_solver
             kernel_substep_dynamics(
                 self.dyn_state,
+                self.island_state,
                 collider.collider_state,
                 constraint_solver.constraint_state,
                 self.dyn_info,
@@ -1574,6 +1620,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             if enable_constraint:
                 kernel_substep_inequality(
                     self.dyn_state,
+                    self.island_state,
                     collider.collider_state,
                     constraint_solver.constraint_state,
                     self.dyn_info,
@@ -1582,6 +1629,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 )
                 solve_body(
                     self.dyn_state,
+                    self.island_state,
                     constraint_solver.constraint_state,
                     self.dyn_info,
                     self.rigid_info,
@@ -1590,6 +1638,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 )
             kernel_substep_post(
                 self.dyn_state,
+                self.island_state,
                 collider.collider_state,
                 constraint_solver.constraint_state,
                 self.dyn_info,
@@ -1693,6 +1742,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def _compute_constraint_force(self):
         kernel_compute_smooth_qacc(self.dyn_state, self.dyn_info, self.rigid_info, self.rigid_config)
         self.constraint_solver.add_equality_constraints()
+        kernel_build_islands(
+            self.dyn_state,
+            self.island_state,
+            self.collider.collider_state,
+            self.dyn_info,
+            self.rigid_info,
+            self.rigid_config,
+        )
         self.constraint_solver.add_inequality_constraints()
         self.constraint_solver.resolve()
 
@@ -1870,8 +1927,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     (self.dyn_state.dofs.is_hibernated, 0),
                     (self.dyn_state.geoms.is_hibernated, 0),
                     (self.dyn_state.entities.is_hibernated, 0),
-                    (self.constraint_solver.constraint_state.island.is_hibernated, 0),
-                    (self.constraint_solver.constraint_state.island.hibernated_next_link_idx, -1),
+                    (self.island_state.is_hibernated, 0),
+                    (self.island_state.hibernated_next_link_idx, -1),
                 ):
                     view = qd_to_torch(array, transpose=True, copy=False)
                     assign_indexed_tensor(view, envs_mask, value)
@@ -1899,14 +1956,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 self._dynamic_constraints_tracker.pull()
         if self._use_hibernation and not gs.use_zerocopy:
             kernel_reset = kernel_masked_reset_hibernation if envs_idx.dtype == torch.bool else kernel_reset_hibernation
-            kernel_reset(
-                envs_idx,
-                self.dyn_state,
-                self.constraint_solver.constraint_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-            )
+            kernel_reset(envs_idx, self.dyn_state, self.island_state, self.dyn_info, self.rigid_info, self.rigid_config)
         self.collider.clear(envs_idx, reset_warm_start=False)
         self.constraint_solver.clear(envs_idx)
         self._restart()
@@ -1915,7 +1965,9 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
     def data(self) -> Iterator[DataItem | ConfigItem]:
         yield from super().data
         # FIXME: Components should be built in reverse dependency order. The kinematic build registers the data of a
-        # rigid solver before its collider and constraint solver exist, which register their own arrays as they build.
+        # rigid solver before its islands, collider and constraint solver exist, whose arrays are registered at build.
+        if self.island_state is not None:
+            yield from iter_data(self, "island_state")
         if self.collider is not None:
             yield from self.collider.data
         if self.constraint_solver is not None:
@@ -2215,6 +2267,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 envs_idx,
                 values,
                 self.dyn_state,
+                self.island_state,
                 self.constraint_solver.constraint_state,
                 self.dyn_info,
                 self.rigid_info,
@@ -2227,6 +2280,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 envs_idx,
                 values,
                 self.dyn_state,
+                self.island_state,
                 self.constraint_solver.constraint_state,
                 self.dyn_info,
                 self.rigid_info,
@@ -2238,6 +2292,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                 envs_idx,
                 values,
                 self.dyn_state,
+                self.island_state,
                 self.constraint_solver.constraint_state,
                 self.dyn_info,
                 self.rigid_info,
@@ -2527,19 +2582,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         """
         for name, items_idx, envs_idx in writes:
             name = name or "links_idx"
-            kernel_wake_up, n_items = {
-                "links_idx": (kernel_wake_up_entities_by_links, self.n_links),
-                "dofs_idx": (kernel_wake_up_entities_by_dofs, self.n_dofs),
-                "qs_idx": (kernel_wake_up_entities_by_qs, self.n_qs),
-            }[name]
-            _, items_idx, envs_idx = self._sanitize_io_variables(
-                None, items_idx, n_items, name, envs_idx, skip_allocation=True
-            )
+            if name == "qs_idx":
+                if items_idx is None:
+                    _, items_idx, envs_idx = self._sanitize_io_variables(
+                        None, None, self.n_links, "links_idx", envs_idx, skip_allocation=True
+                    )
+                else:
+                    _, items_idx, envs_idx = self._sanitize_io_variables(
+                        None, items_idx, self.n_qs, "qs_idx", envs_idx, skip_allocation=True
+                    )
+                    items_idx = self._qs_link_idx[items_idx]
+                kernel_wake_up = kernel_wake_up_entities_by_links
+            else:
+                kernel_wake_up, n_items = {
+                    "links_idx": (kernel_wake_up_entities_by_links, self.n_links),
+                    "dofs_idx": (kernel_wake_up_entities_by_dofs, self.n_dofs),
+                }[name]
+                _, items_idx, envs_idx = self._sanitize_io_variables(
+                    None, items_idx, n_items, name, envs_idx, skip_allocation=True
+                )
             kernel_wake_up(
                 items_idx,
                 envs_idx,
                 self.dyn_state,
-                self.constraint_solver.constraint_state,
+                self.island_state,
                 self.dyn_info,
                 self.rigid_info,
                 self.rigid_config,
@@ -2549,8 +2615,8 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                     items_idx,
                     envs_idx,
                     self.dyn_state,
+                    self.island_state,
                     self.collider.collider_state,
-                    self.constraint_solver.constraint_state,
                     self.dyn_info,
                     self.rigid_info,
                     self.rigid_config,
@@ -3499,7 +3565,7 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
 @qd.func
 def func_step_1(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -3513,13 +3579,13 @@ def func_step_1(
     if qd.static(not (substep_status & FORWARD_STATUS.VEL_UPDATED)):
         func_forward_velocity(dyn_state, dyn_info, rigid_info, rigid_config, is_backward)
 
-    func_forward_dynamics(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, assembly, is_backward)
+    func_forward_dynamics(dyn_state, island_state, dyn_info, rigid_info, rigid_config, assembly, is_backward)
 
 
 @qd.kernel(fastcache=True)
 def kernel_step_1(
     dyn_state: DynState,
-    constraint_state: ConstraintState,
+    island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -3530,7 +3596,7 @@ def kernel_step_1(
     The constraint involvement of the links is reset, which the constraint assembly or a coupler solving instead of it
     marks back (see func_mark_link_constrained).
     """
-    func_step_1(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, substep_status, is_backward=False)
+    func_step_1(dyn_state, island_state, dyn_info, rigid_info, rigid_config, substep_status, is_backward=False)
     func_clear_links_constrained(dyn_state.links, rigid_config)
 
 
@@ -3567,6 +3633,7 @@ def kernel_step_2(
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_dynamics(
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
@@ -3579,7 +3646,7 @@ def kernel_substep_dynamics(
 
     enable_constraint selects the assembly of the equality constraints.
     """
-    func_step_1(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, substep_status, is_backward=False)
+    func_step_1(dyn_state, island_state, dyn_info, rigid_info, rigid_config, substep_status, is_backward=False)
     if qd.static(enable_constraint):
         func_add_equality_constraints(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
@@ -3587,19 +3654,22 @@ def kernel_substep_dynamics(
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_inequality(
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
-    """Assemble the inequality constraints of a substep, captured as one graph."""
+    """Build the islands of a substep, then assemble its inequality constraints, captured as one graph."""
+    func_build_islands(dyn_state, island_state, collider_state, dyn_info, rigid_info, rigid_config)
     func_add_inequality_constraints(dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config)
 
 
 @qd.kernel(graph=True, fastcache=True)
 def kernel_substep_post(
     dyn_state: DynState,
+    island_state: IslandState,
     collider_state: ColliderState,
     constraint_state: ConstraintState,
     dyn_info: DynInfo,
@@ -3612,12 +3682,21 @@ def kernel_substep_post(
     """Run the part of a substep that follows the constraint solve, captured as one graph.
 
     It updates the accelerations and the contact forces from the solved constraint forces when enable_constraint is set
-    (see func_resolve_post for run_noslip), then integrates.
+    (see func_resolve_post for run_noslip), puts the settled islands to sleep, then integrates.
     """
     if qd.static(enable_constraint):
         func_resolve_post(
-            dyn_state, collider_state, constraint_state, dyn_info, rigid_info, rigid_config, run_noslip, errno
+            dyn_state, island_state, collider_state, constraint_state, rigid_info, rigid_config, run_noslip, errno
         )
+        # The settled islands fall asleep here, once the solve has written the forces their contacts and dofs keep
+        # reporting for as long as they sleep, and before the integration skips their dofs.
+        if qd.static(rigid_config.use_hibernation):
+            qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.ALL)
+            for i_b in range(island_state.n_islands.shape[0]):
+                for i_island in range(island_state.n_islands[i_b]):
+                    func_hibernate_island_if_settled(
+                        i_island, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config
+                    )
     func_step_2(dyn_state, dyn_info, rigid_info, rigid_config, errno)
 
 
@@ -3856,8 +3935,7 @@ class RigidScopedRenderContext(KinematicScopedRenderContext, ScopedRenderContext
                 # island after it. The color is keyed on the smallest link of the island instead, which changes only
                 # when the island merges into one holding a smaller link. The smallest link of an island is its first
                 # link, found as its last one in the reversed order.
-                island = solver.constraint_solver.constraint_state.island
-                links_island_idx = qd_to_torch(island.links_island_idx, transpose=True)
+                links_island_idx = qd_to_torch(solver.island_state.links_island_idx, transpose=True)
                 links_first = solver.n_links - 1 - get_last_occurrence(links_island_idx.flip(-1)).flip(-1)
                 links_tint[..., :3] = self._links_island_color[links_first]
                 links_tint[..., 3] = links_island_idx >= 0

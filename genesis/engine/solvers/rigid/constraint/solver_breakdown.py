@@ -3,7 +3,7 @@ import quadrants as qd
 import genesis as gs
 import genesis.utils.simt as su
 from genesis.engine.solvers.rigid.abd.misc import func_linear_to_lower_tri, func_list_item
-from genesis.engine.solvers.rigid.data import DynState, RigidInfo
+from genesis.engine.solvers.rigid.data import DynState, IslandState, RigidInfo
 from genesis.utils.data import eoa
 
 from . import linesearch, solver
@@ -64,10 +64,10 @@ def _func_update_constraint_forces_per_row(
 
 @qd.func
 def _func_update_moving_constraint_forces_per_row(
-    i_row: int, i_b: int, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_row: int, i_b: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Update the active flag and the force of one row of an iterating env, a row standing still keeping both."""
-    if solver.func_is_row_moving(i_row, i_b, constraint_state, skip_settled_islands=True):
+    if solver.func_is_row_moving(i_row, i_b, island_state, constraint_state, skip_settled_islands=True):
         _func_update_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
     elif qd.static(
         rigid_config.solver_type == gs.constraint_solver.Newton and not rigid_config.enable_elliptic_friction
@@ -76,7 +76,9 @@ def _func_update_moving_constraint_forces_per_row(
 
 
 @qd.func
-def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_config: qd.template()):
+def _func_update_constraint_forces(
+    island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+):
     """Compute active flags and efc_force, parallelized over (row, env).
 
     The cooperative kernels update the rows in the line search instead, see _func_update_constraint_forces_per_env.
@@ -96,12 +98,12 @@ def _func_update_constraint_forces(constraint_state: ConstraintState, rigid_conf
     qd.loop_config(name="update_constraint_forces", serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_row, i_b in qd.ndrange(max_rows, B, axes=qd.static(eoa(constraint_state.is_active))):
         if i_row < constraint_state.n_rows[i_b] and constraint_state.is_improved[i_b]:
-            _func_update_moving_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
+            _func_update_moving_constraint_forces_per_row(i_row, i_b, island_state, constraint_state, rigid_config)
 
 
 @qd.func
 def _func_update_constraint_forces_per_env(
-    i_b: int, tid: int, constraint_state: ConstraintState, rigid_config: qd.template()
+    i_b: int, tid: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
 ):
     """Compute the active flags and efc_force of the rows of one env that moved, by the BLOCK_DIM lanes of its block.
 
@@ -121,12 +123,16 @@ def _func_update_constraint_forces_per_env(
     for i_chunk_ in range((n_rows + BLOCK_DIM - 1) // BLOCK_DIM):
         i_row = i_chunk_ * BLOCK_DIM + tid
         if i_row < n_rows:
-            _func_update_moving_constraint_forces_per_row(i_row, i_b, constraint_state, rigid_config)
+            _func_update_moving_constraint_forces_per_row(i_row, i_b, island_state, constraint_state, rigid_config)
 
 
 @qd.func
 def _func_update_qfrc_constraint_per_dof(
-    dyn_state: DynState, constraint_state: ConstraintState, rigid_config: qd.template(), update_gradient: qd.template()
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_config: qd.template(),
+    update_gradient: qd.template(),
 ):
     """Compute qfrc_constraint = J^T @ efc_force with one thread per (dof, env).
 
@@ -153,7 +159,7 @@ def _func_update_qfrc_constraint_per_dof(
             i_row_start = 0
             n_rows = constraint_state.n_rows[i_b]
             if qd.static(not rigid_config.is_single_island):
-                i_island = constraint_state.island.dofs_island_idx[i_d, i_b]
+                i_island = island_state.dofs_island_idx[i_d, i_b]
                 is_island_moving = constraint_state.island.is_improved[i_island, i_b]
                 i_row_start = constraint_state.island.row_slices.start[i_island, i_b]
                 n_rows = constraint_state.island.row_slices.n_items[i_island, i_b]
@@ -173,7 +179,11 @@ def _func_update_qfrc_constraint_per_dof(
 
 @qd.func
 def _func_update_gradient(
-    dyn_state: DynState, constraint_state: ConstraintState, rigid_info: RigidInfo, rigid_config: qd.template()
+    dyn_state: DynState,
+    island_state: IslandState,
+    constraint_state: ConstraintState,
+    rigid_info: RigidInfo,
+    rigid_config: qd.template(),
 ):
     """Step 5: update the gradient of every env still iterating, one env per thread.
 
@@ -185,14 +195,19 @@ def _func_update_gradient(
     for i_b in range(B):
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.has_per_env_solve_seed):
-                solver.func_hessian_and_cholesky_factor_direct_per_env(i_b, constraint_state, rigid_info, rigid_config)
-            solver.func_update_gradient_per_env(i_b, dyn_state, constraint_state, rigid_info, rigid_config)
+                solver.func_hessian_and_cholesky_factor_direct_per_env(
+                    i_b, island_state, constraint_state, rigid_info, rigid_config
+                )
+            solver.func_update_gradient_per_env(
+                i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+            )
 
 
 @qd.func
 def _func_islands_linesearch_and_apply(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -222,12 +237,20 @@ def _func_islands_linesearch_and_apply(
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 linesearch.func_mv_jv_coop_per_env(i_b, tid, constraint_state, rigid_info)
                 is_moved = linesearch.func_search_single_island_per_env(
-                    i_b, tid, BLOCK_DIM, dyn_state, constraint_state, rigid_info, rigid_config, is_coop=True
+                    i_b,
+                    tid,
+                    BLOCK_DIM,
+                    dyn_state,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    is_coop=True,
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
             elif qd.static(rigid_config.enable_cooperative_constraint_kernels):
                 sh_sums = qd.simt.block.SharedArray((10 * BLOCK_DIM,), gs.qd_float)
                 # The regime changes of the 'signorini' cost alone, a single slot otherwise (see func_cone_head_kinks in
@@ -249,6 +272,7 @@ def _func_islands_linesearch_and_apply(
                     sh_is_pending,
                     sh_alpha_accepted,
                     dyn_state,
+                    island_state,
                     constraint_state,
                     rigid_info,
                     rigid_config,
@@ -256,17 +280,18 @@ def _func_islands_linesearch_and_apply(
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_moved
                 if is_moved:
-                    _func_update_constraint_forces_per_env(i_b, tid, constraint_state, rigid_config)
+                    _func_update_constraint_forces_per_env(i_b, tid, island_state, constraint_state, rigid_config)
             else:
                 if tid == 0:
                     constraint_state.is_improved[i_b] = linesearch.func_linesearch_islands_serial_per_env(
-                        i_b, dyn_state, constraint_state, rigid_info, rigid_config
+                        i_b, dyn_state, island_state, constraint_state, rigid_info, rigid_config
                     )
 
 
 @qd.func
 def _func_islands_update_search_direction(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -283,7 +308,15 @@ def _func_islands_update_search_direction(
         if constraint_state.n_rows[i_b] > 0 and constraint_state.is_improved[i_b]:
             if qd.static(rigid_config.enable_cooperative_constraint_kernels and rigid_config.is_single_island):
                 is_improved = linesearch.func_exit_single_island_per_env(
-                    i_b, tid, BLOCK_DIM, constraint_state, rigid_info, rigid_config, is_coop=True, certify=False
+                    i_b,
+                    tid,
+                    BLOCK_DIM,
+                    island_state,
+                    constraint_state,
+                    rigid_info,
+                    rigid_config,
+                    is_coop=True,
+                    certify=False,
                 )
                 if tid == 0:
                     constraint_state.is_improved[i_b] = is_improved
@@ -299,6 +332,7 @@ def _func_islands_update_search_direction(
                     sh_sums,
                     sh_is_improved,
                     sh_cg_beta,
+                    island_state,
                     constraint_state,
                     rigid_info,
                     rigid_config,
@@ -311,7 +345,7 @@ def _func_islands_update_search_direction(
             else:
                 if tid == 0:
                     is_improved = linesearch.func_exit_islands_serial_per_env(
-                        i_b, constraint_state, rigid_info, rigid_config, certify=False
+                        i_b, island_state, constraint_state, rigid_info, rigid_config, certify=False
                     )
                     constraint_state.is_improved[i_b] = is_improved
                     if is_improved:
@@ -322,7 +356,9 @@ def _func_islands_update_search_direction(
 
 
 @qd.func
-def _func_above_cap_lookup_island(work_idx: int, constraint_state: ConstraintState, rigid_config: qd.template()):
+def _func_above_cap_lookup_island(
+    work_idx: int, island_state: IslandState, constraint_state: ConstraintState, rigid_config: qd.template()
+):
     """Resolve an above-cap worklist index into (i_b, i_island, n_dofs)."""
     i_b = work_idx
     i_island = 0
@@ -335,7 +371,7 @@ def _func_above_cap_lookup_island(work_idx: int, constraint_state: ConstraintSta
         i_slot = (n_classes - 1) * max_per_class + work_idx
         i_b = constraint_state.island.factor_worklist_env_idx[i_slot]
         i_island = constraint_state.island.factor_worklist_island_idx[i_slot]
-        n_dofs = constraint_state.island.dof_slices.n_items[i_island, i_b]
+        n_dofs = island_state.dof_slices.n_items[i_island, i_b]
     return i_b, i_island, n_dofs
 
 
@@ -343,6 +379,7 @@ def _func_above_cap_lookup_island(work_idx: int, constraint_state: ConstraintSta
 def _func_above_cap_select_next_wave(
     start_work_idx: int,
     above_cap_step_left: qd.types.ndarray(qd.i32, ndim=0),
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
@@ -360,7 +397,7 @@ def _func_above_cap_select_next_wave(
     i_work_next = n_work
     for i_work in range(start_work_idx, n_work):
         if n_wave < wave_cap:
-            i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, constraint_state, rigid_config)
+            i_b, i_island, n_dofs = _func_above_cap_lookup_island(i_work, island_state, constraint_state, rigid_config)
             if (
                 n_dofs > LAST_CAP
                 and constraint_state.n_rows[i_b] > 0
@@ -382,16 +419,18 @@ def _func_above_cap_select_next_wave(
 @qd.func
 def _func_above_cap_init_cursor(
     above_cap_step_left: qd.types.ndarray(qd.i32, ndim=0),
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
     qd.loop_config(name="above_cap_init_cursor", block_dim=1)
     for _ in range(1):
-        _func_above_cap_select_next_wave(0, above_cap_step_left, constraint_state, rigid_config)
+        _func_above_cap_select_next_wave(0, above_cap_step_left, island_state, constraint_state, rigid_config)
 
 
 @qd.func
 def _func_above_cap_potrf(
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -405,18 +444,20 @@ def _func_above_cap_potrf(
         if i_wave < constraint_state.above_cap_wave_n_islands[None]:
             work_idx = constraint_state.above_cap_wave_work_idx[i_wave]
             k_blk = constraint_state.above_cap_k_blk[None]
-            i_b, i_island, n_dofs = _func_above_cap_lookup_island(work_idx, constraint_state, rigid_config)
+            i_b, i_island, n_dofs = _func_above_cap_lookup_island(
+                work_idx, island_state, constraint_state, rigid_config
+            )
             if k_blk < (n_dofs + TILE_DIM - 1) // TILE_DIM:
                 if k_blk == 0 and tid == 0:
                     constraint_state.island.is_factor_shifted[i_island, i_b] = False
                 qd.simt.block.sync()
                 if not constraint_state.island.is_factor_shifted[i_island, i_b]:
-                    i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                    i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
+                    i_d_start = island_state.dof_slices.start[i_island, i_b]
+                    i_d_range_start = island_state.dof_range_start[i_island, i_b]
                     k_blk_lo = k_blk * TILE_DIM
                     n_k = qd.min(TILE_DIM, n_dofs - k_blk_lo)
                     k_d = func_list_item(
-                        constraint_state.island.dofs_idx,
+                        island_state.dofs_idx,
                         qd.min(k_blk_lo + tid, n_dofs - 1),
                         i_d_start,
                         i_d_range_start,
@@ -427,7 +468,7 @@ def _func_above_cap_potrf(
                         for c in qd.static(range(TILE_DIM)):
                             if c <= tid:
                                 j_d = func_list_item(
-                                    constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
+                                    island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
                                 )
                                 L_kk.r[c] = constraint_state.nt_H[i_b, k_d, j_d]
                     # Recover the pre-factorization Hessian diagonal H_ii = H_schur_ii + sum_{c < k_blk_lo} L_{i,c}^2
@@ -437,9 +478,7 @@ def _func_above_cap_potrf(
                         if tid < n_k:
                             H_ii = constraint_state.nt_H[i_b, k_d, k_d]
                             for c in range(k_blk_lo):
-                                j_d = func_list_item(
-                                    constraint_state.island.dofs_idx, c, i_d_start, i_d_range_start, i_b
-                                )
+                                j_d = func_list_item(island_state.dofs_idx, c, i_d_start, i_d_range_start, i_b)
                                 L_kc = constraint_state.nt_H[i_b, k_d, j_d]
                                 H_ii += L_kc * L_kc
                     pivot_tol = EPS * qd.max(H_ii, EPS)
@@ -449,7 +488,7 @@ def _func_above_cap_potrf(
                         for c in qd.static(range(TILE_DIM)):
                             if c <= tid:
                                 j_d = func_list_item(
-                                    constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
+                                    island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
                                 )
                                 constraint_state.nt_H[i_b, k_d, j_d] = L_kk.r[c]
                         L_diag = constraint_state.nt_H[i_b, k_d, k_d]
@@ -462,6 +501,7 @@ def _func_above_cap_potrf(
 
 @qd.func
 def _func_above_cap_trsm(
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
@@ -476,16 +516,18 @@ def _func_above_cap_trsm(
         if i_wave < constraint_state.above_cap_wave_n_islands[None]:
             work_idx = constraint_state.above_cap_wave_work_idx[i_wave]
             k_blk = constraint_state.above_cap_k_blk[None]
-            i_b, i_island, n_dofs = _func_above_cap_lookup_island(work_idx, constraint_state, rigid_config)
+            i_b, i_island, n_dofs = _func_above_cap_lookup_island(
+                work_idx, island_state, constraint_state, rigid_config
+            )
             n_rem = (n_dofs + TILE_DIM - 1) // TILE_DIM - k_blk - 1
             if i_off < n_rem and not constraint_state.island.is_factor_shifted[i_island, i_b]:
-                i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
+                i_d_start = island_state.dof_slices.start[i_island, i_b]
+                i_d_range_start = island_state.dof_range_start[i_island, i_b]
                 k_blk_lo = k_blk * TILE_DIM
                 i_blk_lo = (k_blk + 1 + i_off) * TILE_DIM
                 n_i = qd.min(TILE_DIM, n_dofs - i_blk_lo)
                 i_d = func_list_item(
-                    constraint_state.island.dofs_idx,
+                    island_state.dofs_idx,
                     qd.min(i_blk_lo + tid, n_dofs - 1),
                     i_d_start,
                     i_d_range_start,
@@ -495,35 +537,28 @@ def _func_above_cap_trsm(
                 has_nz = False
                 if tid < n_i:
                     for c in qd.static(range(TILE_DIM)):
-                        j_d = func_list_item(
-                            constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
-                        )
+                        j_d = func_list_item(island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b)
                         val = constraint_state.nt_H[i_b, i_d, j_d]
                         L_ik.r[c] = val
                         if val != 0.0:
                             has_nz = True
                 if qd.simt.subgroup.any_true_tiled(has_nz, LOG2_TILE_DIM) != 0:
-                    k_d = func_list_item(
-                        constraint_state.island.dofs_idx, k_blk_lo + tid, i_d_start, i_d_range_start, i_b
-                    )
+                    k_d = func_list_item(island_state.dofs_idx, k_blk_lo + tid, i_d_start, i_d_range_start, i_b)
                     L_kk = qd.simt.Tile32x32.eye(dtype=gs.qd_float)
                     for c in qd.static(range(TILE_DIM)):
                         if c <= tid:
-                            j_d = func_list_item(
-                                constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
-                            )
+                            j_d = func_list_item(island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b)
                             L_kk.r[c] = constraint_state.nt_H[i_b, k_d, j_d]
                     L_kk.solve_triangular_(L_ik)
                     if tid < n_i:
                         for c in qd.static(range(TILE_DIM)):
-                            j_d = func_list_item(
-                                constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
-                            )
+                            j_d = func_list_item(island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b)
                             constraint_state.nt_H[i_b, i_d, j_d] = L_ik.r[c]
 
 
 @qd.func
 def _func_above_cap_syrk(
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
@@ -541,12 +576,14 @@ def _func_above_cap_syrk(
         if i_wave < constraint_state.above_cap_wave_n_islands[None]:
             work_idx = constraint_state.above_cap_wave_work_idx[i_wave]
             k_blk = constraint_state.above_cap_k_blk[None]
-            i_b, i_island, n_dofs = _func_above_cap_lookup_island(work_idx, constraint_state, rigid_config)
+            i_b, i_island, n_dofs = _func_above_cap_lookup_island(
+                work_idx, island_state, constraint_state, rigid_config
+            )
             n_rem = (n_dofs + TILE_DIM - 1) // TILE_DIM - k_blk - 1
             n_pairs = n_rem * (n_rem + 1) // 2
             if n_rem > 0 and i_pair < n_pairs and not constraint_state.island.is_factor_shifted[i_island, i_b]:
-                i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
+                i_d_start = island_state.dof_slices.start[i_island, i_b]
+                i_d_range_start = island_state.dof_range_start[i_island, i_b]
                 i_off, j_off = func_linear_to_lower_tri(i_pair)
                 k_blk_lo = k_blk * TILE_DIM
                 i_blk_lo = (k_blk + 1 + i_off) * TILE_DIM
@@ -554,7 +591,7 @@ def _func_above_cap_syrk(
                 n_i = qd.min(TILE_DIM, n_dofs - i_blk_lo)
                 n_j = qd.min(TILE_DIM, n_dofs - j_blk_lo)
                 i_d = func_list_item(
-                    constraint_state.island.dofs_idx,
+                    island_state.dofs_idx,
                     qd.min(i_blk_lo + tid, n_dofs - 1),
                     i_d_start,
                     i_d_range_start,
@@ -564,9 +601,7 @@ def _func_above_cap_syrk(
                 for c in qd.static(range(TILE_DIM)):
                     val = gs.qd_float(0.0)
                     if tid < n_i:
-                        k_d = func_list_item(
-                            constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
-                        )
+                        k_d = func_list_item(island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b)
                         val = constraint_state.nt_H[i_b, i_d, k_d]
                         if val != 0.0:
                             has_i_nz = True
@@ -579,7 +614,7 @@ def _func_above_cap_syrk(
                             sh_Ljk[tid, c] = sh_Lik[tid, c]
                     else:
                         j_row_d = func_list_item(
-                            constraint_state.island.dofs_idx,
+                            island_state.dofs_idx,
                             qd.min(j_blk_lo + tid, n_dofs - 1),
                             i_d_start,
                             i_d_range_start,
@@ -589,7 +624,7 @@ def _func_above_cap_syrk(
                             val = gs.qd_float(0.0)
                             if tid < n_j:
                                 k_d = func_list_item(
-                                    constraint_state.island.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
+                                    island_state.dofs_idx, k_blk_lo + c, i_d_start, i_d_range_start, i_b
                                 )
                                 val = constraint_state.nt_H[i_b, j_row_d, k_d]
                                 if val != 0.0:
@@ -603,7 +638,7 @@ def _func_above_cap_syrk(
                             for c in qd.static(range(TILE_DIM)):
                                 if c < n_j and (i_off != j_off or c <= tid):
                                     j_d = func_list_item(
-                                        constraint_state.island.dofs_idx,
+                                        island_state.dofs_idx,
                                         j_blk_lo + c,
                                         i_d_start,
                                         i_d_range_start,
@@ -616,6 +651,7 @@ def _func_above_cap_syrk(
 
 @qd.func
 def _func_above_cap_trsv(
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -637,25 +673,33 @@ def _func_above_cap_trsv(
             and i_wave < constraint_state.above_cap_wave_n_islands[None]
         ):
             work_idx = constraint_state.above_cap_wave_work_idx[i_wave]
-            i_b, i_island, n_dofs = _func_above_cap_lookup_island(work_idx, constraint_state, rigid_config)
+            i_b, i_island, n_dofs = _func_above_cap_lookup_island(
+                work_idx, island_state, constraint_state, rigid_config
+            )
             n_blocks = (n_dofs + TILE_DIM - 1) // TILE_DIM
             if constraint_state.island.is_factor_shifted[i_island, i_b]:
                 if tid == 0:
                     solver.func_hessian_and_cholesky_factor_direct_per_island(
-                        i_b, i_island, constraint_state, rigid_info, rigid_config, start_shifted=True
+                        i_b, i_island, island_state, constraint_state, rigid_info, rigid_config, start_shifted=True
                     )
                     solver.func_cholesky_solve_per_island(
-                        i_b, i_island, constraint_state.grad, constraint_state.Mgrad, constraint_state, rigid_config
+                        i_b,
+                        i_island,
+                        constraint_state.grad,
+                        constraint_state.Mgrad,
+                        island_state,
+                        constraint_state,
+                        rigid_config,
                     )
                     constraint_state.island.is_factor_shifted[i_island, i_b] = False
             else:
-                i_d_start = constraint_state.island.dof_slices.start[i_island, i_b]
-                i_d_range_start = constraint_state.island.dof_range_start[i_island, i_b]
+                i_d_start = island_state.dof_slices.start[i_island, i_b]
+                i_d_range_start = island_state.dof_range_start[i_island, i_b]
 
                 for i_chunk_ in range((n_dofs + BLOCK_DIM - 1) // BLOCK_DIM):
                     j_d_ = i_chunk_ * BLOCK_DIM + tid
                     if j_d_ < n_dofs:
-                        j_d = func_list_item(constraint_state.island.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
+                        j_d = func_list_item(island_state.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                         val = constraint_state.grad[j_d, i_b]
                         if qd.static(rigid_config.enable_jacobi_equilibration):
                             val *= constraint_state.nt_jacobi[j_d, i_b]
@@ -667,9 +711,7 @@ def _func_above_cap_trsv(
                     k_blk_lo = k_blk_fwd * TILE_DIM
                     n_k = qd.min(TILE_DIM, n_dofs - k_blk_lo)
                     if i_warp == 0 and i_lane < n_k:
-                        k_d = func_list_item(
-                            constraint_state.island.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b
-                        )
+                        k_d = func_list_item(island_state.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b)
                         sh_d[i_lane] = k_d
                         sh_v[i_lane] = constraint_state.Mgrad[k_d, i_b]
                     qd.simt.block.sync()
@@ -700,9 +742,7 @@ def _func_above_cap_trsv(
                         for r_chunk in range((n_rem_rows + N_WARPS - 1) // N_WARPS):
                             i_d_ = rem_start + r_chunk * N_WARPS + i_warp
                             if i_d_ < n_dofs:
-                                i_d = func_list_item(
-                                    constraint_state.island.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b
-                                )
+                                i_d = func_list_item(island_state.dofs_idx, i_d_, i_d_start, i_d_range_start, i_b)
                                 dot = su.qd_block_sum(constraint_state.nt_H[i_b, i_d, k_d] * y_k, LOG2_TILE_DIM)
                                 if i_lane == 0 and dot != 0.0:
                                     constraint_state.Mgrad[i_d, i_b] = constraint_state.Mgrad[i_d, i_b] - dot
@@ -714,9 +754,7 @@ def _func_above_cap_trsv(
                     k_blk_lo = k_blk_bwd * TILE_DIM
                     n_k = qd.min(TILE_DIM, n_dofs - k_blk_lo)
                     if i_warp == 0 and i_lane < n_k:
-                        k_d = func_list_item(
-                            constraint_state.island.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b
-                        )
+                        k_d = func_list_item(island_state.dofs_idx, k_blk_lo + i_lane, i_d_start, i_d_range_start, i_b)
                         sh_d[i_lane] = k_d
                         sh_v[i_lane] = constraint_state.Mgrad[k_d, i_b]
                     qd.simt.block.sync()
@@ -744,9 +782,7 @@ def _func_above_cap_trsv(
                         for i_chunk_ in range((k_blk_lo + BLOCK_DIM - 1) // BLOCK_DIM):
                             j_d_ = i_chunk_ * BLOCK_DIM + tid
                             if j_d_ < k_blk_lo:
-                                j_d = func_list_item(
-                                    constraint_state.island.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b
-                                )
+                                j_d = func_list_item(island_state.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                                 acc = gs.qd_float(0.0)
                                 for r in range(n_k):
                                     r_d = sh_d[r]
@@ -759,9 +795,7 @@ def _func_above_cap_trsv(
                     for i_chunk_ in range((n_dofs + BLOCK_DIM - 1) // BLOCK_DIM):
                         j_d_ = i_chunk_ * BLOCK_DIM + tid
                         if j_d_ < n_dofs:
-                            j_d = func_list_item(
-                                constraint_state.island.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b
-                            )
+                            j_d = func_list_item(island_state.dofs_idx, j_d_, i_d_start, i_d_range_start, i_b)
                             constraint_state.Mgrad[j_d, i_b] = (
                                 constraint_state.Mgrad[j_d, i_b] * constraint_state.nt_jacobi[j_d, i_b]
                             )
@@ -770,6 +804,7 @@ def _func_above_cap_trsv(
 @qd.func
 def _func_above_cap_advance(
     above_cap_step_left: qd.types.ndarray(qd.i32, ndim=0),
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_config: qd.template(),
 ):
@@ -778,7 +813,11 @@ def _func_above_cap_advance(
         k_blk = constraint_state.above_cap_k_blk[None]
         if k_blk + 1 >= constraint_state.above_cap_wave_n_blocks[None]:
             _func_above_cap_select_next_wave(
-                constraint_state.above_cap_work_idx[None], above_cap_step_left, constraint_state, rigid_config
+                constraint_state.above_cap_work_idx[None],
+                above_cap_step_left,
+                island_state,
+                constraint_state,
+                rigid_config,
             )
         else:
             constraint_state.above_cap_k_blk[None] = k_blk + 1
@@ -789,6 +828,7 @@ def _func_above_cap_advance(
 def _func_solve_iter_pre(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -796,19 +836,23 @@ def _func_solve_iter_pre(
     skip_above_cap: qd.template(),
 ):
     # Every island's line search in lockstep, the step applied and the CG gradients saved per island
-    _func_islands_linesearch_and_apply(n_iters_left, dyn_state, constraint_state, rigid_info, rigid_config)
+    _func_islands_linesearch_and_apply(
+        n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+    )
     if qd.static(not rigid_config.enable_cooperative_constraint_kernels):
-        _func_update_constraint_forces(constraint_state, rigid_config)
+        _func_update_constraint_forces(island_state, constraint_state, rigid_config)
     # The tiled Newton factor below reads the gradient alone, so the thread of a dof forms it with its force
-    _func_update_qfrc_constraint_per_dof(dyn_state, constraint_state, rigid_config, update_gradient=is_tiled_newton)
+    _func_update_qfrc_constraint_per_dof(
+        dyn_state, island_state, constraint_state, rigid_config, update_gradient=is_tiled_newton
+    )
     if qd.static(is_tiled_newton):
         # Every island's Hessian block maintained in nt_H, patched with the rows whose active state flipped, then a
         # tiled factor + solve of every island in its own shared tile, which reads the block without consuming it,
         # the coupled elliptic-cone block bracketed around the factor (see func_wrap_cone_hessian).
-        solver.func_island_hessian_assemble_all(constraint_state, rigid_info, rigid_config, patch=True)
+        solver.func_island_hessian_assemble_all(island_state, constraint_state, rigid_info, rigid_config, patch=True)
         solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=False, is_enabled=True)
         solver.func_island_tiled_factor_solve_all(
-            constraint_state, rigid_info, rigid_config, write_L=False, skip_above_cap=skip_above_cap
+            island_state, constraint_state, rigid_info, rigid_config, write_L=False, skip_above_cap=skip_above_cap
         )
 
 
@@ -816,6 +860,7 @@ def _func_solve_iter_pre(
 def _func_solve_iter_post(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -824,29 +869,37 @@ def _func_solve_iter_post(
     if qd.static(is_tiled_newton):
         solver.func_wrap_cone_hessian(constraint_state, rigid_config, is_removal=True, is_enabled=True)
     else:
-        _func_update_gradient(dyn_state, constraint_state, rigid_info, rigid_config)
-    _func_islands_update_search_direction(n_iters_left, constraint_state, rigid_info, rigid_config)
+        _func_update_gradient(dyn_state, island_state, constraint_state, rigid_info, rigid_config)
+    _func_islands_update_search_direction(n_iters_left, island_state, constraint_state, rigid_info, rigid_config)
 
 
 @qd.kernel(graph=True, fastcache=True)
 def _kernel_solve_init_above_cap_graph(
     above_cap_step_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
 ):
     solver.func_solve_init_pre(
-        dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=False, skip_above_cap=True
+        dyn_state,
+        island_state,
+        constraint_state,
+        rigid_info,
+        rigid_config,
+        keep_qacc=False,
+        write_L=False,
+        skip_above_cap=True,
     )
-    _func_above_cap_init_cursor(above_cap_step_left, constraint_state, rigid_config)
+    _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
     while qd.graph.do_while(above_cap_step_left):
-        _func_above_cap_potrf(constraint_state, rigid_info, rigid_config)
-        _func_above_cap_trsm(constraint_state, rigid_config)
-        _func_above_cap_syrk(constraint_state, rigid_config)
-        _func_above_cap_trsv(constraint_state, rigid_info, rigid_config)
-        _func_above_cap_advance(above_cap_step_left, constraint_state, rigid_config)
-    solver.func_solve_init_post(dyn_state, constraint_state, rigid_info, rigid_config, write_L=False)
+        _func_above_cap_potrf(island_state, constraint_state, rigid_info, rigid_config)
+        _func_above_cap_trsm(island_state, constraint_state, rigid_config)
+        _func_above_cap_syrk(island_state, constraint_state, rigid_config)
+        _func_above_cap_trsv(island_state, constraint_state, rigid_info, rigid_config)
+        _func_above_cap_advance(above_cap_step_left, island_state, constraint_state, rigid_config)
+    solver.func_solve_init_post(dyn_state, island_state, constraint_state, rigid_info, rigid_config, write_L=False)
 
 
 @qd.kernel(graph=True, fastcache=True)
@@ -854,6 +907,7 @@ def _kernel_solve_above_cap_graph(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     above_cap_step_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -862,20 +916,23 @@ def _kernel_solve_above_cap_graph(
         _func_solve_iter_pre(
             n_iters_left,
             dyn_state,
+            island_state,
             constraint_state,
             rigid_info,
             rigid_config,
             is_tiled_newton=True,
             skip_above_cap=True,
         )
-        _func_above_cap_init_cursor(above_cap_step_left, constraint_state, rigid_config)
+        _func_above_cap_init_cursor(above_cap_step_left, island_state, constraint_state, rigid_config)
         while qd.graph.do_while(above_cap_step_left):
-            _func_above_cap_potrf(constraint_state, rigid_info, rigid_config)
-            _func_above_cap_trsm(constraint_state, rigid_config)
-            _func_above_cap_syrk(constraint_state, rigid_config)
-            _func_above_cap_trsv(constraint_state, rigid_info, rigid_config)
-            _func_above_cap_advance(above_cap_step_left, constraint_state, rigid_config)
-        _func_solve_iter_post(n_iters_left, dyn_state, constraint_state, rigid_info, rigid_config, is_tiled_newton=True)
+            _func_above_cap_potrf(island_state, constraint_state, rigid_info, rigid_config)
+            _func_above_cap_trsm(island_state, constraint_state, rigid_config)
+            _func_above_cap_syrk(island_state, constraint_state, rigid_config)
+            _func_above_cap_trsv(island_state, constraint_state, rigid_info, rigid_config)
+            _func_above_cap_advance(above_cap_step_left, island_state, constraint_state, rigid_config)
+        _func_solve_iter_post(
+            n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config, is_tiled_newton=True
+        )
 
 
 # ============================================== Solve body dispatch ================================================
@@ -885,6 +942,7 @@ def _kernel_solve_above_cap_graph(
 def _kernel_solve_graph(
     n_iters_left: qd.types.ndarray(qd.i32, ndim=0),
     dyn_state: DynState,
+    island_state: IslandState,
     constraint_state: ConstraintState,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
@@ -896,6 +954,7 @@ def _kernel_solve_graph(
         _func_solve_iter_pre(
             n_iters_left,
             dyn_state,
+            island_state,
             constraint_state,
             rigid_info,
             rigid_config,
@@ -903,7 +962,13 @@ def _kernel_solve_graph(
             skip_above_cap=False,
         )
         _func_solve_iter_post(
-            n_iters_left, dyn_state, constraint_state, rigid_info, rigid_config, is_tiled_newton=is_tiled_newton
+            n_iters_left,
+            dyn_state,
+            island_state,
+            constraint_state,
+            rigid_info,
+            rigid_config,
+            is_tiled_newton=is_tiled_newton,
         )
 
 
@@ -913,7 +978,7 @@ def _kernel_solve_graph(
         and rigid_config.prefer_decomposed_solver != 0
     )
 )
-def solve_decomposed(dyn_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
+def solve_decomposed(dyn_state, island_state, constraint_state, dyn_info, rigid_info, rigid_config, _n_iterations):
     """
     GPU graph accelerated solver loop with parallel grid-search linesearch and GPU-side iteration via graph.do_while.
 
@@ -929,7 +994,7 @@ def solve_decomposed(dyn_state, constraint_state, dyn_info, rigid_info, rigid_co
     """
     if rigid_config.enable_multiblock_island_factor:
         _kernel_solve_init_above_cap_graph(
-            constraint_state.above_cap_step_left, dyn_state, constraint_state, rigid_info, rigid_config
+            constraint_state.above_cap_step_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
         )
         if _n_iterations <= 0:
             return
@@ -937,6 +1002,7 @@ def solve_decomposed(dyn_state, constraint_state, dyn_info, rigid_info, rigid_co
             constraint_state.n_iters_left,
             constraint_state.above_cap_step_left,
             dyn_state,
+            island_state,
             constraint_state,
             rigid_info,
             rigid_config,
@@ -944,7 +1010,11 @@ def solve_decomposed(dyn_state, constraint_state, dyn_info, rigid_info, rigid_co
         return
 
     # The graph maintains the assembled Hessian in nt_H, so the seed leaves it there (write_L=False).
-    solver.kernel_solve_init(dyn_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=False)
+    solver.kernel_solve_init(
+        dyn_state, island_state, constraint_state, rigid_info, rigid_config, keep_qacc=False, write_L=False
+    )
     if _n_iterations <= 0:
         return
-    _kernel_solve_graph(constraint_state.n_iters_left, dyn_state, constraint_state, rigid_info, rigid_config)
+    _kernel_solve_graph(
+        constraint_state.n_iters_left, dyn_state, island_state, constraint_state, rigid_info, rigid_config
+    )
