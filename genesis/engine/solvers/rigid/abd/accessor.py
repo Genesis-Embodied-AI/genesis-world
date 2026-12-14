@@ -32,13 +32,6 @@ class CONSTRAINT_TYPE(IntEnum):
     EQUALITY = 2
 
 
-class ITEM_TYPE(IntEnum):
-    """Which index space the items of a write belong to (see 'kernel_wake_up_entities_by_items')."""
-
-    DOF = 0
-    Q = 1
-
-
 @qd.kernel(fastcache=True)
 def kernel_set_links_pos(
     links_idx: qd.types.ndarray(),
@@ -138,14 +131,14 @@ def kernel_wake_up_entities_by_links(
 def kernel_wake_up_entities_by_items(
     items_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    items_type: int,
     dyn_state: DynState,
     island_state: IslandState,
     dyn_info: DynInfo,
     rigid_info: RigidInfo,
     rigid_config: qd.template(),
+    is_dof: bool,
 ):
-    """Wake up the hibernated islands holding the dofs or the configuration entries a write names (see ITEM_TYPE).
+    """Wake up the hibernated islands holding the dofs or the configuration entries a write names.
 
     Such an item belongs to a link of a kinematic tree, whose island holds the kinematic subtree of the link, which the
     write moves, and the sleepers resting on or constrained to them, which fell asleep with it.
@@ -157,7 +150,7 @@ def kernel_wake_up_entities_by_items(
         i_b = envs_idx[i_b_]
         i_item = items_idx[i_item_]
         i_l = -1
-        if items_type == ITEM_TYPE.DOF:
+        if is_dof:
             i_l = rigid_info.dofs_link_idx[i_item]
         else:
             i_l = rigid_info.qs_link_idx[i_item]

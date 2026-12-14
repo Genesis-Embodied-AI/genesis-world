@@ -90,7 +90,6 @@ from ..kinematic_solver import (
 )
 from .abd.accessor import (
     CONSTRAINT_TYPE,
-    ITEM_TYPE,
     kernel_control_dofs_force,
     kernel_control_dofs_position,
     kernel_control_dofs_position_velocity,
@@ -2617,18 +2616,17 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
                         self.rigid_config,
                     )
                 else:
-                    items_type = ITEM_TYPE.DOF if name == "dofs_idx" else ITEM_TYPE.Q
-                    n_items = self.n_dofs if items_type == ITEM_TYPE.DOF else self.n_qs
+                    n_items = self.n_dofs if name == "dofs_idx" else self.n_qs
                     items_idx_t = sanitize_index(items_idx, expected_size=-1, max_size=n_items, dim=0, name=name)
                     kernel_wake_up_entities_by_items(
                         items_idx_t,
                         envs_idx_t,
-                        items_type.value,
                         self.dyn_state,
                         self.island_state,
                         self.dyn_info,
                         self.rigid_info,
                         self.rigid_config,
+                        is_dof=name == "dofs_idx",
                     )
 
     @mutates
