@@ -829,6 +829,131 @@ def test_solver_state_change_trackers(show_viewer):
     assert geometry_tracker.pull().envs is None
 
 
+@pytest.mark.required
+def test_changelog_warm_start_and_static_branches():
+    from types import SimpleNamespace
+
+    import quadrants as qd
+
+    from genesis.engine.state_change import ChangeLog, StateChange
+    from genesis.utils.data import Data, DataKind, Size, field, iter_data
+
+    ENVS = Size("envs")
+
+    class _DummyData(Data):
+        pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
+        vel: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.DYNAMICS)
+        warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
+        derived: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.DERIVED, invalidated_by=(StateChange.GEOMETRY,))
+
+    @qd.kernel
+    def kernel_optional_write(envs_idx: qd.Tensor, data: _DummyData, write_geom: qd.template()):
+        for i_e_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_e_]
+            data.vel[i_b] = 1.0
+            if qd.static(write_geom):
+                data.pos[i_b] = 2.0
+                data.warm_start[i_b] = 3.0
+
+    @qd.kernel
+    def kernel_clear_warm_start(envs_idx: qd.Tensor, data: _DummyData, reset_ws: qd.template()):
+        for i_e_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_e_]
+            data.derived[i_b] = 0.0
+            if qd.static(reset_ws):
+                data.warm_start[i_b] = 0.0
+
+    n_envs = 3
+    data = _DummyData(sizes={ENVS: n_envs})
+    changelog = ChangeLog(n_envs)
+    changelog.register_arrays(iter_data(SimpleNamespace(data=data), "data"))
+
+    clean_calls = []
+
+    def clean_warm_start(envs_mask=None):
+        clean_calls.append(None if envs_mask is None else envs_mask.clone())
+        # Touch the array in a kernel so register_cleaner discovers which state array this cleaner owns.
+        if False:
+            kernel_clear_warm_start(torch.zeros((0,), dtype=gs.tc_int, device=gs.device), data, True)
+
+    changelog.register_cleaner(clean_warm_start)
+    changelog.commit()
+
+    env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
+    geom_tracker = changelog.track(StateChange.GEOMETRY)
+    dyn_tracker = changelog.track(StateChange.DYNAMICS)
+    geom_tracker.pull()
+    dyn_tracker.pull()
+
+    # Dead qd.static(False) branches must not record GEOMETRY writes or touch warm-start tracking.
+    kernel_optional_write(env_0, data, False)
+    assert geom_tracker.pull() is None
+    assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
+    assert not changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert clean_calls == []
+
+    # Enabling the static branch on the same kernel must record the GEOMETRY write and warm-start update.
+    kernel_optional_write(env_0, data, True)
+    assert_equal(geom_tracker.pull().envs, [True, False, False])
+    assert not changelog.is_stale(data.warm_start)
+
+    # Re-invoking with False must hit the False specialization and remain silent on GEOMETRY.
+    kernel_optional_write(env_0, data, False)
+    assert geom_tracker.pull() is None
+    assert dyn_tracker.pull().changes == frozenset({StateChange.DYNAMICS})
+
+    # Unrelated DYNAMICS change in env 1 followed by partial warm-start restore in env 0 must not cold-start env 1.
+    changelog.commit()
+    changelog.add(data.vel, envs_idx=[1])
+    changelog.add(data.pos, data.warm_start, envs_idx=[0])
+    assert not changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert clean_calls == []
+
+    # GEOMETRY change in env 2 followed by partial warm-start restore in env 0 must clean env 2 alone.
+    changelog.add(data.pos, envs_idx=[2])
+    changelog.add(data.pos, data.warm_start, envs_idx=[0])
+    assert changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert len(clean_calls) == 1
+    assert_equal(clean_calls.pop(), [False, False, True])
+
+    # A warm-start write reading no roots (e.g. a clear kernel) must still be invalidated by a later GEOMETRY change.
+    kernel_clear_warm_start(env_0, data, True)
+    assert not changelog.is_stale(data.warm_start)
+    changelog.add(data.pos, envs_idx=[0])
+    assert changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert len(clean_calls) == 1
+    assert_equal(clean_calls.pop(), [True, False, False])
+
+    # A clear kernel with reset_ws=False must not trigger the warm-start cleaner or mask staleness.
+    changelog.add(data.pos, envs_idx=[1])
+    kernel_clear_warm_start(env_0, data, False)
+    assert changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert len(clean_calls) == 1
+    assert_equal(clean_calls.pop(), [False, True, False])
+
+    # Restoring a modified checkpoint invalidates warm starts in every env; an unmodified restore leaves them fresh.
+    changelog.restore(is_modified=True)
+    assert changelog.is_stale(data.warm_start)
+    changelog.clean()
+    assert clean_calls == [None]
+    clean_calls.clear()
+    changelog.restore(is_modified=False)
+    assert not changelog.is_stale(data.warm_start)
+
+    # Partial is_fresh checks must respect invalidated_by categories rather than flagging unrelated state changes.
+    changelog.commit()
+    changelog.add(data.vel, envs_idx=[0])
+    changelog.add(data.pos, envs_idx=[1])
+    assert not changelog.is_fresh(data.derived)
+    assert changelog.is_fresh(data.derived, envs_idx=[0])
+    assert not changelog.is_fresh(data.derived, envs_idx=[1])
+
+
 def test_per_solver_gravity():
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(

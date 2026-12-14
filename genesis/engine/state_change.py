@@ -290,6 +290,92 @@ class _LogMark:
             [0 if counters is None else len(counters.selections) for counters in log._counters[:_ANY_STATE]]
         )
 
+    def copy_from(self, other: "_LogMark") -> None:
+        self.clock, self.n_commits, self.state_total = other.clock, other.n_commits, other.state_total
+        self.n_selections, self.n_selections_by_change = other.n_selections, other.n_selections_by_change
+
+
+class _WarmStart:
+    """The staleness of one warm-start array, driven strictly by the categories it is invalidated by.
+
+    Unlike a derived array (see '_Production'), a warm start is part of the state: it stays valid in every environment
+    until a change of one of its invalidating categories reaches that environment, regardless of unrelated state
+    changes or the roots a writer happened to read. A commit updates every environment of the state consistently, so
+    '_sync_commit' advances the mark lazily from 'log._commit_mark' without touching warm starts inside 'commit'.
+    """
+
+    __slots__ = ("changes", "mark", "stale_mask", "is_all_stale", "n_commits")
+
+    def __init__(self, changes: tuple[int, ...], log: "ChangeLog") -> None:
+        self.changes = changes
+        self.mark = _LogMark(log)
+        # Environments left stale before the last partial write, None for none, ignored when 'is_all_stale'
+        self.stale_mask: torch.Tensor | None = None
+        self.is_all_stale = log._commit_production is None
+        if not self.is_all_stale:
+            self.mark.copy_from(log._commit_mark)
+        self.n_commits = log._n_commits
+
+    def _sync_commit(self, log: "ChangeLog") -> None:
+        if self.n_commits != log._n_commits:
+            self.n_commits = log._n_commits
+            self.stale_mask = None
+            if log._commit_production is None:
+                self.is_all_stale = True
+            else:
+                self.is_all_stale = False
+                self.mark.copy_from(log._commit_mark)
+
+    def is_stale(self, log: "ChangeLog") -> bool:
+        self._sync_commit(log)
+        if self.is_all_stale or self.stale_mask is not None:
+            return True
+        if log._clock == self.mark.clock:
+            return False
+        mark_clock, versions = self.mark.clock, log._versions
+        return any([versions[change] > mark_clock for change in self.changes])
+
+    def envs_stale(self, log: "ChangeLog") -> torch.Tensor | None:
+        """Return the mask of stale environments, None for every environment, assuming 'is_stale' holds."""
+        self._sync_commit(log)
+        if self.is_all_stale:
+            return None
+        envs_stale = self.stale_mask
+        if log._clock == self.mark.clock:
+            return envs_stale
+        mark_clock, n_selections_by_change = self.mark.clock, self.mark.n_selections_by_change
+        selections = []
+        for change in self.changes:
+            counters = log._counters[change]
+            if counters.all_clock > mark_clock:
+                return None
+            selections += counters.selections[n_selections_by_change[change] :]
+        if not selections:
+            return envs_stale
+        envs_is_selected = _selections_mask(log.n_envs, selections, log._true)
+        return envs_is_selected if envs_stale is None else envs_stale | envs_is_selected
+
+    def mark_fresh(self, log: "ChangeLog", envs_idx: IndexType | None, was_stale: bool) -> None:
+        """Record that a write or clean populated this warm start in 'envs_idx' (None for every environment)."""
+        self._sync_commit(log)
+        if envs_idx is None or _refresh_depth > 0 or any([envs_idx is envs_all for envs_all in log._envs_idx_all]):
+            self.is_all_stale = False
+            self.stale_mask = None
+        elif not was_stale:
+            # No environment was stale before this write, so writing a subset leaves every environment fresh.
+            self.is_all_stale = False
+            self.stale_mask = None
+        else:
+            envs_stale = self.envs_stale(log)
+            if envs_stale is None:
+                envs_stale = torch.ones(log.n_envs, dtype=torch.bool, device=gs.device)
+            else:
+                envs_stale = envs_stale.clone()
+            envs_stale &= ~_selections_mask(log.n_envs, (envs_idx,), log._true)
+            self.is_all_stale = False
+            self.stale_mask = envs_stale
+        self.mark.update(log)
+
 
 class _RootSet:
     """Some roots of a change log, with the clock as their latest write left it (see 'ChangeLog._root_set')."""
@@ -505,14 +591,14 @@ class ChangeLog:
         # The change log holds the cleaners for the reason it holds the refreshes.
         self._entries_cleaner: dict[int, Callable[[torch.Tensor | None], None]] = {}
         self._cleaners_entries: dict[Callable[[torch.Tensor | None], None], tuple[int, ...]] = {}
-        # The warm starts, which a production makes fresh as it does a derived array, the cleaners of the arrays only a
-        # mark leaves stale, and the cleaners marked stale since they last ran (see 'mark_stale')
-        self._entries_warm_start: set[int] = set()
+        # The warm starts by entry, tracked independently of derived-array productions (see '_WarmStart'), the cleaners
+        # of the arrays only a mark leaves stale, and the cleaners marked stale since they last ran (see 'mark_stale')
+        self._entries_warm_start: dict[int, _WarmStart] = {}
         self._cleaners_marked_only: list[Callable[[], None]] = []
         self._marked_cleaners: set[Callable[..., None]] = set()
-        # The count of records of the state at which every warm start was last found fresh, -1 for none, which a commit
-        # carries over since it leaves them fresh (see 'clean')
-        self._warm_starts_fresh_total = -1
+        # The clock at which every warm start was last found fresh, -1 for none, carried over across commits (see
+        # 'clean')
+        self._warm_starts_fresh_clock = -1
         # The versions of the categories of the arrays of each cleaner only a mark leaves stale, as it last ran, whose
         # arrays hold what it left until they move (see '_clean')
         self._cleaners_versions: dict[Callable[[], None], tuple[int, ...]] = {}
@@ -577,9 +663,10 @@ class ChangeLog:
             self._entries_is_committed.append(item.kind != DataKind.INFO)
             self._entries_kind.append(item.kind)
             self._entries_change.append(None if change is None else int(change))
-            self._entries_invalidated_by.append(
-                None if item.invalidated_by is None else tuple(map(int, item.invalidated_by))
-            )
+            invalidated_by = None if item.invalidated_by is None else tuple(map(int, item.invalidated_by))
+            self._entries_invalidated_by.append(invalidated_by)
+            if invalidated_by is not None:
+                self._follow(invalidated_by)
             self._entries_owner.append(None)
             self._entries_owner_commit.append(-1)
             self._entries_root_sets.append([])
@@ -719,9 +806,10 @@ class ChangeLog:
             assert entry not in self._entries_cleaner, "Two cleaners write the same array."
             self._entries_cleaner[entry] = clean
             if not items_args and not is_marked_only:
-                self._entries_warm_start.add(entry)
-                # The environments a warm start is stale in follow the changes of its categories (see '_envs_changed')
-                self._follow(self._entries_invalidated_by[entry])
+                invalidated_by = self._entries_invalidated_by[entry]
+                # The environments a warm start is stale in follow the changes of its categories (see '_WarmStart')
+                self._follow(invalidated_by)
+                self._entries_warm_start[entry] = _WarmStart(invalidated_by, self)
             # A copy to the host of an array only a mark leaves stale takes it as it stands, the mark ending its
             # lifetime for the launches alone (see 'mark_stale')
             if not is_marked_only:
@@ -729,7 +817,7 @@ class ChangeLog:
                     _ARRAY_READERS[array] = read
         self._cleaners_entries[clean] = entries
         self._cleaners_by_changes.clear()
-        self._warm_starts_fresh_total = -1
+        self._warm_starts_fresh_clock = -1
         # The launches and the tagged methods find the cleaner as they are next tracked (see '_LaunchTracker.insert')
         _LAUNCH_TRACKER.clear()
         for owners_writes in _METHODS_WRITES:
@@ -819,13 +907,7 @@ class ChangeLog:
             return True
         if clean in self._cleaners_marked_only:
             return False
-        # A warm start is fresh as its production left it, until a change of the categories it is invalidated by
-        # reaches the arrays of the state and of the model it was computed from (see 'is_fresh')
-        for entry in self._cleaners_entries[clean]:
-            production = self._production_of(entry)
-            if production is None or production.check((), self._entries_invalidated_by[entry])():
-                return True
-        return False
+        return any([self._entries_warm_start[entry].is_stale(self) for entry in self._cleaners_entries[clean]])
 
     def _cleaners_of(self, items: tuple[StateChange | Any, ...]) -> set[Callable[..., None]]:
         """Return the cleaners of the arrays and categories given, of every array a cleaner writes for none."""
@@ -853,8 +935,9 @@ class ChangeLog:
         """Put back every array a cleaner writes where it is stale, for a reader whose launches go untracked."""
         for clean in self._cleaners_entries:
             self._clean(clean)
-        # Every warm start is fresh now, until the state changes or a launch writes one (see '_clean')
-        self._warm_starts_fresh_total = self._state_total
+        # Every warm start is fresh now, until any change is recorded or a partial write leaves some stale (see
+        # '_clean')
+        self._warm_starts_fresh_clock = self._clock
 
     def _clean(self, clean: Callable[[torch.Tensor | None], None]) -> None:
         """Run a cleaner in the environments where one of its arrays is stale, if any."""
@@ -886,18 +969,15 @@ class ChangeLog:
             envs_to_clean = None
         elif clean in self._cleaners_marked_only:
             return
-        elif self._warm_starts_fresh_total == self._state_total:
+        elif self._warm_starts_fresh_clock == self._clock:
             return
         else:
             # The warm starts are put back in the environments the changes of their categories reached
             envs_to_clean, is_cleaning = None, False
             for entry in entries:
-                production = self._production_of(entry)
-                if production is None:
-                    is_cleaning, envs_to_clean = True, None
-                    break
-                if production.check((), self._entries_invalidated_by[entry])():
-                    envs_is_changed = self._envs_changed(production, self._entries_invalidated_by[entry])
+                ws = self._entries_warm_start[entry]
+                if ws.is_stale(self):
+                    envs_is_changed = ws.envs_stale(self)
                     if envs_is_changed is None:
                         is_cleaning, envs_to_clean = True, None
                         break
@@ -924,7 +1004,17 @@ class ChangeLog:
                 self._run_refresh(lambda envs_idx: clean(*clean_args), None)
         # The warm starts are as valid in every environment as computed from the state as it stands
         if clean is not self._items_cleaner and clean not in self._cleaners_marked_only:
-            self._produce(clean, entries, {self: self._root_entries}, None)
+            self._mark_warm_starts_fresh(entries, None, ())
+
+    def _mark_warm_starts_fresh(
+        self, entries: tuple[int, ...], envs_idx: IndexType | None, stale_before: set[int] | tuple[int, ...]
+    ) -> None:
+        """Mark warm-start entries fresh in 'envs_idx' (None for all), preserving staleness outside 'envs_idx'."""
+        for entry in entries:
+            ws = self._entries_warm_start[entry]
+            ws.mark_fresh(self, envs_idx, entry in stale_before)
+            if ws.stale_mask is not None or ws.is_all_stale:
+                self._warm_starts_fresh_clock = -1
 
     def _set_readers(self) -> None:
         """Resolve the reader of every derived and scratch array, anew at each registration of arrays or refreshes."""
@@ -1023,9 +1113,11 @@ class ChangeLog:
                 production = self._commit_production
             if production is None:
                 return False
-            # The environments to refresh follow every change of the state, a superset of those where a root of the
-            # array changed in the categories it is invalidated by
-            envs_is_changed = production.envs_to_refresh()
+            changes = None if entry in self._entries_refresh else self._entries_invalidated_by[entry]
+            if changes is not None and len(production.logs_mark) == 1 and self in production.logs_mark:
+                envs_is_changed = self._envs_changed(production, changes)
+            else:
+                envs_is_changed = production.envs_to_refresh()
             return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
@@ -1175,7 +1267,7 @@ class ChangeLog:
         # 'mark_stale')
         self._marked_cleaners.clear()
         # The arrays restored hold the values of the state recorded, whatever the cleaners last left in them
-        self._warm_starts_fresh_total = -1
+        self._warm_starts_fresh_clock = -1
         self._cleaners_versions.clear()
         if is_modified:
             self._n_commits += 1
@@ -1183,6 +1275,12 @@ class ChangeLog:
             self._commit_production = None
         else:
             self._mark_committed()
+        for ws in self._entries_warm_start.values():
+            ws.n_commits = self._n_commits
+            ws.stale_mask = None
+            ws.is_all_stale = is_modified
+            if not is_modified:
+                ws.mark.copy_from(self._commit_mark)
         # A scratch array holds what the run before the restore left in it, such as the mass matrix of a sleeping tree,
         # which a tracker of the array reports as a write.
         entries_scratch = tuple(entry for entry, kind in enumerate(self._entries_kind) if kind == DataKind.SCRATCH)
@@ -1222,14 +1320,14 @@ class ChangeLog:
         # A step commits at every substep, so the commit writes the fields of the change log alone. Its clock stands for
         # the versions of the categories it changes, read by the trackers, and the selections of these categories are
         # dropped, which leaves its mark with none.
-        is_warm_starts_fresh = self._warm_starts_fresh_total == self._state_total
+        is_warm_starts_fresh = self._warm_starts_fresh_clock == self._clock
         self._clock += 1
         self._n_commits += 1
         self._state_total += 1
         self._commit_clock = self._clock
         # A commit leaves the warm starts as fresh as it found them (see 'clean')
         if is_warm_starts_fresh:
-            self._warm_starts_fresh_total = self._state_total
+            self._warm_starts_fresh_clock = self._clock
         for selections in self._commit_selections:
             selections.clear()
         self._commit_mark.update(self)
@@ -1262,21 +1360,19 @@ class ChangeLog:
             record. Defaults to None.
         """
         changes = [int(item) for item in items if isinstance(item, StateChange)]
-        if changes:
-            self._record(*changes, envs_idx=envs_idx)
         tracked = [_tracked_entry(item) for item in items if not isinstance(item, StateChange)]
         entries = tuple(entry for log, entry in [entry or (None, None) for entry in tracked] if log is self)
+        entries_warm_start = tuple(entry for entry in entries if entry in self._entries_warm_start)
+        stale_before = {entry for entry in entries_warm_start if self._entries_warm_start[entry].is_stale(self)}
+        if changes:
+            self._record(*changes, envs_idx=envs_idx)
         if not entries:
             return
         self._record_write(self._log_write(entries), envs_idx=envs_idx)
-        entries_derived = tuple(
-            entry
-            for entry in entries
-            if self._entries_kind[entry] == DataKind.DERIVED or entry in self._entries_warm_start
-        )
+        if entries_warm_start:
+            self._mark_warm_starts_fresh(entries_warm_start, envs_idx, stale_before)
+        entries_derived = tuple(entry for entry in entries if self._entries_kind[entry] == DataKind.DERIVED)
         if entries_derived:
-            if not self._entries_warm_start.isdisjoint(entries_derived):
-                self._warm_starts_fresh_total = -1
             self._produce(_ADD_PRODUCTION_KEY, entries_derived, {self: self._root_entries}, envs_idx)
 
     def _log_write(self, entries: tuple[int, ...]) -> "_LogWrite":
@@ -1616,14 +1712,22 @@ def _effective_kind(log: "ChangeLog", entry: int) -> DataKind:
     return log._entries_kind[entry]
 
 
-def _resolve_paths(paths: Iterable[tuple[str, ...]], roots: dict[str, Any]) -> list[tuple[ChangeLog, int]]:
+def _resolve_paths(
+    paths: Iterable[tuple[str, ...]],
+    roots: dict[str, Any],
+    flat_names_used: set[str] | None = None,
+) -> list[tuple[ChangeLog, int]]:
     """Return the tracked arrays some paths reach from the objects their first names stand for.
 
-    A path ending on a struct reaches every array of it, and the names past an array are those of its elements.
+    A path ending on a struct reaches every array of it, and the names past an array are those of its elements. When
+    'flat_names_used' is given from a compiled kernel, dataclass fields absent from it are omitted so dead static
+    branches do not register spurious reads or writes.
     """
     arrays = {}
     for path in paths:
         value = roots.get(path[0])
+        is_dataclass_root = dataclasses.is_dataclass(value) and not isinstance(value, type)
+        cur_path = [path[0]]
         for name in path[1:]:
             if _tracked_entry(value) is not None:
                 break
@@ -1634,15 +1738,23 @@ def _resolve_paths(paths: Iterable[tuple[str, ...]], roots: dict[str, Any]) -> l
                 value = getattr(value, "__dict__", {}).get(name)
             if value is None:
                 break
+            cur_path.append(name)
         # The arrays of a struct, walked through its members
-        pending = [value]
+        pending = [(value, tuple(cur_path))]
         while pending:
-            value = pending.pop()
+            value, value_path = pending.pop()
             entry = _tracked_entry(value)
             if entry is not None:
-                arrays[entry] = None
+                if (
+                    flat_names_used is None
+                    or not is_dataclass_root
+                    or "__qd_" + "__qd_".join(value_path) in flat_names_used
+                ):
+                    arrays[entry] = None
             elif dataclasses.is_dataclass(value) and not isinstance(value, type):
-                pending += [getattr(value, field.name) for field in dataclasses.fields(value)]
+                pending += [
+                    (getattr(value, field.name), (*value_path, field.name)) for field in dataclasses.fields(value)
+                ]
     return list(arrays)
 
 
@@ -1716,9 +1828,9 @@ class _LaunchTracker:
     validation = False
 
     def __init__(self) -> None:
-        # The positions of the struct arguments of each kernel, and the effect of each set of structs it took, the
-        # structs held through weak references, the first of which drops its entry once collected.
-        self._kernels_effects: dict[Any, tuple[tuple[int, ...], list[tuple[tuple[weakref.ref, ...], Any]]]] = {}
+        # The positions of the struct/array arguments and non-struct template arguments of each kernel, and the effect of
+        # each specialization it took; structs are held weakly, with the first weakref dropping its entry on collection.
+        self._kernels_effects: dict[Any, tuple[tuple[int, ...], tuple[int, ...], list[list[Any]]]] = {}
         # Whether the launches go untracked, those another tape forwards included, and whether they still refresh the
         # derived arrays they read first (see 'untracked_launches').
         self.is_suspended = False
@@ -1734,26 +1846,40 @@ class _LaunchTracker:
             return
         kernel_effects = self._kernels_effects.get(kernel)
         if kernel_effects is None:
-            # The structs and the arrays the kernel takes, which tell its launches apart
+            # The structs, arrays, and compile-time template arguments that distinguish specializations of this kernel
             positions = tuple(
                 i
                 for i, arg in enumerate(args)
                 if dataclasses.is_dataclass(arg) or isinstance(arg, (qd.Field, qd.Ndarray))
             )
-            kernel_effects = self._kernels_effects[kernel] = (positions, [])
-        positions, structs_effects = kernel_effects
+            template_positions = tuple(
+                i
+                for i, arg_meta in enumerate(kernel.arg_metas)
+                if i not in positions and isinstance(arg_meta.annotation, qd.types.annotations.Template)
+            )
+            kernel_effects = self._kernels_effects[kernel] = (positions, template_positions, [])
+        positions, template_positions, structs_effects = kernel_effects
         if not positions:
             return
-        for structs_refs, structs_effect in structs_effects:
+        for structs_refs, template_vals, structs_effect in structs_effects:
             for i, struct_ref in zip(positions, structs_refs):
                 if args[i] is not struct_ref():
                     break
             else:
-                effect = structs_effect
-                break
+                for i, val in zip(template_positions, template_vals):
+                    arg = args[i]
+                    if isinstance(val, weakref.ref):
+                        if arg is not val():
+                            break
+                    elif arg is not val and (type(arg) is not type(val) or arg != val):
+                        break
+                else:
+                    effect = structs_effect
+                    break
         else:
             effect = _compute_launch_effect(kernel, args, positions)
-            structs_entry = [(), effect]
+            template_vals = tuple(_template_entry(args[i]) for i in template_positions)
+            structs_entry = [(), template_vals, effect]
             structs_entry[0] = tuple(
                 weakref.ref(args[i], functools.partial(_drop_structs_entry, structs_effects, structs_entry))
                 if j == 0
@@ -1790,12 +1916,26 @@ class _LaunchTracker:
         # The launches of a refresh are tracked whatever the block running it
         if self.is_suspended and _refresh_depth == 0:
             return
+        warm_start_stale = None
+        for write in effect.writes:
+            if write.entries_warm_start:
+                log = write.log()
+                if log is not None:
+                    if warm_start_stale is None:
+                        warm_start_stale = {}
+                    warm_start_stale[log] = (
+                        write.entries_warm_start,
+                        {entry for entry in write.entries_warm_start if log._entries_warm_start[entry].is_stale(log)},
+                    )
         for write in effect.writes:
             log = write.log()
             if log is not None:
                 # A refresh the call triggers writes no array the call itself does
                 log._n_launches_records += _refresh_depth == 0
                 log._record_write(write, envs_idx)
+        if warm_start_stale is not None:
+            for log, (entries_ws, stale_before) in warm_start_stale.items():
+                log._mark_warm_starts_fresh(entries_ws, envs_idx, stale_before)
         if effect.production_key is not None:
             # The roots of the computed arrays read are roots of the arrays computed from them. An array read while it
             # is not fresh leaves them fresh all the same, since the analysis may report reads a static branch never
@@ -1809,10 +1949,6 @@ class _LaunchTracker:
                         roots[root_log] = tuple(sorted(set(roots.get(root_log, ())) | set(root_entries)))
             for write in effect.writes:
                 log, entries_computed = write.log(), write.entries_computed
-                if write.entries_warm_start and log is not None:
-                    # A launch writing a warm start in some environments alone leaves the others as they stood
-                    log._warm_starts_fresh_total = -1
-                    log._produce(effect.production_key, write.entries_warm_start, roots, envs_idx)
                 if entries_computed and log is not None:
                     # A launch leaves no result in a scratch array, whereas a refresh computes one (see 'scoped_kind').
                     entries_scratch = ()
@@ -1824,6 +1960,16 @@ class _LaunchTracker:
                     entries_produced = tuple(entry for entry in entries_computed if entry not in entries_scratch)
                     if entries_produced:
                         log._produce(effect.production_key, entries_produced, roots, envs_idx)
+
+
+def _template_entry(arg: Any) -> Any:
+    """Store a template argument weakly when weakref-able so cached launch effects never retain solver objects."""
+    if isinstance(arg, (bool, int, float, str, bytes, type(None))):
+        return arg
+    try:
+        return weakref.ref(arg)
+    except TypeError:
+        return arg
 
 
 def _drop_structs_entry(structs_effects: list, structs_entry: list, _: weakref.ref) -> None:
@@ -1843,8 +1989,14 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
     roots_objects = {names[i]: args[i] for i in positions}
     if owner is not None:
         roots_objects[names[0]] = owner
-    used = _resolve_paths(access.paths_used, roots_objects)
-    written = set(_resolve_paths(access.paths_written, roots_objects))
+    # Filter dataclass fields against the compiled kernel's used parameter set so dead qd.static(False) branches do not
+    # register spurious reads, writes, or cleaner triggers.
+    flat_names_used = None
+    if not is_moving_data and any([dataclasses.is_dataclass(args[i]) for i in positions]):
+        key = kernel.ensure_compiled(*args)
+        flat_names_used = kernel.used_py_dataclass_parameters_by_key_enforcing.get(key)
+    used = _resolve_paths(access.paths_used, roots_objects, flat_names_used)
+    written = set(_resolve_paths(access.paths_written, roots_objects, flat_names_used))
     if not used:
         return None
     writes = []
@@ -1877,7 +2029,7 @@ def _compute_launch_effect(kernel: Any, args: tuple, positions: tuple[int, ...])
         if log._entries_kind[entry] not in _COMPUTED_KINDS and log._is_root(entry):
             roots.setdefault(log, []).append(entry)
     roots = {weakref.ref(log): tuple(entries) for log, entries in roots.items()}
-    is_producing = any([write.entries_computed or write.entries_warm_start for write in writes])
+    is_producing = any([write.entries_computed for write in writes])
     i_envs = next((i for i, name in enumerate(names) if name in ("envs_idx", "envs_mask")), None)
     return _LaunchEffect(
         tuple(writes), reads_computed, reads_refreshed, cleaners, roots, object() if is_producing else None, i_envs
