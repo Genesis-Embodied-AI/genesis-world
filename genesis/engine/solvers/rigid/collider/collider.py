@@ -23,7 +23,7 @@ import genesis.utils.mesh as mu
 from genesis.engine.entities.rigid_entity.description import _balanced_variant_mapping
 from genesis.engine.entities.rigid_entity.rigid_entity import compute_forward_kinematics
 from genesis.engine.solvers.rigid.data import DynInfo, DynState, RigidInfo
-from genesis.engine.state_change import ChangeLog, TrackedCache, no_read_guard, scoped_kind, untracked_launches
+from genesis.engine.state_change import TrackedCache, no_read_guard, scoped_kind, untracked_launches
 from genesis.grad.bridge import register_custom_backward
 from genesis.utils.data import ConfigItem, DataItem, DataKind, iter_data, opt_in
 from genesis.utils.misc import (
@@ -135,10 +135,8 @@ class Collider:
         # Make sure that the initial state is clean
         self.clear()
 
-        # The changes of the arrays of the collider, which the rigid solver aggregates (see 'ChangeLog.aggregate')
-        self.changelog = ChangeLog(rigid_solver.n_envs_)
-        self.changelog.register_arrays(self.data)
-        self.changelog.register_refresh(self.reset)
+        rigid_solver.changelog.register_arrays(self.data)
+        rigid_solver.changelog.register_refresh(self.reset)
         # The results of 'get_contacts' by layout, the contact points apart from their forces, which also follow the
         # dynamics (see 'invalidated_by' in collider/data.py).
         contact_data = self.collider_state.contact_data

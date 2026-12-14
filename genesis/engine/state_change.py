@@ -202,28 +202,24 @@ class Tracker:
     ) -> None:
         self._log = log
         if not items:
-            tracked_items = tuple((log, change) for change in _ALL_CHANGES)
+            tracked_items = _ALL_CHANGES
         else:
-            tracked_list: list[tuple[ChangeLog, int]] = []
+            tracked_list: list[int] = []
             for item in items:
                 if isinstance(item, StateChange):
-                    tracked_list.append((log, int(item)))
+                    tracked_list.append(int(item))
                 else:
                     tracked = _tracked_entry(item)
-                    assert tracked is not None and tracked[0] in log._aggregated, (
-                        "A tracker follows arrays of its change log or of those it aggregates."
-                    )
-                    tracked_list.append(tracked)
+                    assert tracked is not None and tracked[0] is log, "A tracker follows arrays of its change log."
+                    tracked_list.append(tracked[1])
             tracked_items = tuple(dict.fromkeys(tracked_list))
-        for item_log, change in tracked_items:
-            item_log._follow((change,))
-            if report_items:
-                item_log._is_items_recorded = True
-                item_log._counters[change].is_items_reported = True
-        # Each tracked (change log, category or array entry) and whether a commit changes it (see 'ChangeLog.commit')
-        self._items = tuple(
-            (item_log, change, follow_commits and change in _COMMIT_CHANGES) for item_log, change in tracked_items
-        )
+        log._follow(tracked_items)
+        if report_items:
+            log._is_items_recorded = True
+            for change in tracked_items:
+                log._counters[change].is_items_reported = True
+        # Each tracked category or array entry and whether a commit changes it (see 'ChangeLog.commit')
+        self._items = tuple((change, follow_commits and change in _COMMIT_CHANGES) for change in tracked_items)
         # The clock of the change log, and per item the number of selections recorded, dropped ones included, as
         # the tracker last pulled them (see '_Counters'), before any clock value for a tracker never pulled.
         self._seen_clock = -1
@@ -238,13 +234,14 @@ class Tracker:
             The categories checked among those of the tracker, all of them if none.
         """
         log, seen_clock = self._log, self._seen_clock
-        if log._history.clock == seen_clock:
+        if log._clock == seen_clock:
             return False
-        has_commit_since = log._history.commit_clock > seen_clock
+        has_commit_since = log._commit_clock > seen_clock
+        versions = log._versions
         return any(
             [
-                item_log._versions[change] > seen_clock or (is_committed and has_commit_since)
-                for item_log, change, is_committed in self._items
+                versions[change] > seen_clock or (is_committed and has_commit_since)
+                for change, is_committed in self._items
                 if not changes or change in changes
             ]
         )
@@ -252,29 +249,27 @@ class Tracker:
     def pull(self) -> ChangeRecord | None:
         """Return the changes since the tracker was last pulled, None if none, which it reports no more from then on."""
         log, seen_clock = self._log, self._seen_clock
-        if log._history.clock == seen_clock:
+        if log._clock == seen_clock:
             return None
-        has_commit_since = log._history.commit_clock > seen_clock
+        has_commit_since = log._commit_clock > seen_clock
+        versions, log_counters = log._versions, log._counters
         changes: list[int] = []
         # Whether the changes reached every environment and item, and the selections they reached otherwise
         is_all, selections = False, []
-        for (item_log, change, is_committed), seen_n_selections in zip(self._items, self._seen_n_selections):
+        for (change, is_committed), seen_n_selections in zip(self._items, self._seen_n_selections):
             is_change_all = is_committed and has_commit_since
-            if not is_change_all and item_log._versions[change] <= seen_clock:
+            if not is_change_all and versions[change] <= seen_clock:
                 continue
             changes.append(change)
-            counters = item_log._counters[change]
+            counters = log_counters[change]
             # Selections dropped before the tracker read them stand for every environment and item
             if is_change_all or counters.all_clock > seen_clock or seen_n_selections < counters.n_dropped:
                 is_all = True
             elif not is_all:
                 selections += counters.selections[seen_n_selections - counters.n_dropped :]
-        self._seen_clock = log._history.clock
+        self._seen_clock = log._clock
         self._seen_n_selections = tuple(
-            [
-                item_log._counters[change].n_dropped + len(item_log._counters[change].selections)
-                for item_log, change, _ in self._items
-            ]
+            [log_counters[change].n_dropped + len(log_counters[change].selections) for change, _ in self._items]
         )
         if not changes:
             return None
@@ -286,11 +281,10 @@ class TrackedCache:
     """Values computed from some tracked arrays in every environment, kept until a change of the arrays.
 
     The values are dropped after a write of one of the arrays, a commit, or a change of a category one of them is
-    invalidated by (see 'field') anywhere in the system of their change log (see 'ChangeLog.aggregate'), whatever the
-    environments it reaches. A read names the environments it reads, and the values are read as None while one of the
-    arrays is neither fresh nor refreshable in one of them, as a copy to the host does (see 'qd_to_torch'), so that
-    whatever computes them reads the arrays as they stand. The values are kept only while the arrays are fresh in every
-    environment.
+    invalidated by (see 'field'), whatever the environments it reaches. A read names the environments it reads, and the
+    values are read as None while one of the arrays is neither fresh nor refreshable in one of them, as a copy to the
+    host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand. The values are kept
+    only while the arrays are fresh in every environment.
 
     Parameters
     ----------
@@ -307,13 +301,9 @@ class TrackedCache:
             # A refreshable array follows every array its refresh reads, whatever its category (see 'is_fresh')
             invalidated_by = None if entry in self._log._entries_refresh else self._log._entries_invalidated_by[entry]
             changes.update(_ALL_CHANGES if invalidated_by is None else invalidated_by)
-        self._changes = [StateChange(change) for change in sorted(changes)]
-        self._tracker = self._log.track(*self._changes, *arrays)
-        # The tracker of the categories of the system the change log joins after the values were declared, made as they
-        # are first read (see 'ChangeLog.aggregate')
-        self._system_tracker: Tracker | None = None
+        self._tracker = self._log.track(*[StateChange(change) for change in sorted(changes)], *arrays)
         # A commit writes every derived array, which a tracker of the arrays leaves out (see 'ChangeLog.track')
-        self._seen_n_commits = self._log._history.n_commits
+        self._seen_n_commits = self._log._n_commits
         self._values: dict[Any, Any] = {}
 
     def get(self, envs_idx: IndexType | None = None) -> dict[Any, Any] | None:
@@ -330,16 +320,9 @@ class TrackedCache:
             'ChangeLog.is_fresh'). Defaults to None.
         """
         log = self._log
-        if log._system_root is not log and (
-            self._system_tracker is None or self._system_tracker._log is not log._system_root
-        ):
-            self._system_tracker = log._system_root.track(*self._changes)
-        is_changed = self._tracker.pull() is not None or self._seen_n_commits != log._history.n_commits
-        if self._system_tracker is not None and self._system_tracker.pull() is not None:
-            is_changed = True
-        if is_changed:
+        if self._tracker.pull() is not None or self._seen_n_commits != log._n_commits:
             self._values.clear()
-            self._seen_n_commits = log._history.n_commits
+            self._seen_n_commits = log._n_commits
         # A read past the guard computes from the arrays as they stand, stale or not, so nothing it stores is kept
         if not _IS_READ_GUARDED.get():
             return {}
@@ -383,29 +366,12 @@ def _selections_mask(
     return envs_is_changed
 
 
-class _History:
-    """The clock of some change logs, and their counts of commits, of records of the state and of launches recorded.
-
-    The count of launches tells a tagged method whether it wrote through a launch or through zero-copy views (see
-    'mutates'), for the whole system of the change logs sharing the history.
-    """
-
-    __slots__ = ("clock", "commit_clock", "n_commits", "state_total", "n_launches_records")
-
-    def __init__(self) -> None:
-        self.clock = 0
-        self.commit_clock = 0
-        self.n_commits = 0
-        self.state_total = 0
-        self.n_launches_records = 0
-
-
 class _LogMark:
     """A change log as a production saw it.
 
-    It holds the clock of the change log, its counts of commits and of records of the state (see
-    'ChangeLog._history'), the number of selections of the changes of its state (see 'envs_to_refresh'), and of the
-    changes of each category some consumer follows (see 'ChangeLog._envs_changed').
+    It holds the clock of the change log, its counts of commits and of records of the state, the number of selections of
+    the changes of its state (see 'envs_to_refresh'), and of the changes of each category some consumer follows (see
+    'ChangeLog._envs_changed').
     """
 
     __slots__ = ("clock", "n_commits", "state_total", "n_selections", "n_selections_by_change", "selections_version")
@@ -415,10 +381,8 @@ class _LogMark:
         self.update(log)
 
     def update(self, log: "ChangeLog") -> None:
-        history = log._history
-        self.clock, self.n_commits, self.state_total = history.clock, history.n_commits, history.state_total
-        # The counts of selections are read anew once the selections of the change log changed alone, the marks of a
-        # system being updated at every commit of any of its change logs
+        self.clock, self.n_commits, self.state_total = log._clock, log._n_commits, log._state_total
+        # The counts of selections are read anew once the selections of the change log changed alone
         if self.selections_version != log._selections_version:
             self.selections_version = log._selections_version
             self.n_selections = len(log._counters[_ANY_STATE].selections)
@@ -437,44 +401,39 @@ class _WarmStart:
 
     Unlike a derived array (see '_Production'), a warm start is part of the state: it stays valid in every environment
     until a change of one of its invalidating categories reaches that environment, regardless of unrelated state
-    changes or the sources a writer happened to read. The changes are those of the whole system of its change log,
-    which every change log of the system records into the one at its top (see 'ChangeLog.aggregate'), whose versions
-    and selections the mark follows. A commit updates every environment of the state consistently, so '_sync_commit'
-    advances the mark lazily from the commit mark of that change log without touching warm starts inside 'commit'.
+    changes or the sources a writer happened to read. A commit updates every environment of the state consistently, so
+    '_sync_commit' advances the mark lazily from the commit mark without touching warm starts inside 'commit'.
     """
 
-    __slots__ = ("changes", "system_log", "mark", "stale_mask", "is_all_stale", "n_commits")
+    __slots__ = ("changes", "mark", "stale_mask", "is_all_stale", "n_commits")
 
     def __init__(self, changes: tuple[int, ...], log: "ChangeLog") -> None:
         self.changes = changes
-        # The change log at the top of the system the mark follows, which an aggregation of the system replaces (see
-        # 'ChangeLog._bind_sources')
-        self.system_log = log._system_root
-        self.mark = _LogMark(self.system_log)
+        self.mark = _LogMark(log)
         # Environments left stale before the last partial write, None for none, ignored when 'is_all_stale'
         self.stale_mask: torch.Tensor | None = None
         self.is_all_stale = log._commit_production is None
         if not self.is_all_stale:
-            self.mark.copy_from(self.system_log._commit_mark)
-        self.n_commits = log._history.n_commits
+            self.mark.copy_from(log._commit_mark)
+        self.n_commits = log._n_commits
 
     def _sync_commit(self, log: "ChangeLog") -> None:
-        if self.n_commits != log._history.n_commits:
-            self.n_commits = log._history.n_commits
+        if self.n_commits != log._n_commits:
+            self.n_commits = log._n_commits
             self.stale_mask = None
             if log._commit_production is None:
                 self.is_all_stale = True
             else:
                 self.is_all_stale = False
-                self.mark.copy_from(self.system_log._commit_mark)
+                self.mark.copy_from(log._commit_mark)
 
     def is_stale(self, log: "ChangeLog") -> bool:
         self._sync_commit(log)
         if self.is_all_stale or self.stale_mask is not None:
             return True
-        if log._history.clock == self.mark.clock:
+        if log._clock == self.mark.clock:
             return False
-        mark_clock, versions = self.mark.clock, self.system_log._versions
+        mark_clock, versions = self.mark.clock, log._versions
         return any([versions[change] > mark_clock for change in self.changes])
 
     def envs_stale(self, log: "ChangeLog") -> torch.Tensor | None:
@@ -483,12 +442,12 @@ class _WarmStart:
         if self.is_all_stale:
             return None
         envs_stale = self.stale_mask
-        if log._history.clock == self.mark.clock:
+        if log._clock == self.mark.clock:
             return envs_stale
         mark_clock, n_selections_by_change = self.mark.clock, self.mark.n_selections_by_change
         selections = []
         for change in self.changes:
-            counters = self.system_log._counters[change]
+            counters = log._counters[change]
             if counters.all_clock > mark_clock:
                 return None
             selections += counters.selections[n_selections_by_change[change] :]
@@ -520,7 +479,7 @@ class _WarmStart:
             # runs a no-op masked pass before clearing 'stale_mask' to None.
             self.is_all_stale = False
             self.stale_mask = envs_stale
-        self.mark.update(self.system_log)
+        self.mark.update(log)
 
 
 class _SourceSet:
@@ -593,25 +552,18 @@ class _Production:
             )
             for log, sources in self.sources.items()
         )
-        # The change logs of a system share their history (see 'ChangeLog.aggregate'), so that a production of one
-        # system, the common case, reads one count of records of the state before any source set, every substep asking
-        # it several times. Histories only merge, which leaves such a check valid.
-        if len({id(log._history) for log, _, _ in logs_source_set_mark}) == 1:
-            log_shared, _, log_mark_shared = logs_source_set_mark[0]
-            source_sets_mark = tuple((source_set, log_mark) for _, source_set, log_mark in logs_source_set_mark)
+        # A production of one change log, the common case, avoids looping on every substep check
+        if len(logs_source_set_mark) == 1:
+            log, source_set, log_mark = logs_source_set_mark[0]
 
             def is_changed() -> bool:
                 if self.pending is not None:
                     return True
-                history = log_shared._history
-                if history.state_total == log_mark_shared.state_total:
+                if log._state_total == log_mark.state_total:
                     return False
-                for source_set, log_mark in source_sets_mark:
-                    if source_set.clock > log_mark.clock or (
-                        source_set.has_committed and history.n_commits != log_mark.n_commits
-                    ):
-                        return True
-                return False
+                return source_set.clock > log_mark.clock or (
+                    source_set.has_committed and log._n_commits != log_mark.n_commits
+                )
 
         else:
 
@@ -619,9 +571,9 @@ class _Production:
                 if self.pending is not None:
                     return True
                 for log, source_set, log_mark in logs_source_set_mark:
-                    if log._history.state_total != log_mark.state_total and (
+                    if log._state_total != log_mark.state_total and (
                         source_set.clock > log_mark.clock
-                        or (source_set.has_committed and log._history.n_commits != log_mark.n_commits)
+                        or (source_set.has_committed and log._n_commits != log_mark.n_commits)
                     ):
                         return True
                 return False
@@ -636,10 +588,10 @@ class _Production:
         """
         envs_to_refresh = self.pending
         for log, log_mark in self.logs_mark.items():
-            if log._history.state_total == log_mark.state_total:
+            if log._state_total == log_mark.state_total:
                 continue
             counters = log._counters[_ANY_STATE]
-            if log._history.commit_clock > log_mark.clock or counters.all_clock > log_mark.clock:
+            if log._commit_clock > log_mark.clock or counters.all_clock > log_mark.clock:
                 return None
             selections = counters.selections[log_mark.n_selections :]
             if not selections:
@@ -663,10 +615,6 @@ class ChangeLog:
     The arrays the trackable registers are tracked one by one (see 'register_arrays'): each write of one of them bumps
     its version and records the category of the array, and each derived array knows the production that last wrote it
     (see '_Production'), so that a read refreshes it when it is not fresh (see 'refresh').
-
-    Each component of a system records into a change log of its own, which the component requiring it aggregates (see
-    'aggregate'). The derived arrays and the warm starts of a change log are computed from the state of its whole
-    system, whose changes reach them through their productions.
 
     Parameters
     ----------
@@ -695,14 +643,6 @@ class ChangeLog:
         self.n_envs = n_envs
         self._run_refresh = run_refresh
         self._items_args = items_args
-        # The change logs this one aggregates, itself first, directly or not and without repeat, those aggregating it,
-        # and the change log at the top of the system they form (see 'aggregate').
-        self._aggregated: list[ChangeLog] = [self]
-        self._aggregators: list[ChangeLog] = []
-        self._system_root: ChangeLog = self
-        # The change logs the derived arrays and the warm starts of this one are computed from, those of its system,
-        # itself first (see '_bind_sources')
-        self._source_logs: tuple[ChangeLog, ...] = (self,)
         # Whether a tracker reports the items a change reached, and the items the innermost tagged call writing the
         # change log names then, None for every item (see 'mutates')
         self._is_items_recorded = False
@@ -711,9 +651,12 @@ class ChangeLog:
         # advances, so that a production compares the versions of its sources with the clock as it was made. A commit
         # stamps its own clock alone, which stands for the versions of the categories it changes (see 'commit').
         self._versions = [0] * _N_FIXED_ENTRIES
-        # The clock and the counts of commits and of records of the state, which the change logs of a system share (see
-        # 'aggregate')
-        self._history = _History()
+        # The clock and the counts of commits, of records of the state and of launches recorded (see 'mutates')
+        self._clock = 0
+        self._commit_clock = 0
+        self._n_commits = 0
+        self._state_total = 0
+        self._n_launches_records = 0
         # The value the trackers set the environments some changes reached with (see 'ChangeRecord.envs')
         self._true = torch.ones((), dtype=torch.bool, device=gs.device)
         # The changes of each category some tracker follows, made with its first tracker, the arrays having none, and
@@ -755,11 +698,8 @@ class ChangeLog:
         # refresh reads alone, by their sources (see 'register_refresh').
         self._commit_production: _Production | None = None
         self._commit_productions: dict[tuple[int, ...], _Production] = {}
-        # The change log as the last commit left it, which every production of a commit shares, updated in place, and
-        # the marks and the sources of the change logs of these productions (see '_bind_sources').
+        # The change log as the last commit left it, which every production of a commit shares, updated in place
         self._commit_mark = _LogMark(self)
-        self._commit_logs_mark: dict[ChangeLog, _LogMark] = {self: self._commit_mark}
-        self._commit_sources: dict[ChangeLog, tuple[int, ...]] = {self: ()}
         self._entries_commit_production: dict[int, _Production] = {}
         # The index tensors naming every environment, which a launch over all of them takes (see '_produce')
         self._envs_idx_all = tuple(envs_idx)
@@ -792,9 +732,6 @@ class ChangeLog:
         # The refreshes of the arrays of the state of the categories given to 'mark_stale' and 'is_stale', by categories
         # (see '_state_refreshes_of')
         self._state_refreshes_by_changes: dict[tuple[StateChange, ...], set[Callable[..., None]]] = {}
-        # The refreshes of the arrays of the state of the categories given to 'mark_stale', by change log of the system,
-        # by categories
-        self._aggregated_state_refreshes: dict[tuple[StateChange, ...], tuple[tuple[ChangeLog, set], ...]] = {}
         # The tracker of the writes each refresh of the state of the items follows (see 'register_refresh')
         self._state_refreshes_tracker: dict[Callable[[ChangeRecord], None], Tracker] = {}
         # The record of each write 'add' makes, by entries written, resolved once since a restore repeats them at every
@@ -871,78 +808,12 @@ class ChangeLog:
             for entry, kind in enumerate(self._entries_kind)
             if kind in (DataKind.INFO, DataKind.STATE) and self._is_source(entry)
         )
-        for log in self._system_root._aggregated:
-            log._bind_sources()
-        self._set_readers()
-
-    def aggregate(self, log: "ChangeLog") -> None:
-        """Aggregate the change log of a component the trackable requires, which joins the system of this one.
-
-        The categories the change log records are recorded here as well, so that the consumers of the trackable follow
-        them, and committing, refreshing the state, restoring or marking this change log does the same to it. The
-        derived arrays and the warm starts of both are computed from the state of the whole system (see 'is_fresh'). The
-        change log runs its refreshes as this one does, unless it was given a function to run them. A change log reached
-        through several requirers counts once.
-
-        Parameters
-        ----------
-        log : ChangeLog
-            The change log of the required component, with the same number of environments.
-        """
-        assert log.n_envs == self.n_envs, "A system holds one number of environments."
-        if log in self._aggregated:
-            return
-        # The change logs aggregating this one, directly or not, aggregate the new ones as well, without repeat
-        aggregators = (self, *self._aggregators)
-        for aggregator in aggregators:
-            aggregator._aggregated += [child for child in log._aggregated if child not in aggregator._aggregated]
-        # The change logs of a system share one history, which never goes back for any of them
-        root = self._system_root
-        history = root._history
-        for child in log._aggregated:
-            child._aggregators += [aggregator for aggregator in aggregators if aggregator not in child._aggregators]
-            if child._run_refresh is None:
-                child._run_refresh = self._run_refresh
-            if not child._envs_idx_all:
-                child._envs_idx_all = self._envs_idx_all
-            child._system_root = root
-            child_history = child._history
-            history.clock = max(history.clock, child_history.clock)
-            history.commit_clock = max(history.commit_clock, child_history.commit_clock)
-            history.n_commits = max(history.n_commits, child_history.n_commits)
-            history.state_total = max(history.state_total, child_history.state_total)
-            history.n_launches_records = max(history.n_launches_records, child_history.n_launches_records)
-            child._history = history
-        for system_log in root._aggregated:
-            system_log._aggregated_state_refreshes.clear()
-            system_log._commit_mark.update(system_log)
-            system_log._bind_sources()
-
-    def _bind_sources(self) -> None:
-        """Resolve the change logs the derived arrays and the warm starts are computed from, anew as they change.
-
-        A commit leaves the derived arrays computed from the state of every change log of the system, which they mark as
-        they commit together (see 'commit').
-        """
-        system = self._system_root._aggregated
-        self._source_logs = (self, *[log for log in system if log is not self])
-        self._commit_logs_mark = {log: log._commit_mark for log in system}
-        self._commit_sources = {log: log._source_entries for log in self._source_logs}
         if self._commit_production is not None:
-            self._commit_production.bind(self._commit_sources, self._commit_logs_mark)
-        for production in self._commit_productions.values():
-            production.bind(production.sources, self._commit_logs_mark)
-        # The environments an array is stale in follow the changes of the categories it is invalidated by in each of
-        # them (see '_envs_changed'), the change log at the top of the system recording those of all of them for the
-        # warm starts, whose marks follow it (see '_WarmStart')
+            self._commit_production.bind({self: self._source_entries}, {self: self._commit_mark})
         for invalidated_by in {changes for changes in self._entries_invalidated_by if changes is not None}:
-            for log in self._source_logs:
-                log._follow(invalidated_by)
-        for entry, warm_start in self._entries_warm_start.items():
-            if warm_start.system_log is not self._system_root:
-                self._entries_warm_start[entry] = _WarmStart(warm_start.changes, self)
-        self._arrays_is_fresh.clear()
+            self._follow(invalidated_by)
         self._warm_starts_fresh_clock = -1
+        self._set_readers()
 
     def register_refresh(self, refresh: Callable[..., None], *, tracker: Tracker | None = None) -> None:
         """Make a function bring some stale arrays to their valid value, from the current data alone, as they are read.
@@ -989,7 +860,7 @@ class ChangeLog:
             is_marked_only = tracker is None and all([self._entries_invalidated_by[entry] is None for entry in entries])
             if tracker is not None:
                 assert tracker._log is self, "A refresh of the state of the items takes a tracker of its change log."
-                assert not any(is_committed for _, _, is_committed in tracker._items), (
+                assert not any(is_committed for _, is_committed in tracker._items), (
                     "A refresh of the state of the items follows no commit."
                 )
                 tracker.pull()
@@ -1013,8 +884,6 @@ class ChangeLog:
                     assert self._entries_invalidated_by[entry] is not None, (
                         "A warm start declares the categories it is invalidated by."
                     )
-                    # The environments a warm start is stale in follow the changes of its categories in its system,
-                    # which the change log at the top of the system records (see '_bind_sources')
                     self._entries_warm_start[entry] = _WarmStart(self._entries_invalidated_by[entry], self)
                 # A copy to the host of an array only a mark leaves stale takes it as it stands, the mark ending its
                 # lifetime for the launches alone (see 'mark_stale')
@@ -1024,8 +893,6 @@ class ChangeLog:
             self._state_refreshes_entries[refresh] = entries
             self._state_refreshes_by_changes.clear()
             self._added_writes.clear()
-            for log in self._system_root._aggregated:
-                log._aggregated_state_refreshes.clear()
             self._warm_starts_fresh_clock = -1
             # The launches and the tagged methods find the refresh as they are next tracked (see
             # '_LaunchTracker.insert')
@@ -1071,7 +938,7 @@ class ChangeLog:
             production = self._commit_productions.get(sources)
             if production is None:
                 production = self._commit_productions[sources] = _Production()
-                production.bind({self: sources}, self._commit_logs_mark)
+                production.bind({self: sources}, {self: self._commit_mark})
             for entry in entries:
                 self._entries_commit_production[entry] = production
         self._set_readers()
@@ -1092,7 +959,7 @@ class ChangeLog:
                 if (
                     counters is None
                     or counters.all_clock > log_mark.clock
-                    or (change in _COMMIT_CHANGES and log._history.commit_clock > log_mark.clock)
+                    or (change in _COMMIT_CHANGES and log._commit_clock > log_mark.clock)
                 ):
                     return None
                 selections += counters.selections[log_mark.n_selections_by_change[change] :]
@@ -1118,7 +985,7 @@ class ChangeLog:
         """Mark some arrays of the state stale, which their refreshes bring back before their next read or write.
 
         The trackable marks them as their lifetime ends, whatever that lifetime means to it, and they are put back in
-        every environment (see 'register_refresh'). The change logs it aggregates mark theirs as well (see 'aggregate').
+        every environment (see 'register_refresh').
 
         Parameters
         ----------
@@ -1126,35 +993,18 @@ class ChangeLog:
             The arrays, and the categories of the arrays recording their changes in them, every array a refresh of the
             state writes if none.
         """
-        # A trackable marks its arrays stale by category at every step, which looks the refreshes of its system up once
-        logs_refreshes = self._aggregated_state_refreshes.get(items)
-        if logs_refreshes is None:
-            logs_refreshes = tuple(
-                (log, refreshes) for log in self._aggregated if (refreshes := log._state_refreshes_of(items))
-            )
-            if all([isinstance(item, StateChange) for item in items]):
-                self._aggregated_state_refreshes[items] = logs_refreshes
-        for log, refreshes in logs_refreshes:
-            log._marked_state_refreshes.update(refreshes)
+        self._marked_state_refreshes.update(self._state_refreshes_of(items))
 
     def is_stale(self, *items: StateChange | Any) -> bool:
         """Whether some arrays a refresh of the state writes are stale, to be put back before their next read or write.
 
-        The arrays of the change logs it aggregates count as well (see 'aggregate').
-
         Parameters
         ----------
         *items : StateChange | qd.Tensor
             The arrays, and the categories of the arrays recording their changes in them, every array a refresh of the
             state writes if none.
         """
-        return any(
-            [
-                log._is_state_refresh_stale(state_refresh)
-                for log in self._aggregated
-                for state_refresh in log._state_refreshes_of(items)
-            ]
-        )
+        return any([self._is_state_refresh_stale(state_refresh) for state_refresh in self._state_refreshes_of(items)])
 
     def _is_state_refresh_stale(self, state_refresh: Callable[..., None]) -> bool:
         """Whether one of the arrays a refresh of the state writes is stale in some environment."""
@@ -1195,25 +1045,20 @@ class ChangeLog:
         return state_refreshes
 
     def refresh_states(self) -> None:
-        """Refresh every array of the state where it is stale, for a reader whose launches go untracked.
-
-        The change logs it aggregates put back theirs as well (see 'aggregate').
-        """
-        history = self._history
-        for log in self._aggregated:
-            # A change log whose warm starts were found fresh at this clock, with no array marked stale nor items to
-            # refresh, has nothing to refresh (see '_refresh_state')
-            if (
-                log._warm_starts_fresh_clock == history.clock
-                and not log._marked_state_refreshes
-                and not log._state_refreshes_tracker
-            ):
-                continue
-            for state_refresh in log._state_refreshes_entries:
-                log._refresh_state(state_refresh)
-            # Every warm start is fresh now, until any change is recorded or a partial write leaves some stale (see
-            # '_refresh_state')
-            log._warm_starts_fresh_clock = history.clock
+        """Refresh every array of the state where it is stale, for a reader whose launches go untracked."""
+        # A change log whose warm starts were found fresh at this clock, with no array marked stale nor items to
+        # refresh, has nothing to refresh (see '_refresh_state')
+        if (
+            self._warm_starts_fresh_clock == self._clock
+            and not self._marked_state_refreshes
+            and not self._state_refreshes_tracker
+        ):
+            return
+        for state_refresh in self._state_refreshes_entries:
+            self._refresh_state(state_refresh)
+        # Every warm start is fresh now, until any change is recorded or a partial write leaves some stale (see
+        # '_refresh_state')
+        self._warm_starts_fresh_clock = self._clock
 
     def _refresh_state(self, state_refresh: Callable[[torch.Tensor | None], None]) -> None:
         """Run a refresh of the state in the environments where one of its arrays is stale, if any."""
@@ -1247,7 +1092,7 @@ class ChangeLog:
             envs_to_put_back = None
         elif state_refresh in self._state_refreshes_marked_only:
             return
-        elif self._warm_starts_fresh_clock == self._history.clock:
+        elif self._warm_starts_fresh_clock == self._clock:
             return
         else:
             # The warm starts are put back in the environments the changes of their categories reached
@@ -1356,7 +1201,7 @@ class ChangeLog:
 
         A commit leaves no scratch array fresh, whatever was written in them.
         """
-        if self._entries_owner_commit[entry] != self._history.n_commits:
+        if self._entries_owner_commit[entry] != self._n_commits:
             if self._commit_production is None or self._entries_kind[entry] == DataKind.SCRATCH:
                 return None
             return self._entries_commit_production.get(entry, self._commit_production)
@@ -1388,13 +1233,8 @@ class ChangeLog:
             if self.is_fresh(array, excluded=excluded):
                 return True
             tracked = _tracked_entry(array)
-            if tracked is None:
+            if tracked is None or tracked[0] is not self:
                 return False
-            # An array of a change log this one aggregates is fresh as that change log tells
-            if tracked[0] is not self:
-                return tracked[0] in self._aggregated and tracked[0].is_fresh(
-                    array, excluded=excluded, envs_idx=envs_idx
-                )
             entry = tracked[1]
             if self._entries_kind[entry] in _COMPUTED_KINDS:
                 production = self._production_of(entry)
@@ -1413,12 +1253,14 @@ class ChangeLog:
         if is_array_fresh is not None:
             return is_array_fresh()
         tracked = _tracked_entry(array)
-        if tracked is None:
+        if tracked is None or tracked[0] is not self:
             return False
-        if tracked[0] is not self:
-            return tracked[0] in self._aggregated and tracked[0].is_fresh(array, excluded=excluded)
         entry = tracked[1]
-        excluded_entries = tuple(_tracked_entry(excluded_array) for excluded_array in excluded)
+        excluded_entries = tuple(
+            tracked_excluded
+            for excluded_array in excluded
+            if (tracked_excluded := _tracked_entry(excluded_array)) is not None
+        )
         changes = None if entry in self._entries_refresh else self._entries_invalidated_by[entry]
         owners, owners_commit = self._entries_owner, self._entries_owner_commit
         commit_production = self._entries_commit_production.get(entry)
@@ -1433,7 +1275,7 @@ class ChangeLog:
             # The function inlines '_production_of' and the lookup of the cached check of the production, since a
             # substep asks it several times.
             def is_array_fresh() -> bool:
-                if owners_commit[entry] != self._history.n_commits:
+                if owners_commit[entry] != self._n_commits:
                     production = self._commit_production
                     if production is None or is_scratch:
                         return False
@@ -1460,8 +1302,8 @@ class ChangeLog:
             A derived array that a refresh computes, left as it is until the trackable tracks it.
         """
         tracked = _tracked_entry(array)
-        if tracked is not None and tracked[0] in self._aggregated:
-            tracked[0]._refresh(tracked[0]._entries_refresh[tracked[1]])
+        if tracked is not None and tracked[0] is self:
+            self._refresh(self._entries_refresh[tracked[1]])
 
     def _refresh(self, refresh: Callable[[torch.Tensor | None], None]) -> None:
         global _refresh_depth
@@ -1547,7 +1389,7 @@ class ChangeLog:
             logs_mark = {log: _LogMark(log) for log in sources}
         production.bind(sources, logs_mark)
         for log, entries in logs_entries.items():
-            n_commits = log._history.n_commits
+            n_commits = log._n_commits
             for entry in entries:
                 log._entries_owner[entry] = production
                 log._entries_owner_commit[entry] = n_commits
@@ -1557,8 +1399,6 @@ class ChangeLog:
 
         The scratch arrays hold what the run before the restore left in them, until a refresh computes them anew.
 
-        The change logs it aggregates record the restore of theirs as well (see 'aggregate').
-
         Parameters
         ----------
         is_modified : bool
@@ -1566,38 +1406,36 @@ class ChangeLog:
             neither fresh nor its last commit standing again then.
         """
         if is_modified:
-            self._history.n_commits += 1
-            self._history.state_total += 1
-        for log in self._aggregated:
-            # The arrays a refresh of the state writes are stale as the state restored says, which its owner marks again
-            # (see 'mark_stale')
-            log._marked_state_refreshes.clear()
-            # The arrays restored hold the values of the state recorded, whatever the refreshes of the state last left
-            # in them
-            log._warm_starts_fresh_clock = -1
-            log._state_refreshes_versions.clear()
-            if is_modified:
-                log._commit_production = None
-            else:
-                log._mark_committed()
-            # The warm starts restored are as valid as the state recorded: stale everywhere if it was recorded
-            # modified, else as fresh as at its commit, whose mark the change log at the top of the system updated first
-            for ws in log._entries_warm_start.values():
-                ws.n_commits = self._history.n_commits
-                ws.stale_mask = None
-                ws.is_all_stale = is_modified
-                if not is_modified:
-                    ws.mark.copy_from(log._system_root._commit_mark)
-            # A scratch array holds what the run before the restore left in it, such as the mass matrix of a sleeping
-            # tree, which a tracker of the array reports as a write.
-            entries_scratch = tuple(entry for entry, kind in enumerate(log._entries_kind) if kind == DataKind.SCRATCH)
-            log._invalidate_entries(entries_scratch)
-            log._record(*entries_scratch)
+            self._n_commits += 1
+            self._state_total += 1
+        # The arrays a refresh of the state writes are stale as the state restored says, which its owner marks again
+        # (see 'mark_stale')
+        self._marked_state_refreshes.clear()
+        # The arrays restored hold the values of the state recorded, whatever the refreshes of the state last left in
+        # them
+        self._warm_starts_fresh_clock = -1
+        self._state_refreshes_versions.clear()
+        if is_modified:
+            self._commit_production = None
+        else:
+            self._mark_committed()
+        # The warm starts restored are as valid as the state recorded: stale everywhere if it was recorded modified,
+        # else as fresh as at its commit
+        for ws in self._entries_warm_start.values():
+            ws.n_commits = self._n_commits
+            ws.stale_mask = None
+            ws.is_all_stale = is_modified
+            if not is_modified:
+                ws.mark.copy_from(self._commit_mark)
+        # A scratch array holds what the run before the restore left in it, such as the mass matrix of a sleeping tree,
+        # which a tracker of the array reports as a write.
+        entries_scratch = tuple(entry for entry, kind in enumerate(self._entries_kind) if kind == DataKind.SCRATCH)
+        self._invalidate_entries(entries_scratch)
+        self._record(*entries_scratch)
         # The restored state already holds its items as saved (including any hibernation flags), so item-tracking state
         # refreshes drop pre-restore writes and the writes made by the restore itself.
-        for log in self._aggregated:
-            for tracker in log._state_refreshes_tracker.values():
-                tracker.pull()
+        for tracker in self._state_refreshes_tracker.values():
+            tracker.pull()
 
     def _invalidate_entries(self, entries: tuple[int, ...], envs_idx: IndexType | None = None) -> None:
         """Leave some computed arrays in need of a refresh in some environments, until a refresh or a commit.
@@ -1609,7 +1447,7 @@ class ChangeLog:
         if envs_idx is None or any([envs_idx is envs_all for envs_all in self._envs_idx_all]):
             for entry in entries:
                 self._entries_owner[entry] = None
-                self._entries_owner_commit[entry] = self._history.n_commits
+                self._entries_owner_commit[entry] = self._n_commits
             return
         # Each array takes a copy of the production it came from, pending in the environments given as well, which
         # leaves that production as it was for the other arrays it wrote. The marks are copied, since a production
@@ -1630,12 +1468,12 @@ class ChangeLog:
                     if previous.pending is not None:
                         production.pending |= previous.pending
             self._entries_owner[entry] = production
-            self._entries_owner_commit[entry] = self._history.n_commits
+            self._entries_owner_commit[entry] = self._n_commits
 
     @property
     def is_committed(self) -> bool:
         """Whether nothing was recorded since the last commit, which leaves every derived array fresh."""
-        return self._history.clock == self._history.commit_clock and self._commit_production is not None
+        return self._clock == self._commit_clock and self._commit_production is not None
 
     def is_modified(self, *changes: StateChange) -> bool:
         """Whether a change of some categories was recorded since the last commit, read on the host.
@@ -1654,50 +1492,42 @@ class ChangeLog:
         """Record that every array of the state was written and every derived one computed, in every environment.
 
         The derived arrays are fresh from then on, until an array they are computed from is written. The trackers of
-        the geometry and of the dynamics report the commit as a change of every environment. The change logs it
-        aggregates commit with it (see 'aggregate').
+        the geometry and of the dynamics report the commit as a change of every environment.
         """
-        # A step commits at every substep, so the commit writes the fields of the change logs alone, the history they
-        # share once. Its clock stands for the versions of the categories it changes, read by the trackers, and the
-        # selections of these categories are dropped, which leaves its marks with none.
-        history = self._history
-        clock = history.clock
-        history.clock += 1
-        history.n_commits += 1
-        history.state_total += 1
-        history.commit_clock = history.clock
-        for log in self._aggregated:
-            # A commit leaves the warm starts as fresh as it found them (see 'refresh_states')
-            if log._warm_starts_fresh_clock == clock:
-                log._warm_starts_fresh_clock = history.clock
-            for counters in log._commit_counters:
-                if counters.selections:
-                    counters.drop()
-                    log._selections_version += 1
-            log._commit_mark.update(log)
-            log._commit_mark.n_selections = 0
-            # A restore of a state recorded modified drops the production of the commit (see 'restore')
-            if log._commit_production is None:
-                log._mark_committed()
+        # A step commits at every substep, so the commit writes the fields of the change log alone. Its clock stands for
+        # the versions of the categories it changes, read by the trackers, and the selections of these categories are
+        # dropped, which leaves its mark with none.
+        clock = self._clock
+        self._clock += 1
+        self._n_commits += 1
+        self._state_total += 1
+        self._commit_clock = self._clock
+        # A commit leaves the warm starts as fresh as it found them (see 'refresh_states')
+        if self._warm_starts_fresh_clock == clock:
+            self._warm_starts_fresh_clock = self._clock
+        for counters in self._commit_counters:
+            if counters.selections:
+                counters.drop()
+                self._selections_version += 1
+        self._commit_mark.update(self)
+        self._commit_mark.n_selections = 0
+        # A restore of a state recorded modified drops the production of the commit (see 'restore')
+        if self._commit_production is None:
+            self._mark_committed()
 
     def _mark_committed(self) -> None:
         self._commit_mark.update(self)
-        # The productions of a commit share its marks of the change logs, fixing their sources (see 'register_refresh').
-        # The change logs of a system commit together from the same sources and marks, which one production stands for.
+        # The productions of a commit share its mark of the change log, fixing their sources (see 'register_refresh')
         if self._commit_production is None:
-            root = self._system_root
-            production = None if root is self else root._commit_production
-            if production is None:
-                production = _Production()
-                production.bind(self._commit_sources, self._commit_logs_mark)
-            self._commit_production = production
+            self._commit_production = _Production()
+            self._commit_production.bind({self: self._source_entries}, {self: self._commit_mark})
 
     def add(self, *items: StateChange | Any, envs_idx: IndexType | None = None) -> None:
         """Record changes of some categories and writes of some tracked arrays outside any tagged method or launch.
 
         It records a change of a component that holds no tracked array, such as the parameters of a sensor, and a write
         through a view or a restore, which no launch records. The derived arrays written are fresh in the environments
-        written, as computed from the state. The arrays of the change logs it aggregates are recorded in theirs.
+        written, as computed from the state.
 
         Parameters
         ----------
@@ -1709,38 +1539,33 @@ class ChangeLog:
             record. Defaults to None.
         """
         changes = [int(item) for item in items if isinstance(item, StateChange)]
-        logs_entries: dict[ChangeLog, list[int]] = {}
-        for tracked in [_tracked_entry(item) for item in items if not isinstance(item, StateChange)]:
-            if tracked is not None and tracked[0] in self._aggregated:
-                logs_entries.setdefault(tracked[0], []).append(tracked[1])
+        entries = tuple(
+            tracked[1]
+            for item in items
+            if not isinstance(item, StateChange)
+            and (tracked := _tracked_entry(item)) is not None
+            and tracked[0] is self
+        )
         # The warm starts written that were stale before, which stay stale in the environments the write leaves out
-        logs_stale_before = {
-            log: {
-                entry
-                for entry in entries
-                if entry in log._entries_warm_start and log._entries_warm_start[entry].is_stale(log)
-            }
-            for log, entries in logs_entries.items()
+        stale_before = {
+            entry
+            for entry in entries
+            if entry in self._entries_warm_start and self._entries_warm_start[entry].is_stale(self)
         }
         if changes:
             self._record(*changes, envs_idx=envs_idx)
         # Every write is recorded before the derived arrays written are made fresh, as computed from the state written
-        for log, entries in logs_entries.items():
-            entries = tuple(entries)
-            write = log._added_writes.get(entries)
+        if entries:
+            write = self._added_writes.get(entries)
             if write is None:
-                write = log._added_writes[entries] = log._log_write(entries)
-            log._record_write(write, envs_idx=envs_idx)
-        logs_entries_derived = {}
-        for log, entries in logs_entries.items():
-            entries_warm_start = tuple(entry for entry in entries if entry in log._entries_warm_start)
+                write = self._added_writes[entries] = self._log_write(entries)
+            self._record_write(write, envs_idx=envs_idx)
+            entries_warm_start = tuple(entry for entry in entries if entry in self._entries_warm_start)
             if entries_warm_start:
-                log._mark_warm_starts_fresh(entries_warm_start, envs_idx, logs_stale_before[log])
-            entries_derived = tuple(entry for entry in entries if log._entries_kind[entry] == DataKind.DERIVED)
+                self._mark_warm_starts_fresh(entries_warm_start, envs_idx, stale_before)
+            entries_derived = tuple(entry for entry in entries if self._entries_kind[entry] == DataKind.DERIVED)
             if entries_derived:
-                logs_entries_derived[log] = entries_derived
-        if logs_entries_derived:
-            self._produce(_ADD_PRODUCTION_KEY, logs_entries_derived, self._commit_sources, envs_idx)
+                self._produce(_ADD_PRODUCTION_KEY, {self: entries_derived}, {self: self._source_entries}, envs_idx)
 
     def _log_write(self, entries: tuple[int, ...]) -> "_LogWrite":
         """Return the record of a write of some tracked arrays, which resolves once what such a write records."""
@@ -1775,7 +1600,7 @@ class ChangeLog:
         if not entries:
             return
         if changes:
-            self._history.state_total += 1
+            self._state_total += 1
         self._record(*changes, *entries, envs_idx=envs_idx)
         if changes:
             write_source_sets = write.source_sets
@@ -1784,12 +1609,22 @@ class ChangeLog:
                 write_source_sets.source_sets = tuple(
                     source_set for entry in write.entries_sources for source_set in self._entries_source_sets[entry]
                 )
-            clock = self._history.clock
+            clock = self._clock
             for source_set in write_source_sets.source_sets:
                 source_set.clock = clock
 
-    def _record_local(self, changes: Iterable[int], envs_idx: IndexType | None, clock: int) -> None:
-        """Record a change into this change log alone at the given clock."""
+    def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
+        """Record a change of some categories and tracked arrays in some environments, all of them for None.
+
+        The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
+        follows only bumps its version, its environments and items left unresolved.
+        """
+        self._clock += 1
+        clock = self._clock
+        # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
+        # None does.
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
+            envs_idx = None
         for change in changes:
             self._versions[change] = clock
         # The categories a tagged method changed, which its outermost call notifies to the subscribers (see 'mutates')
@@ -1809,26 +1644,6 @@ class ChangeLog:
                 counters.drop()
             else:
                 counters.selections.append(envs_idx if selection is None else selection)
-
-    def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
-        """Record a change of some categories and tracked arrays in some environments, all of them for None.
-
-        The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
-        follows only bumps its version, its environments and items left unresolved.
-        """
-        self._history.clock += 1
-        clock = self._history.clock
-        # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
-        # None does.
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
-            envs_idx = None
-        self._record_local(changes, envs_idx, clock)
-        # The change logs aggregating this one record its categories as well, its arrays being its own (see 'aggregate')
-        if self._aggregators:
-            changes_fixed = [change for change in changes if change < _N_FIXED_ENTRIES]
-            if changes_fixed:
-                for log in self._aggregators:
-                    log._record_local(changes_fixed, envs_idx, clock)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- consumers --------------------------------------
@@ -2313,7 +2128,7 @@ class _LaunchTracker:
             log = write.log()
             if log is not None:
                 # A refresh the call triggers writes no array the call itself does
-                log._history.n_launches_records += _refresh_depth == 0
+                log._n_launches_records += _refresh_depth == 0
                 log._record_write(write, envs_idx)
         if warm_start_stale is not None:
             for log, (entries_ws, stale_before) in warm_start_stale.items():
@@ -2636,11 +2451,10 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
                         log._refresh_state(state_refresh)
             writes = method_writes.writes
             # The arrays the launches of the call write are recorded as they launch, so that the derived arrays a later
-            # launch of the call computes stay fresh. A call launching no kernel writing a change log of the system of
-            # one written took the path writing its arrays through zero-copy views, whose writes the kernels it names
-            # stand for as it returns (see '_History').
+            # launch of the call computes stay fresh. A call launching no kernel writing a change log took the path
+            # writing its arrays through zero-copy views, whose writes the kernels it names stand for as it returns.
             writes = [(write.log(), write) for write in writes if write.log() is not None]
-            n_launches_records = [log._history.n_launches_records for log, _ in writes]
+            n_launches_records = [log._n_launches_records for log, _ in writes]
             # The change logs written and that of the trackable, whose subscribers the outermost tagged call of each
             # calls back once with every category recorded in between, by launches and restores included.
             owner_log = (self._solver if isinstance(self, Entity) else self).changelog
@@ -2664,7 +2478,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             try:
                 result = method(self, *args, **kwargs)
                 for (log, write), n_records in zip(writes, n_launches_records):
-                    if log._history.n_launches_records == n_records:
+                    if log._n_launches_records == n_records:
                         log._record_write(write, envs_idx)
             finally:
                 for log in logs_outermost:

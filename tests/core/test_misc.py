@@ -988,49 +988,33 @@ def test_changelog_warm_start_and_static_branches():
     assert changelog.is_fresh(data.derived, envs_idx=[0])
     assert not changelog.is_fresh(data.derived, envs_idx=[1])
 
-    # Diamond aggregation records each child change once at the top, routes child-array trackers without entry-index
-    # collisions, scopes is_fresh(..., excluded=...) per change log, and clears item trackers on restore.
-    top_data = _DummyData(sizes={ENVS: n_envs})
-    leaf_data = _DummyData(sizes={ENVS: n_envs})
-    top = ChangeLog(n_envs)
-    mid_a = ChangeLog(n_envs)
-    mid_b = ChangeLog(n_envs)
-    leaf = ChangeLog(n_envs)
-    top.register_arrays(iter_data(SimpleNamespace(data=top_data), "data"))
-    leaf.register_arrays(iter_data(SimpleNamespace(data=leaf_data), "data"))
-    mid_a.aggregate(leaf)
-    mid_b.aggregate(leaf)
-    top.aggregate(mid_a)
-    top.aggregate(mid_b)
-    top.commit()
+    # Restoring a state drops pending item-tracking refreshes (the restored state already holds its saved item flags),
+    # while subsequent writes still trigger them.
+    item_data = _DummyData(sizes={ENVS: n_envs})
+    item_log = ChangeLog(n_envs)
+    item_log.register_arrays(iter_data(SimpleNamespace(data=item_data), "data"))
+    item_log.commit()
+    item_log.add(item_data.pos, envs_idx=[0])
+    assert item_log.is_fresh(item_data.derived, excluded=(item_data.pos,))
+    item_log.add(item_data.vel, envs_idx=[1])
+    assert item_log.is_fresh(item_data.derived, excluded=(item_data.pos,))
 
-    top_geom = Tracker(top, StateChange.GEOMETRY, report_items=True)
-    leaf_pos_tracker = top.track(leaf_data.pos)
-    top_geom.pull()
-    leaf_pos_tracker.pull()
-    leaf.add(leaf_data.pos, envs_idx=[1])
-    record = top_geom.pull()
-    assert len(record.selections) == 1
-    assert_equal(record.envs, [False, True, False])
-    assert leaf_pos_tracker.pull() is not None
-    # Excluding top_data.pos must not exclude leaf_data.pos even though both hold the same local entry index.
-    assert not top.is_fresh(top_data.derived, excluded=(top_data.pos,))
-    top.commit()
-    top.add(top_data.pos, envs_idx=[0])
-    assert top.is_fresh(top_data.derived, excluded=(top_data.pos,))
+    refreshed = []
 
-    top_refreshed = []
+    def refresh_item_warm_start(record):
+        refreshed.append(record)
+        kernel_masked_clear_warm_start(all_envs_mask, item_data)
 
-    def refresh_top_warm_start(record):
-        top_refreshed.append(record)
-        kernel_masked_clear_warm_start(all_envs_mask, top_data)
-
-    items_refresh_tracker = Tracker(top, StateChange.GEOMETRY, follow_commits=False, report_items=True)
-    top.register_refresh(refresh_top_warm_start, tracker=items_refresh_tracker)
-    top.add(top_data.pos, envs_idx=[0])
-    top.restore(is_modified=False)
-    top.refresh_states()
-    assert not top_refreshed
+    items_refresh_tracker = Tracker(item_log, StateChange.GEOMETRY, follow_commits=False, report_items=True)
+    item_log.register_refresh(refresh_item_warm_start, tracker=items_refresh_tracker)
+    item_log.add(item_data.pos, envs_idx=[0])
+    item_log.restore(is_modified=False)
+    item_log.refresh_states()
+    assert not refreshed
+    item_log.add(item_data.pos, envs_idx=[1])
+    item_log.refresh_states()
+    assert len(refreshed) == 1
+    assert_equal(refreshed[0].envs, [False, True, False])
 
 
 def test_per_solver_gravity():
