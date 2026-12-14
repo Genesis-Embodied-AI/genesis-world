@@ -3,6 +3,7 @@ import types
 from importlib.util import find_spec
 
 import numpy as np
+import pytest
 import torch
 
 import genesis as gs
@@ -11,7 +12,8 @@ from genesis.vis.spatialrt_adapter import SpatialRTBatchRendererAdapter
 from ..utils.assertions import assert_allclose
 
 
-def test_pose_and_entity_motion(show_viewer, monkeypatch):
+@pytest.mark.parametrize("n_envs", [0, 2])
+def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
     if find_spec("spatialrt") is None:
         spatialrt_mod = types.ModuleType("spatialrt")
 
@@ -80,8 +82,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch):
                     self.n_static_tris = int(cap["n_tris"])
 
             def render_from_isaac_states(self, base_pos_w, base_quat_wxyz, dynamic_link_states_w=None):
-                # Raycast an orthographic-aligned pinhole view along +X (or rotated by base_quat_wxyz) against the
-                # exported static floor plane and dynamic rigid boxes so pose and entity motion alter color and depth.
+                # Raycast a pinhole view along +X (rotated by base_quat_wxyz) against the exported static floor plane
+                # and dynamic rigid boxes so camera pose and entity motion alter rendered color and depth.
                 n_cams = base_pos_w.shape[0]
                 h, w = self.cfg.height, self.cfg.width
                 v_coords = torch.linspace(0.25, -0.25, h, dtype=torch.float32, device=self.device)
@@ -143,7 +145,10 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch):
         spatialrt_mod.build_demo_arena_capsule = _build_demo_arena_capsule
         monkeypatch.setitem(sys.modules, "spatialrt", spatialrt_mod)
 
-    n_envs = 2
+    n_views = max(n_envs, 1)
+    plane_img = np.empty((8, 8, 4), dtype=np.uint8)
+    plane_img[::2] = (40, 150, 65, 255)
+    plane_img[1::2] = (60, 180, 85, 255)
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -160,7 +165,9 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch):
             plane_size=(6.0, 6.0),
         ),
         surface=gs.surfaces.Default(
-            color=(0.20, 0.65, 0.30, 1.0),
+            diffuse_texture=gs.textures.ImageTexture(
+                image_array=plane_img,
+            ),
         ),
     )
     scene.add_entity(
@@ -175,36 +182,36 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch):
     scene.build(n_envs=n_envs)
 
     adapter = SpatialRTBatchRendererAdapter(
-        n_envs=n_envs,
+        n_envs=n_views,
         width=32,
         height=32,
         entities=scene.entities,
         face_res=48,
     )
     try:
-        # Environment 0 is closer to the box at x=1.0 than environment 1, both aiming along +X at z=0.50.
-        cam_pos = torch.tensor([[0.20, 0.0, 0.50], [-0.30, 0.0, 0.50]], dtype=torch.float32, device=adapter.device)
+        cam_pos_near = torch.tensor([[0.20, 0.0, 0.50]], dtype=torch.float32, device=adapter.device).expand(n_views, -1)
+        cam_pos_far = torch.tensor([[-0.30, 0.0, 0.50]], dtype=torch.float32, device=adapter.device).expand(n_views, -1)
         cam_quat = torch.tensor(
-            [[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=adapter.device
-        )
+            [[1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=adapter.device
+        ).expand(n_views, -1)
 
-        frame0 = adapter.render(cam_pos, cam_quat, depth=True)
-        center_depth_0 = frame0.depth[:, 16, 16]
+        frame_near = adapter.render(cam_pos_near, cam_quat, depth=True)
+        frame_far = adapter.render(cam_pos_far, cam_quat, depth=True)
 
-        # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.65 m from env 0 and 1.15 m from env 1.
-        assert_allclose(center_depth_0[1] - center_depth_0[0], 0.50, atol=0.05)
-        assert (frame0.rgb[:, 16, 16, 0] > frame0.rgb[:, 16, 16, 2] + 0.20).all()
+        # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.50 m farther from x=-0.30 than x=0.20.
+        assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=0.05)
+        assert (frame_near.rgb[:, 16, 16, 0] > frame_near.rgb[:, 16, 16, 2] + 0.20).all()
 
         # Step simulation so the box falls below the z=0.50 optical axis, revealing background behind the center ray.
         for _ in range(18):
             scene.step()
 
-        frame1 = adapter.render(cam_pos, cam_quat, depth=True)
-        assert (frame1.depth[:, 16, 16] > center_depth_0 + 1.0).all()
-        assert ((frame1.rgb - frame0.rgb).abs().mean(dim=(1, 2, 3)) > 0.01).all()
+        frame_after = adapter.render(cam_pos_near, cam_quat, depth=True)
+        assert (frame_after.depth[:, 16, 16] > frame_near.depth[:, 16, 16] + 1.0).all()
+        assert ((frame_after.rgb - frame_near.rgb).abs().mean(dim=(1, 2, 3)) > 0.01).all()
 
-        rgb_only = adapter.render(cam_pos, cam_quat, depth=False)
+        rgb_only = adapter.render(cam_pos_near, cam_quat, depth=False)
         assert rgb_only.depth is None
-        assert_allclose(rgb_only.rgb, frame1.rgb, atol=1e-4)
+        assert_allclose(rgb_only.rgb, frame_after.rgb, atol=1e-4)
     finally:
         adapter.close()
