@@ -10,7 +10,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.vis.spatialrt_adapter import SpatialRTBatchRendererAdapter
 
-from ..utils.assertions import assert_allclose
+from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize("n_envs", [0, 2])
@@ -59,7 +59,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
                 capsule_path,
                 width=128,
                 height=128,
-                offset_pos=(0.0, 0.0, 0.0),
+                offset_pos=(0.15, 0.0, 0.10),
                 offset_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
             ):
                 self.capsule_path = capsule_path
@@ -189,8 +189,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         cam_pos_far = cam_pos_near - torch.tensor([0.50, 0.0, 0.0], dtype=torch.float32, device=adapter.device)
         cam_quat = gu.xyz_to_quat(torch.zeros((1, 3), dtype=torch.float32, device=adapter.device)).expand(n_views, -1)
 
-        frame_near = adapter.render(cam_pos_near, cam_quat, depth=True)
-        frame_far = adapter.render(cam_pos_far, cam_quat, depth=True)
+        frame_near = adapter.render(cam_pos_near, cam_quat)
+        frame_far = adapter.render(cam_pos_far, cam_quat)
 
         # Front face of the 0.30 m box centered at x=1.0 lies at x=0.85 -> 0.50 m farther from cam_pos_far
         assert_allclose(frame_far.depth[:, 16, 16] - frame_near.depth[:, 16, 16], 0.50, atol=0.05)
@@ -210,12 +210,12 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         for _ in range(18):
             scene.step()
 
-        frame_after = adapter.render(cam_pos_near, cam_quat, depth=True)
+        frame_after = adapter.render(cam_pos_near, cam_quat)
         assert (frame_after.depth[:, 16, 16] > frame_near.depth[:, 16, 16] + 1.0).all()
         assert ((frame_after.rgb - frame_near.rgb).abs().mean(dim=(1, 2, 3)) > 0.01).all()
 
         rgb_only = adapter.render(cam_pos_near, cam_quat, depth=False)
         assert rgb_only.depth is None
-        assert_allclose(rgb_only.rgb, frame_after.rgb, atol=1e-4)
+        assert_equal(rgb_only.rgb, frame_after.rgb)
     finally:
         adapter.close()
