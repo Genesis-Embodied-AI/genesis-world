@@ -233,12 +233,9 @@ class SpatialRTBatchRendererAdapter:
                             has_tint_alpha = tint_1d.size in alpha_channels and tint_1d[-1] < 1.0 - gs.EPS
                             if has_tex_alpha or has_tint_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            if isinstance(raw_cand, gs.textures.ColorTexture) and raw_cand.color is not None:
-                                raw_c = np.atleast_1d(raw_cand.color)
-                                if raw_c.size in (2, 4) and raw_c[-1] < 1.0 - gs.EPS:
-                                    gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                                c_ch = raw_c[:1] if raw_c.size < 3 else raw_c[:3]
-                                shaded = np.broadcast_to(c_ch, shape=(3,))
+                            if isinstance(raw_cand, gs.textures.ColorTexture):
+                                raw_c = raw_cand.color
+                                shaded = np.array(object=raw_c[:3] if len(raw_c) >= 3 else (raw_c[0],) * 3)
                             elif isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
                                 raw_mean = (
                                     raw_cand.image_array.mean(axis=(0, 1)) / 255.0
@@ -263,16 +260,14 @@ class SpatialRTBatchRendererAdapter:
                                 tint_rgb = np.broadcast_to(tint_ch, shape=(3,))
                                 shaded = base_rgb * tint_rgb
                             geom_rgbs.append(tuple(shaded.tolist()))
-                        elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
-                            color_1d = np.atleast_1d(geom_texture.color)
-                            if color_1d.size in (2, 4) and color_1d[-1] < 1.0 - gs.EPS:
+                        elif isinstance(geom_texture, gs.textures.ColorTexture):
+                            rgba = geom_texture.color
+                            if rgba[3] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                             if raw_cand is None and mesh_mean_rgb is not None:
                                 geom_rgbs.append(mesh_mean_rgb)
                             else:
-                                color_ch = color_1d[:1] if color_1d.size < 3 else color_1d[:3]
-                                rgb_arr = np.broadcast_to(color_ch, shape=(3,))
-                                geom_rgbs.append(tuple(rgb_arr.tolist()))
+                                geom_rgbs.append(rgba[:3])
                         else:
                             geom_rgbs.append((0.75, 0.77, 0.80))
                     if len(geom_rgbs) > 1 and any(
