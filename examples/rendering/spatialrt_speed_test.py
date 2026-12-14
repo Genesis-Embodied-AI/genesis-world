@@ -43,7 +43,7 @@ def main():
     )
     scene.build(n_envs=num_envs)
 
-    if is_in_pytest and find_spec("spatialrt") is None:
+    if is_in_pytest and (find_spec("spatialrt") is None or gs.backend == gs.cpu):
         for _ in range(steps):
             scene.step()
         return
