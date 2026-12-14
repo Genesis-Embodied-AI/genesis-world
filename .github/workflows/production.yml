@@ -5,11 +5,11 @@ on:
   push:
     branches:
       - main
-  # A draft pull request runs only when re-run, by hand or by the CI Command workflow, which a '/ci' comment starts
-  # (see the setup job). Marking a pull request ready for review triggers this workflow directly. Every workflow gated
-  # this way is listed in the CI Command workflow.
+  # A draft pull request runs only when re-run, by hand or by the CI Command workflow, which a '/ci' comment or marking
+  # the pull request ready for review starts (see the setup job). A ready_for_review trigger would start a new run that
+  # cancels a re-run in progress on the same commit. Every workflow gated this way is listed in the CI Command workflow.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened]
     branches:
       - main
   # Repositories that Genesis depends on validate their changes by calling this workflow from one started by the
