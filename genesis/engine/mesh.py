@@ -721,7 +721,17 @@ class Mesh(RBC, serialization.SerializationMixin):
                     and isinstance(value, gs.textures.Texture)
                 ):
                     fields[name] = value
-            self._surface = type(surface)(**fields).model_copy(update=shortcuts)
+            new_surface = type(surface)(**fields).model_copy(update=shortcuts)
+            # A dynamic albedo reads the asset's opacity directly for its None variant (see 'DynamicTextures'), so
+            # switching from a static albedo must not inherit the old static opacity_texture unless explicitly set.
+            if (
+                "opacity_texture" not in surface.model_fields_set
+                and isinstance(new_surface, gs.surfaces.DiffuseSurface)
+                and isinstance(new_surface.get_rgba(), gs.textures.DynamicTexture)
+                and not isinstance(self._surface.get_rgba(), gs.textures.DynamicTexture)
+            ):
+                new_surface.opacity_texture = None
+            self._surface = new_surface
             self.update_trimesh_visual()
         if self._uvs is None and any(
             isinstance(texture, gs.textures.DynamicTexture)

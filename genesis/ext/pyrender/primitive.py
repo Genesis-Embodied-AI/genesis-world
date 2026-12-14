@@ -215,7 +215,9 @@ class Primitive:
     @property
     def is_transparent(self):
         """bool : Whether the primitive shows part of what lies behind it."""
-        return self.material.is_transparent or self._has_translucent_colors
+        if self.material.is_transparent:
+            return True
+        return self.material.is_blended and self._has_translucent_colors
 
     @property
     def is_env_instanced(self):
