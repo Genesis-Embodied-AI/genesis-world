@@ -127,15 +127,19 @@ class SpatialRTBatchRendererAdapter:
 
                     if vgeom.surface.transmission_factor > gs.EPS:
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                    raw_tex_spec = _resolve_albedo(vgeom.surface.texture, vgeom.surface.emission)
-                    mesh_face_rgbs: np.ndarray | None = None
-                    mesh_mean_rgb: tuple[float, float, float] | None = None
-                    if raw_tex_spec is None:
-                        opacity_tex = (
-                            vgeom.surface.opacity_texture
-                            if isinstance(vgeom.surface, (gs.surfaces.BSDF, gs.surfaces.Metal, gs.surfaces.Plastic))
-                            else None
-                        )
+                    opacity_spec = (
+                        vgeom.surface.opacity_texture
+                        if isinstance(vgeom.surface, (gs.surfaces.BSDF, gs.surfaces.Metal, gs.surfaces.Plastic))
+                        else None
+                    )
+                    opacity_textures = (
+                        opacity_spec.textures
+                        if isinstance(opacity_spec, gs.textures.BatchTexture)
+                        else (opacity_spec,)
+                    )
+                    for opacity_tex in opacity_textures:
+                        if isinstance(opacity_tex, gs.textures.DynamicTexture):
+                            gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                         if isinstance(opacity_tex, gs.textures.ImageTexture):
                             op_tint = np.atleast_1d(opacity_tex.image_color)
                             has_op_alpha = (
@@ -147,6 +151,10 @@ class SpatialRTBatchRendererAdapter:
                             op_col = np.atleast_1d(opacity_tex.color)
                             if op_col.size > 0 and op_col[0] < 1.0 - gs.EPS:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                    raw_tex_spec = _resolve_albedo(vgeom.surface.texture, vgeom.surface.emission)
+                    mesh_face_rgbs: np.ndarray | None = None
+                    mesh_mean_rgb: tuple[float, float, float] | None = None
+                    if raw_tex_spec is None:
                         visual = vgeom.trimesh.visual
                         if visual.defined and visual.kind in ("vertex", "face"):
                             raw_colors = visual.vertex_colors if visual.kind == "vertex" else visual.face_colors
