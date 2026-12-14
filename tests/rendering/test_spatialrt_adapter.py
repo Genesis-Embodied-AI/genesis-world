@@ -79,7 +79,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                 self.dynamic_meshes = dynamic_meshes
                 with np.load(cfg.capsule_path) as cap:
                     self.floor_z = cap["floor_z"].item()
-                    self.floor_rgb = torch.tensor(cap["floor_rgb"].tolist(), device=self.device)
+                    self.floor_rgb = torch.tensor(data=cap["floor_rgb"].tolist(), device=self.device)
                     self.n_static_tris = cap["n_tris"].item()
 
             def render_from_isaac_states(self, base_pos_w, base_quat_wxyz, dynamic_link_states_w=None):
@@ -89,9 +89,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                 v_coords = torch.linspace(start=0.25, end=-0.25, steps=h, device=self.device)
                 u_coords = torch.linspace(start=0.25, end=-0.25, steps=w, device=self.device)
                 grid_v, grid_u = torch.meshgrid(v_coords, u_coords, indexing="ij")
-                local_dirs = torch.nn.functional.normalize(
-                    torch.stack((torch.ones_like(grid_u), grid_u, grid_v), dim=-1), dim=-1
-                )
+                raw_dirs = torch.stack(tensors=(torch.ones_like(grid_u), grid_u, grid_v), dim=-1)
+                local_dirs = torch.nn.functional.normalize(raw_dirs, dim=-1)
 
                 dirs_b = torch.broadcast_to(local_dirs[None], size=(n_cams, h, w, 3))
                 quats_b = torch.broadcast_to(base_quat_wxyz[:, None, None, :], size=(n_cams, h, w, 4))
@@ -104,11 +103,11 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
 
                 if self.n_static_tris > 0:
                     ray_z = ray_dirs[..., 2]
-                    denom = torch.where(ray_z.abs() > 1e-6, input=ray_z, other=torch.ones_like(ray_z))
+                    denom = torch.where(condition=ray_z.abs() > 1e-6, input=ray_z, other=torch.ones_like(ray_z))
                     t_floor = (self.floor_z - ray_orig[..., 2]) / denom
                     hit_floor_mask = (ray_z < -1e-5) & (t_floor > 0.05) & (t_floor < depth_m)
                     depth_m = torch.where(hit_floor_mask, input=t_floor, other=depth_m)
-                    rgb_img = torch.where(hit_floor_mask[..., None], input=self.floor_rgb, other=rgb_img)
+                    rgb_img = torch.where(condition=hit_floor_mask[..., None], input=self.floor_rgb, other=rgb_img)
 
                 if self.dynamic_meshes is not None and dynamic_link_states_w is not None:
                     nonzero_dirs_mask = ray_dirs.abs() > 1e-6
@@ -123,12 +122,12 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                         t1 = (box_center + half_t - ray_orig) * inv_dirs
                         t_enter = torch.minimum(t0, t1).amax(dim=-1)
                         t_exit = torch.maximum(t0, t1).amin(dim=-1)
-                        t_min_pos = torch.maximum(t_enter, torch.zeros_like(t_enter))
+                        t_min_pos = torch.maximum(t_enter, other=torch.zeros_like(t_enter))
                         hit_box_mask = (t_exit >= t_min_pos) & (t_enter > 0.02) & (t_enter < depth_m)
                         depth_m = torch.where(hit_box_mask, input=t_enter, other=depth_m)
-                        rgb_img = torch.where(hit_box_mask[..., None], input=box_rgb, other=rgb_img)
+                        rgb_img = torch.where(condition=hit_box_mask[..., None], input=box_rgb, other=rgb_img)
 
-                return torch.cat((rgb_img, depth_m[..., None]), dim=-1)
+                return torch.cat(tensors=(rgb_img, depth_m[..., None]), dim=-1)
 
         spatialrt_mod.DynamicMeshRegistry = _DynamicMeshRegistry
         spatialrt_mod.SplitSpaceCameraCfg = _SplitSpaceCameraCfg
