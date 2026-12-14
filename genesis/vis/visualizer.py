@@ -139,10 +139,12 @@ class Visualizer(BuildableMixin, RBC):
 
     def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, spp, denoise, near, far, env_idx, debug):
         if self._rasterizer is None and self._batch_renderer is None:
-            gs.raise_exception(
-                "`scene.add_camera` is unavailable with `renderer=gs.renderers.SpatialRT()`. "
-                "Render directly through `SpatialRTBatchRendererAdapter` instead."
-            )
+            if not debug:
+                gs.raise_exception(
+                    "`scene.add_camera` is unavailable with `renderer=gs.renderers.SpatialRT()`. "
+                    "Render directly through `SpatialRTBatchRendererAdapter` instead."
+                )
+            self._rasterizer = Rasterizer(self._viewer, self._context)
         cam_idx = len([camera for camera in self._cameras if camera.debug == debug])
         camera = Camera(
             self,
