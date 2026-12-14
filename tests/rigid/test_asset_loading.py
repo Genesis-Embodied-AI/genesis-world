@@ -11,6 +11,7 @@ import genesis as gs
 import genesis.utils.geom as gu
 from genesis.ext import urdfpy
 from genesis.utils import urdf as uu
+from genesis.utils.mjcf import build_model
 from genesis.utils.misc import get_assets_dir, qd_to_numpy, tensor_to_array
 
 from ..utils.assertions import assert_allclose, assert_equal
@@ -72,21 +73,41 @@ def test_mjcf_parsing_with_include():
 
 
 @pytest.mark.required
-def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh):
-    scene_path, extents = mjcf_include_default_and_asset_mesh
+def test_mjcf_include_cycle_with_aliased_path(tmp_path):
+    # 'sub/../a.xml' and 'a.xml' name the same file, so the cycle must be detected on the resolved path.
+    (tmp_path / "sub").mkdir()
+    cyclic = ET.Element("mujoco", model="cyclic")
+    ET.SubElement(cyclic, "include", file="sub/../a.xml")
+    ET.ElementTree(cyclic).write(tmp_path / "a.xml", encoding="utf-8", xml_declaration=True)
+
+    with pytest.raises(gs.GenesisException, match="Cyclic <include>"):
+        build_model(str(tmp_path / "a.xml"), discard_visual=True)
+
+
+@pytest.mark.required
+def test_mjcf_include_asset_mesh_rewrite(mjcf_include_default_and_asset_mesh, tol):
+    mjcf, extents = mjcf_include_default_and_asset_mesh
 
     scene = gs.Scene()
-    entity = scene.add_entity(
-        gs.morphs.MJCF(
-            file=scene_path,
-        )
-    )
+    entity = scene.add_entity(gs.morphs.MJCF(file=mjcf))
     scene.build()
 
-    (geom,) = entity.geoms
-    assert geom.type == gs.GEOM_TYPE.MESH
-    aabb = geom.get_AABB()
-    assert_allclose(aabb[1] - aabb[0], extents, tol=5e-8)
+    # Meshes resolve to the files of their fragment, or to 'meshdir' when it holds them, never to the decoy mesh
+    mesh_geoms = [geom for geom in entity.geoms if geom.type == gs.GEOM_TYPE.MESH]
+    mesh_extents = []
+    for geom in mesh_geoms:
+        aabb = tensor_to_array(geom.get_AABB())
+        mesh_extents.append(aabb[1] - aabb[0])
+    assert len(mesh_extents) == len(extents)
+    assert_allclose(np.array(sorted(map(tuple, mesh_extents))), np.array(sorted(extents.values())), tol=5e-6)
+
+    # Nested includes keep their parent, including an <include> that is a direct child of a fragment
+    assert {"upper_arm", "tip", "direct_link"} <= {link.name for link in entity.links}
+    assert entity.get_link("tip").parent_idx == entity.get_link("upper_arm").idx
+
+    # <compiler angle="radian"/> of an included fragment applies to euler="0 pi/2 0" (90 deg pitch, not 1.57 deg)
+    expected_quat = np.array([np.cos(np.pi / 4.0), 0.0, np.sin(np.pi / 4.0), 0.0])
+    assert_allclose(entity.get_link("tip").get_quat(), expected_quat, tol=tol)
 
 
 @pytest.mark.required
