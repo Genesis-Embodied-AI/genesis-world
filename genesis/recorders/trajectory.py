@@ -178,14 +178,14 @@ class InfoFieldSource(NamedTuple):
     item: ArrayItem
     tracker: Tracker
     view: torch.Tensor | None
-    stored_envs_axis: int
+    stored_envs_axis: int | None
 
 
 class InfoPatchEntry(NamedTuple):
     """One changed model-parameter array or env slice handed to the compression thread."""
 
     i_field: int
-    stored_envs_axis: int
+    stored_envs_axis: int | None
     envs_idx: np.ndarray | None
     data: np.ndarray
 
@@ -494,6 +494,7 @@ def _encode_info_patch(info_state: np.ndarray, info_fields: list[FrameField], en
         else:
             stored_shape = tuple(field.shape[i] for i in field.axes)
             axis = entry.stored_envs_axis
+            assert axis is not None
             n_envs = len(entry.envs_idx)
             dtype = np.dtype(field.dtype)
             dst = dst_bytes.view(dtype).reshape(stored_shape)
@@ -669,7 +670,7 @@ class TrajectoryFileWriter(BaseFileWriter):
             owner_name = field.name.split(".", 1)[0]
             solver = solver_by_name.get(owner_name)
             if solver is not None and not isinstance(item.array, torch.Tensor):
-                stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else -1
+                stored_envs_axis = field.axes.index(item.envs_axis) if item.envs_axis is not None else None
                 solver_sources[owner_name].append(
                     InfoFieldSource(i_field, field, item, solver.changelog.track(item.array), view, stored_envs_axis)
                 )
@@ -877,7 +878,7 @@ class TrajectoryFileWriter(BaseFileWriter):
                 if record is None:
                     continue
                 field, item = source.field, source.item
-                if record.envs is not None and source.stored_envs_axis >= 0:
+                if record.envs is not None and source.stored_envs_axis is not None:
                     envs_idx = torch.nonzero(record.envs, as_tuple=False)[:, 0]
                     if envs_idx.numel() == 0:
                         continue
@@ -904,21 +905,21 @@ class TrajectoryFileWriter(BaseFileWriter):
                     data = (
                         np.ascontiguousarray(data_to_array(item.array).transpose(field.axes)).reshape(-1).view(np.uint8)
                     )
-                entries.append(InfoPatchEntry(source.i_field, 0, None, data))
+                entries.append(InfoPatchEntry(source.i_field, None, None, data))
         for i_field, field, item, view in self._untracked_info_sources:
             if view is not None:
                 view_bytes = tensor_to_array(view.permute(field.axes).contiguous()).reshape(-1).view(np.uint8)
                 data = view_bytes.copy() if gs.backend == gs.cpu else view_bytes
             else:
                 data = np.ascontiguousarray(data_to_array(item.array).transpose(field.axes)).reshape(-1).view(np.uint8)
-            entries.append(InfoPatchEntry(i_field, 0, None, data))
+            entries.append(InfoPatchEntry(i_field, None, None, data))
         for i_field, item, field in self._info_scalars_entries:
             scalar = np.array(item.value)
             if scalar.dtype.str != field.dtype:
                 gs.raise_exception(
                     f"'{field.name}' holds a {scalar.dtype} value, where a {np.dtype(field.dtype)} one was laid out."
                 )
-            entries.append(InfoPatchEntry(i_field, 0, None, scalar.reshape(-1).view(np.uint8)))
+            entries.append(InfoPatchEntry(i_field, None, None, scalar.reshape(-1).view(np.uint8)))
         return entries
 
     def _get_frame(self):
