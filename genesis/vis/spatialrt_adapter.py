@@ -143,10 +143,7 @@ class SpatialRTBatchRendererAdapter:
                         or vgeom.surface.transmission_factor > gs.EPS
                     ):
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                    is_forced_opaque = (
-                        isinstance(vgeom.surface, gs.surfaces.DiffuseSurface)
-                        and vgeom.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
-                    )
+                    is_resolved_opaque = vgeom.surface.opacity_mode == gs.OPACITY_MODE.OPAQUE
                     opacity_spec = (
                         vgeom.surface.opacity_texture
                         if isinstance(vgeom.surface, gs.surfaces.DiffuseSurface)
@@ -185,7 +182,7 @@ class SpatialRTBatchRendererAdapter:
                                 if colors_f.ndim == 1:
                                     colors_f = colors_f[None]
                                 has_mesh_alpha = (
-                                    not is_forced_opaque
+                                    not is_resolved_opaque
                                     and colors_f.shape[-1] in (2, 4)
                                     and (colors_f[..., -1] < 1.0 - gs.EPS).any()
                                 )
@@ -229,7 +226,7 @@ class SpatialRTBatchRendererAdapter:
                             has_entry_alpha = geom_texture.color[3] < 1.0 - gs.EPS
                         else:
                             has_entry_alpha = False
-                        if not is_forced_opaque and has_entry_alpha:
+                        if not is_resolved_opaque and has_entry_alpha:
                             gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
 
                         if raw_cand is None and mesh_mean_rgb is not None:
