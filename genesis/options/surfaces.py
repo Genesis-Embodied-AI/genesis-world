@@ -366,7 +366,7 @@ class DiffuseSurface(Surface):
         if isinstance(value, (bool, np.bool_)):
             gs.raise_exception("'opacity' must be a float in [0, 1], 'opaque', or 'transparent', not bool.")
         if isinstance(value, str):
-            if value in gs.OPACITY_MODE:
+            if value.lower() in gs.OPACITY_MODE:
                 mode = gs.OPACITY_MODE(value)
                 if data.get("forced_opacity_mode") is not None:
                     gs.raise_exception("'opacity' and 'forced_opacity_mode' cannot both be set.")
