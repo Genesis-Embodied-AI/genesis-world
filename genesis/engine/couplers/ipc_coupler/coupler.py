@@ -234,14 +234,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         self.register_errors(self.ipc_coupler_state.errno, {})
         # IPC coupler builds a single IPC scene shared across all envs, so it requires
         # identical geometry topology (links, joints, geoms) across environments.
-        # Batched info options allow per-env topology which is incompatible.
+        # The IPC world is built from one set of rigid model parameters for all environments. The configuration resolves
+        # whether they are stored per environment, from the batching options and the heterogeneous entities alike.
         if self.rigid_solver.is_active:
-            solver = self.rigid_solver
-            if (
-                solver.rigid_config.batch_links_info
-                or solver.rigid_config.batch_dofs_info
-                or solver.rigid_config.batch_joints_info
-            ):
+            config = self.rigid_solver.rigid_config
+            if config.batch_links_info or config.batch_dofs_info or config.batch_joints_info:
                 gs.raise_exception("IPC coupler does not support rigid model parameters stored per environment.")
 
         # The IPC world is built with one gravity, the scene's, and applies it to every body it couples, whether the
