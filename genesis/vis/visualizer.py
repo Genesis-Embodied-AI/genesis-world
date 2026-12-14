@@ -92,8 +92,9 @@ class Visualizer(BuildableMixin, RBC):
                     "Interactive viewer running in main thread. It will only be responsive if a simulation is running."
                 )
 
-        # Rasterizer is always needed for depth and segmentation mask rendering.
-        self._rasterizer = Rasterizer(self._viewer, self._context)
+        # Rasterizer is needed for the interactive viewer, rasterizer cameras, and depth/segmentation fallback.
+        if not isinstance(renderer_options, gs.renderers.SpatialRT) or self._viewer is not None:
+            self._rasterizer = Rasterizer(self._viewer, self._context)
 
         if isinstance(renderer_options, gs.renderers.BatchRenderer):
             from .batch_renderer import BatchRenderer
@@ -105,6 +106,8 @@ class Visualizer(BuildableMixin, RBC):
             self._renderer = self._raytracer = Raytracer(renderer_options, vis_options)
         elif isinstance(renderer_options, gs.renderers.Rasterizer):
             self._renderer = self._rasterizer
+        elif isinstance(renderer_options, gs.renderers.SpatialRT):
+            self._renderer = None
 
     def __del__(self):
         self.destroy()
@@ -135,6 +138,11 @@ class Visualizer(BuildableMixin, RBC):
         self._is_built = False
 
     def add_camera(self, res, pos, lookat, up, model, fov, lens, GUI, spp, denoise, near, far, env_idx, debug):
+        if self._rasterizer is None and self._batch_renderer is None:
+            gs.raise_exception(
+                "`scene.add_camera` is unavailable with `renderer=gs.renderers.SpatialRT()`. "
+                "Render directly through `SpatialRTBatchRendererAdapter` instead."
+            )
         cam_idx = len([camera for camera in self._cameras if camera.debug == debug])
         camera = Camera(
             self,
@@ -213,7 +221,8 @@ class Visualizer(BuildableMixin, RBC):
             self._viewer.build(self._scene)
             self.viewer_lock = self._viewer.lock
 
-        self._rasterizer.build()
+        if self._rasterizer is not None:
+            self._rasterizer.build()
         if self._raytracer is not None:
             self._raytracer.build(self._scene)
 
@@ -316,7 +325,7 @@ class Visualizer(BuildableMixin, RBC):
     @gs.assert_built
     @property
     def is_software(self):
-        if self._batch_renderer is not None or self._raytracer is not None:
+        if self._batch_renderer is not None or self._raytracer is not None or self._rasterizer is None:
             return False
         if self._viewer is not None:
             assert self._viewer._pyrender_viewer is not None
