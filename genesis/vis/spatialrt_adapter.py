@@ -161,7 +161,7 @@ class SpatialRTBatchRendererAdapter:
                             if len(raw_colors) > 0:
                                 raw_f = np.array(raw_colors, dtype=np.float32)
                                 is_unit = np.issubdtype(raw_colors.dtype, np.floating) and raw_f.max() <= 1.0 + gs.EPS
-                                colors_f = raw_f if is_unit else raw_f / np.float32(255.0)
+                                colors_f = raw_f if is_unit else raw_f / 255.0
                                 if colors_f.ndim == 1:
                                     colors_f = colors_f[None]
                                 if colors_f.shape[-1] in (2, 4) and (colors_f[..., -1] < 1.0 - gs.EPS).any():
@@ -257,15 +257,19 @@ class SpatialRTBatchRendererAdapter:
                         if vgeom.solver.n_envs > 1:
                             fixed_pos = vgeom.solver.get_vgeoms_pos(vgeom.idx, copy=None)
                             fixed_quat = vgeom.solver.get_vgeoms_quat(vgeom.idx, copy=None)
-                            if not (torch.isfinite(fixed_pos).all() and torch.isfinite(fixed_quat).all()):
-                                gs.raise_exception(
-                                    "SpatialRTBatchRendererAdapter requires finite fixed visual geometry poses."
-                                )
                             flipped_quat_mask = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True) < 0.0
                             aligned_quat = torch.where(flipped_quat_mask, input=-fixed_quat, other=fixed_quat)
-                            has_pos_diff = ((fixed_pos - fixed_pos[:1]).abs().max() > gs.EPS).item()
-                            has_quat_diff = ((aligned_quat - fixed_quat[:1]).abs().max() > gs.EPS).item()
-                            if has_pos_diff or has_quat_diff:
+                            ref_pos = fixed_pos[:1].expand_as(fixed_pos)
+                            ref_quat = fixed_quat[:1].expand_as(aligned_quat)
+                            is_same_pos = (
+                                torch.isfinite(fixed_pos).all().item()
+                                and torch.allclose(fixed_pos, ref_pos, rtol=0.0, atol=gs.EPS)
+                            )
+                            is_same_quat = (
+                                torch.isfinite(aligned_quat).all().item()
+                                and torch.allclose(aligned_quat, ref_quat, rtol=0.0, atol=gs.EPS)
+                            )
+                            if not (is_same_pos and is_same_quat):
                                 gs.raise_exception(
                                     "SpatialRTBatchRendererAdapter shares one static scene capsule across "
                                     "environments. Fixed visual geometry with per-environment pose "
@@ -369,7 +373,11 @@ class SpatialRTBatchRendererAdapter:
         cam_pos : torch.Tensor | np.ndarray
             Camera world positions in meters with shape ``(n_envs, 3)``.
         cam_quat_wxyz : torch.Tensor | np.ndarray
-            Camera world orientations in ``(w, x, y, z)`` order with shape ``(n_envs, 4)``.
+            Camera world orientations in ``(w, x, y, z)`` order with shape ``(n_envs, 4)``, expressed in SpatialRT's
+            ``+X``-forward, ``+Y``-left, ``+Z``-up camera frame. Convert an orientation ``quat_gl`` from Genesis's
+            ``-Z``-forward, ``+Y``-up optical frame (such as ``Camera.get_quat()`` or ``gu.pos_lookat_up_to_T``) via
+            ``gu.transform_quat_by_quat(q_gl_to_srt, quat_gl)`` with ``q_gl_to_srt = (0.5, -0.5, 0.5, 0.5)`` (from
+            ``gu.xyz_to_quat(np.array([-0.5 * np.pi, 0.0, 0.5 * np.pi]))``).
         depth : bool, optional
             Whether to return the metric depth channel alongside color. Defaults to ``True``.
 
