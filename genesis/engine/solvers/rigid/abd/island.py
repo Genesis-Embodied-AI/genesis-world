@@ -285,7 +285,10 @@ def func_build_islands_per_env(
         i_d_rank = 0
         i_l_rank = 0
         if qd.static(N_LANES > 1):
-            for j_lane in range(N_LANES):
+            # Only the lanes holding a tree enter the scan, so that a scene of few trees scans few lanes. The bound
+            # is the same for every lane of the block, as the shuffles require.
+            n_lanes_chunk = qd.min(N_LANES, n_trees - i_chunk_ * N_LANES)
+            for j_lane in range(n_lanes_chunk):
                 i_island_j = su.qd_block_shuffle(i_island, j_lane)
                 n_dofs_j = su.qd_block_shuffle(n_dofs_tree, j_lane)
                 if j_lane < tid and i_island_j == i_island:
