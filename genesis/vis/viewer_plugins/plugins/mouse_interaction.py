@@ -354,7 +354,7 @@ class MouseInteractionPlugin(RaycasterViewerPlugin):
         # worked out around the authored one pulls about a point the solver does not turn on. Per environment only where
         # link info is batched, which is the only case where the grabbed one has its own.
         solver = self._held_link.solver
-        envs_idx_info = self._interact_env_idx if solver.is_links_info_batched else None
+        envs_idx_info = self._interact_env_idx if solver.rigid_config.batch_links_info else None
         com_local = tensor_to_array(solver.get_links_COM(self._held_link.idx, envs_idx_info))[..., 0, :]
         # The grabbed link drags the rest of its kinematic tree along, so the spring carries the apparent inertia of the
         # tree at that link rather than the inertia of the link alone. Its constraint inverse weights are the inverse

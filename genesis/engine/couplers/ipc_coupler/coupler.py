@@ -237,7 +237,11 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         # Batched info options allow per-env topology which is incompatible.
         if self.rigid_solver.is_active:
             solver = self.rigid_solver
-            if solver.is_links_info_batched or solver.is_dofs_info_batched or solver.is_joints_info_batched:
+            if (
+                solver.rigid_config.batch_links_info
+                or solver.rigid_config.batch_dofs_info
+                or solver.rigid_config.batch_joints_info
+            ):
                 gs.raise_exception("IPC coupler does not support rigid model parameters stored per environment.")
 
         # The IPC world is built with one gravity, the scene's, and applies it to every body it couples, whether the

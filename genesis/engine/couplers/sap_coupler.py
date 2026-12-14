@@ -1725,7 +1725,7 @@ class SAPCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             has_fem_contacts=max_fem_incidence > 0,
             has_link_constraints=has_link_constraints,
             enable_lagged_friction=self._enable_lagged_friction,
-            batch_links_info=self.rigid_solver.is_links_info_batched,
+            batch_links_info=self.rigid_solver.rigid_config.batch_links_info,
             enable_cooperative_kernels=enable_cooperative_kernels,
             chain_storage=chain_storage,
             max_chain_dofs=max_chain_dofs,
