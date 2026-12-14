@@ -613,11 +613,11 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                 img = color_texture.image_array
                 scale = color_texture.image_color
                 if img.ndim == 2:
-                    rgb_array = np.repeat(img[:, :, None], repeats=3, axis=2)
+                    rgb_array = np.repeat(a=img[:, :, None], repeats=3, axis=2)
                     rgb_scale = (scale[0],) * 3
                     img_alpha, alpha_scale = None, 1.0
                 elif img.shape[2] < 3:
-                    rgb_array = np.repeat(img[:, :, :1], repeats=3, axis=2)
+                    rgb_array = np.repeat(a=img[:, :, :1], repeats=3, axis=2)
                     rgb_scale = (scale[0],) * 3
                     img_alpha = img[:, :, 1] if img.shape[2] == 2 else None
                     alpha_scale = scale[1] if (img.shape[2] == 2 and len(scale) >= 2) else 1.0
@@ -633,7 +633,7 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                         a_scale = alpha_scale * opacity_texture.color[0]
                     else:
                         a_color = mu.color_f32_to_u8(opacity_texture.color[0])
-                        a_array = np.full(rgb_array.shape[:2], a_color, dtype=np.uint8)
+                        a_array = np.full(shape=rgb_array.shape[:2], fill_value=a_color, dtype=np.uint8)
                         a_scale = 1.0
                 elif isinstance(opacity_texture, ImageTexture) and opacity_texture.image_array is not None:
                     op_raw = opacity_texture.image_array
@@ -648,12 +648,15 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                         gs.logger.warning(
                             "Color and opacity image shapes do not match. Fall back to fully opaque texture."
                         )
-                        a_array = np.full(rgb_array.shape[:2], 255, dtype=np.uint8)
+                        a_array = np.full(shape=rgb_array.shape[:2], fill_value=255, dtype=np.uint8)
                         a_scale = 1.0
                 else:
-                    a_array = img_alpha if img_alpha is not None else np.full(rgb_array.shape[:2], 255, dtype=np.uint8)
+                    if img_alpha is None:
+                        a_array = np.full(shape=rgb_array.shape[:2], fill_value=255, dtype=np.uint8)
+                    else:
+                        a_array = img_alpha
                     a_scale = alpha_scale
-                rgba_array = np.dstack((rgb_array, a_array))
+                rgba_array = np.dstack(tup=(rgb_array, a_array))
                 rgba_scale = (*rgb_scale, a_scale)
                 rgba_texture = ImageTexture(image_array=rgba_array, image_color=rgba_scale)
 
@@ -667,8 +670,8 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
                     rgb_color = mu.color_f32_to_u8(base_rgb)
                     op_raw = opacity_texture.image_array
                     op_arr = op_raw[..., 0] if op_raw.ndim == 3 else op_raw
-                    rgb_array = np.full((*op_arr.shape, 3), rgb_color, dtype=np.uint8)
-                    rgba_array = np.dstack((rgb_array, op_arr))
+                    rgb_array = np.full(shape=(*op_arr.shape, 3), fill_value=rgb_color, dtype=np.uint8)
+                    rgba_array = np.dstack(tup=(rgb_array, op_arr))
                     rgba_scale = (1.0, 1.0, 1.0, base_alpha * opacity_texture.image_color[0])
                     rgba_texture = ImageTexture(image_array=rgba_array, image_color=rgba_scale)
                 else:
