@@ -195,12 +195,6 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
             size=(0.30, 0.30, 0.30),
         ),
         surface=gs.surfaces.Default(
-            diffuse_texture=gs.textures.BatchTexture.from_colors(
-                colors=((230 / 255, 64 / 255, 38 / 255), (0.0, 0.0, 0.0)),
-            ),
-            opacity_texture=gs.textures.BatchTexture.from_colors(
-                colors=((1.0,), (1.0,)),
-            ),
             emissive_texture=gs.textures.BatchTexture(
                 textures=[
                     gs.textures.ColorTexture(
@@ -210,6 +204,12 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs
                         image_array=box_emit_rgb,
                     ),
                 ],
+            ),
+            diffuse_texture=gs.textures.BatchTexture.from_colors(
+                colors=((230 / 255, 64 / 255, 38 / 255), (0.0, 0.0, 0.0)),
+            ),
+            opacity_texture=gs.textures.BatchTexture.from_colors(
+                colors=((1.0,), (1.0,)),
             ),
         ),
     )
