@@ -69,7 +69,7 @@ def kernel_set_links_pos(
 def kernel_wake_up_entities_by_links(
     links_idx: qd.types.ndarray(),
     envs_idx: qd.types.ndarray(),
-    links_is_reached: qd.Tensor,
+    links_is_reached: qd.types.ndarray(),
     dyn_state: DynState,
     island_state: IslandState,
     collider_state: ColliderState,
@@ -86,24 +86,23 @@ def kernel_wake_up_entities_by_links(
     in collider/data.py) and the equality constraints.
     """
     n_links = links_is_reached.shape[0]
+    # The links written, then their descendants, the parents preceding the children; topology is shared across envs.
+    qd.loop_config(serialize=True)
+    for _ in range(1):
+        for i_l in range(n_links):
+            links_is_reached[i_l] = False
+        for i_l_ in range(links_idx.shape[0]):
+            i_l = links_idx[i_l_]
+            links_is_reached[i_l] = True
+        for i_l in range(n_links):
+            I_l = [i_l, 0] if qd.static(rigid_config.batch_links_info) else i_l
+            i_pl = dyn_info.links.parent_idx[I_l]
+            if i_pl >= 0:
+                if links_is_reached[i_pl]:
+                    links_is_reached[i_l] = True
     qd.loop_config(serialize=rigid_config.para_level < gs.PARA_LEVEL.PARTIAL)
     for i_b_ in range(envs_idx.shape[0]):
         i_b = envs_idx[i_b_]
-        # The links written, then their descendants, the parents preceding the children. A thread clears its env before
-        # marking it and only sets marks after, so that of the threads of an env selected twice, the last one to clear
-        # it sees every link reached.
-        for i_l in range(n_links):
-            links_is_reached[i_l, i_b] = False
-        for i_l_ in range(links_idx.shape[0]):
-            i_l = links_idx[i_l_]
-            links_is_reached[i_l, i_b] = True
-        for i_l in range(n_links):
-            I_l = [i_l, i_b] if qd.static(rigid_config.batch_links_info) else i_l
-            i_pl = dyn_info.links.parent_idx[I_l]
-            if i_pl >= 0:
-                if links_is_reached[i_pl, i_b]:
-                    links_is_reached[i_l, i_b] = True
-
         n_contacts_hibernated = collider_state.n_contacts_hibernated[i_b]
         n_equalities = rigid_info.n_equalities[None] + dyn_info.equalities.n_dynamic_constraints[i_b]
         # The links reached, then the contacts the sleepers keep and the equality constraints, each item picking at most
@@ -111,7 +110,7 @@ def kernel_wake_up_entities_by_links(
         for i_item in range(n_links + n_contacts_hibernated + n_equalities):
             i_l_wake = -1
             if i_item < n_links:
-                if links_is_reached[i_item, i_b]:
+                if links_is_reached[i_item]:
                     i_l_wake = i_item
             else:
                 i_edge = i_item - n_links
@@ -126,10 +125,10 @@ def kernel_wake_up_entities_by_links(
                     i_l1, i_l2 = func_equality_links(i_eq, i_b, n_links, dyn_info, rigid_config)
                 # Either side may be missing (-1), which indexes no link
                 if i_l1 >= 0:
-                    if links_is_reached[i_l1, i_b]:
+                    if links_is_reached[i_l1]:
                         i_l_wake = i_l2
                 if i_l_wake < 0 and i_l2 >= 0:
-                    if links_is_reached[i_l2, i_b]:
+                    if links_is_reached[i_l2]:
                         i_l_wake = i_l1
             if i_l_wake >= 0:
                 func_wake_up_island(i_l_wake, i_b, dyn_state, island_state, dyn_info, rigid_info, rigid_config)

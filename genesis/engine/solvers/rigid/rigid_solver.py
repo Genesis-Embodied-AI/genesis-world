@@ -2602,10 +2602,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             for name, items_idx in items or (("links_idx", None),):
                 if name == "links_idx":
                     links_idx_t = sanitize_index(items_idx, expected_size=-1, max_size=self.n_links, dim=0, name=name)
+                    links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
                     kernel_wake_up_entities_by_links(
                         links_idx_t,
                         envs_idx_t,
-                        self.kinematics_scratch.links_is_reached,
+                        links_is_reached,
                         self.dyn_state,
                         self.island_state,
                         self.collider.collider_state,

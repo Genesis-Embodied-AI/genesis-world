@@ -894,10 +894,10 @@ def test_changelog_warm_start_and_static_branches():
     all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
     sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
 
-    def clean_warm_start(envs_mask=None):
+    def refresh_warm_start(envs_mask=None):
         kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, data)
 
-    changelog.register_refresh(clean_warm_start)
+    changelog.register_refresh(refresh_warm_start)
     qd_from_torch(data.warm_start, sentinel)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
@@ -956,7 +956,7 @@ def test_changelog_warm_start_and_static_branches():
     changelog.refresh_states()
     assert_equal(qd_to_torch(data.warm_start), [0.0, 2.0, 3.0])
 
-    # A clear kernel with reset_ws=False must not trigger the warm-start cleaner or mask staleness.
+    # A clear kernel with reset_ws=False must not trigger the warm-start refresh or mask staleness.
     qd_from_torch(data.warm_start, sentinel)
     if gs.backend == gs.metal:
         torch.mps.synchronize()
@@ -987,6 +987,50 @@ def test_changelog_warm_start_and_static_branches():
     assert not changelog.is_fresh(data.derived)
     assert changelog.is_fresh(data.derived, envs_idx=[0])
     assert not changelog.is_fresh(data.derived, envs_idx=[1])
+
+    # Diamond aggregation records each child change once at the top, routes child-array trackers without entry-index
+    # collisions, scopes is_fresh(..., excluded=...) per change log, and clears item trackers on restore.
+    top_data = _DummyData(sizes={ENVS: n_envs})
+    leaf_data = _DummyData(sizes={ENVS: n_envs})
+    top = ChangeLog(n_envs)
+    mid_a = ChangeLog(n_envs)
+    mid_b = ChangeLog(n_envs)
+    leaf = ChangeLog(n_envs)
+    top.register_arrays(iter_data(SimpleNamespace(data=top_data), "data"))
+    leaf.register_arrays(iter_data(SimpleNamespace(data=leaf_data), "data"))
+    mid_a.aggregate(leaf)
+    mid_b.aggregate(leaf)
+    top.aggregate(mid_a)
+    top.aggregate(mid_b)
+    top.commit()
+
+    top_geom = Tracker(top, StateChange.GEOMETRY, report_items=True)
+    leaf_pos_tracker = top.track(leaf_data.pos)
+    top_geom.pull()
+    leaf_pos_tracker.pull()
+    leaf.add(leaf_data.pos, envs_idx=[1])
+    record = top_geom.pull()
+    assert len(record.selections) == 1
+    assert_equal(record.envs, [False, True, False])
+    assert leaf_pos_tracker.pull() is not None
+    # Excluding top_data.pos must not exclude leaf_data.pos even though both hold the same local entry index.
+    assert not top.is_fresh(top_data.derived, excluded=(top_data.pos,))
+    top.commit()
+    top.add(top_data.pos, envs_idx=[0])
+    assert top.is_fresh(top_data.derived, excluded=(top_data.pos,))
+
+    top_refreshed = []
+
+    def refresh_top_warm_start(record):
+        top_refreshed.append(record)
+        kernel_masked_clear_warm_start(all_envs_mask, top_data)
+
+    items_refresh_tracker = Tracker(top, StateChange.GEOMETRY, follow_commits=False, report_items=True)
+    top.register_refresh(refresh_top_warm_start, tracker=items_refresh_tracker)
+    top.add(top_data.pos, envs_idx=[0])
+    top.restore(is_modified=False)
+    top.refresh_states()
+    assert not top_refreshed
 
 
 def test_per_solver_gravity():

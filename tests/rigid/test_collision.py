@@ -2212,6 +2212,8 @@ def test_num_contact_overflow(
 
         # A restore brings the errors back as the state restored holds them: a checkpoint saved while flagged raises as
         # any flagged step does, as a reported failure must, and a healthy one restored after a failure steps on
+        for i, entity in enumerate(scene.entities[1:]):
+            entity.set_qpos([3.0 * i, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0])
         checkpoint_healthy = scene.__getstate__()
         state_healthy = scene.get_state()
         for entity, qpos in zip(scene.entities[1:], qposs_init):
@@ -2228,7 +2230,8 @@ def test_num_contact_overflow(
         ):
             restore(state_ok)
             assert not scene.get_error_envs_mask().any()
-            scene.step()
+            for _ in range(n_steps_raise):
+                scene.step()
             restore(state_ko)
             assert scene.get_error_envs_mask().all()
             with pytest.raises(gs.GenesisException, match=error_pattern):

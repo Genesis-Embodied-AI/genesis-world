@@ -802,7 +802,16 @@ def test_hibernation_wakeup_on_user_input(show_viewer, n_envs, tol, fixed_tower)
     for _ in range(90):
         scene.step()
     # Every box sleeps, the plane, the platform and the tower aside
-    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, [box.idx for box in scene.entities[1:-2]]).all()
+    all_boxes_idx = [box.idx for box in scene.entities[1:-2]]
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
+
+    # Restoring a sleeping checkpoint drops any pre-restore setter writes and keeps every body asleep.
+    checkpoint_asleep = scene.__getstate__()
+    box_pos.set_pos((1.0, 0.0, 0.5))
+    scene.__setstate__(checkpoint_asleep)
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
+    scene.step()
+    assert qd_to_numpy(solver.dyn_state.entities.is_hibernated, all_boxes_idx).all()
 
     z0 = box_force.get_pos()[..., 2]
     for _ in range(6):

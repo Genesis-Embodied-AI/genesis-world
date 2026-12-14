@@ -201,21 +201,33 @@ class Tracker:
         self, log: "ChangeLog", *items: StateChange | Any, follow_commits: bool = True, report_items: bool = False
     ) -> None:
         self._log = log
-        changes = frozenset(
-            [int(item) if isinstance(item, StateChange) else _tracked_entry(item)[1] for item in items]
-        ) or frozenset(_ALL_CHANGES)
-        log._follow(changes)
-        if report_items:
-            log._is_items_recorded = True
-            for change in changes:
-                log._counters[change].is_items_reported = True
-        self._changes = tuple(changes)
-        # Whether a commit changes each category in every environment (see 'ChangeLog.commit')
-        self._changes_is_committed = tuple(follow_commits and change in _COMMIT_CHANGES for change in self._changes)
-        # The clock of the change log, and per category the number of selections recorded, dropped ones included, as
+        if not items:
+            tracked_items = tuple((log, change) for change in _ALL_CHANGES)
+        else:
+            tracked_list: list[tuple[ChangeLog, int]] = []
+            for item in items:
+                if isinstance(item, StateChange):
+                    tracked_list.append((log, int(item)))
+                else:
+                    tracked = _tracked_entry(item)
+                    assert tracked is not None and tracked[0] in log._aggregated, (
+                        "A tracker follows arrays of its change log or of those it aggregates."
+                    )
+                    tracked_list.append(tracked)
+            tracked_items = tuple(dict.fromkeys(tracked_list))
+        for item_log, change in tracked_items:
+            item_log._follow((change,))
+            if report_items:
+                item_log._is_items_recorded = True
+                item_log._counters[change].is_items_reported = True
+        # Each tracked (change log, category or array entry) and whether a commit changes it (see 'ChangeLog.commit')
+        self._items = tuple(
+            (item_log, change, follow_commits and change in _COMMIT_CHANGES) for item_log, change in tracked_items
+        )
+        # The clock of the change log, and per item the number of selections recorded, dropped ones included, as
         # the tracker last pulled them (see '_Counters'), before any clock value for a tracker never pulled.
         self._seen_clock = -1
-        self._seen_n_selections = (0,) * len(self._changes)
+        self._seen_n_selections = (0,) * len(self._items)
 
     def is_modified(self, *changes: StateChange) -> bool:
         """Whether the trackable changed since the tracker was last pulled, read on the host.
@@ -228,11 +240,11 @@ class Tracker:
         log, seen_clock = self._log, self._seen_clock
         if log._history.clock == seen_clock:
             return False
-        versions, has_commit_since = log._versions, log._history.commit_clock > seen_clock
+        has_commit_since = log._history.commit_clock > seen_clock
         return any(
             [
-                versions[change] > seen_clock or (is_committed and has_commit_since)
-                for change, is_committed in zip(self._changes, self._changes_is_committed)
+                item_log._versions[change] > seen_clock or (is_committed and has_commit_since)
+                for item_log, change, is_committed in self._items
                 if not changes or change in changes
             ]
         )
@@ -242,18 +254,16 @@ class Tracker:
         log, seen_clock = self._log, self._seen_clock
         if log._history.clock == seen_clock:
             return None
-        versions, has_commit_since = log._versions, log._history.commit_clock > seen_clock
+        has_commit_since = log._history.commit_clock > seen_clock
         changes: list[int] = []
         # Whether the changes reached every environment and item, and the selections they reached otherwise
         is_all, selections = False, []
-        for change, is_committed, seen_n_selections in zip(
-            self._changes, self._changes_is_committed, self._seen_n_selections
-        ):
+        for (item_log, change, is_committed), seen_n_selections in zip(self._items, self._seen_n_selections):
             is_change_all = is_committed and has_commit_since
-            if not is_change_all and versions[change] <= seen_clock:
+            if not is_change_all and item_log._versions[change] <= seen_clock:
                 continue
             changes.append(change)
-            counters = log._counters[change]
+            counters = item_log._counters[change]
             # Selections dropped before the tracker read them stand for every environment and item
             if is_change_all or counters.all_clock > seen_clock or seen_n_selections < counters.n_dropped:
                 is_all = True
@@ -261,7 +271,10 @@ class Tracker:
                 selections += counters.selections[seen_n_selections - counters.n_dropped :]
         self._seen_clock = log._history.clock
         self._seen_n_selections = tuple(
-            [log._counters[change].n_dropped + len(log._counters[change].selections) for change in self._changes]
+            [
+                item_log._counters[change].n_dropped + len(item_log._counters[change].selections)
+                for item_log, change, _ in self._items
+            ]
         )
         if not changes:
             return None
@@ -317,7 +330,9 @@ class TrackedCache:
             'ChangeLog.is_fresh'). Defaults to None.
         """
         log = self._log
-        if self._system_tracker is None and log._system_root is not log:
+        if log._system_root is not log and (
+            self._system_tracker is None or self._system_tracker._log is not log._system_root
+        ):
             self._system_tracker = log._system_root.track(*self._changes)
         is_changed = self._tracker.pull() is not None or self._seen_n_commits != log._history.n_commits
         if self._system_tracker is not None and self._system_tracker.pull() is not None:
@@ -546,7 +561,9 @@ class _Production:
             self.sources, self.logs_mark = sources, logs_mark
             self.checks.clear()
 
-    def check(self, excluded: tuple[int, ...] = (), changes: tuple[int, ...] | None = None) -> Callable[[], bool]:
+    def check(
+        self, excluded: tuple[tuple["ChangeLog", int], ...] = (), changes: tuple[int, ...] | None = None
+    ) -> Callable[[], bool]:
         """Return the function telling whether a source changed since the production was made (see 'is_fresh').
 
         The writes of the excluded entries do not count, nor those of the sources outside the given categories, all of
@@ -558,6 +575,9 @@ class _Production:
         check = self.checks.get(key)
         if check is not None:
             return check
+        excluded_by_log: dict[ChangeLog, set[int]] = {}
+        for excluded_log, excluded_entry in excluded:
+            excluded_by_log.setdefault(excluded_log, set()).add(excluded_entry)
         logs_source_set_mark = tuple(
             (
                 log,
@@ -565,7 +585,8 @@ class _Production:
                     tuple(
                         source
                         for source in sources
-                        if source not in excluded and (changes is None or log._entries_change[source] in changes)
+                        if source not in excluded_by_log.get(log, ())
+                        and (changes is None or log._entries_change[source] in changes)
                     )
                 ),
                 self.logs_mark[log],
@@ -871,21 +892,19 @@ class ChangeLog:
         assert log.n_envs == self.n_envs, "A system holds one number of environments."
         if log in self._aggregated:
             return
-        log._aggregators.append(self)
-        if log._run_refresh is None:
-            log._run_refresh = self._run_refresh
-        if not log._envs_idx_all:
-            log._envs_idx_all = self._envs_idx_all
-        # The change logs aggregating this one, directly or not, aggregate the new ones as well
-        pending = [self]
-        while pending:
-            aggregator = pending.pop()
+        # The change logs aggregating this one, directly or not, aggregate the new ones as well, without repeat
+        aggregators = (self, *self._aggregators)
+        for aggregator in aggregators:
             aggregator._aggregated += [child for child in log._aggregated if child not in aggregator._aggregated]
-            pending += aggregator._aggregators
         # The change logs of a system share one history, which never goes back for any of them
         root = self._system_root
         history = root._history
         for child in log._aggregated:
+            child._aggregators += [aggregator for aggregator in aggregators if aggregator not in child._aggregators]
+            if child._run_refresh is None:
+                child._run_refresh = self._run_refresh
+            if not child._envs_idx_all:
+                child._envs_idx_all = self._envs_idx_all
             child._system_root = root
             child_history = child._history
             history.clock = max(history.clock, child_history.clock)
@@ -969,7 +988,10 @@ class ChangeLog:
             assert entries, "A refresh writes no tracked array."
             is_marked_only = tracker is None and all([self._entries_invalidated_by[entry] is None for entry in entries])
             if tracker is not None:
-                assert not any(tracker._changes_is_committed), "A refresh of the state of the items follows no commit."
+                assert tracker._log is self, "A refresh of the state of the items takes a tracker of its change log."
+                assert not any(is_committed for _, _, is_committed in tracker._items), (
+                    "A refresh of the state of the items follows no commit."
+                )
                 tracker.pull()
                 self._state_refreshes_tracker[refresh] = tracker
             elif is_marked_only:
@@ -1396,7 +1418,7 @@ class ChangeLog:
         if tracked[0] is not self:
             return tracked[0] in self._aggregated and tracked[0].is_fresh(array, excluded=excluded)
         entry = tracked[1]
-        excluded_entries = tuple([_tracked_entry(excluded_array)[1] for excluded_array in excluded])
+        excluded_entries = tuple(_tracked_entry(excluded_array) for excluded_array in excluded)
         changes = None if entry in self._entries_refresh else self._entries_invalidated_by[entry]
         owners, owners_commit = self._entries_owner, self._entries_owner_commit
         commit_production = self._entries_commit_production.get(entry)
@@ -1571,6 +1593,11 @@ class ChangeLog:
             entries_scratch = tuple(entry for entry, kind in enumerate(log._entries_kind) if kind == DataKind.SCRATCH)
             log._invalidate_entries(entries_scratch)
             log._record(*entries_scratch)
+        # The restored state already holds its items as saved (including any hibernation flags), so item-tracking state
+        # refreshes drop pre-restore writes and the writes made by the restore itself.
+        for log in self._aggregated:
+            for tracker in log._state_refreshes_tracker.values():
+                tracker.pull()
 
     def _invalidate_entries(self, entries: tuple[int, ...], envs_idx: IndexType | None = None) -> None:
         """Leave some computed arrays in need of a refresh in some environments, until a refresh or a commit.
@@ -1761,23 +1788,13 @@ class ChangeLog:
             for source_set in write_source_sets.source_sets:
                 source_set.clock = clock
 
-    def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
-        """Record a change of some categories and tracked arrays in some environments, all of them for None.
-
-        The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
-        follows only bumps its version, its environments and items left unresolved.
-        """
-        self._history.clock += 1
-        clock = self._history.clock
+    def _record_local(self, changes: Iterable[int], envs_idx: IndexType | None, clock: int) -> None:
+        """Record a change into this change log alone at the given clock."""
         for change in changes:
             self._versions[change] = clock
         # The categories a tagged method changed, which its outermost call notifies to the subscribers (see 'mutates')
         if self._is_mutating:
             self._mutation_changes.update([change for change in changes if change < _ANY_STATE])
-        # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
-        # None does.
-        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
-            envs_idx = None
         items = self._call_items
         items_selection = None if items is None else Selection(envs_idx, items)
         for change in changes:
@@ -1792,12 +1809,26 @@ class ChangeLog:
                 counters.drop()
             else:
                 counters.selections.append(envs_idx if selection is None else selection)
+
+    def _record(self, *changes: int, envs_idx: IndexType | None = None) -> None:
+        """Record a change of some categories and tracked arrays in some environments, all of them for None.
+
+        The change reaches the items the innermost tagged call running names (see 'mutates'). A category no tracker
+        follows only bumps its version, its environments and items left unresolved.
+        """
+        self._history.clock += 1
+        clock = self._history.clock
+        # A launch over every environment takes their indices, without repeat once sanitized, which name them all as
+        # None does.
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype != torch.bool and envs_idx.numel() == self.n_envs:
+            envs_idx = None
+        self._record_local(changes, envs_idx, clock)
         # The change logs aggregating this one record its categories as well, its arrays being its own (see 'aggregate')
         if self._aggregators:
             changes_fixed = [change for change in changes if change < _N_FIXED_ENTRIES]
             if changes_fixed:
                 for log in self._aggregators:
-                    log._record(*changes_fixed, envs_idx=envs_idx)
+                    log._record_local(changes_fixed, envs_idx, clock)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- consumers --------------------------------------

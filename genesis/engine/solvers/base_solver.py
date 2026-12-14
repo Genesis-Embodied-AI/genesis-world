@@ -209,6 +209,7 @@ class ErrnoMixin:
             assign_indexed_tensor(errno, envs_mask, 0)
             qd_from_torch(self._errno, errno)
         assign_indexed_tensor(self._errno_latched, envs_mask, 0)
+        self._is_errno_host_stale = self._errno_host is not None
 
     def restore_errno(self, envs_idx=None) -> None:
         """Make the flags the component raises those its `errno` holds, for the given envs, all of them if None.
@@ -216,17 +217,18 @@ class ErrnoMixin:
         A restore of the state calls it once `errno` is written back, so that the run restored raises from there as it
         did when saved: a state saved after a failure raises at the next check of the flags, and a healthy one goes on.
         """
-        # The flags of every env are updated through a mask, as in 'flag_errno', which a partial reset on the hot path
-        # of a training loop gives as such
-        envs_mask = indices_to_mask(envs_idx)
-        if len(envs_mask) == 1 and isinstance(envs_mask[0], torch.Tensor) and envs_mask[0].dtype == torch.bool:
-            envs_is_restored = envs_mask[0]
+        if envs_idx is None:
+            self._errno_latched.copy_(qd_to_torch(self._errno))
         else:
-            envs_is_restored = torch.zeros_like(self._errno_latched, dtype=torch.bool)
-            assign_indexed_tensor(envs_is_restored, envs_mask, True)
-        torch.where(envs_is_restored, qd_to_torch(self._errno), self._errno_latched, out=self._errno_latched)
-        # The copy a non-blocking check reads next was enqueued before the restore, which a restore on the hot path of a
-        # training loop discards rather than waiting for the device to renew it (see 'check_errno')
+            # The flags of every env are updated through a mask, as in 'flag_errno', which a partial reset on the hot
+            # path of a training loop gives as such
+            envs_mask = indices_to_mask(envs_idx)
+            if len(envs_mask) == 1 and isinstance(envs_mask[0], torch.Tensor) and envs_mask[0].dtype == torch.bool:
+                envs_is_restored = envs_mask[0]
+            else:
+                envs_is_restored = torch.zeros_like(self._errno_latched, dtype=torch.bool)
+                assign_indexed_tensor(envs_is_restored, envs_mask, True)
+            torch.where(envs_is_restored, qd_to_torch(self._errno), self._errno_latched, out=self._errno_latched)
         self._is_errno_host_stale = self._errno_host is not None
 
     def check_errno(self, blocking: bool = True, *, context: str | None = None) -> None:
@@ -245,7 +247,13 @@ class ErrnoMixin:
         if not blocking and self._errno_host is not None:
             self._errno_event.synchronize()
             errno_envs = self._errno_host.numpy()
-            errno = 0 if self._is_errno_host_stale else np.bitwise_or.reduce(errno_envs)
+            errno = np.bitwise_or.reduce(errno_envs)
+            # A restore or clear since this copy was enqueued may have cleared the flagged envs on the device, while
+            # other envs may still be flagged: confirm against the device only when an error is actually present, so
+            # healthy runs pay no sync and per-step partial resets never starve active errors.
+            if errno and self._is_errno_host_stale:
+                errno_envs = tensor_to_array(self._errno_latched)
+                errno = np.bitwise_or.reduce(errno_envs)
             self._is_errno_host_stale = False
             context, self._errno_host_context = self._errno_host_context, context
             # The flags stay raised on the device until a reset, so a copy that raises is cleared rather than renewed,

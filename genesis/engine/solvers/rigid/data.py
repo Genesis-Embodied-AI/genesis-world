@@ -170,8 +170,6 @@ class KinematicsScratch(Data, kind=DataKind.SCRATCH):
 
     jacobian: qd.Tensor = field(float, shape=(6, ENTITY_DOFS, ENVS), labels=KINEMATICS)
     qpos_cache: qd.Tensor = field(float, shape=(QS, ENVS), labels=KINEMATICS)
-    # Whether a write reaches each link, naming it or one of its ancestors (see kernel_wake_up_entities)
-    links_is_reached: qd.Tensor = field(bool, shape=(LINKS, ENVS), labels=HIBERNATION)
 
 
 # Sizes of the elements of the rigid solver, and of the environments of the model parameters the options batch (see
