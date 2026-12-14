@@ -116,24 +116,37 @@ class SpatialRTBatchRendererAdapter:
                             "and rejects 'gs.surfaces.DynamicVertices'."
                         )
 
-                    geom_texture = vgeom.surface.get_rgba()
-                    if isinstance(geom_texture, gs.textures.BatchTexture):
-                        geom_texture = geom_texture.textures[0] if geom_texture.textures else None
-                    if isinstance(geom_texture, gs.textures.DynamicTexture):
+                    rgba_spec = vgeom.surface.get_rgba(batch=True)
+                    if isinstance(rgba_spec, gs.textures.DynamicTexture):
                         gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
-                    if isinstance(geom_texture, gs.textures.ImageTexture):
-                        base_rgb = np.broadcast_to(np.atleast_1d(geom_texture.mean_color)[:3], (3,))
-                        tint_rgb = np.broadcast_to(np.atleast_1d(geom_texture.image_color)[:3], (3,))
-                        shaded = base_rgb * tint_rgb
-                        rgb = (float(shaded[0]), float(shaded[1]), float(shaded[2]))
-                    elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
-                        rgb = (
-                            float(geom_texture.color[0]),
-                            float(geom_texture.color[1]),
-                            float(geom_texture.color[2]),
+                    geom_textures = (
+                        rgba_spec.textures if isinstance(rgba_spec, gs.textures.BatchTexture) else (rgba_spec,)
+                    )
+                    geom_rgbs: list[tuple[float, float, float]] = []
+                    for geom_texture in geom_textures:
+                        if isinstance(geom_texture, gs.textures.DynamicTexture):
+                            gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
+                        if isinstance(geom_texture, gs.textures.ImageTexture):
+                            mean_1d = np.atleast_1d(geom_texture.mean_color)
+                            tint_1d = np.atleast_1d(geom_texture.image_color)
+                            base_rgb = np.broadcast_to(mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3], (3,))
+                            tint_rgb = np.broadcast_to(tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3], (3,))
+                            shaded = base_rgb * tint_rgb
+                            geom_rgbs.append((float(shaded[0]), float(shaded[1]), float(shaded[2])))
+                        elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
+                            color_1d = np.atleast_1d(geom_texture.color)
+                            rgb_arr = np.broadcast_to(color_1d[:1] if color_1d.size < 3 else color_1d[:3], (3,))
+                            geom_rgbs.append((float(rgb_arr[0]), float(rgb_arr[1]), float(rgb_arr[2])))
+                        else:
+                            geom_rgbs.append((0.75, 0.77, 0.80))
+                    if len(geom_rgbs) > 1 and any(
+                        not np.allclose(geom_rgbs[0], other_rgb, atol=gs.EPS) for other_rgb in geom_rgbs[1:]
+                    ):
+                        gs.raise_exception(
+                            "SpatialRTBatchRendererAdapter requires uniform surface colors across environments "
+                            "and rejects nonuniform 'gs.textures.BatchTexture'."
                         )
-                    else:
-                        rgb = (0.75, 0.77, 0.80)
+                    rgb = geom_rgbs[0] if geom_rgbs else (0.75, 0.77, 0.80)
 
                     if vgeom.is_fixed:
                         if capsule_path is None:
