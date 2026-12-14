@@ -919,6 +919,7 @@ def test_mesh_fusion_assets(
         faces = np.ascontiguousarray(geom.init_faces, dtype=np.int64)
         tmesh = trimesh.Trimesh(vertices=verts, faces=faces, process=False)
         assert tmesh.is_watertight and tmesh.is_winding_consistent
+        assert igl.is_vertex_manifold(faces).all()
         assert tmesh.volume > 0.0
         if max_hull_ratio < 1.0:
             assert tmesh.volume / tmesh.convex_hull.volume < max_hull_ratio
