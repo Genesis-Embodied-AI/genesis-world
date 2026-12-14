@@ -46,6 +46,10 @@ class SpatialRTBatchRendererAdapter:
     capsule_path : str | pathlib.Path | None, optional
         Path to a pre-baked SpatialRT ``.npz`` scene capsule. Defaults to ``None``, which bakes a
         temporary capsule from ``entities`` (or a demo arena when no fixed geometry is supplied).
+    probe_positions : np.ndarray | None, optional
+        World-space light-field probe coordinates in meters with shape ``(n_probes, 3)`` used when
+        auto-baking static geometry. Defaults to ``None``, which derives a 3x3 probe grid spanning
+        the static geometry bounds.
     face_res : int, optional
         Cubemap probe face resolution in pixels when baking a temporary capsule. Defaults to 160.
     device : str | torch.device | None, optional
@@ -59,6 +63,7 @@ class SpatialRTBatchRendererAdapter:
         height: int = 128,
         entities: "Sequence[RigidEntity]" = (),
         capsule_path: str | pathlib.Path | None = None,
+        probe_positions: np.ndarray | None = None,
         face_res: int = 160,
         device: str | torch.device | None = None,
     ) -> None:
@@ -94,6 +99,10 @@ class SpatialRTBatchRendererAdapter:
         for entity in entities:
             for link in entity.links:
                 for vgeom in link.vgeoms:
+                    if vgeom.active_envs_mask is not None and not bool(vgeom.active_envs_mask.all()):
+                        gs.raise_exception(
+                            "SpatialRTBatchRendererAdapter requires homogeneous entities active in all environments."
+                        )
                     rgba = vgeom.surface.get_rgba().color
                     rgb = (
                         (0.75, 0.77, 0.80)
@@ -103,6 +112,12 @@ class SpatialRTBatchRendererAdapter:
                     if vgeom.is_fixed:
                         world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
                         if world_verts.ndim == 3:
+                            if world_verts.shape[0] > 1 and not np.allclose(world_verts, world_verts[:1], atol=gs.EPS):
+                                gs.raise_exception(
+                                    "SpatialRTBatchRendererAdapter shares one static scene capsule across "
+                                    "environments. Fixed visual geometry with per-environment vertex differences "
+                                    "is unsupported."
+                                )
                             world_verts = world_verts[0]
                         faces = vgeom.init_vfaces
                         if len(world_verts) > 0 and len(faces) > 0:
@@ -130,14 +145,24 @@ class SpatialRTBatchRendererAdapter:
                 static_verts = np.concatenate(static_verts_parts, axis=0)
                 static_faces = np.concatenate(static_faces_parts, axis=0)
                 static_colors = np.concatenate(static_colors_parts, axis=0)
-                probe_grid = np.array(
-                    [[px, py, 0.65] for px in (-1.5, 0.0, 1.5) for py in (-1.5, 0.0, 1.5)],
-                    dtype=np.float32,
-                )
+                if probe_positions is None:
+                    bounds_min = static_verts.min(axis=0)
+                    bounds_max = static_verts.max(axis=0)
+                    xs = np.linspace(bounds_min[0], bounds_max[0], 3, dtype=np.float32)
+                    ys = np.linspace(bounds_min[1], bounds_max[1], 3, dtype=np.float32)
+                    grid_x, grid_y = np.meshgrid(xs, ys, indexing="ij")
+                    probe_z = np.full((grid_x.size,), bounds_max[2] + 0.65, dtype=np.float32)
+                    resolved_probes = np.stack((grid_x.reshape(-1), grid_y.reshape(-1), probe_z), axis=-1)
+                else:
+                    resolved_probes = np.asarray(probe_positions, dtype=np.float32)
+                    if resolved_probes.ndim != 2 or resolved_probes.shape[1] != 3 or len(resolved_probes) == 0:
+                        gs.raise_exception(
+                            f"Expected probe_positions with shape (n_probes, 3), got {resolved_probes.shape}."
+                        )
                 srt.bake_capsule_from_mesh_gpu(
                     static_verts,
                     static_faces,
-                    probe_grid,
+                    resolved_probes,
                     auto_cap,
                     tri_colors_rgb=static_colors,
                     face_res=face_res,
@@ -186,18 +211,8 @@ class SpatialRTBatchRendererAdapter:
             Named result containing ``rgb`` ``(n_envs, height, width, 3)`` and ``depth``
             ``(n_envs, height, width)`` (or ``None`` when ``depth=False``).
         """
-        pos_arr = (
-            tensor_to_array(cam_pos, dtype=np.float32)
-            if isinstance(cam_pos, torch.Tensor) and cam_pos.device != self.device
-            else cam_pos
-        )
-        quat_arr = (
-            tensor_to_array(cam_quat_wxyz, dtype=np.float32)
-            if isinstance(cam_quat_wxyz, torch.Tensor) and cam_quat_wxyz.device != self.device
-            else cam_quat_wxyz
-        )
-        pos_t = torch.as_tensor(pos_arr, dtype=torch.float32, device=self.device)
-        quat_t = torch.as_tensor(quat_arr, dtype=torch.float32, device=self.device)
+        pos_t = torch.as_tensor(cam_pos, dtype=torch.float32, device=self.device)
+        quat_t = torch.as_tensor(cam_quat_wxyz, dtype=torch.float32, device=self.device)
         if pos_t.shape != (self.n_envs, 3):
             gs.raise_exception(f"Expected cam_pos shape ({self.n_envs}, 3), got {tuple(pos_t.shape)}.")
         if quat_t.shape != (self.n_envs, 4):
