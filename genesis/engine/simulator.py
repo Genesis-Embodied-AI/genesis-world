@@ -43,7 +43,6 @@ from .solvers.base_solver import (
     Solver,
     TimeBasedMixin,
     kernel_set_time,
-    merge_errno,
 )
 from .state_change import StateChange, Subscriber, untracked_launches
 from .states.solvers import SimState, SimulatorCheckpoint, SolverCheckpoint
@@ -106,7 +105,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             # rollout retains adjoints accumulated by any previous pass.
             self._is_forward_ready = False
             for component in self._active_systems:
-                component.update_errno()
                 component.check_errno()
             qd_zero_grad(self._differentiable_arrays)
             # One flush for the zero-copy writes of every solver (see qd_zero_grad in misc.py)
@@ -358,15 +356,12 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             }.values()
         )
 
-        # On CPU, the flags of the solvers are merged straight from their numpy views (see 'merge_errno'), and whether
-        # any env is flagged spares the calls of 'check_errno' at every step but those that raise
+        # Active systems that actually report errors, and on CPU their zero-copy numpy views so 'step' skips
+        # 'check_errno' while every env is clean.
+        self._errno_systems = tuple(component for component in self._active_systems if component._error_reports)
         self._errno_views = None
-        self._has_errno_flags = False
         if gs.backend == gs.cpu and gs.use_zerocopy.is_supported:
-            self._errno_views = [
-                (component._errno_latched.numpy(), qd_to_numpy(component._errno, copy=False))
-                for component in self._active_systems
-            ]
+            self._errno_views = tuple(qd_to_numpy(component._errno, copy=False) for component in self._errno_systems)
 
         self._step_timer.add_phases("physics", "sensors")
 
@@ -412,8 +407,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 system.set_state(state.solvers[type(system).__name__], envs_idx)
         assign_indexed_tensor(self._steps, indices_to_mask(envs_idx), 0)
         self._restart(envs_idx)
-        # The flags restored with the state raise at the next step (see 'ErrnoMixin.restore_errno')
-        self._has_errno_flags = True
         # The appearance the render context holds, such as the variant of DynamicVertices shown, goes back to its start
         self._render_context.reset(envs_idx)
 
@@ -515,8 +508,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
             solver.changelog.restore(state.solvers_is_modified[name])
             if state.solvers_is_input_stale.get(name, False):
                 solver.changelog.mark_stale(StateChange.INPUT)
-        # See 'reset'
-        self._has_errno_flags = True
         # Flush the zero-copy writes of fill_data on Metal.
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
@@ -526,19 +517,21 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
 
         See 'ErrnoMixin.check_errno'.
         """
-        for component in self._active_systems:
+        for component in self._errno_systems:
             component.check_errno(blocking)
 
     def get_error_envs_mask(self) -> torch.Tensor:
         """Return whether each env flagged an error in any solver or the coupler since its last reset."""
-        envs_mask = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
-        for component in self._active_systems:
+        if not self._errno_systems:
+            return torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+        envs_mask = self._errno_systems[0].get_error_envs_mask()
+        for component in self._errno_systems[1:]:
             envs_mask |= component.get_error_envs_mask()
         return envs_mask
 
     def clear_errno(self, envs_idx=None):
         """Clear the errors every solver and the coupler flagged for the given envs, all of them if None."""
-        for component in self._active_systems:
+        for component in self._errno_systems:
             component.clear_errno(envs_idx)
 
     # ------------------------------------------------------------------------------------
@@ -551,9 +544,8 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         # allows it (see 'Solver.check_errno').
         if self._errno_views is None:
             self.check_errno(blocking=False)
-        elif self._has_errno_flags:
+        elif any(view.any() for view in self._errno_views):
             self.check_errno()
-            self._has_errno_flags = False
 
         with self._step_timer.phase("physics"):
             if self._rigid_only and not self._requires_grad:  # "Only Advance!" --Thomas Wade :P
@@ -573,16 +565,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 # A step the graph does not record overwrites the state the last recorded operation returned
                 self._rollout_graph.mark_state_changed()
                 self._step()
-
-        # The flags of the step are merged once, as it is over, which leaves the checks and the mask of the flagged envs
-        # mere reads of them (see 'Solver.update_errno')
-        if self._errno_views is not None:
-            for errno_out, errno_in in self._errno_views:
-                if merge_errno(errno_out, errno_in):
-                    self._has_errno_flags = True
-        else:
-            for component in self._active_systems:
-                component.update_errno()
 
         # The sensors read the state for themselves, outside of the autograd graph of a differentiable rollout
         with self._step_timer.phase("sensors"), torch.no_grad():
@@ -924,7 +906,6 @@ class StepOperation(Operation):
             if grads:
                 envs_finite = torch.stack([grad.isfinite().all(dim=tuple(range(1, grad.ndim))) for grad in grads])
                 solver.flag_errno(BACKWARD_ERROR_CODE.INVALID_GRAD_NAN, ~envs_finite.all(dim=0))
-            solver.update_errno()
             solver.check_errno(
                 blocking=False, context=f"Backward pass of step {self._substep_start // self._sim._substeps}"
             )

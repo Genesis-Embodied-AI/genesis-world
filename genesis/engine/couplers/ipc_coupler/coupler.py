@@ -231,7 +231,6 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
         """Build IPC system"""
         super().build(n_envs)
         self.ipc_coupler_state = IPCCouplerState(sizes=dict(envs=self.n_envs_))
-        self.build_errno(self.n_envs_)
         self.register_errors(self.ipc_coupler_state.errno, {})
         # IPC coupler builds a single IPC scene shared across all envs, so it requires
         # identical geometry topology (links, joints, geoms) across environments.
