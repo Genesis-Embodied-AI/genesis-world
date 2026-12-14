@@ -111,7 +111,8 @@ def build_model(
                 # reference a file; a <mesh> under <default> is a default class setting attributes (e.g.
                 # maxhullvert) and a vertex mesh under <asset> is procedural, both carrying no file to rewrite.
                 for include_elem in include_root.findall(".//asset/mesh[@file]"):
-                    include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
+                    if include_elem.attrib["file"]:
+                        include_elem.attrib["file"] = str(include_path.parent / include_elem.attrib["file"])
                 for child in include_root:
                     mjcf.append(child)
                 mjcf.remove(elem)
@@ -131,14 +132,19 @@ def build_model(
         if compiler is None:
             compiler = ET.SubElement(mjcf, "compiler")
 
-        # Set absolute asset search directory
-        for name in ("assetdir", "meshdir", "texturedir"):
-            compiler.attrib[name] = str(Path(asset_path) / compiler.attrib.get(name, ""))
+        # Set absolute asset search directories (omitted meshdir/texturedir inherit assetdir in MuJoCo)
+        assetdir = str(Path(asset_path) / compiler.attrib.get("assetdir", ""))
+        compiler.attrib["assetdir"] = assetdir
+        for name in ("meshdir", "texturedir"):
+            compiler.attrib[name] = (
+                str(Path(asset_path) / compiler.attrib[name]) if name in compiler.attrib else assetdir
+            )
 
         # MuJoCo records the path of a mesh file as the model states it, relative to the meshdir. Resolving it against
         # the meshdir as MuJoCo does lets each geom record the file it is loaded from (see 'mu.MjcfAsset').
         for elem in mjcf.findall(".//asset/mesh[@file]"):
-            elem.attrib["file"] = os.path.join(compiler.attrib["meshdir"], elem.attrib["file"])
+            if elem.attrib["file"]:
+                elem.attrib["file"] = str(Path(compiler.attrib["meshdir"]) / elem.attrib["file"])
 
         # Set default constraint solver time constant.
         # Note that these default options are ignored when parsing URDF files.

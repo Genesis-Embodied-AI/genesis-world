@@ -741,24 +741,31 @@ def non_uniform_node_scale_glb(asset_tmp_path):
 def two_tori_mjcfs(asset_tmp_path):
     torus = trimesh.creation.torus(major_radius=0.1, minor_radius=0.03)
     mjcfs = []
-    # The first model is a file stating its mesh file relative to its meshdir, the second an XML string stating it as an
-    # absolute path
-    for suffix, mjcf_path in (("a", asset_tmp_path / "two_tori" / "two_tori_a.xml"), ("b", None)):
+    # Models "a" and "b" are files stating their mesh files relative to meshdir and assetdir respectively, and "c" is an
+    # XML string stating an absolute path. Every model also carries an inline vertex mesh with an empty file attribute.
+    cases = (
+        ("a", asset_tmp_path / "two_tori" / "two_tori_a.xml", "meshdir"),
+        ("b", asset_tmp_path / "two_tori" / "two_tori_b.xml", "assetdir"),
+        ("c", None, None),
+    )
+    for suffix, mjcf_path, dir_attr in cases:
         torus_path = asset_tmp_path / f"torus_{suffix}.obj"
         torus.export(torus_path)
         mjcf = ET.Element("mujoco", model=f"two_tori_{suffix}")
-        if mjcf_path is not None:
-            ET.SubElement(mjcf, "compiler", meshdir="..")
+        if dir_attr is not None:
+            ET.SubElement(mjcf, "compiler", **{dir_attr: ".."})
         asset = ET.SubElement(mjcf, "asset")
         for mesh_name in ("torus_a", "torus_b"):
             mesh_file = str(torus_path) if mjcf_path is None else torus_path.name
             ET.SubElement(asset, "mesh", name=mesh_name, file=mesh_file)
+        ET.SubElement(asset, "mesh", name="tet", file="", vertex="0 0 0 0.02 0 0 0 0.02 0 0 0 0.02")
         worldbody = ET.SubElement(mjcf, "worldbody")
         body = ET.SubElement(worldbody, "body", name="body")
         ET.SubElement(body, "freejoint")
         ET.SubElement(body, "geom", name="torus_a", type="mesh", mesh="torus_a")
         ET.SubElement(body, "geom", name="torus_b", type="mesh", mesh="torus_b", pos="0 0 0.1")
         ET.SubElement(body, "geom", name="cap", type="box", size="0.02 0.02 0.02", pos="0 0 0.2", friction="0.5")
+        ET.SubElement(body, "geom", name="tet", type="mesh", mesh="tet", pos="0 0 0.3", friction="0.8")
         if mjcf_path is None:
             mjcfs.append(ET.tostring(mjcf, encoding="unicode"))
         else:
