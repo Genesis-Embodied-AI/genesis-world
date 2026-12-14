@@ -187,7 +187,7 @@ class SpatialRTBatchRendererAdapter:
                         else:
                             geom_rgbs.append((0.75, 0.77, 0.80))
                     if len(geom_rgbs) > 1 and any(
-                        not np.allclose(geom_rgbs[0], other_rgb, atol=gs.EPS) for other_rgb in geom_rgbs[1:]
+                        not np.allclose(geom_rgbs[0], other_rgb, rtol=0.0, atol=gs.EPS) for other_rgb in geom_rgbs[1:]
                     ):
                         gs.raise_exception(
                             "SpatialRTBatchRendererAdapter requires uniform surface colors across environments "
@@ -201,7 +201,7 @@ class SpatialRTBatchRendererAdapter:
                         world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
                         if world_verts.ndim == 3:
                             if world_verts.shape[0] > 1 and not np.allclose(
-                                world_verts, world_verts[:1], atol=gs.EPS
+                                world_verts, world_verts[:1], rtol=0.0, atol=gs.EPS
                             ):
                                 gs.raise_exception(
                                     "SpatialRTBatchRendererAdapter shares one static scene capsule across "
@@ -233,9 +233,9 @@ class SpatialRTBatchRendererAdapter:
             self._tmp_dir = tempfile.TemporaryDirectory()
             auto_cap = pathlib.Path(self._tmp_dir.name) / "genesis_spatialrt_capsule.npz"
             if static_verts_parts:
-                static_verts = np.concatenate(static_verts_parts, axis=0)
-                static_faces = np.concatenate(static_faces_parts, axis=0)
-                static_colors = np.concatenate(static_colors_parts, axis=0)
+                static_verts = np.concatenate(static_verts_parts)
+                static_faces = np.concatenate(static_faces_parts)
+                static_colors = np.concatenate(static_colors_parts)
                 if probe_positions is None:
                     bounds_min = static_verts.min(axis=0)
                     bounds_max = static_verts.max(axis=0)
@@ -314,8 +314,8 @@ class SpatialRTBatchRendererAdapter:
 
         dyn_states = None
         if self._rigid_solver is not None and self._dyn_vgeoms_idx:
-            vgeom_pos = self._rigid_solver.get_vgeoms_pos(self._dyn_vgeoms_idx, relative=False)
-            vgeom_quat = self._rigid_solver.get_vgeoms_quat(self._dyn_vgeoms_idx, relative=False)
+            vgeom_pos = self._rigid_solver.get_vgeoms_pos(self._dyn_vgeoms_idx)
+            vgeom_quat = self._rigid_solver.get_vgeoms_quat(self._dyn_vgeoms_idx)
             if vgeom_pos.ndim == 2:
                 vgeom_pos = vgeom_pos[None]
                 vgeom_quat = vgeom_quat[None]
