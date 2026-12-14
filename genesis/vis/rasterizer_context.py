@@ -44,20 +44,21 @@ class _MaterialFactors(NamedTuple):
     base_color_factor: tuple[float, float, float] = (1.0, 1.0, 1.0)
     transmission_factor: float = 0.0
     ior: float | None = None
-    opacity_mode: str | None = None
+    is_transparent: bool | None = None
 
 
 def _get_material_factors(surface: "gs.surfaces.Surface | None") -> _MaterialFactors:
     # A mesh drawn without a surface (a marker, a debug geometry) takes the factors of the default surface
     if surface is None:
         return _MaterialFactors()
+    opacity_mode = surface.opacity_mode if isinstance(surface, gs.surfaces.DiffuseSurface) else None
     return _MaterialFactors(
         surface.metallic_factor,
         surface.roughness_factor,
         surface.base_color_factor,
         surface.transmission_factor,
         surface.ior,
-        surface.opacity_mode if isinstance(surface, gs.surfaces.DiffuseSurface) else None,
+        None if opacity_mode is None else opacity_mode == "transparent",
     )
 
 
@@ -911,7 +912,7 @@ class RasterizerContext(BuildableMixin):
                 images = torch.cat((images, texture.batched[self._rendered_envs_t]))
             # The arrays hold the images in the format of their map, which the shaders read from the type of the array.
             # An opaque base color texture drops its alpha channel so no alpha scan or blending runs.
-            is_rgba = texture.is_base_color and primitives[0].material.opacity_mode != "opaque"
+            is_rgba = texture.is_base_color and (not primitives or primitives[0].material.is_blended)
             texture_array = pyrender.Texture(
                 source=tensor_to_array(images),
                 source_channels=pyrender.TexChannels.RGBA if is_rgba else pyrender.TexChannels.RGB,

@@ -70,8 +70,11 @@ def test_surface_shortcut_resolution(tmp_path):
     # Polymorphic opacity on DiffuseSurface: float overrides static RGBA alpha, 'opaque' discards alpha even on
     # forced updates, and 'transparent' sets opacity_mode while leaving DynamicTexture.opacity_texture unset.
     rgba = np.full((2, 2, 4), (200, 100, 50, 128), dtype=np.uint8)
+    forced_float = gs.surfaces.Default(opacity=0.4, diffuse_texture=ImageTexture(image_array=rgba.copy()))
+    assert_allclose(forced_float.opacity_texture.color, (0.4,), tol=gs.EPS)
     opaque = gs.surfaces.Metal(opacity="opaque", diffuse_texture=ImageTexture(image_array=rgba.copy()))
     assert opaque.opacity_mode == "opaque"
+    assert_equal(opaque.get_rgba().image_array[..., 3], 255)
     opaque.update_texture(opacity_texture=ColorTexture(color=(0.2,)), force=True)
     assert_allclose(opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
 

@@ -49,8 +49,9 @@ class Material:
     ior : float, optional
         The index of refraction, which sets the share of the light that a transmissive material reflects. Defaults to
         1.5.
-    opacity_mode : str, optional
-        Forced opacity mode ('opaque' or 'transparent'), or None to infer transparency from alpha. Defaults to None.
+    is_transparent : bool, optional
+        Whether the material is forced onto the transparent (True) or opaque (False) render path, or None to infer
+        transparency from alpha. Defaults to None.
     """
 
     def __init__(
@@ -68,7 +69,7 @@ class Material:
         metallic_roughness_texture=None,
         transmission_factor=0.0,
         ior=1.5,
-        opacity_mode=None,
+        is_transparent=None,
     ):
         self.normal_texture = normal_texture
         self.occlusion_texture = occlusion_texture
@@ -83,7 +84,7 @@ class Material:
         self.metallic_roughness_texture = metallic_roughness_texture
         self.transmission_factor = transmission_factor
         self.ior = ior
-        self.opacity_mode = opacity_mode
+        self.is_transparent = is_transparent
 
     @property
     def normal_texture(self):
@@ -156,17 +157,23 @@ class Material:
     @property
     def is_transparent(self):
         """bool : Whether the material shows part of what lies behind it."""
-        if self.opacity_mode == "opaque":
-            return False
-        # The background shows through a transmissive or forced-transparent material, so it is drawn after the opaque
-        # geometry, and its shadow is that of a translucent color (see mesh_depth.frag)
-        if self.opacity_mode == "transparent" or self.is_transmissive:
+        if self._is_transparent is not None:
+            return self._is_transparent
+        # The background shows through a transmissive material, so it is drawn after the opaque geometry, and its
+        # shadow is that of a translucent color (see mesh_depth.frag)
+        if self.is_transmissive:
             return True
         if not self.is_blended:
             return False
         return self.base_color_factor[3] < 1.0 or (
             self.base_color_texture is not None and self.base_color_texture.is_transparent
         )
+
+    @is_transparent.setter
+    def is_transparent(self, value):
+        self._is_transparent = value
+        if value is not None:
+            self.is_blended = value
 
     @property
     def slots_texture(self):
