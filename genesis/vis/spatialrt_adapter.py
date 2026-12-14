@@ -138,7 +138,10 @@ class SpatialRTBatchRendererAdapter:
                             "and rejects 'gs.surfaces.DynamicVertices'."
                         )
 
-                    if vgeom.surface.transmission_factor > gs.EPS:
+                    if (
+                        vgeom.surface.opacity_mode is gs.OPACITY_MODE.TRANSPARENT
+                        or vgeom.surface.transmission_factor > gs.EPS
+                    ):
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
                     opacity_spec = (
                         vgeom.surface.opacity_texture
@@ -472,3 +475,5 @@ class SpatialRTBatchRendererAdapter:
         if self._tmp_dir is not None:
             self._tmp_dir.cleanup()
             self._tmp_dir = None
+            
+
