@@ -285,13 +285,14 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # The status a substep starts from when nothing was recorded since the last commit (see 'substep')
         self._committed_substep_status = 0
 
-        if is_mujoco_compatible and collider_options.contact_pruning_tolerance is not None:
+        contact_pruning_tolerance = collider_options.contact_pruning_tolerance
+        if is_mujoco_compatible and contact_pruning_tolerance is not None:
             if "contact_pruning_tolerance" in collider_options.model_fields_set:
                 gs.raise_exception(
                     "'contact_pruning_tolerance' is not supported when 'enable_mujoco_compatibility' is True"
                 )
             # User did not explicitly request pruning, silently disable to guarantee mujoco compatibility
-            collider_options.contact_pruning_tolerance = None
+            contact_pruning_tolerance = None
 
         # Resolve the hibernation velocity tolerance. MuJoCo compatibility uses MuJoCo's own default (1e-4); otherwise
         # use a coarser floor that a link reliably settles below across float precisions and dense contact piles, where
@@ -302,10 +303,11 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             self._hibernation_thresh_vel = options.hibernation_thresh_vel
 
         # The options the rigid system supports in a differentiable scene, which the scene options decide
-        if collider_options.use_gjk_collision is None:
-            collider_options.use_gjk_collision = self._requires_grad
+        use_gjk_collision = (
+            self._requires_grad if collider_options.use_gjk_collision is None else collider_options.use_gjk_collision
+        )
         if self._requires_grad:
-            if not collider_options.use_gjk_collision:
+            if not use_gjk_collision:
                 gs.raise_exception("'use_gjk_collision' cannot be False when 'requires_grad' is True.")
             if collider_options.box_box_detection:
                 gs.raise_exception("Box-box contact detection is not supported yet when 'requires_grad' is True.")
@@ -328,11 +330,12 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
             and constraint_solver_options.friction_cone == gs.friction_cone.elliptic
             and constraint_solver_options.solver_type == gs.constraint_solver.Newton
         )
-        if constraint_solver_options.contact_resolution is None:
-            constraint_solver_options.contact_resolution = (
+        contact_resolution = constraint_solver_options.contact_resolution
+        if contact_resolution is None:
+            contact_resolution = (
                 gs.contact_resolution.signorini if is_signorini_supported else gs.contact_resolution.convex
             )
-        elif constraint_solver_options.contact_resolution == gs.contact_resolution.signorini and is_mujoco_compatible:
+        elif contact_resolution == gs.contact_resolution.signorini and is_mujoco_compatible:
             gs.raise_exception(
                 "'contact_resolution' cannot be 'gs.contact_resolution.signorini' when 'enable_mujoco_compatibility' "
                 "is True."
@@ -343,20 +346,22 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # rows are stiffened independently, so it resolves to a high ratio - except under MuJoCo compatibility, where
         # behavioral parity with MuJoCo (whose own default is 1) takes priority. The pyramidal cone mixes the normal
         # direction into every row, so it always keeps the neutral default of 1.
-        if constraint_solver_options.impratio is None:
+        impratio = constraint_solver_options.impratio
+        if impratio is None:
             if constraint_solver_options.friction_cone == gs.friction_cone.elliptic and not is_mujoco_compatible:
-                constraint_solver_options.impratio = 100.0
+                impratio = 100.0
             else:
-                constraint_solver_options.impratio = 1.0
+                impratio = 1.0
 
         # Resolve precision-dependent tolerance default. The convergence thresholds reference the scene's free-motion
         # cost (see func_exit_decision in linesearch.py), which stands an order of magnitude above the bare inertia
         # for a metre-scale scene under standard gravity, so the ratio drops by as much to leave the thresholds where
         # they stood. Reproducing the reference behaviour compares against the inertia and keeps its value.
-        if constraint_solver_options.tolerance is None:
-            constraint_solver_options.tolerance = 1e-5 if gs.qd_float == qd.f32 else 1e-8
+        tolerance = constraint_solver_options.tolerance
+        if tolerance is None:
+            tolerance = 1e-5 if gs.qd_float == qd.f32 else 1e-8
             if not is_mujoco_compatible:
-                constraint_solver_options.tolerance *= 0.1
+                tolerance *= 0.1
 
         # The contact patch (polygon clipping over the touching faces) skips perturbation whenever it ran (see
         # has_manifold in GJKState). It defaults on under MuJoCo compatibility with GJK because the reference engine
@@ -364,12 +369,30 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # pipeline, which the MPR compatibility pipeline mirrors. It defaults off otherwise, as the perturbation-based
         # detection is more reliable on marginal manifolds. The rigid options refuse it without multi-contact (see
         # 'RigidOptions'), and its requirement of GJK is checked here, once 'use_gjk_collision' is resolved.
-        if gjk_options.enable_contact_patch is None:
-            gjk_options.enable_contact_patch = (
-                is_mujoco_compatible and collider_options.use_gjk_collision and collider_options.enable_multi_contact
-            )
-        elif gjk_options.enable_contact_patch and not collider_options.use_gjk_collision:
+        enable_contact_patch = gjk_options.enable_contact_patch
+        if enable_contact_patch is None:
+            enable_contact_patch = is_mujoco_compatible and use_gjk_collision and collider_options.enable_multi_contact
+        elif enable_contact_patch and not use_gjk_collision:
             gs.raise_exception("'enable_contact_patch' requires 'use_gjk_collision'.")
+
+        self._options = options.model_copy(
+            update=dict(
+                collider=collider_options.model_copy(
+                    update=dict(
+                        contact_pruning_tolerance=contact_pruning_tolerance,
+                        use_gjk_collision=use_gjk_collision,
+                    )
+                ),
+                gjk=gjk_options.model_copy(update=dict(enable_contact_patch=enable_contact_patch)),
+                constraint_solver=constraint_solver_options.model_copy(
+                    update=dict(
+                        contact_resolution=contact_resolution,
+                        impratio=impratio,
+                        tolerance=tolerance,
+                    )
+                ),
+            )
+        )
 
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._geoms: list[RigidGeom] = gs.List()
@@ -1072,8 +1095,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         )
 
         if self.rigid_config.requires_grad:
-            if self.rigid_config.use_hibernation:
-                gs.raise_exception("Hibernation is not supported yet when requires_grad is True")
             from genesis.engine.couplers import IPCCoupler, SAPCoupler
 
             if isinstance(self.sim.coupler, (SAPCoupler, IPCCoupler)):

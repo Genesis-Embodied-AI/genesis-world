@@ -64,26 +64,30 @@ class SceneOptions(Options):
         # The deprecated visualization options stand for those of the solvers, an explicit conflicting value raising
         vis = self.vis
         conflicts = []
-        for solver_options, updates in (
-            (self.kinematic, dict(link_frames=vis.show_link_frame, link_frame_size=vis.link_frame_size)),
+        for solver_name, updates in (
+            ("kinematic", dict(link_frames=vis.show_link_frame, link_frame_size=vis.link_frame_size)),
             (
-                self.rigid,
+                "rigid",
                 dict(
                     link_frames=vis.show_link_frame,
                     link_frame_size=vis.link_frame_size,
                     contact_force_scale=vis.contact_force_scale,
                 ),
             ),
-            (self.mpm, dict(boundary=vis.visualize_mpm_boundary, n_support_neighbors=vis.n_support_neighbors)),
-            (self.sph, dict(boundary=vis.visualize_sph_boundary)),
-            (self.pbd, dict(boundary=vis.visualize_pbd_boundary, n_support_neighbors=vis.n_support_neighbors)),
+            ("mpm", dict(boundary=vis.visualize_mpm_boundary, n_support_neighbors=vis.n_support_neighbors)),
+            ("sph", dict(boundary=vis.visualize_sph_boundary)),
+            ("pbd", dict(boundary=vis.visualize_pbd_boundary, n_support_neighbors=vis.n_support_neighbors)),
         ):
+            solver_options = self.__dict__[solver_name]
             updates = {name: value for name, value in updates.items() if value is not None}
             values_set = solver_options.vis.model_dump(include=updates.keys() & solver_options.vis.model_fields_set)
             for name, value in values_set.items():
                 if not np.isclose(value, updates[name], rtol=0.0, atol=gs.EPS):
                     conflicts.append(f"'{type(solver_options.vis).__name__}.{name}'")
-            solver_options.vis = solver_options.vis.model_copy(update=updates)
+            if updates:
+                self.__dict__[solver_name] = solver_options.model_copy(
+                    update={"vis": solver_options.vis.model_copy(update=updates)}
+                )
         if conflicts:
             gs.raise_exception(
                 f"Conflicting values set for {', '.join(conflicts)} and their deprecated counterpart of VisOptions. "
