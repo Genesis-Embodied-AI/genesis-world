@@ -479,9 +479,17 @@ def test_mujoco_compatibility_rigid_only(show_viewer, tol):
     GRAVITY = -9.81
     N_STEPS = 10
 
-    # The mode reproduces rigid dynamics alone, so it refuses any other physics in the scene
+    # The mode reproduces rigid dynamics alone, so it refuses gradients, non-legacy couplers, and other physics solvers
+    with pytest.raises(gs.GenesisException, match="requires_grad"):
+        gs.options.SimOptions(enable_mujoco_compatibility=True, requires_grad=True)
+    with pytest.raises(gs.GenesisException, match="rigid and kinematic entities alone"):
+        gs.Scene(
+            sim_options=gs.options.SimOptions(enable_mujoco_compatibility=True),
+            coupler_options=gs.options.SAPCouplerOptions(),
+        )
+
     scene_with_mpm = gs.Scene(sim_options=gs.options.SimOptions(enable_mujoco_compatibility=True))
-    scene_with_mpm.add_entity(morph=gs.morphs.Box(size=(0.1, 0.1, 0.1)))
+    scene_with_mpm.add_entity(gs.morphs.Box(size=(0.1, 0.1, 0.1)))
     scene_with_mpm.add_entity(
         morph=gs.morphs.Sphere(pos=(0.0, 0.0, 0.5), radius=0.1), material=gs.materials.MPM.Elastic()
     )
@@ -495,9 +503,6 @@ def test_mujoco_compatibility_rigid_only(show_viewer, tol):
             gravity=(0.0, 0.0, GRAVITY),
             enable_mujoco_compatibility=True,
         ),
-        vis_options=gs.options.VisOptions(
-            debug=True,
-        ),
         viewer_options=gs.options.ViewerOptions(
             camera_pos=(0.25, -2.0, 1.0),
             camera_lookat=(0.25, 0.0, 1.0),
@@ -505,7 +510,7 @@ def test_mujoco_compatibility_rigid_only(show_viewer, tol):
         show_viewer=show_viewer,
     )
     box = scene.add_entity(
-        morph=gs.morphs.Box(
+        gs.morphs.Box(
             pos=(0.0, 0.0, 1.0),
             size=(0.1, 0.1, 0.1),
         ),

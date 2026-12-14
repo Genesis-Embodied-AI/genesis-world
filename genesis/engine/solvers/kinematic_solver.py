@@ -193,11 +193,11 @@ class KinematicSolver(Solver):
         # See 'is_differentiable' above
         self._requires_grad = False
         self._has_heterogeneous_entities = False
-        # Whether the info of the links, joints and dofs is stored per environment, resolved at build from the options
-        # and the entities
-        self._is_links_info_batched: bool | None = None
-        self._is_joints_info_batched: bool | None = None
-        self._is_dofs_info_batched: bool | None = None
+        # Whether the info of the links, joints and dofs is stored per environment, updated at build for heterogeneous
+        # entities
+        self._is_links_info_batched = options.batch_links_info
+        self._is_joints_info_batched = options.batch_joints_info
+        self._is_dofs_info_batched = options.batch_dofs_info
 
         # The structure of the entities added so far, which 'add_entity' and 'attach' keep up to date
         self._links: list[KinematicLink] = gs.List()

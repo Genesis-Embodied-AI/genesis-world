@@ -163,6 +163,11 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 f"Coupler options {options.coupler} not supported. Please use SAPCouplerOptions, "
                 "LegacyCouplerOptions, or IPCCouplerOptions."
             )
+        if options.sim.enable_mujoco_compatibility and isinstance(self._coupler, (SAPCoupler, IPCCoupler)):
+            gs.raise_exception(
+                f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "
+                f"{[type(self._coupler).__name__]}."
+            )
 
         # entities
         self._entities: list["Entity"] = gs.List()
@@ -252,8 +257,6 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
                 for solver in self._solvers
                 if solver.is_active and not isinstance(solver, KinematicSolver)
             ]
-            if isinstance(self._coupler, (SAPCoupler, IPCCoupler)):
-                unsupported_names.append(type(self._coupler).__name__)
             if unsupported_names:
                 gs.raise_exception(
                     f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "

@@ -8,35 +8,12 @@ from genesis.repr_base import RBC, brief
 from genesis.styles import colors, formats
 
 
-class OptionsField(NamedTuple):
-    """A field of an options class, named at class level (see 'Bind')."""
-
+class _BindingTarget(NamedTuple):
     options_cls: type["Options"]
-    """The options class declaring the field."""
-    name: str
-    """The name of the field."""
+    name: str | None
 
 
-class OptionsMetaclass(type(BaseModel)):
-    # The number of options classes under construction. Pydantic probes the attributes of the bases of a class it
-    # builds, and takes one named after a field it redeclares for a shadowed class attribute.
-    n_classes_building: ClassVar[int] = 0
-
-    def __new__(mcs, *args, **kwargs):
-        OptionsMetaclass.n_classes_building += 1
-        try:
-            return super().__new__(mcs, *args, **kwargs)
-        finally:
-            OptionsMetaclass.n_classes_building -= 1
-
-    def __getattr__(cls, name: str) -> Any:
-        # A field of an options class reads at class level as a reference to it, the target of a 'Bind'
-        if not OptionsMetaclass.n_classes_building and name in cls.__dict__.get("__pydantic_fields__", ()):
-            return OptionsField(cls, name)
-        return super().__getattr__(name)
-
-
-def Bind(target: OptionsField) -> Any:
+def Bind(options_cls: type["Options"], name: str | None = None) -> Any:
     """Declare an options field as an alias of a field of the options another field of its class holds.
 
     The value given to the alias goes to the field it binds as the options are created, and reading the alias returns
@@ -44,15 +21,17 @@ def Bind(target: OptionsField) -> Any:
 
     Parameters
     ----------
-    target : OptionsField
-        The field the alias binds, named at class level, e.g. ``ColliderOptions.max_contacts``.
+    options_cls : type[Options]
+        The options class holding the target field, e.g. ``ColliderOptions``.
+    name : str or None, optional
+        The name of the field on ``options_cls``, defaulting to the name of the alias itself. Defaults to None.
     """
     field_info = FieldInfo(default=None, exclude=True, repr=False, frozen=True, validate_default=False)
-    field_info.metadata.append(target)
+    field_info.metadata.append(_BindingTarget(options_cls, name))
     return field_info
 
 
-class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
+class Options(RBC, BaseModel):
     """
     This is the base class for all `gs.options.*` classes. An `Options` object is a group of parameters for setting a
     specific component in the scene.
@@ -79,19 +58,27 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
         bindings = {}
         for name, field_info in cls.model_fields.items():
             for target in field_info.metadata:
-                if isinstance(target, OptionsField):
+                if isinstance(target, _BindingTarget):
+                    target_name = name if target.name is None else target.name
+                    assert target_name in target.options_cls.model_fields, (
+                        f"'{target.options_cls.__name__}' has no field '{target_name}'."
+                    )
                     (holder_name,) = (
                         holder_name
                         for holder_name, holder_info in cls.model_fields.items()
                         if holder_info.annotation is target.options_cls
                     )
-                    bindings[name] = (holder_name, target.name)
+                    bindings[name] = (holder_name, target_name)
         cls._bindings = bindings
 
     def __init__(self, /, *members: "Options", **data: Any) -> None:
         # An options object given positionally goes to the one field holding its class
         for member in members:
-            holders_name = [name for name, info in type(self).model_fields.items() if info.annotation is type(member)]
+            holders_name = [
+                name
+                for name, info in type(self).model_fields.items()
+                if isinstance(info.annotation, type) and isinstance(member, info.annotation)
+            ]
             if not holders_name:
                 gs.raise_exception(f"{RBC.__repr_name__(self)} holds no '{type(member).__name__}'.")
             (holder_name,) = holders_name
@@ -110,6 +97,7 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
         # The value of each alias goes to the options holding the field it binds, which are rebuilt with it
         if not cls._bindings or not isinstance(data, dict):
             return data
+        data = dict(data)
         holders_values: dict[str, dict[str, Any]] = {}
         for name, (holder_name, target_name) in cls._bindings.items():
             if name in data:
@@ -117,10 +105,11 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
         for holder_name, values in holders_values.items():
             # The holder takes options or the dict of their fields, any other value being left for validation to refuse
             holder = data.get(holder_name, {})
+            holder_cls = cls.model_fields[holder_name].annotation
             if isinstance(holder, Options):
+                holder_cls = type(holder)
                 holder = {name: value for name, value in dict(holder).items() if name in holder.model_fields_set}
             if isinstance(holder, dict):
-                holder_cls = cls.model_fields[holder_name].annotation
                 names_both = sorted(holder.keys() & values.keys())
                 if names_both:
                     gs.raise_exception(
@@ -128,6 +117,19 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
                     )
                 data[holder_name] = holder_cls(**holder, **values)
         return data
+
+    def model_copy(self, *, update: dict[str, Any] | None = None, deep: bool = False) -> Self:
+        # Route updates naming a bound alias into the holder options so alias and holder never diverge
+        if update and self._bindings:
+            update = dict(update)
+            holders_updates: dict[str, dict[str, Any]] = {}
+            for name, (holder_name, target_name) in self._bindings.items():
+                if name in update:
+                    holders_updates.setdefault(holder_name, {})[target_name] = update.pop(name)
+            for holder_name, values in holders_updates.items():
+                holder = update.get(holder_name, self.__dict__[holder_name])
+                update[holder_name] = holder.model_copy(update=values, deep=deep)
+        return super().model_copy(update=update, deep=deep)
 
     def model_post_init(self, context: Any) -> None:
         # An alias holds no value: reading it returns the field it binds (see '__getattr__')
@@ -177,10 +179,8 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
                 continue
             if err_type == "extra_forbidden":
                 trace = f"Unrecognized attribute '{attr}'."
-            elif err_type == "frozen_field":
+            elif err_type in ("frozen_field", "frozen_instance"):
                 trace = f"Attribute '{attr}' is frozen."
-            elif err_type == "frozen_instance":
-                trace = f"{msg[0].lower()}{msg[1:]}."
             elif err_type == "missing" and attr in err_too_short_lengths:
                 filtered_attrs.add(attr)
                 trace = (
@@ -230,9 +230,6 @@ class Options(RBC, BaseModel, metaclass=OptionsMetaclass):
             if value is None and field not in self.model_fields_set:
                 del self_dump[field]
         merged = {**self_dump, **other_dump} if override else {**other_dump, **self_dump}
-        # The options held in fields are copied too, so that resolving one of their defaults in place leaves the
-        # options of the caller untouched
-        merged = {name: value.model_copy() if isinstance(value, Options) else value for name, value in merged.items()}
         # Constructing the copy would mark every merged field as set, including the ones filled in from 'other',
         # while 'model_fields_set' tells a value the user gave from a default. 'model_construct' takes that set
         # explicitly and still runs 'model_post_init'. It performs no validation, which the merged values have no need

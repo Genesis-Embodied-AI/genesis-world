@@ -240,7 +240,8 @@ class IPCCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, RBC)
             if solver.is_links_info_batched or solver.is_dofs_info_batched or solver.is_joints_info_batched:
                 gs.raise_exception(
                     "IPC coupler does not support batched rigid info (batch_links_info, batch_dofs_info, "
-                    "batch_joints_info). Please disable these options when using IPC coupling."
+                    "batch_joints_info) or heterogeneous rigid entities. Please disable these options when using IPC "
+                    "coupling."
                 )
 
         # The IPC world is built with one gravity, the scene's, and applies it to every body it couples, whether the
