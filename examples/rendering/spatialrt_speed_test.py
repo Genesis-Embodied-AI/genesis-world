@@ -25,6 +25,7 @@ def main():
     gs.init(backend=gs.gpu)
 
     scene = gs.Scene(
+        renderer=gs.renderers.SpatialRT(),
         show_viewer=False,
     )
     scene.add_entity(
