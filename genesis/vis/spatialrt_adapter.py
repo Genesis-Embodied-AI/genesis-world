@@ -1,7 +1,7 @@
+from collections.abc import Sequence
 import importlib
 import pathlib
 import tempfile
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -116,6 +116,23 @@ class SpatialRTBatchRendererAdapter:
                             "and rejects 'gs.surfaces.DynamicVertices'."
                         )
 
+                    if vgeom.surface.transmission_factor > gs.EPS:
+                        gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+                    raw_tex_spec = vgeom.surface.texture
+                    raw_textures = (
+                        raw_tex_spec.textures
+                        if isinstance(raw_tex_spec, gs.textures.BatchTexture)
+                        else (raw_tex_spec,)
+                    )
+                    for raw_tex in raw_textures:
+                        if isinstance(raw_tex, gs.textures.ImageTexture) and raw_tex.channel == 2:
+                            raw_tint = np.atleast_1d(raw_tex.image_color)
+                            has_la_alpha = (
+                                raw_tex.image_array is not None and int(raw_tex.image_array[..., 1].min()) < 255
+                            ) or (raw_tint.size >= 2 and float(raw_tint[1]) < 1.0 - gs.EPS)
+                            if has_la_alpha:
+                                gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
+
                     rgba_spec = vgeom.surface.get_rgba(batch=True)
                     if isinstance(rgba_spec, gs.textures.DynamicTexture):
                         gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
@@ -123,7 +140,8 @@ class SpatialRTBatchRendererAdapter:
                         rgba_spec.textures if isinstance(rgba_spec, gs.textures.BatchTexture) else (rgba_spec,)
                     )
                     geom_rgbs: list[tuple[float, float, float]] = []
-                    for geom_texture in geom_textures:
+                    for tex_idx, geom_texture in enumerate(geom_textures):
+                        raw_cand = raw_textures[tex_idx % len(raw_textures)] if raw_textures else None
                         if isinstance(geom_texture, gs.textures.DynamicTexture):
                             gs.raise_exception("SpatialRTBatchRendererAdapter rejects 'gs.textures.DynamicTexture'.")
                         if isinstance(geom_texture, gs.textures.ImageTexture):
@@ -138,8 +156,14 @@ class SpatialRTBatchRendererAdapter:
                             has_tint_alpha = tint_1d.size in (2, 4) and float(tint_1d[-1]) < 1.0 - gs.EPS
                             if has_tex_alpha or has_tint_alpha:
                                 gs.raise_exception("SpatialRTBatchRendererAdapter requires opaque surfaces.")
-                            base_rgb = np.broadcast_to(mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3], (3,))
-                            tint_rgb = np.broadcast_to(tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3], (3,))
+                            if isinstance(raw_cand, gs.textures.ImageTexture) and raw_cand.channel == 2:
+                                raw_m = np.atleast_1d(raw_cand.mean_color)
+                                raw_t = np.atleast_1d(raw_cand.image_color)
+                                base_rgb = np.broadcast_to(raw_m[:1], (3,))
+                                tint_rgb = np.broadcast_to(raw_t[:1], (3,))
+                            else:
+                                base_rgb = np.broadcast_to(mean_1d[:1] if mean_1d.size < 3 else mean_1d[:3], (3,))
+                                tint_rgb = np.broadcast_to(tint_1d[:1] if tint_1d.size < 3 else tint_1d[:3], (3,))
                             shaded = base_rgb * tint_rgb
                             geom_rgbs.append((float(shaded[0]), float(shaded[1]), float(shaded[2])))
                         elif isinstance(geom_texture, gs.textures.ColorTexture) and geom_texture.color is not None:
