@@ -130,6 +130,7 @@ def holds_ball(verts: np.ndarray, faces: np.ndarray, diameter: float, *, max_cel
     query_radius_squared = radius * radius * Fraction(2) ** (-2 * query_exponent)
     query_tris = query_vertices[faces]
     query_bvh = build_bvh(query_tris.min(axis=1), query_tris.max(axis=1))
+    del query_tris
     pending = [SearchCell(-np.inf, 0, lower, upper)]
     serial = tested = 0
     checked_faces = set()

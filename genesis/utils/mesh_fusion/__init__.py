@@ -30,7 +30,8 @@ def fuse_meshes(
     Returns
     -------
     tuple[np.ndarray, np.ndarray] | None
-        Manifold fused ``(verts, faces)`` arrays, or ``None`` if cleanup fails to produce a manifold surface.
+        Manifold fused ``(verts, faces)`` arrays, or ``None`` if gap filling exceeds its cell cap or cleanup fails to
+        produce a manifold surface.
 
     Notes
     -----

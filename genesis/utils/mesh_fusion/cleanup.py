@@ -386,8 +386,10 @@ def local_repair_by_moves(
             remesh_verts, remesh_faces, inter_pairs, birth = _exact_remesh_self_intersections(v_patch, f_patch)
             if len(inter_pairs) == 0:
                 # Moving the sliver vertices did not intersect any opposing wall: collapse/flip stuck needles within
-                # half the surface accuracy tolerance so acute-corner needles do not stall repair.
-                v_cand, f_cand = remove_needles(verts, faces, config.needle_rel * resolution, 0.5 * resolution)
+                # the fallback displacement budget so acute-corner needles do not stall repair.
+                v_cand, f_cand = remove_needles(
+                    verts, faces, config.needle_rel * resolution, config.fallback_move_rel * resolution
+                )
                 v_cand, f_cand = split_pinches(v_cand, f_cand, config.weld_rel * resolution)
                 return RepairResult(v_cand, f_cand, None, None)
             active_in_patch = active[patch_mask]

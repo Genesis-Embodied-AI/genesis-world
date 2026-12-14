@@ -30,6 +30,9 @@ class FusionConfig:
     move_rel: float = 0.05
     """Surface displacement budget during needle collapse, staying well inside the 1*r accuracy bound."""
 
+    fallback_move_rel: float = 0.5
+    """Larger needle-collapse displacement budget used when local sliver repair stalls with no wall intersection."""
+
     notch_rel: float = 20.0
     """Maximum notch span between adjacent sweep walls bridged to close narrow re-entrant creases."""
 
@@ -89,6 +92,7 @@ class FusionConfig:
             ("top_rel", self.top_rel),
             ("needle_rel", self.needle_rel),
             ("move_rel", self.move_rel),
+            ("fallback_move_rel", self.fallback_move_rel),
             ("notch_rel", self.notch_rel),
             ("weld_rel", self.weld_rel),
             ("sagitta_rel", self.sagitta_rel),
