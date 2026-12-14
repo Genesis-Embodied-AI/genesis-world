@@ -61,6 +61,18 @@ def test_surface_shortcut_resolution(tmp_path):
         ),
     )
     assert_allclose(hdr_black.get_rgba().color, (1.0, 0.5, 0.0, 1.0), tol=gs.EPS)
+    gray_alpha = gs.surfaces.BSDF(
+        diffuse_texture=ColorTexture(
+            color=(0.5, 1.0),
+        ),
+    )
+    assert_allclose(gray_alpha.get_rgba().color, (0.5, 0.5, 0.5, 1.0), tol=gs.EPS)
+    gray_clear = gs.surfaces.BSDF(
+        diffuse_texture=ColorTexture(
+            color=(0.5, 0.0),
+        ),
+    )
+    assert_allclose(gray_clear.get_rgba().color, (0.5, 0.5, 0.5, 0.0), tol=gs.EPS)
 
     # Explicit default_roughness wins over the roughness shortcut.
     override = gs.surfaces.Rough(roughness=0.7, default_roughness=0.5)
