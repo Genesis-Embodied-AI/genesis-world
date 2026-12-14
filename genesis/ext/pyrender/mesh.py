@@ -106,6 +106,7 @@ class Mesh:
         base_color_factor=(1.0, 1.0, 1.0),
         transmission_factor=0.0,
         ior=1.5,
+        opacity_mode=None,
     ):
         """Create a mesh drawing a triangle mesh of trimesh.
 
@@ -144,6 +145,8 @@ class Mesh:
             The share of the light that the material made from the mesh lets through. Defaults to 0.0.
         ior : float, optional
             The index of refraction of the material made from the mesh, 1.5 if None. Defaults to 1.5.
+        opacity_mode : str, optional
+            Forced opacity mode ('opaque' or 'transparent'), or None to infer from alpha. Defaults to None.
 
         Returns
         -------
@@ -176,9 +179,15 @@ class Mesh:
                     roughness_factor=roughness_factor,
                 )
             primitive_material.base_color_factor = primitive_material.base_color_factor * (*base_color_factor, 1.0)
-            # The materials of trimesh hold no transmission, so every material made here takes the given one
+            # The materials of trimesh hold no transmission or opacity mode, so every material made here takes the given
+            # ones
             primitive_material.transmission_factor = transmission_factor
             primitive_material.ior = 1.5 if ior is None else ior
+            primitive_material.opacity_mode = opacity_mode
+            if opacity_mode == "opaque":
+                primitive_material.is_blended = False
+            elif opacity_mode == "transparent":
+                primitive_material.is_blended = True
 
         primitive = Primitive(
             positions=positions,

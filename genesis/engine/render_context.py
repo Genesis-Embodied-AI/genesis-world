@@ -19,6 +19,7 @@ import genesis as gs
 import genesis.utils.mesh as mu
 from genesis.constants import TEXTURE_MAP_TYPE
 from genesis.engine.state_change import ChangeLog, StateChange, Subscriber, TrackableMixin, Tracker
+from genesis.options.surfaces import DiffuseSurface
 from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
 from genesis.typing import PositiveVec2FType, UnitIntervalVec4Type, UnitVec3FType, Vec3FType
 from genesis.utils.misc import (
@@ -860,6 +861,8 @@ class _TextureRecord(NamedTuple):
     # The image each variant declared shows, then the image of the texture of the asset
     images_idx: np.ndarray
     entity: "Entity"
+    # Precomputed (height, width, 1) alpha override when the surface sets 'opacity' or 'opacity_texture'
+    opacity_alpha: torch.Tensor | None = None
 
 
 class DynamicTextures:
@@ -913,12 +916,18 @@ class DynamicTextures:
                         "this asset gives none. Declare the image of the variant instead."
                     )
                 # The images are those of the variants declared other than None, then the texture the asset gives the
-                # map, which every variant left to None shows.
+                # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
+                # overrides the alpha of every variant and batched write, as for a static RGBA texture.
+                surface_opacity = (
+                    vmesh.surface.opacity_texture
+                    if is_base_color and isinstance(vmesh.surface, DiffuseSurface)
+                    else None
+                )
                 images_idx = np.cumsum(~is_asset) - 1
                 images_idx[is_asset] = np.count_nonzero(~is_asset)
-                sources = [(variant, None) for variant in variants if variant is not None]
+                sources = [(variant, surface_opacity) for variant in variants if variant is not None]
                 if asset_texture is not None:
-                    sources.append((asset_texture, asset_opacity))
+                    sources.append((asset_texture, asset_opacity if surface_opacity is None else surface_opacity))
                 images_rgba = [
                     mu.texture_to_rgba(
                         source, options.resolution, map_type, as_base_color=is_base_color, opacity=opacity
@@ -927,14 +936,19 @@ class DynamicTextures:
                 ]
                 images = torch.as_tensor(np.stack(images_rgba), device=gs.device)
                 batched = None
+                opacity_alpha = None
                 if options.is_batched:
                     batched = torch.zeros((max(n_envs, 1), *images.shape[1:]), dtype=images.dtype, device=gs.device)
+                    if surface_opacity is not None:
+                        opacity_alpha = images[0, ..., 3:4]
                 variants_idx = torch.full((max(n_envs, 1),), images_idx[0], dtype=gs.tc_int, device=gs.device)
                 texture = TextureVariants(
                     map_type, images, batched, variants_idx, is_base_color, ChangeLog(max(n_envs, 1))
                 )
                 asset_image_idx = len(images) - 1 if asset_texture is not None else NO_ASSET_IMAGE_IDX
-                self._textures_record[texture] = _TextureRecord(options, np.append(images_idx, asset_image_idx), entity)
+                self._textures_record[texture] = _TextureRecord(
+                    options, np.append(images_idx, asset_image_idx), entity, opacity_alpha
+                )
                 textures.append(texture)
             if textures:
                 self._vmeshes_textures[vmesh] = tuple(textures)
@@ -1035,7 +1049,9 @@ class DynamicTextures:
                     image = image.mul(255.0).clamp_(0.0, 255.0).round_()
                 else:
                     image = image.clamp(0, 255)
-            if n_channels == 3:
+            if record.opacity_alpha is not None:
+                image = torch.cat((image[..., :3], record.opacity_alpha.expand(*image.shape[:-1], 1)), dim=-1)
+            elif n_channels == 3:
                 image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
             assign_indexed_tensor(texture_variants.batched, mask, image)
             assign_indexed_tensor(texture_variants.variants_idx, mask, -1)

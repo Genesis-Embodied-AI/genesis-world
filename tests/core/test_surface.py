@@ -5,8 +5,9 @@ from pydantic import BaseModel
 
 import genesis as gs
 import genesis.utils.mesh as mu
-from genesis.options.surfaces import Surface
-from genesis.options.textures import ColorTexture
+from genesis.engine.mesh import Mesh
+from genesis.options.surfaces import DiffuseSurface, Surface
+from genesis.options.textures import ColorTexture, DynamicTexture, ImageTexture
 
 from ..utils.assertions import assert_allclose, assert_equal
 
@@ -121,3 +122,175 @@ def test_flat_base_with_image_emissive_uv():
 
     without_uvs = mu.surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=3)
     assert isinstance(without_uvs, trimesh.visual.ColorVisuals)
+
+
+@pytest.mark.required
+def test_surface_opacity_mode():
+    # Only diffuse-albedo surfaces inherit from DiffuseSurface and accept opacity / opacity_mode
+    for cls in (
+        gs.surfaces.Metal,
+        gs.surfaces.Iron,
+        gs.surfaces.Plastic,
+        gs.surfaces.Rough,
+        gs.surfaces.BSDF,
+        gs.surfaces.Default,
+    ):
+        assert issubclass(cls, DiffuseSurface)
+    for cls in (gs.surfaces.Glass, gs.surfaces.Water, gs.surfaces.Emission):
+        assert not issubclass(cls, DiffuseSurface)
+
+    rgba_image = np.full((4, 4, 4), (200, 100, 50, 128), dtype=np.uint8)
+    mask_image = np.full((4, 4), 64, dtype=np.uint8)
+
+    # Default (None) leaves opacity_mode unset and extracts alpha from static RGBA textures
+    auto_rgba = gs.surfaces.Default(
+        diffuse_texture=ImageTexture(
+            image_array=rgba_image.copy(),
+        ),
+    )
+    assert auto_rgba.opacity_mode is None
+    assert_allclose(auto_rgba.opacity_texture.color, (128 / 255,), tol=1e-6)
+    assert auto_rgba.diffuse_texture.channel == 3
+
+    # Numeric opacity overrides static RGBA texture alpha without setting opacity_mode
+    forced_float = gs.surfaces.Default(
+        opacity=0.4,
+        diffuse_texture=ImageTexture(
+            image_array=rgba_image.copy(),
+        ),
+    )
+    assert forced_float.opacity_mode is None
+    assert_allclose(forced_float.opacity_texture.color, (0.4,), tol=gs.EPS)
+    assert forced_float.diffuse_texture.channel == 3
+
+    # 'opaque' sets opacity_mode, discards static RGBA alpha, and rejects subsequent asset/forced translucent updates
+    forced_opaque = gs.surfaces.Metal(
+        opacity="opaque",
+        diffuse_texture=ImageTexture(
+            image_array=rgba_image.copy(),
+        ),
+    )
+    assert forced_opaque.opacity_mode == "opaque"
+    assert_allclose(forced_opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
+    assert forced_opaque.diffuse_texture.channel == 3
+    forced_opaque.update_texture(opacity_texture=ColorTexture(color=(0.2,)), force=True)
+    assert_allclose(forced_opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
+
+    # 'transparent' sets opacity_mode while preserving explicit opacity_texture or extracted RGBA alpha
+    forced_transparent = gs.surfaces.Plastic(
+        opacity="transparent",
+        opacity_texture=ImageTexture(
+            image_array=mask_image.copy(),
+            encoding="linear",
+        ),
+    )
+    assert forced_transparent.opacity_mode == "transparent"
+    assert_equal(forced_transparent.opacity_texture.image_array, mask_image)
+
+    # DynamicTexture keeps opacity_texture=None across asset update_texture when opacity is None or 'transparent',
+    # and accepts explicit numeric, 'opaque', or ImageTexture overrides
+    dyn_auto = gs.surfaces.Default(
+        diffuse_texture=DynamicTexture(
+            resolution=(4, 4),
+            is_batched=True,
+        ),
+    )
+    dyn_auto.update_texture(opacity_texture=ColorTexture(color=(0.3,)))
+    assert dyn_auto.opacity_mode is None
+    assert dyn_auto.opacity_texture is None
+
+    dyn_transparent = gs.surfaces.Default(
+        opacity="transparent",
+        diffuse_texture=DynamicTexture(
+            resolution=(4, 4),
+            is_batched=True,
+        ),
+    )
+    dyn_transparent.update_texture(opacity_texture=ColorTexture(color=(0.3,)))
+    assert dyn_transparent.opacity_mode == "transparent"
+    assert dyn_transparent.opacity_texture is None
+
+    dyn_opaque = gs.surfaces.Default(
+        opacity="opaque",
+        diffuse_texture=DynamicTexture(
+            resolution=(4, 4),
+            is_batched=True,
+        ),
+    )
+    assert dyn_opaque.opacity_mode == "opaque"
+    assert_allclose(dyn_opaque.opacity_texture.color, (1.0,), tol=gs.EPS)
+
+    dyn_float = gs.surfaces.Default(
+        opacity=0.5,
+        diffuse_texture=DynamicTexture(
+            resolution=(4, 4),
+            is_batched=True,
+        ),
+    )
+    assert dyn_float.opacity_mode is None
+    assert_allclose(dyn_float.opacity_texture.color, (0.5,), tol=gs.EPS)
+
+    # Serialization round-trip and Mesh.set_surface preserve opacity_mode and opacity_texture
+    class Wrapper(BaseModel):
+        surface: Surface
+
+    for surface in (
+        auto_rgba,
+        forced_float,
+        forced_opaque,
+        forced_transparent,
+        dyn_auto,
+        dyn_transparent,
+        dyn_opaque,
+        dyn_float,
+    ):
+        Wrapper(surface=surface)
+        restored = type(surface)(
+            **{name: value for name, value in surface if not type(surface).model_fields[name].exclude}
+        )
+        assert restored.opacity_mode == surface.opacity_mode
+        assert (restored.opacity_texture is None) == (surface.opacity_texture is None)
+
+    mesh = Mesh.from_trimesh(
+        trimesh.creation.box(),
+        surface=gs.surfaces.Default(
+            color=(1.0, 0.0, 0.0),
+            opacity=0.5,
+        ),
+    )
+    mesh.set_surface(gs.surfaces.Default(opacity="transparent"))
+    assert mesh.surface.opacity_mode == "transparent"
+    assert_allclose(mesh.surface.opacity_texture.color, (0.5,), tol=gs.EPS)
+    mesh.set_surface(gs.surfaces.Default(opacity="opaque"))
+    assert mesh.surface.opacity_mode == "opaque"
+    assert_allclose(mesh.surface.opacity_texture.color, (1.0,), tol=gs.EPS)
+
+    # Invalid and contradictory combinations are refused
+    with pytest.raises(Exception):
+        gs.surfaces.Glass(opacity=0.5)
+    with pytest.raises(Exception):
+        gs.surfaces.Glass(opacity="opaque")
+    with pytest.raises(Exception):
+        gs.surfaces.Emission(opacity="transparent")
+    with pytest.raises(Exception, match="'opacity' and 'opacity_texture' cannot both be set"):
+        gs.surfaces.Default(opacity=0.5, opacity_texture=ColorTexture(color=(0.5,)))
+    with pytest.raises(Exception, match="'opacity' and 'opacity_texture' cannot both be set"):
+        gs.surfaces.Default(opacity="opaque", opacity_texture=ColorTexture(color=(0.5,)))
+    with pytest.raises(Exception, match="'opacity' and 'opacity_mode' cannot both be set"):
+        gs.surfaces.Default(opacity="opaque", opacity_mode="transparent")
+    with pytest.raises(Exception, match="translucent 'opacity_texture'"):
+        gs.surfaces.Default(opacity=0.5, opacity_mode="opaque")
+    with pytest.raises(Exception, match="translucent 'opacity_texture'"):
+        gs.surfaces.Default(
+            opacity_mode="opaque", opacity_texture=ImageTexture(image_array=mask_image.copy(), encoding="linear")
+        )
+    with pytest.raises(Exception, match="nonzero transmission cannot be opaque"):
+        gs.surfaces.BSDF(opacity="opaque", specular_trans=0.5)
+    with pytest.raises(Exception, match="nonzero transmission cannot be opaque"):
+        gs.surfaces.BSDF(opacity="opaque", diffuse_trans=0.5)
+    with pytest.raises(Exception):
+        gs.surfaces.Default(opacity="invalid")
+    with pytest.raises(Exception):
+        gs.surfaces.Default(opacity=1.5)
+    with pytest.raises(Exception):
+        gs.surfaces.Default(opacity=True)

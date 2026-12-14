@@ -49,6 +49,8 @@ class Material:
     ior : float, optional
         The index of refraction, which sets the share of the light that a transmissive material reflects. Defaults to
         1.5.
+    opacity_mode : str, optional
+        Forced opacity mode ('opaque' or 'transparent'), or None to infer transparency from alpha. Defaults to None.
     """
 
     def __init__(
@@ -66,6 +68,7 @@ class Material:
         metallic_roughness_texture=None,
         transmission_factor=0.0,
         ior=1.5,
+        opacity_mode=None,
     ):
         self.normal_texture = normal_texture
         self.occlusion_texture = occlusion_texture
@@ -80,6 +83,7 @@ class Material:
         self.metallic_roughness_texture = metallic_roughness_texture
         self.transmission_factor = transmission_factor
         self.ior = ior
+        self.opacity_mode = opacity_mode
 
     @property
     def normal_texture(self):
@@ -152,9 +156,11 @@ class Material:
     @property
     def is_transparent(self):
         """bool : Whether the material shows part of what lies behind it."""
-        # The background shows through a transmissive material, so it is drawn after the opaque geometry, and its shadow
-        # is that of a translucent color (see mesh_depth.frag)
-        if self.is_transmissive:
+        if self.opacity_mode == "opaque":
+            return False
+        # The background shows through a transmissive or forced-transparent material, so it is drawn after the opaque
+        # geometry, and its shadow is that of a translucent color (see mesh_depth.frag)
+        if self.opacity_mode == "transparent" or self.is_transmissive:
             return True
         if not self.is_blended:
             return False

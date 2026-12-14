@@ -762,7 +762,18 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
         if isinstance(map_texture, gs.textures.DynamicTexture):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
-            seed = texture_to_rgba(first_variant, map_texture.resolution, TEXTURE_MAP_TYPE.DIFFUSE, as_base_color=True)
+            opacity_override = (
+                surface.opacity_texture
+                if map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
+                else None
+            )
+            seed = texture_to_rgba(
+                first_variant,
+                map_texture.resolution,
+                TEXTURE_MAP_TYPE.DIFFUSE,
+                as_base_color=True,
+                opacity=opacity_override,
+            )
         seeds.append(seed)
     texture_seed, emission_seed = seeds
     emissive_kwargs = {}
@@ -836,6 +847,7 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
                     surface.base_color_factor,
                     surface.transmission_factor,
                     surface.ior,
+                    surface.opacity_mode if isinstance(surface, gs.surfaces.DiffuseSurface) else None,
                     get_hashkey(emission) if emissive_kwargs else None,
                     tuple((map_name, weakref.ref(map_texture)) for map_name, map_texture in maps_texture.items()),
                 ),
