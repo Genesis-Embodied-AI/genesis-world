@@ -254,16 +254,22 @@ class SpatialRTBatchRendererAdapter:
                     rgb = (albedo_rgb[0] * factor[0], albedo_rgb[1] * factor[1], albedo_rgb[2] * factor[2])
 
                     if vgeom.is_fixed:
-                        world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
-                        if world_verts.ndim == 3:
-                            if world_verts.shape[0] > 1 and not np.allclose(
-                                world_verts, world_verts[:1], rtol=0.0, atol=gs.EPS
-                            ):
+                        if vgeom.solver.n_envs > 1:
+                            fixed_pos = vgeom.solver.get_vgeoms_pos(vgeom.idx, copy=None)
+                            fixed_quat = vgeom.solver.get_vgeoms_quat(vgeom.idx, copy=None)
+                            quat_dot = (fixed_quat * fixed_quat[:1]).sum(dim=-1, keepdim=True)
+                            quat_signs = torch.where(quat_dot < 0.0, -1.0, 1.0)
+                            has_pos_diff = ((fixed_pos - fixed_pos[:1]).abs().max() > gs.EPS).item()
+                            has_quat_diff = ((fixed_quat * quat_signs - fixed_quat[:1]).abs().max() > gs.EPS).item()
+                            if has_pos_diff or has_quat_diff:
                                 gs.raise_exception(
                                     "SpatialRTBatchRendererAdapter shares one static scene capsule across "
-                                    "environments. Fixed visual geometry with per-environment vertex "
+                                    "environments. Fixed visual geometry with per-environment pose "
                                     "differences is unsupported."
                                 )
+                        envs_idx_0 = [0] if vgeom.solver.n_envs > 0 else None
+                        world_verts = tensor_to_array(vgeom.get_vverts(envs_idx=envs_idx_0), dtype=np.float32)
+                        if world_verts.ndim == 3:
                             world_verts = world_verts[0]
                         faces = vgeom.init_vfaces
                         if len(world_verts) > 0 and len(faces) > 0:
