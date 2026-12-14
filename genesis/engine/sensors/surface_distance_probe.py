@@ -138,7 +138,7 @@ class TriangleMeshBVH(BVHMetadata):
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def _kernel_surface_distance_probe_bvh(
     probes_sensor_idx: qd.types.ndarray(),
     sensors_link_idx: qd.types.ndarray(),

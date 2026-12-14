@@ -870,7 +870,7 @@ def func_task_compute_non_pressure_forces(
     )
 
 
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_compute_non_pressure_forces(
     sim_state: SimulatorState,
     sph_state: SPHState,

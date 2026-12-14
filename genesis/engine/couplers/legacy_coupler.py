@@ -1279,7 +1279,7 @@ def func_mpm_cell_vel_after_exchange_with_particles(
 
 
 @reversed_with(is_backward=True)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_mpm_grid_update(
     sim_state: SimulatorState,
     mpm_state: MPMState,

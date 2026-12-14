@@ -313,7 +313,7 @@ def triangle_face_normal(v0: qd.types.vector(3), v1: qd.types.vector(3), v2: qd.
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_cast_ray(
     envs_idx: qd.types.ndarray(ndim=1),
     max_range: float,
@@ -344,7 +344,7 @@ def kernel_cast_ray(
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_cast_rays(
     rays_sensor_idx: qd.types.ndarray(ndim=1),
     sensors_link_pos: qd.types.ndarray(ndim=3),

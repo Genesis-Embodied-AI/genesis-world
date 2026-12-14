@@ -151,7 +151,7 @@ class PathPlanner(ABC):
             unique_pairs = torch.unique(collision_pairs.cpu(), dim=0).to(device=gs.device)
         return unique_pairs
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_interpolate_path(
         self,
         path: qd.types.ndarray(),  # [N, B, Dof]
@@ -211,7 +211,7 @@ class PathPlanner(ABC):
             )
         return out
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_check_collision(
         self,
         envs_idx: qd.types.ndarray(),
@@ -341,7 +341,7 @@ class RRT(PathPlanner):
             self._rrt_goal_reached_node_idx = qd.field(dtype=gs.qd_int, shape=(self._solver.n_envs_,))
             self._is_rrt_init = True
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_reset_rrt_fields(self):
         for i_n, i_b in qd.ndrange(self._rrt_max_nodes, self._solver.n_envs_):
             self._rrt_node_info[i_n, i_b].parent_idx = -1
@@ -355,7 +355,7 @@ class RRT(PathPlanner):
             self._rrt_is_active[i_b] = False
             self._rrt_goal_reached_node_idx[i_b] = -1
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_init(
         self,
         qpos_start: qd.types.ndarray(),
@@ -381,7 +381,7 @@ class RRT(PathPlanner):
             self._rrt_n_nodes[i_b] = 1
             self._rrt_is_active[i_b] = is_goal_within_limit
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_step1(
         self,
         envs_idx: qd.types.ndarray(),
@@ -468,7 +468,7 @@ class RRT(PathPlanner):
                             force_update_all_geoms=False,
                         )
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_step2(
         self,
         envs_idx: qd.types.ndarray(),
@@ -690,7 +690,7 @@ class RRTConnect(PathPlanner):
             self._rrt_goal_reached_node_idx = qd.field(dtype=gs.qd_int, shape=(self._solver.n_envs_,))
             self._is_rrt_connect_init = True
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_reset_rrt_connect_fields(self):
         for i_n, i_b in qd.ndrange(self._rrt_max_nodes, self._solver.n_envs_):
             self._rrt_node_info[i_n, i_b].parent_idx = -1
@@ -705,7 +705,7 @@ class RRTConnect(PathPlanner):
             self._rrt_is_active[i_b] = False
             self._rrt_goal_reached_node_idx[i_b] = -1
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_connect_init(
         self,
         qpos_start: qd.types.ndarray(),
@@ -733,7 +733,7 @@ class RRTConnect(PathPlanner):
             self._rrt_n_nodes[i_b] = 2
             self._rrt_is_active[i_b] = is_goal_within_limit
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_connect_step1(
         self,
         envs_idx: qd.types.ndarray(),
@@ -838,7 +838,7 @@ class RRTConnect(PathPlanner):
                             force_update_all_geoms=False,
                         )
 
-    @qd.kernel
+    @qd.kernel(fastcache=True)
     def _kernel_rrt_connect_step2(
         self,
         envs_idx: qd.types.ndarray(),

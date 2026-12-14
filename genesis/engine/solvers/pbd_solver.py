@@ -572,7 +572,7 @@ def func_apply_dpos(i_p: int, i_b: int, particles: PBDParticles):
     particles.dpos[i_p, i_b] = qd.Vector.zero(gs.qd_float, 3)
 
 
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_apply_external_force(
     sim_state: SimulatorState, pbd_state: PBDState, pbd_info: PBDInfo, force_fields: qd.template()
 ):

@@ -938,7 +938,7 @@ def kernel_svd(mpm_state: MPMState, mpm_info: MPMInfo):
 
 
 @reversed_with(is_backward=True)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_transfer_particles_to_grid(
     mpm_state: MPMState,
     geoms_state: GeomsState,

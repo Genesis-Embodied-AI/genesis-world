@@ -373,7 +373,7 @@ class ProximityPoints:
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def _kernel_point_cloud_proximity_taxel_bvh(
     probes_sensor_idx: qd.types.ndarray(),
     sensors_link_idx: qd.types.ndarray(),
@@ -1047,7 +1047,7 @@ def _dilate_kernel_builder(meta_entry: GridFFTMeta, fft_n: tuple[int, int]) -> t
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def _kernel_elastomer_probe_depth_bvh(
     probes_sensor_idx: qd.types.ndarray(),
     sensors_link_idx: qd.types.ndarray(),
@@ -1302,7 +1302,7 @@ class SurfacePoints:
 
 
 # Fastcache stays off for a kernel taking a visitor or a target (see RaycastTarget)
-@qd.kernel
+@qd.kernel(fastcache=True)
 def _kernel_elastomer_surface_state(
     sensors_link_idx: qd.types.ndarray(),
     trees_sensor_idx: qd.types.ndarray(),

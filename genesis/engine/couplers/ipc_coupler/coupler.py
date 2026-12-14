@@ -102,7 +102,7 @@ def _animate_rigid_link(coupler_ref, link, env_idx, info):
     uipc.view(aim_transform_attr)[:] = coupler._abd_transforms_by_link[link][env_idx]
 
 
-@qd.kernel
+@qd.kernel(fastcache=True)
 def kernel_add_links_coupling_wrench(
     links_idx: qd.types.ndarray(),
     links_force: qd.types.ndarray(),
