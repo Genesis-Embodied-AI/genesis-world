@@ -42,8 +42,8 @@ def main():
     scene.build(n_envs=num_envs)
 
     adapter = SpatialRTBatchRendererAdapter(n_envs=num_envs, entities=scene.entities)
-    base_pos = torch.tensor(data=[[0.0, 0.0, 0.45]], dtype=torch.float32, device=adapter.device)
-    zero_euler = torch.zeros(size=(1, 3), dtype=torch.float32, device=adapter.device)
+    base_pos = torch.tensor(data=[[0.0, 0.0, 0.45]], device=adapter.device)
+    zero_euler = torch.zeros(size=(1, 3), device=adapter.device)
     cam_pos = torch.broadcast_to(base_pos, size=(num_envs, 3))
     cam_quat = torch.broadcast_to(gu.xyz_to_quat(zero_euler), size=(num_envs, 4))
 
