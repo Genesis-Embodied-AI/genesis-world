@@ -2383,7 +2383,7 @@ def test_video_recording_lifecycle(tmp_path, monkeypatch, renderer, show_viewer)
 )
 @pytest.mark.parametrize("red_alpha_u8", [0, 128])
 @pytest.mark.parametrize("light_type", ["directional", "point", "spot"])
-def test_transparent_surface_transmission_shadows(
+def test_surface_opacity_and_transmission(
     alpha_source, n_envs, red_alpha_u8, light_type, translucent_box_obj, renderer, show_viewer
 ):
     # Alphas that 8-bit texels store exactly, so that every source gives the same opacity
