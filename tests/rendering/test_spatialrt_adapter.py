@@ -6,6 +6,8 @@ import numpy as np
 import pytest
 import torch
 
+import trimesh
+
 import genesis as gs
 import genesis.utils.geom as gu
 from genesis.vis.spatialrt_adapter import SpatialRTBatchRendererAdapter
@@ -14,7 +16,7 @@ from ..utils.assertions import assert_allclose, assert_equal
 
 
 @pytest.mark.parametrize("n_envs", [0, 2])
-def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
+def test_pose_and_entity_motion(show_viewer, monkeypatch, asset_tmp_path, n_envs):
     if find_spec("spatialrt") is None:
         spatialrt_mod = types.ModuleType("spatialrt")
 
@@ -138,6 +140,11 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
     plane_la = np.empty((8, 8, 2), dtype=np.uint8)
     plane_la[::2] = (100, 255)
     plane_la[1::2] = (156, 255)
+    vert_box_path = asset_tmp_path / "spatialrt_vertex_blue_box.ply"
+    if not vert_box_path.exists():
+        blue_box = trimesh.creation.box(extents=(0.14, 0.14, 0.14))
+        blue_box.visual.vertex_colors = (30, 60, 230, 255)
+        blue_box.export(vert_box_path)
     scene = gs.Scene(
         sim_options=gs.options.SimOptions(
             dt=0.02,
@@ -146,6 +153,7 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
             camera_pos=(0.0, -1.8, 0.8),
             camera_lookat=(1.0, 0.0, 0.35),
         ),
+        renderer=gs.renderers.SpatialRT(),
         show_viewer=show_viewer,
     )
     scene.add_entity(
@@ -180,6 +188,12 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         ),
         surface=gs.surfaces.Gold(),
     )
+    scene.add_entity(
+        morph=gs.morphs.Mesh(
+            file=vert_box_path,
+            pos=(1.0, 0.23, 0.50),
+        ),
+    )
     scene.build(n_envs=n_envs)
 
     adapter = SpatialRTBatchRendererAdapter(n_envs=n_views, width=32, height=32, entities=scene.entities, face_res=48)
@@ -201,6 +215,8 @@ def test_pose_and_entity_motion(show_viewer, monkeypatch, n_envs):
         gold_px = frame_near.rgb[:, 16, -1]
         assert (gold_px[:, 0] > gold_px[:, 2] + 0.25).all()
         assert (gold_px[:, 1] > gold_px[:, 2] + 0.15).all()
+        blue_px = frame_near.rgb[:, 16, 0]
+        assert (blue_px[:, 2] > blue_px[:, 0] + 0.40).all()
         floor_px = frame_near.rgb[:, -1, 0]
         assert (floor_px[:, 0] > 0.20).all()
         assert_allclose(floor_px[:, 0], floor_px[:, 1], atol=0.03)
