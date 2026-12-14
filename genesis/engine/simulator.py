@@ -166,7 +166,7 @@ class Simulator(BatchedMixin, BuildableMixin, RBC):
         if options.sim.enable_mujoco_compatibility and isinstance(self._coupler, (SAPCoupler, IPCCoupler)):
             gs.raise_exception(
                 f"'enable_mujoco_compatibility' supports scenes of rigid and kinematic entities alone, not "
-                f"{[type(self._coupler).__name__]}."
+                f"'{type(self._coupler).__name__}'."
             )
 
         # entities
