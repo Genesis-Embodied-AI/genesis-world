@@ -82,6 +82,9 @@ class ColorTexture(StaticTexture):
     color: LaxFArrayType = (1.0, 1.0, 1.0)
 
     def check_dim(self, dim: int) -> "ColorTexture | None":
+        if dim == 3 and len(self.color) == 2:
+            self.color, res = (self.color[0],) * 3, self.color[1]
+            return ColorTexture(color=res)
         if len(self.color) > dim:
             self.color, res = self.color[:dim], self.color[dim]
             return ColorTexture(color=res)
@@ -255,8 +258,14 @@ class ImageTexture(StaticTexture, SerializationMixin):
 
     def check_dim(self, dim: int) -> "StaticTexture | None":
         if self.image_array is not None:
-            if self.channel > dim:
+            if dim == 3 and self.channel in (2, 4):
+                alpha_idx = self.channel - 1
                 # Both parts are copied to contiguous memory once, so that hashing them never copies them again
+                res_array = np.ascontiguousarray(self.image_array[:, :, alpha_idx])
+                self.image_array = np.ascontiguousarray(self.image_array[:, :, :alpha_idx])
+                self.image_color, res_color = self.image_color[:alpha_idx], self.image_color[alpha_idx:]
+                return ImageTexture(image_array=res_array, image_color=res_color, encoding="linear").check_simplify()
+            if self.channel > dim:
                 res_array = np.ascontiguousarray(self.image_array[:, :, dim])
                 self.image_array = np.ascontiguousarray(self.image_array[:, :, :dim])
                 self.image_color, res_color = self.image_color[:dim], self.image_color[dim:]
