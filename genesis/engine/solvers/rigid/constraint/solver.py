@@ -203,7 +203,7 @@ class ConstraintSolver:
             else None,
         )
         rigid_solver.changelog.register_arrays(self.data)
-        rigid_solver.changelog.register_cleaner(self.reset)
+        rigid_solver.changelog.register_refresh(self.reset)
 
         cs = self.constraint_state
         self.jac = cs.jac
@@ -250,7 +250,7 @@ class ConstraintSolver:
     def reset(self, envs_idx=None):
         """Cold-start the constraint solve in the environments of a mask or of indices, all of them for None.
 
-        The warm start is reset where it is stale before the next step reads it (see 'ChangeLog.register_cleaner').
+        The warm start is reset where it is stale before the next step reads it (see 'ChangeLog.register_refresh').
         """
         if gs.use_zerocopy:
             envs_mask = indices_to_mask(envs_idx)

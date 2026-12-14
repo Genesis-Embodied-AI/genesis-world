@@ -483,7 +483,6 @@ class LegacyCoupler(BuildableMixin, BatchedMixin, ErrnoMixin, CheckpointMixin, R
         if has_rigid_pbd:
             self.legacy_coupler_state.pbd_particles_attach_link_idx.fill(-1)
             self.legacy_coupler_state.pbd_particles_attach_local_pos.fill(0.0)
-        self.build_errno(self.n_envs_)
         self.register_errors(self.legacy_coupler_state.errno, {})
 
         # The cells of the MPM grid reach the particles of the hash grid cells they overlap, plus one on each side

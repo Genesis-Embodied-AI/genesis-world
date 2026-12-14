@@ -85,7 +85,7 @@ class ConstraintState(Data, kind=DataKind.SCRATCH):
     # n_rows_frictionloss the first contact row and ncone = nef + n_rows_cone ending the cone rows.
     n_rows_cone: qd.Tensor = field(int, shape=(ENVS,), kind=DataKind.DERIVED)
     # The warm start of the solve, the accelerations it found at the previous step, which a write of the configuration
-    # leaves stale (see 'ChangeLog.register_cleaner')
+    # leaves stale (see 'ChangeLog.register_refresh')
     is_warmstart: qd.Tensor = field(bool, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
     is_improved: qd.Tensor = field(bool, shape=(ENVS,))
     cost_ws: qd.Tensor = field(float, shape=(ENVS,))

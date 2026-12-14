@@ -587,6 +587,20 @@ def offset_hinge_box():
     return ET.tostring(mjcf, encoding="unicode")
 
 
+@pytest.fixture(scope="session")
+def fixed_tower():
+    """Generate a URDF of a 0.3 x 0.3 x 0.1 slab held 0.1 above a base link without geometry by a fixed joint."""
+    robot = ET.Element("robot", name="fixed_tower")
+    ET.SubElement(robot, "link", name="base")
+    slab = ET.SubElement(robot, "link", name="slab")
+    ET.SubElement(ET.SubElement(ET.SubElement(slab, "collision"), "geometry"), "box", size="0.3 0.3 0.1")
+    joint = ET.SubElement(robot, "joint", name="weld", type="fixed")
+    ET.SubElement(joint, "parent", link="base")
+    ET.SubElement(joint, "child", link="slab")
+    ET.SubElement(joint, "origin", xyz="0 0 0.1")
+    return ET.tostring(robot, encoding="unicode")
+
+
 def _build_chain_capsule_hinge(asset_tmp_path, enable_mesh):
     if enable_mesh:
         mesh_path = str(asset_tmp_path / "capsule.obj")

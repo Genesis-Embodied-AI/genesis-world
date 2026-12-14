@@ -1,5 +1,4 @@
 import dataclasses
-import functools
 import weakref
 from collections.abc import Iterator, Sequence
 from operator import attrgetter
@@ -49,7 +48,15 @@ from genesis.engine.solvers.rigid.data import (
     RigidData,
     RigidInfo,
 )
-from genesis.engine.state_change import StateChange, guard_reads, mutates, scoped_kind, untracked_launches
+from genesis.engine.state_change import (
+    ChangeRecord,
+    StateChange,
+    Tracker,
+    guard_reads,
+    mutates,
+    scoped_kind,
+    untracked_launches,
+)
 from genesis.engine.states import SolverCheckpoint
 from genesis.grad.bridge import is_recording_launches, register_custom_backward
 from genesis.options.morphs import Drone, Morph, Terrain
@@ -68,6 +75,7 @@ from genesis.utils.misc import (
     indices_to_mask,
     qd_to_numpy,
     qd_to_torch,
+    sanitize_index,
     tensor_to_array,
 )
 
@@ -108,9 +116,8 @@ from .abd.accessor import (
     kernel_set_links_quat,
     kernel_set_qpos,
     kernel_set_sol_params,
-    kernel_wake_up_entities_by_dofs,
+    kernel_wake_up_entities_by_items,
     kernel_wake_up_entities_by_links,
-    kernel_wake_up_entities_held_by_links,
 )
 from .abd.diff import func_copy_next_to_state, kernel_copy_next_to_state_clear_coupling
 from .abd.forward_dynamics import (
@@ -340,8 +347,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         self.constraint_solver = None
         # The writes outside the substeps that leave the sleeping trees without their mass matrix (see 'substep')
         self._hibernated_mass_mat_tracker = None
-        # Owning link of each generalized coordinate, built under hibernation for O(1) wake-up on set_qpos
-        self._qs_link_idx: torch.Tensor | None = None
         # Whether any runtime equality constraint was written since the build or the last full reset (see 'set_state')
         self._dynamic_constraints_tracker = None
 
@@ -607,32 +612,86 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         # them after a write of the configuration, such as 'get_mass_mat', return them at the new configuration instead
         # of None. The mass matrix is assembled from the poses of the links, which its launch refreshes first as it
         # reads them. A mask of environments refreshes every one of them, these kernels taking indices alone.
-        def refresh_mass_mat(solver: "RigidSolver", envs_idx: torch.Tensor | None) -> None:
+        solver = weakref.proxy(self)
+
+        def refresh_mass_mat(envs_idx: torch.Tensor | None) -> None:
             if envs_idx is None or envs_idx.dtype == torch.bool:
                 envs_idx = solver._envs_idx
             kernel_update_mass_mat(envs_idx, solver.dyn_state, solver.dyn_info, solver.rigid_info, solver.rigid_config)
 
-        def refresh_mass_mat_factor(solver: "RigidSolver", envs_idx: torch.Tensor | None) -> None:
+        def refresh_mass_mat_factor(envs_idx: torch.Tensor | None) -> None:
             if envs_idx is None or envs_idx.dtype == torch.bool:
                 envs_idx = solver._envs_idx
             kernel_factor_mass_mat(envs_idx, solver.dyn_state, solver.dyn_info, solver.rigid_info, solver.rigid_config)
 
-        solver = weakref.proxy(self)
-        self.changelog.register_refresh(functools.partial(refresh_mass_mat, solver))
-        self.changelog.register_refresh(functools.partial(refresh_mass_mat_factor, solver))
+        self.changelog.register_refresh(refresh_mass_mat)
+        self.changelog.register_refresh(refresh_mass_mat_factor)
         # The external wrench applied to the links holds over the next step, then stays as the step left it until the
         # next write of it or the next step clears it (see 'ChangeLog.mark_stale')
-        self.changelog.register_cleaner(self.clear_external_force)
+        self.changelog.register_refresh(self.clear_external_force)
         if self._use_hibernation:
-            qs_link_idx = np.empty((self.n_qs,), dtype=gs.np_int)
-            for link in self.links:
-                qs_link_idx[link.q_start : link.q_end] = link.idx
-            self._qs_link_idx = torch.as_tensor(qs_link_idx, dtype=gs.tc_int, device=gs.device)
-            self.changelog.register_cleaner(
-                self.wake_up_entities,
-                items_args=("links_idx", "dofs_idx", "qs_idx"),
-                items_changes=(StateChange.GEOMETRY, StateChange.DYNAMICS, StateChange.INPUT),
+            links_is_reached = torch.empty((self.n_links,), dtype=gs.tc_bool, device=gs.device)
+            if self.n_dofs > 0:
+                joints_link_idx = np.array([joint.link.idx for joint in self.joints], dtype=gs.np_int)
+                dofs_link_idx = np.repeat(joints_link_idx, [joint.n_dofs for joint in self.joints])
+                self.rigid_info.dofs_link_idx.from_numpy(dofs_link_idx)
+                qs_link_idx = np.repeat(joints_link_idx, [joint.n_qs for joint in self.joints])
+                self.rigid_info.qs_link_idx.from_numpy(qs_link_idx)
+
+            def wake_up_entities(record: ChangeRecord) -> None:
+                """Wake up the entities, with their hibernated islands, holding the links some writes reached.
+
+                The record tells the environments and the links, dofs or configuration entries each write named (see
+                'ChangeRecord.selections'), a write naming none of them reaching every link. A write reaches the links
+                holding what it names and their kinematic subtrees, which it moves. The step acts on awake links alone,
+                so a state written to a sleeping link counts once it wakes, before the next step reads it. A write also
+                wakes the links resting on or constrained to the links it reaches, which would stay asleep where they
+                were otherwise, such as those a fixed link holds, which never sleeps.
+                """
+                for envs_idx, items in record.selections or ((None, None),):
+                    envs_idx_t = solver._sim.sanitize_envs_idx(envs_idx)
+                    for name, items_idx in items or (("links_idx", None),):
+                        if name == "links_idx":
+                            links_idx_t = sanitize_index(
+                                items_idx, expected_size=-1, max_size=solver.n_links, dim=0, name=name
+                            )
+                            kernel_wake_up_entities_by_links(
+                                links_idx_t,
+                                envs_idx_t,
+                                links_is_reached,
+                                solver.dyn_state,
+                                solver.island_state,
+                                solver.collider.collider_state,
+                                solver.dyn_info,
+                                solver.rigid_info,
+                                solver.rigid_config,
+                            )
+                        else:
+                            n_items = solver.n_dofs if name == "dofs_idx" else solver.n_qs
+                            items_idx_t = sanitize_index(
+                                items_idx, expected_size=-1, max_size=n_items, dim=0, name=name
+                            )
+                            kernel_wake_up_entities_by_items(
+                                items_idx_t,
+                                envs_idx_t,
+                                solver.dyn_state,
+                                solver.island_state,
+                                solver.dyn_info,
+                                solver.rigid_info,
+                                solver.rigid_config,
+                                is_dof=name == "dofs_idx",
+                            )
+
+            # The writes from outside a step wake the links they reach, a step putting its own links to sleep
+            tracker = Tracker(
+                self.changelog,
+                StateChange.GEOMETRY,
+                StateChange.DYNAMICS,
+                StateChange.INPUT,
+                follow_commits=False,
+                report_items=True,
             )
+            self.changelog.register_refresh(wake_up_entities, tracker=tracker)
             self._hibernated_mass_mat_tracker = self.changelog.track(self.rigid_info.mass_mat, self.rigid_info.qpos)
         self._dynamic_constraints_tracker = self.changelog.track(self.dyn_info.equalities.n_dynamic_constraints)
         self._dynamic_constraints_tracker.pull()
@@ -2570,57 +2629,6 @@ class RigidSolver(GravityMixin, TimeBasedMixin, KinematicSolver):
         kernel_set_dofs_position(set_dofs_mask, envs_idx, dofs_pos, self.dyn_info, self.rigid_info, self.rigid_config)
 
         self.clear_errno(envs_idx)
-
-    def wake_up_entities(self, writes) -> None:
-        """Wake up the entities, with their hibernated islands, whose links, dofs or coordinates some writes reached.
-
-        Each write holds the name of the argument holding the indices it reached, None for every link, the indices
-        and the environments (see 'ChangeLog.register_cleaner'). The step acts on awake links alone, so a state written
-        to a sleeping link counts once it wakes, before the next step reads it. A write of a link also wakes the links
-        resting on or constrained to it, which would stay asleep where it was otherwise, such as those a fixed link holds,
-        which never sleeps.
-        """
-        for name, items_idx, envs_idx in writes:
-            name = name or "links_idx"
-            if name == "qs_idx":
-                if items_idx is None:
-                    _, items_idx, envs_idx = self._sanitize_io_variables(
-                        None, None, self.n_links, "links_idx", envs_idx, skip_allocation=True
-                    )
-                else:
-                    _, items_idx, envs_idx = self._sanitize_io_variables(
-                        None, items_idx, self.n_qs, "qs_idx", envs_idx, skip_allocation=True
-                    )
-                    items_idx = self._qs_link_idx[items_idx]
-                kernel_wake_up = kernel_wake_up_entities_by_links
-            else:
-                kernel_wake_up, n_items = {
-                    "links_idx": (kernel_wake_up_entities_by_links, self.n_links),
-                    "dofs_idx": (kernel_wake_up_entities_by_dofs, self.n_dofs),
-                }[name]
-                _, items_idx, envs_idx = self._sanitize_io_variables(
-                    None, items_idx, n_items, name, envs_idx, skip_allocation=True
-                )
-            kernel_wake_up(
-                items_idx,
-                envs_idx,
-                self.dyn_state,
-                self.island_state,
-                self.dyn_info,
-                self.rigid_info,
-                self.rigid_config,
-            )
-            if name == "links_idx":
-                kernel_wake_up_entities_held_by_links(
-                    items_idx,
-                    envs_idx,
-                    self.dyn_state,
-                    self.island_state,
-                    self.collider.collider_state,
-                    self.dyn_info,
-                    self.rigid_info,
-                    self.rigid_config,
-                )
 
     @mutates
     def control_dofs_force(self, force, dofs_idx=None, envs_idx=None):

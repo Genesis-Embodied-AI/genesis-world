@@ -7,8 +7,6 @@ from typing import TYPE_CHECKING, ClassVar, NamedTuple, overload
 import numpy as np
 import torch
 
-import numba as nb
-
 import quadrants as qd
 
 import genesis as gs
@@ -46,7 +44,6 @@ from genesis.utils.misc import (
     qd_to_numpy,
     qd_to_torch,
     sanitize_indexed_tensor,
-    tensor_to_array,
 )
 
 
@@ -126,87 +123,90 @@ class TimeBasedMixin:
         return self._substeps
 
 
+def _or_errno(errno: qd.Tensor, flags: torch.Tensor) -> None:
+    errno_t = qd_to_torch(errno, copy=not gs.use_zerocopy)
+    errno_t |= flags
+    if not gs.use_zerocopy:
+        qd_from_torch(errno, errno_t)
+    elif gs.backend == gs.metal:
+        torch.mps.synchronize()
+
+
+class _AsyncErrno:
+    """Page-locked host copy and synchronization state for non-blocking CUDA error checks."""
+
+    __slots__ = ("host", "host_np", "device", "event", "context")
+
+    def __init__(self, errno: qd.Tensor) -> None:
+        self.host = torch.zeros((errno.shape[0],), dtype=gs.tc_int, pin_memory=True)
+        self.host_np = self.host.numpy()
+        self.device = qd_to_torch(errno, copy=False) if gs.use_zerocopy else None
+        self.event = torch.cuda.Event()
+        self.context: str | None = None
+
+
 class ErrnoMixin:
     """The error flags a component writes per env from its kernels, raised at the beginning of the next step.
 
     Mixed into every solver, and into the couplers whose kernels flag errors of their own.
     """
 
-    # The error flags the kernels write, the report building the message raised for each, and the flags accumulated
-    # from them and from the backward pass since the last reset of each env (see 'register_errors').
+    # The error flags the kernels write (sticky bitwise-OR per env, saved with DataKind.STATE), the report building
+    # the message raised for each, and the CUDA-only async host-readout state (see 'register_errors').
     _errno: "qd.Tensor | None" = None
     _error_reports: dict[int, Callable[[], str]] = {}
-    _errno_latched: torch.Tensor | None = None
-    # The page-locked host copy of '_errno_latched' a non-blocking check reads, and the event recorded once it landed
-    # (see 'check_errno').
-    _errno_host: torch.Tensor | None = None
-    _errno_event: "torch.cuda.Event | None" = None
-    # The context of the check that enqueued the copy 'check_errno' reads next
-    _errno_host_context: str | None = None
-
-    def build_errno(self, n_envs: int) -> None:
-        """Allocate the flags accumulated for each env, which the build of the component calls."""
-        self._errno_latched = torch.zeros((n_envs,), dtype=gs.tc_int, device=gs.device)
-        if gs.device.type == "cuda":
-            self._errno_host = torch.zeros((n_envs,), dtype=gs.tc_int, pin_memory=True)
-            self._errno_event = torch.cuda.Event()
+    _errno_async: _AsyncErrno | None = None
 
     def register_errors(self, errno: qd.Tensor, reports: dict[int, Callable[[], str]]) -> None:
         """
         Declare the error flags the kernels of the component write per env, one bit per error, and the report of each.
 
-        `errno` is an array of the component, which the mixin references. 'check_errno' raises the message returned by
-        the report of the first flagged error, in the order of `reports`. A report runs when its error raises, so that
-        its message can name what the flags alone cannot tell apart, such as the environment past a capacity. The check
-        reads `_errno_latched`, the union of every flag `errno` held since the last reset of each env, which no restore
-        of the state rewinds (see 'update_errno'), so a component clears the flags of some envs through 'clear_errno'.
-        The flags of the backward pass come after those of `reports`, as 'StepOperation.backward' sets them.
+        `errno` is a sticky `DataKind.STATE` array of the component (kernels bitwise-OR into it, and checkpoints save
+        and restore it directly). 'check_errno' raises the message returned by the report of the first flagged error, in
+        the order of `reports`. A report runs when its error raises, so that its message can name what the flags alone
+        cannot tell apart, such as the environment past a capacity. The flags of the backward pass come after those of
+        `reports`, as 'StepOperation.backward' sets them.
         """
         # Each error owns its bit, those of the backward pass included
         assert not reports.keys() & self._error_reports.keys(), f"{type(self).__name__} reuses a reserved error bit."
+        if not errno.shape:
+            return
         self._errno = errno
         self._error_reports = {**reports, **self._error_reports}
-
-    def update_errno(self) -> None:
-        """
-        Add the error flags `errno` holds to those the component raises, '_errno_latched'.
-
-        A step calls this once it is over, so that 'check_errno' and 'get_error_envs_mask' read '_errno_latched' alone.
-        A backward pass restores `errno` with the state before reversing each step, so it calls this once before its
-        first restore and after reversing each step.
-        """
-        # On CPU, numpy views of both share their memory, which spares a torch operation
-        if gs.backend == gs.cpu and gs.use_zerocopy.is_supported:
-            merge_errno(self._errno_latched.numpy(), qd_to_numpy(self._errno, copy=False))
-        else:
-            self._errno_latched |= qd_to_torch(self._errno)
+        if gs.device.type == "cuda" and self._error_reports and self._errno_async is None:
+            self._errno_async = _AsyncErrno(errno)
 
     def get_error_envs_mask(self) -> torch.Tensor:
         """Return whether each env flagged an error since its last reset (see 'register_errors')."""
-        return self._errno_latched > 0
+        if not self._error_reports or self._errno is None:
+            return torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+        return qd_to_torch(self._errno) > 0
 
     def flag_errno(self, code: int, envs_idx=None) -> None:
         """Flag the given error for the given envs, all of them if None, which 'check_errno' then raises."""
-        # The flags of every env are updated through a mask, rather than those of the selected envs alone: indexing by a
-        # boolean mask makes torch count the envs it selects to size the result, which waits for the device, and the
-        # backward pass flags envs after reversing every step (see 'StepOperation.backward').
-        envs_mask = torch.zeros_like(self._errno_latched, dtype=torch.bool)
-        assign_indexed_tensor(envs_mask, indices_to_mask(envs_idx), True)
-        self._errno_latched |= torch.where(envs_mask, code, 0)
+        # Update every env through a mask so indexing by a boolean mask avoids counting selected envs on the host
+        if isinstance(envs_idx, torch.Tensor) and envs_idx.dtype == torch.bool:
+            envs_is_flagged = envs_idx
+        else:
+            envs_is_flagged = torch.zeros((self.n_envs_,), dtype=torch.bool, device=gs.device)
+            assign_indexed_tensor(envs_is_flagged, indices_to_mask(envs_idx), True)
+        _or_errno(self._errno, torch.where(envs_is_flagged, code, 0))
 
     def clear_errno(self, envs_idx=None) -> None:
         """Clear the errors the component flagged for the given envs, all of them if None (see 'register_errors')."""
-        envs_mask = indices_to_mask(envs_idx)
-        if gs.use_zerocopy:
-            errno = qd_to_torch(self._errno, copy=False)
-            assign_indexed_tensor(errno, envs_mask, 0)
-            if gs.backend == gs.metal:
-                torch.mps.synchronize()
+        if not self._error_reports or self._errno is None:
+            return
+        errno = qd_to_torch(self._errno, copy=not gs.use_zerocopy)
+        if envs_idx is None:
+            errno.zero_()
         else:
-            errno = qd_to_torch(self._errno, copy=True)
-            assign_indexed_tensor(errno, envs_mask, 0)
+            assign_indexed_tensor(errno, indices_to_mask(envs_idx), 0)
+        if not gs.use_zerocopy:
             qd_from_torch(self._errno, errno)
-        assign_indexed_tensor(self._errno_latched, envs_mask, 0)
+        elif gs.backend == gs.metal:
+            torch.mps.synchronize()
+        if self._errno_async is not None:
+            self._errno_async.context = None
 
     def check_errno(self, blocking: bool = True, *, context: str | None = None) -> None:
         """
@@ -219,30 +219,45 @@ class ErrnoMixin:
         `context` says where the check runs, ahead of the message. In a scene with parallel environments, the message
         ends with the environments flagged with the error it reports, summarized as numpy does beyond six of them.
         """
-        if not self._error_reports:
+        if not self._error_reports or self._errno is None:
             return
-        if not blocking and self._errno_host is not None:
-            self._errno_event.synchronize()
-            errno_envs = self._errno_host.numpy()
-            errno = np.bitwise_or.reduce(errno_envs)
-            context, self._errno_host_context = self._errno_host_context, context
+        async_state = self._errno_async
+        if not blocking and async_state is not None:
+            async_state.event.synchronize()
+            errno_envs = async_state.host_np
+            has_error = bool(errno_envs.any())
+            # A restore or clear since this copy was enqueued may have cleared the flagged envs on the device, while
+            # other envs may still be flagged: confirm forward errors against the device right before raising, so
+            # healthy runs pay no sync and restores/clears need no invalidation flag. Backward copies keep their
+            # snapshot since the next reversed step restores '_errno'.
+            if has_error and async_state.context is None:
+                errno_envs = qd_to_numpy(self._errno)
+                has_error = bool(errno_envs.any())
+            context, async_state.context = async_state.context, context
+            if not has_error:
+                src = async_state.device if async_state.device is not None else qd_to_torch(self._errno)
+                async_state.host.copy_(src, non_blocking=True)
+                async_state.event.record()
+                return
             # The flags stay raised on the device until a reset, so a copy that raises is cleared rather than renewed,
             # which spares raising it again once a valid state is set. The message reads the flags of the copy, which
             # its clearing overwrites.
-            if errno:
-                errno_envs = errno_envs.copy()
-                self._errno_host.zero_()
-            else:
-                self._errno_host.copy_(self._errno_latched, non_blocking=True)
-                self._errno_event.record()
+            errno_envs = errno_envs.copy()
+            async_state.host.zero_()
+            async_state.context = None
+            # During a backward pass, the next reversed step may have restored '_errno' since this copy was enqueued:
+            # OR the deferred flags back so 'get_error_envs_mask' still reports the failing envs.
+            if context is not None:
+                _or_errno(self._errno, torch.as_tensor(errno_envs, dtype=gs.tc_int, device=gs.device))
         else:
-            errno_envs = tensor_to_array(self._errno_latched)
-            errno = np.bitwise_or.reduce(errno_envs)
-            if context is None:
-                context = self._errno_host_context
-            self._errno_host_context = None
-        if not errno:
-            return
+            errno_envs = qd_to_numpy(self._errno)
+            if async_state is not None:
+                if context is None:
+                    context = async_state.context
+                async_state.context = None
+            if not errno_envs.any():
+                return
+        errno = int(np.bitwise_or.reduce(errno_envs))
         for code, report in self._error_reports.items():
             if errno & code:
                 message = report()
@@ -255,20 +270,6 @@ class ErrnoMixin:
                         envs_idx_str = f": {envs_idx_str}"
                     message = f"{message} Failing environments{envs_idx_str}."
                 gs.raise_exception(message if context is None else f"{context}: {message}")
-
-
-@nb.jit(nopython=True, cache=True)
-def merge_errno(errno_out: np.ndarray, errno_in: np.ndarray) -> int:
-    """
-    Add the error flags of each env in `errno_in` to `errno_out` in place, and return the union of `errno_out`.
-
-    It merges the flags of a solver on CPU at the end of every step in one pass (see 'Solver.update_errno').
-    """
-    flags = 0
-    for i_b in range(errno_out.shape[0]):
-        errno_out[i_b] |= errno_in[i_b]
-        flags |= errno_out[i_b]
-    return flags
 
 
 class BoundaryItems(NamedTuple):
@@ -467,7 +468,7 @@ class CheckpointMixin:
         """
         Write back the state 'get_state' returned, for the given environments, all of them if None.
 
-        The state is restored exactly as saved, and the errors the component flagged for these environments are cleared.
+        The state is restored exactly as saved, the errors the component flagged for these environments included.
         """
         # The selection reaches the zero-copy views of the state as it came (see 'load_checkpoint')
         n_envs = self.n_envs
@@ -478,7 +479,6 @@ class CheckpointMixin:
         self.load_checkpoint(state, boundary_only=True, envs_idx=envs_idx)
         if gs.use_zerocopy.is_supported and gs.backend == gs.metal:
             torch.mps.synchronize()
-        self.clear_errno(envs_idx)
 
     def __getstate__(self) -> SolverCheckpoint:
         """Return a SolverCheckpoint of this component, for '__setstate__' to restore (see 'CHECKPOINT_KINDS')."""
@@ -568,6 +568,8 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     entity_spec_cls: ClassVar[type[gs.entities.Spec]]
     # The selector of the entities the solver simulates, which the entity selectors check and cast into as they resolve
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.Entity
+    # Argument names of '@mutates' methods holding written item indices (see 'ChangeLog')
+    items_args: ClassVar[tuple[str, ...]] = ()
 
     def __init__(self, sim: "Simulator", options):
         self._uid = gs.UID()
@@ -714,9 +716,10 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
                 refresh(envs_idx)
 
         full_selections = (self._envs_idx, self._sim.sanitize_envs_idx(None))
-        self.changelog = ChangeLog(self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh)
-        self.build_errno(self.n_envs_)
-        if self._requires_grad:
+        self.changelog = ChangeLog(
+            self.n_envs_, envs_idx=full_selections, run_refresh=run_refresh, items_args=self.items_args
+        )
+        if self.requires_grad and self.is_active:
             self._error_reports = {
                 **self._error_reports,
                 BACKWARD_ERROR_CODE.INVALID_GRAD_NAN: lambda: (
@@ -908,6 +911,11 @@ class Solver(TrackableMixin, BuildableMixin, BatchedMixin, ErrnoMixin, Checkpoin
     ) -> None:
         """Write back the state 'get_state' returned, notifying the subscribers (see 'CheckpointMixin.set_state')."""
         super().set_state(state, envs_idx)
+
+    @mutates
+    def __setstate__(self, state: SolverCheckpoint) -> None:
+        """Write back a checkpoint record, notifying the subscribers (see 'CheckpointMixin.__setstate__')."""
+        super().__setstate__(state)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- properties -------------------------------------

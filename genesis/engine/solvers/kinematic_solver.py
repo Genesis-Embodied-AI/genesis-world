@@ -37,7 +37,6 @@ from genesis.engine.solvers.rigid.abd.inverse_kinematics import (
 )
 from genesis.engine.solvers.rigid.data import RigidConfig, RigidData
 from genesis.engine.state_change import StateChange, mutates
-from genesis.engine.states.solvers import SolverCheckpoint
 from genesis.options.morphs import Morph
 from genesis.options.solvers import KinematicOptions
 from genesis.options.surfaces import Surface
@@ -174,6 +173,7 @@ class KinematicSolver(Solver):
 
     entity_spec_cls: ClassVar[type[gs.entities.Spec]] = gs.entities.Kinematic
     entity_selector_cls: ClassVar[type[gs.indices.Entity]] = gs.indices.KinematicEntity
+    items_args: ClassVar[tuple[str, ...]] = ("links_idx", "dofs_idx", "qs_idx")
 
     # Its whole state lives in the arrays 'data' yields (see 'CheckpointMixin')
     is_checkpointable = True
@@ -805,14 +805,6 @@ class KinematicSolver(Solver):
 
     def substep_post_coupling(self):
         self.changelog.refresh(self.dyn_state.links.pos)
-
-    # ------------------------------------------------------------------------------------
-    # -------------------------------- state get/set -------------------------------------
-    # ------------------------------------------------------------------------------------
-
-    @mutates
-    def __setstate__(self, state: SolverCheckpoint) -> None:
-        self.load_checkpoint(state)
 
     @property
     def is_active(self):

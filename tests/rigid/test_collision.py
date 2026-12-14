@@ -2210,6 +2210,34 @@ def test_num_contact_overflow(
             clear()
             assert not scene.get_error_envs_mask().any()
 
+        # A restore brings the errors back as the state restored holds them: a checkpoint saved while flagged raises as
+        # any flagged step does, as a reported failure must, and a healthy one restored after a failure steps on
+        for i, entity in enumerate(scene.entities[1:]):
+            entity.set_qpos([3.0 * i, 0.0, 2.0, 1.0, 0.0, 0.0, 0.0])
+        checkpoint_healthy = scene.__getstate__()
+        state_healthy = scene.get_state()
+        for entity, qpos in zip(scene.entities[1:], qposs_init):
+            entity.set_qpos(qpos)
+        for _ in range(15):
+            scene.step()
+            if scene.get_error_envs_mask().any():
+                break
+        checkpoint_failed = scene.__getstate__()
+        state_failed = scene.get_state()
+        for restore, state_ok, state_ko in (
+            (scene.__setstate__, checkpoint_healthy, checkpoint_failed),
+            (scene.reset, state_healthy, state_failed),
+        ):
+            restore(state_ok)
+            assert not scene.get_error_envs_mask().any()
+            for _ in range(n_steps_raise):
+                scene.step()
+            restore(state_ko)
+            assert scene.get_error_envs_mask().all()
+            with pytest.raises(gs.GenesisException, match=error_pattern):
+                for _ in range(n_steps_raise):
+                    scene.step()
+
 
 @pytest.mark.required
 @pytest.mark.parametrize("model_name", ["neutral_self_collision_cases"])
