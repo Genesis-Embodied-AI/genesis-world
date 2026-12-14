@@ -36,6 +36,8 @@ PERTURBED = "perturbed"
 PRUNING = "pruning"
 # The contact torque, solved when torsional or rolling friction is enabled
 TORSIONAL_FRICTION = "torsional_friction"
+# The scratch of the cooperative contact sort, which follows the cooperative pruning in the same block
+COOP_SORT = "coop_sort"
 
 
 class ContactData(
@@ -199,6 +201,9 @@ class ColliderState(Data, kind=DataKind.SCRATCH):
     # Permutation of the (u, v) lexicographic sort of the cooperative contact deduplication (see
     # func_clamp_prune_contacts_coop)
     contact_lex_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=PRUNING)
+    # The position of each contact in the input of the cooperative contact sort, which orders the contacts the sort ties
+    # (see func_sort_contacts_coop_per_env)
+    contact_sort_input_idx: qd.Tensor = field(int, shape=(RAW_CONTACTS, ENVS), labels=COOP_SORT)
 
 
 class VertsSpatialGrid(Data, kind=DataKind.CONSTANT):

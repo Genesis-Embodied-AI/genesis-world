@@ -3044,7 +3044,7 @@ class RigidEntity(KinematicEntity):
         return collision_pairs
 
     @gs.assert_built
-    def get_contacts(self, with_entity=None, exclude_self_contact=False, is_padded=False):
+    def get_contacts(self, with_entity=None, exclude_self_contact=False, is_padded=False, envs_idx=None):
         """
         Returns contact information computed during the most recent `scene.step()`.
         If `with_entity` is provided, only returns contact information involving the caller and the specified entity.
@@ -3067,8 +3067,8 @@ class RigidEntity(KinematicEntity):
         - 'valid_mask' : A boolean mask indicating whether the contact information is valid.
                         (Only when scene is parallelized)
 
-        The shape of each entry is (n_envs, n_contacts, ...) for scene with parallel envs
-                               and (n_contacts, ...) for non-parallelized scene.
+        The shape of each entry is (n_envs, n_contacts, ...) for scene with parallel envs, n_envs being the number of
+        environments read, and (n_contacts, ...) for non-parallelized scene.
 
         Parameters
         ----------
@@ -3080,18 +3080,22 @@ class RigidEntity(KinematicEntity):
             Return tensors padded to a fixed capacity along the contact axis instead of trimmed to the live
             contact count, with 'valid_mask' flagging the real contacts. This avoids a per-step device-to-host
             synchronization; the values are otherwise identical on every backend. Defaults to False.
+        envs_idx : None | array_like, optional
+            The environments to read, all of them if None. The contacts of the other environments may be stale.
+            Defaults to None.
 
         Returns
         -------
         contact_info : dict | None
-            The contact information. None after a change of the configuration or of the model, a dynamic constraint
-            added or removed included, until the next step or detection, which finds the contacts anew. 'force_a' and
-            'force_b' are None after any other change or a detection, until the next step.
+            The contact information. None after a change of the configuration or of the model in one of the
+            environments read, a dynamic constraint added or removed included, until the next step or detection, which
+            finds the contacts anew. 'force_a' and 'force_b' are None after any other change or a detection, until the
+            next step.
         """
         # The masking of the trimmed contacts of a scene without parallel environments makes new tensors
         is_passed_through = self._solver.n_envs > 0 or is_padded
         contact_data = self._solver.collider.get_contacts(
-            as_tensor=True, to_torch=True, is_padded=is_padded, copy=is_passed_through
+            as_tensor=True, to_torch=True, is_padded=is_padded, envs_idx=envs_idx, copy=is_passed_through
         )
         if contact_data is None:
             return None
@@ -3154,11 +3158,11 @@ class RigidEntity(KinematicEntity):
         -------
         entity_links_force : torch.Tensor | None, shape (n_links, 3) or (n_envs, n_links, 3)
             The net force applied on each links due to direct external contacts.
-            None after a change of the state or of the model, until the next step computes it anew.
+            None after a change of the state or of the model in one of the environments read, until the next step
+            computes it anew.
         """
-        links_idx = slice(self.link_start, self.link_end)
-        tensor = qd_to_torch(self._solver.dyn_state.links.contact_force, envs_idx, links_idx, transpose=True, copy=True)
-        return tensor if tensor is None or self._solver.n_envs > 0 else tensor[0]
+        links_idx = self._get_global_idx(None, self.n_links, self._link_start, unsafe=True)
+        return self._solver.get_links_net_contact_force(links_idx, envs_idx)
 
     # ------------------------------------------------------------------------------------
     # ----------------------------------- friction ---------------------------------------

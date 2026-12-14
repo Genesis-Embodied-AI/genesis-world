@@ -22,6 +22,7 @@ The consumers follow the changes through trackers, which report what was modifie
 The module stands outside of the solvers, so that the entities tag their own methods.
 """
 
+import copy
 import dataclasses
 import functools
 import inspect
@@ -203,11 +204,13 @@ class Tracker:
 
 
 class TrackedCache:
-    """Values computed from some tracked arrays, kept until a change of the arrays makes them stale.
+    """Values computed from some tracked arrays in every environment, kept until a change of the arrays.
 
     The values are dropped after a write of one of the arrays, a commit, or a change of a category one of them is
-    invalidated by (see 'field'). They are read as None while one of the arrays is neither fresh nor refreshable, as a
-    copy to the host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand.
+    invalidated by (see 'field'), whatever the environments it reaches. A read names the environments it reads, and the
+    values are read as None while one of the arrays is neither fresh nor refreshable in one of them, as a copy to the
+    host does (see 'qd_to_torch'), so that whatever computes them reads the arrays as they stand. The values are kept
+    only while the arrays are fresh in every environment.
 
     Parameters
     ----------
@@ -229,10 +232,18 @@ class TrackedCache:
         self._n_commits = self._log._n_commits
         self._values: dict[Any, Any] = {}
 
-    def get(self) -> dict[Any, Any] | None:
+    def get(self, envs_idx: IndexType | None = None) -> dict[Any, Any] | None:
         """Return the values kept since the arrays last changed, by key, None while one of the arrays is stale.
 
-        The values stored in the dict are kept until the next change of the arrays.
+        The values stored in the dict are kept until the next change of the arrays, and the dict is new at each read
+        while one of the arrays is stale in some environment.
+
+        Parameters
+        ----------
+        envs_idx : IndexType | None, optional
+            The environments read, in which the arrays must be fresh, all of them for None. A read of some environments
+            alone synchronizes the device while one of the arrays is stale in some environment (see
+            'ChangeLog.is_fresh'). Defaults to None.
         """
         log = self._log
         if self._tracker.pull() is not None or self._n_commits != log._n_commits:
@@ -244,12 +255,16 @@ class TrackedCache:
         # The values were stored while the arrays were fresh, which they stay until a change the tracker reports
         if self._values and not _LAUNCH_TRACKER.is_suspended:
             return self._values
+        is_fresh = True
         for array in self._arrays:
             read = _ARRAY_READERS.get(array)
             if read is not None and not read():
-                return None
-        # The launches of an untracked block write the arrays without recording it (see 'untracked_launches')
-        return {} if _LAUNCH_TRACKER.is_suspended else self._values
+                if envs_idx is None or not read(envs_idx):
+                    return None
+                is_fresh = False
+        # The values computed while some environment is stale hold for the environments read alone, and the launches of
+        # an untracked block write the arrays without recording it (see 'untracked_launches'), so neither is kept.
+        return self._values if is_fresh and not _LAUNCH_TRACKER.is_suspended else {}
 
 
 def _selections_mask(n_envs: int, selections: Iterable[IndexType], true: torch.Tensor) -> torch.Tensor:
@@ -1287,10 +1302,35 @@ class ChangeLog:
         self._invalidate_entries(entries_scratch)
         self._record(*entries_scratch)
 
-    def _invalidate_entries(self, entries: tuple[int, ...]) -> None:
-        """Leave some computed arrays in need of a refresh in every environment, until a refresh or a commit."""
+    def _invalidate_entries(self, entries: tuple[int, ...], envs_idx: IndexType | None = None) -> None:
+        """Leave some computed arrays in need of a refresh in some environments, until a refresh or a commit.
+
+        The environments are all of them for None, and the others keep the arrays as fresh as they were, those of an
+        array without environments being written whole.
+        """
+        # A step launches its kernels over every environment, which this plain loop serves at no extra cost
+        if envs_idx is None or any([envs_idx is envs_all for envs_all in self._envs_idx_all]):
+            for entry in entries:
+                self._entries_owner[entry] = None
+                self._entries_owner_commit[entry] = self._n_commits
+            return
+        # Each array takes a copy of the production it came from, pending in the environments given as well, which
+        # leaves that production as it was for the other arrays it wrote. The marks are copied, since a production
+        # updates its own in place as it is made anew (see '_produce').
+        productions: dict[_Production, _Production] = {}
         for entry in entries:
-            self._entries_owner[entry] = None
+            production = None
+            if self._entries_envs_axis[entry] is not None:
+                production = self._production_of(entry)
+            if production is not None:
+                previous, production = production, productions.get(production)
+                if production is None:
+                    production = productions[previous] = _Production()
+                    production.bind(previous.roots, {log: copy.copy(mark) for log, mark in previous.logs_mark.items()})
+                    production.pending = _selections_mask(self.n_envs, (envs_idx,), self._true)
+                    if previous.pending is not None:
+                        production.pending |= previous.pending
+            self._entries_owner[entry] = production
             self._entries_owner_commit[entry] = self._n_commits
 
     @property
@@ -1950,13 +1990,14 @@ class _LaunchTracker:
             for write in effect.writes:
                 log, entries_computed = write.log(), write.entries_computed
                 if entries_computed and log is not None:
-                    # A launch leaves no result in a scratch array, whereas a refresh computes one (see 'scoped_kind').
+                    # A launch leaves no result in a scratch array in the environments it runs over, whereas a refresh
+                    # computes one (see 'scoped_kind').
                     entries_scratch = ()
                     if _refresh_depth == 0:
                         entries_scratch = tuple(
                             entry for entry in entries_computed if _effective_kind(log, entry) == DataKind.SCRATCH
                         )
-                    log._invalidate_entries(entries_scratch)
+                    log._invalidate_entries(entries_scratch, envs_idx)
                     entries_produced = tuple(entry for entry in entries_computed if entry not in entries_scratch)
                     if entries_produced:
                         log._produce(effect.production_key, entries_produced, roots, envs_idx)

@@ -59,60 +59,13 @@ def test_data_accessor(n_envs, batched, tol):
         qpos = lower + (upper - lower) * np.random.rand(gs_robot.n_dofs)
         gs_robot.set_dofs_position(qpos, envs_idx=([i] if n_envs else None))
 
-    # Simulate for a while, until they collide with something
+    # Simulate for a while, until every environment has active contacts
     for _ in range(400):
         scene.step()
-
-        gs_n_contacts = gs_s.collider.collider_state.n_contacts.to_numpy()
-        assert len(gs_n_contacts) == max(n_envs, 1)
-        for as_tensor in (False, True):
-            for to_torch in (False, True):
-                contacts_info = gs_s.collider.get_contacts(as_tensor, to_torch)
-                for value in contacts_info.values():
-                    if n_envs > 0:
-                        assert n_envs == len(value)
-                    else:
-                        assert gs_n_contacts[0] == len(value)
-                        value = value[None] if as_tensor else (value,)
-
-                    for i_b in range(n_envs):
-                        n_contacts = gs_n_contacts[i_b]
-                        if as_tensor:
-                            assert isinstance(value, torch.Tensor if to_torch else np.ndarray)
-                            if value.dtype in (gs.tc_int, gs.np_int):
-                                assert (value[i_b, :n_contacts] != -1).all()
-                                assert (value[i_b, n_contacts:] == -1).all()
-                            else:
-                                assert_allclose(value[i_b, n_contacts:], 0.0, tol=0)
-                        else:
-                            assert isinstance(value, (list, tuple))
-                            assert value[i_b].shape[0] == n_contacts
-                            if value[i_b].dtype in (gs.tc_int, gs.np_int):
-                                assert (value[i_b] != -1).all()
-
-        if (gs_n_contacts > 0).all():
+        if (qd_to_numpy(gs_s.collider.collider_state.n_contacts) > 0).all():
             break
     else:
         assert False
-
-    # 'is_padded' returns a fixed capacity (independent of the live contact count) plus per-env 'n_contacts',
-    # with the live prefix identical to the trimmed result, for every (as_tensor, to_torch) and batching.
-    capacity = max(gs_s.collider.collider_info.max_raw_contacts[None], 1)
-    for as_tensor in (False, True):
-        for to_torch in (False, True):
-            trimmed = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=False)
-            padded = gs_s.collider.get_contacts(as_tensor, to_torch, is_padded=True)
-            assert "n_contacts" not in trimmed
-            padded_counts = padded.pop("n_contacts")
-            assert isinstance(padded_counts, torch.Tensor if to_torch else np.ndarray)
-            assert_equal(padded_counts, gs_n_contacts)
-            for key in trimmed:
-                for i_b in range(max(n_envs, 1)):
-                    n_contacts = gs_n_contacts[i_b]
-                    pad_i = padded[key] if n_envs == 0 else padded[key][i_b]
-                    trim_i = trimmed[key] if n_envs == 0 else trimmed[key][i_b]
-                    assert len(pad_i) == capacity
-                    assert_equal(pad_i[:n_contacts], trim_i[:n_contacts])
 
     # Make sure that all the robots ends up in the different state
     qposs = gs_robot.get_qpos()
@@ -158,6 +111,7 @@ def test_data_accessor(n_envs, batched, tol):
     scene.step()
     for arg1_max, arg2_max, getter_or_spec, setter, qd_data in (
         (gs_s.n_links, n_envs, gs_s.get_links_acc, None, None),
+        (gs_s.n_links, n_envs, gs_s.get_links_net_contact_force, None, None),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_control_force, None, gs_s.dyn_state.dofs.qf_applied),
         (gs_s.n_dofs, n_envs, gs_s.get_dofs_force, None, gs_s.dyn_state.dofs.force),
         (gs_robot.n_links, n_envs, gs_robot.get_links_acc, None, None),
@@ -419,8 +373,211 @@ def test_data_accessor(n_envs, batched, tol):
             gs_s.control_dofs_position(dofs_pos, dofs_idx, envs_idx)
             gs_s.control_dofs_velocity(dofs_vel, dofs_idx, envs_idx)
 
-    # Must be tested independently because of non-trival return type
-    gs_robot.get_contacts()
+
+@pytest.mark.required
+@pytest.mark.parametrize("n_envs", [0, 3])
+def test_contact_api(n_envs, show_viewer):
+    scene = gs.Scene(
+        show_viewer=show_viewer,
+        show_FPS=False,
+    )
+    scene.add_entity(gs.morphs.Plane())
+    robot = scene.add_entity(
+        gs.morphs.URDF(
+            file="urdf/go2/urdf/go2.urdf",
+        ),
+    )
+    scene.build(n_envs=n_envs)
+    solver = scene.rigid_solver
+
+    # Start each environment at a distinct pose above the ground so contact counts differ across envs.
+    rng = np.random.default_rng(0)
+    dofs_limit = qd_to_numpy(solver.dyn_info.dofs.limit, transpose=True)
+    dof_bounds = np.broadcast_to(dofs_limit, (max(n_envs, 1), solver.n_dofs, 2)).copy()
+    dof_bounds[..., :2, :] = (-1.0, 1.0)
+    dof_bounds[..., 2, :] = (0.7, 1.0)
+    dof_bounds[..., 3:6, :] = (-np.pi / 2, np.pi / 2)
+    for i in range(max(n_envs, 1)):
+        lower, upper = dof_bounds[i, :, 0], dof_bounds[i, :, 1]
+        qpos = lower + (upper - lower) * rng.random(robot.n_dofs)
+        robot.set_dofs_position(qpos, envs_idx=([i] if n_envs else None))
+
+    # Step until every environment collides, checking both zero-contact and active-contact output formats.
+    for _ in range(400):
+        scene.step()
+
+        n_contacts_all = qd_to_numpy(solver.collider.collider_state.n_contacts)
+        assert len(n_contacts_all) == max(n_envs, 1)
+        for as_tensor in (False, True):
+            for to_torch in (False, True):
+                contacts_info = solver.collider.get_contacts(as_tensor, to_torch)
+                for value in contacts_info.values():
+                    if n_envs > 0:
+                        assert n_envs == len(value)
+                    else:
+                        assert n_contacts_all[0] == len(value)
+                        value = value[None] if as_tensor else (value,)
+
+                    for i_b in range(max(n_envs, 1)):
+                        n_contacts = n_contacts_all[i_b]
+                        if as_tensor:
+                            assert isinstance(value, torch.Tensor if to_torch else np.ndarray)
+                            if value.dtype in (gs.tc_int, gs.np_int):
+                                assert (value[i_b, :n_contacts] != -1).all()
+                                assert (value[i_b, n_contacts:] == -1).all()
+                            else:
+                                assert_equal(value[i_b, n_contacts:], 0.0)
+                        else:
+                            assert isinstance(value, (list, tuple))
+                            assert value[i_b].shape[0] == n_contacts
+                            if value[i_b].dtype in (gs.tc_int, gs.np_int):
+                                assert (value[i_b] != -1).all()
+
+        if (n_contacts_all > 0).all():
+            break
+    else:
+        assert False
+
+    # Default entity-level contact query returns a non-empty contact dict once all environments collide.
+    robot_contacts_default = robot.get_contacts()
+    assert robot_contacts_default is not None and len(robot_contacts_default["position"]) > 0
+
+    # 'is_padded' returns a fixed capacity (independent of the live contact count) plus per-env 'n_contacts',
+    # with the live prefix identical to the trimmed result, for every (as_tensor, to_torch).
+    capacity = max(solver.collider.collider_info.max_raw_contacts[None], 1)
+    for as_tensor in (False, True):
+        for to_torch in (False, True):
+            trimmed = solver.collider.get_contacts(as_tensor, to_torch, is_padded=False)
+            padded = solver.collider.get_contacts(as_tensor, to_torch, is_padded=True)
+            assert "n_contacts" not in trimmed
+            padded_counts = padded.pop("n_contacts")
+            assert isinstance(padded_counts, torch.Tensor if to_torch else np.ndarray)
+            assert_equal(padded_counts, n_contacts_all)
+            for key in trimmed:
+                for i_b in range(max(n_envs, 1)):
+                    n_contacts = n_contacts_all[i_b]
+                    pad_i = padded[key] if n_envs == 0 else padded[key][i_b]
+                    trim_i = trimmed[key] if n_envs == 0 else trimmed[key][i_b]
+                    assert len(pad_i) == capacity
+                    assert_equal(pad_i[:n_contacts], trim_i[:n_contacts])
+
+    # Partial environment reads, copy/view semantics, and per-environment invalidation.
+    if n_envs == 0:
+        for getter in (
+            solver.collider.get_contacts,
+            robot.get_contacts,
+            solver.get_links_net_contact_force,
+            robot.get_links_net_contact_force,
+        ):
+            with pytest.raises(gs.GenesisException):
+                getter(envs_idx=0)
+        net_force_ref = solver.get_links_net_contact_force(copy=True)
+        net_force_mut = solver.get_links_net_contact_force(copy=True)
+        net_force_mut.zero_()
+        assert_equal(solver.get_links_net_contact_force(copy=True), net_force_ref)
+        if gs.use_zerocopy:
+            assert (
+                solver.get_links_net_contact_force(copy=None).data_ptr()
+                == solver.get_links_net_contact_force(copy=None).data_ptr()
+            )
+    else:
+        n_contacts_sel_max = int(max(n_contacts_all[2], n_contacts_all[1]))
+        for as_tensor in (False, True):
+            for to_torch in (False, True):
+                for is_padded in (False, True):
+                    contacts = solver.collider.get_contacts(as_tensor, to_torch, is_padded=is_padded)
+                    contacts_envs = solver.collider.get_contacts(
+                        as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1]
+                    )
+                    for key, value in contacts.items():
+                        assert len(contacts_envs[key]) == 2
+                        if as_tensor and not is_padded:
+                            assert contacts_envs[key].shape[1] == n_contacts_sel_max
+                            for i_b, value_env in zip((2, 1), contacts_envs[key]):
+                                assert_equal(value_env, value[i_b, :n_contacts_sel_max])
+                        else:
+                            for i_b, value_env in zip((2, 1), contacts_envs[key]):
+                                assert_equal(value_env, value[i_b])
+                    # Mutating a copy=True result must not corrupt the cached contacts for subsequent reads.
+                    contacts_envs["geom_a"][0][:] = -99
+                    contacts_envs_again = solver.collider.get_contacts(
+                        as_tensor, to_torch, is_padded=is_padded, envs_idx=[2, 1]
+                    )
+                    for i_b, value_env in zip((2, 1), contacts_envs_again["geom_a"]):
+                        expected = (
+                            contacts["geom_a"][i_b, :n_contacts_sel_max]
+                            if as_tensor and not is_padded
+                            else contacts["geom_a"][i_b]
+                        )
+                        assert_equal(value_env, expected)
+                    if not to_torch:
+                        contacts_view = solver.collider.get_contacts(
+                            as_tensor, to_torch, is_padded=is_padded, copy=None
+                        )
+                        for value in contacts_view.values():
+                            for array in value if isinstance(value, tuple) else (value,):
+                                assert not array.flags.writeable
+
+        empty_contacts = solver.collider.get_contacts(envs_idx=[])
+        for value in empty_contacts.values():
+            assert value.shape[:2] == (0, 0)
+
+        net_force_all = solver.get_links_net_contact_force(copy=True)
+        net_force_mut = solver.get_links_net_contact_force(envs_idx=[2, 1], copy=True)
+        net_force_mut.zero_()
+        assert_equal(solver.get_links_net_contact_force(envs_idx=[2, 1], copy=True), net_force_all[[2, 1]])
+        if gs.use_zerocopy:
+            assert (
+                solver.get_links_net_contact_force(copy=None).data_ptr()
+                == solver.get_links_net_contact_force(copy=None).data_ptr()
+            )
+
+        contacts_padded = solver.collider.get_contacts(is_padded=True)
+        contacts_trimmed = solver.collider.get_contacts(is_padded=False)
+        robot_contacts_padded = robot.get_contacts(is_padded=True)
+        robot_contacts_trimmed = robot.get_contacts(is_padded=False)
+        n_contacts_12_max = int(max(n_contacts_all[1], n_contacts_all[2]))
+
+        # Velocity-only change invalidates forces in env 0 alone while leaving contact points and untouched envs valid.
+        robot.set_dofs_velocity(robot.get_dofs_velocity(envs_idx=0), envs_idx=0)
+        contacts_vel_0 = solver.collider.get_contacts(envs_idx=0)
+        assert contacts_vel_0 is not None and contacts_vel_0["force"] is None
+        robot_vel_0 = robot.get_contacts(envs_idx=0)
+        assert robot_vel_0 is not None and robot_vel_0["force_a"] is None and robot_vel_0["force_b"] is None
+        assert solver.get_links_net_contact_force(envs_idx=0) is None
+        assert_equal(solver.get_links_net_contact_force(envs_idx=[1, 2]), net_force_all[1:])
+        assert_equal(
+            solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2])["force"], contacts_padded["force"][1:]
+        )
+        assert_equal(
+            robot.get_contacts(is_padded=False, envs_idx=1)["force_a"],
+            robot_contacts_trimmed["force_a"][1:2, : n_contacts_all[1]],
+        )
+
+        # Partial qpos update leaves stale n_contacts[0] untouched; trimmed reads of [1, 2] must still trim to [1, 2].
+        robot.set_qpos(robot.get_qpos(envs_idx=0), envs_idx=0)
+        assert solver.collider.get_contacts(envs_idx=[0, 1]) is None and robot.get_contacts(envs_idx=0) is None
+        trimmed_12 = solver.collider.get_contacts(is_padded=False, envs_idx=[1, 2])
+        for key, value in trimmed_12.items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, contacts_trimmed[key][1:, :n_contacts_12_max])
+        robot_trimmed_1 = robot.get_contacts(is_padded=False, envs_idx=1)
+        for key, value in robot_trimmed_1.items():
+            assert value.shape[1] == n_contacts_all[1]
+            assert_equal(value, robot_contacts_trimmed[key][1:2, : n_contacts_all[1]])
+
+        scene.reset(scene.get_state(), envs_idx=[0])
+        assert solver.collider.get_contacts(envs_idx=[0, 1]) is None and robot.get_contacts(envs_idx=0) is None
+        for key, value in solver.collider.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, contacts_padded[key][1:])
+        for key, value in robot.get_contacts(is_padded=True, envs_idx=[1, 2]).items():
+            assert_equal(value, robot_contacts_padded[key][1:])
+        for key, value in solver.collider.get_contacts(is_padded=False, envs_idx=[1, 2]).items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, contacts_trimmed[key][1:, :n_contacts_12_max])
+        for key, value in robot.get_contacts(is_padded=False, envs_idx=[1, 2]).items():
+            assert value.shape[1] == n_contacts_12_max
+            assert_equal(value, robot_contacts_trimmed[key][1:, :n_contacts_12_max])
 
 
 @pytest.mark.required
