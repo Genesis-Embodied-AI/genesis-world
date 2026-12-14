@@ -697,7 +697,6 @@ def texture_to_rgba(
     *,
     as_base_color: bool,
     opacity: "gs.textures.ColorTexture | gs.textures.ImageTexture | None" = None,
-    discard_alpha: bool = False,
 ) -> np.ndarray:
     """Return a texture as an RGBA image, in the format of a dynamic texture in a map.
 
@@ -705,7 +704,7 @@ def texture_to_rgba(
     ``gs.textures.DynamicTexture``). An image is resized to 'resolution', given as (width, height), and converted from
     its own encoding. A color is sRGB where the surface draws the texture as its base color ('as_base_color') and linear
     where it draws it as its emission, as for a static texture, and spans the channels as 'color_to_rgba' does. An
-    'opacity' texture multiplies the alpha of the texture, while 'discard_alpha' forces alpha to 1.0.
+    'opacity' texture multiplies the alpha of the texture.
     """
     width, height = resolution
     is_image = isinstance(texture, gs.textures.ImageTexture)
@@ -729,9 +728,7 @@ def texture_to_rgba(
         rgb = rgba[..., :3]
         rgba[..., :3] = np.where(rgb <= 0.0031308, rgb * 12.92, 1.055 * rgb ** (1.0 / 2.4) - 0.055)
     rgba = rgba * factor
-    if discard_alpha:
-        rgba[..., 3] = 1.0
-    elif opacity is not None:
+    if opacity is not None:
         rgba[..., 3] = (
             rgba[..., 3] * texture_to_rgba(opacity, resolution, TEXTURE_MAP_TYPE.EMISSIVE, as_base_color=False)[..., 0]
         )
@@ -768,16 +765,17 @@ def surface_uvs_to_trimesh_visual(surface, uvs=None, n_verts=None):
             variants = map_texture.variants.values() if isinstance(map_texture.variants, dict) else map_texture.variants
             first_variant = next((variant for variant in variants if variant is not None), gs.textures.ColorTexture())
             is_diffuse_base = map_texture is texture and isinstance(surface, gs.surfaces.DiffuseSurface)
-            discard_alpha = is_diffuse_base and surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
-            opacity_scale = None if (not is_diffuse_base or discard_alpha) else surface.opacity_texture
+            is_opaque = is_diffuse_base and surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
+            opacity_scale = None if (not is_diffuse_base or is_opaque) else surface.opacity_texture
             seed = texture_to_rgba(
                 first_variant,
                 map_texture.resolution,
                 TEXTURE_MAP_TYPE.DIFFUSE,
                 as_base_color=True,
                 opacity=opacity_scale,
-                discard_alpha=discard_alpha,
             )
+            if is_opaque:
+                seed = seed[..., :3]
         seeds.append(seed)
     texture_seed, emission_seed = seeds
     emissive_kwargs = {}

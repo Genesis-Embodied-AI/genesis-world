@@ -912,7 +912,7 @@ class RasterizerContext(BuildableMixin):
                 images = torch.cat((images, texture.batched[self._rendered_envs_t]))
             # The arrays hold the images in the format of their map, which the shaders read from the type of the array.
             # An opaque base color texture drops its alpha channel so no alpha scan or blending runs.
-            is_rgba = texture.is_base_color and (not primitives or primitives[0].material.is_blended)
+            is_rgba = texture.is_base_color and texture.variants.shape[-1] == 4
             texture_array = pyrender.Texture(
                 source=tensor_to_array(images),
                 source_channels=pyrender.TexChannels.RGBA if is_rgba else pyrender.TexChannels.RGB,

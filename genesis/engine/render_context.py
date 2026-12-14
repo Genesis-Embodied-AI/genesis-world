@@ -209,7 +209,8 @@ class TextureVariants:
     """The map of the surface of the mesh the texture fills, which sets the format of the images: 8-bit sRGB values in
     the diffuse map, 16-bit linear values in the emissive map."""
     variants: torch.Tensor
-    """The RGBA image of each variant declared other than None, then of the texture the asset gives the map."""
+    """The image of each variant declared other than None, then of the texture the asset gives the map (RGB when
+    opaque, RGBA otherwise)."""
     batched: torch.Tensor | None
     """The image of the batched variant in each environment of the scene, None for a texture without."""
     variants_idx: torch.Tensor
@@ -864,8 +865,6 @@ class _TextureRecord(NamedTuple):
     entity: "Entity"
     # Per-pixel (height, width, 1) float32 alpha multiplier when the surface sets 'opacity' or 'opacity_texture'
     opacity_scale: torch.Tensor | None = None
-    # Whether the surface forces OPACITY_MODE.OPAQUE, discarding alpha on batched writes
-    discard_alpha: bool = False
 
 
 class DynamicTextures:
@@ -922,8 +921,8 @@ class DynamicTextures:
                 # map, which every variant left to None shows. A surface setting 'opacity' or 'opacity_texture'
                 # multiplies the alpha of every variant and batched write, while OPACITY_MODE.OPAQUE discards it.
                 is_diffuse = is_base_color and isinstance(vmesh.surface, DiffuseSurface)
-                discard_alpha = is_diffuse and vmesh.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
-                surface_opacity = None if (not is_diffuse or discard_alpha) else vmesh.surface.opacity_texture
+                is_opaque = is_diffuse and vmesh.surface.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE
+                surface_opacity = None if (not is_diffuse or is_opaque) else vmesh.surface.opacity_texture
                 if (
                     isinstance(surface_opacity, ColorTexture)
                     and len(surface_opacity.color) == 1
@@ -934,7 +933,7 @@ class DynamicTextures:
                 images_idx[is_asset] = np.count_nonzero(~is_asset)
                 sources = [(variant, surface_opacity) for variant in variants if variant is not None]
                 if asset_texture is not None:
-                    if discard_alpha:
+                    if is_opaque:
                         combined_opacity = None
                     elif asset_opacity is not None and surface_opacity is not None:
                         combined_opacity = multiply_opacity(surface_opacity, asset_opacity)
@@ -943,16 +942,13 @@ class DynamicTextures:
                     sources.append((asset_texture, combined_opacity))
                 images_rgba = [
                     mu.texture_to_rgba(
-                        source,
-                        options.resolution,
-                        map_type,
-                        as_base_color=is_base_color,
-                        opacity=opacity,
-                        discard_alpha=discard_alpha,
+                        source, options.resolution, map_type, as_base_color=is_base_color, opacity=opacity
                     )
                     for source, opacity in sources
                 ]
                 images = torch.as_tensor(np.stack(images_rgba), device=gs.device)
+                if is_opaque:
+                    images = images[..., :3].contiguous()
                 batched = None
                 opacity_scale = None
                 if options.is_batched:
@@ -968,7 +964,7 @@ class DynamicTextures:
                 )
                 asset_image_idx = len(images) - 1 if asset_texture is not None else NO_ASSET_IMAGE_IDX
                 self._textures_record[texture] = _TextureRecord(
-                    options, np.append(images_idx, asset_image_idx), entity, opacity_scale, discard_alpha
+                    options, np.append(images_idx, asset_image_idx), entity, opacity_scale
                 )
                 textures.append(texture)
             if textures:
@@ -1070,8 +1066,8 @@ class DynamicTextures:
                     image = image.mul(255.0).clamp_(0.0, 255.0).round_()
                 else:
                     image = image.clamp(0, 255)
-            if record.discard_alpha:
-                image = torch.cat((image[..., :3], image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
+            if texture_variants.batched.shape[-1] == 3:
+                image = image[..., :3]
             else:
                 if n_channels == 3:
                     image = torch.cat((image, image.new_full((*image.shape[:-1], 1), alpha)), dim=-1)
@@ -1161,7 +1157,8 @@ class DynamicTextureMixin(BuildableMixin):
         Returns
         -------
         torch.Tensor
-            The RGBA images, 8-bit sRGB values for the diffuse map and 16-bit linear values for the emissive map.
+            The RGB (for forced-opaque diffuse surfaces) or RGBA images, 8-bit sRGB values for the diffuse map and
+            16-bit linear values for the emissive map.
         """
         return self.solver.render_context.dynamic_textures.get_texture(self, envs_idx, texture_map_type)
 

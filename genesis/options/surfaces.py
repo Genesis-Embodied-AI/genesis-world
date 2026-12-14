@@ -74,17 +74,12 @@ class Surface(Options):
     ----------
     color : tuple | None, optional
         Color of the surface. Shortcut for the primary texture with a single color.
-    roughness : float | None, optional
-        Roughness of the surface. Shortcut for `roughness_texture` with a single value.
-    metallic : float | None, optional
-        Metalness of the surface. Shortcut for `metallic_texture` with a single value.
     emissive : tuple | None, optional
         Emissive color of the surface. Shortcut for `emissive_texture` with a single color.
     ior : float, optional
         Index of Refraction.
-    default_roughness : float, optional
-        Default roughness value when `roughness` is not set and the asset does not have a roughness texture. Defaults
-        to 1.0.
+    emissive_texture : gs.textures.Texture | None, optional
+        Emissive texture of the surface.
     vis_mode : str | None, optional
         Deprecated: the material decides how the entity is drawn outside of the debug view, as a mesh ('visual') or as
         the surface reconstructed from its particles ('recon'). This field accepts that value, or a debug
@@ -112,12 +107,10 @@ class Surface(Options):
 
     # Shortcut fields — resolved to texture fields by _resolve_shortcuts, excluded from serialization.
     color: FArrayType | None = Field(default=None, exclude=True, repr=False)
-    roughness: UnitInterval | None = Field(default=None, exclude=True, repr=False)
-    metallic: UnitInterval | None = Field(default=None, exclude=True, repr=False)
     emissive: FArrayType | None = Field(default=None, exclude=True, repr=False)
 
     ior: float | None = None
-    default_roughness: UnitInterval = 1.0
+    emissive_texture: Texture | None = None
     vis_mode: Literal["visual", "collision", "particle", "sdf", "recon"] | None = None
     smooth: StrictBool = True
     double_sided: StrictBool | None = None
@@ -212,11 +205,11 @@ class Surface(Options):
 
     @property
     def emission(self) -> Texture | None:
-        return None
+        return self.emissive_texture
 
     @property
     def requires_uv(self) -> bool:
-        return False
+        return any(isinstance(v, Texture) and v.requires_uv for v in vars(self).values())
 
     @property
     def roughness_factor(self) -> float:
@@ -225,7 +218,7 @@ class Surface(Options):
         The rasterizer draws the whole surface with this value. It is the mean value of the roughness texture of the
         surface, or 'default_roughness' for a surface without one.
         """
-        return self.default_roughness
+        return 1.0
 
     @property
     def base_color_factor(self) -> tuple[float, float, float]:
@@ -268,6 +261,7 @@ class Surface(Options):
         self,
         *,
         color_texture: Texture | None = None,
+        emissive_texture: Texture | None = None,
         ior: float | None = None,
         double_sided: bool | None = None,
         force: bool = False,
@@ -285,6 +279,8 @@ class Surface(Options):
                 self.texture = color_texture
             elif not force:
                 self.texture = ColorTexture()
+
+        self.emissive_texture = self._update_field(self.emissive_texture, emissive_texture, None, force)
 
         # update ior
         if self.ior is None or force:
@@ -327,6 +323,11 @@ class DiffuseSurface(Surface):
         of the surface. ``gs.OPACITY_MODE.TRANSPARENT`` (or ``"transparent"``) forces the transparent render path
         without modifying the texture's alpha channel. Defaults to 1.0 (preserves texture alpha and resolves
         ``opacity_mode`` automatically).
+    roughness : float | None, optional
+        Roughness of the surface. Shortcut for `roughness_texture` with a single value.
+    default_roughness : float, optional
+        Default roughness value when `roughness` is not set and the asset does not have a roughness texture. Defaults
+        to 1.0.
     diffuse_texture : gs.textures.Texture | None, optional
         Diffuse (basic color) texture of the surface.
     opacity_texture : gs.textures.Texture | None, optional
@@ -344,14 +345,15 @@ class DiffuseSurface(Surface):
     """
 
     opacity: UnitInterval | StrEnumType[gs.OPACITY_MODE] = Field(default=1.0, exclude=True, repr=False)
+    roughness: UnitInterval | None = Field(default=None, exclude=True, repr=False)
 
+    default_roughness: UnitInterval = 1.0
     forced_opacity_mode: StrEnumType[gs.OPACITY_MODE] | None = Field(default=None, repr=False)
     diffuse_texture: Texture | None = None
     opacity_texture: Texture | None = None
     roughness_texture: Texture | None = None
     normal_texture: Texture | None = None
     occlusion_texture: ImageTexture | None = None
-    emissive_texture: Texture | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -393,6 +395,12 @@ class DiffuseSurface(Surface):
             self.opacity_texture = extracted
         return self
 
+    def _has_dynamic_albedo(self) -> bool:
+        return isinstance(self.diffuse_texture, DynamicTexture) or (
+            isinstance(self.emissive_texture, DynamicTexture)
+            and (self.diffuse_texture is None or (gs.EPS is not None and isinstance(self.get_rgba(), DynamicTexture)))
+        )
+
     @computed_field
     @property
     def opacity_mode(self) -> gs.OPACITY_MODE | None:
@@ -400,12 +408,7 @@ class DiffuseSurface(Surface):
             return self.forced_opacity_mode
         if _is_translucent_opacity(self.opacity_texture):
             return gs.OPACITY_MODE.TRANSPARENT
-        if isinstance(self.diffuse_texture, DynamicTexture) or (
-            isinstance(self.emissive_texture, DynamicTexture)
-            and (self.diffuse_texture is None or (gs.EPS is not None and isinstance(self.get_rgba(), DynamicTexture)))
-        ):
-            return None
-        if self.diffuse_texture is None and self.emissive_texture is None:
+        if self._has_dynamic_albedo() or (self.diffuse_texture is None and self.emissive_texture is None):
             return None
         return gs.OPACITY_MODE.OPAQUE
 
@@ -421,24 +424,6 @@ class DiffuseSurface(Surface):
     def texture(self, value: Texture | None) -> None:
         self.diffuse_texture = value
 
-    @property
-    def emission(self) -> Texture | None:
-        return self.emissive_texture
-
-    @property
-    def requires_uv(self) -> bool:
-        return any(
-            t is not None and t.requires_uv
-            for t in (
-                self.diffuse_texture,
-                self.opacity_texture,
-                self.roughness_texture,
-                self.normal_texture,
-                self.occlusion_texture,
-                self.emissive_texture,
-            )
-        )
-
     def get_rgba(self, batch: bool = False) -> BatchTexture | Texture:
         return _make_rgba(_resolve_albedo(self.texture, self.emission), self.opacity_texture, batch)
 
@@ -449,18 +434,14 @@ class DiffuseSurface(Surface):
         roughness_texture: Texture | None = None,
         normal_texture: Texture | None = None,
         occlusion_texture: ImageTexture | None = None,
-        emissive_texture: Texture | None = None,
         force: bool = False,
         **kwargs,
     ) -> None:
         has_diffuse = self.diffuse_texture is not None
         super().update_texture(force=force, **kwargs)
-        is_dynamic_color = isinstance(self.diffuse_texture, DynamicTexture) or (
-            isinstance(self.emissive_texture, DynamicTexture) and isinstance(self.get_rgba(), DynamicTexture)
-        )
         if self.forced_opacity_mode == gs.OPACITY_MODE.OPAQUE:
             self.opacity_texture = ColorTexture(color=(1.0,))
-        elif not is_dynamic_color:
+        elif not self._has_dynamic_albedo():
             if not force and not has_diffuse and self.opacity_texture is not None and opacity_texture is not None:
                 self.opacity_texture = multiply_opacity(self.opacity_texture, opacity_texture)
             else:
@@ -474,7 +455,6 @@ class DiffuseSurface(Surface):
         )
         self.normal_texture = self._update_field(self.normal_texture, normal_texture, None, force)
         self.occlusion_texture = self._update_field(self.occlusion_texture, occlusion_texture, None, force)
-        self.emissive_texture = self._update_field(self.emissive_texture, emissive_texture, None, force)
 
     @staticmethod
     def _extract_opacity_from(
@@ -521,7 +501,7 @@ def multiply_opacity(a: StaticTexture, b: StaticTexture) -> StaticTexture:
     if isinstance(a, BatchTexture) or isinstance(b, BatchTexture):
         list_a = a.textures if isinstance(a, BatchTexture) else [a]
         list_b = b.textures if isinstance(b, BatchTexture) else [b]
-        n = len(list_a) * len(list_b) // math.gcd(len(list_a), len(list_b))
+        n = math.lcm(len(list_a), len(list_b))
         textures = []
         for i in range(n):
             tex_a, tex_b = list_a[i % len(list_a)], list_b[i % len(list_b)]
@@ -623,7 +603,7 @@ def _make_rgba(color_texture: Texture | None, opacity_texture: Texture | None, b
         rgba_textures = []
         num_colors = len(color_textures)
         num_opacities = len(opacity_textures)
-        num_rgba = num_colors * num_opacities // math.gcd(num_colors, num_opacities)
+        num_rgba = math.lcm(num_colors, num_opacities)
 
         for i in range(num_rgba):
             color_texture = color_textures[i % num_colors]
@@ -698,8 +678,6 @@ class Glass(Surface):
         The thickness of the top surface when 'subsurface' is set to True. Shortcut for `thickness_texture`.
     specular_texture : gs.textures.Texture | None, optional
         Specular texture of the surface.
-    diffuse_texture : gs.textures.Texture | None, optional
-        Diffuse texture of the surface.
     transmission_texture : gs.textures.Texture | None, optional
         Transmission texture of the surface.
     thickness_texture : gs.textures.Texture | None, optional
@@ -719,18 +697,17 @@ class Glass(Surface):
     _color_target: ClassVar[str] = "specular_texture"
 
     roughness: UnitInterval | None = Field(default=0.0, exclude=True, repr=False)
+    default_roughness: UnitInterval = 0.0
     ior: float | None = 1.5
     thickness: ValidFloat | None = Field(default=None, exclude=True, repr=False)
 
     subsurface: StrictBool = False
     specular_texture: Texture | None = None
-    diffuse_texture: Texture | None = None
     transmission_texture: Texture | None = None
     thickness_texture: Texture | None = None
     roughness_texture: Texture | None = None
     normal_texture: Texture | None = None
     occlusion_texture: ImageTexture | None = None
-    emissive_texture: Texture | None = None
 
     @model_validator(mode="after")
     def _post_init(self) -> Self:
@@ -765,33 +742,12 @@ class Glass(Surface):
         self.specular_texture = value
         self.transmission_texture = value
 
-    @property
-    def emission(self) -> Texture | None:
-        return self.emissive_texture
-
-    @property
-    def requires_uv(self) -> bool:
-        return any(
-            t is not None and t.requires_uv
-            for t in (
-                self.specular_texture,
-                self.diffuse_texture,
-                self.transmission_texture,
-                self.thickness_texture,
-                self.roughness_texture,
-                self.normal_texture,
-                self.occlusion_texture,
-                self.emissive_texture,
-            )
-        )
-
     def update_texture(
         self,
         *,
         roughness_texture: Texture | None = None,
         normal_texture: Texture | None = None,
         occlusion_texture: ImageTexture | None = None,
-        emissive_texture: Texture | None = None,
         force: bool = False,
         **kwargs,
     ) -> None:
@@ -801,7 +757,6 @@ class Glass(Surface):
         )
         self.normal_texture = self._update_field(self.normal_texture, normal_texture, None, force)
         self.occlusion_texture = self._update_field(self.occlusion_texture, occlusion_texture, None, force)
-        self.emissive_texture = self._update_field(self.emissive_texture, emissive_texture, None, force)
 
 
 # The sRGB encoding of the albedo of each metal (see 'Metal.base_color_factor'), which approximates its reflectance at
@@ -892,10 +847,6 @@ class Plastic(DiffuseSurface):
 
     specular_texture: Texture | None = None
 
-    @property
-    def requires_uv(self) -> bool:
-        return super().requires_uv or (self.specular_texture is not None and self.specular_texture.requires_uv)
-
 
 class BSDF(DiffuseSurface):
     """
@@ -905,6 +856,8 @@ class BSDF(DiffuseSurface):
     ----------
     color : tuple | None, optional
         Diffuse color of the surface. Shortcut for `diffuse_texture` with a single color.
+    metallic : float | None, optional
+        Metalness of the surface. Shortcut for `metallic_texture` with a single value.
     ior : float, optional
         Index of Refraction. Defaults to 1.0.
     specular_trans : float, optional
@@ -929,6 +882,7 @@ class BSDF(DiffuseSurface):
         Emissive texture of the surface.
     """
 
+    metallic: UnitInterval | None = Field(default=None, exclude=True, repr=False)
     ior: float | None = 1.0
 
     metallic_texture: Texture | None = None
@@ -958,10 +912,6 @@ class BSDF(DiffuseSurface):
     def transmission_factor(self) -> float:
         return self.specular_trans
 
-    @property
-    def requires_uv(self) -> bool:
-        return super().requires_uv or (self.metallic_texture is not None and self.metallic_texture.requires_uv)
-
     def update_texture(
         self,
         *,
@@ -990,8 +940,6 @@ class Emission(Surface):
 
     _color_target: ClassVar[str] = "emissive_texture"
 
-    emissive_texture: Texture | None = None
-
     @property
     def texture(self) -> Texture | None:
         return self.emissive_texture
@@ -1000,23 +948,11 @@ class Emission(Surface):
     def texture(self, value: Texture | None) -> None:
         self.emissive_texture = value
 
-    @property
-    def emission(self) -> Texture | None:
-        return self.emissive_texture
-
-    @property
-    def requires_uv(self) -> bool:
-        return self.emissive_texture is not None and self.emissive_texture.requires_uv
-
     @model_validator(mode="after")
     def _post_init(self) -> Self:
         if isinstance(self.emissive_texture, StaticTexture):
             self.emissive_texture.check_dim(3)
         return self
-
-    def update_texture(self, *, emissive_texture: Texture | None = None, force: bool = False, **kwargs) -> None:
-        super().update_texture(force=force, **kwargs)
-        self.emissive_texture = self._update_field(self.emissive_texture, emissive_texture, None, force)
 
 
 ############################ Handy shortcuts ############################
