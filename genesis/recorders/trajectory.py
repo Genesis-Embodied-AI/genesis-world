@@ -1467,7 +1467,7 @@ class Trajectory:
         if DataKind.INFO in kinds and self._info_frames:
             # The model parameters of a frame are the ones of the latest record written for it or a frame before it,
             # which the writer puts ahead of every frame they hold for. Forward playback within one keyframe window
-            # applies only the intervening IPAT patches onto a copy of the cached buffer.
+            # applies only the intervening IPAT patches in place onto the private cached buffer.
             i_info = bisect.bisect_right(self._info_frames, index) - 1
             if i_info != self._i_cached_info:
                 with open(self._path, "rb") as file:
@@ -1476,7 +1476,7 @@ class Trajectory:
                         and self._info_keyframe[i_info] == self._info_keyframe[self._i_cached_info]
                         and i_info > self._i_cached_info
                     ):
-                        info = self._cached_info.copy()
+                        info = self._cached_info
                         i_patch_start = self._i_cached_info + 1
                     else:
                         i_key = self._info_keyframe[i_info]
@@ -1485,14 +1485,15 @@ class Trajectory:
                         )
                         # A writable buffer, as the restore wraps the arrays as tensors
                         info = np.frombuffer(bytearray(payload), np.uint8)
+                        self._cached_info = info
+                        self._i_cached_info = i_key
                         i_patch_start = i_key + 1
                     for j_info in range(i_patch_start, i_info + 1):
                         _, patch = _read_record_payload(
                             self._decompressor, file, self._info_offsets[j_info], self._info_size
                         )
                         _apply_info_patch(info, self._info_fields, patch)
-                self._i_cached_info = i_info
-                self._cached_info = info
+                        self._i_cached_info = j_info
             # Return views of a fresh copy so caller edits never corrupt incremental patching from _cached_info
             arrays.update(_frame_arrays(self._cached_info.copy(), self._info_fields, kinds))
         return arrays

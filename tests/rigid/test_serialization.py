@@ -1277,6 +1277,7 @@ def test_trajectory_sparse_model_updates(mimic_hinges, tmp_path, show_viewer):
         assert_equal(rigid.get_geoms_friction_ratio(), friction_ratios[index])
         assert_equal(rigid.get_dofs_kp(arm_dofs), kps[index])
         if index == 37:
+            assert torch.signbit(kps[37])[0, 0]
             assert_equal(torch.signbit(rigid.get_dofs_kp(arm_dofs)), torch.signbit(kps[37]))
         assert_equal(rigid.get_geoms_friction(), geom_frictions[index])
 
