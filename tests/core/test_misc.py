@@ -866,8 +866,8 @@ def test_changelog_refresh():
 
     @qd.kernel
     def kernel_optional_write(envs_idx: qd.Tensor, data: _DummyData, write_geom: qd.template()):
-        for i_e_ in range(envs_idx.shape[0]):
-            i_b = envs_idx[i_e_]
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
             data.vel[i_b] = 1.0
             if qd.static(write_geom):
                 data.pos[i_b] = 2.0
@@ -875,8 +875,8 @@ def test_changelog_refresh():
 
     @qd.kernel
     def kernel_clear_warm_start(envs_idx: qd.Tensor, data: _DummyData, reset_warm_start: qd.template()):
-        for i_e_ in range(envs_idx.shape[0]):
-            i_b = envs_idx[i_e_]
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
             data.derived[i_b] = 0.0
             if qd.static(reset_warm_start):
                 data.warm_start[i_b] = 0.0
@@ -898,12 +898,12 @@ def test_changelog_refresh():
         for i_b in range(data.chained.shape[0]):
             data.chained[i_b] = 2.0 * data.derived[i_b]
 
-    n_envs = 3
-    data = _DummyData(sizes={ENVS: n_envs})
-    changelog = ChangeLog(n_envs)
+    N_ENVS = 3
+    data = _DummyData(sizes={ENVS: N_ENVS})
+    changelog = ChangeLog(N_ENVS)
     changelog.register_arrays(iter_data(SimpleNamespace(data=data), "data"))
 
-    all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
+    all_envs_mask = torch.ones(N_ENVS, dtype=torch.bool, device=gs.device)
     sentinel = torch.tensor([1.0, 2.0, 3.0], dtype=gs.tc_float, device=gs.device)
 
     def write_array(array, values):
@@ -1011,8 +1011,8 @@ def test_changelog_refresh():
     assert not changelog.is_fresh(data.chained)
 
     # Restoring a state records scratch writes and drops pending item-tracking refreshes, while later writes fire them
-    item_data = _DummyData(sizes={ENVS: n_envs})
-    item_log = ChangeLog(n_envs)
+    item_data = _DummyData(sizes={ENVS: N_ENVS})
+    item_log = ChangeLog(N_ENVS)
     item_log.register_arrays(iter_data(SimpleNamespace(data=item_data), "data"))
     item_log.commit()
 
@@ -1044,14 +1044,12 @@ def test_changelog_trackable_release():
     ENVS = Size("envs")
 
     class _DummyData(Data):
-        pos: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, change=StateChange.GEOMETRY)
         warm_start: qd.Tensor = field(float, shape=(ENVS,), kind=DataKind.STATE, invalidated_by=(StateChange.GEOMETRY,))
 
     @qd.kernel
-    def kernel_write_state(envs_idx: qd.Tensor, data: _DummyData):
-        for i_e_ in range(envs_idx.shape[0]):
-            i_b = envs_idx[i_e_]
-            data.pos[i_b] = 2.0
+    def kernel_write_warm_start(envs_idx: qd.Tensor, data: _DummyData):
+        for i_b_ in range(envs_idx.shape[0]):
+            i_b = envs_idx[i_b_]
             data.warm_start[i_b] = 3.0
 
     @qd.kernel
@@ -1060,18 +1058,18 @@ def test_changelog_trackable_release():
             if envs_mask[i_b]:
                 data.warm_start[i_b] = 0.0
 
-    n_envs = 2
-    all_envs_mask = torch.ones(n_envs, dtype=torch.bool, device=gs.device)
+    N_ENVS = 2
+    all_envs_mask = torch.ones(N_ENVS, dtype=torch.bool, device=gs.device)
     env_0 = torch.tensor([0], dtype=gs.tc_int, device=gs.device)
 
     def refresh_owner_warm_start(owner, envs_mask=None):
         kernel_masked_clear_warm_start(all_envs_mask if envs_mask is None else envs_mask, owner.data)
 
     # A partial state refresh binding its owner allows the trackable and its data to be collected after kernel launches
-    owner = SimpleNamespace(data=_DummyData(sizes={ENVS: n_envs}), changelog=ChangeLog(n_envs))
+    owner = SimpleNamespace(data=_DummyData(sizes={ENVS: N_ENVS}), changelog=ChangeLog(N_ENVS))
     owner.changelog.register_arrays(iter_data(owner, "data"))
     owner.changelog.register_refresh(functools.partial(refresh_owner_warm_start, owner))
-    kernel_write_state(env_0, owner.data)
+    kernel_write_warm_start(env_0, owner.data)
     owner_data_ref = weakref.ref(owner.data)
     del owner
     gc.collect()

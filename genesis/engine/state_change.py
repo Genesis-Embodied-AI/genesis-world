@@ -342,7 +342,10 @@ class TrackedCache:
 
 
 def _selections_mask(
-    n_envs: int, selections: Iterable[Selection | IndexType], true: torch.Tensor
+    n_envs: int,
+    selections: Iterable[Selection | IndexType],
+    true: torch.Tensor,
+    base_mask: torch.Tensor | None = None,
 ) -> torch.Tensor | None:
     """Return the mask of the environments some selections reach (see '_Counters'), None for every one of them.
 
@@ -351,6 +354,8 @@ def _selections_mask(
     selections_envs_idx = [
         selection.envs_idx if isinstance(selection, Selection) else selection for selection in selections
     ]
+    if not selections_envs_idx:
+        return base_mask
     if any([envs_idx is None for envs_idx in selections_envs_idx]):
         return None
     envs_is_changed = torch.zeros(n_envs, dtype=torch.bool, device=gs.device)
@@ -363,38 +368,7 @@ def _selections_mask(
             envs_is_changed |= envs_mask
         else:
             envs_is_changed.index_put_((envs_mask,), true)
-    return envs_is_changed
-
-
-def _changed_envs_mask(
-    n_envs: int,
-    true: torch.Tensor,
-    logs_mark: Iterable[tuple["ChangeLog", "_LogMark"]],
-    changes: tuple[int, ...],
-    base_mask: torch.Tensor | None,
-) -> torch.Tensor | None:
-    """Return the mask of the environments some categories changed in since given marks, None for all of them."""
-    selections = []
-    for log, log_mark in logs_mark:
-        if log._clock == log_mark.clock:
-            continue
-        if changes == (_ANY_STATE,) and log._state_total == log_mark.state_total:
-            continue
-        for change in changes:
-            counters = log._counters[change]
-            if (
-                counters is None
-                or counters.all_clock > log_mark.clock
-                or (change in _COMMIT_CHANGES and log._commit_clock > log_mark.clock)
-            ):
-                return None
-            selections += counters.selections[log_mark.n_selections_by_change[change] :]
-    if not selections:
-        return base_mask
-    envs_is_selected = _selections_mask(n_envs, selections, true)
-    if envs_is_selected is None:
-        return None
-    return envs_is_selected if base_mask is None else base_mask | envs_is_selected
+    return envs_is_changed if base_mask is None else base_mask | envs_is_changed
 
 
 class _LogMark:
@@ -424,6 +398,24 @@ class _LogMark:
         self.n_selections_by_change = other.n_selections_by_change
         self.selections_version = other.selections_version
 
+    def changed_selections(self, log: "ChangeLog", changes: tuple[int, ...]) -> list[Selection | IndexType] | None:
+        """Return selections changed since this mark for the given categories, or None for every environment."""
+        if log._clock == self.clock:
+            return []
+        if changes == (_ANY_STATE,) and log._state_total == self.state_total:
+            return []
+        selections: list[Selection | IndexType] = []
+        for change in changes:
+            counters = log._counters[change]
+            if (
+                counters is None
+                or counters.all_clock > self.clock
+                or (change in _COMMIT_CHANGES and log._commit_clock > self.clock)
+            ):
+                return None
+            selections += counters.selections[self.n_selections_by_change[change] :]
+        return selections
+
 
 class _WarmStart:
     """The staleness of one warm-start array, driven strictly by the categories it is invalidated by.
@@ -438,7 +430,7 @@ class _WarmStart:
     def __init__(self, changes: tuple[int, ...], log: "ChangeLog") -> None:
         self.changes = changes
         self.mark = _LogMark(log)
-        self.reset(log, log._commit_production is None)
+        self.reset(log, is_all_stale=log._commit_production is None)
 
     def reset(self, log: "ChangeLog", is_all_stale: bool) -> None:
         self.n_commits = log._n_commits
@@ -450,7 +442,7 @@ class _WarmStart:
 
     def _sync_commit(self, log: "ChangeLog") -> None:
         if self.n_commits != log._n_commits:
-            self.reset(log, log._commit_production is None)
+            self.reset(log, is_all_stale=log._commit_production is None)
 
     def is_stale(self, log: "ChangeLog") -> bool:
         self._sync_commit(log)
@@ -469,7 +461,10 @@ class _WarmStart:
         self._sync_commit(log)
         if self.is_all_stale:
             return None
-        return _changed_envs_mask(log.n_envs, log._true, ((log, self.mark),), self.changes, self.stale_mask)
+        selections = self.mark.changed_selections(log, self.changes)
+        if selections is None:
+            return None
+        return _selections_mask(log.n_envs, selections, log._true, self.stale_mask)
 
     def mark_fresh(self, log: "ChangeLog", envs_idx: IndexType | None, was_stale: bool) -> None:
         """Record that a write or a refresh populated this warm start in the given environments."""
@@ -604,10 +599,16 @@ class _Production:
         They are those where a change of the given categories occurred since the production was made, and those the
         writer left pending.
         """
-        if not self.logs_mark:
+        selections: list[Selection | IndexType] = []
+        for log, log_mark in self.logs_mark.items():
+            log_selections = log_mark.changed_selections(log, changes)
+            if log_selections is None:
+                return None
+            selections += log_selections
+        if not selections:
             return self.pending
         log = next(iter(self.logs_mark))
-        return _changed_envs_mask(log.n_envs, log._true, self.logs_mark.items(), changes, self.pending)
+        return _selections_mask(log.n_envs, selections, log._true, self.pending)
 
 
 class _ArrayMeta:
@@ -787,7 +788,7 @@ class ChangeLog:
         self._state_refreshes: list[_StateRefresh] = []
         # The count of state refreshes currently marked stale, and whether any item-tracking state refresh is registered
         # (see 'refresh_states')
-        self._n_marked_state_refreshes = 0
+        self._n_state_refreshes_marked = 0
         self._has_tracker_state_refreshes = False
         # The clock at which every warm start was last found fresh, -1 for none, carried over across commits (see
         # 'refresh_states')
@@ -1010,7 +1011,7 @@ class ChangeLog:
         for state_refresh in self._state_refreshes_of(items):
             if not state_refresh.is_marked:
                 state_refresh.is_marked = True
-                self._n_marked_state_refreshes += 1
+                self._n_state_refreshes_marked += 1
 
     def is_stale(self, *items: StateChange | Any) -> bool:
         """Whether some arrays a refresh of the state writes are stale, to be put back before their next read or write.
@@ -1058,7 +1059,7 @@ class ChangeLog:
         # refresh, has nothing to refresh (see '_refresh_state')
         if (
             self._warm_starts_fresh_clock == self._clock
-            and not self._n_marked_state_refreshes
+            and not self._n_state_refreshes_marked
             and not self._has_tracker_state_refreshes
         ):
             return
@@ -1092,7 +1093,7 @@ class ChangeLog:
         elif state_refresh.is_marked:
             # An array marked stale is put back in every environment, unless nothing wrote it since the refresh ran
             state_refresh.is_marked = False
-            self._n_marked_state_refreshes -= 1
+            self._n_state_refreshes_marked -= 1
             if state_refresh.is_marked_only:
                 versions = tuple([self._versions[self._entries_meta[entry].change] for entry in entries])
                 if state_refresh.versions == versions:
@@ -1254,7 +1255,7 @@ class ChangeLog:
             if production is None:
                 return False
             changes = None if meta.derived_refresh is not None else meta.invalidated_by
-            envs_is_changed = production.envs_to_refresh((_ANY_STATE,) if changes is None else changes)
+            envs_is_changed = production.envs_to_refresh() if changes is None else production.envs_to_refresh(changes)
             return envs_is_changed is not None and not envs_is_changed[indices_to_mask(envs_idx)].any()
         key = (array, excluded)
         is_array_fresh = self._arrays_is_fresh.get(key)
@@ -1423,7 +1424,7 @@ class ChangeLog:
         for state_refresh in self._state_refreshes:
             state_refresh.is_marked = False
             state_refresh.versions = None
-        self._n_marked_state_refreshes = 0
+        self._n_state_refreshes_marked = 0
         self._warm_starts_fresh_clock = -1
         if is_modified:
             self._commit_production = None
@@ -2130,10 +2131,10 @@ class _LaunchTracker:
                 if log is not None:
                     if warm_start_stale is None:
                         warm_start_stale = {}
-                    stale_entries = {
+                    entries_stale = {
                         entry for entry in write.entries_warm_start if log._entries_meta[entry].warm_start.is_stale(log)
                     }
-                    warm_start_stale[log] = (write.entries_warm_start, stale_entries)
+                    warm_start_stale[log] = (write.entries_warm_start, entries_stale)
         for write in effect.writes:
             log = write.log()
             if log is not None:
@@ -2153,11 +2154,11 @@ class _LaunchTracker:
                 production = None if log is None else log._production_of(entry)
                 if production is not None:
                     for source_log, source_entries in production.sources.items():
-                        existing = sources.get(source_log)
-                        if existing is None:
+                        log_entries = sources.get(source_log)
+                        if log_entries is None:
                             sources[source_log] = source_entries
-                        elif existing != source_entries:
-                            sources[source_log] = tuple(sorted(set(existing) | set(source_entries)))
+                        elif log_entries != source_entries:
+                            sources[source_log] = tuple(sorted(set(log_entries) | set(source_entries)))
             # The arrays the launch computes in every change log it writes come from one production
             logs_entries_produced = {}
             for write in effect.writes:
@@ -2487,7 +2488,7 @@ def mutates(method: Callable[..., Any] | None = None, *, differentiable: bool = 
             # The change logs written and that of the trackable, whose subscribers the outermost tagged call of each
             # calls back once with every category recorded in between, by launches and restores included.
             logs_outermost = []
-            for log in [method_writes.owner_log(), *[log for log, _ in writes]]:
+            for log in [method_writes.owner_log(), *[write_log for write_log, _ in writes]]:
                 if log is not None and not log._is_mutating:
                     log._is_mutating = True
                     log._mutation_changes.clear()
