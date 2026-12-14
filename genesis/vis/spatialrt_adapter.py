@@ -38,8 +38,8 @@ class SpatialRTBatchRendererAdapter:
     """Batched red, green, blue, and depth (RGB-D) renderer adapter backed by the optional ``spatialrt`` package.
 
     Exports fixed rigid visual geometry into a shared SpatialRT scene capsule and streams live poses of movable rigid
-    visual geometries into ``SplitSpaceSensor`` across parallel environments. Image-textured surfaces
-    (``gs.textures.ImageTexture``) are shaded uniformly using their mean texel color tinted by ``image_color``.
+    visual geometries into ``SplitSpaceSensor`` across parallel environments. Image-textured surfaces are shaded by
+    combining their mean texel color with ``image_color`` and the surface ``base_color_factor`` tint.
 
     Parameters
     ----------
@@ -111,6 +111,8 @@ class SpatialRTBatchRendererAdapter:
                         seen_solver = vgeom.solver
                     elif vgeom.solver is not seen_solver:
                         gs.raise_exception("SpatialRTBatchRendererAdapter requires entities from a single scene.")
+                    if vgeom.is_fixed and capsule_path is not None:
+                        continue
                     if vgeom.active_envs_mask is not None and not vgeom.active_envs_mask.all():
                         gs.raise_exception(
                             "SpatialRTBatchRendererAdapter requires homogeneous entities active in all environments."
@@ -191,28 +193,29 @@ class SpatialRTBatchRendererAdapter:
                             "SpatialRTBatchRendererAdapter requires uniform surface colors across environments "
                             "and rejects nonuniform 'gs.textures.BatchTexture'."
                         )
-                    rgb = geom_rgbs[0] if geom_rgbs else (0.75, 0.77, 0.80)
+                    albedo_rgb = geom_rgbs[0] if geom_rgbs else (0.75, 0.77, 0.80)
+                    factor = vgeom.surface.base_color_factor
+                    rgb = (albedo_rgb[0] * factor[0], albedo_rgb[1] * factor[1], albedo_rgb[2] * factor[2])
 
                     if vgeom.is_fixed:
-                        if capsule_path is None:
-                            world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
-                            if world_verts.ndim == 3:
-                                if world_verts.shape[0] > 1 and not np.allclose(
-                                    world_verts, world_verts[:1], atol=gs.EPS
-                                ):
-                                    gs.raise_exception(
-                                        "SpatialRTBatchRendererAdapter shares one static scene capsule across "
-                                        "environments. Fixed visual geometry with per-environment vertex "
-                                        "differences is unsupported."
-                                    )
-                                world_verts = world_verts[0]
-                            faces = vgeom.init_vfaces
-                            if len(world_verts) > 0 and len(faces) > 0:
-                                static_verts_parts.append(world_verts)
-                                static_faces_parts.append(faces + vert_offset)
-                                face_rgb = np.array(rgb, dtype=np.float32)
-                                static_colors_parts.append(np.tile(face_rgb, reps=(len(faces), 1)))
-                                vert_offset += len(world_verts)
+                        world_verts = tensor_to_array(vgeom.get_vverts(), dtype=np.float32)
+                        if world_verts.ndim == 3:
+                            if world_verts.shape[0] > 1 and not np.allclose(
+                                world_verts, world_verts[:1], atol=gs.EPS
+                            ):
+                                gs.raise_exception(
+                                    "SpatialRTBatchRendererAdapter shares one static scene capsule across "
+                                    "environments. Fixed visual geometry with per-environment vertex "
+                                    "differences is unsupported."
+                                )
+                            world_verts = world_verts[0]
+                        faces = vgeom.init_vfaces
+                        if len(world_verts) > 0 and len(faces) > 0:
+                            static_verts_parts.append(world_verts)
+                            static_faces_parts.append(faces + vert_offset)
+                            face_rgb = np.array(rgb, dtype=np.float32)
+                            static_colors_parts.append(np.tile(face_rgb, reps=(len(faces), 1)))
+                            vert_offset += len(world_verts)
                     else:
                         dyn_vgeoms.append((vgeom, rgb))
 
